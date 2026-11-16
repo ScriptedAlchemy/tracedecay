@@ -7,14 +7,22 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::process::{Output, Stdio};
+use std::time::Duration;
 
 use tracedecay_global_db::StoreInstanceUpsert;
 use tracedecay_project::test_support::host_admission::HostAdmissionTestRuntimeV1;
 use tracedecay_runtime_core::path_safety::canonical_root_identity;
+use tracedecay_runtime_core::storage::{
+    profile_sharded_data_root, write_repository_identity_marker,
+};
 use tracedecay_runtime_core::worktree::git_common_dir;
 
-use crate::common::IsolatedHome;
 use crate::common::fixture::{GitFixture, git_run};
+use crate::common::{
+    DaemonProcess, IsolatedHome, initialize_tracedecay_cli_project, spawn_tracedecay_daemon_logged,
+    stop_managed_daemon, tracedecay_command_with_home,
+};
 
 /// A primary checkout with two branch worktrees and one detached worktree.
 struct Repository {
@@ -526,5 +534,119 @@ async fn two_sibling_worktree_authorities_still_refuse_a_new_checkout() {
         alias_rows(&profile_root),
         aliases_before,
         "a refused open must not publish an alias"
+    );
+}
+
+fn run_tracedecay(home: &Path, cwd: &Path, args: &[&str]) -> Output {
+    tracedecay_command_with_home(home)
+        .args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap_or_else(|error| panic!("run tracedecay {args:?}: {error}"))
+}
+
+fn registered_context_project_id(home: &Path, checkout: &Path) -> String {
+    let checkout_arg = checkout.to_str().expect("fixture paths are UTF-8");
+    let context = run_tracedecay(
+        home,
+        checkout,
+        &["projects", "context", checkout_arg, "--json"],
+    );
+    assert!(
+        context.status.success(),
+        "projects context failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&context.stdout),
+        String::from_utf8_lossy(&context.stderr)
+    );
+    let context: serde_json::Value =
+        serde_json::from_slice(&context.stdout).expect("projects context prints JSON");
+    context["project"]["project_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("projects context names a project: {context}"))
+        .to_owned()
+}
+
+/// Stops the daemon through its graceful path so the registry is
+/// checkpointed before the test reads it.
+fn stop_daemon(daemon: &mut DaemonProcess) {
+    let signal = unsafe { libc::kill(daemon.id() as libc::pid_t, libc::SIGTERM) };
+    assert_eq!(signal, 0, "send SIGTERM to daemon");
+    let exit = daemon
+        .wait_for_exit(Duration::from_secs(60))
+        .expect("wait for daemon shutdown")
+        .expect("daemon must exit after SIGTERM");
+    assert!(exit.success(), "daemon did not stop cleanly: {exit}");
+}
+
+/// Another profile enrolled the repository first, so the shared `.git/`
+/// marker names a project this profile never registered. A new worktree
+/// still opens and serves this profile's registered project, and no shard is
+/// materialized for the foreign id.
+#[tokio::test]
+async fn new_worktree_under_a_foreign_marker_serves_the_registered_project() {
+    let (environment, _) = IsolatedHome::new();
+    let home = environment.home();
+    let profile_root = environment.profile_root().to_path_buf();
+    let repository = repository_with_three_worktrees(&environment.scratch().join("repo"));
+
+    initialize_tracedecay_cli_project(home, &repository.main);
+    let primary = registered_context_project_id(home, &repository.main);
+    stop_managed_daemon(home);
+
+    let common_dir_text = shared_common_dir_text(&repository);
+    register_worktree_shard(
+        &profile_root,
+        "proj_b",
+        &repository.wt1,
+        &common_dir_text,
+        "one",
+    )
+    .await;
+    register_worktree_shard(
+        &profile_root,
+        "proj_c",
+        &repository.wt2,
+        &common_dir_text,
+        "two",
+    )
+    .await;
+    write_repository_identity_marker(&repository.main, "proj_other")
+        .expect("write another profile's repository identity marker");
+
+    let daemon_log = environment.scratch().join("wt3-daemon.log");
+    let mut daemon = spawn_tracedecay_daemon_logged(home, &daemon_log, |_| {});
+    let init = run_tracedecay(home, &repository.wt3, &["init"]);
+    let read_log = || {
+        std::fs::read_to_string(&daemon_log)
+            .unwrap_or_else(|error| panic!("read {}: {error}", daemon_log.display()))
+    };
+    assert!(
+        init.status.success(),
+        "init from a new worktree failed\nstdout:\n{}\nstderr:\n{}\ndaemon log:\n{}",
+        String::from_utf8_lossy(&init.stdout),
+        String::from_utf8_lossy(&init.stderr),
+        read_log()
+    );
+    assert_eq!(
+        registered_context_project_id(home, &repository.wt3),
+        primary,
+        "the new worktree serves the registered primary project"
+    );
+    stop_daemon(&mut daemon);
+
+    let log = read_log();
+    assert!(
+        !log.contains("event=project_server_warmup outcome=error"),
+        "the open must warm a registered graph and hook source: {log}"
+    );
+    assert_eq!(
+        registered_project_ids(&profile_root),
+        BTreeSet::from([primary, "proj_b".to_owned(), "proj_c".to_owned()]),
+        "the open registers no project for the foreign marker"
+    );
+    assert!(
+        !profile_sharded_data_root(&profile_root, "proj_other").exists(),
+        "the open must not materialize a shard for the foreign marker"
     );
 }

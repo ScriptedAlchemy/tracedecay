@@ -268,3 +268,104 @@ async fn open_for_spooled_hooks(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use tracedecay_global_db::StoreInstanceUpsert;
+    use tracedecay_runtime_core::config::DB_FILENAME;
+    use tracedecay_runtime_core::storage::{
+        profile_sharded_data_root, write_repository_identity_marker,
+    };
+    use tracedecay_runtime_core::worktree::git_common_dir;
+
+    use super::*;
+    use crate::daemon::tests::test_store_administration_for_profile;
+    use crate::test_support::git::git;
+
+    fn store(project_id: &str, store_relpath: &str) -> StoreInstanceUpsert {
+        StoreInstanceUpsert {
+            store_id: format!("store:{project_id}"),
+            project_id: project_id.to_owned(),
+            store_kind: "code_project".to_owned(),
+            storage_mode: "profile_sharded".to_owned(),
+            store_relpath: store_relpath.to_owned(),
+            manifest_relpath: None,
+            last_verified_at: None,
+            last_write_at: None,
+        }
+    }
+
+    fn materialize_graph(data_root: &Path) {
+        std::fs::create_dir_all(data_root).unwrap();
+        std::fs::write(data_root.join(DB_FILENAME), b"graph").unwrap();
+    }
+
+    /// Another profile's `.git/` marker names a project this profile never
+    /// registered; one registered store lives outside `projects/<id>`; one has
+    /// nothing on disk. Only the two stores that exist are watched, each where
+    /// its registry row places it.
+    #[tokio::test]
+    async fn registered_stores_are_watched_where_the_registry_places_them() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let profile_root = root.join("profile");
+        let administration = test_store_administration_for_profile(&profile_root);
+        let registry = administration.registered_profile_database().await.unwrap();
+
+        let repository = root.join("repository");
+        let relocated = root.join("relocated");
+        let vanished = root.join("vanished");
+        for checkout in [&repository, &relocated, &vanished] {
+            std::fs::create_dir_all(checkout).unwrap();
+        }
+        git(&repository, &["init", "--quiet"]);
+        for (project_id, checkout, store_relpath) in [
+            ("proj_registered", &repository, "projects/proj_registered"),
+            (
+                "proj_relocated",
+                &relocated,
+                "projects/proj_relocated_store",
+            ),
+            ("proj_vanished", &vanished, "projects/proj_vanished"),
+        ] {
+            registry
+                .upsert_code_project(
+                    project_id,
+                    checkout,
+                    git_common_dir(checkout).as_deref(),
+                    None,
+                    None,
+                )
+                .await
+                .unwrap();
+            registry
+                .upsert_store_instance(store(project_id, store_relpath))
+                .await
+                .unwrap();
+        }
+        assert!(write_repository_identity_marker(&repository, "proj_foreign").unwrap());
+        let registered_store = profile_root.join("projects/proj_registered");
+        let relocated_store = profile_root.join("projects/proj_relocated_store");
+        materialize_graph(&registered_store);
+        materialize_graph(&relocated_store);
+
+        let watched = registered_projects(&administration, &ProfileRoot::new(&profile_root))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|project| (project.data_root, project.project_root))
+            .collect::<BTreeMap<_, _>>();
+
+        assert_eq!(
+            watched,
+            BTreeMap::from([(registered_store, repository), (relocated_store, relocated)]),
+            "each existing registered store is watched at its registered location"
+        );
+        assert!(
+            !profile_sharded_data_root(&profile_root, "proj_foreign").exists(),
+            "listing registered stores must not create a shard for the foreign marker"
+        );
+    }
+}
