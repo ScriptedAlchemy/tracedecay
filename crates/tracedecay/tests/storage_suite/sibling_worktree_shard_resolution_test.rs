@@ -202,28 +202,12 @@ struct CodeProjectRow {
 impl CodeProjectRow {
     /// Identity columns, without the last-seen timestamps a successful open of
     /// the same root may advance.
-    fn identity(
-        &self,
-    ) -> (
-        &str,
-        &str,
-        Option<&str>,
-        Option<&[u8]>,
-        Option<&str>,
-        Option<&str>,
-        Option<&str>,
-        i64,
-    ) {
-        (
-            &self.canonical_root,
-            &self.display_root,
-            self.primary_root_platform.as_deref(),
-            self.primary_root_bytes.as_deref(),
-            self.git_common_dir.as_deref(),
-            self.git_remote_url.as_deref(),
-            self.default_branch.as_deref(),
-            self.created_at,
-        )
+    fn identity(&self) -> Self {
+        Self {
+            primary_root_last_seen_at: None,
+            last_seen_at: 0,
+            ..self.clone()
+        }
     }
 }
 
