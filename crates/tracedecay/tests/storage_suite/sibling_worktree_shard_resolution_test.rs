@@ -498,6 +498,77 @@ async fn two_sibling_worktree_authorities_still_refuse_a_new_checkout() {
     );
 }
 
+#[tokio::test]
+async fn sibling_named_by_the_common_dir_alias_still_conflicts_with_the_primary() {
+    let (environment, _) = IsolatedHome::new();
+    let profile_root = environment.profile_root().to_path_buf();
+    let repository = repository_with_three_worktrees(&environment.scratch().join("repo"));
+    let common_dir = shared_common_dir(&repository);
+    let common_dir_text = shared_common_dir_text(&repository);
+
+    create_profile_registry(&profile_root).await;
+    register_primary_authority(&profile_root, "proj_a", &repository, &common_dir).await;
+    insert_sibling_shard_rows(
+        &profile_root,
+        "proj_b",
+        &repository.wt1,
+        &common_dir_text,
+        "one",
+    )
+    .await;
+    let connection = rusqlite::Connection::open(profile_root.join("global.db"))
+        .unwrap_or_else(|error| panic!("open registry for alias update: {error}"));
+    let repointed = connection
+        .execute(
+            "UPDATE project_aliases SET project_id = ?2 WHERE alias_path = ?1",
+            rusqlite::params![format!("git-common-dir:{common_dir_text}"), "proj_b"],
+        )
+        .unwrap_or_else(|error| panic!("repoint common-dir alias: {error}"));
+    assert_eq!(repointed, 1, "the primary registered the common-dir alias");
+    drop(connection);
+    let aliases_before = alias_rows(&profile_root);
+
+    let registry = HostAdmissionTestRuntimeV1::profile(&profile_root)
+        .await
+        .unwrap();
+    let error = registry
+        .upsert_code_project(
+            "proj_a",
+            &repository.main,
+            Some(&common_dir),
+            None,
+            Some("main"),
+        )
+        .await
+        .expect_err("a sibling named by the common-dir alias is an independent authority");
+    registry.checkpoint_profile_database_for_test().await;
+    drop(registry);
+
+    let (authority, reason) = error
+        .reset_required_context()
+        .unwrap_or_else(|| panic!("a genuine conflict is a reset refusal, got {error:?}"));
+    assert_eq!(authority, tracedecay_global_db::PROJECT_REGISTRY_AUTHORITY);
+    let claimed_root = canonical_root_identity(&repository.main);
+    let expected = format!(
+        "conflicting project authorities [proj_a, proj_b] already claim '{}'",
+        claimed_root.display()
+    );
+    assert!(
+        reason.starts_with(&expected),
+        "the refusal must name every authority and the claimed root: {reason}"
+    );
+    assert_eq!(
+        registered_project_ids(&profile_root),
+        BTreeSet::from(["proj_a".to_owned(), "proj_b".to_owned()]),
+        "a refused open must not register a project row"
+    );
+    assert_eq!(
+        alias_rows(&profile_root),
+        aliases_before,
+        "a refused open must not publish an alias"
+    );
+}
+
 fn run_tracedecay(home: &Path, cwd: &Path, args: &[&str]) -> Output {
     tracedecay_command_with_home(home)
         .args(args)

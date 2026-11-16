@@ -869,12 +869,8 @@ impl RegisteredGlobalDb {
     ///   become a durable authority. This is a policy answer, not a failure.
     /// * [`TraceDecayError::ResetRequired`] with authority `project registry`:
     ///   two or more project ids already claim this root or its git common
-    ///   directory. A candidate that matched only through the shared common
-    ///   directory and whose registered root is a different linked worktree is
-    ///   a sibling-worktree shard, not a claim on this checkout, and is set
-    ///   aside unless every candidate is one. Any remaining conflict would make
-    ///   consolidating them a silent choice of winner, so the profile is
-    ///   reported as needing a reset instead.
+    ///   directory. Consolidating them would silently pick a winner, so the
+    ///   profile is reported as needing a reset instead.
     /// * [`TraceDecayError::Config`]: the registered root's metadata could not
     ///   be inspected before remapping its authority. The previous directory
     ///   is not assumed to have moved when inspection fails.
