@@ -128,7 +128,7 @@ fn spawn_spool_opener(
     // the project.
     let opener = NativeTask::spawn(async move {
         let work = async {
-            match registered_projects(&store_administration, &profile).await {
+            match stores_to_watch(&store_administration, &profile).await {
                 Ok(projects) => {
                     for project in projects {
                         watch_project(&project, None);
@@ -165,12 +165,7 @@ fn spawn_spool_opener(
         .ok()
 }
 
-/// Every registered store that exists on disk, at the location its registry
-/// row records. The checkout's `.git/` marker does not decide this. Every
-/// profile reads that marker, so watching the shard it names would create one
-/// for a project this profile never registered. A store with nothing on disk
-/// has no spool to drain, and watching it would recreate its directory.
-async fn registered_projects(
+async fn stores_to_watch(
     store_administration: &StoreAdministration,
     profile: &ProfileRoot,
 ) -> Result<Vec<SpooledProject>> {
@@ -202,7 +197,10 @@ async fn registered_projects(
             let project_root = PathBuf::from(context.project.canonical_root);
             for ProjectStoreContext { store, .. } in context.stores {
                 match store.classify_storage(&project_root, &profile_root) {
-                    Some(location) if location.status != ProjectStorageStatus::Stale => {
+                    Some(location)
+                        if location.status != ProjectStorageStatus::Stale
+                            || has_spooled_records(&location.data_root) =>
+                    {
                         projects.push(SpooledProject {
                             project_root: project_root.clone(),
                             data_root: location.data_root,
@@ -363,7 +361,7 @@ mod tests {
         std::fs::create_dir_all(&spool).unwrap();
         std::fs::write(spool.join(HOOK_SPOOL_RECORDS_FILE), b"record").unwrap();
 
-        let watched = registered_projects(&administration, &ProfileRoot::new(&profile_root))
+        let watched = stores_to_watch(&administration, &ProfileRoot::new(&profile_root))
             .await
             .unwrap()
             .into_iter()
