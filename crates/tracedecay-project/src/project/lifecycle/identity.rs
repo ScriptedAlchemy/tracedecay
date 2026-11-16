@@ -87,14 +87,6 @@ impl TraceDecay {
         adoption: &MovedStoreAdoption,
     ) -> Result<StoreLayout> {
         let profile_root = open_options.resolved_profile_root()?;
-        // Every profile reads the same `.git/` marker. One naming a shard this
-        // profile does not hold yields to the registry, and only names the
-        // project when nothing else does.
-        let (mut selected, unheld_marker_layout) =
-            match storage::resolve_persisted_layout(project_root, &profile_root)? {
-                Some(layout) if layout.data_root.is_dir() => (Some(layout), None),
-                unheld => (None, unheld),
-            };
         // Every linked worktree resolves through its repository, attached or
         // not; suppressing this for detached worktrees dropped them onto the
         // path-hashed identity fallback and minted a duplicate store.
@@ -110,18 +102,32 @@ impl TraceDecay {
                 ));
             }
         };
-        if selected.is_none()
-            && let Some(registry_database) = registry_database
-            && let Some(resolution) = registry_database
-                .resolve_project_store_by_identity(project_root, git_common_dir.as_deref())
-                .await?
-        {
-            selected = Some(storage::profile_sharded_layout(
-                project_root,
-                &profile_root,
-                &resolution.project.project_id,
-            )?);
-        }
+        // The registry decides which project this profile holds. Every profile
+        // reads the same `.git/` marker, and a shard directory for its id can
+        // exist without a registration, so a persisted layout names the
+        // project only when the registry makes no claim.
+        let registered = match registry_database {
+            Some(registry_database) => {
+                registry_database
+                    .resolve_project_store_by_identity(project_root, git_common_dir.as_deref())
+                    .await?
+            }
+            None => None,
+        };
+        let (selected, unheld_marker_layout) = match registered {
+            Some(resolution) => (
+                Some(storage::profile_sharded_layout(
+                    project_root,
+                    &profile_root,
+                    &resolution.project.project_id,
+                )?),
+                None,
+            ),
+            None => match storage::resolve_persisted_layout(project_root, &profile_root)? {
+                Some(layout) if layout.data_root.is_dir() => (Some(layout), None),
+                unheld => (None, unheld),
+            },
+        };
 
         if allow_default_identity
             && let MovedStoreAdoption::AdoptNamed(requested) = adoption
