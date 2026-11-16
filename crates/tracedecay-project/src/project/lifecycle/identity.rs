@@ -102,10 +102,6 @@ impl TraceDecay {
                 ));
             }
         };
-        // The registry decides which project this profile holds. Every profile
-        // reads the same `.git/` marker, and a shard directory for its id can
-        // exist without a registration, so a persisted layout names the
-        // project only when the registry makes no claim.
         let registered = match registry_database {
             Some(registry_database) => {
                 registry_database
@@ -275,9 +271,6 @@ impl TraceDecay {
 mod tests {
     use super::*;
 
-    /// Another profile's `.git/` marker names a project this profile never
-    /// registered. A directory for that id appearing in this profile does not
-    /// make it held: the registry's claim on the checkout wins.
     #[tokio::test]
     async fn registered_claim_outranks_a_foreign_marker_with_a_shard_directory() {
         let profile_dir = tempfile::TempDir::new().unwrap();
