@@ -440,28 +440,13 @@ pub(super) fn canonical_project_path(project_path: &Path) -> PathBuf {
     tracedecay_runtime_core::path_safety::canonical_root_identity(project_path)
 }
 
-/// Drops candidates that matched only through the repository's shared git
-/// common directory and whose registered canonical root is a *different*
-/// linked worktree of that repository.
-///
-/// A shard enrolled while its own worktree was the checkout in use keeps the
-/// shared common directory, so the common-dir query alone would let it claim
-/// every later checkout of the same repository. Only a candidate with no other
-/// claim and a still-existing sibling-worktree root is a shard rather than an
-/// authority for this checkout.
-///
-/// The narrowing never strands a repository: when every candidate would be
-/// dropped, every candidate is returned and the caller still reports the
-/// conflict. A candidate that also matched a path alias or a held marker is
-/// not in `solely_from_common_dir`, so an independent claim always survives.
-async fn narrow_sibling_worktree_authorities(
+async fn sibling_worktree_shards(
     transaction: &super::RegisteredGlobalDbWriteTransaction<'_>,
-    candidates: BTreeSet<String>,
-    solely_from_common_dir: &BTreeSet<String>,
+    common_dir_only: impl IntoIterator<Item = &String>,
     requested_root: &Path,
 ) -> tracedecay_domain::errors::Result<BTreeSet<String>> {
     let mut sibling_shards = BTreeSet::new();
-    for project_id in solely_from_common_dir.intersection(&candidates) {
+    for project_id in common_dir_only {
         let Some((registered_root, _)) = registered_root(transaction, project_id).await? else {
             continue;
         };
@@ -472,10 +457,7 @@ async fn narrow_sibling_worktree_authorities(
             sibling_shards.insert(project_id.clone());
         }
     }
-    if sibling_shards.len() == candidates.len() {
-        return Ok(candidates);
-    }
-    Ok(candidates.difference(&sibling_shards).cloned().collect())
+    Ok(sibling_shards)
 }
 
 pub(super) fn project_path_alias_key(project_path: &Path) -> String {
@@ -890,9 +872,9 @@ impl RegisteredGlobalDb {
     ///   directory. A candidate that matched only through the shared common
     ///   directory and whose registered root is a different linked worktree is
     ///   a sibling-worktree shard, not a claim on this checkout, and is set
-    ///   aside first. Any remaining conflict would make consolidating them a
-    ///   silent choice of winner, so the profile is reported as needing a reset
-    ///   instead.
+    ///   aside unless every candidate is one. Any remaining conflict would make
+    ///   consolidating them a silent choice of winner, so the profile is
+    ///   reported as needing a reset instead.
     /// * [`TraceDecayError::Config`]: the registered root's metadata could not
     ///   be inspected before remapping its authority. The previous directory
     ///   is not assumed to have moved when inspection fails.
@@ -1003,17 +985,15 @@ impl RegisteredGlobalDb {
                     .map_err(|error| global_db_operation_error(OPERATION, error))?;
 
                 let mut existing_authorities = BTreeSet::new();
-                let mut alias_authorities = BTreeSet::new();
                 let path_aliases = [
                     Some(current_root_alias.as_str()),
                     git_common_dir_alias.as_deref(),
                 ];
                 for alias in path_aliases.into_iter().flatten() {
                     if held_marker.is_none() {
-                        alias_authorities.extend(alias_project_id(&transaction, alias).await?);
+                        existing_authorities.extend(alias_project_id(&transaction, alias).await?);
                     }
                 }
-                existing_authorities.extend(alias_authorities.iter().cloned());
                 let mut common_dir_authorities = BTreeSet::new();
                 if held_marker.is_none()
                     && let Some(git_common_dir_text) = git_common_dir_text.as_deref()
@@ -1036,23 +1016,16 @@ impl RegisteredGlobalDb {
                         );
                     }
                 }
-                existing_authorities.extend(common_dir_authorities.iter().cloned());
+                let sibling_shards = sibling_worktree_shards(
+                    &transaction,
+                    common_dir_authorities.difference(&existing_authorities),
+                    &canonical_project_root,
+                )
+                .await?;
+                existing_authorities.extend(common_dir_authorities);
                 existing_authorities.extend(held_marker);
-                // Only the common-dir query's own candidates may be narrowed: an
-                // id that also matched a path alias or the marker is an
-                // independent claim on this checkout.
-                if !common_dir_authorities.is_empty() {
-                    let solely_from_common_dir = common_dir_authorities
-                        .difference(&alias_authorities)
-                        .cloned()
-                        .collect::<BTreeSet<_>>();
-                    existing_authorities = narrow_sibling_worktree_authorities(
-                        &transaction,
-                        existing_authorities,
-                        &solely_from_common_dir,
-                        &canonical_project_root,
-                    )
-                    .await?;
+                if sibling_shards.len() < existing_authorities.len() {
+                    existing_authorities.retain(|authority| !sibling_shards.contains(authority));
                 }
                 // Anchors adopt only a clone no path names yet. Consulting them
                 // otherwise would put two clones enrolled separately before
