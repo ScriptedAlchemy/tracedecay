@@ -1,10 +1,3 @@
-//! A new checkout keeps the repository's registered project when sibling
-//! worktrees already have their own final-schema rows.
-//!
-//! A non-final `code_projects` shape is refused before resolution, which
-//! `schema_stages::tests::registry_with_non_final_code_project_shape_requires_typed_reset`
-//! already pins.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
@@ -24,12 +17,11 @@ use crate::common::{
     stop_managed_daemon, tracedecay_command_with_home,
 };
 
-/// A primary checkout with two branch worktrees and one detached worktree.
 struct Repository {
     main: PathBuf,
     wt1: PathBuf,
     wt2: PathBuf,
-    wt3: PathBuf,
+    detached: PathBuf,
 }
 
 fn repository_with_three_worktrees(scratch: &Path) -> Repository {
@@ -37,26 +29,23 @@ fn repository_with_three_worktrees(scratch: &Path) -> Repository {
     let main = GitFixture::primary(root.join("main"));
     let wt1 = main.linked_worktree(&root.join("wt1"), "one");
     let wt2 = main.linked_worktree(&root.join("wt2"), "two");
-    let wt3 = root.join("wt3");
+    let detached = root.join("detached");
     git_run(
         main.root(),
-        &["worktree", "add", "--detach", wt3.to_str().unwrap()],
+        &["worktree", "add", "--detach", detached.to_str().unwrap()],
     );
     Repository {
         main: main.root().to_path_buf(),
         wt1,
         wt2,
-        wt3,
+        detached,
     }
 }
 
-/// The shared git common directory of the fixture repository, derived from
-/// `wt3` the way production derives it.
 fn shared_common_dir(repository: &Repository) -> PathBuf {
-    git_common_dir(&repository.wt3).expect("wt3 is a linked worktree")
+    git_common_dir(&repository.detached).expect("detached is a linked worktree")
 }
 
-/// The registry's `git_common_dir` text for the fixture repository.
 fn shared_common_dir_text(repository: &Repository) -> String {
     canonical_root_identity(&shared_common_dir(repository))
         .to_str()
@@ -64,8 +53,6 @@ fn shared_common_dir_text(repository: &Repository) -> String {
         .to_owned()
 }
 
-/// Creates the profile registry at the final schema, before rows are inserted
-/// into the released store.
 async fn create_profile_registry(profile_root: &Path) {
     let registry = HostAdmissionTestRuntimeV1::profile(profile_root)
         .await
@@ -86,7 +73,6 @@ fn store_instance(project_id: &str) -> StoreInstanceUpsert {
     }
 }
 
-/// Registers the primary checkout the way enrollment does, with its store.
 async fn register_primary_authority(
     profile_root: &Path,
     project_id: &str,
@@ -114,10 +100,7 @@ async fn register_primary_authority(
     registry.checkpoint_profile_database_for_test().await;
 }
 
-/// Registers `project_id` for `worktree` with current-schema statements only:
-/// one `code_projects` row naming every final column, one root alias, and a
-/// store instance through the registry API.
-async fn register_worktree_shard(
+async fn insert_sibling_shard_rows(
     profile_root: &Path,
     project_id: &str,
     worktree: &Path,
@@ -183,7 +166,6 @@ fn registered_project_ids(profile_root: &Path) -> BTreeSet<String> {
         .unwrap_or_else(|error| panic!("read project ids: {error}"))
 }
 
-/// One `code_projects` row, read from the released registry as persisted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CodeProjectRow {
     project_id: String,
@@ -200,9 +182,7 @@ struct CodeProjectRow {
 }
 
 impl CodeProjectRow {
-    /// Identity columns, without the last-seen timestamps a successful open of
-    /// the same root may advance.
-    fn identity(&self) -> Self {
+    fn without_last_seen(&self) -> Self {
         Self {
             primary_root_last_seen_at: None,
             last_seen_at: 0,
@@ -318,9 +298,6 @@ fn store_rows(profile_root: &Path) -> BTreeSet<StoreRow> {
         .unwrap_or_else(|error| panic!("read stores: {error}"))
 }
 
-/// Two sibling worktrees enrolled while they were the checkout in use must not
-/// put a new registration of the same repository into a reset: the primary
-/// checkout stays the authority, and every sibling row is left untouched.
 #[tokio::test]
 async fn sibling_worktree_shards_yield_to_the_primary_authority() {
     let (environment, _) = IsolatedHome::new();
@@ -331,7 +308,7 @@ async fn sibling_worktree_shards_yield_to_the_primary_authority() {
 
     create_profile_registry(&profile_root).await;
     register_primary_authority(&profile_root, "proj_a", &repository, &common_dir).await;
-    register_worktree_shard(
+    insert_sibling_shard_rows(
         &profile_root,
         "proj_b",
         &repository.wt1,
@@ -339,7 +316,7 @@ async fn sibling_worktree_shards_yield_to_the_primary_authority() {
         "one",
     )
     .await;
-    register_worktree_shard(
+    insert_sibling_shard_rows(
         &profile_root,
         "proj_c",
         &repository.wt2,
@@ -352,8 +329,6 @@ async fn sibling_worktree_shards_yield_to_the_primary_authority() {
     let aliases_before = alias_rows(&profile_root);
     let stores_before = store_rows(&profile_root);
 
-    // `register_project_store` passes the primary checkout root here, not the
-    // linked worktree the open was requested from.
     let registry = HostAdmissionTestRuntimeV1::profile(&profile_root)
         .await
         .unwrap();
@@ -378,15 +353,15 @@ async fn sibling_worktree_shards_yield_to_the_primary_authority() {
             "proj_b".to_owned(),
             "proj_c".to_owned()
         ]),
-        "narrowing is read-time only: no project row may be added or removed"
+        "no project row may be added or removed"
     );
     let projects_after = code_project_rows(&profile_root);
     for project_id in ["proj_a", "proj_b", "proj_c"] {
         let before = &projects_before[project_id];
         let after = &projects_after[project_id];
         assert_eq!(
-            after.identity(),
-            before.identity(),
+            after.without_last_seen(),
+            before.without_last_seen(),
             "{project_id} identity columns changed"
         );
         if project_id != "proj_a" {
@@ -419,8 +394,6 @@ async fn sibling_worktree_shards_yield_to_the_primary_authority() {
     }
 }
 
-/// A repository whose first enrollment came from a linked worktree keeps that
-/// worktree as its sole authority; a new checkout must not mint a project.
 #[tokio::test]
 async fn sole_worktree_registered_authority_still_claims_a_new_worktree() {
     let (environment, _) = IsolatedHome::new();
@@ -430,7 +403,7 @@ async fn sole_worktree_registered_authority_still_claims_a_new_worktree() {
 
     create_profile_registry(&profile_root).await;
     let common_dir_text = shared_common_dir_text(&repository);
-    register_worktree_shard(
+    insert_sibling_shard_rows(
         &profile_root,
         "proj_b",
         &repository.wt1,
@@ -443,7 +416,13 @@ async fn sole_worktree_registered_authority_still_claims_a_new_worktree() {
         .await
         .unwrap();
     let claimed = registry
-        .upsert_code_project("proj_new", &repository.wt3, Some(&common_dir), None, None)
+        .upsert_code_project(
+            "proj_new",
+            &repository.detached,
+            Some(&common_dir),
+            None,
+            None,
+        )
         .await
         .expect("the sole authority claims the new worktree");
     registry.checkpoint_profile_database_for_test().await;
@@ -457,8 +436,6 @@ async fn sole_worktree_registered_authority_still_claims_a_new_worktree() {
     );
 }
 
-/// Two sibling worktrees that are the repository's only authorities are a
-/// genuine conflict: neither may win silently, and the refusal names both.
 #[tokio::test]
 async fn two_sibling_worktree_authorities_still_refuse_a_new_checkout() {
     let (environment, _) = IsolatedHome::new();
@@ -468,7 +445,7 @@ async fn two_sibling_worktree_authorities_still_refuse_a_new_checkout() {
     let common_dir_text = shared_common_dir_text(&repository);
 
     create_profile_registry(&profile_root).await;
-    register_worktree_shard(
+    insert_sibling_shard_rows(
         &profile_root,
         "proj_b",
         &repository.wt1,
@@ -476,7 +453,7 @@ async fn two_sibling_worktree_authorities_still_refuse_a_new_checkout() {
         "one",
     )
     .await;
-    register_worktree_shard(
+    insert_sibling_shard_rows(
         &profile_root,
         "proj_c",
         &repository.wt2,
@@ -551,8 +528,6 @@ fn registered_context_project_id(home: &Path, checkout: &Path) -> String {
         .to_owned()
 }
 
-/// Stops the daemon through its graceful path so the registry is
-/// checkpointed before the test reads it.
 fn stop_daemon(daemon: &mut DaemonProcess) {
     let signal = unsafe { libc::kill(daemon.id() as libc::pid_t, libc::SIGTERM) };
     assert_eq!(signal, 0, "send SIGTERM to daemon");
@@ -563,10 +538,6 @@ fn stop_daemon(daemon: &mut DaemonProcess) {
     assert!(exit.success(), "daemon did not stop cleanly: {exit}");
 }
 
-/// Another profile enrolled the repository first, so the shared `.git/`
-/// marker names a project this profile never registered. A new worktree
-/// still opens and serves this profile's registered project, and no shard is
-/// materialized for the foreign id.
 #[tokio::test]
 async fn new_worktree_under_a_foreign_marker_serves_the_registered_project() {
     let (environment, _) = IsolatedHome::new();
@@ -579,7 +550,7 @@ async fn new_worktree_under_a_foreign_marker_serves_the_registered_project() {
     stop_managed_daemon(home);
 
     let common_dir_text = shared_common_dir_text(&repository);
-    register_worktree_shard(
+    insert_sibling_shard_rows(
         &profile_root,
         "proj_b",
         &repository.wt1,
@@ -587,7 +558,7 @@ async fn new_worktree_under_a_foreign_marker_serves_the_registered_project() {
         "one",
     )
     .await;
-    register_worktree_shard(
+    insert_sibling_shard_rows(
         &profile_root,
         "proj_c",
         &repository.wt2,
@@ -598,9 +569,9 @@ async fn new_worktree_under_a_foreign_marker_serves_the_registered_project() {
     write_repository_identity_marker(&repository.main, "proj_other")
         .expect("write another profile's repository identity marker");
 
-    let daemon_log = environment.scratch().join("wt3-daemon.log");
+    let daemon_log = environment.scratch().join("detached-daemon.log");
     let mut daemon = spawn_tracedecay_daemon_logged(home, &daemon_log, |_| {});
-    let init = run_tracedecay(home, &repository.wt3, &["init"]);
+    let init = run_tracedecay(home, &repository.detached, &["init"]);
     let read_log = || {
         std::fs::read_to_string(&daemon_log)
             .unwrap_or_else(|error| panic!("read {}: {error}", daemon_log.display()))
@@ -613,7 +584,7 @@ async fn new_worktree_under_a_foreign_marker_serves_the_registered_project() {
         read_log()
     );
     assert_eq!(
-        registered_context_project_id(home, &repository.wt3),
+        registered_context_project_id(home, &repository.detached),
         primary,
         "the new worktree serves the registered primary project"
     );
