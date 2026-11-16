@@ -269,6 +269,75 @@ impl TraceDecay {
 mod tests {
     use super::*;
 
+    /// Another profile's `.git/` marker names a project this profile never
+    /// registered. A directory for that id appearing in this profile does not
+    /// make it held: the registry's claim on the checkout wins.
+    #[tokio::test]
+    async fn registered_claim_outranks_a_foreign_marker_with_a_shard_directory() {
+        let profile_dir = tempfile::TempDir::new().unwrap();
+        let profile_root = profile_dir.path().canonicalize().unwrap().join("profile");
+        let registry =
+            crate::test_support::host_admission::HostAdmissionTestRuntimeV1::profile(&profile_root)
+                .await
+                .unwrap();
+        let project_dir = tempfile::TempDir::new().unwrap();
+        let project_root = project_dir.path().canonicalize().unwrap();
+        let status = std::process::Command::new("git")
+            .arg("init")
+            .arg("-q")
+            .arg(&project_root)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git init failed");
+        let git_common_dir = tracedecay_runtime_core::worktree::git_common_dir(&project_root);
+        registry
+            .upsert_code_project(
+                "proj_registered",
+                &project_root,
+                git_common_dir.as_deref(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        registry
+            .upsert_store_instance(tracedecay_global_db::StoreInstanceUpsert {
+                store_id: "store_registered".to_string(),
+                project_id: "proj_registered".to_string(),
+                store_kind: "code_project".to_string(),
+                storage_mode: "profile_sharded".to_string(),
+                store_relpath: "projects/proj_registered".to_string(),
+                manifest_relpath: None,
+                last_verified_at: None,
+                last_write_at: None,
+            })
+            .await
+            .unwrap();
+        storage::write_repository_identity_marker(&project_root, "proj_foreign").unwrap();
+        std::fs::create_dir_all(storage::profile_sharded_data_root(
+            &profile_root,
+            "proj_foreign",
+        ))
+        .unwrap();
+        let options = TraceDecayOpenOptions {
+            profile_root: Some(profile_root.clone()),
+            global_db_path: None,
+        };
+
+        let layout = TraceDecay::resolve_registered_configuration_layout(
+            &project_root,
+            &options,
+            registry.profile_database_for_test(),
+        )
+        .await
+        .expect("the registered project resolves");
+
+        assert_eq!(
+            layout.identity.project_id.as_deref(),
+            Some("proj_registered")
+        );
+    }
+
     /// First touch of a root under the OS temp directory against a durable
     /// profile is refused before any layout, and therefore any shard
     /// directory, exists. A hermetic (temp) profile still admits temp roots.
