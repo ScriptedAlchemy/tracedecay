@@ -280,6 +280,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use tracedecay_global_db::StoreInstanceUpsert;
+    use tracedecay_hooks::HOOK_SPOOL_RECORDS_FILE;
     use tracedecay_runtime_core::config::DB_FILENAME;
     use tracedecay_runtime_core::storage::{
         profile_sharded_data_root, write_repository_identity_marker,
@@ -308,10 +309,6 @@ mod tests {
         std::fs::write(data_root.join(DB_FILENAME), b"graph").unwrap();
     }
 
-    /// Another profile's `.git/` marker names a project this profile never
-    /// registered; one registered store lives outside `projects/<id>`; one has
-    /// nothing on disk. Only the two stores that exist are watched, each where
-    /// its registry row places it.
     #[tokio::test]
     async fn registered_stores_are_watched_where_the_registry_places_them() {
         let temp = tempfile::TempDir::new().unwrap();
@@ -323,7 +320,8 @@ mod tests {
         let repository = root.join("repository");
         let relocated = root.join("relocated");
         let vanished = root.join("vanished");
-        for checkout in [&repository, &relocated, &vanished] {
+        let spooled = root.join("spooled");
+        for checkout in [&repository, &relocated, &vanished, &spooled] {
             std::fs::create_dir_all(checkout).unwrap();
         }
         git(&repository, &["init", "--quiet"]);
@@ -335,6 +333,7 @@ mod tests {
                 "projects/proj_relocated_store",
             ),
             ("proj_vanished", &vanished, "projects/proj_vanished"),
+            ("proj_spooled", &spooled, "projects/proj_spooled"),
         ] {
             registry
                 .upsert_code_project(
@@ -356,6 +355,13 @@ mod tests {
         let relocated_store = profile_root.join("projects/proj_relocated_store");
         materialize_graph(&registered_store);
         materialize_graph(&relocated_store);
+        let spooled_store = profile_root.join("projects/proj_spooled");
+        let spool = hook_v2_spool_root(
+            &spooled_store,
+            tracedecay_agent_hosts::hooks::NATIVE_HOOK_HOSTS[0],
+        );
+        std::fs::create_dir_all(&spool).unwrap();
+        std::fs::write(spool.join(HOOK_SPOOL_RECORDS_FILE), b"record").unwrap();
 
         let watched = registered_projects(&administration, &ProfileRoot::new(&profile_root))
             .await
@@ -366,8 +372,12 @@ mod tests {
 
         assert_eq!(
             watched,
-            BTreeMap::from([(registered_store, repository), (relocated_store, relocated)]),
-            "each existing registered store is watched at its registered location"
+            BTreeMap::from([
+                (registered_store, repository),
+                (relocated_store, relocated),
+                (spooled_store, spooled),
+            ]),
+            "a registered store is watched at its registered location when it holds a graph or spooled hooks"
         );
         assert!(
             !profile_sharded_data_root(&profile_root, "proj_foreign").exists(),
