@@ -12,11 +12,13 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 use tracedecay_daemon_service::shutdown::DaemonLifecycle;
 use tracedecay_domain::errors::{Result, TraceDecayError};
+use tracedecay_global_db::ProjectStoreContext;
 use tracedecay_hooks::{
     HookDeliveryReceiptSpoolV1, HookSpoolV1, hook_delivery_receipt_spool_root, hook_v2_spool_root,
 };
 use tracedecay_runtime_core::config::ProfileRoot;
 use tracedecay_runtime_core::native_runtime::NativeTask;
+use tracedecay_runtime_core::storage::ProjectStorageStatus;
 
 use super::spool_watch::{SpooledProject, consumer_attached, install_opener, watch_project};
 use crate::daemon::branch_admin::StoreAdministration;
@@ -163,12 +165,17 @@ fn spawn_spool_opener(
         .ok()
 }
 
+/// Every registered store that exists on disk, at the location its registry
+/// row records. The checkout's `.git/` marker does not decide this. Every
+/// profile reads that marker, so watching the shard it names would create one
+/// for a project this profile never registered. A store with nothing on disk
+/// has no spool to drain, and watching it would recreate its directory.
 async fn registered_projects(
     store_administration: &StoreAdministration,
     profile: &ProfileRoot,
 ) -> Result<Vec<SpooledProject>> {
     let registry = store_administration.registered_profile_database().await?;
-    let mut roots = Vec::new();
+    let mut contexts = Vec::new();
     let mut after = None::<String>;
     loop {
         let page = registry
@@ -179,9 +186,10 @@ async fn registered_projects(
         };
         after = Some(last.project_id.clone());
         let full_page = page.len() == REGISTRY_PAGE;
-        roots.extend(
-            page.into_iter()
-                .map(|record| PathBuf::from(record.canonical_root)),
+        contexts.extend(
+            registry
+                .project_registry_contexts_for_projects(&page)
+                .await?,
         );
         if !full_page {
             break;
@@ -189,33 +197,31 @@ async fn registered_projects(
     }
     let profile_root = profile.data_dir().to_path_buf();
     tracedecay_runtime_core::native_runtime::spawn_blocking(move || {
-        roots
-            .into_iter()
-            .filter_map(|project_root| {
-                match tracedecay_runtime_core::storage::resolve_persisted_layout(
-                    &project_root,
-                    &profile_root,
-                ) {
-                    Ok(Some(layout)) => Some(SpooledProject {
-                        project_root,
-                        data_root: layout.data_root,
-                    }),
-                    Ok(None) => None,
-                    Err(error) => {
-                        tracing::warn!(
-                            %error,
-                            project = %project_root.display(),
-                            "registered project layout could not be resolved for its hook spool"
-                        );
-                        None
+        let mut projects = Vec::new();
+        for context in contexts {
+            let project_root = PathBuf::from(context.project.canonical_root);
+            for ProjectStoreContext { store, .. } in context.stores {
+                match store.classify_storage(&project_root, &profile_root) {
+                    Some(location) if location.status != ProjectStorageStatus::Stale => {
+                        projects.push(SpooledProject {
+                            project_root: project_root.clone(),
+                            data_root: location.data_root,
+                        });
                     }
+                    Some(_) => {}
+                    None => tracing::warn!(
+                        store = %store.store_id,
+                        project = %project_root.display(),
+                        "registered store has no profile-sharded location; its hook spool is not watched"
+                    ),
                 }
-            })
-            .collect()
+            }
+        }
+        projects
     })
     .await
     .map_err(|error| TraceDecayError::Config {
-        message: format!("registered project layout resolution failed: {error}"),
+        message: format!("registered store location resolution failed: {error}"),
     })
 }
 
