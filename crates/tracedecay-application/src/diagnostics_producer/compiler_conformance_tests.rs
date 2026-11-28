@@ -776,6 +776,169 @@ async fn unreadable_configuration(release: PinnedTypeScript) {
     );
 }
 
+/// A malformed inherited config is new compiler evidence even when no sealed
+/// input changed. A prior clean publication must not hide its failure, and
+/// repairing it must restore actual checks before unchanged reuse resumes.
+#[tokio::test]
+async fn a_malformed_unindexed_configuration_cannot_republish_clean_diagnostics() {
+    const BASE: &str = "node_modules/fixture-base.json";
+    const VALID_BASE: &str = "{}";
+    const CLEAN_SOURCE: &str = "export const value: number = 1;\n";
+
+    for release in RELEASES {
+        let project = InstalledCompilerProject::installing(
+            release,
+            &[
+                (BASE, VALID_BASE),
+                (
+                    "tsconfig.json",
+                    r#"{"extends":"./node_modules/fixture-base.json","include":["src"]}"#,
+                ),
+                ("src/index.ts", CLEAN_SOURCE),
+            ],
+        );
+        project.log_compiler_runs();
+        let status = TypeScriptProducerStatusHandleV1::default();
+        let mut state = producer(&status);
+        let baseline = project.identity("generation.malformed.clean");
+        for (generation, checked, reused) in [
+            ("generation.malformed.clean", 1, 0),
+            ("generation.malformed.reused", 0, 1),
+        ] {
+            assert_eq!(
+                project.run(generation, &mut state).await,
+                CompilerProducerRunV1::Published {
+                    generation: project.identity(generation).generation_id().clone(),
+                    inserted: 0,
+                    unresolved: 0,
+                    checked,
+                    reused,
+                },
+                "{release:?}: establish a genuinely reusable clean result"
+            );
+            assert_eq!(project.checked().len(), checked);
+            assert!(project.findings(generation).await.is_empty());
+        }
+
+        // Omit the closing brace. Comments and trailing commas are valid
+        // JSONC. An empty base also leaves the effective options unchanged
+        // when a compiler's configuration report hides the syntax error.
+        std::fs::write(project.root.join(BASE), "{").unwrap();
+        assert_eq!(
+            project.identity("generation.malformed.clean"),
+            baseline,
+            "the malformed base must change no sealed input"
+        );
+        for generation in [
+            "generation.malformed.invalid",
+            "generation.malformed.still-invalid",
+        ] {
+            let run = project.run(generation, &mut state).await;
+            match &run {
+                CompilerProducerRunV1::CompilerFailed { reason } => {
+                    assert!(reason.contains("fixture-base.json"), "{release:?}: {run:?}");
+                }
+                CompilerProducerRunV1::NoResolvableDiagnostics { unresolved } => {
+                    assert!(
+                        unresolved.iter().any(|reason| reason.contains(BASE)),
+                        "{release:?}: the unsealed config diagnostic must remain visible: {run:?}"
+                    );
+                }
+                _ => {
+                    panic!("{release:?}: malformed config must not republish clean state: {run:?}")
+                }
+            }
+            assert!(
+                project.runs() > 0,
+                "{release:?}: query the installed compiler"
+            );
+            let identity = project.identity(generation);
+            assert_eq!(
+                status.current().unwrap().generation.as_ref(),
+                Some(identity.generation_id()),
+                "{release:?}: failure belongs to the current generation"
+            );
+            let availability = typescript_diagnostics_availability(
+                &project.root,
+                Some(Path::new("src/index.ts")),
+                &status,
+                Some(identity.generation_id()),
+            );
+            let TypeScriptDiagnosticsAvailabilityV1::Configured {
+                tsconfig,
+                check,
+                last_run,
+                ..
+            } = availability
+            else {
+                panic!("{release:?}: the failed owner must remain visible: {availability:?}");
+            };
+            assert_eq!(tsconfig, project.root.join("tsconfig.json"));
+            assert_eq!(last_run.as_ref(), Some(&run));
+            if matches!(run, CompilerProducerRunV1::CompilerFailed { .. }) {
+                assert!(matches!(
+                    check,
+                    Some(TypeScriptProjectCheckV1::Failed { .. })
+                ));
+            }
+            assert_eq!(project.runs(), 0, "{release:?}: reads never run a compiler");
+            assert!(project.findings(generation).await.is_empty());
+        }
+
+        std::fs::write(project.root.join(BASE), VALID_BASE).unwrap();
+        std::fs::write(
+            project.root.join("src/index.ts"),
+            "export const value: string = 1;\n",
+        )
+        .unwrap();
+        let generation = "generation.malformed.repaired";
+        assert_eq!(
+            project.run(generation, &mut state).await,
+            CompilerProducerRunV1::Published {
+                generation: project.identity(generation).generation_id().clone(),
+                inserted: 1,
+                unresolved: 0,
+                checked: 1,
+                reused: 0,
+            },
+            "{release:?}: recovery must check the changed source"
+        );
+        assert_eq!(project.checked(), ["tsconfig.json"]);
+        assert_eq!(
+            project.located_findings(generation).await,
+            [("src.index.ts".to_owned(), "TS2322".to_owned())]
+        );
+        assert_eq!(
+            owner(&project, &status, "src/index.ts"),
+            Some((
+                "tsconfig.json".to_owned(),
+                Some(TypeScriptProjectCheckV1::Checked)
+            ))
+        );
+        assert_eq!(project.runs(), 0);
+
+        std::fs::write(project.root.join("src/index.ts"), CLEAN_SOURCE).unwrap();
+        for (generation, checked, reused) in [
+            ("generation.malformed.clean-again", 1, 0),
+            ("generation.malformed.reused-again", 0, 1),
+        ] {
+            assert_eq!(
+                project.run(generation, &mut state).await,
+                CompilerProducerRunV1::Published {
+                    generation: project.identity(generation).generation_id().clone(),
+                    inserted: 0,
+                    unresolved: 0,
+                    checked,
+                    reused,
+                },
+                "{release:?}: a repaired program returns to precise reuse"
+            );
+            assert_eq!(project.checked().len(), checked);
+            assert!(project.findings(generation).await.is_empty());
+        }
+    }
+}
+
 /// Preparation cost and incremental reuse, matched across both compiler
 /// lines. Preparation is the generation that lists the program and checks
 /// it; reuse is the generation after it that changed nothing and so lists the
