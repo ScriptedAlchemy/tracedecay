@@ -2127,9 +2127,11 @@ mod tests {
     use super::{MaintenanceCoordinator, NativeTask, run_resident_memory_sampler_loop};
     use crate::daemon::branch_admin::{StoreAdministration, StoreWriterClass, WriterScope};
     #[cfg(unix)]
-    use tracedecay_code_index_retention::code_index_generations::code_generation_graph_replay_release_page;
-    #[cfg(unix)]
     use tracedecay_code_index_retention::code_index_generations::fixture::write_generation_store_fixture;
+    #[cfg(unix)]
+    use tracedecay_code_index_retention::code_index_generations::{
+        CodeGenerationGraphReplayReleaseV1, code_generation_graph_replay_release_page,
+    };
     #[cfg(unix)]
     use tracedecay_maintenance::telemetry::GraphStagingReleaseProgressV1;
     use tracedecay_maintenance::telemetry::StoreTelemetrySamplingRegistry;
@@ -2240,11 +2242,11 @@ mod tests {
             super::code_index_store_root(&graph_a.store_layout().data_root, graph_a.project_root());
         write_generation_store_fixture(&store_a, 1);
         record_finalized_projection_tombstone(graph_a.db(), 1, "projection.a1").await;
-        assert!(
+        assert_eq!(
             code_generation_graph_replay_release_page(&store_a, None)
                 .expect("A release queue")
-                .releases
-                .is_empty()
+                .releases,
+            [] as [CodeGenerationGraphReplayReleaseV1; 0],
         );
 
         let coordinator = MaintenanceCoordinator {
@@ -2310,11 +2312,11 @@ mod tests {
             )
             .await;
         }
-        assert!(
+        assert_eq!(
             code_generation_graph_replay_release_page(&store_b, None)
                 .expect("B release queue")
-                .releases
-                .is_empty()
+                .releases,
+            [] as [CodeGenerationGraphReplayReleaseV1; 0],
         );
         let handles = profile_root.join(super::RESPONSE_HANDLES_DIRECTORY);
         std::fs::create_dir_all(&handles).expect("retired profile handle cache");
