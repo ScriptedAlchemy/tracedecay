@@ -2123,10 +2123,185 @@ mod tests {
 
     use super::{MaintenanceCoordinator, NativeTask, run_resident_memory_sampler_loop};
     use crate::daemon::branch_admin::{StoreAdministration, StoreWriterClass, WriterScope};
+    use tracedecay_code_index_retention::code_index_generations::code_generation_graph_replay_release_page;
+    use tracedecay_code_index_retention::code_index_generations::fixture::write_generation_store_fixture;
+    use tracedecay_code_index_runtime::code_index_scheduler::CodeIndexSchedulerRegistryV1;
     use tracedecay_maintenance::telemetry::StoreTelemetrySamplingRegistry;
     use tracedecay_maintenance::tick::{MaintenanceContinuation, MaintenanceTickOutcome};
     use tracedecay_runtime_core::cancellation::CancellationToken;
     use tracedecay_runtime_core::native_runtime;
+    use tracedecay_runtime_core::resident_memory::{
+        DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1, ProcessResidentMemoryV1,
+    };
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sealed_staging_traversal_continues_without_code_generation_releases() {
+        let temporary = tempfile::tempdir().expect("fixture root");
+        let root = temporary
+            .path()
+            .canonicalize()
+            .expect("canonical fixture root");
+        let profile_root = root.join("profile");
+        let project_root = root.join("project");
+        std::fs::create_dir_all(&project_root).expect("project root");
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&project_root)
+                .status()
+                .expect("initialize fixture repository")
+                .success()
+        );
+        let project_id = tracedecay_domain::ProjectId::new("project.staging-traversal")
+            .expect("project identity");
+        tracedecay_runtime_core::storage::pin_fixture_repository_identity(
+            &project_root,
+            project_id.as_str(),
+        )
+        .expect("enroll fixture repository");
+        let identity = tracedecay_daemon_identity::profile_identity::load_or_create(&profile_root)
+            .expect("profile identity");
+        let _scope = tracedecay_runtime_core::db::enter_daemon_database_scope(
+            &profile_root,
+            1,
+            "sealed staging traversal fixture",
+        )
+        .expect("fixture daemon authority");
+        let registry = Arc::new(
+            tracedecay_store_runtime::DaemonSessionRuntimeRegistryV1::open(identity)
+                .await
+                .expect("store runtime"),
+        );
+        let graph = registry
+            .project_memory(project_id.clone(), [project_root.clone()])
+            .await
+            .expect("project graph database");
+        let profile = registry.profile_database().await.expect("profile database");
+        let layout = tracedecay_runtime_core::storage::profile_sharded_layout(
+            &project_root,
+            &profile_root,
+            project_id.as_str(),
+        )
+        .expect("project store layout");
+        let store_root = super::code_index_store_root(&layout.data_root, &project_root);
+        write_generation_store_fixture(&store_root, 1);
+        assert!(
+            code_generation_graph_replay_release_page(&store_root, None)
+                .expect("release queue")
+                .releases
+                .is_empty()
+        );
+
+        // Finalized tombstones remain in the real projection inventory after
+        // their payloads are gone. With no release queue, the maintenance
+        // continuation must derive from the staging traversal alone.
+        let shard = serde_json::to_string(&graph.registered_binding().shard_id)
+            .expect("serialize shard identity");
+        let digest = format!("sha256:{}", "0".repeat(64));
+        let projections = [
+            "projection.a",
+            "projection.b",
+            "projection.c",
+            "projection.d",
+        ];
+        for (sequence, projection) in projections.iter().enumerate() {
+            graph
+                .execute_write(
+                    "record finalized projection retirement",
+                    "INSERT INTO graph_publication_replay_tombstones_v1
+                     (replay_sequence, shard_id, namespace, projection, generation,
+                      idempotency_key, input_digest, dependency_generation_closure_digest,
+                      direct_dependency_bytes, expected_recovered_digest,
+                      canonical_replay_source_digest)
+                     VALUES (?1, ?2, 'project', ?3, 'generation.retired',
+                             'publication.retired', ?4, ?4, 2, ?4, ?4)",
+                    (
+                        i64::try_from(sequence + 1).unwrap(),
+                        shard.as_str(),
+                        *projection,
+                        digest.as_str(),
+                    ),
+                )
+                .await
+                .expect("durable projection tombstone");
+        }
+        let lease = tracedecay_maintenance::lease::ProjectStoreMaintenanceLeaseV1::new(
+            project_root.clone(),
+            layout,
+            graph.as_ref().clone(),
+            Arc::clone(&registry),
+            profile,
+        );
+        let schedulers =
+            CodeIndexSchedulerRegistryV1::with_resident_memory_and_progress_producer_incarnation(
+                1,
+                Arc::new(ProcessResidentMemoryV1::new(
+                    DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1,
+                )),
+                1,
+            );
+        let observations = StoreTelemetrySamplingRegistry::default();
+        let cancellation = CancellationToken::new();
+        for projection in projections {
+            let outcome = super::run_project_generation_maintenance(
+                &lease,
+                &schedulers,
+                &observations,
+                &cancellation,
+                None,
+                Some(MaintenanceContinuation::StoreRetention),
+            )
+            .await;
+            assert_eq!(
+                outcome,
+                MaintenanceTickOutcome::Continue(MaintenanceContinuation::StoreRetention),
+                "an empty release queue must not park remaining graph projections",
+            );
+            assert_eq!(
+                observations
+                    .graph_staging_release_cursor(&project_root)
+                    .expect("staging traversal continuation")
+                    .projection
+                    .as_str(),
+                projection,
+                "each short-cadence tick must advance exactly one projection",
+            );
+        }
+        assert_eq!(
+            super::run_project_generation_maintenance(
+                &lease,
+                &schedulers,
+                &observations,
+                &cancellation,
+                None,
+                Some(MaintenanceContinuation::StoreRetention),
+            )
+            .await,
+            MaintenanceTickOutcome::Complete,
+            "the exhausted page must end the continuation instead of spinning",
+        );
+        assert!(
+            observations
+                .graph_staging_release_cursor(&project_root)
+                .is_none()
+        );
+        drop(lease);
+        drop(graph);
+        registry
+            .shutdown_memory_graph_reconciliation_tasks()
+            .await
+            .expect("join graph reconciliation");
+        registry
+            .shutdown_terminal_tasks()
+            .await
+            .expect("join store runtime tasks");
+        registry
+            .close_retained_graph_runtimes_for_shutdown(
+                std::time::Instant::now() + tracedecay_runtime_core::DAEMON_TASK_ABORT_DEADLINE,
+            )
+            .await
+            .expect("close fixture stores");
+    }
 
     #[test]
     fn profile_session_policy_changes_take_effect_after_owner_restart() {
