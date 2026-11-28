@@ -1581,6 +1581,9 @@ impl MaintenanceCoordinator {
                 .filter_map(|index| work[*index].1.database_path().map(Path::to_path_buf)),
         );
         let maintenance_observations = administration.store_telemetry_sampling();
+        if continuation.is_none() {
+            maintenance_observations.begin_graph_staging_release_journey();
+        }
         let active_maintenance_projects = project_graphs
             .iter()
             .map(|graph| graph.project_root.clone())
@@ -2123,184 +2126,278 @@ mod tests {
 
     use super::{MaintenanceCoordinator, NativeTask, run_resident_memory_sampler_loop};
     use crate::daemon::branch_admin::{StoreAdministration, StoreWriterClass, WriterScope};
+    #[cfg(unix)]
     use tracedecay_code_index_retention::code_index_generations::code_generation_graph_replay_release_page;
+    #[cfg(unix)]
     use tracedecay_code_index_retention::code_index_generations::fixture::write_generation_store_fixture;
-    use tracedecay_code_index_runtime::code_index_scheduler::CodeIndexSchedulerRegistryV1;
+    #[cfg(unix)]
+    use tracedecay_maintenance::telemetry::GraphStagingReleaseProgressV1;
     use tracedecay_maintenance::telemetry::StoreTelemetrySamplingRegistry;
     use tracedecay_maintenance::tick::{MaintenanceContinuation, MaintenanceTickOutcome};
     use tracedecay_runtime_core::cancellation::CancellationToken;
     use tracedecay_runtime_core::native_runtime;
-    use tracedecay_runtime_core::resident_memory::{
-        DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1, ProcessResidentMemoryV1,
-    };
 
+    #[cfg(unix)]
+    async fn mount_staging_project(
+        administration: &StoreAdministration,
+        handshake: &tracedecay_daemon_protocol::DaemonHandshake,
+    ) -> Arc<crate::mcp::McpServer> {
+        // Open through the registered daemon authority, then use the existing
+        // direct server fixture so background indexing cannot replace the
+        // retention fixture's active generation or create extra projections.
+        let graph = crate::daemon::project_open_handshake::open_project_for_handshake(
+            handshake.project_path.as_deref().expect("project root"),
+            handshake,
+            administration,
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("open registered project graph");
+        let key = crate::daemon::project_open_admission::ProjectServerKey::from_open_project(
+            &graph, handshake,
+        )
+        .expect("registered project key");
+        let context = crate::mcp::server::McpServerConstructionContext::direct(graph, None)
+            .with_startup_catch_up_enabled(false);
+        let server = crate::mcp::McpServer::new_with_context(context).await;
+        administration
+            .project_servers()
+            .lock()
+            .await
+            .insert(key, Arc::clone(&server));
+        server
+    }
+
+    #[cfg(unix)]
+    async fn record_finalized_projection_tombstone(
+        database: &tracedecay_runtime_core::db::Database,
+        sequence: i64,
+        projection: &str,
+    ) {
+        // Finalized tombstones remain in the real projection inventory after
+        // their payloads are gone. They exercise scheduling independently of
+        // sealed-byte reclamation and the code-generation release queue.
+        let shard = serde_json::to_string(&database.registered_binding().shard_id)
+            .expect("serialize shard identity");
+        let digest = format!("sha256:{}", "0".repeat(64));
+        database
+            .execute_write(
+                "record finalized projection retirement",
+                "INSERT INTO graph_publication_replay_tombstones_v1
+                 (replay_sequence, shard_id, namespace, projection, generation,
+                  idempotency_key, input_digest, dependency_generation_closure_digest,
+                  direct_dependency_bytes, expected_recovered_digest,
+                  canonical_replay_source_digest)
+                 VALUES (?1, ?2, 'project', ?3, 'generation.retired',
+                         'publication.retired', ?4, ?4, 2, ?4, ?4)",
+                (sequence, shard.as_str(), projection, digest.as_str()),
+            )
+            .await
+            .expect("durable projection tombstone");
+    }
+
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn sealed_staging_traversal_continues_without_code_generation_releases() {
+    async fn staggered_staging_sweeps_finish_and_reopen_on_the_next_full_tick() {
         let temporary = tempfile::tempdir().expect("fixture root");
         let root = temporary
             .path()
             .canonicalize()
             .expect("canonical fixture root");
         let profile_root = root.join("profile");
-        let project_root = root.join("project");
-        std::fs::create_dir_all(&project_root).expect("project root");
-        assert!(
-            std::process::Command::new("git")
-                .args(["init", "-q"])
-                .current_dir(&project_root)
-                .status()
-                .expect("initialize fixture repository")
-                .success()
-        );
-        let project_id = tracedecay_domain::ProjectId::new("project.staging-traversal")
-            .expect("project identity");
-        tracedecay_runtime_core::storage::pin_fixture_repository_identity(
-            &project_root,
-            project_id.as_str(),
-        )
-        .expect("enroll fixture repository");
-        let identity = tracedecay_daemon_identity::profile_identity::load_or_create(&profile_root)
-            .expect("profile identity");
-        let _scope = tracedecay_runtime_core::db::enter_daemon_database_scope(
+        let project_a = root.join("project-a");
+        let project_b = root.join("project-b");
+        let client_identity = tracedecay_daemon_protocol::DaemonClientIdentity {
+            global_db_path: profile_root.join("global.db"),
+            profile_root: profile_root.clone(),
+        };
+        for project in [&project_a, &project_b] {
+            std::fs::create_dir_all(project).expect("project root");
+            crate::test_support::git::git(project, &["init", "--quiet", "--initial-branch=main"]);
+            crate::daemon::tests::initialize_test_project(project, &client_identity).await;
+        }
+        let _scope = crate::daemon::tests::enter_test_daemon_database_scope(
             &profile_root,
-            1,
-            "sealed staging traversal fixture",
-        )
-        .expect("fixture daemon authority");
-        let registry = Arc::new(
-            tracedecay_store_runtime::DaemonSessionRuntimeRegistryV1::open(identity)
-                .await
-                .expect("store runtime"),
+            "staggered staging traversal",
         );
-        let graph = registry
-            .project_memory(project_id.clone(), [project_root.clone()])
+        let engine = crate::daemon::tests::test_daemon_engine_for_profile(&profile_root);
+        let administration = &engine.store_administration;
+        let profile_database = administration
+            .registered_profile_database()
             .await
-            .expect("project graph database");
-        let profile = registry.profile_database().await.expect("profile database");
-        let layout = tracedecay_runtime_core::storage::profile_sharded_layout(
-            &project_root,
-            &profile_root,
-            project_id.as_str(),
+            .expect("profile database");
+        let server_a = mount_staging_project(
+            administration,
+            &tracedecay_daemon_protocol::DaemonHandshake {
+                project_path: Some(project_a.clone()),
+                client_identity: client_identity.clone(),
+                ..crate::daemon::tests::test_handshake_defaults()
+            },
         )
-        .expect("project store layout");
-        let store_root = super::code_index_store_root(&layout.data_root, &project_root);
-        write_generation_store_fixture(&store_root, 1);
+        .await;
+        let graph_a = server_a.cg_snapshot().await;
+        let store_a =
+            super::code_index_store_root(&graph_a.store_layout().data_root, graph_a.project_root());
+        write_generation_store_fixture(&store_a, 1);
+        record_finalized_projection_tombstone(graph_a.db(), 1, "projection.a1").await;
         assert!(
-            code_generation_graph_replay_release_page(&store_root, None)
-                .expect("release queue")
+            code_generation_graph_replay_release_page(&store_a, None)
+                .expect("A release queue")
                 .releases
                 .is_empty()
         );
 
-        // Finalized tombstones remain in the real projection inventory after
-        // their payloads are gone. With no release queue, the maintenance
-        // continuation must derive from the staging traversal alone.
-        let shard = serde_json::to_string(&graph.registered_binding().shard_id)
-            .expect("serialize shard identity");
-        let digest = format!("sha256:{}", "0".repeat(64));
-        let projections = [
-            "projection.a",
-            "projection.b",
-            "projection.c",
-            "projection.d",
-        ];
-        for (sequence, projection) in projections.iter().enumerate() {
-            graph
-                .execute_write(
-                    "record finalized projection retirement",
-                    "INSERT INTO graph_publication_replay_tombstones_v1
-                     (replay_sequence, shard_id, namespace, projection, generation,
-                      idempotency_key, input_digest, dependency_generation_closure_digest,
-                      direct_dependency_bytes, expected_recovered_digest,
-                      canonical_replay_source_digest)
-                     VALUES (?1, ?2, 'project', ?3, 'generation.retired',
-                             'publication.retired', ?4, ?4, 2, ?4, ?4)",
-                    (
-                        i64::try_from(sequence + 1).unwrap(),
-                        shard.as_str(),
-                        *projection,
-                        digest.as_str(),
-                    ),
-                )
-                .await
-                .expect("durable projection tombstone");
-        }
-        let lease = tracedecay_maintenance::lease::ProjectStoreMaintenanceLeaseV1::new(
-            project_root.clone(),
-            layout,
-            graph.as_ref().clone(),
-            Arc::clone(&registry),
-            profile,
+        let coordinator = MaintenanceCoordinator {
+            background_cpu: Some(Arc::new(
+                tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1::new(
+                    std::num::NonZeroUsize::MIN,
+                ),
+            )),
+            ..MaintenanceCoordinator::default()
+        };
+        let mut retention = tracedecay_configuration::RetentionConfig::default();
+        retention.session_lcm.enabled = false;
+        retention.observation.enabled = true;
+        retention.compaction = None;
+        retention.orphan_store_gc_days = None;
+        let branch_gc = super::BranchStoreGcCadenceV1 { branch_gc_days: 30 };
+        let observations = administration.store_telemetry_sampling();
+        let tick = |continuation| {
+            coordinator.run_tick(
+                &profile_root,
+                &profile_database,
+                administration,
+                &engine.invocation.code_index_schedulers,
+                &retention,
+                branch_gc,
+                continuation,
+                MaintenanceTickOutcome::Complete,
+            )
+        };
+        let first = tick(None).await;
+        assert_eq!(
+            first,
+            MaintenanceTickOutcome::Continue(MaintenanceContinuation::StoreRetention)
         );
-        let schedulers =
-            CodeIndexSchedulerRegistryV1::with_resident_memory_and_progress_producer_incarnation(
-                1,
-                Arc::new(ProcessResidentMemoryV1::new(
-                    DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1,
-                )),
-                1,
-            );
-        let observations = StoreTelemetrySamplingRegistry::default();
-        let cancellation = CancellationToken::new();
-        for projection in projections {
-            let outcome = super::run_project_generation_maintenance(
-                &lease,
-                &schedulers,
-                &observations,
-                &cancellation,
-                None,
-                Some(MaintenanceContinuation::StoreRetention),
+        let GraphStagingReleaseProgressV1::Pending(Some(cursor)) =
+            observations.graph_staging_release_progress(graph_a.project_root())
+        else {
+            panic!("A must retain its first projection cursor");
+        };
+        assert_eq!(cursor.projection.as_str(), "projection.a1");
+
+        // B joins one tick later. With one projection in A and three in B,
+        // restarting completed sweeps makes their empty pages alternate forever.
+        let server_b = mount_staging_project(
+            administration,
+            &tracedecay_daemon_protocol::DaemonHandshake {
+                project_path: Some(project_b.clone()),
+                client_identity,
+                ..crate::daemon::tests::test_handshake_defaults()
+            },
+        )
+        .await;
+        let graph_b = server_b.cg_snapshot().await;
+        let store_b =
+            super::code_index_store_root(&graph_b.store_layout().data_root, graph_b.project_root());
+        write_generation_store_fixture(&store_b, 1);
+        let b_projections = ["projection.b1", "projection.b2", "projection.b3"];
+        for (index, projection) in b_projections.iter().enumerate() {
+            record_finalized_projection_tombstone(
+                graph_b.db(),
+                i64::try_from(index + 1).unwrap(),
+                projection,
             )
             .await;
+        }
+        assert!(
+            code_generation_graph_replay_release_page(&store_b, None)
+                .expect("B release queue")
+                .releases
+                .is_empty()
+        );
+        let handles = profile_root.join(super::RESPONSE_HANDLES_DIRECTORY);
+        std::fs::create_dir_all(&handles).expect("retired profile handle cache");
+        std::fs::write(handles.join("rh_000000000000000000000000.json"), b"{}")
+            .expect("retired profile handle record");
+        for projection in b_projections {
             assert_eq!(
-                outcome,
-                MaintenanceTickOutcome::Continue(MaintenanceContinuation::StoreRetention),
-                "an empty release queue must not park remaining graph projections",
+                tick(Some(MaintenanceContinuation::StoreRetention)).await,
+                MaintenanceTickOutcome::Continue(MaintenanceContinuation::StoreRetention)
             );
             assert_eq!(
-                observations
-                    .graph_staging_release_cursor(&project_root)
-                    .expect("staging traversal continuation")
-                    .projection
-                    .as_str(),
+                observations.graph_staging_release_progress(graph_a.project_root()),
+                GraphStagingReleaseProgressV1::Complete,
+                "A must stay exhausted while B finishes its traversal"
+            );
+            let GraphStagingReleaseProgressV1::Pending(Some(cursor)) =
+                observations.graph_staging_release_progress(graph_b.project_root())
+            else {
+                panic!("B must retain its projection cursor");
+            };
+            assert_eq!(
+                cursor.projection.as_str(),
                 projection,
-                "each short-cadence tick must advance exactly one projection",
+                "each tick visits exactly one B projection"
+            );
+            assert!(
+                handles.exists(),
+                "continuations defer the independent profile sweep"
             );
         }
+        let exhausted = tick(Some(MaintenanceContinuation::StoreRetention)).await;
         assert_eq!(
-            super::run_project_generation_maintenance(
-                &lease,
-                &schedulers,
-                &observations,
-                &cancellation,
-                None,
-                Some(MaintenanceContinuation::StoreRetention),
-            )
-            .await,
+            exhausted,
             MaintenanceTickOutcome::Complete,
-            "the exhausted page must end the continuation instead of spinning",
+            "the global journey must leave continuation mode"
+        );
+        assert_eq!(
+            observations.graph_staging_release_progress(graph_b.project_root()),
+            GraphStagingReleaseProgressV1::Complete
+        );
+
+        record_finalized_projection_tombstone(graph_a.db(), 2, "projection.a2").await;
+        let next = tick(exhausted.continuation()).await;
+        assert_eq!(
+            next,
+            MaintenanceTickOutcome::Continue(MaintenanceContinuation::StoreRetention),
+            "a fresh full tick reopens exhausted traversals"
         );
         assert!(
-            observations
-                .graph_staging_release_cursor(&project_root)
-                .is_none()
+            !handles.exists(),
+            "the next full tick resumes profile cleanup"
         );
-        drop(lease);
-        drop(graph);
-        registry
-            .shutdown_memory_graph_reconciliation_tasks()
-            .await
-            .expect("join graph reconciliation");
-        registry
-            .shutdown_terminal_tasks()
-            .await
-            .expect("join store runtime tasks");
-        registry
-            .close_retained_graph_runtimes_for_shutdown(
-                std::time::Instant::now() + tracedecay_runtime_core::DAEMON_TASK_ABORT_DEADLINE,
-            )
-            .await
-            .expect("close fixture stores");
+        let next = tick(next.continuation()).await;
+        assert_eq!(
+            next,
+            MaintenanceTickOutcome::Continue(MaintenanceContinuation::StoreRetention)
+        );
+        let GraphStagingReleaseProgressV1::Pending(Some(cursor)) =
+            observations.graph_staging_release_progress(graph_a.project_root())
+        else {
+            panic!("new projection must be visited in the next journey");
+        };
+        assert_eq!(cursor.projection.as_str(), "projection.a2");
+        for expected in [
+            MaintenanceTickOutcome::Continue(MaintenanceContinuation::StoreRetention),
+            MaintenanceTickOutcome::Complete,
+        ] {
+            assert_eq!(
+                tick(Some(MaintenanceContinuation::StoreRetention)).await,
+                expected
+            );
+        }
+        coordinator.shutdown().await;
+        drop((graph_a, graph_b, server_a, server_b, profile_database));
+        let shutdown = engine.shutdown_all().await;
+        assert!(
+            shutdown.project_servers.is_clean(),
+            "project servers must close cleanly: {shutdown:?}"
+        );
+        assert!(
+            shutdown.background.unfinished().is_empty(),
+            "store runtimes must close cleanly: {shutdown:?}"
+        );
     }
 
     #[test]

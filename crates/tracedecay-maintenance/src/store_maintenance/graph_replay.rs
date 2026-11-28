@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use crate::lease::ProjectStoreMaintenanceLeaseV1;
+use crate::telemetry::GraphStagingReleaseProgressV1;
 use tracedecay_code_index_retention::code_index_generations::{
     code_generation_graph_replay_release_page, complete_code_generation_graph_replay_release,
     try_acquire_code_generation_store_lock,
@@ -173,36 +174,40 @@ pub async fn reconcile_graph_replay_releases(
     if !observations.graph_replay_release_attempt_admitted(project_root) {
         return ReconcileOutcome::Deferred;
     }
-    let staging_cursor = observations.graph_staging_release_cursor(project_root);
-    let staging_release = lease
-        .store_runtime()
-        .release_one_sealed_generation_staging_rows(
-            project_id.clone(),
-            lease.graph_db(),
-            cancellation,
-            staging_cursor,
-        )
-        .await;
-    let staging_outcome = match staging_release {
-        Ok(continuation) => {
-            // The release visits one projection at a time. Only a later empty
-            // page proves traversal is exhausted; retain the short cadence
-            // while the cursor still names a visited projection.
-            let more_work = continuation.is_some();
-            observations.record_graph_staging_release_cursor(project_root, continuation);
-            if more_work {
-                ReconcileOutcome::MoreWork
-            } else {
-                ReconcileOutcome::Complete
+    let staging_outcome = match observations.graph_staging_release_progress(project_root) {
+        GraphStagingReleaseProgressV1::Complete => ReconcileOutcome::Complete,
+        GraphStagingReleaseProgressV1::Pending(staging_cursor) => {
+            let staging_release = lease
+                .store_runtime()
+                .release_one_sealed_generation_staging_rows(
+                    project_id.clone(),
+                    lease.graph_db(),
+                    cancellation,
+                    staging_cursor,
+                )
+                .await;
+            match staging_release {
+                Ok(continuation) => {
+                    // The release visits one projection at a time. Only a later empty
+                    // page proves traversal is exhausted; retain the short cadence
+                    // while the cursor still names a visited projection.
+                    let more_work = continuation.is_some();
+                    observations.record_graph_staging_release_cursor(project_root, continuation);
+                    if more_work {
+                        ReconcileOutcome::MoreWork
+                    } else {
+                        ReconcileOutcome::Complete
+                    }
+                }
+                Err(error) => {
+                    log_code_generation_retention_degraded_with_error(
+                        observations,
+                        "graph_staging_release_failed",
+                        &error,
+                    );
+                    ReconcileOutcome::Failed
+                }
             }
-        }
-        Err(error) => {
-            log_code_generation_retention_degraded_with_error(
-                observations,
-                "graph_staging_release_failed",
-                &error,
-            );
-            ReconcileOutcome::Failed
         }
     };
     // One bounded page per pass, resumed from the durable-queue cursor of the
