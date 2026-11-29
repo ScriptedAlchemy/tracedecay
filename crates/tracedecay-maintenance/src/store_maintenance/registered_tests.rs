@@ -138,7 +138,7 @@ struct ScopeWindowsFixture {
     schedulers: CodeIndexSchedulerRegistryV1,
     observations: StoreTelemetrySamplingRegistry,
     _runtime: RegisteredGlobalDbTestRuntime,
-    _temp: tempfile::TempDir,
+    temp: tempfile::TempDir,
 }
 
 impl ScopeWindowsFixture {
@@ -168,7 +168,7 @@ impl ScopeWindowsFixture {
             schedulers: unmounted_scheduler_registry(),
             observations: StoreTelemetrySamplingRegistry::default(),
             _runtime: runtime,
-            _temp: temp,
+            temp,
         }
     }
 
@@ -447,8 +447,8 @@ async fn registered_scope_first_failure_survives_another_project_window() {
     for index in 1..16 {
         let project_id = format!("proj_zsettled_{index:02}");
         let data_root =
-            profile_sharded_data_root(&fixture._temp.path().join("profile"), &project_id);
-        let checkout = fixture._temp.path().join(format!("settled-{index}"));
+            profile_sharded_data_root(&fixture.temp.path().join("profile"), &project_id);
+        let checkout = fixture.temp.path().join(format!("settled-{index}"));
         std::fs::create_dir_all(&data_root).expect("registered project shard");
         std::fs::create_dir_all(&checkout).expect("settled project root");
         stores.push(RegisteredProjectStoreV1 {
