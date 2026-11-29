@@ -663,10 +663,10 @@ fn decode_application_response(
 }
 
 /// Refuse a JSON exchange from its response head, before a transport reads
-/// a body it would discard: authentication failures and non-JSON media are
-/// decided by the head alone, so an endless refused body is never awaited.
+/// a body it would discard: redirects, authentication failures, and non-JSON
+/// media are decided by the head alone, so an endless refused body is never awaited.
 pub fn admit_json_head(status: u16, content_type: Option<&str>) -> Result<(), ClientError> {
-    let status = refuse_authentication(status)?;
+    let status = admit_response_status(status)?;
     if media_type(content_type) != Some("application/json") {
         return Err(protocol(status, "daemon response is not application/json"));
     }
@@ -727,7 +727,7 @@ pub fn stream_opening(
     status: u16,
     content_type: Option<&str>,
 ) -> Result<StreamOpening, ClientError> {
-    let status = refuse_authentication(status)?;
+    let status = admit_response_status(status)?;
     let success = StatusCode::from_u16(status).is_ok_and(|status| status.is_success());
     let media_type = media_type(content_type);
     if !success && media_type == Some("application/json") {
@@ -1166,11 +1166,14 @@ const fn cancellation_point_name(point: CancellationPoint) -> &'static str {
     }
 }
 
-fn refuse_authentication(status: u16) -> Result<u16, ClientError> {
-    if status == 401 || status == 403 {
-        Err(ClientError::Authentication(status))
-    } else {
-        Ok(status)
+fn admit_response_status(status: u16) -> Result<u16, ClientError> {
+    match status {
+        401 | 403 => Err(ClientError::Authentication(status)),
+        300..=399 => Err(protocol(
+            status,
+            "daemon endpoint returned a redirect; configure the mounted endpoint directly",
+        )),
+        _ => Ok(status),
     }
 }
 
@@ -1454,4 +1457,30 @@ fn is_bounded_opaque(value: &str, maximum: usize) -> bool {
         && value.trim() == value
         && value.len() <= maximum
         && !value.chars().any(char::is_control)
+}
+
+#[cfg(test)]
+mod response_head_tests {
+    use super::{admit_json_head, stream_opening};
+    use crate::client::ClientError;
+
+    #[test]
+    fn redirects_are_refused_before_body_admission() {
+        for status in [301, 302, 303, 307, 308] {
+            let json = admit_json_head(status, Some("application/json"));
+            let stream = stream_opening(status, Some("application/json"));
+            for outcome in [json, stream.map(|_| ())] {
+                assert!(
+                    matches!(
+                        outcome,
+                        Err(ClientError::Protocol {
+                            status: Some(received),
+                            ref message,
+                        }) if received == status && message.contains("redirect")
+                    ),
+                    "{outcome:?}"
+                );
+            }
+        }
+    }
 }

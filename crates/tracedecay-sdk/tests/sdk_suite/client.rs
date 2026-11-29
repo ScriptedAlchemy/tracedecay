@@ -1738,3 +1738,82 @@ fn shared_problem_detail_fixtures_are_the_canonical_derivation() {
         );
     }
 }
+
+#[test]
+fn application_redirects_preserve_the_admitted_endpoint() {
+    for (status, surface, same_origin) in [
+        (307, "operation", false),
+        (308, "cancel", false),
+        (302, "stream", false),
+        (307, "operation", true),
+    ] {
+        let source = TcpListener::bind("127.0.0.1:0").unwrap();
+        let destination = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base_url = format!("http://{}", source.local_addr().unwrap());
+        let location = if same_origin {
+            "/relocated".to_owned()
+        } else {
+            format!("http://{}/relocated", destination.local_addr().unwrap())
+        };
+        let (release, held) = std::sync::mpsc::channel();
+        let server = thread::spawn(move || {
+            let (mut socket, _) = source.accept().unwrap();
+            socket
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            socket
+                .set_write_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let received = request(&mut socket);
+            write!(
+                socket,
+                "HTTP/1.1 {status} Redirect\r\nLocation: {location}\r\nContent-Type: application/json\r\nContent-Length: 1000\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            // Keep the body unfinished until the client refuses its head.
+            let _ = held.recv_timeout(std::time::Duration::from_secs(5));
+            (source, received)
+        });
+        let client = Client::builder(ConnectionMode::local(&base_url, "project.sdk", "sdk-token"))
+            .timeout(std::time::Duration::from_secs(2))
+            .build()
+            .unwrap();
+        let outcome = match surface {
+            "operation" => client
+                .execute::<WorkflowListDefinitions>(&serde_json::from_value(json!({})).unwrap())
+                .map(|_| ()),
+            "cancel" => client.cancel_operation("request.operation").map(|_| ()),
+            "stream" => client
+                .stream_operation(
+                    "request.operation",
+                    StreamOptions {
+                        max_reconnects: 2,
+                        ..StreamOptions::default()
+                    },
+                )
+                .map(|_| ()),
+            _ => unreachable!(),
+        };
+        let _ = release.send(());
+        let (source, received) = server.join().unwrap();
+        assert!(received.contains("authorization: Bearer sdk-token"));
+        for listener in [source, destination] {
+            listener.set_nonblocking(true).unwrap();
+            match listener.accept() {
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                Ok(_) => panic!("{surface} sent a redirected request"),
+                Err(error) => panic!("redirect observer failed: {error}"),
+            }
+        }
+        assert!(
+            matches!(
+                outcome,
+                Err(ClientError::Protocol {
+                    status: Some(received),
+                    ref message,
+                }) if received == status && message.contains("redirect")
+            ),
+            "{surface}: {outcome:?}"
+        );
+    }
+}

@@ -126,7 +126,10 @@ impl ClientBuilder {
 
     pub fn build(self) -> Result<Client, ClientError> {
         let endpoint = Endpoint::new(&self.mode, self.origin.as_deref())?;
-        let mut builder = HttpClient::builder().timeout(self.timeout);
+        // A redirect cannot grant another route the admitted request or credential.
+        let mut builder = HttpClient::builder()
+            .timeout(self.timeout)
+            .redirect(reqwest::redirect::Policy::none());
         if endpoint.is_local() {
             // Ambient proxies must never receive local daemon credentials.
             builder = builder.no_proxy();
