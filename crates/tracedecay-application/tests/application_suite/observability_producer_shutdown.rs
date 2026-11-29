@@ -913,6 +913,15 @@ fn owner_envelope(scope: &str, id: u64) -> ObservabilityEnvelopeV1 {
 #[tokio::test]
 async fn shutdown_drains_every_offered_owner_fact() {
     let _trace = tracedecay_runtime_core::logging::FormattedTracingCapture::start_with_stderr();
+    tracing::trace!(
+        runtime_workers = ?tokio::runtime::Handle::try_current()
+            .ok()
+            .map(|runtime| runtime.metrics().num_workers()),
+        available_parallelism = ?std::thread::available_parallelism()
+            .ok()
+            .map(std::num::NonZeroUsize::get),
+        "observability shutdown fixture runtime capacity"
+    );
     const OWNERS: u64 = 512;
     let (_project, runtime) = runtime().await;
     let db = runtime.project_database_arc().expect("project database");

@@ -846,7 +846,15 @@ mod published_artifact_ceiling {
             name = "global_db.workflow_fixture.initialize",
             level = "trace",
             skip_all,
-            fields(fixture = ?std::thread::current().name())
+            fields(
+                fixture = ?std::thread::current().name(),
+                runtime_workers = ?tokio::runtime::Handle::try_current()
+                    .ok()
+                    .map(|runtime| runtime.metrics().num_workers()),
+                available_parallelism = ?std::thread::available_parallelism()
+                    .ok()
+                    .map(std::num::NonZeroUsize::get)
+            )
         )]
         async fn create() -> Self {
             let directory = TempDir::new().unwrap();
