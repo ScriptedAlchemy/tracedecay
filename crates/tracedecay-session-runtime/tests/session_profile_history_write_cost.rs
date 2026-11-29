@@ -23,9 +23,10 @@
 //! whose `cwd` falls under a registered root belongs to that project's store.
 //! The corpus runs in an unregistered directory beside a registered one. It
 //! covers generated Codex JSONL import, not the incident's complete provider
-//! corpus or compressed inputs. A separate fresh-process regression checks
-//! that completed profile coverage survives restart and still admits appends;
-//! it does not model a restart midway through a mixed-provider import.
+//! corpus or compressed inputs. A separate fresh-process regression resumes a
+//! partially admitted rollout, verifies completed profile coverage across a
+//! second restart, and admits appends. It does not model the incident's full
+//! mixed-provider import or durable mid-directory discovery continuation.
 
 // The shared support module reads WAL frames through Unix file APIs.
 #![cfg(unix)]
@@ -33,6 +34,7 @@
 #[path = "support/session_store_read_cost.rs"]
 pub mod support;
 
+use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -43,9 +45,10 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::json;
 use support::DrainFixture;
 use tracedecay_contracts::ProfileIdentityReadPort;
-use tracedecay_domain::{BrainId, UserProfileId};
+use tracedecay_domain::{BrainId, ObservationScopeV1, ObservationSourceCursorV1, UserProfileId};
 use tracedecay_global_db::RegisteredGlobalDbLeaseV1;
 use tracedecay_global_db::tests::harness::{HostAdmissionTestRuntimeV1, writer_telemetry};
+use tracedecay_host_admission::session_ingest_authority::GlobalDbSessionIngestAuthority;
 use tracedecay_private_fs::RewriteWitness;
 use tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1;
 use tracedecay_runtime_core::config::ProfileRoot;
@@ -56,7 +59,13 @@ use tracedecay_session_runtime::session_temporal_refresh_scheduler::history::{
     ProfileSessionHistoricalIngestor, SessionHistoricalIngestOutcome, SessionHistoricalIngestor,
 };
 use tracedecay_sessions::admission::HostAdmissionScope;
-use tracedecay_sessions::runtime::hosts::codex::CodexDiscoveryHub;
+use tracedecay_sessions::observation::ObservationCancellation;
+use tracedecay_sessions::runtime::hosts::codex::{CodexDiscoveryHub, CodexSource};
+use tracedecay_sessions::runtime::ingest::test_support::{
+    default_ingest_pass_bounds, ingest_user_global_sources_for_provider_with_roots_bounded,
+};
+use tracedecay_sessions::runtime::source::TranscriptSource as _;
+use tracedecay_sessions::runtime::{SessionProvider, with_transcript_source_profile};
 
 /// Allow many bounded Codex units while keeping a stalled history import
 /// from looping forever.
@@ -588,18 +597,48 @@ struct CodexPassCounts {
     next_span: AtomicU64,
     passes: AtomicU64,
     offered_files: AtomicU64,
+    captured_frames: AtomicU64,
 }
 
 /// Count the existing production loop spans, including zero-byte re-offers.
 /// Store writes alone cannot distinguish those from a truly idle restart.
 struct CodexPassSubscriber(Arc<CodexPassCounts>);
 
+#[derive(Default)]
+struct JsonlCaptureEvent {
+    admission_batch: bool,
+    capturing: bool,
+    bytes_consumed: Option<u64>,
+    total_frames: u64,
+}
+
+impl tracing::field::Visit for JsonlCaptureEvent {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        match field.name() {
+            "event" => self.admission_batch = value == "transcript_admission_batch",
+            "phase" => self.capturing = value == "capturing",
+            _ => {}
+        }
+    }
+
+    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+        match field.name() {
+            "bytes_consumed" => self.bytes_consumed = Some(value),
+            "total_frames" => self.total_frames = value,
+            _ => {}
+        }
+    }
+
+    fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+}
+
 impl tracing::Subscriber for CodexPassSubscriber {
     fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-        matches!(
-            metadata.name(),
-            "sessions.ingest.user.codex" | "sessions.ingest.user.codex.convergence_check"
-        )
+        metadata.is_event()
+            || matches!(
+                metadata.name(),
+                "sessions.ingest.user.codex" | "sessions.ingest.user.codex.convergence_check"
+            )
     }
 
     fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
@@ -614,7 +653,17 @@ impl tracing::Subscriber for CodexPassSubscriber {
 
     fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
     fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-    fn event(&self, _: &tracing::Event<'_>) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut fields = JsonlCaptureEvent::default();
+        event.record(&mut fields);
+        // The batch-start event owns the byte extent. Progress events repeat
+        // total_frames, but report completed_frames instead of bytes_consumed.
+        if fields.admission_batch && fields.capturing && fields.bytes_consumed.is_some() {
+            self.0
+                .captured_frames
+                .fetch_add(fields.total_frames, Ordering::Relaxed);
+        }
+    }
     fn enter(&self, _: &tracing::span::Id) {}
     fn exit(&self, _: &tracing::span::Id) {}
 }
@@ -638,11 +687,48 @@ fn settle_rollout_tree(home: &Path) {
     }
 }
 
+fn committed_observations(store: &Path) -> BTreeMap<String, String> {
+    let connection =
+        rusqlite::Connection::open_with_flags(store, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    connection
+        .prepare("SELECT observation_id, observation_json FROM observations")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+fn committed_cursors(store: &Path) -> BTreeMap<String, ObservationSourceCursorV1> {
+    let connection =
+        rusqlite::Connection::open_with_flags(store, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    let mut cursors = BTreeMap::new();
+    for row in connection
+        .prepare("SELECT cursor_json FROM source_cursors")
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+    {
+        let cursor: ObservationSourceCursorV1 = serde_json::from_str(&row.unwrap()).unwrap();
+        assert_eq!(cursor.source().provider().as_str(), "codex");
+        assert_eq!(cursor.scope(), &ObservationScopeV1::Profile);
+        assert!(
+            cursors
+                .insert(cursor.source().session_id().as_str().to_owned(), cursor)
+                .is_none(),
+            "each rollout must retain exactly one source cursor"
+        );
+    }
+    cursors
+}
+
 /// Each phase runs in a new process over the same registered profile store.
 /// A replacement ingestor in this process would inherit the startup cooldown
 /// and could report success without checking durable coverage at all.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn profile_codex_restart_skips_unchanged_rollouts_and_admits_appends() {
+async fn profile_codex_restart_resumes_partial_import_and_skips_completed_rollouts() {
     const ROOT: &str = "TRACEDECAY_PROFILE_RESTART_TEST_ROOT";
     const PHASE: &str = "TRACEDECAY_PROFILE_RESTART_TEST_PHASE";
     const ROLLOUTS: usize = 8;
@@ -663,32 +749,106 @@ async fn profile_codex_restart_skips_unchanged_rollouts_and_admits_appends() {
             .registered_database_lease(HostAdmissionScope::Profile)
             .unwrap();
         let registry = runtime.profile_registry_lease();
-        if phase == "import" {
+        if phase == "partial" {
             register_project_root(&registry, &root.join("registered-project")).await;
         }
         let cpu = Arc::new(ProcessBackgroundCpuV1::new(
             std::num::NonZeroUsize::new(4).unwrap(),
         ));
-        let ingestor = ingestor(
-            &profile_root,
-            &database,
-            &registry,
-            &home,
-            &mounted_hub(&cpu),
-            &cpu,
-        );
+        let hub = mounted_hub(&cpu);
         let store = profile_root.join("user-sessions.db");
+        if phase == "partial" {
+            // Exercise the existing bounded provider entry point so this
+            // process exits after committing only a prefix of one rollout.
+            // No production budget or cursor is changed by the fixture.
+            let rollouts = CodexSource::with_home(&home).transcript_paths(&root);
+            let first_rollout = std::fs::read(rollouts.first().unwrap()).unwrap();
+            // The reader finishes a valid record across a nominal byte cap.
+            // Align the grant to a record boundary in the generated rollouts;
+            // discovery need not emit them in the same directory order.
+            let partial_bytes = first_rollout
+                .iter()
+                .enumerate()
+                .find_map(|(offset, byte)| {
+                    (offset + 1 >= 64 * 1024 && *byte == b'\n').then_some(offset + 1)
+                })
+                .unwrap();
+            assert!(
+                rollouts.iter().all(|path| {
+                    let rollout = std::fs::read(path).unwrap();
+                    partial_bytes < rollout.len() && rollout[partial_bytes - 1] == b'\n'
+                }),
+                "every rollout must share the complete partial-byte boundary"
+            );
+            let mut bounds = default_ingest_pass_bounds();
+            bounds.bytes_per_unit = u64::try_from(partial_bytes).unwrap();
+            bounds.bytes_per_pass = bounds.bytes_per_unit;
+            let authority = GlobalDbSessionIngestAuthority::new(database.clone())
+                .with_background_cpu(Arc::clone(&cpu));
+            let shard = &database.binding().shard_id;
+            let pass = with_transcript_source_profile(
+                ProfileRoot::under_home(&home),
+                ingest_user_global_sources_for_provider_with_roots_bounded(
+                    (&shard.brain_id, &shard.profile_id, &authority),
+                    &profile_root,
+                    Some(SessionProvider::Codex),
+                    registry.try_list_project_paths().await.unwrap(),
+                    bounds,
+                    &ObservationCancellation::default(),
+                ),
+            )
+            .await;
+            assert_eq!(pass.failures.len(), 1, "partial import failed: {pass:?}");
+            assert_eq!(pass.failures[0].reason_code, "ingest_pass_backpressured");
+            assert!(pass.failures[0].retryable);
+            assert!(!pass.coverage.is_complete());
+            assert!(pass.byte_bounds_enforced);
+            let partial = census(&store);
+            assert!(
+                partial.observations > 0
+                    && partial.observations < (2 * MESSAGES_PER_ROLLOUT + 1) as u64,
+                "the first process must commit a strict prefix of one rollout"
+            );
+            assert_eq!(partial.source_mutations, partial.observations);
+            assert_eq!(partial.projected_objects, partial.observations);
+            assert_eq!(partial.unprojected_mutations, 0);
+            assert_eq!(partial.pending_projections, 0);
+            assert_eq!(
+                counts.captured_frames.load(Ordering::Relaxed),
+                partial.observations,
+                "the bounded pass must capture only its committed prefix"
+            );
+            let cursors = committed_cursors(&store);
+            assert_eq!(cursors.len(), 1);
+            assert!(cursors.values().all(|cursor| cursor.position() > 0));
+            assert!(counts.passes.load(Ordering::Relaxed) > 0);
+            return;
+        }
+        let retained_observations = committed_observations(&store);
+        let retained_count = u64::try_from(retained_observations.len()).unwrap();
+        let retained_cursors = committed_cursors(&store);
+        if phase == "resume" {
+            assert!(
+                !retained_observations.is_empty()
+                    && retained_observations.len() < 2 * MESSAGES_PER_ROLLOUT + 1,
+                "the second process must reopen the committed partial import"
+            );
+            assert_eq!(retained_cursors.len(), 1);
+        }
+        let ingestor = ingestor(&profile_root, &database, &registry, &home, &hub, &cpu);
         let (_, work) = run_to_completion(&ingestor, &database, &store).await;
         ingestor.cancel();
 
         let passes = counts.passes.load(Ordering::Relaxed);
         let offered = counts.offered_files.load(Ordering::Relaxed);
+        let captured = counts.captured_frames.load(Ordering::Relaxed);
         assert!(
             passes > 0,
             "the {phase} process must execute the Codex provider"
         );
         eprintln!(
-            "profile restart phase={phase} passes={passes} offered_files={offered} writer={work:?}"
+            "profile restart phase={phase} passes={passes} offered_files={offered} \
+             captured_frames={captured} writer={work:?}"
         );
         if phase == "restart" {
             assert_eq!(
@@ -700,7 +860,7 @@ async fn profile_codex_restart_skips_unchanged_rollouts_and_admits_appends() {
                 "an unchanged restart must commit nothing"
             );
         } else {
-            assert!(matches!(phase.as_str(), "import" | "append"));
+            assert!(matches!(phase.as_str(), "resume" | "append"));
             assert!(
                 offered > 0 && work.committed > 0,
                 "the {phase} process must admit real work"
@@ -709,11 +869,48 @@ async fn profile_codex_restart_skips_unchanged_rollouts_and_admits_appends() {
         let census = census(&store);
         let expected = u64::try_from(ROLLOUTS * (2 * MESSAGES_PER_ROLLOUT + 1)).unwrap()
             + u64::from(phase == "append");
+        assert_eq!(
+            captured,
+            expected - retained_count,
+            "the fresh process must capture only frames beyond its durable cursors"
+        );
         assert_eq!(census.observations, expected);
         assert_eq!(census.source_mutations, expected);
         assert_eq!(census.projected_objects, expected);
         assert_eq!(census.unprojected_mutations, 0);
         assert_eq!(census.pending_projections, 0);
+        let observations = committed_observations(&store);
+        for (id, retained) in retained_observations {
+            assert_eq!(
+                observations.get(&id),
+                Some(&retained),
+                "restart must preserve the exact previously committed observation"
+            );
+        }
+        let cursors = committed_cursors(&store);
+        assert_eq!(cursors.len(), ROLLOUTS);
+        for (session, retained) in retained_cursors {
+            let cursor = cursors.get(&session).unwrap();
+            assert!(cursor.checked_cmp(&retained).unwrap().is_ge());
+            assert_eq!(cursor.file_identity(), retained.file_identity());
+            if phase == "resume" {
+                assert!(cursor.position() > retained.position());
+            }
+        }
+        for index in 0..ROLLOUTS {
+            let day = index % 2;
+            let session = format!("019a0000-0000-7000-8000-{day:04}{index:08}");
+            let path = home.join(format!(
+                ".codex/sessions/2026/01/{:02}/rollout-2026-01-{:02}T00-00-00-{session}.jsonl",
+                day + 1,
+                day + 1
+            ));
+            assert_eq!(
+                cursors.get(&session).unwrap().position(),
+                std::fs::metadata(path).unwrap().len(),
+                "every rollout must finish at its own exact byte frontier"
+            );
+        }
         let connection = rusqlite::Connection::open_with_flags(
             &store,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -747,7 +944,7 @@ async fn profile_codex_restart_skips_unchanged_rollouts_and_admits_appends() {
     settle_rollout_tree(&home);
     let thread = std::thread::current();
     let test = thread.name().unwrap();
-    for phase in ["import", "restart", "append"] {
+    for phase in ["partial", "resume", "restart", "append"] {
         if phase == "append" {
             let path = home.join(format!(
                 ".codex/sessions/2026/01/01/rollout-2026-01-01T00-00-00-{FIRST_SESSION}.jsonl"
