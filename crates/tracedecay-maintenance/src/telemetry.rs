@@ -495,8 +495,7 @@ pub struct StoreTelemetrySamplingRegistry {
     table_growth_state_path: Option<PathBuf>,
     graph_replay_release: Arc<std::sync::Mutex<HashMap<PathBuf, GraphReplayReleaseProgressV1>>>,
     text_artifact_scans: TextArtifactScansV1,
-    graph_staging_release:
-        Arc<std::sync::Mutex<HashMap<PathBuf, tracedecay_store::GraphProjectionIdentityV1>>>,
+    graph_staging_release: Arc<std::sync::Mutex<HashMap<PathBuf, GraphStagingReleaseProgressV1>>>,
     /// Consecutive `GenerationStoreBusy` deferrals per scope root. The
     /// maintenance pass defers a few times, then waits within its own bounded
     /// deadline so steady publication pressure cannot starve collection.
@@ -507,6 +506,14 @@ pub struct StoreTelemetrySamplingRegistry {
     /// outcome change emits again.
     quiet_retry_tick_logged: Arc<AtomicBool>,
     loud_retention_this_tick: Arc<AtomicBool>,
+}
+
+/// One project's traversal within the coordinator's current maintenance journey.
+/// An exhausted traversal stays complete while other projects finish theirs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GraphStagingReleaseProgressV1 {
+    Pending(Option<tracedecay_store::GraphProjectionIdentityV1>),
+    Complete,
 }
 
 /// Longest run of short-cadence ticks a project's graph-replay release
@@ -822,15 +829,26 @@ impl StoreTelemetrySamplingRegistry {
             .and_then(|state| state.cursor.clone())
     }
 
-    pub fn graph_staging_release_cursor(
+    /// A fresh full tick reopens exhausted traversals for every project, even
+    /// those first visited by a later bounded store window. Preserve unfinished
+    /// cursors so a retry does not replay the same prefix.
+    pub fn begin_graph_staging_release_journey(&self) {
+        self.graph_staging_release
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|_, progress| matches!(progress, GraphStagingReleaseProgressV1::Pending(_)));
+    }
+
+    pub fn graph_staging_release_progress(
         &self,
         project_root: &Path,
-    ) -> Option<tracedecay_store::GraphProjectionIdentityV1> {
+    ) -> GraphStagingReleaseProgressV1 {
         self.graph_staging_release
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(project_root)
             .cloned()
+            .unwrap_or(GraphStagingReleaseProgressV1::Pending(None))
     }
 
     pub fn record_graph_staging_release_cursor(
@@ -842,11 +860,11 @@ impl StoreTelemetrySamplingRegistry {
             .graph_staging_release
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(cursor) = cursor {
-            cursors.insert(project_root.to_path_buf(), cursor);
-        } else {
-            cursors.remove(project_root);
-        }
+        let progress = match cursor {
+            Some(cursor) => GraphStagingReleaseProgressV1::Pending(Some(cursor)),
+            None => GraphStagingReleaseProgressV1::Complete,
+        };
+        cursors.insert(project_root.to_path_buf(), progress);
     }
 
     /// Open a fresh per-tick loud-vs-quiet window before any retention pass
@@ -1864,7 +1882,51 @@ mod store_file_identity_tests {
 
 #[cfg(test)]
 mod registry_tests {
-    use super::StoreTelemetrySamplingRegistry;
+    use super::{GraphStagingReleaseProgressV1, StoreTelemetrySamplingRegistry};
+    use tracedecay_domain::{BrainId, ProjectId, UserProfileId};
+    use tracedecay_store::{
+        GraphNamespaceV1, GraphProjectionIdV1, GraphProjectionIdentityV1, StoreShardIdV1,
+    };
+
+    #[test]
+    fn a_fresh_staging_journey_reopens_completed_projects_and_preserves_progress() {
+        let registry = StoreTelemetrySamplingRegistry::default();
+        let completed = std::path::Path::new("/work/completed");
+        let pending = std::path::Path::new("/work/pending");
+        let cursor = GraphProjectionIdentityV1 {
+            shard_id: StoreShardIdV1::project(
+                BrainId::new("brain.fixture").unwrap(),
+                UserProfileId::new("profile.fixture").unwrap(),
+                ProjectId::new("project.pending").unwrap(),
+            ),
+            namespace: GraphNamespaceV1::new("project").unwrap(),
+            projection: GraphProjectionIdV1::new("projection.progress").unwrap(),
+        };
+        registry.record_graph_staging_release_cursor(completed, None);
+        registry.record_graph_staging_release_cursor(pending, Some(cursor.clone()));
+
+        registry.begin_graph_staging_release_journey();
+
+        assert_eq!(
+            registry.graph_staging_release_progress(completed),
+            GraphStagingReleaseProgressV1::Pending(None),
+            "the new journey includes projects outside its first store window",
+        );
+        assert_eq!(
+            registry.graph_staging_release_progress(pending),
+            GraphStagingReleaseProgressV1::Pending(Some(cursor)),
+            "a full retry must not discard another project's unfinished traversal",
+        );
+        registry.record_graph_staging_release_cursor(pending, None);
+        registry.retain_project_maintenance_state(&std::collections::BTreeSet::from([
+            completed.to_path_buf()
+        ]));
+        assert_eq!(
+            registry.graph_staging_release_progress(pending),
+            GraphStagingReleaseProgressV1::Pending(None),
+            "a retired project's completed state must leave the same bounded registry",
+        );
+    }
 
     /// The daemon prunes per-project state by mounted checkout every tick.
     /// Busy deferrals are keyed by the code-index store root under the data

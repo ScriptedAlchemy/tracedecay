@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use crate::lease::ProjectStoreMaintenanceLeaseV1;
+use crate::telemetry::GraphStagingReleaseProgressV1;
 use tracedecay_code_index_retention::code_index_generations::{
     code_generation_graph_replay_release_page, complete_code_generation_graph_replay_release,
     try_acquire_code_generation_store_lock,
@@ -11,11 +12,11 @@ use tracedecay_runtime_core::logging::log_daemon_event;
 pub enum ReconcileOutcome {
     /// The page from the cursor held no queued release event.
     Complete,
-    /// The bounded page was served and more queued release events remain, or
-    /// the page consumed a release: its replay-pool link was the last
-    /// reference to some segments, which only a later census can sweep. The
-    /// caller should keep the short cadence instead of parking either behind
-    /// the full maintenance interval.
+    /// The staging traversal has another projection to probe, the bounded
+    /// page has more queued release events, or the page consumed a release:
+    /// its replay-pool link was the last reference to some segments, which
+    /// only a later census can sweep. Keep the short cadence until those
+    /// independent paths have all reached their end.
     MoreWork,
     /// At least one release stays queued because the graph still needs its
     /// replay; nothing failed.
@@ -27,17 +28,19 @@ pub enum ReconcileOutcome {
     Failed,
 }
 
-/// Keep a failed staging release visible even if an independent replay-release
-/// page succeeds. Otherwise the maintenance owner treats the tick as complete
-/// and can park staging cleanup behind the full maintenance interval.
-fn with_staging_release_failure(
+/// Staging traversal and the replay-release queue are independent work. An
+/// empty queue must not park the next projection behind the full maintenance
+/// interval, and a successful page must not hide a staging failure.
+fn with_staging_release(
     page_outcome: ReconcileOutcome,
-    staging_failed: bool,
+    staging_outcome: ReconcileOutcome,
 ) -> ReconcileOutcome {
-    if staging_failed {
-        ReconcileOutcome::Failed
-    } else {
-        page_outcome
+    match (page_outcome, staging_outcome) {
+        (_, ReconcileOutcome::Failed) => ReconcileOutcome::Failed,
+        (ReconcileOutcome::Complete | ReconcileOutcome::Retained, ReconcileOutcome::MoreWork) => {
+            ReconcileOutcome::MoreWork
+        }
+        (page_outcome, _) => page_outcome,
     }
 }
 
@@ -171,28 +174,40 @@ pub async fn reconcile_graph_replay_releases(
     if !observations.graph_replay_release_attempt_admitted(project_root) {
         return ReconcileOutcome::Deferred;
     }
-    let staging_cursor = observations.graph_staging_release_cursor(project_root);
-    let staging_release = lease
-        .store_runtime()
-        .release_one_sealed_generation_staging_rows(
-            project_id.clone(),
-            lease.graph_db(),
-            cancellation,
-            staging_cursor,
-        )
-        .await;
-    let staging_failed = match staging_release {
-        Ok(continuation) => {
-            observations.record_graph_staging_release_cursor(project_root, continuation);
-            false
-        }
-        Err(error) => {
-            log_code_generation_retention_degraded_with_error(
-                observations,
-                "graph_staging_release_failed",
-                &error,
-            );
-            true
+    let staging_outcome = match observations.graph_staging_release_progress(project_root) {
+        GraphStagingReleaseProgressV1::Complete => ReconcileOutcome::Complete,
+        GraphStagingReleaseProgressV1::Pending(staging_cursor) => {
+            let staging_release = lease
+                .store_runtime()
+                .release_one_sealed_generation_staging_rows(
+                    project_id.clone(),
+                    lease.graph_db(),
+                    cancellation,
+                    staging_cursor,
+                )
+                .await;
+            match staging_release {
+                Ok(continuation) => {
+                    // The release visits one projection at a time. Only a later empty
+                    // page proves traversal is exhausted; retain the short cadence
+                    // while the cursor still names a visited projection.
+                    let more_work = continuation.is_some();
+                    observations.record_graph_staging_release_cursor(project_root, continuation);
+                    if more_work {
+                        ReconcileOutcome::MoreWork
+                    } else {
+                        ReconcileOutcome::Complete
+                    }
+                }
+                Err(error) => {
+                    log_code_generation_retention_degraded_with_error(
+                        observations,
+                        "graph_staging_release_failed",
+                        &error,
+                    );
+                    ReconcileOutcome::Failed
+                }
+            }
         }
     };
     // One bounded page per pass, resumed from the durable-queue cursor of the
@@ -214,7 +229,7 @@ pub async fn reconcile_graph_replay_releases(
     };
     if page.releases.is_empty() {
         observations.record_graph_replay_release_served(project_root, page.continuation);
-        return with_staging_release_failure(ReconcileOutcome::Complete, staging_failed);
+        return with_staging_release(ReconcileOutcome::Complete, staging_outcome);
     }
     let mut retained = false;
     let mut released = false;
@@ -266,12 +281,12 @@ pub async fn reconcile_graph_replay_releases(
     } else {
         ReconcileOutcome::Complete
     };
-    with_staging_release_failure(page_outcome, staging_failed)
+    with_staging_release(page_outcome, staging_outcome)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ReconcileOutcome, with_staging_release_failure};
+    use super::{ReconcileOutcome, with_staging_release};
 
     #[test]
     fn staging_release_failure_cannot_be_hidden_by_release_page_result() {
@@ -283,14 +298,31 @@ mod tests {
             ReconcileOutcome::Failed,
         ] {
             assert_eq!(
-                with_staging_release_failure(page_outcome, true),
+                with_staging_release(page_outcome, ReconcileOutcome::Failed),
                 ReconcileOutcome::Failed,
                 "failed staging release must keep the maintenance retry cadence",
             );
             assert_eq!(
-                with_staging_release_failure(page_outcome, false),
+                with_staging_release(page_outcome, ReconcileOutcome::Complete),
                 page_outcome,
                 "successful staging release must preserve the independent page result",
+            );
+        }
+    }
+
+    #[test]
+    fn staging_continuation_survives_an_empty_or_retained_release_page() {
+        for page_outcome in [ReconcileOutcome::Complete, ReconcileOutcome::Retained] {
+            assert_eq!(
+                with_staging_release(page_outcome, ReconcileOutcome::MoreWork),
+                ReconcileOutcome::MoreWork,
+            );
+        }
+        for page_outcome in [ReconcileOutcome::Deferred, ReconcileOutcome::Failed] {
+            assert_eq!(
+                with_staging_release(page_outcome, ReconcileOutcome::MoreWork),
+                page_outcome,
+                "staging progress cannot hide an independent release failure",
             );
         }
     }

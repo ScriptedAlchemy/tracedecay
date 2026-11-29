@@ -256,7 +256,7 @@ async fn prewarm_test_profile_runtime(store_administration: &StoreAdministration
 }
 
 #[cfg(unix)]
-fn test_daemon_engine_for_profile(profile_root: &std::path::Path) -> DaemonEngine {
+pub(super) fn test_daemon_engine_for_profile(profile_root: &std::path::Path) -> DaemonEngine {
     // Every handshake refusal the served engine writes advertises
     // `binary_version()`, which reads the registered product runtime; a test
     // that drives the engine without ever building a handshake (for example
@@ -294,7 +294,7 @@ fn test_daemon_engine_for_profile(profile_root: &std::path::Path) -> DaemonEngin
     engine
 }
 
-fn enter_test_daemon_database_scope(
+pub(super) fn enter_test_daemon_database_scope(
     profile_root: &std::path::Path,
     label: &str,
 ) -> tracedecay_runtime_core::db::DaemonDatabaseScope {
@@ -351,7 +351,7 @@ fn client_instance_id_for_label(label: &str) -> String {
     format!("{hash:032x}")
 }
 
-fn test_handshake_defaults() -> DaemonHandshake {
+pub(super) fn test_handshake_defaults() -> DaemonHandshake {
     // Test processes only ever register the fixture product runtime, so every
     // handshake in the suite advertises one identical fixture version.
     let build_version =
