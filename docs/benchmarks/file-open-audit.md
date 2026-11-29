@@ -49,7 +49,9 @@ the original benchmark's operation receipts and source-proof counters when the
 selected binary exposes them. `worker.json` states whether every required
 scenario completed. A successful summary also requires every expected phase
 in order, a completed receipt for each phase, and non-overlapping valid time
-intervals.
+intervals. Every sampled version/help and warm request must also succeed, with
+all expected sample indices present; a refusal or absent callers measurement
+keeps the audit incomplete. The general observation benchmark is unchanged.
 
 The parser assigns the binary's daemon and CLI processes from successful
 `execve` events. Native worker threads inherit that role through observed

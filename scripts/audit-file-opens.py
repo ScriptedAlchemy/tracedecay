@@ -290,6 +290,30 @@ def validate_phases(phases: list[dict]) -> None:
         previous_end = end
 
 
+def sampled_read_gaps(rows: list[dict], samples: int) -> list[str]:
+    required = {
+        ("cli_startup", "version"), ("cli_startup", "help"),
+        ("request", "status"), ("request", "search_symbol"), ("request", "search_identifier"),
+        ("request", "grep"), ("request", "callers"), ("request", "context"),
+        ("request", "plan_context"),
+    }
+    groups = {}
+    for row in rows:
+        if row.get("lane") in {"cli_startup", "request"} and "sample" in row:
+            groups.setdefault((row["lane"], row["op"]), []).append(row)
+    gaps = []
+    for key in sorted(required | groups.keys()):
+        observed = groups.get(key, [])
+        indices = [row["sample"] for row in observed]
+        if (len(indices) != samples or any(type(index) is not int for index in indices)
+                or set(indices) != set(range(samples))):
+            gaps.append(f"{key[0]}/{key[1]}: missing or duplicate sampled call receipts")
+        refused = [row for row in observed if row.get("ok") is not True]
+        if refused:
+            gaps.append(f"{key[0]}/{key[1]}: {len(refused)} sampled calls did not succeed")
+    return gaps
+
+
 def completed_import_receipt(stdout: bytes) -> str:
     for line in stdout.decode("utf-8").splitlines():
         if re.fullmatch(r"session import completed \([^)]+\)", line.strip()):
@@ -485,6 +509,11 @@ def worker(args) -> int:
     error = None
     try:
         run.execute()
+        # The general benchmark records refusals for observation. This audit
+        # cannot qualify a low-open path that never completed its real read.
+        samples = [json.loads(line) for line in
+                   (run.out / "samples.jsonl").read_text(encoding="utf-8").splitlines()]
+        run.coverage_gaps.extend(sampled_read_gaps(samples, args.samples))
         run.transcript_import()
         run.response_handles()
         run.restore()

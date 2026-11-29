@@ -96,6 +96,26 @@ class OpenAuditTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(AUDIT.AuditError):
                 AUDIT.validate_phases(changed)
 
+    def test_refused_or_absent_sampled_reads_cannot_qualify_an_audit(self):
+        operations = {
+            "cli_startup": ["version", "help"],
+            "request": ["status", "search_symbol", "search_identifier", "grep",
+                        "callers", "context", "plan_context"],
+        }
+        rows = [{"lane": lane, "op": operation, "sample": index, "ok": True}
+                for lane, names in operations.items() for operation in names for index in range(2)]
+        self.assertEqual(AUDIT.sampled_read_gaps(rows, 2), [])
+        refused = [dict(row) for row in rows]
+        next(row for row in refused if row["op"] == "grep")["ok"] = False
+        self.assertIn("request/grep: 1 sampled calls did not succeed",
+                      AUDIT.sampled_read_gaps(refused, 2))
+        missing = [row for row in rows if row["op"] != "callers"]
+        self.assertIn("request/callers: missing or duplicate sampled call receipts",
+                      AUDIT.sampled_read_gaps(missing, 2))
+        duplicate = [*rows, dict(rows[0])]
+        self.assertIn("cli_startup/version: missing or duplicate sampled call receipts",
+                      AUDIT.sampled_read_gaps(duplicate, 2))
+
     def test_only_completed_native_imports_end_the_scan_phase(self):
         receipt = b"session import completed (operation.fixture)\n"
         self.assertEqual(AUDIT.completed_import_receipt(receipt), receipt.decode().strip())
