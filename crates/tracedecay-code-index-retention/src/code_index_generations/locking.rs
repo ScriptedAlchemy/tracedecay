@@ -550,8 +550,8 @@ mod wait_tests {
 
     use super::{
         CodeGenerationRetentionErrorV1, CodeGenerationStoreLockV1, SCOPE_RETENTION_LOCK_FILE,
-        STORE_LOCK_FILE, STORE_LOCK_OPENS, acquire_generation_segments_publication_lock,
-        lock_file, open_lock_file, store_lock_park_count,
+        STORE_LOCK_FILE, STORE_LOCK_OPENS, acquire_generation_segments_publication_lock, lock_file,
+        open_lock_file, store_lock_park_count,
     };
 
     const LOCK_KINDS: [(&str, bool); 3] = [
