@@ -1,5 +1,6 @@
 //! Physical publication proofs stay with the existing admitted manifest owner.
 use std::{
+    fmt::Write as _,
     fs::{File, FileTimes},
     num::NonZeroU64,
     os::unix::fs::MetadataExt,
@@ -126,10 +127,14 @@ struct WarmFixture {
 
 impl WarmFixture {
     fn new() -> Self {
-        let git = GitFixture::new(&[
+        Self::with_sources(&[
             ("src/carried.rs", "pub fn carried() -> usize { 0 }\n"),
             ("src/edited.rs", "pub fn edited() -> usize { 0 }\n"),
-        ]);
+        ])
+    }
+
+    fn with_sources(files: &[(&str, &str)]) -> Self {
+        let git = GitFixture::new(files);
         let source_root = TempDir::new().unwrap();
         let mut source = scheduler(&git, source_root.path());
         let parent = publish_source(&mut source);
@@ -196,13 +201,14 @@ impl WarmFixture {
 
 #[test]
 fn successive_one_file_edits_reuse_proven_pack_bytes_and_restart_reauthenticates() {
-    let unchanged = (0..192)
-        .map(|index| {
-            format!(
-                "// stable unchanged body padding xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\npub fn unchanged_{index}() -> usize {{ {index} }}\n"
-            )
-        })
-        .collect::<String>();
+    let mut unchanged = String::new();
+    for index in 0..192 {
+        writeln!(
+            unchanged,
+            "// stable unchanged body padding xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\npub fn unchanged_{index}() -> usize {{ {index} }}"
+        )
+        .unwrap();
+    }
     let git = GitFixture::new(&[
         ("src/large.rs", unchanged.as_str()),
         ("src/edited.rs", "pub fn edited() -> usize { 0 }\n"),
@@ -409,7 +415,17 @@ fn contention_cancellation_and_losing_cas_cannot_install_candidate_owners() {
 
 #[test]
 fn history_and_handoff_admission_preserve_the_active_owner_and_its_charge() {
-    let mut fixture = WarmFixture::new();
+    // Real file metadata makes the shared manifest larger than the bounded
+    // physical pack owner, independently of that owner's admission formula.
+    let paths: Vec<_> = (0..32)
+        .map(|index| format!("src/carried_{index}.rs"))
+        .collect();
+    let mut sources: Vec<_> = paths
+        .iter()
+        .map(|path| (path.as_str(), "pub fn carried() -> usize { 0 }\n"))
+        .collect();
+    sources.push(("src/edited.rs", "pub fn edited() -> usize { 0 }\n"));
+    let mut fixture = WarmFixture::with_sources(&sources);
     let store = &mut fixture.target.publication;
     let incumbent = active(store);
     let mut history = store.retained_history();
@@ -447,7 +463,47 @@ fn history_and_handoff_admission_preserve_the_active_owner_and_its_charge() {
     assert_eq!(std::fs::read(&store.active_path).unwrap(), pointer);
     drop(blocker);
 
+    // Measure the real owner's additional allocation, keeping the prepared
+    // manifest charged. The retry gets room for that allocation alone.
+    let handoff_bytes = {
+        let state = preparation.state.lock().unwrap();
+        let DaemonCodeIndexPreparationStateV1::Open(files) = &*state else {
+            panic!("the refused candidate must remain open");
+        };
+        let (owner, candidate) = store
+            .committed_preparation_owner(files, &publication)
+            .unwrap();
+        assert!(Arc::ptr_eq(
+            owner.metadata._publication_memory.as_ref().unwrap(),
+            &publication.shared_metadata_memory().unwrap()
+        ));
+        let additional = fixture.memory.snapshot().used_bytes - snapshot.used_bytes;
+        drop((owner, candidate));
+        assert_eq!(fixture.memory.snapshot().used_bytes, snapshot.used_bytes);
+        additional
+    };
+    let shared_payload_bytes =
+        publication.metadata().retained_bytes() + publication.manifest_bytes().len();
+    assert!(handoff_bytes > 0);
+    assert!(
+        handoff_bytes < shared_payload_bytes as u64,
+        "new owner bytes must fit without a second charge for the shared payload"
+    );
+    let headroom = fixture.memory.snapshot();
+    let blocker = fixture
+        .memory
+        .reserve_process_shared(
+            ResidentMemoryComponentIdV1::new("test.publication_handoff.blocker").unwrap(),
+            NonZeroU64::new(headroom.limit_bytes - headroom.used_bytes - handoff_bytes).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        fixture.memory.snapshot().limit_bytes - fixture.memory.snapshot().used_bytes,
+        handoff_bytes,
+        "there is no room to charge the shared manifest a second time"
+    );
     store.commit(&mut preparation, &publication).unwrap();
+    drop(blocker);
     let committed = active(store);
     assert!(!Arc::ptr_eq(&committed.metadata, &incumbent.metadata));
     {
@@ -467,7 +523,12 @@ fn history_and_handoff_admission_preserve_the_active_owner_and_its_charge() {
         .charge
         .as_ref()
         .unwrap()
-        .reserved_bytes();
+        .reserved_bytes()
+        + retained_owner
+            ._publication_memory
+            .as_ref()
+            .unwrap()
+            .reserved_bytes();
     store.reset_corrupt_store().unwrap();
     assert!(store.active_manifest_memo.lock().unwrap().is_none());
     let before_release = fixture.memory.snapshot().used_bytes;

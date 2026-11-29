@@ -757,6 +757,7 @@ pub struct CodeIndexSealedPublicationV1 {
     clone_payloads_reused: u64,
     clone_payloads_computed: u64,
     clone_stale_invalidations: u64,
+    metadata_memory: Option<Arc<ProcessSharedMemoryReservationV1>>,
     construction_memory: Option<Arc<ConstructionMemoryV1>>,
 }
 
@@ -797,8 +798,55 @@ impl CodeIndexSealedPublicationV1 {
             clone_payloads_reused: clone_stats.0,
             clone_payloads_computed: clone_stats.1,
             clone_stale_invalidations: clone_stats.2,
+            metadata_memory: None,
             construction_memory: None,
         })
+    }
+
+    fn retain_construction_memory(
+        &mut self,
+        mut memory: ConstructionMemoryV1,
+    ) -> Result<(), CodeIndexProductionErrorV1> {
+        let retained = u64::try_from(resident_bytes::sealed_publication_bytes(self))
+            .map_err(|error| CodeIndexProductionErrorV1::Contract(error.to_string()))?;
+        let metadata_bytes = u64::try_from(resident_bytes::sealed_metadata_bytes(self))
+            .ok()
+            .and_then(NonZeroU64::new)
+            .ok_or_else(|| {
+                CodeIndexProductionErrorV1::Contract(
+                    "sealed metadata charge exceeds its byte bound".to_owned(),
+                )
+            })?;
+        memory.resize(retained)?;
+        let metadata_memory = memory
+            .charge
+            .as_mut()
+            .ok_or_else(|| {
+                CodeIndexProductionErrorV1::Contract(
+                    "sealed publication has no construction charge".to_owned(),
+                )
+            })?
+            .split_off(metadata_bytes)
+            .map_err(|error| CodeIndexProductionErrorV1::Contract(error.to_string()))?;
+        memory.charged_bytes -= metadata_bytes.get();
+        self.metadata_memory = Some(Arc::new(metadata_memory));
+        self.construction_memory = Some(Arc::new(memory));
+        Ok(())
+    }
+
+    /// Keep the already-admitted manifest and verified metadata charged while
+    /// a durable owner shares them after the construction output is dropped.
+    pub fn shared_metadata_memory(
+        &self,
+    ) -> Result<Arc<ProcessSharedMemoryReservationV1>, CodeIndexProductionErrorV1> {
+        self.metadata_memory
+            .as_ref()
+            .map(Arc::clone)
+            .ok_or_else(|| {
+                CodeIndexProductionErrorV1::Contract(
+                    "sealed publication has no metadata charge".to_owned(),
+                )
+            })
     }
 
     /// Share the authenticated metadata with the durable publication owner.
@@ -1394,10 +1442,7 @@ impl CodeIndexPublishedGenerationV1 {
             (0, 0, 0),
             &mut |needed| memory.resize(base.saturating_add(needed) as u64),
         )?;
-        let policy_bytes = resident_bytes::chunk_policy_heap_bytes(self.chunk_policy_summary());
-        memory
-            .resize(resident_bytes::sealed_publication_bytes(&publication, policy_bytes) as u64)?;
-        publication.construction_memory = Some(Arc::new(memory));
+        publication.retain_construction_memory(memory)?;
         Ok(publication)
     }
 
@@ -3224,19 +3269,16 @@ where
         drop(resolved);
         drop(capability);
         drop(manifest);
-        let policy_bytes = resident_bytes::chunk_policy_heap_bytes(&chunk_policy);
         drop(chunk_policy);
-        memory
-            .resize(resident_bytes::sealed_publication_bytes(&publication, policy_bytes) as u64)?;
+        publication.retain_construction_memory(memory)?;
         tracing::trace!(
             phase = "manifest",
-            charged_bytes = memory.charged_bytes,
+            charged_bytes = resident_bytes::sealed_publication_bytes(&publication),
             chunk_count,
             manifest_bytes = publication.manifest_bytes().len(),
             "cold build phase completed"
         );
         drop(manifest_span);
-        publication.construction_memory = Some(Arc::new(memory));
         Ok(publication)
     }
 }

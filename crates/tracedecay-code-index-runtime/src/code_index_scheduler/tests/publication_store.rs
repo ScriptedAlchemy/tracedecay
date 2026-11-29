@@ -411,6 +411,14 @@ fn a_prepared_publication_retries_without_a_construction_worker_reservation() {
         target_store.path().to_path_buf(),
         Arc::new(SharedCodeIndexBytePoolV1::default()),
     );
+    // Production mount binds the process authority before preparing any build.
+    let limit = NonZeroU64::new(64 * 1024 * 1024).expect("limit");
+    let pressure = Arc::new(ResidentMemoryPressureV1::with_sampler(
+        limit,
+        Arc::new(|| None),
+    ));
+    let memory = Arc::new(ProcessResidentMemoryV1::with_pressure(limit, pressure));
+    target.bind_resident_memory(Arc::clone(&memory));
     let operation = target
         .publication
         .resident_memory_authority()
@@ -431,14 +439,10 @@ fn a_prepared_publication_retries_without_a_construction_worker_reservation() {
             publication,
         });
 
-    let limit = NonZeroU64::new(64 * 1024 * 1024).expect("limit");
-    let pressure = Arc::new(ResidentMemoryPressureV1::with_sampler(
-        limit,
-        Arc::new(|| None),
-    ));
-    let memory = Arc::new(ProcessResidentMemoryV1::with_pressure(limit, pressure));
-    target.bind_resident_memory(Arc::clone(&memory));
-    let standing_bytes = limit.get() - RESIDENT_MEMORY_PRESSURE_ADMISSION_FLOOR_BYTES_V1 + 1;
+    let standing_bytes = limit.get()
+        - memory.snapshot().used_bytes
+        - RESIDENT_MEMORY_PRESSURE_ADMISSION_FLOOR_BYTES_V1
+        + 1;
     let standing = memory
         .reserve_process_shared(
             ResidentMemoryComponentIdV1::new("other-build").expect("component"),

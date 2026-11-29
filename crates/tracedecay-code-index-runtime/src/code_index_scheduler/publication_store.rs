@@ -606,6 +606,9 @@ pub(super) struct AdmittedSealedMetadataV1 {
     /// independent; these only avoid repeating the publication store's SHA pass.
     #[cfg(unix)]
     verified_packs: Vec<(ManifestDigest, std::fs::Metadata)>,
+    /// A warm publication shares its construction-time manifest charge; a
+    /// cold load admits those allocations in `_memory` while decoding them.
+    _publication_memory: Option<Arc<ProcessSharedMemoryReservationV1>>,
     _memory: PreparedPackMemoryV1,
 }
 
@@ -4544,6 +4547,7 @@ impl DaemonCodeIndexPublicationStoreV1 {
             manifest_bytes: Arc::clone(&manifest_bytes),
             #[cfg(unix)]
             verified_packs: Vec::new(),
+            _publication_memory: None,
             _memory: memory,
         });
         let active = ActiveSealedManifestV1 {
@@ -5221,6 +5225,9 @@ impl DaemonCodeIndexPublicationStoreV1 {
             .ok_or_else(|| Self::unavailable("prepared manifest identity is absent"))?;
         let suffix = sha256_hex_suffix(state_digest)
             .ok_or_else(|| Self::corruption("prepared manifest digest is not sha256"))?;
+        let publication_memory = generation
+            .shared_metadata_memory()
+            .map_err(Self::corruption)?;
         let mut memory = PreparedPackMemoryV1::new(files.memory.operation())?;
         #[cfg(unix)]
         let proof_bytes = MAX_PACK_READ_PASS_HANDLES_V1.saturating_mul(
@@ -5230,15 +5237,12 @@ impl DaemonCodeIndexPublicationStoreV1 {
         );
         #[cfg(not(unix))]
         let proof_bytes = 0;
-        // The publication's construction charge may overlap this handoff.
-        // This existing owner must retain its own charge after construction
-        // drops, including shared manifest metadata, the pack map and proofs.
+        // Shared manifest allocations keep their original charge through the
+        // handoff. Admit only the new map, proof vector and reader factory.
         memory.admit(
             generation
                 .pack_layout()
                 .retained_bytes()
-                .saturating_add(generation.metadata().retained_bytes())
-                .saturating_add(generation.manifest_bytes().len())
                 .saturating_add(size_of::<AdmittedSealedMetadataV1>())
                 .saturating_add(size_of::<CommittedPreparationPacksV1>())
                 .saturating_add(size_of::<ActiveSealedManifestV1>())
@@ -5284,6 +5288,7 @@ impl DaemonCodeIndexPublicationStoreV1 {
             manifest_bytes: Arc::clone(generation.manifest_bytes()),
             #[cfg(unix)]
             verified_packs,
+            _publication_memory: Some(publication_memory),
             _memory: memory,
         });
         let factory_metadata = Arc::clone(&metadata);
