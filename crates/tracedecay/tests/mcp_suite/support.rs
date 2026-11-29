@@ -576,7 +576,8 @@ pub(crate) async fn production_composition_fixture_with_sources(
 }
 
 /// Opens a second composition, with its own project and profile, alongside
-/// the one `owner` holds.
+/// the one `owner` holds. Callers that consume its code index await that
+/// readiness explicitly; lifecycle-only journeys need the mounted owners.
 #[cfg(feature = "test-transport")]
 pub(crate) async fn peer_production_composition(
     _owner: &ProductionCompositionFixture,
@@ -586,7 +587,7 @@ pub(crate) async fn peer_production_composition(
         isolation.path(),
         fixture::write_indexed_fixture_sources,
     );
-    let harness = Box::pin(seeded_composition::open(
+    let harness = Box::pin(seeded_composition::open_for_session_retrieval(
         isolation.path(),
         vec![project_root],
     ))
