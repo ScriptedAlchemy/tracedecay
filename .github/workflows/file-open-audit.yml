@@ -3,6 +3,7 @@ name: File-open audit
 on:
   workflow_dispatch:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - ".github/workflows/file-open-audit.yml"
       - "scripts/audit-file-opens.py"

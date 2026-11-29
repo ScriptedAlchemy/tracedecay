@@ -21,11 +21,14 @@ python3 scripts/audit-file-opens.py \
 
 The script wraps the existing production CLI benchmark. It indexes a disposable
 clone and gives the daemon its own HOME, provider roots, temporary directory,
-socket, and profile. It then drives a semantic source edit, native Codex
+socket, and profile. Provider relocation variables are set inside that private
+home, and the temporary root is canonicalized before syscall classification.
+It then drives a semantic source edit, native Codex
 transcript import and unchanged rescan, response publication/retrieval, a fresh
 daemon restore against the same durable profile, and a bounded maintenance and
 storage-report observation. It requires the import command to report complete source coverage, checks exact
-imported message text, and refuses a complete audit if the query never produces
+all 64 exact imported messages through two 32-message query groups (the public
+search page is capped at 50), and refuses a complete audit if the query never produces
 a response handle. A scheduled background import is not accepted as a complete
 scan, even when old messages are already searchable.
 

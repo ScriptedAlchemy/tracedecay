@@ -328,8 +328,23 @@ class AuditRun(BENCH.Run):
         super().__init__(args, run_dir, revision)
         self.phases = []
         self.env.pop("TRACEDECAY_DISABLE_GLOBAL_DB", None)
-        self.env["CODEX_HOME"] = str(run_dir / "home" / ".codex")
-        self.env["CLAUDE_CONFIG_DIR"] = str(run_dir / "home" / ".claude")
+        home = run_dir / "home"
+        # Import visits every supported provider. No ambient relocation may
+        # route it to the operator's real transcripts or host configuration.
+        self.env.update(
+            CODEX_HOME=str(home / ".codex"),
+            CLAUDE_CONFIG_DIR=str(home / ".claude"),
+            KIMI_CODE_HOME=str(home / ".kimi-code"),
+            KIRO_HOME=str(home / ".kiro"),
+            PI_CODING_AGENT_DIR=str(home / ".pi" / "agent"),
+            VIBE_HOME=str(home / ".vibe"),
+            HERMES_HOME=str(home / ".hermes"),
+            USERPROFILE=str(home),
+            XDG_STATE_HOME=str(home / ".local" / "state"),
+            XDG_CACHE_HOME=str(home / ".cache"),
+            XDG_RUNTIME_DIR=str(home / "run"),
+        )
+        self.env.pop("DBUS_SESSION_BUS_ADDRESS", None)
         self.env["TMPDIR"] = str(run_dir / "tmp")
         Path(self.env["TMPDIR"]).mkdir()
         self.session_marker = "tracedecayaudittranscript"
@@ -388,7 +403,7 @@ class AuditRun(BENCH.Run):
         source.mkdir(parents=True)
         for index in range(64):
             session = f"019a0000-0000-7000-8000-{index:012d}"
-            marker = f"{self.session_marker} item{index:04d}"
+            marker = f"{self.session_marker}group{index // 32} item{index:04d}"
             rows = [
                 {"timestamp": "2026-01-01T00:00:00.000Z", "type": "session_meta",
                  "payload": {"id": session, "cwd": str(self.repo), "model_provider": "openai"}},
@@ -408,19 +423,31 @@ class AuditRun(BENCH.Run):
                 self.client(["sessions", "import", "--project-path", str(self.repo)]), name)
             receipt = completed_import_receipt(imported.stdout)
             self.record(name, "completed_import", receipt=receipt)
+            # The public search surface clamps every page to 50. Two distinct
+            # 32-message markers prove all 64 fixtures within that real bound.
+            pending = {
+                f"{self.session_marker}group{group}": {
+                    f"{self.session_marker}group{group} item{index:04d}"
+                    for index in range(group * 32, (group + 1) * 32)
+                } for group in range(2)
+            }
+            verified = set()
             deadline = time.monotonic() + 120
-            while True:
-                call = self.client(["sessions", "search", self.session_marker, "--provider", "codex",
-                                    "--project-path", str(self.repo), "--limit", "100", "--json"])
-                if call.ok:
-                    payload = json.loads(call.stdout)
-                    results = payload.get("results", [])
-                    matched = {row.get("message", {}).get("text") for row in results}
-                    expected = {f"{self.session_marker} item{index:04d}" for index in range(64)}
-                    if expected <= matched:
-                        self.record(name, "verified_import", expected_messages=64,
-                                    observed_results=len(results))
-                        return
+            while pending:
+                for query, expected in list(pending.items()):
+                    call = self.client(["sessions", "search", query, "--provider", "codex",
+                                        "--project-path", str(self.repo), "--limit", "50", "--json"])
+                    if call.ok:
+                        payload = json.loads(call.stdout)
+                        results = payload.get("results", [])
+                        matched = {row.get("message", {}).get("text") for row in results}
+                        if expected <= matched:
+                            verified.update(expected)
+                            del pending[query]
+                if not pending:
+                    self.record(name, "verified_import", expected_messages=64,
+                                observed_results=len(verified))
+                    return
                 if time.monotonic() > deadline:
                     raise AuditError(f"{name}: all 64 exact transcript messages were not searchable")
                 time.sleep(0.5)
@@ -499,11 +526,18 @@ class AuditRun(BENCH.Run):
                 "text_artifacts": count("text-artifact-*.bin")}
 
 
+def create_run_directory() -> Path:
+    # strace's descriptor annotations use canonical paths, including when
+    # the operator's TMPDIR contains symlinks.
+    run_dir = Path(tempfile.mkdtemp(prefix="tdopens.")).resolve()
+    run_dir.chmod(0o700)
+    return run_dir
+
+
 def worker(args) -> int:
     revision = subprocess.run(["git", "-C", args.target_repo, "rev-parse", "HEAD"],
                               check=True, capture_output=True, text=True).stdout.strip()
-    run_dir = Path(tempfile.mkdtemp(prefix="tdopens."))
-    run_dir.chmod(0o700)
+    run_dir = create_run_directory()
     run = AuditRun(args, run_dir, revision)
     roots = {"profile": str(run.profile), "repo": str(run.repo), "run": str(run_dir)}
     (run.out / "roots.json").write_text(json.dumps(roots, sort_keys=True) + "\n")
