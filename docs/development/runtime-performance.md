@@ -324,17 +324,20 @@ edit-reconcile, or graph memory cost at production scale. This script records
 those observations. It does not gate anything.
 
 ```sh
-cargo build --package tracedecay-cli --bin tracedecay --release \
-  --no-default-features --features production --locked
-scripts/bench-hot-paths.py --bin target/release/tracedecay --out target/bench-hot-paths/base
+bazel build --config=release //crates/tracedecay-cli:tracedecay
+scripts/bench-hot-paths.py \
+  --bin bazel-bin/crates/tracedecay-cli/tracedecay \
+  --out target/bench-hot-paths/base
 ```
 
 The script never builds. It clones `--target-repo` (by default, this checkout)
 into a run directory that is private to the current user. It points HOME, XDG,
 the profile, and the daemon socket into that directory, starts a private
-daemon, and deletes the directory on exit. The edit lane appends one line to the
-disposable clone only. The target must be clean before output is created; the
-harness records its `HEAD` and verifies the clone has the same revision.
+daemon, and deletes the directory on exit. The edit lane adds a unique,
+parseable function to one tracked regular `.rs` or `.py` file in the disposable
+clone. It records the lane as unavailable when no such file exists. The target
+must be clean before output is created; the harness records its `HEAD` and
+verifies the clone has the same revision.
 
 `--seed-symbol NAME` is repeatable and defaults to `DaemonHandshake`,
 `default_socket_path`, `call_default_tool`, and `TraceDecay`. All supplied seeds
@@ -347,9 +350,23 @@ only one seed is supplied.
 | `cli_startup` | `--version` and `--help`: wall time, client CPU, and client max RSS from `wait4` |
 | `daemon_start` | Spawn until the socket binds, and until the daemon answers a status request. Before enrollment, the answer is a typed refusal. |
 | `index` | `init` until the status reports a current generation with a `ready` graph. A fast return from `init` does not mean the index is done. |
-| `request` | Sequential warm `status`, `search`, `grep`, `callers`, `context`, and plan `context` requests. Each sample records wall time and the daemon's CPU delta from `/proc`. |
-| `memory` | Daemon RSS split into anonymous and file memory, the thread count, profile size on disk, and the graph-engine owner bytes that `status` reports |
-| `edit_reconcile` | One appended line and `sync`, until a new generation is current and ready. A background sampler polls daemon RSS every ~100 ms from just before `sync` through readiness; RSS is typed unsupported where `/proc` is unavailable. |
+| `request` | Sequential warm `status`, `search`, `grep`, `callers`, `context`, and plan `context` requests. Each sample records wall time and, on Linux, the daemon's CPU delta from `/proc`. |
+| `memory` | Daemon RSS, profile size on disk, and retained owner bytes from `status`; Linux also supplies anonymous/file memory, thread count, and the process RSS high-water mark. |
+| `edit_reconcile` | One semantic symbol edit and `sync`, until a new current, ready generation serves the edited symbol under that exact generation identity. Elapsed time and sampled peak daemon RSS cover the edit through verified readiness. |
+
+The edit lane runs once per invocation. `--samples` controls repeated startup
+and request operations. The lane records the current, ready generation before
+editing, requires the symbol lookup's `code_generation` to match a different
+current, ready generation, and rechecks that generation's readiness after the
+lookup. Its timer and RSS sampler start before the source edit, so file-watcher
+work during the write is included. The sampler polls about every 100 ms on
+Linux and 500 ms on macOS.
+
+`edit_reconcile` also records `sealed_source_work` from complete source-proof
+events observed during its measurement window, including any concurrent
+generation's proof events. Byte counters count reads issued by authentication
+and can count the same bytes more than once. Missing complete telemetry stays
+unavailable.
 
 Session capture and read keep their fixture-backed harness,
 `scripts/run-session-temporal-benchmark.sh --run`. This script records that lane
@@ -357,17 +374,20 @@ as delegated.
 
 The script writes three files to `--out`: `samples.jsonl` (raw samples, the
 measurement authority), `summary.json`, and `summary.md`. A p90 needs at least
-20 samples. With fewer samples it stays null. Daemon counters come from
-`/proc`; on other systems they are recorded as `unsupported`, not zero. A failed
-request records its typed problem code. The exit status is 0 when the run
-finishes, whatever the numbers. It is 2 for a preflight or harness error,
-including a daemon that died during the run.
+20 samples. With fewer samples it stays null. Daemon CPU, anonymous/file memory,
+thread count, and the process RSS high-water mark come from Linux `/proc`.
+Current RSS and sampled peak RSS also work on macOS through the existing
+`resident_memory_kib` reader's `ps` fallback. The Linux-only fields remain null
+on macOS; unavailable readings are reported explicitly. A failed request
+records its typed problem code. The exit status is 0 when the run finishes,
+whatever the numbers. It is 2 for a preflight or harness error, including a
+daemon that died during the run.
 
 To compare two builds, run each binary against the same `--target-repo`
 revision on the same machine. Compare the `samples.jsonl` files, not single
-runs. For CPU attribution of a lane, attach `perf record -g -p <daemon pid>`
-while the lane runs. For OS-level counters, read
-`/proc/<pid>/status` and `perf stat` against the daemon pid.
+runs. On Linux, attach `perf record -g -p <daemon pid>` while a lane runs for
+CPU attribution, and use `/proc/<pid>/status` and `perf stat` for OS-level
+counters.
 
 ## Bounded MCP catalog audit
 
