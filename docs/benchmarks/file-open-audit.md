@@ -6,6 +6,14 @@ counts of files present on disk cannot establish that cost: the daemon might
 open the same packed file once per page. This audit observes real
 `open`, `openat`, `openat2`, and `creat` syscalls instead.
 
+## Recorded comparison
+
+The [2026-11-29 qualified comparison](file-open-audit-2026-11-29.md) completed
+every required scenario in both pinned releases. Total counted opens increased
+31.1%, although sealed source payload opens fell from 7,073 to 23. Issue #4533
+remains open for the remaining per-item metadata paths. The report and its
+committed data preserve the narrower gains, full counts, and completion receipts.
+
 ## Run
 
 Use a prebuilt binary, a clean source checkout, and an empty output directory
