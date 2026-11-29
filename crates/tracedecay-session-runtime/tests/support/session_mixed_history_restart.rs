@@ -252,7 +252,13 @@ fn append_native_inputs(home: &Path, cwd: &Path) {
             "pi" => pi_record(MESSAGES_PER_ROLLOUT, APPEND_MARKER),
             "codex" => json!({
                 "timestamp": "2026-01-01T00:05:00.000Z", "type": "event_msg",
-                "payload": {"type": "user_message", "message": APPEND_MARKER},
+                "payload": {
+                    "type": "item_completed",
+                    "item": {
+                        "type": "UserMessage", "id": "mixed-codex-append",
+                        "content": [{"type": "text", "text": APPEND_MARKER}],
+                    },
+                },
             }),
             _ => unreachable!(),
         };
