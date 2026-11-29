@@ -354,14 +354,17 @@ fn assert_complete_native_frontiers(store: &Path, home: &Path, cwd: &Path, appen
         "host-frontier://opencode/sql-rowid/v1",
         "host-frontier://opencode/part-rowid/v1",
     ] {
-        let frontier: u64 = connection
+        let frontier: i64 = connection
             .query_row(
                 "SELECT byte_offset FROM parse_offsets WHERE file_path = ?1",
                 [key],
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(frontier, MESSAGES_PER_ROLLOUT as u64 + u64::from(appended));
+        assert_eq!(
+            u64::try_from(frontier).unwrap(),
+            MESSAGES_PER_ROLLOUT as u64 + u64::from(appended)
+        );
     }
     let rewrite: i64 = connection
         .query_row(
@@ -376,7 +379,7 @@ fn assert_complete_native_frontiers(store: &Path, home: &Path, cwd: &Path, appen
         "the registered SQLite store must retain completion"
     );
     for provider in PROVIDERS {
-        let coverage: (u64, u64) = connection
+        let coverage: (i64, i64) = connection
             .query_row(
                 "SELECT file_id, byte_offset FROM parse_offsets WHERE file_path = ?1",
                 [format!("host-coverage://{provider}/v1")],
