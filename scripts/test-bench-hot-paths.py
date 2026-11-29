@@ -565,6 +565,14 @@ class BenchHotPathsTests(unittest.TestCase):
                     {"results": [hit]},
                     {"code_generation": "generation.9", "results": [hit]},
                 ][attempt]
+                if attempt == 3:
+                    with (run.run_dir / "daemon.log").open("ab") as stream:
+                        stream.write(
+                            b"INFO tracedecay::sealed_source_proof: event=sealed_source_proof "
+                            b"reused_segments=12 hashed_segments=3 range_reads=5 "
+                            b"range_bytes=10240 content_pack_bytes=8192 pack_open_attempts=3 "
+                            b"elapsed_ms=7\n"
+                        )
                 return module.Call(
                     True, json.dumps({"structuredContent": served}).encode(),
                     b"", 0.5, 0.0, 0,
@@ -603,6 +611,15 @@ class BenchHotPathsTests(unittest.TestCase):
             self.assertEqual(measured["status_polls"], 4)
             self.assertEqual(measured["peak_daemon_rss_kb"], 8192)
             self.assertEqual(run.generation, "generation.9")
+            source_work = next(
+                data for lane, op, data in records
+                if (lane, op) == ("edit_reconcile", "sealed_source_work")
+            )
+            self.assertEqual(source_work, {
+                "proofs": 1, "reused_segments": 12, "hashed_segments": 3,
+                "range_reads": 5, "range_bytes": 10240, "content_pack_bytes": 8192,
+                "pack_open_attempts": 3,
+            })
         finally:
             sys.modules.pop(spec.name, None)
 
@@ -615,30 +632,36 @@ class BenchHotPathsTests(unittest.TestCase):
         try:
             spec.loader.exec_module(module)
             log_path = self.root / "daemon.log"
-            prefix = b"stale previous generation\n"
+            prefix = (
+                b"INFO tracedecay::sealed_source_proof: event=sealed_source_proof "
+                b"reused_segments=99 hashed_segments=99 range_reads=99 "
+                b"range_bytes=99999 content_pack_bytes=99999 pack_open_attempts=99\n"
+            )
             log_path.write_bytes(prefix + (
                 b"INFO unrelated event=sealed_source_proof hashed_segments=900\n"
                 b"INFO tracedecay::sealed_source_proof: event=sealed_source_proof "
-                b"reused_segments=14 hashed_segments=2 hashed_bytes=4096 "
-                b"range_reads=3 range_bytes=8192 elapsed_ms=44\n"
+                b"reused_segments=14 hashed_segments=2 range_reads=3 range_bytes=8192 "
+                b"content_pack_bytes=4096 pack_open_attempts=3 elapsed_ms=44\n"
                 b"INFO tracedecay::sealed_source_proof: event=sealed_source_proof "
-                b"reused_segments=15 hashed_segments=1 hashed_bytes=1024 "
-                b"range_reads=1 range_bytes=256 elapsed_ms=12\n"
+                b"reused_segments=15 hashed_segments=1 range_reads=1 range_bytes=256 "
+                b"content_pack_bytes=0 pack_open_attempts=4 elapsed_ms=12\n"
             ))
             self.assertEqual(
                 module.sealed_source_work(log_path, len(prefix)),
                 {"proofs": 2, "reused_segments": 29, "hashed_segments": 3,
-                 "hashed_bytes": 5120, "range_reads": 4, "range_bytes": 8448},
+                 "range_reads": 4, "range_bytes": 8448, "content_pack_bytes": 4096,
+                 "pack_open_attempts": 7},
             )
             self.assertIsNone(module.sealed_source_work(log_path, log_path.stat().st_size))
             with log_path.open("ab") as stream:
                 stream.write(
                     b"INFO tracedecay::sealed_source_proof: event=sealed_source_proof "
-                    b"reused_segments=17 hashed_segments=0 hashed_bytes=0 range_reads=0\n"
+                    b"reused_segments=17 hashed_segments=0 range_reads=0 range_bytes=0 "
+                    b"content_pack_bytes=0\n"
                 )
             self.assertIsNone(
                 module.sealed_source_work(log_path, len(prefix)),
-                "an incomplete event cannot silently undercount hash or range work",
+                "an incomplete event cannot silently undercount source work or pack opens",
             )
         finally:
             sys.modules.pop(spec.name, None)
