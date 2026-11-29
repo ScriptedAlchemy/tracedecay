@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use super::McpServer;
+use super::{McpServer, McpServerConstructionContext};
 use crate::daemon::retained_test_support::{
     project_retained_owner_transport, register_project_retained_owner_for_test,
 };
@@ -17,6 +17,7 @@ use tracedecay_domain::errors::TraceDecayError;
 use tracedecay_graph_query::admitted_verified_graph_query_port_with_source;
 use tracedecay_mcp::transport::JsonRpcRequest;
 use tracedecay_runtime_core::branch_meta::{BranchMeta, save_branch_meta};
+use tracedecay_session_memory::response_handles::response_handle_for;
 
 async fn call_tool(server: &McpServer, name: &str, arguments: Value) -> Value {
     let request = JsonRpcRequest {
@@ -32,6 +33,54 @@ async fn call_tool(server: &McpServer, name: &str, arguments: Value) -> Value {
     response
         .result
         .unwrap_or_else(|| panic!("{name} JSON-RPC error: {:?}", response.error))
+}
+
+async fn retrieve_body(server: &McpServer, envelope: &Value) -> String {
+    let handle = envelope["handle"].as_str().expect("retrieval handle");
+    let original_chars = envelope["original_chars"].as_u64().expect("body size");
+    let mut offset = 0_u64;
+    let mut body = String::new();
+    let mut pages = 0;
+    loop {
+        let retrieved = call_tool(
+            server,
+            "tracedecay_retrieve",
+            json!({"handle": handle, "offset": offset, "format": "json"}),
+        )
+        .await;
+        assert_ne!(retrieved["isError"], true, "{retrieved}");
+        let page: Value = serde_json::from_str(
+            retrieved["content"][0]["text"]
+                .as_str()
+                .expect("retrieve JSON"),
+        )
+        .expect("retrieved page");
+        assert_eq!(page["handle"], handle);
+        assert_eq!(page["offset"], offset);
+        assert_eq!(page["original_chars"], original_chars);
+        let content = page["content"].as_str().expect("page content");
+        let end = offset + content.chars().count() as u64;
+        assert!(end <= original_chars);
+        body.push_str(content);
+        pages += 1;
+        match page["next_offset"].as_u64() {
+            Some(next) => {
+                assert_eq!(page["has_more"], true);
+                assert_eq!(next, end);
+                assert!(next > offset, "retrieval must advance");
+                offset = next;
+            }
+            None => {
+                assert_eq!(page["has_more"], false);
+                assert_eq!(end, original_chars);
+                break;
+            }
+        }
+    }
+    assert!(pages > 1, "oversized status must span retrieval pages");
+    assert_eq!(body.chars().count() as u64, original_chars);
+    assert_eq!(response_handle_for(&body), handle);
+    body
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -324,8 +373,8 @@ async fn a_session_store_tool_on_the_core_owner_is_mounting_while_graph_tools_an
         "{warming}"
     );
 
-    // The same connection retains its core server. Register the production
-    // publisher after the read, then prove a later read can publish through it.
+    // A profile-session reset can leave the project publisher registered
+    // while the retained core still has no store for handle retrieval.
     let graph = server.cg_snapshot().await;
     let scope = server
         .admitted_project_scope()
@@ -344,24 +393,103 @@ async fn a_session_store_tool_on_the_core_owner_is_mounting_while_graph_tools_an
     )
     .expect("project source access");
     let handles =
-        tracedecay_mcp::response_handles::ResponseHandleStore::registered(session_database);
+        tracedecay_mcp::response_handles::ResponseHandleStore::registered(session_database.clone());
     tracedecay_daemon_service::DaemonFeedbackRuntimeRegistrar::new(&transport.service)
         .open_and_register(
             graph.db().clone(),
             root.clone(),
-            handles.clone(),
+            handles,
             scope.clone(),
             access,
             Arc::new(
                 tracedecay_daemon_service::DaemonCallableCodeAuthorizationSource::production(
                     root.clone(),
-                    scope,
+                    scope.clone(),
                     Arc::clone(graph.configuration_runtime()),
                 ),
             ),
         )
         .await
         .expect("registered response publisher");
+    let warming = call_tool(
+        &server,
+        "tracedecay_status",
+        json!({"format": "json", "include_branch_diagnostics": true}),
+    )
+    .await;
+    assert_eq!(
+        warming["structuredContent"]["problem"]["code"], "application.runtime.mounting",
+        "{warming}"
+    );
+    assert!(
+        transport
+            .service
+            .project_runtimes
+            .mark_publication_reset_required(&publication, refusal.clone())
+    );
+    let reset = call_tool(
+        &server,
+        "tracedecay_status",
+        json!({"format": "json", "include_branch_diagnostics": true}),
+    )
+    .await;
+    assert_eq!(
+        reset["structuredContent"]["problem"]["code"], "application.reset-required",
+        "{reset}"
+    );
+    assert_eq!(
+        reset["structuredContent"]["problem"]["detail"],
+        serde_json::to_value(&refusal).expect("reset detail"),
+        "{reset}"
+    );
+    assert_eq!(reset["isError"], true);
+    let reset_body: Value =
+        serde_json::from_str(reset["content"][0]["text"].as_str().expect("reset JSON"))
+            .expect("typed reset body");
+    assert!(reset_body.get("handle").is_none());
+    let publication = transport
+        .service
+        .project_runtimes
+        .begin_publication(&root)
+        .expect("failed retry publication");
+    assert!(
+        transport
+            .service
+            .project_runtimes
+            .mark_publication_failed(&publication)
+    );
+    let failed = call_tool(
+        &server,
+        "tracedecay_status",
+        json!({"format": "json", "include_branch_diagnostics": true}),
+    )
+    .await;
+    assert_eq!(
+        failed["structuredContent"]["problem"]["code"], "application.runtime.owner_failed",
+        "{failed}"
+    );
+    assert_eq!(failed["structuredContent"]["problem"]["retry"], "never");
+
+    // Full composition installs a graph owner with the same registered store
+    // before it marks Ready. The original core connection then invokes that
+    // current owner for retrieval, just as the branch-list CLI does.
+    let publication = transport
+        .service
+        .project_runtimes
+        .begin_publication(&root)
+        .expect("full retry publication");
+    let full_server = McpServer::new_with_context(
+        McpServerConstructionContext::direct(Arc::clone(&graph), None)
+            .with_direct_databases(None, None, Some(session_database), None)
+            .with_admitted_project_scope(scope.clone())
+            .with_application_invocation_executor(Arc::clone(&transport.executor))
+            .with_daemon_invocation_service(transport.service.clone()),
+    )
+    .await;
+    full_server
+        .register_graph_tool_owner_on(&transport.service, &root, scope)
+        .await
+        .expect("full graph owner with retrieval authority");
     assert!(
         transport
             .service
@@ -381,20 +509,8 @@ async fn a_session_store_tool_on_the_core_owner_is_mounting_while_graph_tools_an
     )
     .expect("truncation envelope");
     assert_eq!(envelope["truncated"], true, "{recovered}");
-    let handle = envelope["handle"]
-        .as_str()
-        .expect("registered retrieval handle");
-    let stored = handles
-        .lookup(
-            handle,
-            tracedecay_runtime_core::tracedecay::current_timestamp(),
-        )
-        .await
-        .expect("read registered handle");
-    let tracedecay_mcp::response_handles::ResponseHandleLookup::Found(record) = stored else {
-        panic!("registered status body must be retrievable");
-    };
-    let complete: Value = serde_json::from_str(&record.content).expect("complete status JSON");
+    let body = retrieve_body(&server, &envelope).await;
+    let complete: Value = serde_json::from_str(&body).expect("complete status JSON");
     assert_eq!(complete["branch_diagnostics"]["tracked_branch_count"], 302);
     let branches = complete["branch_diagnostics"]["branches"]
         .as_array()

@@ -6,6 +6,7 @@ use tracedecay_runtime_core::config::ProfileRoot;
 use tracedecay_tool_catalog::{ApplicationSurfaceOperation, BindingSurface};
 
 use tracedecay_daemon_protocol::ApplicationSurfaceAdapterError;
+use tracedecay_daemon_service::project_runtime::ProjectRuntimePublicationStateV1;
 use tracedecay_domain::errors::{Result, TraceDecayError};
 use tracedecay_global_db::RegisteredGlobalDbLeaseV1;
 use tracedecay_project::project::TraceDecay;
@@ -140,9 +141,7 @@ pub(super) fn response_handle_store(
 
 fn missing_status_response_handle(
     options: &ToolCallRegistryOptions<'_>,
-    publication: Option<
-        tracedecay_daemon_service::project_runtime::ProjectRuntimePublicationStateV1,
-    >,
+    publication: Option<ProjectRuntimePublicationStateV1>,
 ) -> Result<ApplicationRefusal> {
     let request_id = match options.application_request_id.clone() {
         Some(request_id) => request_id,
@@ -310,8 +309,17 @@ async fn dispatch_graph_tool_surface(
         _ => None,
     };
     let handle_store = handle_store.or_else(|| {
-        response_authority
-            .as_ref()?
+        let authority = response_authority.as_ref()?;
+        // Ready follows registration of the full graph owner with this
+        // same session store. Earlier feedback publication alone cannot
+        // prove that a later retrieval can read the emitted handle.
+        if !matches!(
+            authority.publication.as_ref(),
+            Some(ProjectRuntimePublicationStateV1::Ready)
+        ) {
+            return None;
+        }
+        authority
             .feedback
             .as_ref()
             .map(|runtime| runtime.response_handles().publisher())
