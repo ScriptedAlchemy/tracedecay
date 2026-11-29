@@ -16,6 +16,10 @@ use tracedecay_runtime_core::path_safety::plain_host_path;
 use tokio::sync::{Mutex as AsyncMutex, watch};
 use tracedecay_application::feedback::FeedbackCycleRuntime;
 use tracedecay_application::primitives::PrimitiveProjectRuntime;
+use tracedecay_contracts::{
+    ApplicationContractError, ApplicationExecutionFailureClassV1, ApplicationProblem,
+    SafeDiagnostic,
+};
 
 use crate::invocation::{
     BoundedHookOrchestratorV1, DaemonAdvisoryCycleInvocationOwner, DaemonLspInvocationOwner,
@@ -88,6 +92,27 @@ pub enum ProjectRuntimePublicationStateV1 {
     /// reset-required state. Missing owners stay missing and answer this
     /// refusal until the store is reset.
     ResetRequired(Arc<tracedecay_contracts::ApplicationProblemDetailV1>),
+}
+
+impl ProjectRuntimePublicationStateV1 {
+    /// The authoritative refusal for a capability this publication did not
+    /// mount. A settled failure must never become an endless warm-up retry.
+    pub fn missing_owner_problem(&self) -> Result<ApplicationProblem, ApplicationContractError> {
+        match self {
+            Self::Failed => ApplicationProblem::execution_failed(
+                ApplicationExecutionFailureClassV1::Permanent,
+                SafeDiagnostic {
+                    code: "application.runtime.owner_failed".to_owned(),
+                    message: "The project runtime for this operation failed to publish; reopen the project"
+                        .to_owned(),
+                },
+            ),
+            Self::ResetRequired(refusal) => {
+                Ok(ApplicationProblem::from_detail(refusal.as_ref().clone()))
+            }
+            Self::Warming | Self::Ready => Ok(ApplicationProblem::runtime_mounting()),
+        }
+    }
 }
 
 /// Exact project-open publication attempt.

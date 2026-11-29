@@ -324,6 +324,42 @@ fn with_read_cost(
     Ok(completion)
 }
 
+/// Whether this status response needs registered spill storage in the
+/// requested format. Inline graph diagnostics remain usable without it.
+pub fn status_response_requires_handle(
+    args: &Value,
+    completion: &GraphToolCompletionV1,
+) -> Result<bool> {
+    if !matches!(&completion.result, GraphToolResultV1::Status(_)) {
+        return Ok(false);
+    }
+    let worktree = completion
+        .code_graph
+        .as_ref()
+        .and_then(|served| served.worktree.as_ref());
+    let value = graph_tool_body(args, &completion.result, worktree)?;
+    let body = if render::wants_json(args) {
+        value.to_string()
+    } else {
+        render_status_md(&value)
+    };
+    Ok(body.len() > tracedecay_mcp_catalog::MAX_RESPONSE_CHARS)
+}
+
+fn graph_tool_body(
+    args: &Value,
+    result: &GraphToolResultV1,
+    worktree: Option<&PrimitiveSearchFreshnessV1>,
+) -> Result<Value> {
+    let mut value = result.result_value()?;
+    if render::wants_json(args)
+        && let (Some(freshness), Value::Object(object)) = (worktree, &mut value)
+    {
+        object.insert("freshness".to_owned(), serde_json::to_value(freshness)?);
+    }
+    Ok(value)
+}
+
 /// Renders a typed graph-tool result as its tool result, with the stale-graph
 /// trailer every surface appends.
 ///
@@ -348,15 +384,7 @@ pub fn render_graph_tool(
         .filter(|_| git_tool_failure_message(&result).is_none());
     // A JSON body takes the verdict before it renders, so a truncated
     // body's stored handle carries it too, not only the preview envelope.
-    let body = || -> Result<Value> {
-        let mut value = result.result_value()?;
-        if render::wants_json(args)
-            && let (Some(freshness), Value::Object(object)) = (worktree, &mut value)
-        {
-            object.insert("freshness".to_owned(), serde_json::to_value(freshness)?);
-        }
-        Ok(value)
-    };
+    let body = || graph_tool_body(args, &result, worktree);
     let mut rendered = match &result {
         GraphToolResultV1::Context(context) => render_context(response_handles, args, context)?,
         GraphToolResultV1::PrContext(PrContextResultV1::Brief(brief)) => {

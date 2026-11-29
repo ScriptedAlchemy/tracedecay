@@ -1099,6 +1099,9 @@ impl ProjectOpenTasks {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ProjectServerRequirement {
     Core,
+    /// Wait for the response-handle publisher while composition is warming,
+    /// but retain inline graph reads if the full upgrade has failed.
+    SettledCore,
     RegisteredHostIngest,
 }
 
@@ -1128,12 +1131,24 @@ pub(super) fn project_server_requirement(
     }
 }
 
-/// The server a tool call needs: the full one when the call declares the
-/// project session stores only that server mounts, or the core one.
+/// Storage requirements and response delivery have distinct admission needs:
+/// full branch diagnostics prefer the registered response-handle publisher,
+/// but computing an inline listing never requires the session stores.
 pub(super) fn graph_tool_requirement(
     operation: tracedecay_tool_catalog::ApplicationSurfaceOperation,
     arguments: &serde_json::Map<String, serde_json::Value>,
 ) -> ProjectServerRequirement {
+    if operation == tracedecay_tool_catalog::ApplicationSurfaceOperation::Status
+        && tracedecay_mcp::handlers::decode_primitive_request::<
+            tracedecay_contracts::retrieval::StatusSurfaceRequestV1,
+        >(
+            &serde_json::Value::Object(arguments.clone()),
+            operation.mcp_tool_name(),
+        )
+        .is_ok_and(|request| request.include_branch_diagnostics && !request.admission_only)
+    {
+        return ProjectServerRequirement::SettledCore;
+    }
     match tracedecay_mcp::handlers::graph_tool::graph_tool_owner_stores(operation, arguments) {
         tracedecay_tool_catalog::OwnerStoresV1::ProjectGraph => ProjectServerRequirement::Core,
         tracedecay_tool_catalog::OwnerStoresV1::ProjectSessions => {
@@ -1155,6 +1170,9 @@ impl ProjectServerPublication {
     pub(super) fn satisfies(self, requirement: ProjectServerRequirement) -> bool {
         match requirement {
             ProjectServerRequirement::Core => self != Self::Pending,
+            ProjectServerRequirement::SettledCore => {
+                matches!(self, Self::DegradedCore | Self::RegisteredHostIngest)
+            }
             ProjectServerRequirement::RegisteredHostIngest => self == Self::RegisteredHostIngest,
         }
     }

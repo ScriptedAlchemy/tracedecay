@@ -1024,6 +1024,12 @@ fn database_owner_registry_evicts_lru_idle_and_protects_active_leases() {
     assert!(registry.get_route(&route("idle")).is_some());
     assert!(
         registry
+            .get_route_and_touch_for(&route("idle"), ProjectServerRequirement::SettledCore)
+            .is_some(),
+        "a failed upgrade must preserve inline graph diagnostics on the retained core"
+    );
+    assert!(
+        registry
             .get_route_and_touch_for(
                 &route("idle"),
                 ProjectServerRequirement::RegisteredHostIngest
@@ -1356,15 +1362,17 @@ fn database_owner_registry_upgrades_only_the_published_core_and_preserves_aliase
         "an unpublished core must not be upgraded"
     );
     assert!(registry.mark_ready(&key));
-    assert!(
-        registry
-            .get_route_and_touch_for(
-                &route("/project"),
-                ProjectServerRequirement::RegisteredHostIngest,
-            )
-            .is_none(),
-        "a graph-only core must not receive host ingest before registered authority publication"
-    );
+    for requirement in [
+        ProjectServerRequirement::RegisteredHostIngest,
+        ProjectServerRequirement::SettledCore,
+    ] {
+        assert!(
+            registry
+                .get_route_and_touch_for(&route("/project"), requirement)
+                .is_none(),
+            "requests that need a publisher must wait while the core is still upgrading"
+        );
+    }
     assert!(
         !registry.replace_ready_if(&key, Arc::clone(&full), |_| false),
         "a stale core comparison must not replace the current server"
@@ -1388,15 +1396,17 @@ fn database_owner_registry_upgrades_only_the_published_core_and_preserves_aliase
             .1,
         &full
     ));
-    assert!(
-        registry
-            .get_route_and_touch_for(
-                &route("/project"),
-                ProjectServerRequirement::RegisteredHostIngest,
-            )
-            .is_some(),
-        "the full server must publish registered host-ingest authority"
-    );
+    for requirement in [
+        ProjectServerRequirement::RegisteredHostIngest,
+        ProjectServerRequirement::SettledCore,
+    ] {
+        assert!(
+            registry
+                .get_route_and_touch_for(&route("/project"), requirement)
+                .is_some(),
+            "the full server must publish registered response and host-ingest authority"
+        );
+    }
 }
 
 #[test]
