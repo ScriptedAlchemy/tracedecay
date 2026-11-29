@@ -494,14 +494,7 @@ async fn mixed_profile_history_resumes_and_stays_idle_after_restart() {
         let prior_counts = observation_counts(&retained);
         let prior_cursors = provider_cursors(&store);
         assert_eq!(prior_counts.len(), PROVIDERS.len());
-        let ingestor = ingestor(
-            &profile_root,
-            &database,
-            &registry,
-            &home,
-            &hub,
-            &cpu,
-        );
+        let ingestor = ingestor(&profile_root, &database, &registry, &home, &hub, &cpu);
         let started = Instant::now();
         let (_, work) = run_to_completion(&ingestor, &database, &store).await;
         ingestor.cancel();
