@@ -1014,6 +1014,12 @@ impl RegisteredGlobalDb {
     }
 }
 
+#[tracing::instrument(
+    name = "global_db.registered.analytics.append_rows",
+    level = "trace",
+    skip_all,
+    fields(rows = events.len())
+)]
 async fn append_analytics_events_in_existing_tx(
     transaction: &impl Executor,
     events: &[AnalyticsEventInsert],
@@ -1195,6 +1201,12 @@ where
 
 /// Resolves every still-open fact against the outbox and prepares a delivery
 /// only for a fact no row owns yet.
+#[tracing::instrument(
+    name = "global_db.registered.analytics.prepare_owner_facts",
+    level = "trace",
+    skip_all,
+    fields(facts = emissions.len())
+)]
 async fn prepare_unclaimed_owner_facts<F>(
     transaction: &impl Executor,
     emissions: &[ObservabilityOwnerEmissionWriteV1],
@@ -1247,6 +1259,12 @@ where
 
 /// Adopts an exact stored event, appends the rest in one statement, and
 /// settles their outbox rows in one statement.
+#[tracing::instrument(
+    name = "global_db.registered.analytics.settle_owner_facts",
+    level = "trace",
+    skip_all,
+    fields(prepared = prepared.len())
+)]
 async fn settle_prepared_owner_facts(
     transaction: &impl Executor,
     emissions: &[ObservabilityOwnerEmissionWriteV1],
@@ -1327,6 +1345,12 @@ fn bind_key_pairs(mut sql: String, keys: Vec<(String, String)>) -> (String, Vec<
 }
 
 /// Stored owner facts for `keys`, by `(project_id, owner_event_id)`.
+#[tracing::instrument(
+    name = "global_db.registered.analytics.read_owner_facts",
+    level = "trace",
+    skip_all,
+    fields(keys = keys.len())
+)]
 async fn stored_owner_facts(
     transaction: &impl Executor,
     keys: Vec<(String, String)>,
@@ -1362,6 +1386,12 @@ async fn stored_owner_facts(
 
 /// Stored canonical observability events for `keys`, by
 /// `(project_id, hint_id)`.
+#[tracing::instrument(
+    name = "global_db.registered.analytics.read_owner_events",
+    level = "trace",
+    skip_all,
+    fields(keys = keys.len())
+)]
 async fn stored_observability_events(
     transaction: &impl Executor,
     keys: Vec<(String, String)>,
@@ -1400,6 +1430,12 @@ async fn stored_observability_events(
     Ok(stored)
 }
 
+#[tracing::instrument(
+    name = "global_db.registered.analytics.insert_settled_outbox",
+    level = "trace",
+    skip_all,
+    fields(rows = rows.len())
+)]
 async fn insert_settled_outbox_rows(
     transaction: &impl Executor,
     rows: &[(&ObservabilityOwnerEmissionWriteV1, String, i64)],

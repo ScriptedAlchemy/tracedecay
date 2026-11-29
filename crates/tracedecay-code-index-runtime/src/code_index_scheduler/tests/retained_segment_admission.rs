@@ -78,7 +78,13 @@ fn publish_pack(
     ));
     let mut pending = StagedGenerationSegmentsV1::new();
     pending.pending.insert(canonical, temporary.clone());
-    pending.authenticated_segments.insert(temporary, identity);
+    pending.authenticated_segments.insert(
+        temporary,
+        super::AuthenticatedSegmentV1 {
+            metadata: identity,
+            settled_sha: false,
+        },
+    );
     pending
         .publish()
         .expect("publish the authenticated immutable pack");

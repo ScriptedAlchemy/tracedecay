@@ -157,7 +157,7 @@ impl GitFixture {
         self.root.path()
     }
 
-    fn edit(&self, path: &str, source: &str) {
+    pub(super) fn edit(&self, path: &str, source: &str) {
         write(self.path(), path, source);
     }
 

@@ -188,9 +188,13 @@ fn staged_deduplication_refuses_a_swapped_temporary_before_comparison() {
         .take()
         .expect("the real writer must issue its staged inode witness");
     staged.pending.insert(canonical.clone(), temporary.clone());
-    staged
-        .authenticated_segments
-        .insert(temporary.clone(), identity);
+    staged.authenticated_segments.insert(
+        temporary.clone(),
+        super::AuthenticatedSegmentV1 {
+            metadata: identity,
+            settled_sha: false,
+        },
+    );
     pack.attach_to_manifest();
     let original = fs::symlink_metadata(&temporary).expect("authenticated inode");
     fs::write(&canonical, bytes).expect("concurrently named canonical bytes");

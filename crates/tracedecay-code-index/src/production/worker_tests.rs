@@ -344,8 +344,9 @@ fn cold_finalization_denies_before_emitting_and_preserves_sealed_wire_bytes() {
             &built.publication().metadata,
             resident_bytes::chunk_policy_heap_bytes(decoded.chunk_policy_summary()),
         ));
+    let metadata_memory = built.publication().shared_metadata_memory().unwrap();
     assert!(
-        held.charged_bytes as usize >= retained,
+        held.charged_bytes as usize + metadata_memory.reserved_bytes() as usize >= retained,
         "compact metadata must remain charged after preparation"
     );
 

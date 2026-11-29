@@ -870,20 +870,27 @@ pub(super) fn compact_metadata_bytes(
         .saturating_add(policy_bytes)
 }
 
-/// Retained allocations of a compact publication, including its shared
-/// construction guard's own Arc allocation. Caller-owned inline bodies are
-/// excluded; cloned publications share all three Arc allocations.
-pub(super) fn sealed_publication_bytes(
-    publication: &super::CodeIndexSealedPublicationV1,
-    policy_bytes: usize,
-) -> usize {
-    projection_heap_bytes(&publication.projection)
-        .saturating_add(publication.manifest_bytes.len())
+/// The manifest and metadata outlive construction through one shared charge.
+/// Include the charge's own Arc allocation before separating its lifetime.
+pub(super) fn sealed_metadata_bytes(publication: &super::CodeIndexSealedPublicationV1) -> usize {
+    publication
+        .manifest_bytes
+        .len()
         .saturating_add(ARC_HEADER_BYTES)
+        .saturating_add(publication.metadata.retained_bytes())
+        .saturating_add(ARC_HEADER_BYTES)
+        .saturating_add(size_of::<super::ProcessSharedMemoryReservationV1>())
+        .saturating_add(ARC_HEADER_BYTES)
+}
+
+/// Retained allocations of a compact publication, including both shared
+/// charge guards. Caller-owned inline bodies are excluded.
+pub(super) fn sealed_publication_bytes(publication: &super::CodeIndexSealedPublicationV1) -> usize {
+    projection_heap_bytes(&publication.projection)
+        .saturating_add(sealed_metadata_bytes(publication))
         .saturating_add(publication.lane_digest.as_str().len())
         .saturating_add(publication.pack_layout.retained_bytes())
         .saturating_add(ARC_HEADER_BYTES)
-        .saturating_add(compact_metadata_bytes(&publication.metadata, policy_bytes))
         .saturating_add(ARC_HEADER_BYTES)
         .saturating_add(size_of::<super::ConstructionMemoryV1>())
 }

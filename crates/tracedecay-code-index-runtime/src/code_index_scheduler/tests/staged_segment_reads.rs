@@ -1,12 +1,12 @@
 //! Exercise the production preparation, filesystem writer, and reader together.
 use std::{
     fs::File,
-    io::Write,
+    io::{Read, Write},
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -22,13 +22,16 @@ use tracedecay_code_index::production::{
     SealedGenerationSegmentIdentityV1, SealedGenerationSegmentPublicationV1,
     SealedGenerationSegmentReadV1,
 };
-use tracedecay_code_index_retention::code_index_generations::DurableSealedCodeGenerationIdentityV1;
+use tracedecay_code_index_retention::code_index_generations::{
+    DurableSealedCodeGenerationIdentityV1, acquire_code_generation_store_lock,
+};
 use tracedecay_domain::{ManifestDigest, ProjectId, sha256_hex_suffix};
+use tracedecay_private_fs::{ChangeClockReading, RewriteWitness};
 
 use super::{
-    DaemonCodeIndexPreparationStateV1, DaemonCodeIndexPreparationV1,
-    DaemonCodeIndexPublicationStoreV1, PREPARED_SEGMENT_DIGEST_OPENS, SharedCodeIndexBytePoolV1,
-    StagedGenerationSegmentsV1,
+    DURABLE_GENERATION_IO_CHUNK_BYTES_V1, DaemonCodeIndexPreparationStateV1,
+    DaemonCodeIndexPreparationV1, DaemonCodeIndexPublicationStoreV1, PREPARED_SEGMENT_DIGEST_OPENS,
+    SharedCodeIndexBytePoolV1, StagedGenerationSegmentsV1,
 };
 use crate::code_index_scheduler::tests::GitFixture;
 use crate::code_index_scheduler::{CodeIndexReconcileOutcomeV1, CodeIndexWorktreeSchedulerV1};
@@ -846,8 +849,8 @@ fn staged_writer_authentication_avoids_commit_reopens_and_rejects_replaced_inode
     assert_eq!(segment_digest(&bytes), identity.digest);
     let before = PREPARED_SEGMENT_DIGEST_OPENS.with(std::cell::Cell::get);
     {
-        let state = preparation.state.lock().expect("preparation state");
-        let DaemonCodeIndexPreparationStateV1::Open(files) = &*state else {
+        let mut state = preparation.state.lock().expect("preparation state");
+        let DaemonCodeIndexPreparationStateV1::Open(files) = &mut *state else {
             panic!("preparation must remain open");
         };
         assert!(
@@ -859,7 +862,7 @@ fn staged_writer_authentication_avoids_commit_reopens_and_rejects_replaced_inode
             "new staged bytes must be verified through their original writer"
         );
         target
-            .verify_prepared_segments(files, &publication)
+            .verify_prepared_segments(files, &publication, ChangeClockReading::now())
             .expect("authenticate exact pending generation without reopening");
     }
     assert_eq!(
@@ -875,13 +878,13 @@ fn staged_writer_authentication_avoids_commit_reopens_and_rejects_replaced_inode
     std::fs::rename(&replacement, &path).expect("replace staged inode");
     let before_refusal = PREPARED_SEGMENT_DIGEST_OPENS.with(std::cell::Cell::get);
     {
-        let state = preparation.state.lock().expect("preparation state");
-        let DaemonCodeIndexPreparationStateV1::Open(files) = &*state else {
+        let mut state = preparation.state.lock().expect("preparation state");
+        let DaemonCodeIndexPreparationStateV1::Open(files) = &mut *state else {
             panic!("preparation must remain open");
         };
         assert!(
             target
-                .verify_prepared_segments(files, &publication)
+                .verify_prepared_segments(files, &publication, ChangeClockReading::now())
                 .is_err(),
             "replacing a staged inode must fail even if its bytes are identical"
         );
@@ -1330,8 +1333,8 @@ fn repeated_pending_segment_accepts_identical_concurrent_canonical_publication()
         Err(CodeIndexPublicationStoreErrorV1::Unavailable(_))
     ));
     for _ in 0..16 {
-        let state = preparation.state.lock().expect("preparation state");
-        let DaemonCodeIndexPreparationStateV1::Open(files) = &*state else {
+        let mut state = preparation.state.lock().expect("preparation state");
+        let DaemonCodeIndexPreparationStateV1::Open(files) = &mut *state else {
             panic!("preparation must remain open");
         };
         assert_eq!(
@@ -1353,7 +1356,7 @@ fn repeated_pending_segment_accepts_identical_concurrent_canonical_publication()
             "the concurrently named inode must not inherit our writer witness"
         );
         target
-            .verify_prepared_segments(files, &publication)
+            .verify_prepared_segments(files, &publication, ChangeClockReading::now())
             .expect("verification authenticates the original pending pack");
     }
     assert_eq!(
@@ -1616,6 +1619,102 @@ fn retained_generation_read_refuses_pre_and_post_io_interruptions_without_leakin
 }
 
 #[test]
+fn segment_digest_cancellation_after_io_wins_over_bytes_and_io_errors() {
+    struct InterruptingReader {
+        file: File,
+        shutdown: Arc<AtomicBool>,
+        bytes_read: usize,
+        fail_after_read: bool,
+    }
+
+    impl Read for InterruptingReader {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            let read = self.file.read(buffer)?;
+            self.bytes_read += read;
+            self.shutdown.store(true, Ordering::Release);
+            if self.fail_after_read {
+                Err(std::io::Error::other("I/O failed after cancellation"))
+            } else {
+                Ok(read)
+            }
+        }
+    }
+
+    let root = TempDir::new().expect("segment root");
+    let path = root.path().join("segment.json");
+    let bytes = vec![b'a'; DURABLE_GENERATION_IO_CHUNK_BYTES_V1 * 3];
+    std::fs::write(&path, &bytes).expect("real multi-chunk segment");
+    for fail_after_read in [false, true] {
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let mut reader = InterruptingReader {
+            file: File::open(&path).expect("open segment"),
+            shutdown: Arc::clone(&shutdown),
+            bytes_read: 0,
+            fail_after_read,
+        };
+        let check =
+            || DaemonCodeIndexPublicationStoreV1::publication_checkpoint(Some(&shutdown), None);
+        assert!(matches!(
+            DaemonCodeIndexPublicationStoreV1::state_digest_reader(&mut reader, &check),
+            Err(CodeIndexPublicationStoreErrorV1::CompareAndSwap)
+        ));
+        assert_eq!(
+            reader.bytes_read, DURABLE_GENERATION_IO_CHUNK_BYTES_V1,
+            "cancellation during one read must prevent hashing the remaining pack"
+        );
+
+        reader.bytes_read = 0;
+        assert!(matches!(
+            DaemonCodeIndexPublicationStoreV1::state_digest_reader(&mut reader, &check),
+            Err(CodeIndexPublicationStoreErrorV1::CompareAndSwap)
+        ));
+        assert_eq!(
+            reader.bytes_read, 0,
+            "an already cancelled read must not start"
+        );
+    }
+}
+
+#[test]
+fn segment_digest_refuses_same_byte_replacement_before_and_during_authentication() {
+    for during_authentication in [false, true] {
+        let root = TempDir::new().expect("segment root");
+        let path = root.path().join("segment.json");
+        let replacement = root.path().join("replacement.json");
+        let bytes = vec![b'a'; DURABLE_GENERATION_IO_CHUNK_BYTES_V1 * 2];
+        std::fs::write(&path, &bytes).expect("original segment");
+        std::fs::write(&replacement, &bytes).expect("byte-identical replacement");
+        let original = path.symlink_metadata().expect("original identity");
+        if !during_authentication {
+            std::fs::rename(&replacement, &path).expect("replace before open");
+        }
+        let checkpoints = std::cell::Cell::new(0);
+        let check = || {
+            checkpoints.set(checkpoints.get() + 1);
+            // The helper checks before opening and before reading. Replace the
+            // name at its first post-read checkpoint while the old inode is open.
+            if during_authentication && checkpoints.get() == 3 {
+                std::fs::rename(&replacement, &path)
+                    .map_err(DaemonCodeIndexPublicationStoreV1::unavailable)?;
+            }
+            Ok(())
+        };
+        assert!(matches!(
+            DaemonCodeIndexPublicationStoreV1::state_digest_existing_segment(
+                &path, &original, &check,
+            ),
+            Err(CodeIndexPublicationStoreErrorV1::CorruptionResetRequired(_))
+        ));
+        assert_ne!(
+            path.symlink_metadata().expect("replacement identity").ino(),
+            original.ino(),
+            "the fixture must replace the inode despite preserving its bytes"
+        );
+        assert_eq!(std::fs::read(&path).expect("replacement bytes"), bytes);
+    }
+}
+
+#[test]
 fn staged_existing_segments_reuse_authenticated_inodes_without_reopening() {
     let fixture = GitFixture::new(&[("src/lib.rs", "pub fn alpha() -> u32 { 1 }\n")]);
     let source_root = TempDir::new().expect("source store");
@@ -1648,12 +1747,12 @@ fn staged_existing_segments_reuse_authenticated_inodes_without_reopening() {
         .expect("unproven preparation");
     let unopened = PREPARED_SEGMENT_DIGEST_OPENS.with(std::cell::Cell::get);
     {
-        let state = unproven.state.lock().expect("unproven state");
-        let DaemonCodeIndexPreparationStateV1::Open(files) = &*state else {
+        let mut state = unproven.state.lock().expect("unproven state");
+        let DaemonCodeIndexPreparationStateV1::Open(files) = &mut *state else {
             panic!("unproven preparation must remain open");
         };
         assert!(matches!(
-            target.verify_prepared_segments(files, &publication),
+            target.verify_prepared_segments(files, &publication, ChangeClockReading::now()),
             Err(CodeIndexPublicationStoreErrorV1::CorruptionResetRequired(_))
         ));
     }
@@ -1678,8 +1777,53 @@ fn staged_existing_segments_reuse_authenticated_inodes_without_reopening() {
             "both packs already exist"
         );
         files.segments.authenticated_segments.clear();
+
+        // A real clock sample from before a rewrite cannot settle its change
+        // time. Hashes may succeed, but must not mint a reusable inode witness.
+        let unsettled_clock = ChangeClockReading::now();
+        let mut paths = Vec::new();
+        for identity in unproven_publication.pack_layout().pack_identities() {
+            let suffix = sha256_hex_suffix(identity.digest.as_str()).expect("pack digest");
+            let path = target.segments_root.join(format!("segment-{suffix}.json"));
+            let bytes = std::fs::read(&path).expect("canonical bytes");
+            std::fs::write(&path, &bytes).expect("rewrite the same inode and bytes");
+            paths.push(path);
+        }
+        let before_unsettled = PREPARED_SEGMENT_DIGEST_OPENS.with(std::cell::Cell::get);
+        for _ in 0..2 {
+            target
+                .verify_prepared_segments(files, &unproven_publication, unsettled_clock)
+                .expect("unsettled bytes still pass complete digest verification");
+            assert!(
+                files.segments.authenticated_segments.is_empty(),
+                "an unsettled read cannot mint a reusable digest proof"
+            );
+        }
+        assert_eq!(
+            PREPARED_SEGMENT_DIGEST_OPENS.with(std::cell::Cell::get) - before_unsettled,
+            2 * paths.len() as u64,
+            "unchanged metadata must not skip a hash without a settled witness"
+        );
+
+        // Wait for the canonical witness condition, not an assumed filesystem
+        // timestamp precision, before exercising the proof-reuse path.
+        let started = std::time::Instant::now();
+        loop {
+            let clock = ChangeClockReading::now();
+            if paths.iter().all(|path| {
+                let metadata = path.symlink_metadata().expect("canonical identity");
+                RewriteWitness::NATIVE.stamp(&metadata, clock).is_settled()
+            }) {
+                break;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "fixture change times must settle"
+            );
+            std::thread::yield_now();
+        }
         target
-            .verify_prepared_segments(files, &unproven_publication)
+            .verify_prepared_segments(files, &unproven_publication, ChangeClockReading::now())
             .expect("authenticate canonical files without a retained inode memo");
     }
     let full_opens = PREPARED_SEGMENT_DIGEST_OPENS
@@ -1688,10 +1832,32 @@ fn staged_existing_segments_reuse_authenticated_inodes_without_reopening() {
     let layout = unproven_publication.pack_layout();
     let physical_packs = layout.pack_identities().len() as u64;
     assert_eq!(
-        full_opens, physical_packs,
-        "hash each distinct physical pack once"
+        full_opens,
+        3 * physical_packs,
+        "two unsettled passes and one settled pass must hash each physical pack"
     );
-    unproven.abort().expect("abort unproven preparation");
+    let writer = acquire_code_generation_store_lock(target_root.path()).expect("hold writer");
+    for _ in 0..3 {
+        assert!(matches!(
+            target.commit(&mut unproven, &unproven_publication),
+            Err(CodeIndexPublicationStoreErrorV1::StoreLockContended)
+        ));
+    }
+    assert_eq!(
+        PREPARED_SEGMENT_DIGEST_OPENS.with(std::cell::Cell::get) - full_before,
+        full_opens,
+        "store-lock retries must reuse the newly authenticated physical packs"
+    );
+    drop(writer);
+    target
+        .commit(&mut unproven, &unproven_publication)
+        .expect("commit the same authenticated preparation after contention");
+    assert_eq!(
+        PREPARED_SEGMENT_DIGEST_OPENS.with(std::cell::Cell::get) - full_before,
+        full_opens,
+        "the successful retry must also reuse its earlier digest proof"
+    );
+    drop(unproven);
 
     let mut staged = target
         .prepare(
@@ -1708,8 +1874,8 @@ fn staged_existing_segments_reuse_authenticated_inodes_without_reopening() {
     let existing_path = target.segments_root.join(format!("segment-{suffix}.json"));
     let before = PREPARED_SEGMENT_DIGEST_OPENS.with(std::cell::Cell::get);
     for _ in 0..16 {
-        let state = staged.state.lock().expect("staged state");
-        let DaemonCodeIndexPreparationStateV1::Open(files) = &*state else {
+        let mut state = staged.state.lock().expect("staged state");
+        let DaemonCodeIndexPreparationStateV1::Open(files) = &mut *state else {
             panic!("staged preparation must remain open");
         };
         assert!(files.segments.pending.is_empty());
@@ -1720,7 +1886,7 @@ fn staged_existing_segments_reuse_authenticated_inodes_without_reopening() {
                 .contains_key(&existing_path)
         );
         target
-            .verify_prepared_segments(files, &staged_publication)
+            .verify_prepared_segments(files, &staged_publication, ChangeClockReading::now())
             .expect("reuse sealed pack inode authentication");
     }
     assert_eq!(
@@ -1738,12 +1904,12 @@ fn staged_existing_segments_reuse_authenticated_inodes_without_reopening() {
     .expect("same-content replacement");
     std::fs::rename(&replacement, &existing_path).expect("replace canonical inode");
     {
-        let state = staged.state.lock().expect("staged state after replacement");
-        let DaemonCodeIndexPreparationStateV1::Open(files) = &*state else {
+        let mut state = staged.state.lock().expect("staged state after replacement");
+        let DaemonCodeIndexPreparationStateV1::Open(files) = &mut *state else {
             panic!("staged preparation must remain open");
         };
         assert!(matches!(
-            target.verify_prepared_segments(files, &staged_publication),
+            target.verify_prepared_segments(files, &staged_publication, ChangeClockReading::now()),
             Err(CodeIndexPublicationStoreErrorV1::CorruptionResetRequired(_))
         ));
     }
@@ -1855,15 +2021,15 @@ fn repeated_canonical_segment_writes_reuse_witness_and_refuse_replacement() {
         "finalization hashes each existing physical pack only once"
     );
     for _ in 0..16 {
-        let state = preparation
+        let mut state = preparation
             .state
             .lock()
             .expect("finalized preparation state");
-        let DaemonCodeIndexPreparationStateV1::Open(files) = &*state else {
+        let DaemonCodeIndexPreparationStateV1::Open(files) = &mut *state else {
             panic!("preparation must remain open");
         };
         target
-            .verify_prepared_segments(files, &staged_publication)
+            .verify_prepared_segments(files, &staged_publication, ChangeClockReading::now())
             .expect("reuse the finalized physical pack witnesses");
     }
     assert_eq!(
@@ -1883,12 +2049,12 @@ fn repeated_canonical_segment_writes_reuse_witness_and_refuse_replacement() {
     .expect("same-byte replacement");
     std::fs::rename(&replacement, &canonical).expect("replace canonical inode");
     {
-        let state = preparation.state.lock().expect("changed finalized state");
-        let DaemonCodeIndexPreparationStateV1::Open(files) = &*state else {
+        let mut state = preparation.state.lock().expect("changed finalized state");
+        let DaemonCodeIndexPreparationStateV1::Open(files) = &mut *state else {
             panic!("preparation must remain open");
         };
         assert!(matches!(
-            target.verify_prepared_segments(files, &staged_publication),
+            target.verify_prepared_segments(files, &staged_publication, ChangeClockReading::now()),
             Err(CodeIndexPublicationStoreErrorV1::CorruptionResetRequired(_))
         ));
     }
@@ -2536,6 +2702,7 @@ fn staged_evidence_pack_writer_authentication_avoids_extra_opens_and_refuses_rep
             .authenticated_segments
             .get(&path)
             .expect("the evidence pack must retain its writer's authenticated inode")
+            .metadata
             .clone();
         assert!(
             files
@@ -2565,6 +2732,7 @@ fn staged_evidence_pack_writer_authentication_avoids_extra_opens_and_refuses_rep
         DaemonCodeIndexPublicationStoreV1::state_digest_existing_segment(
             &path,
             &path.symlink_metadata().expect("original staged inode"),
+            &|| Ok(()),
         )
         .expect("positive digest-open control"),
         digest.as_str()
