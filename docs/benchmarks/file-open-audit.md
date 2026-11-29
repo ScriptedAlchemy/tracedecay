@@ -41,6 +41,10 @@ settle. LCM's outer evidence coverage/freshness are unknown by contract, so the
 explicit admitted projection state is authoritative. The audit then checks all
 64 exact messages with one distinct query token per message. The public page cap
 is 50 and provider diversity is four; a broad query cannot prove this coverage.
+Each Codex input contains session metadata and one current
+`event_msg.item_completed/UserMessage` with a stable item ID and visible text.
+Both pinned parsers treat the older `event_msg.user_message` shape as unsupported.
+The fixed session timestamps and exact message bodies are identical in both runs.
 
 One shared 120-second deadline covers baseline, import acknowledgement, journal,
 both fresh worker epochs, and every exact-message query. It is checked before

@@ -770,7 +770,10 @@ class AuditRun(BENCH.Run):
                 {"timestamp": "2026-01-01T00:00:00.000Z", "type": "session_meta",
                  "payload": {"id": session, "cwd": str(self.repo), "model_provider": "openai"}},
                 {"timestamp": "2026-01-01T00:00:01.000Z", "type": "event_msg",
-                 "payload": {"type": "user_message", "message": marker}},
+                 "payload": {"type": "item_completed", "item": {
+                     "type": "UserMessage", "id": f"user-item-{session}",
+                     "content": [{"type": "text", "text": marker}],
+                 }}},
             ]
             path = source / f"rollout-2026-01-01T00-00-00-{session}.jsonl"
             path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")

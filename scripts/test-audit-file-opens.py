@@ -264,7 +264,16 @@ class OpenAuditTests(unittest.TestCase):
             for path in sorted(Path(run.env["CODEX_HOME"]).rglob("*.jsonl")):
                 rows = [json.loads(line) for line in path.read_text().splitlines()]
                 self.assertEqual(len(rows), 2, "all 64 native fixtures keep one message")
-                messages.append(rows[1]["payload"]["message"])
+                self.assertEqual(rows[0]["type"], "session_meta")
+                self.assertEqual(rows[0]["payload"]["cwd"], str(run.repo))
+                self.assertEqual(rows[1]["type"], "event_msg")
+                self.assertEqual(rows[1]["payload"]["type"], "item_completed")
+                item = rows[1]["payload"]["item"]
+                self.assertEqual(item["type"], "UserMessage")
+                self.assertEqual(item["id"], "user-item-" + rows[0]["payload"]["id"])
+                self.assertEqual(len(item["content"]), 1)
+                self.assertEqual(item["content"][0]["type"], "text")
+                messages.append(item["content"][0]["text"])
             self.assertEqual(len(set(messages)), 64)
             limit = min(50, 4, int(arguments[arguments.index("--limit") + 1]))
             selected = [message for message in messages if query in message][:limit]
