@@ -308,6 +308,7 @@ export class TraceDecayClient {
     request: unknown,
     { signal, ...controls }: OperationRequestOptions,
   ): Promise<unknown> {
+    if (signal?.aborted) throw new TraceDecayAbortError(signal.reason);
     let call: NativeCall;
     try {
       optionalSafeInteger(controls.deadlineMicros, "deadlineMicros");
@@ -334,6 +335,7 @@ export class TraceDecayClient {
     request: unknown,
     options: OperationRequestOptions,
   ): Promise<unknown> {
+    if (options.signal?.aborted) throw new TraceDecayAbortError(options.signal.reason);
     if (descriptor.transport.kind !== "mcp_tool") {
       throw new TraceDecayProtocolError(`${descriptor.operation} is not an MCP tool binding`);
     }
@@ -442,6 +444,7 @@ export class TraceDecayClient {
     operationId: string,
     options: Pick<OperationRequestOptions, "signal"> = {},
   ): Promise<OperationCancellation> {
+    if (options.signal?.aborted) throw new TraceDecayAbortError(options.signal.reason);
     let call: NativeCall;
     try {
       call = this.#client().prepareCancel(operationId);
