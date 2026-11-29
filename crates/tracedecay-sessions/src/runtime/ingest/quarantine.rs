@@ -245,14 +245,14 @@ impl SourceClaim {
             return Ok(FileSourceObservation::Skipped);
         };
         let witness = Witness::settled_file(path, &metadata)?;
-        if let Some(witness) = witness {
-            if let Some(quarantined) = ledger.observed_quarantine(&key, witness) {
-                return Ok(if quarantined {
-                    FileSourceObservation::Quarantined
-                } else {
-                    FileSourceObservation::Skipped
-                });
-            }
+        if let Some(witness) = witness
+            && let Some(quarantined) = ledger.observed_quarantine(&key, witness)
+        {
+            return Ok(if quarantined {
+                FileSourceObservation::Quarantined
+            } else {
+                FileSourceObservation::Skipped
+            });
         }
         Ok(FileSourceObservation::Read(Self {
             key,
