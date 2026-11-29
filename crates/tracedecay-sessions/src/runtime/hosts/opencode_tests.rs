@@ -517,6 +517,111 @@ async fn profile_scope_is_the_complement_of_registered_project_scope() {
 }
 
 #[tokio::test]
+async fn unchanged_invalid_rows_never_become_complete_coverage() {
+    for malformed in [true, false] {
+        let (_temp, project, database) = fixture();
+        let writer = Connection::open(&database).unwrap();
+        if malformed {
+            writer
+                .execute(
+                    "UPDATE message SET data = '{' WHERE session_id = 'ses_project'",
+                    [],
+                )
+                .unwrap();
+        } else {
+            writer
+                .execute(
+                    "UPDATE part SET data = ?1 WHERE session_id = 'ses_project'",
+                    [json!({
+                        "type": "text",
+                        "text": "x".repeat(super::MAX_NATIVE_JSON_BYTES + 1)
+                    })
+                    .to_string()],
+                )
+                .unwrap();
+        }
+        writer.close().unwrap();
+        settle_database_family(&database);
+        let source = OpenCodeSource::with_database_for_project(database, project);
+        let admission = MemoryHostAdmission::default();
+        for pass in 1..=3 {
+            let outcome = capture_opencode_observations(
+                &admission,
+                &source,
+                ObservationScopeV1::Profile,
+                None,
+                &ObservationCancellation::default(),
+            )
+            .await
+            .unwrap();
+            assert!(outcome.scan_non_durable_units > 0, "pass {pass}");
+            assert!(admission.observations().is_empty());
+            assert_partial_without_clean_generation(&admission).await;
+        }
+    }
+}
+
+async fn assert_partial_without_clean_generation(admission: &MemoryHostAdmission) {
+    let coverage = admission
+        .get_parse_offset(&ObservationScopeV1::Profile, "host-coverage://opencode/v1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(coverage.file_id, 2);
+    assert!(coverage.byte_offset > 0);
+    let generation = admission
+        .get_parse_offset(
+            &ObservationScopeV1::Profile,
+            super::OPENCODE_GENERATION_FRONTIER_KEY,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(generation.byte_offset, 0);
+}
+
+#[tokio::test]
+async fn known_quarantined_streams_keep_partial_coverage_without_recapture() {
+    crate::runtime::jsonl_observation_admission::install_test_shared_jsonl_preparation_authority();
+    let (temp, project, database) = fixture();
+    settle_database_family(&database);
+    let source = OpenCodeSource::with_database_for_project(database, project);
+    let admission = MemoryHostAdmission::default();
+    admission.fail_captures_for_session(
+        "ses_project",
+        crate::admission::HostAdmissionOutcome::deterministic_content_refusal(
+            "opencode_test_content_refusal",
+        ),
+    );
+    let hub = crate::runtime::hosts::codex::CodexDiscoveryHub::default();
+    hub.register("opencode-test", Some(temp.path()));
+    let mut first_attempts = None;
+    for _ in 0..3 {
+        let mut sweep = super::SourceSweep::new("opencode", Some((&hub, "opencode-test")));
+        let outcome = super::capture_opencode_observations_with_sweep(
+            &admission,
+            &source,
+            ObservationScopeV1::Profile,
+            None,
+            &ObservationCancellation::default(),
+            &mut sweep,
+        )
+        .await
+        .unwrap();
+        assert!(outcome.scan_non_durable_units > 0);
+        assert!(admission.observations().is_empty());
+        assert_partial_without_clean_generation(&admission).await;
+        let attempts = admission.capture_call_counts();
+        if let Some(first) = first_attempts {
+            assert_eq!(attempts, first, "known quarantine must suppress recapture");
+        } else {
+            assert!(attempts.0 + attempts.1 > 0);
+            first_attempts = Some(attempts);
+        }
+    }
+}
+
+#[tokio::test]
 async fn oversized_prefix_cannot_exhaust_scan_budget_or_starve_later_record() {
     let (_temp, project, database) = fixture();
     let connection = Connection::open(&database).unwrap();

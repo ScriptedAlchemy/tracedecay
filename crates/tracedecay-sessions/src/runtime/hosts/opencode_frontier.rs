@@ -31,8 +31,9 @@ pub(super) async fn prepare_generation_rewrite(
             mtime: revision,
             file_id: source_file_identity,
         };
-        write(admission, scope, GENERATION_KEY, generation).await?;
+        // Publish source identity only after its rewrite state exists.
         write(admission, scope, REWRITE_KEY, rewrite).await?;
+        write(admission, scope, GENERATION_KEY, generation).await?;
     } else if rewrite.byte_offset == u64::MAX
         && (settled_generation.is_none() || generation.byte_offset != current_generation)
     {
@@ -50,8 +51,9 @@ pub(super) async fn prepare_generation_rewrite(
             mtime: revision,
             file_id: source_file_identity,
         };
-        write(admission, scope, GENERATION_KEY, generation).await?;
+        // Clear the completed marker before publishing a new certificate.
         write(admission, scope, REWRITE_KEY, rewrite).await?;
+        write(admission, scope, GENERATION_KEY, generation).await?;
     }
     Ok((generation, rewrite))
 }

@@ -140,7 +140,7 @@ impl Witness {
         }
     }
 
-    pub(crate) fn settled_files(members: &[PathBuf]) -> TranscriptIngestResult<Option<Self>> {
+    fn settled_files(members: &[PathBuf]) -> TranscriptIngestResult<Option<Self>> {
         let mut hasher = Sha256::new();
         hasher.update(b"tracedecay-source-member-files-witness-v1");
         let mut len = 0u64;

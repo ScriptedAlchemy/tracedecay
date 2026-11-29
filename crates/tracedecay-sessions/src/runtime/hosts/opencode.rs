@@ -456,6 +456,7 @@ pub(crate) async fn capture_opencode_observations_with_sweep(
                                 &record.session_id,
                                 &[record.native_record_id.as_bytes()],
                             ) else {
+                                returned_budget.mark_non_durable();
                                 return false;
                             };
                             claims.insert(
@@ -467,12 +468,35 @@ pub(crate) async fn capture_opencode_observations_with_sweep(
                     )
                     .await?;
                 for refusal in refusals {
+                    returned_budget.mark_non_durable();
                     let key = (refusal.session_id, refusal.native_record_id);
                     let Some(claim) = claims.remove(&key) else {
                         return Err(refusal.error);
                     };
                     sweep.refused(claim, refusal.error)?;
                 }
+            }
+            let incomplete_records = returned_budget.evidence().non_durable_units > 0
+                || returned_budget.evidence().unavailable_units > 0;
+            if incomplete_records && generation_frontier.byte_offset != 0 {
+                // Retire the clean-generation certificate before advancing
+                // past a refused row. A crash must not turn partial input
+                // into an unchanged, fully covered generation.
+                generation_frontier = ParseOffset {
+                    byte_offset: 0,
+                    mtime: generation_frontier
+                        .mtime
+                        .max(rewrite_frontier.mtime)
+                        .saturating_add(1),
+                    ..generation_frontier
+                };
+                write_frontier(
+                    facade,
+                    &scope,
+                    OPENCODE_GENERATION_FRONTIER_KEY,
+                    generation_frontier,
+                )
+                .await?;
             }
             // A byte-limited message page can still durably retire its
             // admitted prefix. Part scans use a different rowid index and
@@ -508,7 +532,9 @@ pub(crate) async fn capture_opencode_observations_with_sweep(
                 && page.source_complete
                 && matches!(scan_kind, OpenCodeScanKind::Rewrite)
             {
-                if generation_frontier.byte_offset == current_generation {
+                if generation_frontier.byte_offset == current_generation || incomplete_records {
+                    // A completed pass over refused input keeps generation
+                    // zero, so it cannot certify a future quiet restart.
                     rewrite_frontier = ParseOffset {
                         byte_offset: u64::MAX,
                         ..durable_frontier
@@ -536,18 +562,20 @@ pub(crate) async fn capture_opencode_observations_with_sweep(
                         mtime: revision,
                         file_id: database.source_file_identity,
                     };
-                    write_frontier(
-                        facade,
-                        &scope,
-                        OPENCODE_GENERATION_FRONTIER_KEY,
-                        generation_frontier,
-                    )
-                    .await?;
+                    // Reset the scan before publishing its new generation;
+                    // interruption between the writes must remain resumable.
                     write_frontier(
                         facade,
                         &scope,
                         OPENCODE_REWRITE_FRONTIER_KEY,
                         rewrite_frontier,
+                    )
+                    .await?;
+                    write_frontier(
+                        facade,
+                        &scope,
+                        OPENCODE_GENERATION_FRONTIER_KEY,
+                        generation_frontier,
                     )
                     .await?;
                 }
@@ -563,7 +591,7 @@ pub(crate) async fn capture_opencode_observations_with_sweep(
             }
         }
     }
-    if scan_budget.evidence().is_deferred() {
+    if scan_budget.evidence().is_deferred() || rewrite_frontier.byte_offset != u64::MAX {
         runner.defer();
     }
     let evidence = scan_budget.evidence();
