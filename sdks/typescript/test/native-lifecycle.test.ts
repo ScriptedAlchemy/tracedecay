@@ -41,6 +41,47 @@ async function loopTurnsDuring(work: Promise<unknown>): Promise<number> {
 }
 
 describe("native lifecycle ownership", () => {
+  it("refuses redirected calls and streams before reading their body or contacting the destination", async () => {
+    await withDaemon([], async (destination) => {
+      const redirect: Handler = (_request, response) => {
+        response.writeHead(307, {
+          location: destination.baseUrl + "/relocated",
+          "content-type": "application/json",
+        });
+        response.flushHeaders();
+      };
+      await withDaemon([redirect, redirect, redirect], async (daemon) => {
+        const client = daemon.client();
+        const calls = [
+          () => listDefinitions(client),
+          () => client.cancelOperation("request.operation"),
+          () => client.streamOperation("request.operation", { maxReconnects: 2 }).next(),
+        ];
+        for (const [index, call] of calls.entries()) {
+          const failure = await call().catch((error: unknown) => error);
+          expect(failure).toBeInstanceOf(TraceDecayMalformedResponseError);
+          expect(failure).toMatchObject({ status: 307 });
+          await daemon.closed(index);
+        }
+        expect(daemon.requests.map((request) => request.method)).toEqual(["POST", "POST", "GET"]);
+        expect(destination.requests).toHaveLength(0);
+      });
+    });
+  });
+
+  it("refuses same-origin redirects without admitting a different route", async () => {
+    const redirect: Handler = (_request, response) => {
+      response.writeHead(308, { location: "/relocated", "content-type": "application/json" });
+      response.end("{}");
+    };
+    await withDaemon([redirect], async (daemon) => {
+      const failure = await listDefinitions(daemon.client()).catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(TraceDecayMalformedResponseError);
+      expect(failure).toMatchObject({ status: 308 });
+      expect(daemon.requests).toHaveLength(1);
+      expect(daemon.requests[0]!.body).toBe("{}");
+    });
+  });
   it("keeps the event loop running while a request waits on the network", async () => {
     const delayed: Handler = (_request, response) => {
       setTimeout(() => response.writeHead(503).end(), 300);

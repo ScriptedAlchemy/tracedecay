@@ -249,6 +249,7 @@ impl NativeClient {
         let endpoint = Endpoint::new(&mode, config.origin.as_deref()).map_err(Failure::from)?;
         let http = reqwest::Client::builder()
             .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|error| Failure::Client(ClientError::Transport(error.to_string())))?;
         Ok(Self { http, endpoint })

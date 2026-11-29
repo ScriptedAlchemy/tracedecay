@@ -22,6 +22,12 @@ problems, stream framing, terminal states, and reconnection. The binding waits
 for network responses on its own threads, so it never blocks the Node event
 loop. The daemon handles storage, scheduling, and admission.
 
+HTTP redirects are refused as `TraceDecayMalformedResponseError` with the
+original status, before reading the response body. Configure the daemon's
+mounted endpoint directly in `baseUrl`; operation requests, cancellation, and
+event streams never follow a redirect to another route or origin. A redirect
+is a protocol refusal and does not spend a stream reconnect attempt.
+
 The binding ships as an optional platform package
 (`@tracedecay/sdk-darwin-arm64`, `-linux-x64-gnu`, `-linux-arm64-gnu`,
 `-win32-x64-msvc`) that npm installs for the host automatically. Hosts that
