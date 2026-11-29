@@ -1319,7 +1319,7 @@ mod scope_inventory_tests {
         std::fs::create_dir_all(&scope).expect("scope directory");
         record_scope_root(&scope, &checkout).expect("record checkout");
         let inventory = code_index_scope_directories(&data_root).expect("directory inventory");
-        assert_eq!(inventory, [scope.clone()]);
+        assert_eq!(inventory.as_slice(), std::slice::from_ref(&scope));
 
         record_scope_root(&scope, &foreign).expect("replace root record");
         assert_eq!(
