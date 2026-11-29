@@ -121,18 +121,12 @@ async fn opencode_keeps_the_refused_source_contract() {
 struct UnusedTranscriptStore;
 
 impl TranscriptStore for UnusedTranscriptStore {
-    fn get_parse_offset(
-        &self,
-        _: &Path,
-    ) -> impl std::future::Future<Output = TranscriptStoreResult<ParseOffset>> + Send {
-        async { panic!("OpenCode must read cursors through its admission facade") }
+    async fn get_parse_offset(&self, _: &Path) -> TranscriptStoreResult<ParseOffset> {
+        panic!("OpenCode must read cursors through its admission facade")
     }
 
-    fn persist_transcript_batch(
-        &self,
-        _: TranscriptWriteBatch,
-    ) -> impl std::future::Future<Output = TranscriptStoreResult<()>> + Send {
-        async { panic!("OpenCode must persist records through its admission facade") }
+    async fn persist_transcript_batch(&self, _: TranscriptWriteBatch) -> TranscriptStoreResult<()> {
+        panic!("OpenCode must persist records through its admission facade")
     }
 }
 
