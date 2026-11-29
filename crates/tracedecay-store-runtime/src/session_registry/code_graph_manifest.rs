@@ -23,6 +23,7 @@ use tracedecay_graph_db::{
     GraphSiblingSealedBaseV1, SealedCodeGenerationReplay, SealedGraphStateDigest,
     SpilledGraphGeneration,
 };
+use tracedecay_private_fs::{ChangeClockReading, RewriteWitness};
 use tracedecay_runtime_core::resident_memory::{
     ProcessResidentMemoryV1, ProcessSharedMemoryReservationV1, ResidentMemoryComponentIdV1,
     ResidentMemoryOperationV1, ResidentMemoryPressureV1,
@@ -1052,6 +1053,7 @@ struct PinnedPartitionedSegmentV1 {
     size_bytes: u64,
     file: File,
     fingerprint: Option<SealedSegmentFingerprintV1>,
+    fingerprint_settled: bool,
     read_succeeded: bool,
 }
 
@@ -1063,6 +1065,7 @@ const TEST_GRAPH_SEGMENT_OPEN_HANDLES: usize = 2;
 
 struct GraphSegmentReadPassV1<'a> {
     roots: &'a [PathBuf],
+    change_clock: ChangeClockReading,
     max_handles: usize,
     pinned: Vec<PinnedPartitionedSegmentV1>,
     open_attempts: usize,
@@ -1074,6 +1077,9 @@ impl<'a> GraphSegmentReadPassV1<'a> {
     fn new(roots: &'a [PathBuf], max_handles: usize) -> Self {
         Self {
             roots,
+            // Sample before any pack metadata or bytes. A later clock cannot
+            // authorize a proof read while its change time was still unsettled.
+            change_clock: ChangeClockReading::now(),
             max_handles,
             pinned: Vec::with_capacity(max_handles),
             open_attempts: 0,
@@ -1113,7 +1119,13 @@ impl<'a> GraphSegmentReadPassV1<'a> {
         };
         let opened = select_partitioned_segment_root(self.roots, request, &mut record_open)
             .and_then(|(root, path_metadata)| {
-                open_partitioned_segment(root, &path_metadata, request, &mut record_open)
+                open_partitioned_segment(
+                    root,
+                    &path_metadata,
+                    request,
+                    self.change_clock,
+                    &mut record_open,
+                )
             });
         self.open_wall_time += started.elapsed();
         let position = self.pinned.len();
@@ -1161,7 +1173,7 @@ impl<'a> GraphSegmentReadPassV1<'a> {
             })?;
         Ok(SealedSegmentWitnessV1::new(
             digest,
-            pinned.fingerprint,
+            pinned.fingerprint.filter(|_| pinned.fingerprint_settled),
             offset,
             length,
         ))
@@ -1259,6 +1271,7 @@ fn open_partitioned_segment(
     segments_root: &std::path::Path,
     path_metadata: &std::fs::Metadata,
     request: tracedecay_code_index::production::SealedGenerationSegmentReadV1<'_>,
+    change_clock: ChangeClockReading,
     mut record_open_attempt: impl FnMut(),
 ) -> Result<PinnedPartitionedSegmentV1, tracedecay_code_index::production::CodeIndexProductionErrorV1>
 {
@@ -1305,6 +1318,11 @@ fn open_partitioned_segment(
         size_bytes: expected_size,
         file,
         fingerprint: SealedSegmentFingerprintV1::of(&file_metadata),
+        // Keep raw identity for revalidation even when this pass must hash
+        // every extent. Only a settled pre-read witness may cross generations.
+        fingerprint_settled: RewriteWitness::NATIVE
+            .stamp(&file_metadata, change_clock)
+            .is_settled(),
         read_succeeded: false,
     })
 }
@@ -3062,6 +3080,38 @@ mod tests {
         if cfg!(windows) { probes } else { 0 }
     }
 
+    #[cfg(unix)]
+    fn settle_graph_segment(path: &Path) {
+        let started = std::time::Instant::now();
+        loop {
+            let clock = tracedecay_private_fs::ChangeClockReading::now();
+            let metadata = path.symlink_metadata().unwrap();
+            if tracedecay_private_fs::RewriteWitness::NATIVE
+                .stamp(&metadata, clock)
+                .is_settled()
+            {
+                return;
+            }
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(5),
+                "fixture change time must leave its native timestamp quantum"
+            );
+            std::thread::yield_now();
+        }
+    }
+
+    fn settle_graph_pack_changes(root: &Path, manifest: &[u8]) {
+        #[cfg(unix)]
+        {
+            let layout = SealedGenerationPackLayoutV1::open(manifest).unwrap();
+            for pack in layout.pack_identities() {
+                settle_graph_segment(&super::segment_path(root, &pack.digest).unwrap());
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = (root, manifest);
+    }
+
     fn packed_extent(
         manifest: &[u8],
         segments_root: &Path,
@@ -3330,6 +3380,81 @@ mod tests {
             .unwrap_err(),
             GraphDbError::SealSuperseded
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn graph_segment_proof_requires_settlement_before_its_pass() {
+        let root = TempDir::new().unwrap();
+        let bytes = b"a real graph pack with an unsettled rewrite";
+        let digest = ManifestDigest::from_sha256_bytes(&Sha256::digest(bytes)).unwrap();
+        let path = super::segment_path(root.path(), &digest).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+        let roots = [root.path().to_path_buf()];
+        let request = SealedGenerationSegmentReadV1::Whole {
+            digest: &digest,
+            size_bytes: bytes.len() as u64,
+        };
+        let verified = VerifiedSealedSegmentsV1::default();
+        let mut pass = super::GraphSegmentReadPassV1::new(&roots, 1);
+        // The real pass clock precedes this rewrite. Even if verification
+        // finishes after the timestamp settles, that read cannot mint a memo.
+        std::fs::write(&path, bytes).unwrap();
+        let mut decoded = Vec::new();
+        let mut proof = verified.begin(root.path());
+        pass.pin(request).unwrap();
+        assert!(!proof.already_verified(&digest, pass.witness(request).unwrap()));
+        pass.read(request, &mut decoded).unwrap();
+        assert_eq!(decoded, bytes);
+        assert_eq!(
+            ManifestDigest::from_sha256_bytes(&Sha256::digest(&decoded)).unwrap(),
+            digest
+        );
+        pass.revalidate(true).unwrap();
+        assert_eq!(pass.reads, 1, "the unvouched pack was actually read");
+        assert!(
+            pass.witness(request).unwrap().is_none(),
+            "raw inode equality cannot mint a reusable unsettled proof"
+        );
+        proof.hashed(&digest, pass.witness(request).unwrap());
+        proof.commit();
+
+        settle_graph_segment(&path);
+        assert!(
+            pass.witness(request).unwrap().is_none(),
+            "settling later cannot promote an already completed read"
+        );
+        let mut retry = super::GraphSegmentReadPassV1::new(&roots, 1);
+        let mut proof = verified.begin(root.path());
+        retry.pin(request).unwrap();
+        let witness = retry.witness(request).unwrap();
+        assert!(witness.is_some(), "the positive-control pin is settled");
+        assert!(
+            !proof.already_verified(&digest, witness.clone()),
+            "the earlier complete hash must not have seeded the cache"
+        );
+        retry.read(request, &mut decoded).unwrap();
+        assert_eq!(
+            ManifestDigest::from_sha256_bytes(&Sha256::digest(&decoded)).unwrap(),
+            digest
+        );
+        retry.revalidate(true).unwrap();
+        assert_eq!(
+            retry.reads, 1,
+            "the next proof must authenticate the bytes again"
+        );
+        proof.hashed(&digest, witness);
+        proof.commit();
+
+        let mut warm = super::GraphSegmentReadPassV1::new(&roots, 1);
+        let mut proof = verified.begin(root.path());
+        warm.pin(request).unwrap();
+        assert!(
+            proof.already_verified(&digest, warm.witness(request).unwrap()),
+            "a completed settled proof still skips unchanged pack bytes"
+        );
+        warm.revalidate(true).unwrap();
+        assert_eq!(warm.reads, 0);
     }
 
     #[test]
@@ -4452,8 +4577,9 @@ mod tests {
         let verified = VerifiedSealedSegmentsV1::default();
         let generations_root = fixture.scope_root.join("code-generations-v1");
         let replay_root = fixture.pool_manifest.parent().unwrap();
-        let first_manifest: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&fixture.pool_manifest).unwrap()).unwrap();
+        let first_bytes = std::fs::read(&fixture.pool_manifest).unwrap();
+        settle_graph_pack_changes(&fixture.segments_root, &first_bytes);
+        let first_manifest: serde_json::Value = serde_json::from_slice(&first_bytes).unwrap();
         verify_sealed_generation_source_from_roots(
             &generations_root,
             replay_root,
@@ -4506,6 +4632,7 @@ mod tests {
             SealedGraphStateDigest::try_from(pointer.state_digest.clone()).unwrap();
         let successor_path = generations_root.join(pointer.generation_file);
         let successor_bytes = std::fs::read(&successor_path).unwrap();
+        settle_graph_pack_changes(&fixture.segments_root, &successor_bytes);
         let mut successor: serde_json::Value = serde_json::from_slice(&successor_bytes).unwrap();
 
         // Logical source identity survives a one-file edit. The carried files
@@ -4746,6 +4873,7 @@ mod tests {
         );
         std::fs::write(&changed_path, original_bytes).unwrap();
         std::fs::set_permissions(&changed_path, original_permissions).unwrap();
+        settle_graph_pack_changes(&fixture.segments_root, &successor_bytes);
 
         // A failed proof must not evict the last complete evidence-pack proof.
         // Every extent in the changed content pack must be authenticated again;
@@ -4860,6 +4988,7 @@ mod tests {
     fn a_repeated_source_proof_reuses_only_unchanged_pack_extents() {
         let fixture = partitioned_seal_fixture("repeated-proof");
         let manifest_bytes = std::fs::read(&fixture.pool_manifest).unwrap();
+        settle_graph_pack_changes(&fixture.segments_root, &manifest_bytes);
         let manifest: serde_json::Value = serde_json::from_slice(&manifest_bytes).unwrap();
         let generation = &manifest["generation"];
         let unchanged_segments = generation["file_segments"].as_array().unwrap().len()

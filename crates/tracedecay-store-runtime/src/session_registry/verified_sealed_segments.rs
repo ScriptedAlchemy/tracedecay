@@ -13,9 +13,9 @@ use std::sync::{Arc, Mutex};
 
 use tracedecay_domain::ManifestDigest;
 
-/// The file identity a pack's bytes were hashed at. Rewriting a file
-/// advances its change time, which user space cannot set back, and replacing
-/// it changes the inode.
+/// Raw file identity for operation revalidation. A rewrite inside one native
+/// timestamp quantum can retain these fields, so a reader may mint a reusable
+/// witness only when the change time was settled before it read the bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct SealedSegmentFingerprintV1 {
     device: u64,
@@ -26,9 +26,9 @@ pub(super) struct SealedSegmentFingerprintV1 {
 }
 
 impl SealedSegmentFingerprintV1 {
-    /// The identity of a regular file, where the platform exposes one that a
-    /// rewrite always moves. Elsewhere nothing is remembered and every proof
-    /// reads every segment.
+    /// The raw identity of a regular file. Callers separately require a
+    /// settled native change-time witness before retaining this identity.
+    /// Elsewhere nothing is remembered and every proof reads every segment.
     pub(super) fn of(metadata: &std::fs::Metadata) -> Option<Self> {
         #[cfg(unix)]
         {
@@ -268,11 +268,30 @@ mod tests {
     use sha2::{Digest, Sha256};
     use tempfile::TempDir;
     use tracedecay_domain::{ManifestDigest, sha256_hex_suffix};
+    use tracedecay_private_fs::{ChangeClockReading, RewriteWitness};
 
     use super::{
         MAX_VERIFIED_SEGMENT_ROOTS, SealedSegmentFingerprintV1, SealedSegmentProofV1,
         SealedSegmentWitnessV1, VerifiedSealedSegmentsV1,
     };
+
+    fn settle_segment(path: &Path) {
+        let started = std::time::Instant::now();
+        loop {
+            let clock = ChangeClockReading::now();
+            if RewriteWitness::NATIVE
+                .stamp(&path.symlink_metadata().unwrap(), clock)
+                .is_settled()
+            {
+                return;
+            }
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(5),
+                "cache fixture must have a settled native change time"
+            );
+            std::thread::yield_now();
+        }
+    }
 
     fn write_segment(root: &Path, bytes: &[u8]) -> (ManifestDigest, PathBuf) {
         let digest = ManifestDigest::from_sha256_bytes(&Sha256::digest(bytes)).unwrap();
@@ -281,6 +300,7 @@ mod tests {
             sha256_hex_suffix(digest.as_str()).unwrap()
         ));
         std::fs::write(&path, bytes).unwrap();
+        settle_segment(&path);
         (digest, path)
     }
 
@@ -690,6 +710,7 @@ mod tests {
         let bytes = b"prefix[1]tail";
         let path = root.path().join("pack");
         std::fs::write(&path, bytes).unwrap();
+        settle_segment(&path);
         let mut file = File::open(&path).unwrap();
         let fingerprint = SealedSegmentFingerprintV1::of(&file.metadata().unwrap());
         let mut actual = Vec::new();
