@@ -33,8 +33,8 @@ pub(super) async fn sample(
             Some(reader) => reader,
             None => tracedecay_rusqlite_runtime::open_verified_read_snapshot(&source.source_path)
                 .map_err(|error| {
-                    scan_error("open OpenCode scope snapshot", &source.source_path, error)
-                })?,
+                scan_error("open OpenCode scope snapshot", &source.source_path, error)
+            })?,
         };
         if reader.file_identity() != source_file_identity {
             return Err(TranscriptIngestError::ScanGenerationChanged {
@@ -69,9 +69,7 @@ fn read_membership(
             "SELECT DISTINCT CASE WHEN length(directory) <= ?1 THEN directory ELSE NULL END
              FROM session ORDER BY 1 LIMIT ?2",
         )
-        .map_err(|error| {
-            scan_error("prepare OpenCode scope census", &source.source_path, error)
-        })?;
+        .map_err(|error| scan_error("prepare OpenCode scope census", &source.source_path, error))?;
     let mut rows = match statement.query(params![
         MAX_ID_BYTES,
         i64::try_from(MAX_MESSAGES_PER_PASS + 1).map_err(|_| invalid_frame())?
