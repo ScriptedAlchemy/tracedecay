@@ -19,6 +19,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -316,13 +317,44 @@ def sampled_read_gaps(rows: list[dict], samples: int) -> list[str]:
     return gaps
 
 
-def completed_import_receipt(stdout: bytes) -> str:
-    for line in stdout.decode("utf-8").splitlines():
-        if re.fullmatch(r"session import completed \([^)]+\)", line.strip()):
-            return line.strip()
-    raise AuditError("session import did not report complete source coverage; "
-                     "scheduled background catch-up is not a completed measurement")
+def scheduled_import_receipt(stdout: bytes, project: Path) -> str:
+    """Validate the CLI's scheduling acknowledgement, not worker completion."""
+    match = re.fullmatch(
+        r"session import scheduled \((session-sync\.[0-9a-f]{64})\); "
+        r"historical catch-up has remaining work 2 and continues in the background\. "
+        r"Check status with: (.+)", stdout.decode("utf-8").strip())
+    if match is None:
+        raise AuditError("session import omitted its native two-store scheduling receipt")
+    key, command = match.groups()
+    if shlex.split(command) != [
+        "tracedecay", "sessions", "sync-status", "--idempotency-key", key,
+        "--project-path", str(project),
+    ]:
+        raise AuditError("session import resume command names a different key or project")
+    return key
 
+
+def validate_import_journal(value: dict, key: str) -> None:
+    """A terminal Partial journal proves scheduling; it never becomes Complete."""
+    if (not isinstance(value, dict) or value.get("status") != "complete"
+            or value.get("source") != "import_transcripts"
+            or value.get("operation_id") != key or value.get("idempotency_key") != key
+            or value.get("termination") != "partial" or value.get("failure_codes") != []):
+        raise AuditError("session import journal does not prove successful scheduling")
+    coverage = value.get("coverage")
+    if not isinstance(coverage, list) or len(coverage) != 2:
+        raise AuditError("session import journal omitted project/profile scheduling coverage")
+    scopes = set()
+    for entry in coverage:
+        if not isinstance(entry, dict):
+            raise AuditError("invalid session import scheduling coverage")
+        scope, outcome = entry.get("store_scope"), entry.get("coverage")
+        if (scope not in {"project", "profile"} or scope in scopes
+                or not isinstance(outcome, dict) or outcome.get("outcome") != "partial"
+                or type(outcome.get("deferred_units")) is not int
+                or outcome["deferred_units"] != 1):
+            raise AuditError("invalid session import scheduling coverage")
+        scopes.add(scope)
 
 
 def structured_result(call) -> dict | None:
@@ -348,6 +380,37 @@ def completed_application_payload(value: dict | None) -> dict | None:
         return None
     payload = evidence.get("payload")
     return payload if isinstance(payload, dict) else None
+
+
+def session_projection(value: dict | None) -> dict:
+    """LCM's explicit projection state owns completion; outer coverage is unknown."""
+    payload = completed_application_payload(value)
+    contract = (value or {}).get("contract") or {}
+    if (contract.get("schema_id") != "schema.application.retained.lcm-status.result"
+            or type(contract.get("schema_revision")) is not int
+            or contract["schema_revision"] != 1 or payload is None
+            or payload.get("status") != "ok"
+            or (payload.get("authority_outcome") or {}).get("state") != "ready"):
+        raise AuditError("LCM status did not return its completed admitted projection receipt")
+    projection = payload.get("projection")
+    if not isinstance(projection, dict):
+        raise AuditError("LCM status omitted the native session projection")
+    worker, convergence = projection.get("worker"), projection.get("convergence")
+    if (not isinstance(worker, dict) or not isinstance(convergence, dict)
+            or type(convergence.get("epoch")) is not int or convergence["epoch"] < 0):
+        raise AuditError("LCM projection omitted its integer convergence epoch")
+    return projection
+
+
+def converged_projection(projection: dict) -> bool:
+    worker, convergence = projection["worker"], projection["convergence"]
+    timestamp = convergence.get("converged_at_unix_micros")
+    return (projection.get("state") == "current" and projection.get("reason") is None
+            and convergence.get("state") == "converged"
+            and convergence.get("reason") is None
+            and type(timestamp) is int and timestamp > 0
+            and type(worker.get("backlog")) is int and worker["backlog"] == 0
+            and worker.get("blocker") is None and worker.get("retry_class") is None)
 
 
 def current_generation(status: dict | None) -> str | None:
@@ -428,6 +491,9 @@ class AuditRun(BENCH.Run):
         self.last_readiness = {}
         self._probe_nodes = {}
         self.response_fixture = None
+        self.transcript_scans = {}
+        self.last_transcript_call = None
+        self._transcript_call_count = 0
 
     @contextmanager
     def phase(self, name: str):
@@ -637,6 +703,59 @@ class AuditRun(BENCH.Run):
             raise AuditError(f"{operation} failed: {call.stderr[-2000:].decode(errors='replace')}")
         return call
 
+    def transcript_call(self, name, operation, call):
+        # Keep full private-fixture receipts on disk and bounded diagnostics in
+        # worker.json even when the next parser rejects the native response.
+        self._transcript_call_count += 1
+        directory = self.out / "transcript-receipts"
+        directory.mkdir(exist_ok=True)
+        stem = f"{self._transcript_call_count:04d}-{operation}"
+        stdout_path, stderr_path = directory / (stem + ".stdout"), directory / (stem + ".stderr")
+        stdout_path.write_bytes(call.stdout)
+        stderr_path.write_bytes(call.stderr)
+        receipt = {
+            "phase": name, "operation": operation, "ok": call.ok,
+            "stdout": call.stdout[:16384].decode(errors="replace"),
+            "stderr": call.stderr[:4096].decode(errors="replace"),
+            "stdout_bytes": len(call.stdout), "stderr_bytes": len(call.stderr),
+            "stdout_truncated": len(call.stdout) > 16384, "stderr_truncated": len(call.stderr) > 4096,
+            "stdout_file": str(stdout_path.relative_to(self.out)),
+            "stderr_file": str(stderr_path.relative_to(self.out)),
+        }
+        self.last_transcript_call = receipt
+        self.record(name, "native_call", **receipt)
+        return self.require(call, name + "/" + operation)
+
+    @staticmethod
+    def transcript_deadline(name, deadline):
+        if time.monotonic() > deadline:
+            raise AuditError(f"{name}: fresh project/profile convergence and all 64 exact "
+                             "transcript messages were not verified within 120 s")
+
+    def session_convergence(self, name, deadline, baseline=None, triggered_at=None):
+        while True:
+            observed = {}
+            for scope in ("project", "user"):
+                self.transcript_deadline(name, deadline)
+                call = self.transcript_call(
+                    name, "lcm_" + scope,
+                    self.tool("tracedecay_lcm_status", {"storage_scope": scope, "format": "json"}))
+                observed[scope] = session_projection(structured_result(call))
+                self.transcript_deadline(name, deadline)
+            label = "baseline" if baseline is None else "after_import"
+            self.transcript_scans[name][label] = observed
+            ready = all(converged_projection(value) for value in observed.values())
+            if baseline is not None:
+                ready = ready and all(
+                    observed[scope]["convergence"]["epoch"] > baseline[scope]["convergence"]["epoch"]
+                    and observed[scope]["convergence"]["converged_at_unix_micros"] >= triggered_at
+                    for scope in observed)
+            self.transcript_deadline(name, deadline)
+            if ready:
+                self.record(name, "verified_" + label + "_convergence", scopes=observed)
+                return observed
+            time.sleep(min(0.5, max(0, deadline - time.monotonic())))
+
     def transcript_import(self):
         self.import_and_search("transcript_import", seed=True)
         self.import_and_search("transcript_unchanged_scan")
@@ -660,45 +779,61 @@ class AuditRun(BENCH.Run):
 
     def import_and_search(self, name: str, seed: bool = False):
         with self.phase(name):
+            deadline = time.monotonic() + 120
+            self.transcript_scans[name] = {}
+            # Observe a settled baseline before writing new provider inputs.
+            # Each explicit wake must later publish a newer convergence event.
+            baseline = self.session_convergence(name, deadline)
             if seed:
                 self.write_transcripts()
-            imported = self.require(
-                self.client(["sessions", "import", "--project-path", str(self.repo)]), name)
-            receipt = completed_import_receipt(imported.stdout)
-            self.record(name, "completed_import", receipt=receipt)
-            # Search caps a page at 50 and provider diversity at four. One
-            # unique token per fixture proves coverage without requiring a
-            # provider to occupy a whole page or displacing another fixture.
+            self.transcript_deadline(name, deadline)
+            triggered_at = time.time_ns() // 1000
+            imported = self.transcript_call(
+                name, "import",
+                self.client(["sessions", "import", "--project-path", str(self.repo)]))
+            self.transcript_deadline(name, deadline)
+            key = scheduled_import_receipt(imported.stdout, self.repo)
+            self.transcript_scans[name]["scheduling_key"] = key
+            self.transcript_scans[name]["triggered_at_unix_micros"] = triggered_at
+            self.transcript_deadline(name, deadline)
+            status = self.transcript_call(
+                name, "sync_status",
+                self.client(["sessions", "sync-status", "--idempotency-key", key,
+                             "--project-path", str(self.repo), "--json"]))
+            self.transcript_deadline(name, deadline)
+            journal = json.loads(status.stdout)
+            validate_import_journal(journal, key)
+            self.record(name, "verified_scheduling", receipt=journal)
+            self.transcript_scans[name]["scheduling_receipt"] = journal
+            # Import deliberately finishes with Partial scheduling coverage.
+            # Its immutable journal cannot certify background catch-up.
+            self.session_convergence(name, deadline, baseline, triggered_at)
             pending = {
                 f"{self.session_marker}item{index:04d}": {
                     f"{self.session_marker}item{index:04d} native message {index:04d}"
                 } for index in range(64)
             }
             verified = set()
-            deadline = time.monotonic() + 120
             while pending:
                 for query, expected in list(pending.items()):
-                    if time.monotonic() > deadline:
-                        raise AuditError(f"{name}: all 64 exact transcript messages "
-                                         "were not searchable within 120 s")
-                    call = self.client(["sessions", "search", query, "--provider", "codex",
-                                        "--project-path", str(self.repo), "--limit", "50", "--json"])
-                    if call.ok:
-                        payload = json.loads(call.stdout)
-                        results = payload.get("results", [])
-                        matched = {row.get("message", {}).get("text") for row in results}
-                        if expected <= matched:
-                            verified.update(expected)
-                            del pending[query]
-                # A final successful subprocess may itself cross the deadline.
-                if time.monotonic() > deadline:
-                    raise AuditError(f"{name}: all 64 exact transcript messages "
-                                     "were not searchable within 120 s")
+                    self.transcript_deadline(name, deadline)
+                    call = self.transcript_call(
+                        name, "search",
+                        self.client(["sessions", "search", query, "--provider", "codex",
+                                     "--project-path", str(self.repo), "--limit", "50", "--json"]))
+                    payload = json.loads(call.stdout)
+                    results = payload.get("results", [])
+                    matched = {row.get("message", {}).get("text") for row in results}
+                    if expected <= matched:
+                        verified.update(expected)
+                        del pending[query]
+                self.transcript_deadline(name, deadline)
                 if not pending:
                     self.record(name, "verified_import", expected_messages=64,
                                 observed_results=len(verified))
+                    self.transcript_scans[name]["verified_messages"] = len(verified)
                     return
-                time.sleep(0.5)
+                time.sleep(min(0.5, max(0, deadline - time.monotonic())))
 
     def response_handles(self):
         with self.phase("response_handle_publish"):
@@ -837,6 +972,8 @@ def worker(args) -> int:
     (run.out / "worker.json").write_text(json.dumps(
         {"complete": complete, "error": error, "coverage_gaps": run.coverage_gaps,
          "last_readiness": run.last_readiness, "target_revision": revision,
+         "transcript_scans": run.transcript_scans,
+         "last_transcript_call": run.last_transcript_call,
          "semantic_extension_bytes": (run.response_fixture or {}).get("extension_bytes"),
          "semantic_padding_chars": SOURCE_BODY_PADDING_CHARS}, sort_keys=True) + "\n")
     return 0 if complete else 2

@@ -26,15 +26,29 @@ home, and the temporary root is canonicalized before syscall classification.
 It then drives a semantic source edit, native Codex
 transcript import and unchanged rescan, response publication/retrieval, a fresh
 daemon restore against the same durable profile, and a bounded maintenance and
-storage-report observation. It requires the import command to report complete
-source coverage and checks all 64 exact imported messages with one distinct
-query token per message. The public page cap is 50 and the temporal ranker keeps
-at most four results per provider, so a single broad query cannot prove this
-coverage. A shared 120-second completion deadline is checked before every query
-and before accepting the final result. Individual CLI calls retain their native
-request bounds; the outer worker timeout is the hard process bound. A scheduled
-background import is not accepted as a complete scan, even when old messages
-are already searchable.
+storage-report observation. The public import command schedules background
+history in both releases: its terminal Partial journal acknowledges the request
+and never becomes a Completed scan. The audit retains that truthful scheduling
+receipt, validates its generated operation key and exact private project through
+one public sync-status read, and separately observes actual worker completion.
+
+Each transcript phase first captures current, converged project and profile
+LCM worker epochs. After import, both workers must publish strictly newer
+converged epochs, with zero backlog, no blocker/retry, and convergence timestamps
+after the trigger. The import wake clears quiescence before returning; the worker
+advances its epoch only after historical discovery and all queued/durable work
+settle. LCM's outer evidence coverage/freshness are unknown by contract, so the
+explicit admitted projection state is authoritative. The audit then checks all
+64 exact messages with one distinct query token per message. The public page cap
+is 50 and provider diversity is four; a broad query cannot prove this coverage.
+
+One shared 120-second deadline covers baseline, import acknowledgement, journal,
+both fresh worker epochs, and every exact-message query. It is checked before
+calls and before accepting completion. Individual CLI calls retain their native
+request bounds; the 1,500-second hosted worker limit is the hard process bound.
+Unchanged and restart scans cannot qualify from already-searchable rows or an
+old convergence epoch. Full native stdout/stderr receipts are retained before
+parsing, with bounded last-call diagnostics in worker.json on failure.
 
 Initial publication and restore complete only after a native `callees` catalog
 read succeeds under the exact current generation. The callable-code receipt's
@@ -67,6 +81,15 @@ directories at
 storage; beta115 contains the shipped format-25 packed storage. This comparison
 includes other intervening changes and must not be described as an isolated
 single-commit speedup or a measurement of an unbuilt later commit.
+
+Before the production corpus, both pinned binaries run the same audit on a
+separate one-file Rust repository. This native preflight exercises initial,
+unchanged, and restarted transcript completion, all 64 exact messages, and real
+source-body handle publication/retrieval. It uses one warm sample and no idle
+maintenance delay; the production comparison retains three samples and its
+30-second maintenance observation. Every run receives a separate private HOME,
+profile, and clone. A failed preflight stops the full comparison. No Rust build
+or fabricated native response is used.
 
 ## Evidence and interpretation
 
@@ -130,4 +153,5 @@ retained as regression fixtures, including their run and binary provenance.
 They carry temporal evidence and a CodeQueryPage, not the alternate primitive
 SymbolGraphPage fields. Audit-specific controls reject incomplete or stale native graph receipts, a generation switch after
 the read, unrelated edit symbols, missing transcript messages under both search
-caps, late final-query success, absent handles, and changed retrieved bytes.
+caps, stale project/profile worker epochs, malformed scheduling receipts, late
+final-query success, absent handles, and changed retrieved bytes.

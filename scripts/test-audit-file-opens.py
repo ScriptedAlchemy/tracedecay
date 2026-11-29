@@ -7,6 +7,8 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shlex
+import time
 import shutil
 import subprocess
 import sys
@@ -120,14 +122,101 @@ class OpenAuditTests(unittest.TestCase):
         self.assertIn("cli_startup/version: missing or duplicate sampled call receipts",
                       AUDIT.sampled_read_gaps(duplicate, 2))
 
-    def test_only_completed_native_imports_end_the_scan_phase(self):
-        receipt = b"session import completed (operation.fixture)\n"
-        self.assertEqual(AUDIT.completed_import_receipt(receipt), receipt.decode().strip())
+    @staticmethod
+    def import_key():
+        return "session-sync." + "a" * 64
+
+    def scheduled_receipt(self, project):
+        key = self.import_key()
+        command = shlex.join(["tracedecay", "sessions", "sync-status",
+                              "--idempotency-key", key, "--project-path", str(project)])
+        return (f"session import scheduled ({key}); historical catch-up has remaining work 2 "
+                f"and continues in the background. Check status with: {command}\n").encode()
+
+    def import_journal(self):
+        key = self.import_key()
+        return {"status": "complete", "operation_id": key, "idempotency_key": key,
+                "source": "import_transcripts", "termination": "partial", "failure_codes": [],
+                "coverage": [{"store_scope": scope,
+                              "coverage": {"outcome": "partial", "deferred_units": 1}}
+                             for scope in ("project", "profile")]}
+
+    def test_native_scheduling_receipt_keeps_its_actual_key_and_private_scope(self):
+        project = Path("/private/a project/it's quoted")
+        receipt = self.scheduled_receipt(project)
+        self.assertEqual(AUDIT.scheduled_import_receipt(receipt, project), self.import_key())
+        for bad in [
+            b"session import completed (operation.fixture)\n",
+            b"an unrelated operation completed\n",
+            receipt.replace(b"remaining work 2", b"remaining work 0"),
+            receipt.replace(b"--idempotency-key", b"--unsupported-key"),
+        ]:
+            with self.subTest(receipt=bad), self.assertRaises(AUDIT.AuditError):
+                AUDIT.scheduled_import_receipt(bad, project)
         with self.assertRaises(AUDIT.AuditError):
-            AUDIT.completed_import_receipt(
-                b"session import scheduled (operation.fixture); historical catch-up continues\n")
-        with self.assertRaises(AUDIT.AuditError):
-            AUDIT.completed_import_receipt(b"an unrelated operation completed\n")
+            AUDIT.scheduled_import_receipt(receipt, Path("/operator/project"))
+
+    def test_partial_journal_certifies_scheduling_only_for_both_native_scopes(self):
+        good = self.import_journal()
+        AUDIT.validate_import_journal(good, self.import_key())
+        for field, value in [
+            ("operation_id", "wrong"), ("idempotency_key", "wrong"), ("source", "git"),
+            ("status", "accepted"), ("termination", "completed"), ("termination", "failed"),
+            ("termination", "cancelled"), ("termination", "timed_out"),
+            ("failure_codes", ["blocked"]), ("coverage", []),
+            ("coverage", [good["coverage"][0], good["coverage"][0]]),
+            ("coverage", [{"store_scope": "project",
+                           "coverage": {"outcome": "partial", "deferred_units": True}},
+                          good["coverage"][1]]),
+        ]:
+            bad = {**good, field: value}
+            with self.subTest(field=field, value=value), self.assertRaises(AUDIT.AuditError):
+                AUDIT.validate_import_journal(bad, self.import_key())
+
+    @staticmethod
+    def native_lcm_result(epoch=7):
+        return {"contract": {"schema_id": "schema.application.retained.lcm-status.result",
+                             "schema_revision": 1},
+                "outcome": {"outcome": "evidence", "value": {
+                    "execution": {"termination": "completed"},
+                    "coverage": {"completeness": "unknown"},
+                    "temporal": {"freshness": "unknown"},
+                    "payload": {"status": "ok", "authority_outcome": {"state": "ready"},
+                                "projection": {"state": "current",
+                                    "worker": {"backlog": 0, "blocker": None, "retry_class": None},
+                                    "convergence": {"state": "converged", "epoch": epoch,
+                                        "converged_at_unix_micros": time.time_ns() // 1000}}}}}}
+
+    def convergence_tool(self, run, stale_scope=None):
+        def tool(name, arguments):
+            self.assertEqual(name, "tracedecay_lcm_status")
+            scope = arguments["storage_scope"]
+            self.assertIn(scope, ("project", "user"))
+            epoch = 9 if run._test_imported and scope != stale_scope else 7
+            return self.tool_call(self.native_lcm_result(epoch))
+        return tool
+
+    def test_lcm_completion_uses_explicit_projection_and_rejects_invalid_epochs(self):
+        good = self.native_lcm_result()
+        self.assertTrue(AUDIT.converged_projection(AUDIT.session_projection(good)))
+        for epoch in [None, -1, True, "7"]:
+            bad = self.native_lcm_result(epoch)
+            with self.subTest(epoch=epoch), self.assertRaises(AUDIT.AuditError):
+                AUDIT.session_projection(bad)
+        for path, value in [
+            (["state"], "stale"), (["worker", "backlog"], 1),
+            (["worker", "backlog"], True), (["worker", "blocker"], "blocked"),
+            (["worker", "retry_class"], "retry"), (["convergence", "state"], "converging"),
+            (["convergence", "converged_at_unix_micros"], None),
+            (["convergence", "converged_at_unix_micros"], True),
+        ]:
+            projection = AUDIT.session_projection(self.native_lcm_result())
+            parent = projection
+            for field in path[:-1]:
+                parent = parent[field]
+            parent[path[-1]] = value
+            with self.subTest(path=path, value=value):
+                self.assertFalse(AUDIT.converged_projection(projection))
 
     def make_run(self):
         run_dir = self.root / "run"
@@ -157,10 +246,16 @@ class OpenAuditTests(unittest.TestCase):
         self.assertNotIn("TRACEDECAY_DISABLE_GLOBAL_DB", run.env)
 
     def capped_search_client(self, run, queries, omit_last=False):
+        run._test_imported = False
         def client(arguments):
             if arguments[:2] == ["sessions", "import"]:
+                run._test_imported = True
+                return SimpleNamespace(ok=True, stderr=b"", stdout=self.scheduled_receipt(run.repo))
+            if arguments[:2] == ["sessions", "sync-status"]:
+                self.assertEqual(arguments, ["sessions", "sync-status", "--idempotency-key",
+                                             self.import_key(), "--project-path", str(run.repo), "--json"])
                 return SimpleNamespace(ok=True, stderr=b"",
-                                       stdout=b"session import completed (operation.fixture)")
+                                       stdout=json.dumps(self.import_journal()).encode())
             self.assertEqual(arguments[:2], ["sessions", "search"])
             query = arguments[2]
             queries.append(query)
@@ -174,16 +269,20 @@ class OpenAuditTests(unittest.TestCase):
             limit = min(50, 4, int(arguments[arguments.index("--limit") + 1]))
             selected = [message for message in messages if query in message][:limit]
             if omit_last:
-                selected = selected[:-1]
+                selected = [message for message in selected if "item0063 " not in message]
             results = [{"message": {"text": message}} for message in selected]
             return SimpleNamespace(ok=True, stderr=b"",
                                    stdout=json.dumps({"results": results}).encode())
         return client
 
-    def test_all_64_transcripts_verify_under_page_and_provider_diversity_caps(self):
+    def test_all_64_transcripts_require_fresh_two_scope_convergence_and_exact_results(self):
         run = self.make_run()
         queries = []
-        with mock.patch.object(run, "client", side_effect=self.capped_search_client(run, queries)):
+        client = self.capped_search_client(run, queries)
+        with (
+            mock.patch.object(run, "client", side_effect=client),
+            mock.patch.object(run, "tool", side_effect=self.convergence_tool(run)),
+        ):
             run.import_and_search("transcript_import", seed=True)
         self.assertEqual(len(set(queries)), 64)
         records = [json.loads(line) for line in (run.out / "samples.jsonl").read_text().splitlines()]
@@ -191,27 +290,77 @@ class OpenAuditTests(unittest.TestCase):
         self.assertEqual(len(verified), 1)
         self.assertEqual(verified[0]["expected_messages"], 64)
         self.assertEqual(verified[0]["observed_results"], 64)
+        scan = run.transcript_scans["transcript_import"]
+        for scope in ("project", "user"):
+            self.assertEqual(scan["baseline"][scope]["convergence"]["epoch"], 7)
+            self.assertEqual(scan["after_import"][scope]["convergence"]["epoch"], 9)
+        self.assertEqual(scan["scheduling_receipt"]["termination"], "partial")
+        self.assertEqual(scan["verified_messages"], 64)
+
+    def test_stale_profile_epoch_cannot_pass_with_searchable_old_messages(self):
+        run = self.make_run()
+        queries, clock = [], [0]
+        client = self.capped_search_client(run, queries)
+        with (
+            mock.patch.object(run, "client", side_effect=client),
+            mock.patch.object(run, "tool", side_effect=self.convergence_tool(run, stale_scope="user")),
+            mock.patch.object(AUDIT.time, "monotonic", side_effect=lambda: clock[0]),
+            mock.patch.object(AUDIT.time, "sleep", side_effect=lambda _: clock.__setitem__(0, 121)),
+        ):
+            with self.assertRaisesRegex(AUDIT.AuditError, "within 120 s"):
+                run.import_and_search("transcript_unchanged_scan", seed=True)
+        self.assertEqual(queries, [])
+        self.assertFalse(run.phases[-1]["complete"])
+
+    def test_native_refusal_is_retained_before_the_parser_or_phase_can_fail(self):
+        run = self.make_run()
+        queries = []
+        self.capped_search_client(run, queries)
+        failed = SimpleNamespace(ok=False, stdout=b"actual native refusal", stderr=b"typed failure")
+        with (
+            mock.patch.object(run, "client", return_value=failed),
+            mock.patch.object(run, "tool", side_effect=self.convergence_tool(run)),
+        ):
+            with self.assertRaises(AUDIT.AuditError):
+                run.import_and_search("transcript_import", seed=True)
+        receipt = run.last_transcript_call
+        self.assertEqual(receipt["operation"], "import")
+        self.assertFalse(receipt["ok"])
+        self.assertEqual(receipt["stdout"], "actual native refusal")
+        self.assertEqual((run.out / receipt["stdout_file"]).read_bytes(), failed.stdout)
 
     def test_partitioned_verification_still_rejects_missing_exact_messages(self):
         run = self.make_run()
-        queries = []
-        client = self.capped_search_client(run, queries, omit_last=True)
+        queries, clock = [], [0]
+        original = self.capped_search_client(run, queries, omit_last=True)
+        def client(arguments):
+            result = original(arguments)
+            if len(queries) == 64:
+                clock[0] = 121
+            return result
         with (
             mock.patch.object(run, "client", side_effect=client),
-            mock.patch.object(AUDIT.time, "monotonic", side_effect=[0, *([0] * 64), 121]),
+            mock.patch.object(run, "tool", side_effect=self.convergence_tool(run)),
+            mock.patch.object(AUDIT.time, "monotonic", side_effect=lambda: clock[0]),
         ):
             with self.assertRaisesRegex(AUDIT.AuditError, "all 64 exact transcript messages"):
                 run.import_and_search("transcript_import", seed=True)
         self.assertFalse(run.phases[-1]["complete"])
-        records = [json.loads(line) for line in (run.out / "samples.jsonl").read_text().splitlines()]
-        self.assertFalse(any(row["op"] == "verified_import" for row in records))
+        self.assertNotIn("verified_messages", run.transcript_scans["transcript_import"])
 
     def test_transcript_queries_do_not_start_after_the_shared_deadline(self):
         run = self.make_run()
-        queries = []
+        queries, clock = [], [0]
+        original = self.capped_search_client(run, queries)
+        def client(arguments):
+            result = original(arguments)
+            if arguments[:2] == ["sessions", "import"]:
+                clock[0] = 121
+            return result
         with (
-            mock.patch.object(run, "client", side_effect=self.capped_search_client(run, queries)),
-            mock.patch.object(AUDIT.time, "monotonic", side_effect=[0, 121]),
+            mock.patch.object(run, "client", side_effect=client),
+            mock.patch.object(run, "tool", side_effect=self.convergence_tool(run)),
+            mock.patch.object(AUDIT.time, "monotonic", side_effect=lambda: clock[0]),
         ):
             with self.assertRaisesRegex(AUDIT.AuditError, "within 120 s"):
                 run.import_and_search("transcript_import", seed=True)
@@ -220,17 +369,23 @@ class OpenAuditTests(unittest.TestCase):
 
     def test_late_successful_final_query_cannot_pass_the_shared_deadline(self):
         run = self.make_run()
-        queries = []
+        queries, clock = [], [0]
+        original = self.capped_search_client(run, queries)
+        def client(arguments):
+            result = original(arguments)
+            if len(queries) == 64:
+                clock[0] = 121
+            return result
         with (
-            mock.patch.object(run, "client", side_effect=self.capped_search_client(run, queries)),
-            mock.patch.object(AUDIT.time, "monotonic", side_effect=[0, *([0] * 64), 121]),
+            mock.patch.object(run, "client", side_effect=client),
+            mock.patch.object(run, "tool", side_effect=self.convergence_tool(run)),
+            mock.patch.object(AUDIT.time, "monotonic", side_effect=lambda: clock[0]),
         ):
             with self.assertRaisesRegex(AUDIT.AuditError, "within 120 s"):
                 run.import_and_search("transcript_import", seed=True)
         self.assertEqual(len(queries), 64)
         self.assertFalse(run.phases[-1]["complete"])
-        records = [json.loads(line) for line in (run.out / "samples.jsonl").read_text().splitlines()]
-        self.assertFalse(any(row["op"] == "verified_import" for row in records))
+        self.assertNotIn("verified_messages", run.transcript_scans["transcript_import"])
 
     @staticmethod
     def native_graph_result(generation="generation.fixture"):

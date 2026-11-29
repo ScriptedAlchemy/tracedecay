@@ -99,12 +99,30 @@ jobs:
           subprocess.run([*git, "-c", "user.name=File Open Audit",
                           "-c", "user.email=audit@example.invalid", "commit", "-qm", "production source corpus"],
                          env=environment, check=True)
+          preflight = root / "preflight-corpus"
+          preflight.mkdir()
+          (preflight / "Cargo.toml").write_text(
+              '[package]\nname = "file-open-audit-preflight"\nversion = "0.0.0"\nedition = "2024"\n'
+              '[lib]\npath = "lib.rs"\n')
+          (preflight / "lib.rs").write_text(
+              '// The daemon serves tool calls through the code index and session sync.\n'
+              'pub fn CodeIndex() -> u64 {\n    let first = SessionSync();\n'
+              '    let second = SessionSync();\n    first + second\n}\n'
+              'pub fn SessionSync() -> u64 { 7 }\n'
+              'pub fn TraceDecay() -> u64 { CodeIndex() }\n')
+          preflight_git = ["git", "-C", str(preflight)]
+          subprocess.run([*preflight_git, "init", "-q", "--initial-branch=main"], check=True)
+          subprocess.run([*preflight_git, "add", "."], check=True)
+          subprocess.run([*preflight_git, "-c", "user.name=File Open Audit",
+                          "-c", "user.email=audit@example.invalid", "commit", "-qm",
+                          "native receipt preflight"], env=environment, check=True)
           metadata = {"releases": releases, "corpus": str(corpus), "source_commit": source,
-                      "source_paths": paths, "rust_files": len(list(corpus.rglob("*.rs")))}
+                      "source_paths": paths, "rust_files": len(list(corpus.rglob("*.rs"))),
+                      "preflight_corpus": str(preflight), "preflight_rust_files": 1}
           (root / "inputs.json").write_text(json.dumps(metadata, indent=2) + "\n")
           print(json.dumps(metadata, indent=2))
           PY
-      - name: Observe both releases on this runner
+      - name: Qualify native receipts, then observe both releases on this runner
         shell: bash
         run: |
           set -euo pipefail
@@ -117,30 +135,37 @@ jobs:
 
           root = Path(os.environ["RUNNER_TEMP"]) / "file-open-audit"
           inputs = json.loads((root / "inputs.json").read_text())
-          failures = []
-          for label, release in inputs["releases"].items():
-              command = [sys.executable, "scripts/audit-file-opens.py",
-                         "--bin", release["binary"], "--target-repo", inputs["corpus"],
-                         "--out", str(root / ("result-" + label)), "--samples", "3",
-                         "--seed-symbol", "CodeIndex", "--seed-symbol", "SessionSync",
-                         "--maintenance-seconds", "30", "--timeout", "1500"]
-              result = subprocess.run(command, check=False)
-              output = root / ("result-" + label)
-              print(f"=== {label}: {release['tag']} ===", flush=True)
-              report = output / "summary.md"
-              if report.exists():
-                  print(report.read_text(), flush=True)
-              worker = output / "worker.json"
-              if worker.exists():
-                  print(worker.read_text(), flush=True)
-              summary = output / "summary.json"
-              if summary.exists():
-                  observed = json.loads(summary.read_text())
-                  print(json.dumps({"phase_validation_error": observed.get("phase_validation_error")}), flush=True)
-              if result.returncode:
-                  failures.append(label)
-          if failures:
-              raise SystemExit("Incomplete file-open audit: " + ", ".join(failures))
+          for stage in ("preflight", "comparison"):
+              failures = []
+              for label, release in inputs["releases"].items():
+                  prefix = "result-preflight-" if stage == "preflight" else "result-"
+                  output = root / (prefix + label)
+                  target = inputs["preflight_corpus"] if stage == "preflight" else inputs["corpus"]
+                  command = [sys.executable, "scripts/audit-file-opens.py",
+                             "--bin", release["binary"], "--target-repo", target,
+                             "--out", str(output), "--samples", "1" if stage == "preflight" else "3",
+                             "--seed-symbol", "CodeIndex", "--seed-symbol", "SessionSync",
+                             "--maintenance-seconds", "0" if stage == "preflight" else "30",
+                             "--timeout", "1500"]
+                  result = subprocess.run(command, check=False)
+                  heading = "preflight " + label if stage == "preflight" else label
+                  print(f"=== {heading}: {release['tag']} ===", flush=True)
+                  report = output / "summary.md"
+                  if report.exists():
+                      print(report.read_text(), flush=True)
+                  worker = output / "worker.json"
+                  if worker.exists():
+                      print(worker.read_text(), flush=True)
+                  summary = output / "summary.json"
+                  if summary.exists():
+                      observed = json.loads(summary.read_text())
+                      print(json.dumps({"phase_validation_error": observed.get("phase_validation_error")}), flush=True)
+                  if result.returncode:
+                      failures.append(label)
+              # Every preflight uses its own private profile and clone. Both
+              # native contracts must qualify before the production corpus runs.
+              if failures:
+                  raise SystemExit(f"Incomplete file-open audit {stage}: " + ", ".join(failures))
           PY
       - name: Retain raw traces, operation receipts and summaries
         if: always()
@@ -151,5 +176,7 @@ jobs:
             ${{ runner.temp }}/file-open-audit/inputs.json
             ${{ runner.temp }}/file-open-audit/result-before
             ${{ runner.temp }}/file-open-audit/result-after
+            ${{ runner.temp }}/file-open-audit/result-preflight-before
+            ${{ runner.temp }}/file-open-audit/result-preflight-after
           if-no-files-found: error
           retention-days: 14
