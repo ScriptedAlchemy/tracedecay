@@ -38,6 +38,67 @@ capabilities continue to come from the existing descriptor and extraction
 owners. The fixture suites qualify their asserted behaviors, not every
 semantic construct of every registered language.
 
+## Observed Linux qualification, 2026-11-29
+
+[CI run 46294874371](https://github.com/ScriptedAlchemy/tracedecay/actions/runs/46294874371)
+completed the actual distribution builds and uncached quality runs in
+[job 141447858497](https://github.com/ScriptedAlchemy/tracedecay/actions/runs/46294874371/job/141447858497).
+The job ran from 18:28:33 to 19:59:01 UTC; the build/measurement/quality step
+ran from 18:30:15 to 19:58:54 UTC. The complete machine-readable
+[qualification record](benchmarks/grammar-profiles-2026-11-29-linux.json)
+is retained beside this document, including every launch sample and the
+observed Bazel action/cache metrics.
+
+The measured source was GitHub's PR merge commit
+`b6160cc55a9208ab158d50cf16db9d82d1b38c34`, with tree
+`4283f68609040c98cb5df03f710ac54ef33dad01`. That tree is identical to PR head
+`df25c618bafc45f2ac8fff0e150d4276e05aac63`; the merge parents are that head
+and `61dc4284692159b8dd272cf4a1fa90ba089b5341`. The runner used Bazel 9.3.3 on
+x86-64 Linux (`Linux-7.0.0-1018-aws-x86_64-with-glibc2.43`), with
+`--config=dist --config=ci` for both executables. Both printed
+`tracedecay 1.0.0-beta.115+b6160cc55a9208ab158d50cf16db9d82d1b38c34`.
+
+| Profile | Artifact bytes | Initial cache-observed build (s) | Immediate warm build (s) | Paired `--version` median (ms) | Launch range (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Medium, default 25 entries | 325,951,432 | 3,136.534 | 3.791 | 3.024 | 2.732–15.929 |
+| Full, optional 52 entries | 411,449,768 | 2,103.186 | 1.202 | 3.139 | 2.615–4.290 |
+
+The measured default artifact is **85,498,336 bytes smaller**, a **20.780%**
+reduction relative to Full. These are stripped distribution executables,
+before release-archive compression.
+
+| Profile | Artifact SHA-256 |
+| --- | --- |
+| Medium | `3e927e52aacb18ee849170225fa0173a68a6ca927aa05cb32490819b912293e8` |
+| Full | `5d512d73ef2dcfee57dd48413efffd873369ba7aab368123728448b885af22b8` |
+
+Medium ran first and reported 1,861 remote-cache hits; Full then reused
+3,392 entries from the local action cache and reported two remote-cache hits.
+The shorter Full initial invocation therefore does not establish that Full
+compiles faster. Each immediate warm repeat executed only the workspace-status
+action. These are observed cache-dependent invocations, with no clean-build
+claim. The seven alternating launch samples per profile establish successful
+process launch and version identity; their medians do not establish a daemon
+or indexing startup improvement.
+
+| Quality target | Rust tests passed | Failed | Ignored | Bazel result |
+| --- | ---: | ---: | ---: | --- |
+| `//crates/tracedecay-code-index:code_index_suite` | 229 | 0 | 0 | PASSED, one uncached run |
+| `//crates/tracedecay-code-index:unit_test` | 420 | 0 | 0 | PASSED, one uncached run |
+| `//crates/tracedecay-code-extraction:main` | 664 | 0 | 0 | PASSED, one uncached run |
+
+All **1,313 Rust tests** passed. Each target has its own successful,
+nonzero-run Build Event Protocol summary, and the actual test logs supply the
+counts above. This establishes the existing core/default and Full fixture
+contracts at the measured source identity. It does not add semantic guarantees
+beyond those assertions.
+
+The original workflow artifact is
+[`grammar-profiles-46294874371-1`](https://github.com/ScriptedAlchemy/tracedecay/actions/runs/46294874371/artifacts/15326992944)
+(archive SHA-256
+`bc382934f9705f15fa2f9987267a91fe4996ef56888ae4ed07d13ced8fe91994`).
+The checked-in JSON preserves the report after the hosted artifact expires.
+
 ## Reproduce and inspect evidence
 
 The hosted qualification runs on Linux. Its results do not establish Windows
@@ -110,7 +171,9 @@ and its source-build installation and update limitations remain documented.
 It does not justify deleting an extra grammar or advertising parser presence
 as complete semantics.
 
-Only a report with `status: passed`, its exact source identity, and its
-associated CI run supplies numeric evidence. Historical measurements of a
-24-language profile that omitted TOML do not describe the current
-25-language default and are not reused as a claimed reduction here.
+The successful current 25-versus-52 comparison above supports retaining this
+default: it removes 20.780% of the measured executable bytes while all current
+core and Full quality suites remain executable and pass. It supplies no
+customer-demand estimate and no measured daemon-startup or RSS benefit.
+Historical measurements of a 24-language profile that omitted TOML do not
+describe the current 25-language default and are not reused here.
