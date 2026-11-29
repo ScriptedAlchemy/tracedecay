@@ -47,7 +47,9 @@ use tracedecay_domain::{
     canonical_text::encode_tagged_lowercase_hex, sha256_hex_suffix,
 };
 use tracedecay_graph_db::{GraphBudgetKind, GraphDbError};
-use tracedecay_private_fs::framed_log::DirectorySyncPolicy;
+#[cfg(unix)]
+use tracedecay_private_fs::RewriteWitness;
+use tracedecay_private_fs::{ChangeClockReading, framed_log::DirectorySyncPolicy};
 use tracedecay_runtime_core::resident_memory::{
     ProcessResidentMemoryV1, ProcessSharedMemoryReservationV1, ResidentMemoryComponentIdV1,
     ResidentMemoryKeyV1, ResidentMemoryOperationV1, ResidentMemoryReservationV1, ResidentOwnersV1,
@@ -2308,9 +2310,11 @@ impl TemporaryPayloadPackV1 {
                 let actual = DaemonCodeIndexPublicationStoreV1::state_digest_existing_segment(
                     &final_path,
                     &metadata,
+                    &|| Ok(()),
                 )?;
                 #[cfg(not(unix))]
-                let actual = DaemonCodeIndexPublicationStoreV1::state_digest_file(&final_path)?;
+                let actual =
+                    DaemonCodeIndexPublicationStoreV1::state_digest_file(&final_path, &|| Ok(()))?;
                 if actual != segment_digest.as_str() {
                     return Err(DaemonCodeIndexPublicationStoreV1::corruption(
                         "existing sealed evidence pack does not match its content address",
@@ -2396,7 +2400,7 @@ impl TemporaryPayloadPackV1 {
             }
             file.seek(SeekFrom::Start(0))
                 .map_err(DaemonCodeIndexPublicationStoreV1::unavailable)?;
-            if DaemonCodeIndexPublicationStoreV1::state_digest_reader(file)?
+            if DaemonCodeIndexPublicationStoreV1::state_digest_reader(file, &|| Ok(()))?
                 != segment_digest.as_str()
             {
                 return Err(DaemonCodeIndexPublicationStoreV1::corruption(
@@ -2730,15 +2734,15 @@ impl DaemonCodeIndexPublicationStoreV1 {
             .map_err(Self::unavailable)
     }
 
-    /// Writes one new sealed segment under a temporary name in `staged`, or
-    /// verifies the already-named segment with its content address. A new
-    /// segment takes its name only when [`StagedGenerationSegmentsV1::publish`]
-    /// has made the whole seal's segments durable.
+    /// Authenticates the exact opened inode and requires its canonical name to
+    /// retain that identity before the caller may reuse the digest proof.
     #[cfg(unix)]
     fn state_digest_existing_segment(
         path: &Path,
         original: &std::fs::Metadata,
+        check: &dyn Fn() -> Result<(), CodeIndexPublicationStoreErrorV1>,
     ) -> Result<String, CodeIndexPublicationStoreErrorV1> {
+        check()?;
         #[cfg(test)]
         PREPARED_SEGMENT_DIGEST_OPENS.with(|count| count.set(count.get().saturating_add(1)));
         let mut file = File::open(path).map_err(Self::unavailable)?;
@@ -2748,7 +2752,7 @@ impl DaemonCodeIndexPublicationStoreV1 {
                 "existing sealed segment changed before authentication",
             ));
         }
-        let digest = Self::state_digest_reader(&mut file)?;
+        let digest = Self::state_digest_reader(&mut file, check)?;
         let after = file.metadata().map_err(Self::unavailable)?;
         let named = path.symlink_metadata().map_err(Self::unavailable)?;
         if !Self::same_unix_segment_identity(original, &after)
@@ -2761,24 +2765,35 @@ impl DaemonCodeIndexPublicationStoreV1 {
         Ok(digest)
     }
 
-    fn state_digest_file(path: &Path) -> Result<String, CodeIndexPublicationStoreErrorV1> {
+    fn state_digest_file(
+        path: &Path,
+        check: &dyn Fn() -> Result<(), CodeIndexPublicationStoreErrorV1>,
+    ) -> Result<String, CodeIndexPublicationStoreErrorV1> {
+        check()?;
         #[cfg(all(test, unix))]
         PREPARED_SEGMENT_DIGEST_OPENS.with(|count| count.set(count.get().saturating_add(1)));
         let mut file = File::open(path).map_err(Self::unavailable)?;
-        Self::state_digest_reader(&mut file)
+        Self::state_digest_reader(&mut file, check)
     }
 
     fn state_digest_reader(
         reader: &mut impl Read,
+        check: &dyn Fn() -> Result<(), CodeIndexPublicationStoreErrorV1>,
     ) -> Result<String, CodeIndexPublicationStoreErrorV1> {
+        check()?;
         let mut hasher = Sha256::new();
         let mut buffer = vec![0_u8; DURABLE_GENERATION_IO_CHUNK_BYTES_V1];
         loop {
-            let read = reader.read(&mut buffer).map_err(Self::unavailable)?;
+            let read = reader.read(&mut buffer);
+            // Cancellation that arrives during blocking I/O must win over its
+            // result, including a stale I/O error, before any proof is retained.
+            check()?;
+            let read = read.map_err(Self::unavailable)?;
             if read == 0 {
                 break;
             }
             hasher.update(&buffer[..read]);
+            check()?;
         }
         Ok(encode_tagged_lowercase_hex("sha256:", &hasher.finalize()))
     }
@@ -5249,7 +5264,7 @@ impl DaemonCodeIndexPublicationStoreV1 {
         // against this session's staged files or the canonical shared store.
         // Stream under the shared retention lease, before the final scope and
         // cache locks; canonical names are immutable and staging is frozen.
-        self.verify_prepared_segments(files, generation)?;
+        self.verify_prepared_segments(files, generation, ChangeClockReading::now())?;
         // Finish all allocations and admission before either pointer commit.
         // Replacing the open state then drops staging and its larger charge.
         let committed = self.committed_preparation_owner(files, generation)?;
@@ -5338,7 +5353,7 @@ impl DaemonCodeIndexPublicationStoreV1 {
             let metadata = path.symlink_metadata().map_err(Self::unavailable)?;
             if !metadata.file_type().is_file()
                 || metadata.len() != entry.size_bytes
-                || Self::state_digest_file(&path)? != entry.state_digest
+                || Self::state_digest_file(&path, &|| self.seal_checkpoint())? != entry.state_digest
             {
                 return Err(Self::corruption(
                     "parent generation manifest identity is corrupt",
@@ -5391,7 +5406,8 @@ impl DaemonCodeIndexPublicationStoreV1 {
                 .as_file_mut()
                 .seek(SeekFrom::Start(0))
                 .map_err(Self::unavailable)?;
-            let digest = Self::state_digest_reader(temporary.as_file_mut())?;
+            let digest =
+                Self::state_digest_reader(temporary.as_file_mut(), &|| self.seal_checkpoint())?;
             if digest != Self::state_digest(manifest_bytes) {
                 return Err(Self::corruption(
                     "staged generation bytes changed after serialization",
@@ -5564,9 +5580,12 @@ impl DaemonCodeIndexPublicationStoreV1 {
 
     fn verify_prepared_segments(
         &self,
-        files: &DaemonCodeIndexPreparationFilesV1,
+        files: &mut DaemonCodeIndexPreparationFilesV1,
         publication: &CodeIndexSealedPublicationV1,
+        change_clock: ChangeClockReading,
     ) -> Result<(), CodeIndexPublicationStoreErrorV1> {
+        #[cfg(not(unix))]
+        let _ = change_clock;
         let layout = publication.pack_layout();
         if files.content_packs.as_ref() != Some(layout.content_packs())
             || files.evidence_identity.as_ref() != Some(layout.evidence_pack())
@@ -5618,10 +5637,34 @@ impl DaemonCodeIndexPublicationStoreV1 {
                 verified = Some((digest, size_bytes));
                 continue;
             }
-            if Self::state_digest_file(path)? != digest.as_str() {
+            #[cfg(unix)]
+            let actual =
+                Self::state_digest_existing_segment(path, &metadata, &|| self.seal_checkpoint())?;
+            #[cfg(not(unix))]
+            let actual = Self::state_digest_file(path, &|| self.seal_checkpoint())?;
+            if actual != digest.as_str() {
                 return Err(Self::corruption(
                     "prepared generation segment does not match its manifest identity",
                 ));
+            }
+            #[cfg(unix)]
+            if RewriteWitness::NATIVE
+                .stamp(&metadata, change_clock)
+                .is_settled()
+            {
+                // Only a successful digest comparison earns this witness. The
+                // clock sampled before this pass's stats and reads must settle
+                // its change time; fresh metadata cannot rule out a same-quantum
+                // rewrite. Retain this proof only for this preparation's retries.
+                let witness_bytes = path
+                    .capacity()
+                    .saturating_add(size_of::<(PathBuf, std::fs::Metadata)>().saturating_mul(11));
+                files.admit(witness_bytes)?;
+                let path = files.segments.pending.get(&canonical).unwrap_or(&canonical);
+                files
+                    .segments
+                    .authenticated_segments
+                    .insert(path.clone(), metadata);
             }
             verified = Some((digest, size_bytes));
         }
