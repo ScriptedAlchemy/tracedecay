@@ -33,8 +33,7 @@ impl ApplicationSurfaceOperation {
                 OwnerStoreDeclarationV1::Every(OwnerStoresV1::ProjectSessions)
             }
             // Briefs use the core owner; symbol pages require its cursor store.
-            // Explicit branch diagnostics may need reversible response truncation.
-            Self::PrContext | Self::AdminCli | Self::HookRuntime | Self::Status => {
+            Self::PrContext | Self::AdminCli | Self::HookRuntime => {
                 OwnerStoreDeclarationV1::PerAction
             }
             _ => OwnerStoreDeclarationV1::Every(OwnerStoresV1::ProjectGraph),

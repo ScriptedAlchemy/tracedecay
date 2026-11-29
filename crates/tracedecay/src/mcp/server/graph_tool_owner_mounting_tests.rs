@@ -16,6 +16,7 @@ use tracedecay_daemon_service::DaemonCodeGraphReadAdmission;
 use tracedecay_domain::errors::TraceDecayError;
 use tracedecay_graph_query::admitted_verified_graph_query_port_with_source;
 use tracedecay_mcp::transport::JsonRpcRequest;
+use tracedecay_runtime_core::branch_meta::{BranchMeta, save_branch_meta};
 
 async fn call_tool(server: &McpServer, name: &str, arguments: Value) -> Value {
     let request = JsonRpcRequest {
@@ -66,11 +67,21 @@ async fn a_session_store_tool_on_the_core_owner_is_mounting_while_graph_tools_an
         .with_code_graph_read_admission_port(graph_admission)
         .with_code_graph_projection_read_port(graph_projection)
         .with_verified_graph_query_port(graph_query);
+    let branch_meta_root = context.cg.store_layout().data_root.clone();
+    let mut branch_meta = BranchMeta::new("main");
+    branch_meta.add_branch("feature/login", "main");
+    save_branch_meta(&branch_meta_root, &branch_meta).expect("tracked branches");
     // The core owner serves before the project session store mounts.
+    let session_database = context
+        .project_session_db
+        .clone()
+        .expect("registered session store");
     context.project_session_db = None;
     let transport = project_retained_owner_transport(&context).expect("core-owner transport");
     let server = McpServer::new_with_context(
-        context.with_application_invocation_executor(Arc::clone(&transport.executor)),
+        context
+            .with_application_invocation_executor(Arc::clone(&transport.executor))
+            .with_daemon_invocation_service(transport.service.clone()),
     )
     .await;
     register_project_retained_owner_for_test(&transport.service, &server)
@@ -95,9 +106,14 @@ async fn a_session_store_tool_on_the_core_owner_is_mounting_while_graph_tools_an
         json!({"format": "json", "include_branch_diagnostics": true}),
     )
     .await;
+    let status: Value = serde_json::from_str(
+        branch_status["content"][0]["text"]
+            .as_str()
+            .expect("status JSON"),
+    )
+    .expect("inline status");
     assert_eq!(
-        branch_status["structuredContent"]["problem"]["code"],
-        json!("application.runtime.mounting"),
+        status["branch_diagnostics"]["tracked_branch_count"], 2,
         "{branch_status}"
     );
 
@@ -188,6 +204,22 @@ async fn a_session_store_tool_on_the_core_owner_is_mounting_while_graph_tools_an
         "{failed}"
     );
     assert_eq!(failed["structuredContent"]["problem"]["retry"], "never");
+    let branch_status = call_tool(
+        &server,
+        "tracedecay_status",
+        json!({"format": "json", "include_branch_diagnostics": true}),
+    )
+    .await;
+    let status: Value = serde_json::from_str(
+        branch_status["content"][0]["text"]
+            .as_str()
+            .expect("status JSON"),
+    )
+    .expect("inline status after failed upgrade");
+    assert_eq!(
+        status["branch_diagnostics"]["tracked_branch_count"], 2,
+        "{branch_status}"
+    );
 
     // If reader composition fails after session admission names a reset,
     // preserve the exact reset refusal instead of inventing more warming.
@@ -219,7 +251,156 @@ async fn a_session_store_tool_on_the_core_owner_is_mounting_while_graph_tools_an
     );
     assert_eq!(
         reset["structuredContent"]["problem"]["detail"],
-        serde_json::to_value(refusal).expect("reset detail JSON"),
+        serde_json::to_value(&refusal).expect("reset detail JSON"),
         "{reset}"
     );
+
+    let branch_status = call_tool(
+        &server,
+        "tracedecay_status",
+        json!({"format": "json", "include_branch_diagnostics": true}),
+    )
+    .await;
+    let status: Value = serde_json::from_str(
+        branch_status["content"][0]["text"]
+            .as_str()
+            .expect("status JSON"),
+    )
+    .expect("inline status during session reset");
+    assert_eq!(
+        status["branch_diagnostics"]["tracked_branch_count"], 2,
+        "{branch_status}"
+    );
+
+    for index in 0..300 {
+        branch_meta.add_branch(
+            &format!("feature/branch-{index:03}-with-enough-detail-to-exceed-status-bounds"),
+            "main",
+        );
+    }
+    save_branch_meta(&branch_meta_root, &branch_meta).expect("large branch listing");
+    let oversized = call_tool(
+        &server,
+        "tracedecay_status",
+        json!({"format": "json", "include_branch_diagnostics": true}),
+    )
+    .await;
+    assert_eq!(
+        oversized["structuredContent"]["problem"]["code"], "application.reset-required",
+        "{oversized}"
+    );
+    assert_eq!(
+        oversized["structuredContent"]["problem"]["detail"],
+        serde_json::to_value(&refusal).expect("reset detail"),
+        "{oversized}"
+    );
+    let markdown = call_tool(
+        &server,
+        "tracedecay_status",
+        json!({"include_branch_diagnostics": true}),
+    )
+    .await;
+    assert_ne!(markdown["isError"], true, "{markdown}");
+    assert!(
+        markdown["content"][0]["text"]
+            .as_str()
+            .expect("markdown status")
+            .contains("Project Status")
+    );
+
+    let publication = transport
+        .service
+        .project_runtimes
+        .begin_publication(&root)
+        .expect("retry publication");
+    let warming = call_tool(
+        &server,
+        "tracedecay_status",
+        json!({"format": "json", "include_branch_diagnostics": true}),
+    )
+    .await;
+    assert_eq!(
+        warming["structuredContent"]["problem"]["code"], "application.runtime.mounting",
+        "{warming}"
+    );
+
+    // The same connection retains its core server. Register the production
+    // publisher after the read, then prove a later read can publish through it.
+    let graph = server.cg_snapshot().await;
+    let scope = server
+        .admitted_project_scope()
+        .expect("admitted project scope");
+    let configuration = graph
+        .configuration_runtime()
+        .client()
+        .current()
+        .await
+        .expect("configuration");
+    let access = tracedecay_daemon_service::daemon_owned_project_source_access_at(
+        &scope,
+        &root,
+        &configuration,
+        tracedecay_contracts::now_micros(),
+    )
+    .expect("project source access");
+    let handles =
+        tracedecay_mcp::response_handles::ResponseHandleStore::registered(session_database);
+    tracedecay_daemon_service::DaemonFeedbackRuntimeRegistrar::new(&transport.service)
+        .open_and_register(
+            graph.db().clone(),
+            root.clone(),
+            handles.clone(),
+            scope.clone(),
+            access,
+            Arc::new(
+                tracedecay_daemon_service::DaemonCallableCodeAuthorizationSource::production(
+                    root.clone(),
+                    scope,
+                    Arc::clone(graph.configuration_runtime()),
+                ),
+            ),
+        )
+        .await
+        .expect("registered response publisher");
+    assert!(
+        transport
+            .service
+            .project_runtimes
+            .mark_publication_ready(&publication)
+    );
+    let recovered = call_tool(
+        &server,
+        "tracedecay_status",
+        json!({"format": "json", "include_branch_diagnostics": true}),
+    )
+    .await;
+    let envelope: Value = serde_json::from_str(
+        recovered["content"][0]["text"]
+            .as_str()
+            .expect("truncated status JSON"),
+    )
+    .expect("truncation envelope");
+    assert_eq!(envelope["truncated"], true, "{recovered}");
+    let handle = envelope["handle"]
+        .as_str()
+        .expect("registered retrieval handle");
+    let stored = handles
+        .lookup(
+            handle,
+            tracedecay_runtime_core::tracedecay::current_timestamp(),
+        )
+        .await
+        .expect("read registered handle");
+    let tracedecay_mcp::response_handles::ResponseHandleLookup::Found(record) = stored else {
+        panic!("registered status body must be retrievable");
+    };
+    let complete: Value = serde_json::from_str(&record.content).expect("complete status JSON");
+    assert_eq!(complete["branch_diagnostics"]["tracked_branch_count"], 302);
+    let branches = complete["branch_diagnostics"]["branches"]
+        .as_array()
+        .expect("complete branch diagnostic rows");
+    assert_eq!(branches.len(), 302);
+    assert!(branches.iter().any(|branch| {
+        branch["name"] == "feature/branch-299-with-enough-detail-to-exceed-status-bounds"
+    }));
 }

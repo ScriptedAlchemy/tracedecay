@@ -116,7 +116,7 @@ fn tools_that_declare_the_session_stores_wait_for_registered_publication() {
         (
             "tracedecay_status",
             json!({"format": "json", "include_branch_diagnostics": true}),
-            ProjectServerRequirement::RegisteredHostIngest,
+            ProjectServerRequirement::SettledCore,
         ),
         (
             "tracedecay_status",

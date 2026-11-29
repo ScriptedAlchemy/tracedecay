@@ -12,7 +12,7 @@ use tracedecay_contracts::graph_tool::{GraphToolCompletionV1, GraphToolResultV1}
 use tracedecay_contracts::retrieval::{
     AdminCliSurfaceRequestV1, DerivesResultV1, ImpactResultV1, NodeResultV1, PrContextResultV1,
     PrContextSurfaceRequestV1, PrContextViewV1, PrimitiveSearchFreshnessV1,
-    RenamePreviewPrimitiveOutcomeV1, RetrieveResultV1, StatusResultV1, StatusSurfaceRequestV1,
+    RenamePreviewPrimitiveOutcomeV1, RetrieveResultV1, StatusResultV1,
 };
 use tracedecay_contracts::retrieval::{CallableCodeOperationKind, callable_code_operation};
 use tracedecay_domain::errors::{Result, TraceDecayError};
@@ -70,20 +70,6 @@ pub fn graph_tool_owner_stores(
         OwnerStoreDeclarationV1::PerAction => Value::Object(arguments.clone()),
     };
     let declared = match operation {
-        ApplicationSurfaceOperation::Status => decode_primitive_request::<StatusSurfaceRequestV1>(
-            &action,
-            operation.mcp_tool_name(),
-        )
-        .map(|request| {
-            // A complete branch listing can exceed the response frame. The core
-            // owner has no registered response-handle publisher, so it cannot
-            // promise that the caller can recover that listing.
-            if request.include_branch_diagnostics && !request.admission_only {
-                OwnerStoresV1::ProjectSessions
-            } else {
-                OwnerStoresV1::ProjectGraph
-            }
-        }),
         ApplicationSurfaceOperation::AdminCli => {
             decode_primitive_request::<AdminCliSurfaceRequestV1>(&action, operation.mcp_tool_name())
                 .map(|request| request.owner_stores())
@@ -338,6 +324,42 @@ fn with_read_cost(
     Ok(completion)
 }
 
+/// Whether this status response needs registered spill storage in the
+/// requested format. Inline graph diagnostics remain usable without it.
+pub fn status_response_requires_handle(
+    args: &Value,
+    completion: &GraphToolCompletionV1,
+) -> Result<bool> {
+    if !matches!(&completion.result, GraphToolResultV1::Status(_)) {
+        return Ok(false);
+    }
+    let worktree = completion
+        .code_graph
+        .as_ref()
+        .and_then(|served| served.worktree.as_ref());
+    let value = graph_tool_body(args, &completion.result, worktree)?;
+    let body = if render::wants_json(args) {
+        value.to_string()
+    } else {
+        render_status_md(&value)
+    };
+    Ok(body.len() > tracedecay_mcp_catalog::MAX_RESPONSE_CHARS)
+}
+
+fn graph_tool_body(
+    args: &Value,
+    result: &GraphToolResultV1,
+    worktree: Option<&PrimitiveSearchFreshnessV1>,
+) -> Result<Value> {
+    let mut value = result.result_value()?;
+    if render::wants_json(args)
+        && let (Some(freshness), Value::Object(object)) = (worktree, &mut value)
+    {
+        object.insert("freshness".to_owned(), serde_json::to_value(freshness)?);
+    }
+    Ok(value)
+}
+
 /// Renders a typed graph-tool result as its tool result, with the stale-graph
 /// trailer every surface appends.
 ///
@@ -362,15 +384,7 @@ pub fn render_graph_tool(
         .filter(|_| git_tool_failure_message(&result).is_none());
     // A JSON body takes the verdict before it renders, so a truncated
     // body's stored handle carries it too, not only the preview envelope.
-    let body = || -> Result<Value> {
-        let mut value = result.result_value()?;
-        if render::wants_json(args)
-            && let (Some(freshness), Value::Object(object)) = (worktree, &mut value)
-        {
-            object.insert("freshness".to_owned(), serde_json::to_value(freshness)?);
-        }
-        Ok(value)
-    };
+    let body = || graph_tool_body(args, &result, worktree);
     let mut rendered = match &result {
         GraphToolResultV1::Context(context) => render_context(response_handles, args, context)?,
         GraphToolResultV1::PrContext(PrContextResultV1::Brief(brief)) => {
