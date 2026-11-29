@@ -1412,6 +1412,21 @@ fn sweep_unreferenced_generation_segments(
         .map(file_quarantine::open_optional_dir)
         .transpose()?
         .flatten();
+    if apply
+        && replay_pool.is_none()
+        && let Some(pool_root) = graph_replay_pool_root
+    {
+        if is_cancelled() {
+            return Err(CodeGenerationRetentionErrorV1::Cancelled);
+        }
+        // Apply has already created and acquired this pool. Losing it
+        // cannot authorize an empty mark set; first-use planning may
+        // still observe an absent pool because it does not unlink.
+        return Err(CodeGenerationRetentionErrorV1::Conflict(format!(
+            "graph replay pool '{}' disappeared before segment collection",
+            pool_root.display()
+        )));
+    }
     let Some(project) =
         file_quarantine::open_optional_dir(generation_segment_project_root(store_root))?
     else {

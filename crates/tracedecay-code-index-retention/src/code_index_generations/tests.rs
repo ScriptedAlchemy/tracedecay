@@ -2158,14 +2158,16 @@ fn segment_mark_reads_a_generation_manifest_with_one_kernel_open() {
 
 #[cfg(unix)]
 #[test]
-fn segment_mark_preserves_live_packs_after_project_directory_moves() {
+fn segment_mark_preserves_live_packs_after_common_data_directory_moves() {
     let temporary = tempfile::TempDir::new().expect("retention fixture parent");
-    let project = temporary.path().join("project");
-    let moved = temporary.path().join("moved-project");
+    let data_root = temporary.path().join("data");
+    let project = code_index_scope_store_root(&data_root);
+    let moved = temporary.path().join("moved-data");
     let scope = project.join("a".repeat(64));
     let segments = code_generation_segments_root(&scope);
-    let replay_pool = project.join("graph-replay-pool");
+    let replay_pool = data_root.join("graph-replay-pool");
     std::fs::create_dir_all(&segments).expect("shared segment directory");
+    tracedecay_private_fs::create_private_directory(&replay_pool).expect("private replay pool");
     let manifest_directories = [
         scope.join(GENERATIONS_DIRECTORY),
         project.join("b".repeat(64)).join(GENERATIONS_DIRECTORY),
@@ -2207,15 +2209,15 @@ fn segment_mark_preserves_live_packs_after_project_directory_moves() {
         // The first discovery checkpoint follows project/segment acquisition
         // but precedes every manifest read. The old ambient paths disappear.
         if !renamed.replace(true) {
-            std::fs::rename(&project, &moved).expect("move the live project index");
+            std::fs::rename(&data_root, &moved).expect("move the common index and pool parent");
         }
         false
     })
     .expect("mark and collect through held directory authorities");
     assert!(renamed.get());
-    assert!(!project.exists());
+    assert!(!data_root.exists());
     assert!(!exhausted);
-    let moved_segments = moved.join(GENERATION_SEGMENTS_DIRECTORY);
+    let moved_segments = code_index_scope_store_root(&moved).join(GENERATION_SEGMENTS_DIRECTORY);
     for (name, bytes) in live_packs {
         assert_eq!(
             std::fs::read(moved_segments.join(name)).expect("marked live pack survives"),
@@ -2225,6 +2227,73 @@ fn segment_mark_preserves_live_packs_after_project_directory_moves() {
     assert!(
         !moved_segments.join(orphan_name).exists(),
         "the held authority must still reclaim the actual orphan pack"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn segment_collection_refuses_a_replay_pool_lost_after_admission() {
+    let data_root = tempfile::TempDir::new().expect("retention data root");
+    let scope = code_index_scope_store_root(data_root.path()).join("a".repeat(64));
+    let segments = code_generation_segments_root(&scope);
+    let replay_pool = data_root.path().join("graph-replay-pool");
+    let moved_pool = data_root.path().join("moved-replay-pool");
+    std::fs::create_dir_all(&segments).expect("shared segment directory");
+    std::fs::create_dir_all(&scope).expect("generation scope");
+    let live_bytes = b"evidence retained only by the replay pool";
+    let live_path = segments.join(format!(
+        "segment-{}.json",
+        encode_lowercase_hex(&Sha256::digest(live_bytes))
+    ));
+    std::fs::write(&live_path, live_bytes).expect("retained content pack");
+    let orphan_path = segments.join(format!("segment-{}.json", "f".repeat(64)));
+    std::fs::write(&orphan_path, b"orphan pack").expect("orphan content pack");
+    let _store_lock = acquire_code_generation_store_lock(&scope).expect("store lease");
+    let _segments_lock =
+        acquire_generation_segments_lock_checked(&scope, StoreLockAdmissionV1::TryOnce, &|| false)
+            .expect("exclusive segment lease");
+
+    assert!(
+        has_unreferenced_generation_segments(&scope, Some(&replay_pool), &|| false)
+            .expect("first-use planning permits a pool that does not exist yet")
+    );
+    assert!(!replay_pool.exists());
+    assert_eq!(std::fs::read(&live_path).unwrap(), live_bytes);
+    assert_eq!(std::fs::read(&orphan_path).unwrap(), b"orphan pack");
+
+    let _replay_lock = acquire_graph_replay_pool_lock(&replay_pool).expect("replay pool lease");
+    let manifest_bytes = segment_mark_manifest_bytes(live_bytes);
+    let manifest_name = format!(
+        "generation-{}.json",
+        encode_lowercase_hex(&Sha256::digest(&manifest_bytes))
+    );
+    std::fs::write(replay_pool.join(&manifest_name), &manifest_bytes)
+        .expect("live replay manifest");
+    std::fs::rename(&replay_pool, &moved_pool).expect("lose the admitted pool pathname");
+
+    assert!(matches!(
+        collect_unreferenced_generation_segments(&scope, Some(&replay_pool), &|| true),
+        Err(CodeGenerationRetentionErrorV1::Cancelled)
+    ));
+    let error = collect_unreferenced_generation_segments(&scope, Some(&replay_pool), &|| false)
+        .expect_err("an admitted pool disappearing cannot authorize collection");
+    assert!(matches!(error, CodeGenerationRetentionErrorV1::Conflict(_)));
+    assert_eq!(std::fs::read(&live_path).unwrap(), live_bytes);
+    assert_eq!(std::fs::read(&orphan_path).unwrap(), b"orphan pack");
+    assert_eq!(
+        std::fs::read(moved_pool.join(&manifest_name)).unwrap(),
+        manifest_bytes
+    );
+
+    std::fs::rename(&moved_pool, &replay_pool).expect("restore the admitted pool");
+    assert!(
+        !collect_unreferenced_generation_segments(&scope, Some(&replay_pool), &|| false)
+            .expect("collection resumes once its live mark source is available")
+    );
+    assert_eq!(std::fs::read(&live_path).unwrap(), live_bytes);
+    assert!(
+        !orphan_path.exists(),
+        "only the actual orphan was reclaimed"
     );
 }
 
