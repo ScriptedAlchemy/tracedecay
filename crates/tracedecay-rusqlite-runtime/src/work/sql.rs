@@ -72,6 +72,15 @@ impl RegisteredWorkQuery for ExactSqlTransaction {
     }
 }
 
+impl RegisteredWorkQuery for crate::exact_sql::ExactSqlReadSnapshot {
+    fn work_query(
+        &self,
+        statement: ExactSqlStatement,
+    ) -> Result<ExactSqlRows, crate::exact_sql::ExactSqlError> {
+        self.query(statement)
+    }
+}
+
 impl RegisteredWorkQuery for crate::exact_sql::ExactSqlJobTransaction<'_> {
     fn work_query(
         &self,

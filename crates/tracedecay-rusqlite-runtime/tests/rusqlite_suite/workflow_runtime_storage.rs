@@ -19,7 +19,7 @@ use tracedecay_domain::{
     WorkflowOutputName, WorkflowStep, WorkflowStepId, WorktreeId, canonical_sha256,
 };
 use tracedecay_rusqlite_runtime::workflow::{
-    WorkflowSqliteAuthority, WorkflowSqliteAuthorityBuildError,
+    WORKFLOW_TABLE_CONTRACTS_V1, WorkflowSqliteAuthority, WorkflowSqliteAuthorityBuildError,
 };
 
 use crate::registered_workflow_store;
@@ -315,6 +315,124 @@ fn non_final_store_requires_reset_without_runtime_schema_mutation() {
         0,
         "runtime attachment must not mutate a non-final store"
     );
+}
+
+#[test]
+fn attachment_validates_on_one_reader_with_bounded_schema_work() {
+    let store =
+        RegisteredWorkflowStore::start_with_setup("workflow-schema-read-cost", |connection| {
+            // Other registered capabilities may own unrelated tables. Workflow
+            // admission must inspect only its own canonical contracts.
+            connection
+                .execute_batch("CREATE TABLE unrelated_workflow_data (value TEXT);")
+                .unwrap();
+        });
+    for _ in 0..3 {
+        let before = store.reader_telemetry();
+        let writer_before = store.writer_telemetry();
+        let attached = authority(&store);
+        let after = store.reader_telemetry();
+        let writer_after = store.writer_telemetry();
+
+        assert_eq!(
+            after.acquire_events - before.acquire_events,
+            1,
+            "all workflow schema checks must share one registered reader snapshot"
+        );
+        assert_eq!(
+            after.sqlite_vm.statements - before.sqlite_vm.statements,
+            3,
+            "table definitions, identity, and all columns each need one read, independent of table count"
+        );
+        assert_eq!(
+            writer_after.transactions, writer_before.transactions,
+            "schema admission must neither occupy the writer lane nor mutate the store"
+        );
+        assert_eq!(writer_after.commit_sequence, writer_before.commit_sequence);
+        drop(attached);
+    }
+
+    store.inspect(|connection| {
+        connection
+            .execute(
+                "UPDATE workflow_schema SET definition_digest = 'sha256:changed'",
+                [],
+            )
+            .unwrap();
+    });
+    assert!(
+        matches!(
+            tracedecay_rusqlite_runtime::native_runtime::block_on(
+                WorkflowSqliteAuthority::from_retained_exact_sql(store.retained_exact_sql())
+            )
+            .expect("native runtime"),
+            Err(WorkflowSqliteAuthorityBuildError::ResetRequired)
+        ),
+        "a previous successful attachment must not cache schema admission"
+    );
+    assert_eq!(store.count("workflow_definition_source_journal"), 0);
+    assert_eq!(store.count("workflow_run_journal"), 0);
+    assert_eq!(store.count("workflow_effect_journal"), 0);
+}
+
+#[test]
+fn attachment_rejects_missing_tables_and_changed_column_contracts() {
+    for (name, table_name, original, changed) in [
+        (
+            "workflow-missing-first-table",
+            "workflow_artifact_payloads",
+            "",
+            "",
+        ),
+        ("workflow-missing-last-table", "workflow_schema", "", ""),
+        (
+            "workflow-changed-column-type",
+            "workflow_artifact_payloads",
+            "byte_length INTEGER NOT NULL",
+            "byte_length TEXT NOT NULL",
+        ),
+        (
+            "workflow-nullable-column",
+            "workflow_fan_out_census_journal",
+            "observed_at INTEGER NOT NULL",
+            "observed_at INTEGER",
+        ),
+        (
+            "workflow-reordered-primary-key",
+            "workflow_run_journal",
+            "PRIMARY KEY (run_id, sequence)",
+            "PRIMARY KEY (sequence, run_id)",
+        ),
+    ] {
+        let table = WORKFLOW_TABLE_CONTRACTS_V1
+            .iter()
+            .find(|table| table.name == table_name)
+            .expect("owned workflow table");
+        let store = RegisteredWorkflowStore::start_with_setup(name, |connection| {
+            connection
+                .execute_batch(&format!("DROP TABLE {table_name}"))
+                .unwrap();
+            if !original.is_empty() {
+                assert!(
+                    table.sql.contains(original),
+                    "the fixture must alter a real contract"
+                );
+                let malformed = table.sql.replace(original, changed);
+                assert_ne!(malformed, table.sql);
+                connection.execute_batch(&malformed).unwrap();
+            }
+        });
+        assert!(
+            matches!(
+                tracedecay_rusqlite_runtime::native_runtime::block_on(
+                    WorkflowSqliteAuthority::from_retained_exact_sql(store.retained_exact_sql())
+                )
+                .expect("native runtime"),
+                Err(WorkflowSqliteAuthorityBuildError::ResetRequired)
+            ),
+            "{name} must be refused"
+        );
+    }
 }
 
 #[test]
