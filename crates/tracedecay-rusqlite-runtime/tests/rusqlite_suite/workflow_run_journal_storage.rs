@@ -13,11 +13,12 @@ use std::collections::BTreeSet;
 use tracedecay_contracts::{
     CancellationContext, WorkflowAdmissionSnapshot, WorkflowArtifactPayload,
     WorkflowArtifactPersistOutcome, WorkflowArtifactStoreError, WorkflowArtifactStorePort,
-    WorkflowExecutionFence, WorkflowFailurePolicy, WorkflowFanOutInput, WorkflowFanOutRequest,
-    WorkflowProviderAdmission, WorkflowRunAppendOutcome, WorkflowRunAppendRequest,
-    WorkflowRunReadPort, WorkflowRunService, WorkflowRunServiceError, WorkflowRunStorageError,
-    WorkflowRunStoragePort, durable_workflow_fan_out_plan, prepare_workflow_fan_out,
-    work_executable_catalog_digest, workflow_artifact_payload_digest,
+    WorkflowExecutionFence, WorkflowFailurePolicy, WorkflowFanOutCensusReadPort,
+    WorkflowFanOutInput, WorkflowFanOutRequest, WorkflowProviderAdmission,
+    WorkflowRunAppendOutcome, WorkflowRunAppendRequest, WorkflowRunReadPort, WorkflowRunService,
+    WorkflowRunServiceError, WorkflowRunStorageError, WorkflowRunStoragePort,
+    durable_workflow_fan_out_plan, prepare_workflow_fan_out, work_executable_catalog_digest,
+    workflow_artifact_payload_digest,
 };
 use tracedecay_domain::{
     ActorId, AttemptId, CommitId, ConfigurationRevisionId, ConfigurationSnapshotId, InitiativeId,
@@ -539,6 +540,65 @@ fn corrupted_artifact_rows_are_refused_on_hydration() {
 }
 
 #[test]
+fn empty_workflow_reads_use_readers_without_writer_transactions() {
+    let store = RegisteredWorkflowStore::start("workflow-empty-read-cost");
+    let authority = attach(&store);
+    let registered_authority = work_authority("worktree.workflow.empty");
+    let absent_run = id::<RunId>("run.workflow.empty");
+    let absent_attempt = tracedecay_domain::WorkAttemptIdentityV1::new(
+        id("task.workflow.empty"),
+        absent_run.clone(),
+        id("attempt.workflow.empty"),
+    )
+    .unwrap();
+    let reader_before = store.reader_telemetry();
+    let writer_before = store.writer_telemetry();
+
+    assert_eq!(
+        authority.projection(&absent_run).unwrap_err(),
+        WorkflowRunStorageError::NotFound
+    );
+    assert!(authority.projections().unwrap().is_empty());
+    let active = authority
+        .active_projection_page(&registered_authority, None)
+        .unwrap();
+    assert!(active.projections.is_empty());
+    assert_eq!(active.continuation, None);
+    assert!(
+        authority
+            .fan_out_binding(&absent_attempt)
+            .unwrap()
+            .is_none()
+    );
+    assert!(authority.latest_census(&absent_run).unwrap().is_none());
+    assert!(authority.census_before(&absent_run, 1).unwrap().is_none());
+    assert!(
+        authority
+            .pending_census_observations(16)
+            .unwrap()
+            .is_empty()
+    );
+    let backfill = authority
+        .census_backfill_projection_page(&registered_authority, None)
+        .unwrap();
+    assert!(backfill.projections.is_empty());
+    assert_eq!(backfill.continuation, None);
+
+    let reader_after = store.reader_telemetry();
+    let writer_after = store.writer_telemetry();
+    assert_eq!(
+        reader_after.acquire_events - reader_before.acquire_events,
+        8
+    );
+    assert_eq!(
+        reader_after.sqlite_vm.statements - reader_before.sqlite_vm.statements,
+        8
+    );
+    assert_eq!(writer_after.transactions, writer_before.transactions);
+    assert_eq!(writer_after.commit_sequence, writer_before.commit_sequence);
+}
+
+#[test]
 fn active_recovery_pages_resume_after_restart_and_exclude_foreign_authority() {
     let store = RegisteredWorkflowStore::start("run-journal-active-recovery-pages");
     let authority = attach(&store);
@@ -568,9 +628,29 @@ fn active_recovery_pages_resume_after_restart_and_exclude_foreign_authority() {
         "recovery.foreign",
     );
 
+    let reader_before = store.reader_telemetry();
+    let writer_before = store.writer_telemetry();
     let first = authority
         .active_projection_page(&registered_authority, None)
         .unwrap();
+    let first_backfill = authority
+        .census_backfill_projection_page(&registered_authority, None)
+        .unwrap();
+    let reader_after = store.reader_telemetry();
+    let writer_after = store.writer_telemetry();
+    assert_eq!(
+        reader_after.acquire_events - reader_before.acquire_events,
+        2
+    );
+    assert_eq!(
+        reader_after.sqlite_vm.statements - reader_before.sqlite_vm.statements,
+        66,
+        "each of the two page reads scans one head page and at most 32 histories"
+    );
+    assert_eq!(writer_after.transactions, writer_before.transactions);
+    assert_eq!(writer_after.commit_sequence, writer_before.commit_sequence);
+    assert!(first_backfill.projections.is_empty());
+    assert_eq!(first_backfill.continuation, first.continuation);
     assert_eq!(first.projections.len(), 32);
     let cursor = first
         .continuation
@@ -579,9 +659,29 @@ fn active_recovery_pages_resume_after_restart_and_exclude_foreign_authority() {
 
     let store = store.restart("run-journal-active-recovery-pages-restarted");
     let reopened = attach(&store);
+    let reader_before = store.reader_telemetry();
+    let writer_before = store.writer_telemetry();
     let second = reopened
         .active_projection_page(&registered_authority, Some(&cursor))
         .unwrap();
+    let second_backfill = reopened
+        .census_backfill_projection_page(&registered_authority, Some(&cursor))
+        .unwrap();
+    let reader_after = store.reader_telemetry();
+    let writer_after = store.writer_telemetry();
+    assert_eq!(
+        reader_after.acquire_events - reader_before.acquire_events,
+        2
+    );
+    assert_eq!(
+        reader_after.sqlite_vm.statements - reader_before.sqlite_vm.statements,
+        6,
+        "the final page scans only its two retained histories"
+    );
+    assert_eq!(writer_after.transactions, writer_before.transactions);
+    assert_eq!(writer_after.commit_sequence, writer_before.commit_sequence);
+    assert_eq!(second_backfill.projections, second.projections);
+    assert_eq!(second_backfill.continuation, None);
     assert_eq!(second.continuation, None);
     assert_eq!(second.projections.len(), 1);
     assert_eq!(
