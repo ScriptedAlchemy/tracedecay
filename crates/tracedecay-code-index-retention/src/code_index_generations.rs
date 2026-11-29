@@ -1475,10 +1475,16 @@ fn sweep_unreferenced_generation_segments(
                     })?
                     .to_owned()
             } else {
-                let Some(file_name) = generation_file_name(&path) else {
+                // Admit the enumerated name without consulting its ambient
+                // path. The held-directory open below proves the file type;
+                // an enclosing rename must not hide a live manifest here.
+                let Some(file_name) = name
+                    .to_str()
+                    .filter(|file_name| validate_generation_file(file_name).is_ok())
+                else {
                     continue;
                 };
-                generation_file_digest(&file_name)
+                generation_file_digest(file_name)
                     .ok_or_else(|| {
                         CodeGenerationRetentionErrorV1::UnsafeState(format!(
                             "generation manifest '{}' has no content-addressed file name",
