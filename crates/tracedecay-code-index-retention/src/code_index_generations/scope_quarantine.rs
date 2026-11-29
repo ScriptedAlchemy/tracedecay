@@ -431,7 +431,7 @@ fn open_or_create_dir(parent: &Dir, name: &str) -> Result<Dir, CodeGenerationRet
     }
 }
 
-fn open_optional_dir(
+pub(super) fn open_optional_dir(
     parent: &Dir,
     name: &str,
 ) -> Result<Option<Dir>, CodeGenerationRetentionErrorV1> {

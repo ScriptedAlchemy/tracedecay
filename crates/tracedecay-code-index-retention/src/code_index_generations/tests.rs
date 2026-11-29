@@ -33,6 +33,48 @@ fn single_segment_content_pack(bytes: &[u8]) -> SealedGenerationContentRosterV1 
     }
 }
 
+#[cfg(unix)]
+fn segment_mark_manifest_bytes(evidence_bytes: &[u8]) -> Vec<u8> {
+    let evidence_digest = encode_tagged_lowercase_hex("sha256:", &Sha256::digest(evidence_bytes));
+    let segment_descriptor = serde_json::json!({
+        "segment_digest": evidence_digest,
+        "segment_size_bytes": evidence_bytes.len(),
+        "decoded_size_bytes": evidence_bytes.len(),
+    });
+    let generation = serde_json::json!({
+        "format_revision": SEALED_GENERATION_FORMAT_REVISION_V1,
+        "manifest": {
+            "generation_id": "generation.v1.manifest-open",
+            "seal": { "sealed_at": 7 }
+        },
+        "snapshot": { "files": [] },
+        "file_segments": [],
+        "file_evidence": [],
+        "content_packs": single_segment_content_pack(evidence_bytes),
+        "generation_evidence": {
+            "segment_digest": evidence_digest,
+            "segment_size_bytes": evidence_bytes.len(),
+            "pages": [{
+                "page_ordinal": 0,
+                "page_digest": evidence_digest,
+                "page_size_bytes": evidence_bytes.len()
+            }]
+        },
+        "code_graph_pages": [],
+        "resolution_index": {
+            "definitions": [segment_descriptor.clone()],
+            "references": [segment_descriptor.clone()],
+            "import_aliases": segment_descriptor
+        }
+    });
+    let generation_bytes = serde_json::to_vec(&generation).expect("serialize generation");
+    serde_json::to_vec(&serde_json::json!({
+        "state_digest": encode_tagged_lowercase_hex("sha256:", &Sha256::digest(&generation_bytes)),
+        "generation": generation,
+    }))
+    .expect("serialize sealed manifest")
+}
+
 /// Marks the newest `count` superseded fixture generations as vector-readable
 /// sources so a fixture keeps exactly one collectable generation: the exact
 /// liveness mark production uses.
@@ -2029,43 +2071,7 @@ fn segment_mark_reads_a_generation_manifest_with_one_kernel_open() {
 
     let evidence_bytes = b"nonempty retained segment evidence";
     let evidence_digest = encode_tagged_lowercase_hex("sha256:", &Sha256::digest(evidence_bytes));
-    let segment_descriptor = serde_json::json!({
-        "segment_digest": evidence_digest,
-        "segment_size_bytes": evidence_bytes.len(),
-        "decoded_size_bytes": evidence_bytes.len(),
-    });
-    let generation = serde_json::json!({
-        "format_revision": SEALED_GENERATION_FORMAT_REVISION_V1,
-        "manifest": {
-            "generation_id": "generation.v1.manifest-open",
-            "seal": { "sealed_at": 7 }
-        },
-        "snapshot": { "files": [] },
-        "file_segments": [],
-        "file_evidence": [],
-        "content_packs": single_segment_content_pack(evidence_bytes),
-        "generation_evidence": {
-            "segment_digest": evidence_digest,
-            "segment_size_bytes": evidence_bytes.len(),
-            "pages": [{
-                "page_ordinal": 0,
-                "page_digest": evidence_digest,
-                "page_size_bytes": evidence_bytes.len()
-            }]
-        },
-        "code_graph_pages": [],
-        "resolution_index": {
-            "definitions": [segment_descriptor.clone()],
-            "references": [segment_descriptor.clone()],
-            "import_aliases": segment_descriptor
-        }
-    });
-    let generation_bytes = serde_json::to_vec(&generation).expect("serialize generation");
-    let manifest_bytes = serde_json::to_vec(&serde_json::json!({
-        "state_digest": encode_tagged_lowercase_hex("sha256:", &Sha256::digest(&generation_bytes)),
-        "generation": generation,
-    }))
-    .expect("serialize sealed manifest");
+    let manifest_bytes = segment_mark_manifest_bytes(evidence_bytes);
     let manifest_digest = encode_lowercase_hex(&Sha256::digest(&manifest_bytes));
     let manifest_path = generation_root.join(format!("generation-{manifest_digest}.json"));
     std::fs::write(&manifest_path, &manifest_bytes).expect("write sealed manifest");
@@ -2147,6 +2153,78 @@ fn segment_mark_reads_a_generation_manifest_with_one_kernel_open() {
     assert_eq!(
         std::fs::read(&referenced_path).expect("corruption cannot erase live evidence"),
         evidence_bytes
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn segment_mark_preserves_live_packs_after_project_directory_moves() {
+    let temporary = tempfile::TempDir::new().expect("retention fixture parent");
+    let project = temporary.path().join("project");
+    let moved = temporary.path().join("moved-project");
+    let scope = project.join("a".repeat(64));
+    let segments = code_generation_segments_root(&scope);
+    let replay_pool = project.join("graph-replay-pool");
+    std::fs::create_dir_all(&segments).expect("shared segment directory");
+    let manifest_directories = [
+        scope.join(GENERATIONS_DIRECTORY),
+        project.join("b".repeat(64)).join(GENERATIONS_DIRECTORY),
+        scope.join(QUARANTINE_DIRECTORY).join("generation-stage"),
+        project
+            .join(SCOPE_RETENTION_QUARANTINE_DIRECTORY)
+            .join("scope-stage")
+            .join("c".repeat(64))
+            .join(GENERATIONS_DIRECTORY),
+        replay_pool.clone(),
+    ];
+    let mut live_packs = Vec::new();
+    for (index, directory) in manifest_directories.into_iter().enumerate() {
+        std::fs::create_dir_all(&directory).expect("live manifest directory");
+        let bytes = format!("retained evidence from manifest container {index}").into_bytes();
+        let manifest_bytes = segment_mark_manifest_bytes(&bytes);
+        let manifest_digest = encode_lowercase_hex(&Sha256::digest(&manifest_bytes));
+        std::fs::write(
+            directory.join(format!("generation-{manifest_digest}.json")),
+            manifest_bytes,
+        )
+        .expect("live sealed manifest");
+        let segment_name = format!(
+            "segment-{}.json",
+            encode_lowercase_hex(&Sha256::digest(&bytes))
+        );
+        std::fs::write(segments.join(&segment_name), &bytes).expect("live content pack");
+        live_packs.push((segment_name, bytes));
+    }
+    let orphan_name = format!("segment-{}.json", "f".repeat(64));
+    std::fs::write(segments.join(&orphan_name), b"orphan pack").expect("orphan content pack");
+    let _store_lock = acquire_code_generation_store_lock(&scope).expect("store lease");
+    let _segments_lock =
+        acquire_generation_segments_lock_checked(&scope, StoreLockAdmissionV1::TryOnce, &|| false)
+            .expect("exclusive segment lease");
+    let _replay_lock = acquire_graph_replay_pool_lock(&replay_pool).expect("replay pool lease");
+    let renamed = std::cell::Cell::new(false);
+    let exhausted = collect_unreferenced_generation_segments(&scope, Some(&replay_pool), &|| {
+        // The first discovery checkpoint follows project/segment acquisition
+        // but precedes every manifest read. The old ambient paths disappear.
+        if !renamed.replace(true) {
+            std::fs::rename(&project, &moved).expect("move the live project index");
+        }
+        false
+    })
+    .expect("mark and collect through held directory authorities");
+    assert!(renamed.get());
+    assert!(!project.exists());
+    assert!(!exhausted);
+    let moved_segments = moved.join(GENERATION_SEGMENTS_DIRECTORY);
+    for (name, bytes) in live_packs {
+        assert_eq!(
+            std::fs::read(moved_segments.join(name)).expect("marked live pack survives"),
+            bytes
+        );
+    }
+    assert!(
+        !moved_segments.join(orphan_name).exists(),
+        "the held authority must still reclaim the actual orphan pack"
     );
 }
 
