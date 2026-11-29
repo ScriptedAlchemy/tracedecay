@@ -67,7 +67,8 @@ SEED_SYMBOLS = ["DaemonHandshake", "default_socket_path", "call_default_tool", "
 CONTEXT_TASK = "how does the daemon serve tool calls"
 
 SOURCE_PROOF_FIELDS = (
-    "reused_segments", "hashed_segments", "hashed_bytes", "range_reads", "range_bytes",
+    "reused_segments", "hashed_segments", "range_reads", "range_bytes",
+    "content_pack_bytes", "pack_open_attempts",
 )
 
 
@@ -77,6 +78,8 @@ def sealed_source_work(log_path: Path, start_offset: int) -> dict[str, int] | No
     This deliberately reports unavailable, not zero, if the active binary
     lacks telemetry. All proof events observed during this measured window
     contribute, including independently scheduled concurrent generations.
+    Byte counters describe reads issued by authentication, not unique disk
+    bytes: content_pack_bytes is the content-pack subset of range_bytes.
     """
     totals = {field: 0 for field in SOURCE_PROOF_FIELDS}
     proofs = 0
