@@ -346,6 +346,31 @@ class OpenAuditTests(unittest.TestCase):
             with self.assertRaisesRegex(AUDIT.AuditError, "no completed native read"):
                 run.wait_for_ready("index", None)
 
+    def test_predecessor_reads_have_their_own_interval_before_the_source_edit(self):
+        run = self.make_run()
+        prepared = object()
+        with (
+            mock.patch.object(run, "prepare_edit", return_value=prepared) as preflight,
+            mock.patch.object(run, "edit_and_verify") as edit,
+            mock.patch.object(AUDIT.time, "time_ns",
+                              side_effect=[10_000_000_000, 20_000_000_000,
+                                           30_000_000_000, 40_000_000_000]),
+        ):
+            run.lane_edit_reconcile()
+        preflight.assert_called_once_with()
+        edit.assert_called_once_with(prepared)
+        self.assertEqual([row["name"] for row in run.phases],
+                         ["predecessor_graph_preflight", "successor_publication_and_verification"])
+        self.trace(10, '9.000000 execve("/bin/td", ["/bin/td", "daemon", "run"], 0x0) = 0\n'
+                       '15.000000 openat(AT_FDCWD</private>, "profile/old.grafeo", O_RDONLY) = 3\n'
+                       '35.000000 openat(AT_FDCWD</private>, "profile/new.grafeo", O_RDONLY) = 3\n')
+        result = AUDIT.summarize(self.root, run.phases, self.roots, "/bin/td")
+        rows = {row["phase"]: row for row in result["rows"]}
+        self.assertEqual(rows["predecessor_graph_preflight"]["paths"],
+                         {"$PROFILE/old.grafeo": 1})
+        self.assertEqual(rows["successor_publication_and_verification"]["paths"],
+                         {"$PROFILE/new.grafeo": 1})
+
     def test_semantic_successor_still_requires_its_own_exact_symbol(self):
         run = self.make_run()
         generation = "generation.fixture"

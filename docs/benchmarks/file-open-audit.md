@@ -88,8 +88,12 @@ separate process column. An unfinished, truncated, or unparseable syscall makes
 the audit fail instead of silently lowering counts.
 
 Publication and verification share a phase because the public CLI admits them
-as one operation. Cold restore and reseat likewise share a phase. Independent
-background daemon activity is included in whichever phase it actually occurs;
+as one operation. The pre-edit predecessor catalog read has its own preceding
+phase: if it reseats a released graph, those opens are not charged to successor
+publication. The successor interval begins after that preflight, before the
+source write and the existing edit timer. Cold restore and reseat likewise
+share a phase. Independent background daemon activity is included in whichever
+phase it actually occurs;
 the measurement does not invent call-site attribution. Retention inventory
 changes and the actual storage-report response are retained as observations,
 not treated as proof that every possible retention branch ran.

@@ -40,7 +40,7 @@ SOURCE_BODY_PADDING_CHARS = 32 * 1024
 REQUIRED_PHASES = (
     "cli_startup", "daemon_start", "initial_publication_and_verification",
     "memory_after_index", "warm_graph_reads", "memory_after_requests",
-    "successor_publication_and_verification", "memory_after_edit_reconcile",
+    "predecessor_graph_preflight", "successor_publication_and_verification", "memory_after_edit_reconcile",
     "transcript_import", "transcript_unchanged_scan", "response_handle_publish",
     "response_handle_retrieve", "daemon_stop_before_restore", "cold_restore_and_reseat",
     "transcript_restart_scan", "maintenance_and_storage_report", "shutdown",
@@ -549,13 +549,16 @@ class AuditRun(BENCH.Run):
             super().lane_memory(phase)
 
     def lane_edit_reconcile(self):
+        # A predecessor may need reseating after warm samples. Account for
+        # that actual read separately from work caused by the source edit.
+        with self.phase("predecessor_graph_preflight"):
+            prepared = self.prepare_edit()
         with self.phase("successor_publication_and_verification"):
-            self.edit_and_verify()
+            self.edit_and_verify(prepared)
 
-    def edit_and_verify(self):
-        # Keep the benchmark's tracked-file/symlink boundary and the timer
-        # before the write. Only the audit's completion proof differs: it
-        # performs a catalog read instead of waiting for transient residency.
+    def prepare_edit(self):
+        # Keep the benchmark's tracked-file/symlink boundary and verify the
+        # predecessor before beginning the successor's syscall interval.
         listing = subprocess.run(
             ["git", "-C", str(self.repo), "ls-files", "-z", "--", "*.rs", "*.py"],
             capture_output=True, check=True,
@@ -580,6 +583,10 @@ class AuditRun(BENCH.Run):
         previous_generation = current_generation(self.status_payload())
         if previous_generation is None or not self.verify_graph_read(previous_generation):
             raise AuditError("edit_reconcile: no verified current graph read before editing")
+        return tracked_file, target, symbol, edit, previous_generation
+
+    def edit_and_verify(self, prepared):
+        tracked_file, target, symbol, edit, previous_generation = prepared
         proof_log = self.run_dir / "daemon.log"
         proof_offset = proof_log.stat().st_size
         start = time.perf_counter()
