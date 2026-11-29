@@ -591,20 +591,49 @@ fn claude_stop_delivers_the_deterministic_intent_from_the_tool_boundary() {
                 && completion["disposition"]["retryable"] == true,
             "only a retained, retryable stop may be retried without guidance: {evidence}"
         );
-        // A host retry can also miss the unchanged 25ms admission window.
-        // Observe replay completion before resubmitting the same event, and
-        // spend one overall wait budget across all attempts.
+        // Draining the replay spool only admits the producer; it does not
+        // settle that producer's work. Wait for this exact Stop's durable
+        // terminal before asking the host to collect its retained guidance,
+        // so the retry cannot start a second best-effort intent companion.
+        // Spend one overall wait budget across all attempts.
         wait_for_until(
-            "the timed-out stop callback's replay to drain",
+            "the timed-out stop callback's producer and replay to settle",
             &log,
             delivery_deadline,
             || {
+                let records = hook_work_records(
+                    &log,
+                    ENABLED_SESSION,
+                    "context_scout_intent_work",
+                    "outcome=",
+                );
+                let attempts = &records[after_tool..];
+                let Some(first) = attempts.first() else {
+                    return false;
+                };
+                assert!(
+                    attempts
+                        .iter()
+                        .all(|attempt| attempt.event_id == first.event_id),
+                    "Stop replay retains the exact admitted event: {attempts:?}"
+                );
+                let settlements =
+                    hook_work_records(&log, ENABLED_SESSION, "hook_v2_work_settled", "settlement=")
+                        .into_iter()
+                        .filter(|record| record.event_id == first.event_id)
+                        .collect::<Vec<_>>();
+                assert!(
+                    settlements.len() <= 1
+                        && settlements
+                            .iter()
+                            .all(|record| record.outcome == "completed"),
+                    "the retained Stop has one completed durable terminal: {settlements:?}"
+                );
                 let status = run_tool(home, &project, "tracedecay_status", &json!({}));
                 let replay: StatusHookReplayV1 =
                     serde_json::from_value(status["hook_replay"].clone())
                         .unwrap_or_else(|error| panic!("hook replay status ({error}): {status}"));
-                replay == StatusHookReplayV1::Drained
-                    && intent_outcomes(&log, ENABLED_SESSION).len() > after_tool
+                replay == StatusHookReplayV1::Drained && settlements.len() == 1
             },
         );
         assert!(
@@ -653,7 +682,8 @@ fn claude_stop_delivers_the_deterministic_intent_from_the_tool_boundary() {
     assert_eq!(
         after_mount.last().map(String::as_str),
         Some("suppressed"),
-        "the settled stop intent pass must suppress its delivered suggestion: {after_mount:?}"
+        "the settled stop intent pass must suppress its delivered suggestion: {after_mount:?}\ndaemon: {}",
+        std::fs::read_to_string(&log).unwrap_or_default(),
     );
     assert!(
         after_mount.iter().all(|outcome| {
