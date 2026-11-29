@@ -88,7 +88,7 @@ fn settle_database_family(database: &std::path::Path) -> bool {
     if wal.exists() {
         settled &= spin_until_jsonl_change_settled(&wal);
     }
-    settled
+    settled && tracedecay_private_fs::RewriteWitness::NATIVE.proves_unchanged_bytes()
 }
 
 #[tokio::test]
@@ -514,6 +514,132 @@ async fn profile_scope_is_the_complement_of_registered_project_scope() {
     assert!(admission.observations().iter().any(|stored| {
         stored.observation().source().session_id().as_str() == "ses_project"
     }));
+}
+
+#[tokio::test]
+async fn restored_linked_worktree_reconsiders_unchanged_native_history() {
+    let (temp, project, database) = fixture();
+    fs::create_dir_all(&project).unwrap();
+    let git = |arguments: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=TraceDecay Test",
+                "-c",
+                "user.email=tracedecay-test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .arg("-C")
+            .arg(&project)
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {arguments:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&["init", "--quiet"]);
+    git(&["commit", "--quiet", "--allow-empty", "-m", "scope fixture"]);
+    let linked = temp.path().join("linked-worktree");
+    let parked = temp.path().join("parked-worktree");
+    git(&["worktree", "add", "--quiet", "--detach", linked.to_str().unwrap()]);
+    let writer = Connection::open(&database).unwrap();
+    writer
+        .execute(
+            "UPDATE session SET directory = ?1 WHERE id = 'ses_project'",
+            [linked.to_string_lossy()],
+        )
+        .unwrap();
+    writer.close().unwrap();
+    settle_database_family(&database);
+    let native_bytes = fs::read(&database).unwrap();
+    let source = OpenCodeSource::with_database_for_project(database.clone(), project.clone());
+    let admission = MemoryHostAdmission::default();
+
+    fs::rename(&linked, &parked).unwrap();
+    let absent = capture_opencode_observations(
+        &admission,
+        &source,
+        ObservationScopeV1::Profile,
+        None,
+        &ObservationCancellation::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(absent.stats.messages_upserted, 0);
+    assert!(admission.observations().is_empty());
+
+    fs::rename(&parked, &linked).unwrap();
+    let restored = capture_opencode_observations(
+        &admission,
+        &source,
+        ObservationScopeV1::Profile,
+        None,
+        &ObservationCancellation::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(restored.stats.messages_upserted, 1);
+    let captured = admission.capture_call_counts();
+    capture_opencode_observations(
+        &admission,
+        &source,
+        ObservationScopeV1::Profile,
+        None,
+        &ObservationCancellation::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(admission.capture_call_counts(), captured);
+
+    // A pass uses its captured ownership decisions consistently. If the
+    // topology moves again between pages, revalidation detects the change
+    // instead of certifying a mixture of old and new filtering decisions.
+    let reader = tracedecay_rusqlite_runtime::open_verified_read_snapshot(&database).unwrap();
+    let identity = reader.file_identity();
+    let mut captured_source = super::OpenCodeScanSource {
+        source_path: database.clone(),
+        scope: super::OpenCodeSourceScope::Project(project),
+        membership: None,
+    };
+    captured_source.membership = super::scope::sample(
+        &captured_source,
+        Some(reader),
+        identity,
+        &ObservationCancellation::default(),
+    )
+    .await
+    .unwrap();
+    assert!(captured_source.membership.is_some());
+    let before = captured_source.settled_generation(Some(1)).unwrap();
+    fs::rename(&linked, &parked).unwrap();
+    let matcher = captured_source.scope_matcher();
+    assert_eq!(
+        matcher.membership(Some(&linked)),
+        crate::runtime::shared::ProjectMembership::NoMatch
+    );
+    let mut budget = crate::runtime::host_scan::HostScanBudget::new(
+        0,
+        1,
+        std::time::Instant::now() + crate::runtime::host_scan::HOST_SCAN_WINDOW,
+        ObservationCancellation::default(),
+    );
+    assert!(captured_source.accepts_directory(linked.to_str().unwrap(), &matcher, &mut budget));
+    let mut changed = captured_source.clone();
+    changed.membership = super::scope::sample(
+        &captured_source,
+        None,
+        identity,
+        &ObservationCancellation::default(),
+    )
+    .await
+    .unwrap();
+    assert_ne!(changed.settled_generation(Some(1)), Some(before));
+    fs::rename(&parked, &linked).unwrap();
+    assert_eq!(fs::read(&database).unwrap(), native_bytes);
 }
 
 #[tokio::test]
@@ -1457,6 +1583,7 @@ async fn retained_read_snapshot_keeps_reference_scope_and_payload_together() {
     let source = OpenCodeScanSource {
         source_path: database,
         scope: OpenCodeSourceScope::Project(project),
+        membership: None,
     };
     let (references, budget) = scan_reference_page(
         reader.reader.connection(),
@@ -1530,6 +1657,7 @@ async fn page_snapshot_refuses_a_replaced_database_identity() {
     let source = OpenCodeScanSource {
         source_path: database,
         scope: OpenCodeSourceScope::Project(project),
+        membership: None,
     };
     assert!(matches!(
         scan_materialized_page(

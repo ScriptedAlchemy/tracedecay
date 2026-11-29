@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use rusqlite::{Connection, params};
 
@@ -135,7 +134,7 @@ pub(super) fn scan_part_reference_page(
             budget.mark_non_durable();
             continue;
         };
-        if !matcher.accepts(Some(Path::new(&directory))) {
+        if !source.accepts_directory(&directory, &matcher, &mut budget) {
             continue;
         }
         let (Ok(message_bytes), Ok(part_bytes), Ok(max_part_bytes), Ok(part_count), Ok(order)) = (

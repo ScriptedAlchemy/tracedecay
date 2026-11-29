@@ -58,6 +58,23 @@ pub(super) async fn prepare_generation_rewrite(
     Ok((generation, rewrite))
 }
 
+pub(super) async fn invalidate(
+    admission: &dyn HostAdmission,
+    scope: &ObservationScopeV1,
+    generation: &mut ParseOffset,
+    rewrite: ParseOffset,
+) -> TranscriptIngestResult<()> {
+    if generation.byte_offset != 0 {
+        *generation = ParseOffset {
+            byte_offset: 0,
+            mtime: generation.mtime.max(rewrite.mtime).saturating_add(1),
+            ..*generation
+        };
+        write(admission, scope, GENERATION_KEY, *generation).await?;
+    }
+    Ok(())
+}
+
 pub(super) async fn read(
     admission: &dyn HostAdmission,
     scope: &ObservationScopeV1,
