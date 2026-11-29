@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import ast
 import importlib.util
 import io
 import json
@@ -429,6 +430,120 @@ class ProductionDeclarationTests(unittest.TestCase):
                 self.assertIn("test-transport", str(raised.exception))
                 self.assertEqual(build.read_text(encoding="utf-8"), "existing output\n")
                 self.assertEqual(set(root.rglob("BUILD.bazel")), {build})
+
+
+class BuildScriptFeatureTests(unittest.TestCase):
+    def test_every_consumer_uses_its_resolved_build_script_features(self) -> None:
+        gen = load_gen_builds()
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch).resolve()
+            product = root / "crates/tracedecay"
+            product.mkdir(parents=True)
+            (product / "Cargo.toml").write_text(
+                '[package]\nname = "tracedecay"\nversion = "0.1.0"\n'
+            )
+            (root / "Cargo.toml").write_text("[profile.dev]\n")
+            (root / "Cargo.lock").write_text("package = []\n")
+            for name in (".bazelrc", "MODULE.bazel", "BUILD.bazel",
+                         "scripts/BUILD.bazel", "sdks/codegen/BUILD.bazel"):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("# handwritten\n")
+
+            targets = []
+            for name, kind, source, required in (
+                ("tracedecay", "lib", "src/lib.rs", []),
+                ("build-script-build", "custom-build", "build.rs", []),
+                ("tracedecay", "bin", "src/main.rs", []),
+                ("tracedecay-full", "bin", "src/full.rs", ["full"]),
+                ("core_suite", "test", "tests/core.rs", []),
+                ("profile_probe", "bench", "benches/profile.rs", ["full"]),
+            ):
+                path = product / source
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("fn main() {}\n")
+                targets.append({
+                    "name": name, "kind": [kind], "crate_types": [kind],
+                    "edition": "2024", "test": True, "src_path": str(path),
+                    "required-features": required,
+                })
+            package = {
+                "name": "tracedecay", "version": "0.1.0", "edition": "2024",
+                "manifest_path": str(product / "Cargo.toml"), "dependencies": [],
+                "features": {
+                    "default": ["production"],
+                    "production": ["token-counting", "lite", "medium"],
+                    "token-counting": [], "lite": [], "medium": [], "full": [],
+                },
+                "metadata": {"bazel": {"test_features": {"core_suite": {
+                    "default-features": False, "features": ["lite", "medium"],
+                }}}},
+                "targets": targets,
+            }
+            default_features = {"default", "production", "token-counting", "lite", "medium"}
+            query = mock.Mock(spec=gen.CargoQuery, workspace=root)
+
+            def cargo_output(command):
+                if command[0] == "metadata":
+                    return json.dumps({"packages": [package]})
+                self.assertEqual(command[0], "tree")
+                features = set() if "--no-default-features" in command else set(default_features)
+                if "--features" in command:
+                    requested = command[command.index("--features") + 1].split(",")
+                    features.update(feature.rsplit("/", 1)[-1] for feature in requested)
+                return f"tracedecay v0.1.0 ({product})|{','.join(sorted(features))}\n"
+
+            query.run.side_effect = cargo_output
+            with mock.patch.object(gen.CargoQuery, "from_bazel", return_value=query), \
+                    mock.patch.object(gen, "target_feature_annotations", return_value=None), \
+                    mock.patch.object(gen, "TEST_DATA", {}), \
+                    mock.patch.object(sys, "argv", [str(SCRIPT)]), \
+                    redirect_stdout(io.StringIO()):
+                gen.main()
+
+            # Inspect the generator's rule attributes, not a spelling snapshot:
+            # every executable/library/test must receive its own feature set,
+            # and equal feature sets must reuse the same script authority.
+            rules = {}
+            for statement in ast.parse((product / "BUILD.bazel").read_text()).body:
+                if not isinstance(statement, ast.Expr) or not isinstance(statement.value, ast.Call):
+                    continue
+                call = statement.value
+                if not isinstance(call.func, ast.Name) or call.func.id not in {
+                    "cargo_build_script", "rust_library", "rust_binary", "rust_test",
+                }:
+                    continue
+                attrs = {keyword.arg: keyword.value for keyword in call.keywords}
+                rules[ast.literal_eval(attrs["name"])] = (call.func.id, attrs)
+            scripts = {
+                name: frozenset(ast.literal_eval(attrs["crate_features"]))
+                for name, (kind, attrs) in rules.items() if kind == "cargo_build_script"
+            }
+            self.assertEqual(scripts["build_script_build"], default_features)
+            self.assertEqual(set(scripts.values()), {
+                frozenset(), frozenset({"lite", "medium"}),
+                frozenset(default_features), frozenset(default_features | {"full"}),
+            })
+            self.assertEqual(len(scripts), len(set(scripts.values())))
+            self.assertTrue({
+                "core_suite", "profile_probe", "tracedecay-full",
+                "tracedecay-full_unit_test", "unit_test",
+            } <= rules.keys())
+            for name, (kind, attrs) in rules.items():
+                if kind == "cargo_build_script":
+                    continue
+                dependencies = attrs.get("deps")
+                if dependencies is None:
+                    _, inherited = rules[ast.literal_eval(attrs["crate"]).removeprefix(":")]
+                    dependencies = inherited["deps"]
+                script_labels = [
+                    node.value.removeprefix(":") for node in ast.walk(dependencies)
+                    if isinstance(node, ast.Constant) and isinstance(node.value, str)
+                    and node.value.startswith(":build_script_build")
+                ]
+                with self.subTest(target=name):
+                    self.assertEqual(len(script_labels), 1)
+                    self.assertEqual(scripts[script_labels[0]], set(ast.literal_eval(attrs["crate_features"])))
 
 
 class CargoAcquisitionTests(unittest.TestCase):

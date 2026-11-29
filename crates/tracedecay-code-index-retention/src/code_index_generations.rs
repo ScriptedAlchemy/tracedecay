@@ -15,9 +15,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use cap_fs_ext::DirExt;
+use cap_std::fs::Dir;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+use tracedecay_private_fs::capability_dir::{
+    open_regular_nofollow, sync_directory as sync_capability_directory,
+};
 use tracedecay_private_fs::framed_log::{DirectorySyncPolicy, atomic_write};
 // The census gates on the exact revision the publisher writes. A second copy of
 // that number here let the writer be versioned to 3 while retention still
@@ -118,6 +123,7 @@ use text_artifacts::{
 use generation_scan::{read_generation_format_revision_from_file, read_generation_metadata};
 #[cfg(test)]
 use scope_quarantine::ScopeQuarantineAuthority;
+use scope_quarantine::{directory_identity, open_optional_dir as open_optional_child_directory};
 
 pub const MAX_DURABLE_GENERATION_INDEX_ENTRIES_V1: usize = 32;
 pub const MAX_DURABLE_GENERATION_INDEX_BYTES_V1: u64 = 8 * 1024 * 1024 * 1024;
@@ -1400,29 +1406,56 @@ fn sweep_unreferenced_generation_segments(
 ) -> Result<(bool, bool), CodeGenerationRetentionErrorV1> {
     let mut remaining_entries = remaining_entries;
     let segments_root = code_generation_segments_root(store_root);
-    let entries = match std::fs::read_dir(&segments_root) {
-        Ok(entries) => entries,
+    // Acquire the separately owned replay source before the collection target;
+    // marking must not reopen its ambient pathname after retaining segments.
+    let replay_pool = graph_replay_pool_root
+        .map(file_quarantine::open_optional_dir)
+        .transpose()?
+        .flatten();
+    if apply
+        && replay_pool.is_none()
+        && let Some(pool_root) = graph_replay_pool_root
+    {
+        if is_cancelled() {
+            return Err(CodeGenerationRetentionErrorV1::Cancelled);
+        }
+        // Apply has already created and acquired this pool. Losing it
+        // cannot authorize an empty mark set; first-use planning may
+        // still observe an absent pool because it does not unlink.
+        return Err(CodeGenerationRetentionErrorV1::Conflict(format!(
+            "graph replay pool '{}' disappeared before segment collection",
+            pool_root.display()
+        )));
+    }
+    let Some(project) =
+        file_quarantine::open_optional_dir(generation_segment_project_root(store_root))?
+    else {
+        return Ok((false, false));
+    };
+    let segments = match project.open_dir_nofollow(GENERATION_SEGMENTS_DIRECTORY) {
+        Ok(segments) => segments,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((false, false)),
         Err(error) => return Err(storage(error)),
     };
-    let manifest_directories =
-        segment_manifest_directories(store_root, &mut remaining_entries, is_cancelled)?;
+    // Keep enumeration, inspection and reclamation under this held root.
+    // A pathname rebind after the scan starts cannot authorize deleting
+    // same-named segments or preparations in another directory.
+    let entries = segments.read_dir(".").map_err(storage)?;
     let mut live_segments = BTreeSet::new();
-    let mut mark_root = |root: &Path,
-                         replay_pool: bool|
+    let mut mark_root = |directory: &Dir,
+                         root: &Path,
+                         replay_pool: bool,
+                         remaining_entries: &mut Option<&mut usize>|
      -> Result<(), CodeGenerationRetentionErrorV1> {
-        let manifests = match std::fs::read_dir(root) {
-            Ok(manifests) => manifests,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(storage(error)),
-        };
+        let manifests = directory.read_dir(".").map_err(storage)?;
         for manifest in manifests {
             if is_cancelled() {
                 return Err(CodeGenerationRetentionErrorV1::Cancelled);
             }
-            charge_entry_budget(&mut remaining_entries)?;
+            charge_entry_budget(remaining_entries)?;
             let manifest = manifest.map_err(storage)?;
-            let path = manifest.path();
+            let name = manifest.file_name();
+            let path = root.join(&name);
             let expected_digest = if replay_pool {
                 let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
                     return Err(CodeGenerationRetentionErrorV1::UnsafeState(format!(
@@ -1442,10 +1475,16 @@ fn sweep_unreferenced_generation_segments(
                     })?
                     .to_owned()
             } else {
-                let Some(file_name) = generation_file_name(&path) else {
+                // Admit the enumerated name without consulting its ambient
+                // path. The held-directory open below proves the file type;
+                // an enclosing rename must not hide a live manifest here.
+                let Some(file_name) = name
+                    .to_str()
+                    .filter(|file_name| validate_generation_file(file_name).is_ok())
+                else {
                     continue;
                 };
-                generation_file_digest(&file_name)
+                generation_file_digest(file_name)
                     .ok_or_else(|| {
                         CodeGenerationRetentionErrorV1::UnsafeState(format!(
                             "generation manifest '{}' has no content-addressed file name",
@@ -1463,7 +1502,7 @@ fn sweep_unreferenced_generation_segments(
             if is_cancelled() {
                 return Err(CodeGenerationRetentionErrorV1::Cancelled);
             }
-            let mut file = File::open(&path).map_err(|error| {
+            let mut file = open_regular_nofollow(directory, &name).map_err(|error| {
                 if is_cancelled() {
                     CodeGenerationRetentionErrorV1::Cancelled
                 } else {
@@ -1513,11 +1552,15 @@ fn sweep_unreferenced_generation_segments(
         }
         Ok(())
     };
-    for directory in manifest_directories {
-        mark_root(&directory, false)?;
-    }
-    if let Some(pool_root) = graph_replay_pool_root {
-        mark_root(pool_root, true)?;
+    visit_segment_manifest_directories(
+        store_root,
+        &project,
+        &mut remaining_entries,
+        is_cancelled,
+        &mut |directory, path, remaining| mark_root(directory, path, false, remaining),
+    )?;
+    if let (Some(pool_root), Some(pool)) = (graph_replay_pool_root, replay_pool.as_ref()) {
+        mark_root(pool, pool_root, true, &mut remaining_entries)?;
     }
 
     let mut found = false;
@@ -1529,12 +1572,15 @@ fn sweep_unreferenced_generation_segments(
         }
         charge_entry_budget(&mut remaining_entries)?;
         let entry = entry.map_err(storage)?;
-        let path = entry.path();
-        let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+        let name = entry.file_name();
+        let path = segments_root.join(&name);
+        let Some(file_name) = name.to_str() else {
             continue;
         };
         if file_name.starts_with(CODE_INDEX_PREPARATION_DIRECTORY_PREFIX_V1) {
-            let metadata = path.symlink_metadata().map_err(deferred_if_absent)?;
+            let metadata = segments
+                .symlink_metadata(&name)
+                .map_err(deferred_if_absent)?;
             if !metadata.file_type().is_dir() {
                 return Err(CodeGenerationRetentionErrorV1::UnsafeState(format!(
                     "generation preparation '{}' is not a regular directory",
@@ -1547,23 +1593,27 @@ fn sweep_unreferenced_generation_segments(
             }
             // The caller holds the exclusive project segment lock, which
             // excludes every live preparation's shared lease. Runtime staging
-            // is flat; refusing other entry types avoids following any links.
+            // is flat; inspect and unlink through the same no-follow child
+            // handle even if the preparation's pathname is replaced.
+            let staging = segments.open_dir_nofollow(&name).map_err(storage)?;
             let mut complete = true;
-            for staged in std::fs::read_dir(&path).map_err(storage)? {
+            for staged in staging.read_dir(".").map_err(storage)? {
                 if is_cancelled() {
                     return Err(CodeGenerationRetentionErrorV1::Cancelled);
                 }
                 charge_entry_budget(&mut remaining_entries)?;
                 let staged = staged.map_err(storage)?;
-                let staged_path = staged.path();
-                let metadata = staged_path.symlink_metadata().map_err(deferred_if_absent)?;
+                let staged_name = staged.file_name();
+                let metadata = staging
+                    .symlink_metadata(&staged_name)
+                    .map_err(deferred_if_absent)?;
                 if !metadata.file_type().is_file() {
                     return Err(CodeGenerationRetentionErrorV1::UnsafeState(format!(
                         "generation preparation entry '{}' is not a regular file",
-                        staged_path.display()
+                        path.join(&staged_name).display()
                     )));
                 }
-                std::fs::remove_file(&staged_path).map_err(storage)?;
+                staging.remove_file(&staged_name).map_err(storage)?;
                 reclaimed = reclaimed.saturating_add(metadata.len());
                 reclaimed_segments += 1;
                 if reclaimed_segments == MAX_CODE_GENERATION_RETENTION_BATCH_V1 {
@@ -1572,10 +1622,46 @@ fn sweep_unreferenced_generation_segments(
                 }
             }
             if complete {
-                std::fs::remove_dir(&path).map_err(storage)?;
+                if is_cancelled() {
+                    return Err(CodeGenerationRetentionErrorV1::Cancelled);
+                }
+                // Do not search the preparation's new parent after a rename:
+                // that would scan an unbounded sibling inventory under the
+                // segment lock. Verify only its original parent/name binding.
+                let current = match segments.open_dir_nofollow(&name) {
+                    Ok(current) => current,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        return Err(CodeGenerationRetentionErrorV1::Conflict(format!(
+                            "generation preparation '{}' moved during collection",
+                            path.display()
+                        )));
+                    }
+                    Err(error) => return Err(storage(error)),
+                };
+                if directory_identity(&current).map_err(storage)?
+                    != directory_identity(&staging).map_err(storage)?
+                {
+                    return Err(CodeGenerationRetentionErrorV1::Conflict(format!(
+                        "generation preparation '{}' changed during collection",
+                        path.display()
+                    )));
+                }
+                // Nonrecursive unlink cannot delete a replacement's payload.
+                // Identity verification and unlink remain separate operations;
+                // a later rename can still substitute an empty directory.
+                // Drop our handles before removal for Windows sharing rules.
+                drop(current);
+                drop(staging);
+                segments.remove_dir(&name).map_err(|error| {
+                    file_quarantine::mutation_failed(
+                        "preparation directory unlink",
+                        &path.display().to_string(),
+                        &error,
+                    )
+                })?;
                 reclaimed_segments += 1;
             } else {
-                sync_directory(&path)?;
+                sync_capability_directory(&staging).map_err(storage)?;
             }
             if reclaimed_segments >= MAX_CODE_GENERATION_RETENTION_BATCH_V1 {
                 break;
@@ -1593,7 +1679,9 @@ fn sweep_unreferenced_generation_segments(
         if live_segments.contains(&digest) {
             continue;
         }
-        let metadata = path.symlink_metadata().map_err(deferred_if_absent)?;
+        let metadata = segments
+            .symlink_metadata(&name)
+            .map_err(deferred_if_absent)?;
         if !metadata.file_type().is_file() {
             return Err(CodeGenerationRetentionErrorV1::UnsafeState(format!(
                 "generation segment '{}' is not a regular file",
@@ -1604,7 +1692,7 @@ fn sweep_unreferenced_generation_segments(
         if !apply {
             return Ok((true, false));
         }
-        std::fs::remove_file(&path).map_err(storage)?;
+        segments.remove_file(&name).map_err(storage)?;
         reclaimed = reclaimed.saturating_add(metadata.len());
         reclaimed_segments += 1;
         if reclaimed_segments == MAX_CODE_GENERATION_RETENTION_BATCH_V1 {
@@ -1612,7 +1700,7 @@ fn sweep_unreferenced_generation_segments(
         }
     }
     if reclaimed > 0 || reclaimed_segments > 0 {
-        sync_directory(&segments_root)?;
+        sync_capability_directory(&segments).map_err(storage)?;
     }
     Ok((
         found,
@@ -1691,23 +1779,105 @@ fn segment_scope_roots(
     Ok(scopes)
 }
 
-/// Every directory a manifest naming the store's segments can occupy: each
-/// scope's generations and the stages its retention quarantine may restore.
-fn segment_manifest_directories(
+/// Visits every manifest container through the project authority that owns
+/// the held segment directory. Paths are diagnostic labels only; moving the
+/// project cannot turn its still-live manifests into an empty mark set.
+fn visit_segment_manifest_directories(
     store_root: &Path,
+    project: &Dir,
     remaining_entries: &mut Option<&mut usize>,
     is_cancelled: &dyn Fn() -> bool,
-) -> Result<Vec<PathBuf>, CodeGenerationRetentionErrorV1> {
-    let mut directories = Vec::new();
-    for scope in segment_scope_roots(store_root, remaining_entries, is_cancelled)? {
-        directories.push(scope.join(GENERATIONS_DIRECTORY));
-        directories.extend(subdirectories(
-            &scope.join(QUARANTINE_DIRECTORY),
+    visit: &mut impl FnMut(
+        &Dir,
+        &Path,
+        &mut Option<&mut usize>,
+    ) -> Result<(), CodeGenerationRetentionErrorV1>,
+) -> Result<(), CodeGenerationRetentionErrorV1> {
+    let mut visit_scope = |scope: &Dir, path: &Path, remaining: &mut Option<&mut usize>| {
+        if let Some(generations) = open_optional_child_directory(scope, GENERATIONS_DIRECTORY)? {
+            visit(&generations, &path.join(GENERATIONS_DIRECTORY), remaining)?;
+        }
+        if let Some(quarantine) = open_optional_child_directory(scope, QUARANTINE_DIRECTORY)? {
+            visit_segment_subdirectories(
+                &quarantine,
+                &path.join(QUARANTINE_DIRECTORY),
+                false,
+                remaining,
+                is_cancelled,
+                visit,
+            )?;
+        }
+        Ok(())
+    };
+    if !shares_project_generation_segments(store_root) {
+        return visit_scope(project, store_root, remaining_entries);
+    }
+    let project_root = generation_segment_project_root(store_root);
+    visit_segment_subdirectories(
+        project,
+        project_root,
+        true,
+        remaining_entries,
+        is_cancelled,
+        &mut visit_scope,
+    )?;
+    if let Some(quarantine) =
+        open_optional_child_directory(project, SCOPE_RETENTION_QUARANTINE_DIRECTORY)?
+    {
+        visit_segment_subdirectories(
+            &quarantine,
+            &project_root.join(SCOPE_RETENTION_QUARANTINE_DIRECTORY),
+            false,
             remaining_entries,
             is_cancelled,
-        )?);
+            &mut |stage, path, remaining| {
+                visit_segment_subdirectories(
+                    stage,
+                    path,
+                    true,
+                    remaining,
+                    is_cancelled,
+                    &mut visit_scope,
+                )
+            },
+        )?;
     }
-    Ok(directories)
+    Ok(())
+}
+
+/// Streams children so a large scope inventory does not retain an open
+/// handle per directory. An enumerated directory that disappears must defer
+/// collection; it cannot silently become proof that no live manifests exist.
+fn visit_segment_subdirectories(
+    parent: &Dir,
+    path: &Path,
+    scopes_only: bool,
+    remaining_entries: &mut Option<&mut usize>,
+    is_cancelled: &dyn Fn() -> bool,
+    visit: &mut impl FnMut(
+        &Dir,
+        &Path,
+        &mut Option<&mut usize>,
+    ) -> Result<(), CodeGenerationRetentionErrorV1>,
+) -> Result<(), CodeGenerationRetentionErrorV1> {
+    for entry in parent.read_dir(".").map_err(storage)? {
+        if is_cancelled() {
+            return Err(CodeGenerationRetentionErrorV1::Cancelled);
+        }
+        charge_entry_budget(remaining_entries)?;
+        let entry = entry.map_err(storage)?;
+        let name = entry.file_name();
+        if scopes_only && !name.to_str().is_some_and(is_code_index_scope_hash) {
+            continue;
+        }
+        if scopes_only || entry.file_type().map_err(storage)?.is_dir() {
+            let directory = parent
+                .open_dir_nofollow(&name)
+                .map_err(deferred_if_absent)?;
+            visit(&directory, &path.join(&name), remaining_entries)?;
+        }
+    }
+    Ok(())
 }
 
 fn replay_generation_file_digest(file_name: &str) -> Option<&str> {

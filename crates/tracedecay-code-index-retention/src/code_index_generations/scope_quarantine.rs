@@ -431,7 +431,7 @@ fn open_or_create_dir(parent: &Dir, name: &str) -> Result<Dir, CodeGenerationRet
     }
 }
 
-fn open_optional_dir(
+pub(super) fn open_optional_dir(
     parent: &Dir,
     name: &str,
 ) -> Result<Option<Dir>, CodeGenerationRetentionErrorV1> {
@@ -481,7 +481,7 @@ fn durable_file_id(_directory: &Dir, _metadata: &cap_std::fs::Metadata) -> io::R
     Ok((0, 0))
 }
 
-fn directory_identity(directory: &Dir) -> io::Result<ScopeDirectoryIdentityV1> {
+pub(super) fn directory_identity(directory: &Dir) -> io::Result<ScopeDirectoryIdentityV1> {
     let metadata = directory.metadata(".")?;
     #[cfg(unix)]
     let (modified_secs, modified_nanos) = {

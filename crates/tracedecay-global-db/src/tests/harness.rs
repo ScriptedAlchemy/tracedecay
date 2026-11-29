@@ -1403,13 +1403,13 @@ fn bind_test_session_relation_graph_with_registry(
         deadline: Instant::now() + Duration::from_secs(30),
     };
     // Owner attachment is the only registry entry-creation path: an ordinary
-    // `resolve` can reuse a mounted runtime but never mounts one. Mount through
-    // the exact map-owner attachment first (matching the daemon's
-    // `open_session_relation_owner`), then resolve the ordinary lease the
-    // database retains; the transient attachment may drop afterwards without
-    // unmounting the Ready entry.
+    // `resolve` can reuse a mounted runtime but never mounts one. Use the lazy
+    // map-owner attachment from the daemon's `open_session_relation_owner` so
+    // binding authority does not eagerly format or restore a native graph.
+    // Then resolve the ordinary lease the database retains; the transient
+    // attachment may drop afterwards without unmounting the Ready entry.
     let owner_attachment = registry
-        .resolve_owner_attachment(GraphDbOwnerRegistrationV1 {
+        .resolve_lazy_owner_attachment(GraphDbOwnerRegistrationV1 {
             operation: operation.clone(),
             authority_attachment: Box::new(lease),
         })

@@ -2,6 +2,7 @@
 //! crates that drive retention (maintenance, storage reports).
 #![allow(clippy::expect_used)]
 
+use std::ops::Range;
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
@@ -30,11 +31,22 @@ pub fn write_generation_store_fixture(
     store_root: &Path,
     count: usize,
 ) -> Vec<GenerationStoreFixtureV1> {
+    write_generation_store_fixture_range(store_root, 0..count)
+}
+
+/// Publish a range of fixture generations without recreating previously
+/// retired files. A later disjoint range models new publications while an
+/// incremental maintenance traversal is still visiting sibling scopes.
+pub fn write_generation_store_fixture_range(
+    store_root: &Path,
+    sequences: Range<usize>,
+) -> Vec<GenerationStoreFixtureV1> {
     let generations_root = store_root.join(GENERATIONS_DIRECTORY);
     std::fs::create_dir_all(&generations_root).expect("create generation directory");
-    let mut generations = Vec::with_capacity(count);
+    let mut generations = Vec::with_capacity(sequences.len());
+    let sealed_at = i64::try_from(sequences.end - 1).expect("fixture sequence fits i64");
 
-    for sequence in 0..count {
+    for sequence in sequences {
         let generation_id = CodeGenerationId::new(format!("generation.v1.fixture.{sequence:08}"))
             .expect("valid generation id");
         let sealed_at = i64::try_from(sequence).expect("fixture sequence fits i64");
@@ -66,7 +78,7 @@ pub fn write_generation_store_fixture(
     let active_entry = DurableGenerationIndexEntryV1 {
         generation_id: active.id.as_str().to_owned(),
         snapshot_content_identity: "snapshot.fixture".to_owned(),
-        sealed_at_micros: i64::try_from(count - 1).expect("fixture sequence fits i64"),
+        sealed_at_micros: sealed_at,
         size_bytes: active.size_bytes,
         segment_bytes: 0,
         generation_file: active.file.clone(),
@@ -88,7 +100,7 @@ pub fn write_generation_store_fixture(
         generation_id: active.id.as_str().to_owned(),
         snapshot_content_identity: "snapshot.fixture".to_owned(),
         publication_digest: "sha256:publication".to_owned(),
-        sealed_at_micros: i64::try_from(count - 1).expect("fixture sequence fits i64"),
+        sealed_at_micros: sealed_at,
         generation_file: active.file.clone(),
         state_digest: active.state_digest.clone(),
         generation_index,

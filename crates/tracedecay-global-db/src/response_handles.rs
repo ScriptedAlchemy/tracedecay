@@ -366,10 +366,11 @@ impl RegisteredGlobalDb {
                         expires_at: stored_expiry,
                         same_content: true,
                     } if stored == digest
-                        && created_at <= now
                         && stored_expiry == created_at.saturating_add(RESPONSE_HANDLE_TTL_SECS)
                         && stored_expiry.saturating_sub(now) >= RESPONSE_HANDLE_TTL_SECS / 2 =>
                     {
+                        // A wall-clock correction may precede creation. Keep
+                        // the committed lifetime instead of shortening it.
                         return Ok(record(created_at, stored_expiry, &content));
                     }
                     ExistingRecord::Present { digest: stored, .. }
@@ -479,7 +480,9 @@ impl RegisteredGlobalDb {
         let content_chars = integer(&row, 2, "content character count")?;
         let created_at = integer(&row, 3, "creation time")?;
         let expires_at = integer(&row, 4, "expiry")?;
-        if created_at > now || expires_at != created_at.saturating_add(RESPONSE_HANDLE_TTL_SECS) {
+        // The committed lifetime remains authoritative after clock rollback;
+        // a creation time later than this read is not evidence of corruption.
+        if expires_at != created_at.saturating_add(RESPONSE_HANDLE_TTL_SECS) {
             return Err(corrupt("record has a noncanonical expiry"));
         }
         if expires_at <= now {

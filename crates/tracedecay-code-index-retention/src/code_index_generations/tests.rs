@@ -33,6 +33,48 @@ fn single_segment_content_pack(bytes: &[u8]) -> SealedGenerationContentRosterV1 
     }
 }
 
+#[cfg(unix)]
+fn segment_mark_manifest_bytes(evidence_bytes: &[u8]) -> Vec<u8> {
+    let evidence_digest = encode_tagged_lowercase_hex("sha256:", &Sha256::digest(evidence_bytes));
+    let segment_descriptor = serde_json::json!({
+        "segment_digest": evidence_digest,
+        "segment_size_bytes": evidence_bytes.len(),
+        "decoded_size_bytes": evidence_bytes.len(),
+    });
+    let generation = serde_json::json!({
+        "format_revision": SEALED_GENERATION_FORMAT_REVISION_V1,
+        "manifest": {
+            "generation_id": "generation.v1.manifest-open",
+            "seal": { "sealed_at": 7 }
+        },
+        "snapshot": { "files": [] },
+        "file_segments": [],
+        "file_evidence": [],
+        "content_packs": single_segment_content_pack(evidence_bytes),
+        "generation_evidence": {
+            "segment_digest": evidence_digest,
+            "segment_size_bytes": evidence_bytes.len(),
+            "pages": [{
+                "page_ordinal": 0,
+                "page_digest": evidence_digest,
+                "page_size_bytes": evidence_bytes.len()
+            }]
+        },
+        "code_graph_pages": [],
+        "resolution_index": {
+            "definitions": [segment_descriptor.clone()],
+            "references": [segment_descriptor.clone()],
+            "import_aliases": segment_descriptor
+        }
+    });
+    let generation_bytes = serde_json::to_vec(&generation).expect("serialize generation");
+    serde_json::to_vec(&serde_json::json!({
+        "state_digest": encode_tagged_lowercase_hex("sha256:", &Sha256::digest(&generation_bytes)),
+        "generation": generation,
+    }))
+    .expect("serialize sealed manifest")
+}
+
 /// Marks the newest `count` superseded fixture generations as vector-readable
 /// sources so a fixture keeps exactly one collectable generation: the exact
 /// liveness mark production uses.
@@ -2029,43 +2071,7 @@ fn segment_mark_reads_a_generation_manifest_with_one_kernel_open() {
 
     let evidence_bytes = b"nonempty retained segment evidence";
     let evidence_digest = encode_tagged_lowercase_hex("sha256:", &Sha256::digest(evidence_bytes));
-    let segment_descriptor = serde_json::json!({
-        "segment_digest": evidence_digest,
-        "segment_size_bytes": evidence_bytes.len(),
-        "decoded_size_bytes": evidence_bytes.len(),
-    });
-    let generation = serde_json::json!({
-        "format_revision": SEALED_GENERATION_FORMAT_REVISION_V1,
-        "manifest": {
-            "generation_id": "generation.v1.manifest-open",
-            "seal": { "sealed_at": 7 }
-        },
-        "snapshot": { "files": [] },
-        "file_segments": [],
-        "file_evidence": [],
-        "content_packs": single_segment_content_pack(evidence_bytes),
-        "generation_evidence": {
-            "segment_digest": evidence_digest,
-            "segment_size_bytes": evidence_bytes.len(),
-            "pages": [{
-                "page_ordinal": 0,
-                "page_digest": evidence_digest,
-                "page_size_bytes": evidence_bytes.len()
-            }]
-        },
-        "code_graph_pages": [],
-        "resolution_index": {
-            "definitions": [segment_descriptor.clone()],
-            "references": [segment_descriptor.clone()],
-            "import_aliases": segment_descriptor
-        }
-    });
-    let generation_bytes = serde_json::to_vec(&generation).expect("serialize generation");
-    let manifest_bytes = serde_json::to_vec(&serde_json::json!({
-        "state_digest": encode_tagged_lowercase_hex("sha256:", &Sha256::digest(&generation_bytes)),
-        "generation": generation,
-    }))
-    .expect("serialize sealed manifest");
+    let manifest_bytes = segment_mark_manifest_bytes(evidence_bytes);
     let manifest_digest = encode_lowercase_hex(&Sha256::digest(&manifest_bytes));
     let manifest_path = generation_root.join(format!("generation-{manifest_digest}.json"));
     std::fs::write(&manifest_path, &manifest_bytes).expect("write sealed manifest");
@@ -2147,6 +2153,147 @@ fn segment_mark_reads_a_generation_manifest_with_one_kernel_open() {
     assert_eq!(
         std::fs::read(&referenced_path).expect("corruption cannot erase live evidence"),
         evidence_bytes
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn segment_mark_preserves_live_packs_after_common_data_directory_moves() {
+    let temporary = tempfile::TempDir::new().expect("retention fixture parent");
+    let data_root = temporary.path().join("data");
+    let project = code_index_scope_store_root(&data_root);
+    let moved = temporary.path().join("moved-data");
+    let scope = project.join("a".repeat(64));
+    let segments = code_generation_segments_root(&scope);
+    let replay_pool = data_root.join("graph-replay-pool");
+    std::fs::create_dir_all(&segments).expect("shared segment directory");
+    tracedecay_private_fs::create_private_directory(&replay_pool).expect("private replay pool");
+    let manifest_directories = [
+        scope.join(GENERATIONS_DIRECTORY),
+        project.join("b".repeat(64)).join(GENERATIONS_DIRECTORY),
+        scope.join(QUARANTINE_DIRECTORY).join("generation-stage"),
+        project
+            .join(SCOPE_RETENTION_QUARANTINE_DIRECTORY)
+            .join("scope-stage")
+            .join("c".repeat(64))
+            .join(GENERATIONS_DIRECTORY),
+        replay_pool.clone(),
+    ];
+    let mut live_packs = Vec::new();
+    for (index, directory) in manifest_directories.into_iter().enumerate() {
+        std::fs::create_dir_all(&directory).expect("live manifest directory");
+        let bytes = format!("retained evidence from manifest container {index}").into_bytes();
+        let manifest_bytes = segment_mark_manifest_bytes(&bytes);
+        let manifest_digest = encode_lowercase_hex(&Sha256::digest(&manifest_bytes));
+        std::fs::write(
+            directory.join(format!("generation-{manifest_digest}.json")),
+            manifest_bytes,
+        )
+        .expect("live sealed manifest");
+        let segment_name = format!(
+            "segment-{}.json",
+            encode_lowercase_hex(&Sha256::digest(&bytes))
+        );
+        std::fs::write(segments.join(&segment_name), &bytes).expect("live content pack");
+        live_packs.push((segment_name, bytes));
+    }
+    let orphan_name = format!("segment-{}.json", "f".repeat(64));
+    std::fs::write(segments.join(&orphan_name), b"orphan pack").expect("orphan content pack");
+    let _store_lock = acquire_code_generation_store_lock(&scope).expect("store lease");
+    let _segments_lock =
+        acquire_generation_segments_lock_checked(&scope, StoreLockAdmissionV1::TryOnce, &|| false)
+            .expect("exclusive segment lease");
+    let _replay_lock = acquire_graph_replay_pool_lock(&replay_pool).expect("replay pool lease");
+    let renamed = std::cell::Cell::new(false);
+    let exhausted = collect_unreferenced_generation_segments(&scope, Some(&replay_pool), &|| {
+        // The first discovery checkpoint follows project/segment acquisition
+        // but precedes every manifest read. The old ambient paths disappear.
+        if !renamed.replace(true) {
+            std::fs::rename(&data_root, &moved).expect("move the common index and pool parent");
+        }
+        false
+    })
+    .expect("mark and collect through held directory authorities");
+    assert!(renamed.get());
+    assert!(!data_root.exists());
+    assert!(!exhausted);
+    let moved_segments = code_index_scope_store_root(&moved).join(GENERATION_SEGMENTS_DIRECTORY);
+    for (name, bytes) in live_packs {
+        assert_eq!(
+            std::fs::read(moved_segments.join(name)).expect("marked live pack survives"),
+            bytes
+        );
+    }
+    assert!(
+        !moved_segments.join(orphan_name).exists(),
+        "the held authority must still reclaim the actual orphan pack"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn segment_collection_refuses_a_replay_pool_lost_after_admission() {
+    let data_root = tempfile::TempDir::new().expect("retention data root");
+    let scope = code_index_scope_store_root(data_root.path()).join("a".repeat(64));
+    let segments = code_generation_segments_root(&scope);
+    let replay_pool = data_root.path().join("graph-replay-pool");
+    let moved_pool = data_root.path().join("moved-replay-pool");
+    std::fs::create_dir_all(&segments).expect("shared segment directory");
+    std::fs::create_dir_all(&scope).expect("generation scope");
+    let live_bytes = b"evidence retained only by the replay pool";
+    let live_path = segments.join(format!(
+        "segment-{}.json",
+        encode_lowercase_hex(&Sha256::digest(live_bytes))
+    ));
+    std::fs::write(&live_path, live_bytes).expect("retained content pack");
+    let orphan_path = segments.join(format!("segment-{}.json", "f".repeat(64)));
+    std::fs::write(&orphan_path, b"orphan pack").expect("orphan content pack");
+    let _store_lock = acquire_code_generation_store_lock(&scope).expect("store lease");
+    let _segments_lock =
+        acquire_generation_segments_lock_checked(&scope, StoreLockAdmissionV1::TryOnce, &|| false)
+            .expect("exclusive segment lease");
+
+    assert!(
+        has_unreferenced_generation_segments(&scope, Some(&replay_pool), &|| false)
+            .expect("first-use planning permits a pool that does not exist yet")
+    );
+    assert!(!replay_pool.exists());
+    assert_eq!(std::fs::read(&live_path).unwrap(), live_bytes);
+    assert_eq!(std::fs::read(&orphan_path).unwrap(), b"orphan pack");
+
+    let _replay_lock = acquire_graph_replay_pool_lock(&replay_pool).expect("replay pool lease");
+    let manifest_bytes = segment_mark_manifest_bytes(live_bytes);
+    let manifest_name = format!(
+        "generation-{}.json",
+        encode_lowercase_hex(&Sha256::digest(&manifest_bytes))
+    );
+    std::fs::write(replay_pool.join(&manifest_name), &manifest_bytes)
+        .expect("live replay manifest");
+    std::fs::rename(&replay_pool, &moved_pool).expect("lose the admitted pool pathname");
+
+    assert!(matches!(
+        collect_unreferenced_generation_segments(&scope, Some(&replay_pool), &|| true),
+        Err(CodeGenerationRetentionErrorV1::Cancelled)
+    ));
+    let error = collect_unreferenced_generation_segments(&scope, Some(&replay_pool), &|| false)
+        .expect_err("an admitted pool disappearing cannot authorize collection");
+    assert!(matches!(error, CodeGenerationRetentionErrorV1::Conflict(_)));
+    assert_eq!(std::fs::read(&live_path).unwrap(), live_bytes);
+    assert_eq!(std::fs::read(&orphan_path).unwrap(), b"orphan pack");
+    assert_eq!(
+        std::fs::read(moved_pool.join(&manifest_name)).unwrap(),
+        manifest_bytes
+    );
+
+    std::fs::rename(&moved_pool, &replay_pool).expect("restore the admitted pool");
+    assert!(
+        !collect_unreferenced_generation_segments(&scope, Some(&replay_pool), &|| false)
+            .expect("collection resumes once its live mark source is available")
+    );
+    assert_eq!(std::fs::read(&live_path).unwrap(), live_bytes);
+    assert!(
+        !orphan_path.exists(),
+        "only the actual orphan was reclaimed"
     );
 }
 
@@ -4211,6 +4358,174 @@ fn preparation_directory_collection_observes_cancellation_entry_and_batch_bounds
     )
     .expect("collect empty staging");
     assert!(!empty.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn segment_collection_keeps_its_open_root_after_path_substitution() {
+    let store = tempfile::TempDir::new().expect("store");
+    let segments = code_generation_segments_root(store.path());
+    std::fs::create_dir_all(&segments).expect("segments root");
+    let moved = store.path().join("original-segments");
+    let foreign = tempfile::TempDir::new().expect("foreign segments");
+    let segment = format!("segment-{}.json", "a".repeat(64));
+    let preparation = format!("{CODE_INDEX_PREPARATION_DIRECTORY_PREFIX_V1}fixture");
+    for root in [segments.as_path(), foreign.path()] {
+        std::fs::write(root.join(&segment), b"segment bytes").expect("segment");
+        std::fs::create_dir(root.join(&preparation)).expect("preparation");
+        std::fs::write(root.join(&preparation).join("pack.tmp"), b"prepared bytes")
+            .expect("prepared pack");
+    }
+    let _store_lock = acquire_code_generation_store_lock(store.path()).expect("store lease");
+    let _segments_lock = acquire_generation_segments_lock_checked(
+        store.path(),
+        StoreLockAdmissionV1::TryOnce,
+        &|| false,
+    )
+    .expect("exclusive segment lease");
+    let substituted = std::cell::Cell::new(false);
+    let exhausted = collect_unreferenced_generation_segments(store.path(), None, &|| {
+        // This store has no manifests. Its first cancellation checkpoint is
+        // after the segment directory has been opened for enumeration.
+        if !substituted.replace(true) {
+            std::fs::rename(&segments, &moved).expect("move the enumerated root");
+            std::os::unix::fs::symlink(foreign.path(), &segments)
+                .expect("substitute the root pathname");
+        }
+        false
+    })
+    .expect("reclaim through the held segment root");
+    assert!(substituted.get());
+    assert!(!exhausted);
+    assert!(!moved.join(&segment).exists());
+    assert!(!moved.join(&preparation).exists());
+    assert_eq!(
+        std::fs::read(foreign.path().join(&segment)).expect("foreign segment survives"),
+        b"segment bytes"
+    );
+    assert_eq!(
+        std::fs::read(foreign.path().join(&preparation).join("pack.tmp"))
+            .expect("foreign preparation survives"),
+        b"prepared bytes"
+    );
+    assert!(
+        segments
+            .symlink_metadata()
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn preparation_collection_refuses_a_changed_binding_after_reclaiming_held_payloads() {
+    for replace in [false, true] {
+        let store = tempfile::TempDir::new().expect("store");
+        let segments = code_generation_segments_root(store.path());
+        std::fs::create_dir_all(&segments).expect("segments root");
+        let preparation = segments.join(format!(
+            "{CODE_INDEX_PREPARATION_DIRECTORY_PREFIX_V1}fixture"
+        ));
+        std::fs::create_dir(&preparation).expect("preparation");
+        std::fs::write(preparation.join("pack.tmp"), b"owned").expect("prepared pack");
+        let moved = store.path().join("original-preparation");
+        let _store_lock = acquire_code_generation_store_lock(store.path()).expect("store lease");
+        let _segments_lock = acquire_generation_segments_lock_checked(
+            store.path(),
+            StoreLockAdmissionV1::TryOnce,
+            &|| false,
+        )
+        .expect("exclusive segment lease");
+        let checkpoints = std::cell::Cell::new(0);
+        let result = collect_unreferenced_generation_segments(store.path(), None, &|| {
+            checkpoints.set(checkpoints.get() + 1);
+            // The second checkpoint is the first prepared file, after its
+            // containing directory has been opened for bounded enumeration.
+            if checkpoints.get() == 2 {
+                std::fs::rename(&preparation, &moved).expect("move the opened preparation");
+                if replace {
+                    std::fs::create_dir(&preparation).expect("substitute a foreign real directory");
+                    std::fs::write(preparation.join("pack.tmp"), b"foreign")
+                        .expect("same-named foreign pack");
+                    std::fs::write(preparation.join("sentinel"), b"preserve")
+                        .expect("foreign sentinel");
+                }
+            }
+            false
+        });
+        assert!(checkpoints.get() >= 2);
+        assert!(matches!(
+            result,
+            Err(CodeGenerationRetentionErrorV1::Conflict(_))
+        ));
+        assert!(moved.is_dir(), "do not chase a moved preparation");
+        assert_eq!(std::fs::read_dir(&moved).unwrap().count(), 0);
+        if replace {
+            assert_eq!(
+                std::fs::read(preparation.join("pack.tmp")).unwrap(),
+                b"foreign"
+            );
+            assert_eq!(
+                std::fs::read(preparation.join("sentinel")).unwrap(),
+                b"preserve"
+            );
+        } else {
+            assert!(!preparation.exists());
+        }
+    }
+}
+
+#[test]
+fn preparation_collection_observes_cancellation_before_directory_unlink() {
+    let store = tempfile::TempDir::new().expect("store");
+    let segments = code_generation_segments_root(store.path());
+    std::fs::create_dir_all(&segments).expect("segments root");
+    let preparation = segments.join(format!(
+        "{CODE_INDEX_PREPARATION_DIRECTORY_PREFIX_V1}fixture"
+    ));
+    std::fs::create_dir(&preparation).expect("empty preparation");
+    let _store_lock = acquire_code_generation_store_lock(store.path()).expect("store lease");
+    let _segments_lock = acquire_generation_segments_lock_checked(
+        store.path(),
+        StoreLockAdmissionV1::TryOnce,
+        &|| false,
+    )
+    .expect("exclusive segment lease");
+    let checkpoints = std::cell::Cell::new(0);
+    let result = collect_unreferenced_generation_segments(store.path(), None, &|| {
+        checkpoints.set(checkpoints.get() + 1);
+        // The empty preparation has no file checkpoint. The second check
+        // must observe cancellation immediately before its final unlink.
+        checkpoints.get() == 2
+    });
+    assert!(matches!(
+        result,
+        Err(CodeGenerationRetentionErrorV1::Cancelled)
+    ));
+    assert!(preparation.is_dir());
+}
+
+#[cfg(unix)]
+#[test]
+fn segment_collection_refuses_a_preexisting_linked_root() {
+    let store = tempfile::TempDir::new().expect("store");
+    let segments = code_generation_segments_root(store.path());
+    let foreign = tempfile::TempDir::new().expect("foreign segments");
+    let segment = foreign
+        .path()
+        .join(format!("segment-{}.json", "b".repeat(64)));
+    std::fs::write(&segment, b"foreign segment").expect("foreign pack");
+    std::os::unix::fs::symlink(foreign.path(), &segments).expect("linked segment root");
+    assert!(collect_unreferenced_generation_segments(store.path(), None, &|| false).is_err());
+    assert_eq!(std::fs::read(segment).unwrap(), b"foreign segment");
+    assert!(
+        segments
+            .symlink_metadata()
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
 }
 
 #[cfg(unix)]

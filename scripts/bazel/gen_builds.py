@@ -1375,6 +1375,21 @@ def main():
         shared_library = lib_t is not None and "cdylib" in lib_t["kind"]
         has_build = any("custom-build" in t["kind"] for t in p["targets"])
 
+        build_scripts = {}
+
+        def build_script_label(fmap):
+            # Build scripts observe the consumer's CARGO_FEATURE_* values.
+            # Reusing the package-default script for a different feature set
+            # compiles optional native code into core builds.
+            features = frozenset(fmap[name])
+            build_scripts.setdefault(
+                features, variant_name("build_script_build", features, base[name]),
+            )
+            return ":" + build_scripts[features]
+
+        if has_build:
+            build_script_label(build_tree)
+
         out = [BANNER]
         out.append('package(default_visibility = ["//visibility:public"])\n')
         out.append(
@@ -1409,7 +1424,7 @@ def main():
                     )
                 )
                 if has_build:
-                    deps.append(":build_script_build")
+                    deps.append(build_script_label(vfmap))
                 lib_extra, lib_mod_labels, lib_pulled = extra_mod_srcs(
                     p, lib_t, covered=(Path(p["manifest_path"]).parent / "src",)
                 )
@@ -1443,33 +1458,6 @@ def main():
                 + "],",
                     ")\n",
                 ]
-
-        if has_build:
-            srcs = srcs_expr(["build.rs"] + BUILD_SCRIPT_SRCS_EXTRA.get(name, []))
-            format_sources(srcs, p["edition"])
-            build_edges = dedup(
-                label(d, build_tree) for d in md["build"] if d in build_tree
-            )
-            out += [
-                "cargo_build_script(",
-                '    name = "build_script_build",',
-                '    crate_name = "build_script_build",',
-                '    crate_root = "build.rs",',
-                "    srcs = " + srcs + ",",
-                "    deps = all_crate_deps(build = True, build_proc_macro = True) + ["
-                + q(build_edges) + "],",
-                '    edition = crate_edition(),',
-                f'    pkg_name = "{name}",',
-                f'    version = "{p["version"]}",',
-                f"    crate_features = [{q(sorted(build_tree[name]))}],",
-            ]
-            data_labels = q(BUILD_SCRIPT_DATA.get(name, []))
-            data_expr = " + ".join([f"[{data_labels}]"] + BUILD_SCRIPT_DATA_EXTRA.get(name, []))
-            if data_labels or BUILD_SCRIPT_DATA_EXTRA.get(name):
-                out.append(f"    data = {data_expr},")
-            if BUILD_SCRIPT_ENV.get(name):
-                out.append(f"    build_script_env = {env_dict(BUILD_SCRIPT_ENV[name])},")
-            out.append(")\n")
 
         for t in p["targets"]:
             kinds = t["kind"]
@@ -1525,7 +1513,7 @@ def main():
                 if lib_t and name in fmap:
                     deps = dedup([label(name, fmap, vkind)] + deps)
                 if has_build:
-                    deps.append(":build_script_build")
+                    deps.append(build_script_label(fmap))
                 out += [
                     "rust_binary(",
                     f'    name = "{emitted}",',
@@ -1577,7 +1565,7 @@ def main():
                 if lib_t and name in fmap:
                     deps = dedup([label(name, fmap, "dev")] + deps)
                 if has_build:
-                    deps.append(":build_script_build")
+                    deps.append(build_script_label(fmap))
                 runfiles_env = runtime_binaries(p, t, bin_pulled)
                 test_name = unique_name(t["name"] + "_unit_test")
                 out += [
@@ -1627,7 +1615,7 @@ def main():
             if lib_t and name in fmap:
                 deps = dedup([label(name, fmap, "dev")] + deps)
             if has_build:
-                deps.append(":build_script_build")
+                deps.append(build_script_label(fmap))
             srcs, crate_root = srcs_for(p, t)
             mod_local, mod_labels, mod_pulled = extra_mod_srcs(p, t)
             runtime_globs = test_resource_globs(p, t, mod_pulled)
@@ -1740,7 +1728,7 @@ def main():
                 )
             )
             if has_build:
-                deps.append(":build_script_build")
+                deps.append(build_script_label(dev_tree))
             out += [
                 "rust_test(",
                 '    name = "unit_test",',
@@ -1770,6 +1758,36 @@ def main():
                 ")\n",
             ]
             out = [l for l in out if l is not None]
+
+        if has_build:
+            srcs = srcs_expr(["build.rs"] + BUILD_SCRIPT_SRCS_EXTRA.get(name, []))
+            format_sources(srcs, p["edition"])
+            build_edges = dedup(
+                label(d, build_tree) for d in md["build"] if d in build_tree
+            )
+            for script_features, script_name in sorted(
+                build_scripts.items(), key=lambda entry: entry[1],
+            ):
+                out += [
+                    "cargo_build_script(",
+                    f'    name = "{script_name}",',
+                    '    crate_name = "build_script_build",',
+                    '    crate_root = "build.rs",',
+                    "    srcs = " + srcs + ",",
+                    "    deps = all_crate_deps(build = True, build_proc_macro = True) + ["
+                    + q(build_edges) + "],",
+                    '    edition = crate_edition(),',
+                    f'    pkg_name = "{name}",',
+                    f'    version = "{p["version"]}",',
+                    f"    crate_features = [{q(sorted(script_features))}],",
+                ]
+                data_labels = q(BUILD_SCRIPT_DATA.get(name, []))
+                data_expr = " + ".join([f"[{data_labels}]"] + BUILD_SCRIPT_DATA_EXTRA.get(name, []))
+                if data_labels or BUILD_SCRIPT_DATA_EXTRA.get(name):
+                    out.append(f"    data = {data_expr},")
+                if BUILD_SCRIPT_ENV.get(name):
+                    out.append(f"    build_script_env = {env_dict(BUILD_SCRIPT_ENV[name])},")
+                out.append(")\n")
 
         if test_sizes:
             sys.exit(f"{name}: test_sizes names unknown test targets: {', '.join(sorted(test_sizes))}")

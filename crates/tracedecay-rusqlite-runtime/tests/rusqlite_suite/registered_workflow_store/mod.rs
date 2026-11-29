@@ -69,8 +69,8 @@ impl ReaderQueryExecutor for NoTypedReads {
 pub struct RegisteredWorkflowStore {
     storage: ExactSqlHandle,
     path: PathBuf,
-    _writer: PersistentWriter,
-    _readers: ReaderPool<NoTypedReads>,
+    writer: PersistentWriter,
+    readers: ReaderPool<NoTypedReads>,
     _directory: TempDir,
 }
 
@@ -102,8 +102,8 @@ impl RegisteredWorkflowStore {
         let Self {
             storage,
             path,
-            _writer: writer,
-            _readers: readers,
+            writer,
+            readers,
             _directory: directory,
         } = self;
         drop(storage);
@@ -133,8 +133,8 @@ impl RegisteredWorkflowStore {
         Self {
             storage: handle,
             path,
-            _writer: writer,
-            _readers: readers,
+            writer,
+            readers,
             _directory: directory,
         }
     }
@@ -161,6 +161,14 @@ impl RegisteredWorkflowStore {
                 })
                 .unwrap_or_else(|error| panic!("count {table}: {error}"))
         })
+    }
+
+    pub fn reader_telemetry(&self) -> tracedecay_rusqlite_runtime::ReaderAdmissionSnapshot {
+        self.readers.telemetry_snapshot()
+    }
+
+    pub fn writer_telemetry(&self) -> tracedecay_rusqlite_runtime::WriterTelemetrySnapshot {
+        self.writer.telemetry_snapshot()
     }
 }
 

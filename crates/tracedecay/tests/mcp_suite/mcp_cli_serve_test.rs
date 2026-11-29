@@ -4,7 +4,7 @@ use crate::common;
 use std::ffi::OsStr;
 #[cfg(unix)]
 use std::fs;
-use std::io::Write;
+use std::io::{Seek, Write};
 #[cfg(unix)]
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
@@ -221,32 +221,31 @@ async fn serve_without_daemon_socket_reports_daemon_unavailable() {
     let home = TempDir::new().unwrap();
     let project = init_project_with_file(home.path(), "pub fn client_only_marker() {}\n").await;
 
-    let mut child = tracedecay_command_with_home(home.path())
+    // Daemon admission may refuse and exit before a parent can write to a
+    // pipe. Supply the initialize request before spawn so the test observes
+    // the CLI's refusal instead of racing that legitimate early exit.
+    let mut input = tempfile::tempfile().expect("initialize request file");
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {}
+        })
+    )
+    .expect("write initialize request");
+    input.rewind().expect("rewind initialize request");
+    let output = tracedecay_command_with_home(home.path())
         .arg("serve")
         .arg("--path")
         .arg(project.path())
-        .stdin(Stdio::piped())
+        .stdin(Stdio::from(input))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
-        .expect("tracedecay serve should run");
-    {
-        let stdin = child.stdin.as_mut().expect("stdin should be piped");
-        writeln!(
-            stdin,
-            "{}",
-            json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": {}
-            })
-        )
-        .unwrap();
-    }
-    let output = child
-        .wait_with_output()
-        .expect("tracedecay serve should exit after stdin closes");
+        .output()
+        .expect("tracedecay serve should report unavailable daemon");
 
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);

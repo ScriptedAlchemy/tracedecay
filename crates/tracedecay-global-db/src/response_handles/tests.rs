@@ -1,9 +1,23 @@
-use std::sync::{Arc, Mutex};
+use std::future::{Future, poll_fn};
+use std::sync::{Arc, Mutex, mpsc};
+use std::task::Poll;
+use std::time::{Duration, Instant};
 
+use tokio::sync::Notify;
+use tracedecay_contracts::{CancellationSignal, Deadline, clock::now_micros};
+use tracedecay_runtime_core::cancellation::{CancellationToken, MonotonicDeadline};
 use tracedecay_runtime_core::db::engine::params;
+use tracedecay_rusqlite_runtime::exact_sql::{
+    ExactSqlError, ExactSqlWriteAuthority, ExactSqlWriteIntent,
+};
 
-use super::*;
-use crate::tests::harness::RegisteredGlobalDbHarness;
+use super::{
+    CLEANUP_BATCH_ROWS, HANDLE_HEX_CHARS, PublicationControl, RESPONSE_HANDLE_TTL_SECS,
+    ResponseHandleError, ResponseHandleInventory, ResponseHandleLookup, ResponseHandleRecord,
+    content_digest, response_handle_for,
+};
+use crate::RegisteredGlobalDb;
+use crate::tests::harness::{RegisteredGlobalDbHarness, writer_telemetry};
 
 const NOW: i64 = 1_000_000;
 
@@ -82,6 +96,61 @@ async fn identical_replays_reuse_then_renew_past_half_life() {
             .created_at,
         renewal_at,
         "the renewed record outlives the original expiry across a restart"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn clock_rollback_preserves_live_handles_and_their_renewal_boundary() {
+    let harness = RegisteredGlobalDbHarness::open("response-handle-clock-rollback").await;
+    let content = "é🦀\0retained response";
+    let published = harness
+        .registered
+        .publish_response_handle(content, NOW)
+        .await
+        .unwrap();
+    let harness = harness.restart().await;
+    let db = &harness.registered;
+    let earlier = NOW - RESPONSE_HANDLE_TTL_SECS;
+    assert_eq!(found(db, &published.handle, earlier).await, published);
+    let before = writer_telemetry(db);
+    assert_eq!(
+        db.publish_response_handle(content, earlier).await.unwrap(),
+        published,
+        "a backwards clock must not renew or shorten the committed lifetime"
+    );
+    let half_life = NOW + RESPONSE_HANDLE_TTL_SECS / 2;
+    assert_eq!(
+        db.publish_response_handle(content, half_life)
+            .await
+            .unwrap(),
+        published,
+        "exactly half the committed lifetime remaining still reuses the row"
+    );
+    let after = writer_telemetry(db);
+    assert_eq!(after.transactions.rows, before.transactions.rows);
+
+    let renewed = db
+        .publish_response_handle(content, half_life + 1)
+        .await
+        .unwrap();
+    assert_eq!(renewed.handle, published.handle);
+    assert_eq!(renewed.created_at, half_life + 1);
+    assert_eq!(renewed.expires_at, half_life + 1 + RESPONSE_HANDLE_TTL_SECS);
+    let harness = harness.restart().await;
+    let db = &harness.registered;
+    assert_eq!(found(db, &renewed.handle, earlier).await, renewed);
+    assert_eq!(
+        found(db, &renewed.handle, renewed.expires_at - 1).await,
+        renewed
+    );
+    assert_eq!(
+        db.lookup_response_handle(&renewed.handle, renewed.expires_at)
+            .await
+            .unwrap(),
+        ResponseHandleLookup::Expired {
+            created_at: renewed.created_at,
+            expires_at: renewed.expires_at,
+        }
     );
 }
 
@@ -207,7 +276,7 @@ async fn namespaces_isolate_lookup_cleanup_and_inventory() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn cleanup_removes_only_expired_rows_in_bounded_batches() {
+async fn interrupted_cleanup_resumes_after_restart_without_removing_live_or_foreign_rows() {
     let harness = RegisteredGlobalDbHarness::open("response-handle-cleanup").await;
     let db = &harness.registered;
     let expired_rows = CLEANUP_BATCH_ROWS as usize + 7;
@@ -218,6 +287,11 @@ async fn cleanup_removes_only_expired_rows_in_bounded_batches() {
     }
     let live_at = NOW + RESPONSE_HANDLE_TTL_SECS;
     let live = db.publish_response_handle("live", live_at).await.unwrap();
+    let foreign_namespace = "foreign-project".to_owned();
+    let foreign = db
+        .publish_response_handle_in(foreign_namespace.clone(), "foreign".into(), NOW, None)
+        .await
+        .unwrap();
 
     let inventory = db.inventory_response_handles().await.unwrap();
     assert_eq!(inventory.record_count, expired_rows as u64 + 1);
@@ -232,15 +306,66 @@ async fn cleanup_removes_only_expired_rows_in_bounded_batches() {
         + "live".len();
     assert_eq!(inventory.total_bytes, expected_bytes as u64);
 
+    // Queue cleanup followed by another real writer on the shared FIFO lane.
+    // The second writer owns the lane after the first committed batch, so
+    // cleanup cannot start its next batch before this caller is interrupted.
+    let initial_writer = db.runtime_database().writer().await.unwrap();
+    let mut cleanup = Box::pin(db.cleanup_expired_response_handles(live_at));
+    let mut next_writer_wait = db.runtime_database().writer();
+    poll_fn(|cx| {
+        assert!(cleanup.as_mut().poll(cx).is_pending());
+        assert!(next_writer_wait.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    drop(initial_writer);
+    let next_writer = tokio::time::timeout(
+        Duration::from_secs(3),
+        poll_fn(|cx| {
+            assert!(cleanup.as_mut().poll(cx).is_pending());
+            next_writer_wait.as_mut().poll(cx)
+        }),
+    )
+    .await
+    .expect("cleanup must commit one bounded batch and release its writer")
+    .unwrap();
+    drop(next_writer_wait);
+    assert_eq!(
+        db.inventory_response_handles().await.unwrap().record_count,
+        8,
+        "exactly 256 expired rows committed; seven expired and one live remain"
+    );
+    assert_eq!(found(db, &live.handle, live_at).await, live);
+    assert_eq!(
+        db.lookup_response_handle_in(&foreign_namespace, &foreign.handle, NOW)
+            .await
+            .unwrap(),
+        ResponseHandleLookup::Found(foreign.clone())
+    );
+    drop(cleanup);
+    drop(next_writer);
+    let harness = harness.restart().await;
+    let db = &harness.registered;
+    assert_eq!(
+        db.inventory_response_handles().await.unwrap().record_count,
+        8,
+        "a restart preserves the first cleanup commit"
+    );
     assert_eq!(
         db.cleanup_expired_response_handles(live_at).await.unwrap(),
-        expired_rows as u64
+        7
     );
     assert_eq!(
         db.inventory_response_handles().await.unwrap().record_count,
         1
     );
     assert_eq!(found(db, &live.handle, live_at).await.content, "live");
+    assert_eq!(
+        db.lookup_response_handle_in(&foreign_namespace, &foreign.handle, NOW)
+            .await
+            .unwrap(),
+        ResponseHandleLookup::Found(foreign)
+    );
 }
 
 /// Inventory and expiry selection are answered by the covering index alone,
@@ -422,8 +547,109 @@ async fn refused_commit_rolls_back_the_written_handle_row() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn cancellation_after_commit_keeps_fresh_and_renewed_handles_durable() {
+    // The existing commit-authority boundary makes the first publication
+    // poll stop before SQL COMMIT. A separate registered reader then proves
+    // durability while the caller has never consumed the completion.
+    struct PausedCommit {
+        authority: PublicationControl,
+        reached: Notify,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+
+    impl ExactSqlWriteAuthority for PausedCommit {
+        fn verify(&self, intent: ExactSqlWriteIntent) -> Result<(), ExactSqlError> {
+            self.authority.verify(intent)?;
+            if intent == ExactSqlWriteIntent::Commit {
+                self.reached.notify_one();
+                self.release
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(3))
+                    .map_err(|error| ExactSqlError::AuthorityDenied(error.to_string()))?;
+                self.authority.verify(intent)?;
+            }
+            Ok(())
+        }
+    }
+
+    let mut harness = RegisteredGlobalDbHarness::open("response-handle-lost-completion").await;
+    let content = "é🦀\0durable after caller interruption";
+    for published_at in [NOW, NOW + RESPONSE_HANDLE_TTL_SECS / 2 + 1] {
+        let db = &harness.registered;
+        let cancellation = CancellationToken::new();
+        let (release, receiver) = mpsc::channel();
+        let gate = Arc::new(PausedCommit {
+            authority: PublicationControl {
+                deadline: MonotonicDeadline::at(Instant::now() + Duration::from_secs(3)),
+                cancellation: cancellation.clone(),
+                signal: None,
+            },
+            reached: Notify::new(),
+            release: Mutex::new(receiver),
+        });
+        let expected = ResponseHandleRecord {
+            handle: response_handle_for(content),
+            created_at: published_at,
+            expires_at: published_at + RESPONSE_HANDLE_TTL_SECS,
+            content: content.to_owned(),
+        };
+        let mut publication = Box::pin(db.publish_response_handle_in(
+            db.response_handle_namespace().unwrap(),
+            content.to_owned(),
+            published_at,
+            Some(gate.clone()),
+        ));
+        let reached = gate.reached.notified();
+        tokio::pin!(reached);
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            poll_fn(|cx| {
+                assert!(publication.as_mut().poll(cx).is_pending());
+                reached.as_mut().poll(cx)
+            }),
+        )
+        .await
+        .expect("publication must reach the actual commit gate");
+        release.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let observed = db
+                    .lookup_response_handle(&expected.handle, published_at)
+                    .await
+                    .unwrap();
+                if observed == ResponseHandleLookup::Found(expected.clone()) {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("a separate registered snapshot must see the committed record");
+
+        cancellation.cancel();
+        drop(publication);
+        harness = harness.restart().await;
+        let db = &harness.registered;
+        assert_eq!(found(db, &expected.handle, published_at).await, expected);
+        let before = writer_telemetry(db);
+        assert_eq!(
+            db.publish_response_handle(content, published_at + 1)
+                .await
+                .unwrap(),
+            expected,
+            "retry after a lost completion must return the committed record"
+        );
+        assert_eq!(
+            writer_telemetry(db).transactions.rows,
+            before.transactions.rows
+        );
+    }
+}
+
 #[tokio::test]
-async fn replay_repairs_length_metadata_and_future_dated_rows() {
+async fn replay_repairs_length_metadata_and_noncanonical_expiry() {
     let harness = RegisteredGlobalDbHarness::open("response-handle-metadata-repair").await;
     let db = &harness.registered;
     let content = "é🦀\0full content";
@@ -443,16 +669,11 @@ async fn replay_repairs_length_metadata_and_future_dated_rows() {
     db.publish_response_handle(content, NOW + 1).await.unwrap();
     assert_eq!(found(db, &record.handle, NOW + 1).await.content, content);
 
-    let future = NOW + RESPONSE_HANDLE_TTL_SECS * 10;
     db.writer_connection()
         .unwrap()
         .execute(
-            "UPDATE response_handles SET created_at = ?1, expires_at = ?2 WHERE handle = ?3",
-            params![
-                future,
-                future + RESPONSE_HANDLE_TTL_SECS,
-                record.handle.as_str()
-            ],
+            "UPDATE response_handles SET expires_at = ?1 WHERE handle = ?2",
+            params![NOW + RESPONSE_HANDLE_TTL_SECS * 10, record.handle.as_str()],
         )
         .await
         .unwrap();
@@ -499,9 +720,6 @@ async fn request_deadline_refuses_publication_while_writer_is_held() {
 
 #[tokio::test]
 async fn request_cancellation_refuses_queued_publication_and_uses_owner_clock() {
-    use std::future::{Future, poll_fn};
-    use std::task::Poll;
-
     let harness = RegisteredGlobalDbHarness::open("response-handle-writer-cancel").await;
     let db = &harness.registered;
     let writer = db.runtime_database().writer().await.unwrap();
@@ -552,9 +770,6 @@ async fn request_cancellation_refuses_queued_publication_and_uses_owner_clock() 
 
 #[tokio::test]
 async fn live_request_signal_refuses_publication_without_a_token_relay() {
-    use std::future::{Future, poll_fn};
-    use std::task::Poll;
-
     let harness = RegisteredGlobalDbHarness::open("response-handle-live-signal").await;
     let db = &harness.registered;
     let writer = db.runtime_database().writer().await.unwrap();
