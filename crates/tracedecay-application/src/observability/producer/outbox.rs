@@ -230,6 +230,11 @@ impl BoundedObservabilityProducerV1 {
     }
 }
 
+#[tracing::instrument(
+    name = "usecases.observability.outbox.claim_settle",
+    level = "trace",
+    skip_all
+)]
 pub(super) async fn claim_and_settle_owner_run(
     db: &RegisteredGlobalDb,
     next_sequence: &AtomicU64,
@@ -295,7 +300,8 @@ pub(super) async fn claim_and_settle_owner_run(
                 ApplicationContractError::Domain(error),
             );
         }
-        Err(_) => {
+        Err(error) => {
+            tracing::warn!(%error, operation = "claim_settle", "observability persistence failed");
             retain_first_error(
                 &mut progress.first_error,
                 ApplicationContractError::Domain("observability_persistence_deadline".to_owned()),
@@ -311,6 +317,11 @@ fn replay_owner_claim(_claim: ObservabilityEmissionClaimV1) -> ObservabilityOwne
     ObservabilityOwnerEmissionOutcomeV1::Replayed
 }
 
+#[tracing::instrument(
+    name = "usecases.observability.outbox.recover_pending",
+    level = "trace",
+    skip_all
+)]
 pub(super) async fn recover_pending(
     db: &RegisteredGlobalDb,
     identity: &ObservabilityProducerIdentityV1,
@@ -343,7 +354,8 @@ pub(super) async fn recover_pending(
             );
             return;
         }
-        Err(_) => {
+        Err(error) => {
+            tracing::warn!(%error, operation = "pending_read", "observability persistence failed");
             retain_first_error(
                 &mut progress.first_error,
                 ApplicationContractError::Domain("observability_persistence_deadline".to_owned()),
@@ -356,6 +368,11 @@ pub(super) async fn recover_pending(
     }
 }
 
+#[tracing::instrument(
+    name = "usecases.observability.outbox.recover_record",
+    level = "trace",
+    skip_all
+)]
 async fn recover_pending_record(
     db: &RegisteredGlobalDb,
     pending: ObservabilityEmissionOutboxRecordV1,
@@ -389,7 +406,8 @@ async fn recover_pending_record(
             );
             return;
         }
-        Err(_) => {
+        Err(error) => {
+            tracing::warn!(%error, operation = "delay_claim", "observability persistence failed");
             retain_first_error(
                 &mut progress.first_error,
                 ApplicationContractError::Domain("observability_persistence_deadline".to_owned()),
@@ -426,6 +444,11 @@ async fn recover_pending_record(
     .await;
 }
 
+#[tracing::instrument(
+    name = "usecases.observability.outbox.settle",
+    level = "trace",
+    skip_all
+)]
 pub(super) async fn settle_durable(
     db: &RegisteredGlobalDb,
     envelope: ObservabilityEnvelopeV1,
@@ -461,16 +484,28 @@ pub(super) async fn settle_durable(
     {
         Ok(Ok(_)) => *persisted = persisted.saturating_add(1),
         Ok(Err(error)) => retain_first_error(first_error, ApplicationContractError::Domain(error)),
-        Err(_) => retain_first_error(
-            first_error,
-            ApplicationContractError::Domain("observability_persistence_deadline".to_owned()),
-        ),
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                operation = "settle_delivery",
+                "observability persistence failed"
+            );
+            retain_first_error(
+                first_error,
+                ApplicationContractError::Domain("observability_persistence_deadline".to_owned()),
+            );
+        }
     }
 }
 
 /// Settles a queue carrier from the canonical outbox envelope. Recovery may
 /// have changed a pending claim to its delayed representation after admission
 /// handed the original carrier to the queue; the stored CAS value wins.
+#[tracing::instrument(
+    name = "usecases.observability.outbox.settle_claimed",
+    level = "trace",
+    skip_all
+)]
 pub(super) async fn settle_claimed_durable(
     db: &RegisteredGlobalDb,
     envelope: ObservabilityEnvelopeV1,
@@ -503,7 +538,8 @@ pub(super) async fn settle_claimed_durable(
             retain_first_error(first_error, ApplicationContractError::Domain(error));
             return;
         }
-        Err(_) => {
+        Err(error) => {
+            tracing::warn!(%error, operation = "read_claim", "observability persistence failed");
             retain_first_error(
                 first_error,
                 ApplicationContractError::Domain("observability_persistence_deadline".to_owned()),

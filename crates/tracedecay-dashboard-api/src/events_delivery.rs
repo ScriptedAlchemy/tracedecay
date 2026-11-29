@@ -673,6 +673,8 @@ mod tests {
 
     #[tokio::test]
     async fn receipt_survives_restart_between_sse_frame_and_browser_ack() {
+        let _trace =
+            tracedecay_runtime_core::logging::FormattedTracingCapture::start_with_stderr();
         let profile_dir = tempfile::tempdir().expect("profile");
         let project = tempfile::tempdir().expect("project directory");
         let project_id = ProjectId::new("project.dashboard.delivery").expect("project id");
