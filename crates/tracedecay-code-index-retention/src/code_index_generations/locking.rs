@@ -249,13 +249,28 @@ pub fn acquire_generation_segments_publication_lock(
     is_cancelled: &dyn Fn() -> bool,
 ) -> Result<CodeGenerationStoreLockV1, CodeGenerationRetentionErrorV1> {
     let project_root = canonical_store_root(super::generation_segment_project_root(store_root))?;
+    // Reuse one descriptor while polling. Endpoint authorization applies to
+    // each open, even when the payload files are already packed.
+    #[cfg(unix)]
+    let (lock_path, lock) = {
+        if is_cancelled() {
+            return Err(CodeGenerationRetentionErrorV1::Cancelled);
+        }
+        let path = project_root.join(SCOPE_RETENTION_LOCK_FILE);
+        let lock = open_lock_file(&path)?;
+        verify_named_lock_inode(&lock, &path)?;
+        (path, lock)
+    };
     loop {
         if is_cancelled() {
             return Err(CodeGenerationRetentionErrorV1::Cancelled);
         }
+        #[cfg(not(unix))]
         let lock = open_lock_file(&project_root.join(SCOPE_RETENTION_LOCK_FILE))?;
         match lock.try_lock_shared().map_err(std::io::Error::from) {
             Ok(()) => {
+                #[cfg(unix)]
+                verify_named_lock_inode(&lock, &lock_path)?;
                 return Ok(CodeGenerationStoreLockV1 {
                     _file: FileLease::held(lock, CODE_GENERATION_LEASE_LABEL),
                     store_root: project_root,
@@ -267,6 +282,8 @@ pub fn acquire_generation_segments_publication_lock(
                 if is_cancelled() {
                     return Err(CodeGenerationRetentionErrorV1::Cancelled);
                 }
+                #[cfg(test)]
+                STORE_LOCK_PARKS.with(|parks| parks.set(parks.get() + 1));
                 std::thread::park_timeout(GRAPH_REPLAY_POOL_ACQUIRE_POLL);
             }
             Err(error) => return Err(storage(error)),
@@ -282,6 +299,20 @@ fn lock_file(
     deadline: Instant,
     is_cancelled: &dyn Fn() -> bool,
 ) -> Result<CodeGenerationStoreLockV1, CodeGenerationRetentionErrorV1> {
+    // A Unix wait pins its original lock inode. Revalidate the named inode
+    // after admission so a replaced lock or directory never grants authority
+    // over a different store. Windows keeps its per-attempt scope fence.
+    #[cfg(unix)]
+    let (store_root, lock_path, lock) = {
+        if is_cancelled() {
+            return Err(CodeGenerationRetentionErrorV1::Cancelled);
+        }
+        let root = canonical_store_root(store_root)?;
+        let path = root.join(lock_file);
+        let lock = open_lock_file(&path)?;
+        verify_named_lock_inode(&lock, &path)?;
+        (root, path, lock)
+    };
     loop {
         if is_cancelled() {
             return Err(CodeGenerationRetentionErrorV1::Cancelled);
@@ -301,10 +332,14 @@ fn lock_file(
         } else {
             GenerationScopeFence::Unscoped
         };
+        #[cfg(not(unix))]
         let store_root = canonical_store_root(store_root)?;
+        #[cfg(not(unix))]
         let lock = open_lock_file(&store_root.join(lock_file))?;
         match lock.try_lock().map_err(std::io::Error::from) {
             Ok(()) => {
+                #[cfg(unix)]
+                verify_named_lock_inode(&lock, &lock_path)?;
                 return Ok(CodeGenerationStoreLockV1 {
                     _file: FileLease::held(lock, CODE_GENERATION_LEASE_LABEL),
                     store_root,
@@ -420,6 +455,8 @@ fn park_until_retry(
 #[cfg(test)]
 thread_local! {
     static STORE_LOCK_PARKS: Cell<usize> = const { Cell::new(0) };
+    #[cfg(unix)]
+    static STORE_LOCK_OPENS: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Park slices [`park_until_retry`] has taken on this thread.
@@ -433,6 +470,8 @@ fn canonical_store_root(store_root: &Path) -> Result<PathBuf, CodeGenerationRete
 }
 
 fn open_lock_file(path: &Path) -> Result<File, CodeGenerationRetentionErrorV1> {
+    #[cfg(all(test, unix))]
+    STORE_LOCK_OPENS.with(|opens| opens.set(opens.get() + 1));
     OpenOptions::new()
         .create(true)
         .read(true)
@@ -500,5 +539,132 @@ mod read_lock_tests {
                 .is_none()
         );
         drop(read);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod wait_tests {
+    use std::cell::{Cell, RefCell};
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    use super::{
+        CodeGenerationRetentionErrorV1, CodeGenerationStoreLockV1, SCOPE_RETENTION_LOCK_FILE,
+        STORE_LOCK_FILE, STORE_LOCK_OPENS, acquire_generation_segments_publication_lock, lock_file,
+        open_lock_file, store_lock_park_count,
+    };
+
+    const LOCK_KINDS: [(&str, bool); 3] = [
+        (STORE_LOCK_FILE, false),
+        (SCOPE_RETENTION_LOCK_FILE, false),
+        (SCOPE_RETENTION_LOCK_FILE, true),
+    ];
+
+    fn acquire(
+        root: &Path,
+        name: &str,
+        shared: bool,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> Result<CodeGenerationStoreLockV1, CodeGenerationRetentionErrorV1> {
+        if shared {
+            acquire_generation_segments_publication_lock(root, is_cancelled)
+        } else {
+            lock_file(
+                root,
+                name,
+                name == STORE_LOCK_FILE,
+                Instant::now() + Duration::from_secs(10),
+                is_cancelled,
+            )
+        }
+    }
+
+    #[test]
+    fn contended_waits_open_one_lock_file_and_acquire_after_release() {
+        for (name, shared) in LOCK_KINDS {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join(name);
+            let holder = RefCell::new(Some(open_lock_file(&path).unwrap()));
+            holder.borrow().as_ref().unwrap().lock().unwrap();
+            let prior_parks = store_lock_park_count();
+            let prior_opens = STORE_LOCK_OPENS.with(Cell::get);
+            let acquired = acquire(root.path(), name, shared, &|| {
+                if store_lock_park_count() >= prior_parks + 3 {
+                    drop(holder.borrow_mut().take());
+                }
+                false
+            })
+            .unwrap();
+            assert!(store_lock_park_count() >= prior_parks + 3);
+            assert_eq!(
+                STORE_LOCK_OPENS.with(Cell::get) - prior_opens,
+                1,
+                "contention must reuse the admitted lock descriptor"
+            );
+            let contender = open_lock_file(&path).unwrap();
+            assert!(matches!(
+                contender.try_lock(),
+                Err(std::fs::TryLockError::WouldBlock)
+            ));
+            drop(acquired);
+            contender.try_lock().unwrap();
+        }
+    }
+
+    #[test]
+    fn cancelled_waits_release_their_single_descriptor() {
+        for (name, shared) in LOCK_KINDS {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join(name);
+            let holder = open_lock_file(&path).unwrap();
+            holder.lock().unwrap();
+            let prior_parks = store_lock_park_count();
+            let prior_opens = STORE_LOCK_OPENS.with(Cell::get);
+            let result = acquire(root.path(), name, shared, &|| {
+                store_lock_park_count() >= prior_parks + 3
+            });
+            assert!(matches!(
+                result,
+                Err(CodeGenerationRetentionErrorV1::Cancelled)
+            ));
+            assert_eq!(STORE_LOCK_OPENS.with(Cell::get) - prior_opens, 1);
+            drop(holder);
+            acquire(root.path(), name, shared, &|| false).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_replaced_lock_or_store_cannot_authorize_a_waiter() {
+        for (name, shared) in LOCK_KINDS {
+            for replace_directory in [false, true] {
+                let temp = tempfile::tempdir().unwrap();
+                let root = temp.path().join("store");
+                std::fs::create_dir(&root).unwrap();
+                let path = root.join(name);
+                let holder = RefCell::new(Some(open_lock_file(&path).unwrap()));
+                holder.borrow().as_ref().unwrap().lock().unwrap();
+                let prior_parks = store_lock_park_count();
+                let replaced = Cell::new(false);
+                let result = acquire(&root, name, shared, &|| {
+                    if store_lock_park_count() > prior_parks && !replaced.replace(true) {
+                        if replace_directory {
+                            std::fs::rename(&root, temp.path().join("retired")).unwrap();
+                            std::fs::create_dir(&root).unwrap();
+                        } else {
+                            std::fs::rename(&path, root.join("retired-lock")).unwrap();
+                        }
+                        std::fs::write(&path, b"").unwrap();
+                        drop(holder.borrow_mut().take());
+                    }
+                    false
+                });
+                assert!(replaced.get());
+                assert!(matches!(
+                    result,
+                    Err(CodeGenerationRetentionErrorV1::UnsafeState(_))
+                ));
+                open_lock_file(&path).unwrap().try_lock().unwrap();
+            }
+        }
     }
 }
