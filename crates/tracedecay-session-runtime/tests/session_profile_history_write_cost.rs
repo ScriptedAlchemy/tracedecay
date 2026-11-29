@@ -23,7 +23,9 @@
 //! whose `cwd` falls under a registered root belongs to that project's store.
 //! The corpus runs in an unregistered directory beside a registered one. It
 //! covers generated Codex JSONL import, not the incident's complete provider
-//! corpus, compressed inputs, or restart continuation.
+//! corpus or compressed inputs. A separate fresh-process regression checks
+//! that completed profile coverage survives restart and still admits appends;
+//! it does not model a restart midway through a mixed-provider import.
 
 // The shared support module reads WAL frames through Unix file APIs.
 #![cfg(unix)]
@@ -31,8 +33,11 @@
 #[path = "support/session_store_read_cost.rs"]
 pub mod support;
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::json;
@@ -40,7 +45,8 @@ use support::DrainFixture;
 use tracedecay_contracts::ProfileIdentityReadPort;
 use tracedecay_domain::{BrainId, UserProfileId};
 use tracedecay_global_db::RegisteredGlobalDbLeaseV1;
-use tracedecay_global_db::tests::harness::writer_telemetry;
+use tracedecay_global_db::tests::harness::{HostAdmissionTestRuntimeV1, writer_telemetry};
+use tracedecay_private_fs::RewriteWitness;
 use tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1;
 use tracedecay_runtime_core::config::ProfileRoot;
 use tracedecay_runtime_core::resident_memory::{
@@ -165,7 +171,7 @@ fn mounted_hub(cpu: &Arc<ProcessBackgroundCpuV1>) -> Arc<CodexDiscoveryHub> {
 }
 
 fn ingestor(
-    fixture: &DrainFixture,
+    profile_root: &Path,
     database: &RegisteredGlobalDbLeaseV1,
     registry: &RegisteredGlobalDbLeaseV1,
     home: &Path,
@@ -177,7 +183,7 @@ fn ingestor(
         database.clone(),
         registry.clone(),
         Arc::new(FixtureIdentity {
-            profile_root: fixture._tmp.path().join("profile"),
+            profile_root: profile_root.to_path_buf(),
             brain_id: shard.brain_id.clone(),
             profile_id: shard.profile_id.clone(),
         }),
@@ -435,7 +441,7 @@ async fn profile_history_write_cost_covers_complete_batched_import() {
     let store = fixture._tmp.path().join("profile").join("user-sessions.db");
 
     let ingestor = ingestor(
-        &fixture,
+        &fixture._tmp.path().join("profile"),
         &database,
         &registry,
         &home,
@@ -575,4 +581,200 @@ async fn profile_history_write_cost_covers_complete_batched_import() {
         late_us,
         per_transaction(late.vm_steps, &late),
     );
+}
+
+#[derive(Default)]
+struct CodexPassCounts {
+    next_span: AtomicU64,
+    passes: AtomicU64,
+    offered_files: AtomicU64,
+}
+
+/// Count the existing production loop spans, including zero-byte re-offers.
+/// Store writes alone cannot distinguish those from a truly idle restart.
+struct CodexPassSubscriber(Arc<CodexPassCounts>);
+
+impl tracing::Subscriber for CodexPassSubscriber {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        matches!(
+            metadata.name(),
+            "sessions.ingest.user.codex" | "sessions.ingest.user.codex.convergence_check"
+        )
+    }
+
+    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        match attributes.metadata().name() {
+            "sessions.ingest.user.codex" => &self.0.passes,
+            "sessions.ingest.user.codex.convergence_check" => &self.0.offered_files,
+            name => panic!("unexpected counted span: {name}"),
+        }
+        .fetch_add(1, Ordering::Relaxed);
+        tracing::span::Id::from_u64(self.0.next_span.fetch_add(1, Ordering::Relaxed) + 1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, _: &tracing::Event<'_>) {}
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+fn settle_rollout_tree(home: &Path) {
+    fn settled(path: &Path) -> bool {
+        let metadata = std::fs::symlink_metadata(path).unwrap();
+        RewriteWitness::NATIVE.vouches_for_unchanged_bytes(&metadata)
+            && (!metadata.is_dir()
+                || std::fs::read_dir(path)
+                    .unwrap()
+                    .all(|entry| settled(&entry.unwrap().path())))
+    }
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !settled(&home.join(".codex")) {
+        assert!(
+            Instant::now() < deadline,
+            "Codex change witnesses never settled"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Each phase runs in a new process over the same registered profile store.
+/// A replacement ingestor in this process would inherit the startup cooldown
+/// and could report success without checking durable coverage at all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn profile_codex_restart_skips_unchanged_rollouts_and_admits_appends() {
+    const ROOT: &str = "TRACEDECAY_PROFILE_RESTART_TEST_ROOT";
+    const PHASE: &str = "TRACEDECAY_PROFILE_RESTART_TEST_PHASE";
+    const ROLLOUTS: usize = 8;
+    const FIRST_SESSION: &str = "019a0000-0000-7000-8000-000000000000";
+    const APPENDED_MESSAGE: &str = "appended after the idle profile restart";
+
+    if let Some(root) = std::env::var_os(ROOT) {
+        let root = PathBuf::from(root);
+        let phase = std::env::var(PHASE).unwrap();
+        let counts = Arc::new(CodexPassCounts::default());
+        tracing::subscriber::set_global_default(CodexPassSubscriber(Arc::clone(&counts))).unwrap();
+        let profile_root = root.join("profile");
+        let home = root.join("home");
+        let runtime = HostAdmissionTestRuntimeV1::profile(&profile_root)
+            .await
+            .unwrap();
+        let database = runtime
+            .registered_database_lease(HostAdmissionScope::Profile)
+            .unwrap();
+        let registry = runtime.profile_registry_lease();
+        if phase == "import" {
+            register_project_root(&registry, &root.join("registered-project")).await;
+        }
+        let cpu = Arc::new(ProcessBackgroundCpuV1::new(
+            std::num::NonZeroUsize::new(4).unwrap(),
+        ));
+        let ingestor = ingestor(
+            &profile_root,
+            &database,
+            &registry,
+            &home,
+            &mounted_hub(&cpu),
+            &cpu,
+        );
+        let store = profile_root.join("user-sessions.db");
+        let (_, work) = run_to_completion(&ingestor, &database, &store).await;
+        ingestor.cancel();
+
+        let passes = counts.passes.load(Ordering::Relaxed);
+        let offered = counts.offered_files.load(Ordering::Relaxed);
+        assert!(
+            passes > 0,
+            "the {phase} process must execute the Codex provider"
+        );
+        eprintln!(
+            "profile restart phase={phase} passes={passes} offered_files={offered} writer={work:?}"
+        );
+        if phase == "restart" {
+            assert_eq!(
+                offered, 0,
+                "durable completion must prevent even zero-byte re-offers"
+            );
+            assert_eq!(
+                work.committed, 0,
+                "an unchanged restart must commit nothing"
+            );
+        } else {
+            assert!(matches!(phase.as_str(), "import" | "append"));
+            assert!(
+                offered > 0 && work.committed > 0,
+                "the {phase} process must admit real work"
+            );
+        }
+        let census = census(&store);
+        let expected = u64::try_from(ROLLOUTS * (2 * MESSAGES_PER_ROLLOUT + 1)).unwrap()
+            + u64::from(phase == "append");
+        assert_eq!(census.observations, expected);
+        assert_eq!(census.source_mutations, expected);
+        assert_eq!(census.projected_objects, expected);
+        assert_eq!(census.unprojected_mutations, 0);
+        assert_eq!(census.pending_projections, 0);
+        let connection = rusqlite::Connection::open_with_flags(
+            &store,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let appended: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM lcm_raw_messages
+             WHERE provider = 'codex' AND session_id = ?1 AND content = ?2",
+                rusqlite::params![FIRST_SESSION, APPENDED_MESSAGE],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            appended,
+            i64::from(phase == "append"),
+            "the appended text must project exactly once into its own session"
+        );
+        return;
+    }
+
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().canonicalize().unwrap();
+    let home = root.join("home");
+    let scratch = root.join("unregistered-scratch");
+    std::fs::create_dir_all(&scratch).unwrap();
+    std::fs::create_dir_all(root.join("registered-project")).unwrap();
+    for index in 0..ROLLOUTS {
+        write_rollout(&home, &scratch, index % 2, index);
+    }
+    settle_rollout_tree(&home);
+    let thread = std::thread::current();
+    let test = thread.name().unwrap();
+    for phase in ["import", "restart", "append"] {
+        if phase == "append" {
+            let path = home.join(format!(
+                ".codex/sessions/2026/01/01/rollout-2026-01-01T00-00-00-{FIRST_SESSION}.jsonl"
+            ));
+            let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+            writeln!(
+                file,
+                "{}",
+                json!({"timestamp": "2026-01-01T00:05:00.000Z", "type": "event_msg",
+                "payload": {"type": "agent_message", "message": APPENDED_MESSAGE}})
+            )
+            .unwrap();
+            drop(file);
+            settle_rollout_tree(&home);
+        }
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([test, "--exact", "--test-threads=1", "--nocapture"])
+            .env(ROOT, &root)
+            .env(PHASE, phase)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "profile history {phase} failed:\n{stdout}\n{stderr}"
+        );
+        eprintln!("{stderr}");
+    }
 }
