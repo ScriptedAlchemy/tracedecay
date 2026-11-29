@@ -90,10 +90,11 @@ pub struct CodeIndexScopeV1 {
 ///
 /// A missing `code-index-v1/` is an empty inventory. Entries that are not
 /// scope-hash directories (the shared segment and text-artifact directories)
-/// are not scopes.
-pub fn code_index_scopes(
+/// are not scopes. This census does not open individual scope-root records;
+/// bounded maintenance reads only the record of the scope selected to run.
+pub fn code_index_scope_directories(
     data_root: &Path,
-) -> Result<Vec<CodeIndexScopeV1>, CodeGenerationRetentionErrorV1> {
+) -> Result<Vec<PathBuf>, CodeGenerationRetentionErrorV1> {
     let parent = code_index_scope_store_root(data_root);
     let entries = match std::fs::read_dir(&parent) {
         Ok(entries) => entries,
@@ -109,20 +110,37 @@ pub fn code_index_scopes(
         if !is_code_index_scope_hash(&name) || !entry.file_type().map_err(storage)?.is_dir() {
             continue;
         }
-        let store_root = entry.path();
-        let recorded_root = std::fs::read_to_string(store_root.join(SCOPE_ROOT_RECORD_FILE))
-            .ok()
-            .filter(|recorded| {
-                !recorded.is_empty() && code_index_scope_hash(Path::new(recorded)) == name
-            })
-            .map(PathBuf::from);
-        scopes.push(CodeIndexScopeV1 {
-            store_root,
-            recorded_root,
-        });
+        scopes.push(entry.path());
     }
-    scopes.sort_by(|left, right| left.store_root.cmp(&right.store_root));
+    scopes.sort();
     Ok(scopes)
+}
+
+/// Read current root evidence for one directory from the canonical census.
+/// A missing, unreadable, empty, or mismatched record proves no checkout.
+pub fn read_code_index_scope(store_root: PathBuf) -> CodeIndexScopeV1 {
+    let recorded_root = std::fs::read_to_string(store_root.join(SCOPE_ROOT_RECORD_FILE))
+        .ok()
+        .filter(|recorded| {
+            !recorded.is_empty()
+                && store_root
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| code_index_scope_hash(Path::new(recorded)) == name)
+        })
+        .map(PathBuf::from);
+    CodeIndexScopeV1 {
+        store_root,
+        recorded_root,
+    }
+}
+
+/// Every scope and its current recorded root, for callers needing a full census.
+pub fn code_index_scopes(
+    data_root: &Path,
+) -> Result<Vec<CodeIndexScopeV1>, CodeGenerationRetentionErrorV1> {
+    code_index_scope_directories(data_root)
+        .map(|scopes| scopes.into_iter().map(read_code_index_scope).collect())
 }
 
 /// Whether the scope's recorded canonical root has left the filesystem.
@@ -1281,5 +1299,156 @@ mod worktree_inventory_tests {
         assert_eq!(parent, data_root.join("code-index-v1"));
         assert_eq!(scoped.parent(), Some(parent.as_path()));
         assert_ne!(scoped, parent);
+    }
+}
+
+#[cfg(test)]
+mod scope_inventory_tests {
+    use super::{
+        SCOPE_ROOT_RECORD_FILE, code_index_scope_directories, code_index_store_root,
+        read_code_index_scope, record_scope_root,
+    };
+
+    #[test]
+    fn selected_scope_reads_current_record_after_directory_inventory() {
+        let temporary = tempfile::tempdir().expect("scope inventory fixture");
+        let data_root = temporary.path().join("store");
+        let checkout = temporary.path().join("checkout");
+        let foreign = temporary.path().join("foreign");
+        let scope = code_index_store_root(&data_root, &checkout);
+        std::fs::create_dir_all(&scope).expect("scope directory");
+        record_scope_root(&scope, &checkout).expect("record checkout");
+        let inventory = code_index_scope_directories(&data_root).expect("directory inventory");
+        assert_eq!(inventory, [scope.clone()]);
+
+        record_scope_root(&scope, &foreign).expect("replace root record");
+        assert_eq!(
+            read_code_index_scope(inventory[0].clone()).recorded_root,
+            None,
+            "a record replaced after selection cannot authorize a foreign checkout"
+        );
+        std::fs::remove_file(scope.join(SCOPE_ROOT_RECORD_FILE)).expect("remove root record");
+        assert_eq!(read_code_index_scope(scope.clone()).recorded_root, None);
+        record_scope_root(&scope, &checkout).expect("restore exact root");
+        assert_eq!(read_code_index_scope(scope).recorded_root, Some(checkout));
+    }
+
+    #[cfg(target_os = "linux")]
+    mod record_open_counts {
+        use std::ffi::CString;
+        use std::fs::File;
+        use std::io::{ErrorKind, Read};
+        use std::mem::size_of;
+        use std::os::fd::{AsRawFd, FromRawFd};
+        use std::os::unix::ffi::OsStrExt;
+        use std::path::PathBuf;
+        use std::ptr::read_unaligned;
+
+        use super::{
+            SCOPE_ROOT_RECORD_FILE, code_index_scope_directories, code_index_store_root,
+            read_code_index_scope, record_scope_root,
+        };
+        use crate::code_index_generations::code_index_scopes;
+
+        struct RecordOpenWatch {
+            reader: File,
+        }
+
+        impl RecordOpenWatch {
+            fn new(scopes: &[PathBuf]) -> Self {
+                // SAFETY: inotify_init1 accepts only flags and returns an owned fd.
+                let descriptor =
+                    unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
+                assert!(descriptor >= 0, "create file-open observation");
+                // SAFETY: descriptor was just created and has no other owner.
+                let reader = unsafe { File::from_raw_fd(descriptor) };
+                for scope in scopes {
+                    let record = scope.join(SCOPE_ROOT_RECORD_FILE);
+                    let path = CString::new(record.as_os_str().as_bytes())
+                        .expect("record path without NUL");
+                    // SAFETY: reader owns a live inotify fd and path is NUL-terminated.
+                    let watch = unsafe {
+                        libc::inotify_add_watch(reader.as_raw_fd(), path.as_ptr(), libc::IN_OPEN)
+                    };
+                    assert!(watch >= 0, "watch the real scope-root record");
+                }
+                Self { reader }
+            }
+
+            fn drain_opens(&mut self) -> usize {
+                let mut opens = 0;
+                let mut bytes = [0_u8; 8192];
+                loop {
+                    let count = match self.reader.read(&mut bytes) {
+                        Ok(0) => panic!("inotify ended before the observation finished"),
+                        Ok(count) => count,
+                        Err(error) if error.kind() == ErrorKind::WouldBlock => return opens,
+                        Err(error) => panic!("read file-open observations: {error}"),
+                    };
+                    let event_bytes = size_of::<libc::inotify_event>();
+                    assert_eq!(count % event_bytes, 0, "file watches have no name payload");
+                    for event in bytes[..count].chunks_exact(event_bytes) {
+                        // SAFETY: the chunk holds one complete event; its byte buffer
+                        // is not required to have the alignment of inotify_event.
+                        let event = unsafe {
+                            read_unaligned(event.as_ptr().cast::<libc::inotify_event>())
+                        };
+                        assert_eq!(event.len, 0, "a file watch has no name payload");
+                        assert_eq!(
+                            event.mask,
+                            libc::IN_OPEN,
+                            "lost or unexpected events cannot count as measured opens"
+                        );
+                        opens += 1;
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn scope_round_opens_only_selected_records_in_a_large_inventory() {
+            const SCOPES: usize = 331;
+            let temporary = tempfile::tempdir().expect("large scope inventory");
+            let data_root = temporary.path().join("store");
+            for index in 0..SCOPES {
+                let checkout = temporary.path().join(format!("checkout-{index}"));
+                let scope = code_index_store_root(&data_root, &checkout);
+                std::fs::create_dir_all(&scope).expect("scope directory");
+                record_scope_root(&scope, &checkout).expect("root record");
+            }
+            let scopes = code_index_scope_directories(&data_root).expect("initial inventory");
+            assert_eq!(scopes.len(), SCOPES);
+            let mut observations = RecordOpenWatch::new(&scopes);
+            let mut eager_opens = 0;
+            let mut selected_opens = 0;
+            for selected in &scopes {
+                // Separate file watches distinguish every record in a pass.
+                // Drain after every pass so adjacent rounds cannot coalesce
+                // events or accumulate a quadratic inotify queue.
+                assert_eq!(
+                    code_index_scopes(&data_root).expect("eager census").len(),
+                    SCOPES
+                );
+                let opens = observations.drain_opens();
+                assert_eq!(opens, SCOPES);
+                eager_opens += opens;
+
+                assert_eq!(
+                    code_index_scope_directories(&data_root).expect("fresh inventory"),
+                    scopes
+                );
+                assert_eq!(
+                    observations.drain_opens(),
+                    0,
+                    "the complete directory census must not reopen root records"
+                );
+                assert!(read_code_index_scope(selected.clone()).recorded_root.is_some());
+                let opens = observations.drain_opens();
+                assert_eq!(opens, 1);
+                selected_opens += opens;
+            }
+            assert_eq!(eager_opens, SCOPES * SCOPES);
+            assert_eq!(selected_opens, SCOPES);
+        }
     }
 }
