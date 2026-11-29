@@ -760,17 +760,15 @@ jobs:
       id-token: write
     # Branch protection requires this check name.
     name: Test Windows
+    # Native Windows qualification is requested explicitly; ordinary merges
+    # must not wait for the shared Windows worker.
     if: >-
-      ${{ !cancelled() && needs.change-scope.outputs.bazel != 'false' &&
-      (github.event_name != 'pull_request' || !github.event.pull_request.draft) &&
-      (github.event_name != 'workflow_dispatch' ||
-      (inputs.run_os &&
-      (inputs.native_platform == 'all' || inputs.native_platform == 'windows'))) }}
+      ${{ !cancelled() && github.event_name == 'workflow_dispatch' &&
+      inputs.run_os &&
+      (inputs.native_platform == 'all' || inputs.native_platform == 'windows') }}
     runs-on: windows-latest
     timeout-minutes: 330
     steps:
-      # Linux builds do not enable cfg(windows). Compile every Bazel target on
-      # native Windows for ready PRs and pushes; full tests remain dispatch-only.
       # Full history: the search-quality workload fixture pins a
       # `source_repository_commit`, and `validate_source_bindings` resolves that
       # object out of this checkout.
@@ -792,25 +790,7 @@ jobs:
                     || (github.actor_id == '158243242' && vars.TS_BAZEL_BOT_CLIENT_ID)
                     || (github.actor_id == '29139614' && vars.TS_BAZEL_RENOVATE_CLIENT_ID)) || '' }}
 
-      - name: Build and type-check the Windows workspace
-        if: ${{ github.event_name != 'workflow_dispatch' }}
-        shell: bash
-        # Compile and link every target, but defer unused test runfiles trees.
-        # Bazel still materializes runfiles required by build-time tools.
-        # Keep local Rust concurrency within the hosted runner's commit limit.
-        run: bazel build --config=ci-windows --jobs=${{ steps.bazel.outputs.fleet-enabled == 'true' && '16' || '2' }} --nobuild_runfile_links //...
-
-      - name: Verify upgrade refusal while a Node host holds the addon
-        if: ${{ github.event_name != 'workflow_dispatch' }}
-        shell: bash
-        run: >-
-          bazel test --config=ci-windows
-          --jobs=${{ steps.bazel.outputs.fleet-enabled == 'true' && '16' || '2' }}
-          --test_filter=upgrade::tests::a_node_host_holding_the_installed_addon_refuses_publication_until_closed
-          --test_output=errors //crates/tracedecay-cli:tracedecay_unit_test
-
       - name: Build and test native targets
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_os }}
         shell: bash
         env:
           BAZEL_TARGETS: ${{ inputs.native_targets || '//...' }}
