@@ -305,6 +305,7 @@ mod published_artifact_ceiling {
     use tracedecay_rusqlite_runtime::workflow::{
         WORKFLOW_SCHEMA_DEFINITION_DIGEST_V1, WORKFLOW_TABLE_CONTRACTS_V1,
     };
+    use tracing::Instrument;
 
     use super::fs;
     use crate::RegisteredGlobalDbOwnerV1;
@@ -404,6 +405,12 @@ mod published_artifact_ceiling {
             }
         }
 
+        #[tracing::instrument(
+            name = "global_db.workflow_fixture.seed",
+            level = "trace",
+            skip_all,
+            fields(fixture = ?std::thread::current().name())
+        )]
         fn run(&self, sql: &str) {
             Connection::open(&self.path)
                 .unwrap()
@@ -444,6 +451,12 @@ mod published_artifact_ceiling {
     }
 
     impl WorkflowState {
+        #[tracing::instrument(
+            name = "global_db.workflow_fixture.snapshot",
+            level = "trace",
+            skip_all,
+            fields(fixture = ?std::thread::current().name())
+        )]
         fn read(path: &Path) -> Self {
             let connection = Connection::open(path).unwrap();
             let table_sql = connection
@@ -829,6 +842,12 @@ mod published_artifact_ceiling {
     }
 
     impl DaemonPublishedStore {
+        #[tracing::instrument(
+            name = "global_db.workflow_fixture.initialize",
+            level = "trace",
+            skip_all,
+            fields(fixture = ?std::thread::current().name())
+        )]
         async fn create() -> Self {
             let directory = TempDir::new().unwrap();
             let profile_root = directory.path().join("profile");
@@ -866,6 +885,12 @@ mod published_artifact_ceiling {
         }
     }
 
+    #[tracing::instrument(
+        name = "global_db.workflow_fixture.publish",
+        level = "trace",
+        skip_all,
+        fields(fixture = ?std::thread::current().name())
+    )]
     async fn publish_daemon_runtime(
         path: &Path,
     ) -> tracedecay_runtime_core::db::RegisteredTestRuntimeFixtureV1 {
@@ -905,6 +930,12 @@ mod published_artifact_ceiling {
 
     /// Daemon admission of a published store, with the store's convergence plan
     /// and the runtime parts that keep the store open until they drop.
+    #[tracing::instrument(
+        name = "global_db.workflow_fixture.admission",
+        level = "trace",
+        skip_all,
+        fields(fixture = ?std::thread::current().name())
+    )]
     async fn admit_for_daemon(
         path: &Path,
     ) -> (
@@ -948,6 +979,7 @@ mod published_artifact_ceiling {
     /// issued before it committed, and the old table's pages leave the file.
     #[tokio::test(flavor = "multi_thread")]
     async fn daemon_admission_defers_the_copy_to_convergence() {
+        let _trace = tracedecay_runtime_core::logging::FormattedTracingCapture::start_with_stderr();
         let daemon_store = DaemonPublishedStore::create().await;
         let store = &daemon_store.store;
         store.run(
@@ -1034,6 +1066,13 @@ mod published_artifact_ceiling {
     /// stays typed recovering, and the next open finishes the job.
     #[tokio::test(flavor = "multi_thread")]
     async fn background_upgrade_is_atomic_at_every_cancellation_point() {
+        let _trace = tracedecay_runtime_core::logging::FormattedTracingCapture::start_with_stderr();
+        #[tracing::instrument(
+            name = "global_db.workflow_fixture.cancellation_trial",
+            level = "trace",
+            skip_all,
+            fields(fixture = ?std::thread::current().name(), cancel_at)
+        )]
         async fn converge_cancelled_at(
             path: &Path,
             cancel_at: usize,
@@ -1073,6 +1112,9 @@ mod published_artifact_ceiling {
             let committed = tracedecay_runtime_core::native_runtime::spawn_blocking(move || {
                 reservation.commit()
             })
+            .instrument(tracing::trace_span!(
+                "global_db.workflow_fixture.retirement"
+            ))
             .await
             .unwrap()
             .unwrap();
@@ -1103,7 +1145,7 @@ mod published_artifact_ceiling {
         // proving the entire workflow state before admitting a fresh runtime.
         let store = &reference.store;
         for cancel_at in (1..total_polls).step_by(stride) {
-            {
+            tracing::trace_span!("global_db.workflow_fixture.restore", cancel_at).in_scope(|| {
                 let mut connection = Connection::open(&store.path).unwrap();
                 let transaction = connection.transaction().unwrap();
                 republish(&transaction, &before.table_sql, &before.digest);
@@ -1122,7 +1164,7 @@ mod published_artifact_ceiling {
                     }
                 }
                 transaction.commit().unwrap();
-            }
+            });
             assert_eq!(
                 store.state(),
                 before,
@@ -1468,6 +1510,7 @@ mod published_artifact_ceiling {
     /// for one.
     #[tokio::test(flavor = "multi_thread")]
     async fn failure_at_any_upgrade_step_rolls_back_with_the_right_typed_state() {
+        let _trace = tracedecay_runtime_core::logging::FormattedTracingCapture::start_with_stderr();
         let daemon_store = DaemonPublishedStore::create().await;
         let store = &daemon_store.store;
         store.run(BULK_ROWS);
@@ -1671,6 +1714,7 @@ mod published_artifact_ceiling {
     /// same store's convergence still moves every row.
     #[tokio::test(flavor = "multi_thread")]
     async fn census_writes_no_payload_bytes() {
+        let _trace = tracedecay_runtime_core::logging::FormattedTracingCapture::start_with_stderr();
         let daemon_store = DaemonPublishedStore::create().await;
         let store = &daemon_store.store;
         store.run(

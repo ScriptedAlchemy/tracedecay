@@ -912,6 +912,7 @@ fn owner_envelope(scope: &str, id: u64) -> ObservabilityEnvelopeV1 {
 
 #[tokio::test]
 async fn shutdown_drains_every_offered_owner_fact() {
+    let _trace = tracedecay_runtime_core::logging::FormattedTracingCapture::start_with_stderr();
     const OWNERS: u64 = 512;
     let (_project, runtime) = runtime().await;
     let db = runtime.project_database_arc().expect("project database");

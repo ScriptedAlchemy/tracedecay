@@ -869,6 +869,11 @@ async fn run_worker(
     state.lifecycle.store(PRODUCER_STOPPED, Ordering::Release);
 }
 
+#[tracing::instrument(
+    name = "usecases.observability.persist_queued_batch",
+    level = "trace",
+    skip_all
+)]
 async fn record_queued_batch(
     db: &RegisteredGlobalDb,
     state: &ProducerWorkerState,
@@ -993,7 +998,8 @@ async fn record_batch(
             *first_error = Some(error);
             false
         }
-        Err(_) if first_error.is_none() => {
+        Err(error) if first_error.is_none() => {
+            tracing::warn!(%error, operation = "append_batch", "observability persistence failed");
             *first_error = Some(ApplicationContractError::Domain(
                 "observability_persistence_deadline".to_owned(),
             ));
@@ -1024,6 +1030,11 @@ fn rollup_rebuild_delay(outcome: RollupAdvanceOutcome) -> Duration {
     }
 }
 
+#[tracing::instrument(
+    name = "usecases.observability.settle_worker",
+    level = "trace",
+    skip_all
+)]
 async fn settle_worker(
     db: &RegisteredGlobalDb,
     identity: &ObservabilityProducerIdentityV1,
