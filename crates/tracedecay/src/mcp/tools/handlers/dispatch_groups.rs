@@ -27,6 +27,7 @@ use tracedecay_mcp::handlers::{
     VerifiedGraphOpenFuture, VerifiedGraphRead, decode_primitive_request, unknown_tool_error,
     verified_read_operation,
 };
+use tracedecay_mcp::response_handles::ResponseHandlePublisher;
 use tracedecay_mcp::tools::binding::tool_dispatches_registered_project_reader;
 use tracedecay_mcp::tools::dispatch_ceiling::{tool_dispatch_budget, tool_dispatch_deadline_error};
 use tracedecay_mcp::{
@@ -128,7 +129,7 @@ async fn admitted_graph_query_for_operation(
 /// route that mounted no project session store.
 pub(super) fn response_handle_store(
     options: &ToolCallRegistryOptions<'_>,
-) -> Option<tracedecay_mcp::response_handles::ResponseHandlePublisher> {
+) -> Option<ResponseHandlePublisher> {
     options
         .registered_project_session_db
         .clone()
@@ -221,76 +222,7 @@ fn dispatch_application_surface_tools_inner<'a>(
             .await;
         }
         if graph_tool {
-            let execution = application_surface::execute_graph_tool_surface(
-                BindingSurface::Mcp,
-                operation,
-                args.clone(),
-                options.application_invocation_executor,
-                options.application_request_id.clone(),
-                options.application_deadline.clone(),
-                options.application_cancellation.clone(),
-            )
-            .await?;
-            let needs_response_handle = match &execution {
-                Ok(completion) if handle_store.is_none() => {
-                    tracedecay_mcp::handlers::graph_tool::status_response_requires_handle(
-                        &args, completion,
-                    )?
-                }
-                _ => false,
-            };
-            // A persistent connection can retain the core server after the
-            // full owner publishes. Admit the same project's current handle
-            // authority and hold that request lease through rendering.
-            let response_authority = match (
-                &execution,
-                needs_response_handle,
-                options.daemon_invocation_service,
-            ) {
-                (Ok(completion), true, Some(service)) => match &completion.result {
-                    GraphToolResultV1::Status(StatusResultV1::Project(status)) => Some(
-                        service
-                            .project_runtimes
-                            .request_runtimes(
-                                Some(std::path::Path::new(&status.project_root)),
-                                None,
-                            )
-                            .await,
-                    ),
-                    _ => None,
-                },
-                _ => None,
-            };
-            let handle_store = handle_store.or_else(|| {
-                response_authority
-                    .as_ref()?
-                    .feedback
-                    .as_ref()
-                    .map(|runtime| runtime.response_handles().publisher())
-            });
-            let execution = match execution {
-                Ok(_) if needs_response_handle && handle_store.is_none() => {
-                    Err(missing_status_response_handle(
-                        &options,
-                        response_authority
-                            .as_ref()
-                            .and_then(|authority| authority.publication.clone()),
-                    )?)
-                }
-                execution => execution,
-            };
-            return tracedecay_mcp::response_handles::render_with_handles(move || {
-                let _response_authority = response_authority;
-                match execution {
-                    Ok(completion) => tracedecay_mcp::handlers::graph_tool::render_graph_tool(
-                        handle_store.as_ref(),
-                        &args,
-                        completion,
-                    ),
-                    Err(refusal) => refusal.render(handle_store.as_ref(), &args),
-                }
-            })
-            .await;
+            return dispatch_graph_tool_surface(operation, args, options, handle_store).await;
         }
         if source_edit {
             return edit::source_edit_tool(
@@ -332,6 +264,81 @@ fn dispatch_application_surface_tools_inner<'a>(
         )
         .await
     })
+}
+
+async fn dispatch_graph_tool_surface(
+    operation: ApplicationSurfaceOperation,
+    args: Value,
+    options: ToolCallRegistryOptions<'_>,
+    handle_store: Option<ResponseHandlePublisher>,
+) -> Result<ToolResult> {
+    let execution = application_surface::execute_graph_tool_surface(
+        BindingSurface::Mcp,
+        operation,
+        args.clone(),
+        options.application_invocation_executor,
+        options.application_request_id.clone(),
+        options.application_deadline.clone(),
+        options.application_cancellation.clone(),
+    )
+    .await?;
+    let needs_response_handle = match &execution {
+        Ok(completion) if handle_store.is_none() => {
+            tracedecay_mcp::handlers::graph_tool::status_response_requires_handle(
+                &args, completion,
+            )?
+        }
+        _ => false,
+    };
+    // A persistent connection can retain the core server after the
+    // full owner publishes. Admit the same project's current handle
+    // authority and hold that request lease through rendering.
+    let response_authority = match (
+        &execution,
+        needs_response_handle,
+        options.daemon_invocation_service,
+    ) {
+        (Ok(completion), true, Some(service)) => match &completion.result {
+            GraphToolResultV1::Status(StatusResultV1::Project(status)) => Some(
+                service
+                    .project_runtimes
+                    .request_runtimes(Some(std::path::Path::new(&status.project_root)), None)
+                    .await,
+            ),
+            _ => None,
+        },
+        _ => None,
+    };
+    let handle_store = handle_store.or_else(|| {
+        response_authority
+            .as_ref()?
+            .feedback
+            .as_ref()
+            .map(|runtime| runtime.response_handles().publisher())
+    });
+    let execution = match execution {
+        Ok(_) if needs_response_handle && handle_store.is_none() => {
+            Err(missing_status_response_handle(
+                &options,
+                response_authority
+                    .as_ref()
+                    .and_then(|authority| authority.publication.clone()),
+            )?)
+        }
+        execution => execution,
+    };
+    tracedecay_mcp::response_handles::render_with_handles(move || {
+        let _response_authority = response_authority;
+        match execution {
+            Ok(completion) => tracedecay_mcp::handlers::graph_tool::render_graph_tool(
+                handle_store.as_ref(),
+                &args,
+                completion,
+            ),
+            Err(refusal) => refusal.render(handle_store.as_ref(), &args),
+        }
+    })
+    .await
 }
 
 /// Computes one graph-tool operation for the project's graph-tool owner,
