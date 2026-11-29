@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use tracedecay_contracts::{
     WORKFLOW_ACTIVE_RECOVERY_PAGE_SIZE_V1, WorkflowActiveRunRecoveryCursorV1,
     WorkflowFanOutCensusBackfillPageV1, WorkflowFanOutCensusError,
@@ -13,7 +15,7 @@ use super::{
     ExactSqlValue, WorkflowSqliteAuthority, encode_json, execute_tx, execute_tx_changed, query_tx,
     sql_text,
 };
-use crate::exact_sql::ExactSqlTransaction;
+use crate::exact_sql::ExactSqlReadSnapshot;
 use crate::work::{RegisteredWorkQuery, RegisteredWorkWrite};
 use crate::work_run_control::WorkSqliteJobStorage;
 
@@ -128,14 +130,15 @@ fn projection_through_tx(
     Ok(projection)
 }
 
-fn deferred<R>(
+fn read_snapshot<R>(
     authority: &WorkflowSqliteAuthority,
-    read: impl FnOnce(&ExactSqlTransaction) -> Result<R, WorkflowFanOutCensusError>,
+    read: impl FnOnce(&ExactSqlReadSnapshot) -> Result<R, WorkflowFanOutCensusError>,
 ) -> Result<R, WorkflowFanOutCensusError> {
-    let transaction = authority.handle().begin_deferred().map_err(unavailable)?;
-    let result = read(&transaction);
-    let _ = transaction.rollback();
-    result
+    let snapshot = authority
+        .handle()
+        .begin_read_snapshot(Duration::from_secs(5))
+        .map_err(unavailable)?;
+    read(&snapshot)
 }
 
 impl WorkflowFanOutCensusReadPort for WorkflowSqliteAuthority {
@@ -143,7 +146,7 @@ impl WorkflowFanOutCensusReadPort for WorkflowSqliteAuthority {
         &self,
         run_id: &RunId,
     ) -> Result<Option<WorkflowFanOutCensusV1>, WorkflowFanOutCensusError> {
-        deferred(self, |transaction| latest_tx(transaction, run_id))
+        read_snapshot(self, |snapshot| latest_tx(snapshot, run_id))
     }
 
     fn census_before(
@@ -151,8 +154,8 @@ impl WorkflowFanOutCensusReadPort for WorkflowSqliteAuthority {
         run_id: &RunId,
         workflow_sequence: u64,
     ) -> Result<Option<WorkflowFanOutCensusV1>, WorkflowFanOutCensusError> {
-        deferred(self, |transaction| {
-            before_tx(transaction, run_id, workflow_sequence)
+        read_snapshot(self, |snapshot| {
+            before_tx(snapshot, run_id, workflow_sequence)
         })
     }
 
@@ -160,8 +163,8 @@ impl WorkflowFanOutCensusReadPort for WorkflowSqliteAuthority {
         &self,
         limit: u16,
     ) -> Result<Vec<WorkflowFanOutCensusObservationV1>, WorkflowFanOutCensusError> {
-        deferred(self, |transaction| {
-            pending_census_observations_from(transaction, limit)
+        read_snapshot(self, |snapshot| {
+            pending_census_observations_from(snapshot, limit)
         })
     }
 
@@ -170,8 +173,8 @@ impl WorkflowFanOutCensusReadPort for WorkflowSqliteAuthority {
         authority: &WorkAuthority,
         after: Option<&WorkflowActiveRunRecoveryCursorV1>,
     ) -> Result<WorkflowFanOutCensusBackfillPageV1, WorkflowFanOutCensusError> {
-        deferred(self, |transaction| {
-            census_backfill_projection_page_from(transaction, authority, after)
+        read_snapshot(self, |snapshot| {
+            census_backfill_projection_page_from(snapshot, authority, after)
         })
     }
 }

@@ -1,4 +1,6 @@
 use std::collections::BTreeSet;
+use std::sync::mpsc;
+use std::time::Duration;
 
 use tracedecay_contracts::{
     CancellationContext, WorkflowFailurePolicy, WorkflowFanOutCensusPersistOutcomeV1,
@@ -26,6 +28,8 @@ use tracedecay_domain::{
     WorkflowProviderCapacityEvidenceV1, WorkflowRunCommand, WorkflowRunEvent,
     WorkflowRunEventContext, WorkflowStep, WorkflowStepId, WorktreeId,
 };
+
+use tracedecay_rusqlite_runtime::exact_sql::ExactSqlStatement;
 
 use crate::registered_workflow_store;
 
@@ -382,18 +386,78 @@ fn census_replay_conflict_and_restart_recover_the_durable_transition() {
         WorkflowFanOutCensusStoragePort::persist_census(&authority, &second).unwrap(),
         WorkflowFanOutCensusPersistOutcomeV1::Persisted
     );
-    assert_eq!(
-        WorkflowFanOutCensusReadPort::census_before(&authority, &run_id, 2)
-            .unwrap()
+    let expected_projection = WorkflowRunReadPort::projection(&authority, &run_id).unwrap();
+
+    // Keep the production writer occupied with an uncommitted change. Every
+    // standalone read must finish on registered readers and see committed data.
+    let held_writer = store.hold_writer();
+    held_writer
+        .execute(
+            ExactSqlStatement::new(
+                "UPDATE workflow_fan_out_census_journal SET observability_settled = 1"
+                    .to_owned(),
+                Vec::new(),
+            )
             .unwrap(),
-        first
-    );
-    let pending =
-        WorkflowFanOutCensusReadPort::pending_census_observations(&authority, 16).unwrap();
+        )
+        .unwrap();
+    let reader_before = store.reader_telemetry();
+    let writer_before = store.writer_telemetry();
+    let read_authority = authority.clone();
+    let read_run_id = run_id.clone();
+    let read_attempt = plan.children[0].attempt_identity.clone();
+    let (completed, completion) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let work_authority = fan_out_authority();
+        let reads = (
+            read_authority.projection(&read_run_id),
+            read_authority.projections(),
+            read_authority.active_projection_page(&work_authority, None),
+            read_authority.fan_out_binding(&read_attempt),
+            read_authority.latest_census(&read_run_id),
+            read_authority.census_before(&read_run_id, 2),
+            read_authority.pending_census_observations(16),
+            read_authority.census_backfill_projection_page(&work_authority, None),
+        );
+        completed.send(reads).expect("return independent reads");
+    });
+    let reads = completion.recv_timeout(Duration::from_secs(5));
+    let reader_after = store.reader_telemetry();
+    let writer_after = store.writer_telemetry();
+    // Release the writer before asserting, including when a regression blocks
+    // the reader. Joining afterwards keeps the failure path bounded and clean.
+    let released = held_writer.rollback();
+    let joined = reader.join();
+    released.expect("release held workflow writer");
+    joined.expect("workflow reader thread");
+    let (projection, projections, active, binding, latest, previous, pending, backfill) =
+        reads.expect("workflow reads must finish while the registered writer is held");
+
+    assert_eq!(projection.unwrap(), expected_projection);
+    assert_eq!(projections.unwrap(), vec![expected_projection.clone()]);
+    let active = active.unwrap();
+    assert_eq!(active.projections, vec![expected_projection]);
+    assert_eq!(active.continuation, None);
+    let binding = binding.unwrap().unwrap();
+    assert_eq!(binding.run_id, run_id);
+    assert_eq!(binding.plan_digest, plan.plan_digest);
+    assert_eq!(latest.unwrap().unwrap(), second);
+    assert_eq!(previous.unwrap().unwrap(), first);
+    let pending = pending.unwrap();
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].census, second);
     assert_eq!(pending[0].previous_observed_at, UtcMicros(200));
     assert_eq!(pending[0].terminal, None);
+    let backfill = backfill.unwrap();
+    assert!(backfill.projections.is_empty());
+    assert_eq!(backfill.continuation, None);
+    assert_eq!(reader_after.acquire_events - reader_before.acquire_events, 8);
+    assert_eq!(
+        reader_after.sqlite_vm.statements - reader_before.sqlite_vm.statements,
+        12
+    );
+    assert_eq!(writer_after.transactions, writer_before.transactions);
+    assert_eq!(writer_after.commit_sequence, writer_before.commit_sequence);
 
     let store = store.restart("workflow-fan-out-census-storage-restarted");
     let reopened = open_authority(&store);
