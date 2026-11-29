@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""Behavioral checks for file-open accounting and real strace ancestry."""
+
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parent.parent
+SPEC = importlib.util.spec_from_file_location("audit_file_opens", ROOT / "scripts/audit-file-opens.py")
+assert SPEC is not None and SPEC.loader is not None
+AUDIT = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = AUDIT
+SPEC.loader.exec_module(AUDIT)
+
+
+class OpenAuditTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+        self.addCleanup(self.temporary.cleanup)
+        self.roots = {"profile": "/private/profile", "repo": "/private/repo", "run": "/private"}
+        self.phases = [{"name": "publish", "start_ns": 10_000_000_000,
+                        "end_ns": 20_000_000_000, "complete": True}]
+
+    def trace(self, pid, text):
+        path = self.root / f"trace.{pid}"
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def test_threads_inherit_daemon_role_even_before_clone_returns(self):
+        self.trace(10, '10.000000 execve("/bin/td", ["/bin/td", "daemon", "run"], 0x0) = 0\n'
+                   '10.100000 clone(child_stack=NULL, flags=CLONE_VM|CLONE_THREAD) = 11\n')
+        self.trace(11, '10.100001 openat(AT_FDCWD</private>, "profile/segment-a.json", O_RDONLY) = 3</private/profile/segment-a.json>\n'
+                   '10.200000 openat(3</private/profile>, "missing", O_RDONLY) = -1 ENOENT (No such file or directory)\n')
+        result = AUDIT.summarize(self.root, self.phases, self.roots, "/bin/td")
+        self.assertEqual(result["counted_open_attempts"], 2)
+        payload = next(row for row in result["rows"] if row["family"] == "sealed_source_payload")
+        self.assertEqual(payload["role"], "daemon")
+        self.assertEqual(payload["successes"], 1)
+        self.assertEqual(payload["paths"], {"$PROFILE/segment-a.json": 1})
+        failure = next(row for row in result["rows"] if row["family"] == "profile_control")
+        self.assertEqual(failure["failures"], 1)
+
+    def test_resumed_calls_use_entry_time_and_do_not_count_helper_opens(self):
+        self.trace(10, '9.000000 execve("/bin/td", ["/bin/td", "daemon", "run"], 0x0) = 0\n'
+                   '10.000001 openat(AT_FDCWD</private>, "profile/a", O_RDONLY <unfinished ...>\n'
+                   '20.000000 <... openat resumed>) = 3</private/profile/a>\n'
+                   '20.100000 clone(child_stack=NULL, flags=SIGCHLD) = 12\n')
+        self.trace(12, '20.100001 execve("/bin/git", ["git", "status"], 0x0) = 0\n'
+                   '20.200000 openat(AT_FDCWD</private>, "profile/a", O_RDONLY) = 3</private/profile/a>\n')
+        result = AUDIT.summarize(self.root, self.phases, self.roots, "/bin/td")
+        self.assertEqual(result["counted_open_attempts"], 1)
+        self.assertEqual(result["rows"][0]["phase"], "publish")
+
+    def test_client_and_daemon_calls_are_separate(self):
+        self.trace(10, '10.000000 execve("/bin/td", ["/bin/td", "daemon", "run"], 0x0) = 0\n'
+                   '10.100000 open("/private/profile/global.db", O_RDWR|O_CREAT, 0600) = 3</private/profile/global.db>\n'
+                   '10.200000 clone(child_stack=NULL, flags=SIGCHLD) = 12\n')
+        self.trace(12, '10.300000 execve("/bin/td", ["/bin/td", "tool", "status"], 0x0) = 0\n'
+                   '10.400000 openat2(AT_FDCWD</private>, "profile/global.db", {flags=O_RDONLY|O_CLOEXEC, resolve=RESOLVE_BENEATH}, 24) = 3</private/profile/global.db>\n')
+        result = AUDIT.summarize(self.root, self.phases, self.roots, "/bin/td")
+        self.assertEqual({row["role"] for row in result["rows"]}, {"daemon", "client"})
+        self.assertEqual(sum(row["write_attempts"] for row in result["rows"]), 1)
+
+    def test_truncated_or_unfinished_input_cannot_report_zero_success(self):
+        for text in [
+            '10.000000 openat(AT_FDCWD, "/private/profile/"..., O_RDONLY) = 3</private/profile/a>\n',
+            '10.000000 openat(AT_FDCWD, "/private/profile/a", O_RDONLY <unfinished ...>\n',
+        ]:
+            with self.subTest(text=text):
+                path = self.trace(10, text)
+                with self.assertRaises(AUDIT.AuditError):
+                    for event in AUDIT.events(path):
+                        AUDIT.opened_path(event)
+
+    def test_family_does_not_call_every_temporary_file_sqlite(self):
+        self.assertEqual(AUDIT.family("/tmp/random", "O_RDWR", self.roots), "runtime_other")
+        self.assertEqual(AUDIT.family("/tmp/etilqs_abcd", "O_RDWR", self.roots), "sqlite_temp")
+        self.assertEqual(AUDIT.family("/private/profile/.sealed/abc/generation.grafeo",
+                                      "O_RDONLY", self.roots), "sealed_graph_payload")
+        self.assertEqual(AUDIT.family("/private/repo/src/lib.rs", "O_RDONLY", self.roots), "source")
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("strace"),
+                         "real ancestry control requires Linux strace")
+    def test_real_strace_counts_thread_opens_and_excludes_exec_helper(self):
+        fixture = self.root / "fixture"
+        fixture.mkdir()
+        target = fixture / "owned"
+        target.write_bytes(b"x")
+        program = self.root / "daemon"
+        program.write_text(
+            "import pathlib, subprocess, threading\n"
+            f"target = pathlib.Path({str(target)!r})\n"
+            "target.read_bytes()\n"
+            "worker = threading.Thread(target=lambda: (target.read_bytes(), target.read_bytes()))\n"
+            "worker.start()\nworker.join()\n"
+            "subprocess.run(['/bin/cat', str(target)], check=True, stdout=subprocess.DEVNULL)\n"
+        )
+        raw = self.root / "raw"
+        raw.mkdir()
+        subprocess.run(
+            ["strace", "--kill-on-exit", "-ff", "-qq", "-ttt", "-yy", "-s", "4096",
+             "-e", "trace=" + ",".join(AUDIT.TRACE_CALLS), "-o", str(raw / "trace"),
+             sys.executable, "daemon", "run"],
+            cwd=self.root, check=True, capture_output=True, timeout=30,
+        )
+        roots = {"profile": str(fixture), "repo": str(self.root / "repo"), "run": str(self.root)}
+        phases = [{"name": "control", "start_ns": 0, "end_ns": 2**63, "complete": True}]
+        result = AUDIT.summarize(raw, phases, roots, sys.executable)
+        opens = sum(row["paths"].get("$PROFILE/owned", 0) for row in result["rows"])
+        self.assertEqual(opens, 3, "the helper's fourth open must be excluded")
+        self.assertEqual({row["role"] for row in result["rows"]}, {"daemon"})
+
+
+if __name__ == "__main__":
+    unittest.main()

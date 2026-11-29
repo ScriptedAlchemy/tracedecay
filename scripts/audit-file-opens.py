@@ -1,0 +1,543 @@
+#!/usr/bin/env python3
+"""Count actual Linux file-open syscalls while driving the shipped daemon.
+
+Runs the existing hot-path benchmark under strace, then exercises native
+transcript import, response handles, a cold daemon restore, and a bounded
+maintenance observation. Uses a disposable clone and private HOME/profile.
+No build, timing gate, endpoint-security latency model, or source scanning.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+from contextlib import contextmanager
+from dataclasses import dataclass
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parent.parent
+SPEC = importlib.util.spec_from_file_location("audit_hot_paths", ROOT / "scripts" / "bench-hot-paths.py")
+assert SPEC is not None and SPEC.loader is not None
+BENCH = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = BENCH
+SPEC.loader.exec_module(BENCH)
+
+OPEN_CALLS = {"open", "openat", "openat2", "creat"}
+FORK_CALLS = {"clone", "clone3", "fork", "vfork"}
+EXEC_CALLS = {"execve", "execveat"}
+TRACE_CALLS = sorted(OPEN_CALLS | FORK_CALLS | EXEC_CALLS)
+LINE = re.compile(r"^(\d+)\.(\d+) (.*)$")
+COMPLETE = re.compile(r"^(\w+)\((.*)\)\s+=\s+(-?\d+)(.*)$")
+RESUMED = re.compile(r"^<\.\.\. (\w+) resumed>(.*)$")
+QUOTED = re.compile(r'"(?:\\.|[^"\\])*"')
+
+
+class AuditError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Event:
+    pid: int
+    at_ns: int
+    call: str
+    args: str
+    result: int
+    tail: str
+
+
+def arguments(value: str) -> list[str]:
+    """Split strace arguments without splitting strings or nested structs."""
+    output, current = [], []
+    depth = 0
+    quoted = escaped = False
+    for char in value:
+        if quoted:
+            current.append(char)
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+            current.append(char)
+        elif char in "([{<":
+            depth += 1
+            current.append(char)
+        elif char in ")]}>":
+            depth -= 1
+            current.append(char)
+        elif char == "," and depth == 0:
+            output.append("".join(current).strip())
+            current = []
+        else:
+            current.append(char)
+    if quoted or depth != 0:
+        raise AuditError(f"unbalanced strace arguments: {value[:200]}")
+    output.append("".join(current).strip())
+    return output
+
+
+def quoted_string(value: str) -> str:
+    if not QUOTED.fullmatch(value):
+        raise AuditError(f"truncated or undecodable strace string: {value[:200]}")
+    decoded = ast.literal_eval(value)
+    if not isinstance(decoded, str):
+        raise AuditError("strace string did not decode as text")
+    return decoded
+
+
+def events(path: Path):
+    pid = int(path.name.rsplit(".", 1)[1])
+    pending = None
+    with path.open(encoding="utf-8", errors="strict") as handle:
+        for number, line in enumerate(handle, 1):
+            match = LINE.fullmatch(line.rstrip("\n"))
+            if match is None:
+                raise AuditError(f"{path.name}:{number}: missing absolute timestamp")
+            at_ns = int(match[1]) * 1_000_000_000 + int(match[2].ljust(9, "0")[:9])
+            body = match[3]
+            if body.startswith(("--- ", "+++ ")):
+                continue
+            if body.endswith("<unfinished ...>"):
+                if pending is not None:
+                    raise AuditError(f"{path.name}:{number}: overlapping unfinished calls")
+                pending = (at_ns, body.removesuffix("<unfinished ...>").rstrip())
+                continue
+            resumed = RESUMED.fullmatch(body)
+            if resumed:
+                if pending is None or not pending[1].startswith(resumed[1] + "("):
+                    raise AuditError(f"{path.name}:{number}: unmatched resumed call")
+                at_ns, prefix = pending
+                body = prefix + resumed[2]
+                pending = None
+            completed = COMPLETE.fullmatch(body)
+            if completed is None:
+                # A killed task can leave an uncompleted syscall. Never turn
+                # that into a successful zero-count audit.
+                raise AuditError(f"{path.name}:{number}: undecodable call: {body[:200]}")
+            yield Event(pid, at_ns, completed[1], completed[2], int(completed[3]), completed[4])
+    if pending is not None:
+        raise AuditError(f"{path.name}: unfinished syscall at end of trace")
+
+
+def process_roles(trace: list[Event], binary: str):
+    parents: dict[int, int] = {}
+    executions: dict[int, list[tuple[int, str]]] = {}
+    for event in trace:
+        if event.call in FORK_CALLS and event.result > 0:
+            if event.result in parents and parents[event.result] != event.pid:
+                raise AuditError(f"ambiguous process ancestry for {event.result}")
+            parents[event.result] = event.pid
+        if event.call in EXEC_CALLS and event.result == 0:
+            args = arguments(event.args)
+            index = 0 if event.call == "execve" else 1
+            executable = quoted_string(args[index])
+            argv = [quoted_string(token) for token in QUOTED.findall(args[index + 1])]
+            role = "external"
+            if executable == binary:
+                role = "daemon" if argv[1:3] == ["daemon", "run"] else "client"
+            executions.setdefault(event.pid, []).append((event.at_ns, role))
+    for history in executions.values():
+        history.sort()
+
+    def role_at(pid: int, at_ns: int) -> str:
+        visited = set()
+        while pid not in visited:
+            visited.add(pid)
+            eligible = [role for stamp, role in executions.get(pid, []) if stamp <= at_ns]
+            if eligible:
+                return eligible[-1]
+            if pid not in parents:
+                return "external"
+            pid = parents[pid]
+        raise AuditError("cycle in traced process ancestry")
+
+    return role_at
+
+
+def opened_path(event: Event) -> tuple[str, str]:
+    args = arguments(event.args)
+    index = 0 if event.call in {"open", "creat"} else 1
+    requested = quoted_string(args[index])
+    flags = args[index + 1] if event.call != "creat" else "O_CREAT|O_WRONLY|O_TRUNC"
+    resolved = re.match(r"<([^>]*)>", event.tail)
+    if event.result >= 0 and resolved:
+        return resolved[1].removesuffix(" (deleted)"), flags
+    if requested.startswith("/"):
+        return requested, flags
+    if index == 1:
+        directory = re.search(r"<([^>]*)>", args[0])
+        if directory:
+            return str(Path(directory[1]) / requested), flags
+    return "unresolved:" + requested, flags
+
+
+def family(path: str, flags: str, roots: dict[str, str]) -> str:
+    name = Path(path).name
+    if name.startswith("etilqs_") or "O_TMPFILE" in flags:
+        return "sqlite_temp"
+    if "/.codex/" in path or "/.claude/" in path or "/agent-transcripts/" in path:
+        return "provider_transcript" if name.endswith(".jsonl") else "provider_metadata"
+    if name.startswith("segment-") and name.endswith(".json"):
+        return "sealed_source_payload"
+    if name.startswith("text-artifact-") and name.endswith(".bin"):
+        return "text_artifact"
+    if "/.sealed/" in path:
+        return "sealed_graph_payload" if name.endswith(".grafeo") else "sealed_graph_control"
+    if name.endswith((".db", ".db-wal", ".db-shm", ".db-journal")):
+        return "sqlite_database"
+    if name.endswith(".grafeo"):
+        return "live_graph"
+    if path == roots["profile"] or path.startswith(roots["profile"] + "/"):
+        return "profile_control"
+    if path == roots["repo"] or path.startswith(roots["repo"] + "/"):
+        return "git" if "/.git/" in path or path.endswith("/.git") else "source"
+    if path.startswith("/proc/") or path.startswith("/sys/"):
+        return "process_metadata"
+    if path.startswith("unresolved:"):
+        return "unresolved_path"
+    return "runtime_other"
+
+
+def summarize(raw: Path, phases: list[dict], roots: dict[str, str], binary: str) -> dict:
+    files = sorted(raw.glob("trace.*"))
+    if not files:
+        raise AuditError("strace produced no trace files")
+    trace = [event for path in files for event in events(path)]
+    role_at = process_roles(trace, binary)
+    groups = {}
+    counted = 0
+    for event in trace:
+        if event.call not in OPEN_CALLS:
+            continue
+        role = role_at(event.pid, event.at_ns)
+        if role == "external":
+            continue
+        path, flags = opened_path(event)
+        phase = next((row["name"] for row in phases
+                      if row["start_ns"] <= event.at_ns < row["end_ns"]), "between_phases")
+        key = (phase, role, family(path, flags, roots))
+        group = groups.setdefault(key, {"attempts": 0, "successes": 0, "failures": 0,
+                                       "directories": 0, "write_attempts": 0, "paths": {}})
+        group["attempts"] += 1
+        group["successes" if event.result >= 0 else "failures"] += 1
+        group["directories"] += int("O_DIRECTORY" in flags)
+        group["write_attempts"] += int(any(flag in flags for flag in
+                                         ("O_WRONLY", "O_RDWR", "O_CREAT", "O_TMPFILE")))
+        group["paths"][path] = group["paths"].get(path, 0) + 1
+        counted += 1
+    if not counted or not any(key[1] == "daemon" for key in groups):
+        raise AuditError("no daemon file opens were attributable to the selected binary")
+    rows = []
+    for (phase, role, category), group in sorted(groups.items()):
+        paths = group.pop("paths")
+        normalized = {}
+        for path, count in paths.items():
+            for label, root in sorted(roots.items(), key=lambda item: -len(item[1])):
+                if path == root or path.startswith(root + "/"):
+                    path = "$" + label.upper() + path[len(root):]
+                    break
+            normalized[path] = count
+        rows.append({"phase": phase, "role": role, "family": category, **group,
+                     "unique_paths": len(paths),
+                     "paths": dict(sorted(normalized.items()))})
+    return {"schema_version": 1, "counted_open_attempts": counted, "rows": rows,
+            "phases": phases, "binary": binary,
+            "notes": [
+                "Counts include successful and failed open/openat/openat2/creat calls.",
+                "All native daemon threads are included; CLI calls are reported separately.",
+                "Phase intervals include concurrent daemon background activity.",
+                "Git/helper/Python subprocess opens are excluded by observed exec ancestry.",
+                "Zero observed SQLite TEMP opens do not prove all possible queries avoid spilling.",
+                "strace adds overhead; these are file-open observations, not latency benchmarks.",
+            ]}
+
+
+class AuditRun(BENCH.Run):
+    def __init__(self, args, run_dir: Path, revision: str):
+        super().__init__(args, run_dir, revision)
+        self.phases = []
+        self.env.pop("TRACEDECAY_DISABLE_GLOBAL_DB", None)
+        self.env["CODEX_HOME"] = str(run_dir / "home" / ".codex")
+        self.env["CLAUDE_CONFIG_DIR"] = str(run_dir / "home" / ".claude")
+        self.env["TMPDIR"] = str(run_dir / "tmp")
+        Path(self.env["TMPDIR"]).mkdir()
+        self.session_marker = "tracedecayaudittranscript"
+        self._phase_file = self.out / "phases.jsonl"
+        self.coverage_gaps = []
+
+    @contextmanager
+    def phase(self, name: str):
+        start_ns = time.time_ns()
+        complete = False
+        try:
+            yield
+            complete = True
+        finally:
+            row = {"name": name, "start_ns": start_ns, "end_ns": time.time_ns(),
+                   "complete": complete}
+            self.phases.append(row)
+            with self._phase_file.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(row, sort_keys=True) + "\n")
+
+    def lane_cli_startup(self):
+        with self.phase("cli_startup"):
+            super().lane_cli_startup()
+
+    def lane_daemon_start(self):
+        with self.phase("daemon_start"):
+            super().lane_daemon_start()
+
+    def lane_index(self):
+        with self.phase("initial_publication_and_verification"):
+            super().lane_index()
+
+    def lane_request(self):
+        with self.phase("warm_graph_reads"):
+            super().lane_request()
+
+    def lane_memory(self, phase):
+        with self.phase("memory_" + phase):
+            super().lane_memory(phase)
+
+    def lane_edit_reconcile(self):
+        with self.phase("successor_publication_and_verification"):
+            super().lane_edit_reconcile()
+
+    def require(self, call, operation: str):
+        if not call.ok:
+            raise AuditError(f"{operation} failed: {call.stderr[-2000:].decode(errors='replace')}")
+        return call
+
+    def transcript_import(self):
+        source = Path(self.env["CODEX_HOME"]) / "sessions" / "2026" / "01" / "01"
+        source.mkdir(parents=True)
+        for index in range(64):
+            session = f"019a0000-0000-7000-8000-{index:012d}"
+            marker = f"{self.session_marker} item{index:04d}"
+            rows = [
+                {"timestamp": "2026-01-01T00:00:00.000Z", "type": "session_meta",
+                 "payload": {"id": session, "cwd": str(self.repo), "model_provider": "openai"}},
+                {"timestamp": "2026-01-01T00:00:01.000Z", "type": "response_item",
+                 "payload": {"type": "message", "role": "user",
+                             "content": [{"type": "input_text", "text": marker}]}},
+                {"timestamp": "2026-01-01T00:00:01.000Z", "type": "event_msg",
+                 "payload": {"type": "user_message", "message": marker}},
+            ]
+            path = source / f"rollout-2026-01-01T00-00-00-{session}.jsonl"
+            path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+            settled = time.time() - 10
+            os.utime(path, (settled, settled))
+        self.import_and_search("transcript_import")
+        self.import_and_search("transcript_unchanged_scan")
+
+    def import_and_search(self, name: str):
+        with self.phase(name):
+            self.require(self.client(["sessions", "import", "--project-path", str(self.repo)]),
+                         name)
+            deadline = time.monotonic() + 120
+            while True:
+                call = self.client(["sessions", "search", self.session_marker, "--provider", "codex",
+                                    "--project-path", str(self.repo), "--limit", "100", "--json"])
+                if call.ok:
+                    payload = json.loads(call.stdout)
+                    results = payload.get("results", [])
+                    matched = {row.get("message", {}).get("text") for row in results}
+                    expected = {f"{self.session_marker} item{index:04d}" for index in range(64)}
+                    if expected <= matched:
+                        self.record(name, "verified_import", expected_messages=64,
+                                    observed_results=len(results))
+                        return
+                if time.monotonic() > deadline:
+                    raise AuditError(f"{name}: all 64 exact transcript messages were not searchable")
+                time.sleep(0.5)
+
+    def response_handles(self):
+        with self.phase("response_handle_publish"):
+            call = self.require(self.tool("tracedecay_search",
+                                          {"query": self.seed_symbols[0], "limit": 1000,
+                                           "format": "json"}), "response search")
+            envelope = json.loads(call.stdout)
+            handle = None
+            for block in envelope.get("content", []):
+                try:
+                    value = json.loads(block.get("text", ""))
+                except (ValueError, TypeError):
+                    continue
+                if isinstance(value, dict) and isinstance(value.get("handle"), str):
+                    handle = value["handle"]
+                    break
+            if handle is None:
+                self.coverage_gaps.append("the query did not produce a response handle")
+                self.record("response_handle_publish", "coverage",
+                            unavailable=self.coverage_gaps[-1])
+                return
+        with self.phase("response_handle_retrieve"):
+            call = self.require(self.tool("tracedecay_retrieve",
+                                          {"handle": handle, "max_chars": 1000, "format": "json"}),
+                                "response retrieve")
+            payload = json.loads(call.stdout).get("structuredContent", {})
+            if payload.get("handle") != handle or not isinstance(payload.get("content"), str):
+                raise AuditError("response handle did not retrieve its immutable content")
+            self.record("response_handle_retrieve", "verified_page", chars=len(payload["content"]))
+
+    def restore(self):
+        with self.phase("daemon_stop_before_restore"):
+            self.stop_daemon()
+        # The prior process is reaped. Only its own socket is removed; the
+        # private durable profile is deliberately retained across restart.
+        self.socket.unlink(missing_ok=True)
+        self.socket = self.run_dir / "restore-sock" / "d.sock"
+        self.env["TRACEDECAY_DAEMON_SOCKET"] = str(self.socket)
+        with self.phase("cold_restore_and_reseat"):
+            BENCH.Run.lane_daemon_start(self)
+            ready = self.wait_for_ready("restore", None)
+            self.generation = ready["generation_id"]
+            self.record("restore", "ready", **ready)
+        self.import_and_search("transcript_restart_scan")
+
+    def maintenance(self, seconds: int):
+        with self.phase("maintenance_and_storage_report"):
+            before = self.inventory()
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline:
+                self.daemon_pid()
+                time.sleep(min(0.5, max(0, deadline - time.monotonic())))
+            report = self.require(self.client(["storage", "report", "--json"]), "storage report")
+            # A parsed report is evidence of the real public read path, even
+            # if it truthfully reports partial coverage.
+            payload = json.loads(report.stdout)
+            self.record("maintenance", "observation", before=before, after=self.inventory(),
+                        seconds=seconds, storage_report=payload)
+
+    def inventory(self):
+        def count(pattern):
+            files = total_bytes = vanished = 0
+            for path in self.profile.rglob(pattern):
+                try:
+                    if path.is_file() and not path.is_symlink():
+                        total_bytes += path.stat().st_size
+                        files += 1
+                except FileNotFoundError:
+                    vanished += 1
+            return {"files": files, "bytes": total_bytes, "vanished_during_observation": vanished}
+        return {"source_payload": count("segment-*.json"),
+                "native_receipts": count("sealed.json"),
+                "text_artifacts": count("text-artifact-*.bin")}
+
+
+def worker(args) -> int:
+    revision = subprocess.run(["git", "-C", args.target_repo, "rev-parse", "HEAD"],
+                              check=True, capture_output=True, text=True).stdout.strip()
+    run_dir = Path(tempfile.mkdtemp(prefix="tdopens."))
+    run_dir.chmod(0o700)
+    run = AuditRun(args, run_dir, revision)
+    roots = {"profile": str(run.profile), "repo": str(run.repo), "run": str(run_dir)}
+    (run.out / "roots.json").write_text(json.dumps(roots, sort_keys=True) + "\n")
+    error = None
+    try:
+        run.execute()
+        run.transcript_import()
+        run.response_handles()
+        run.restore()
+        run.maintenance(args.maintenance_seconds)
+    except (AuditError, BENCH.HarnessError, OSError, ValueError, subprocess.CalledProcessError) as caught:
+        error = str(caught)
+        print(error, file=sys.stderr)
+    finally:
+        with run.phase("shutdown"):
+            run.stop_daemon()
+        log = run_dir / "daemon.log"
+        if log.exists():
+            shutil.copyfile(log, run.out / "daemon.log")
+        run.rows.close()
+        shutil.rmtree(run_dir)
+    complete = error is None and not run.coverage_gaps
+    (run.out / "worker.json").write_text(json.dumps(
+        {"complete": complete, "error": error, "coverage_gaps": run.coverage_gaps,
+         "target_revision": revision}, sort_keys=True) + "\n")
+    return 0 if complete else 2
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--bin", required=True)
+    parser.add_argument("--target-repo", required=True)
+    parser.add_argument("--out", required=True)
+    parser.add_argument("--samples", type=int, default=3)
+    parser.add_argument("--index-timeout", type=int, default=600)
+    parser.add_argument("--maintenance-seconds", type=int, default=30)
+    parser.add_argument("--timeout", type=int, default=1800)
+    parser.add_argument("--seed-symbol", action="append")
+    parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    args.skip_edit_reconcile = False
+    args.bin = str(Path(args.bin).resolve())
+    args.target_repo = str(Path(args.target_repo).resolve())
+    args.out = str(Path(args.out).resolve())
+    if args.worker:
+        return worker(args)
+    if not sys.platform.startswith("linux") or shutil.which("strace") is None:
+        parser.error("Linux and strace are required")
+    if args.samples < 1 or args.maintenance_seconds < 0 or args.index_timeout < 1:
+        parser.error("invalid sample count or time bound")
+    if not os.access(args.bin, os.X_OK):
+        parser.error("--bin must name a prebuilt executable")
+    dirty = subprocess.run(["git", "-C", args.target_repo, "status", "--porcelain"],
+                           check=True, capture_output=True, text=True).stdout
+    if dirty.strip():
+        parser.error("--target-repo must be a clean git checkout")
+    out = Path(args.out)
+    if out.exists() and any(out.iterdir()):
+        parser.error("--out must be absent or empty; preserve previous audit evidence")
+    raw = out / "raw"
+    raw.mkdir(parents=True)
+    command = ["strace", "--kill-on-exit", "-ff", "-qq", "-ttt", "-yy", "-s", "4096",
+               "-e", "trace=" + ",".join(TRACE_CALLS), "-o", str(raw / "trace"),
+               sys.executable, str(Path(__file__).resolve()), *sys.argv[1:], "--worker"]
+    try:
+        observed = subprocess.run(command, timeout=args.timeout, check=False)
+        phases = [json.loads(line) for line in (out / "phases.jsonl").read_text().splitlines()]
+        roots = json.loads((out / "roots.json").read_text())
+        summary = summarize(raw, phases, roots, args.bin)
+        summary["worker"] = json.loads((out / "worker.json").read_text())
+        with Path(args.bin).open("rb") as handle:
+            summary["binary_sha256"] = hashlib.file_digest(handle, "sha256").hexdigest()
+        summary["strace_version"] = subprocess.run(
+            ["strace", "--version"], check=True, capture_output=True, text=True).stdout.splitlines()[0]
+        summary["complete"] = observed.returncode == 0 and summary["worker"]["complete"]
+        (out / "summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n")
+        lines = ["# File-open audit", "", f"Binary SHA256: `{summary['binary_sha256']}`",
+                 f"Complete: {summary['complete']}", "",
+                 "| Phase | Process | Family | Attempts | Successes | Failed | Unique paths |",
+                 "| --- | --- | --- | ---: | ---: | ---: | ---: |"]
+        for row in summary["rows"]:
+            lines.append(f"| {row['phase']} | {row['role']} | {row['family']} | "
+                         f"{row['attempts']} | {row['successes']} | {row['failures']} | "
+                         f"{row['unique_paths']} |")
+        lines += ["", *summary["notes"]]
+        (out / "summary.md").write_text("\n".join(lines) + "\n")
+        print(json.dumps({"complete": summary["complete"],
+                          "counted_open_attempts": summary["counted_open_attempts"],
+                          "summary": str(out / "summary.json")}, sort_keys=True))
+        return 0 if summary["complete"] else 2
+    except (AuditError, OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f"file-open audit failed: {error}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

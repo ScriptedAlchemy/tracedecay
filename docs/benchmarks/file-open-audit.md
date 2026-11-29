@@ -1,0 +1,86 @@
+# Native daemon file-open audit
+
+Issue [#4533](https://github.com/ScriptedAlchemy/tracedecay/issues/4533) concerns
+the number of file opens paid by endpoint security. Payload byte counts and
+counts of files present on disk cannot establish that cost: the daemon might
+open the same packed file once per page. This audit observes real
+`open`, `openat`, `openat2`, and `creat` syscalls instead.
+
+## Run
+
+Use a prebuilt binary, a clean source checkout, and an empty output directory
+on Linux with a strace version that supports `--kill-on-exit`:
+
+```sh
+python3 scripts/audit-file-opens.py \
+  --bin /absolute/path/to/tracedecay \
+  --target-repo /absolute/path/to/clean/repository \
+  --out /absolute/path/to/new/audit-directory \
+  --seed-symbol CodeIndex --seed-symbol SessionSync
+```
+
+The script wraps the existing production CLI benchmark. It indexes a disposable
+clone and gives the daemon its own HOME, provider roots, temporary directory,
+socket, and profile. It then drives a semantic source edit, native Codex
+transcript import and unchanged rescan, response publication/retrieval, a fresh
+daemon restore against the same durable profile, and a bounded maintenance and
+storage-report observation. It checks exact imported message text and refuses a
+complete audit if the query never produces a response handle.
+
+The helper never builds. Build Rust artifacts through Bazel separately, or use
+a checksum-verified release binary. The File-open audit workflow uses immutable
+beta104 and beta115 release archives on the same runner and the same committed
+324-Rust-file corpus drawn from four production crates at
+`61dc4284692159b8dd272cf4a1fa90ba089b5341`. Beta104 precedes packed source
+storage; beta115 contains the shipped format-25 packed storage. This comparison
+includes other intervening changes and must not be described as an isolated
+single-commit speedup or a measurement of an unbuilt later commit.
+
+## Evidence and interpretation
+
+`summary.json` carries each phase's exact start/end wall-clock timestamps,
+successful and failed open attempts, directory and write attempts, unique
+path counts, and every path's count. Paths within the disposable profile and
+clone are normalized in the summary. The raw per-thread strace files preserve
+the original events for independent reclassification. `samples.jsonl` retains
+the original benchmark's operation receipts and source-proof counters when the
+selected binary exposes them. `worker.json` states whether every required
+scenario completed.
+
+The parser assigns the binary's daemon and CLI processes from successful
+`execve` events. Native worker threads inherit that role through observed
+clone/fork ancestry; a child that executes Git or another helper changes role
+and is excluded. Thus Python's clone setup, source edits, inventory scans, and
+summary generation do not become fictitious daemon opens. CLI opens remain a
+separate process column. An unfinished, truncated, or unparseable syscall makes
+the audit fail instead of silently lowering counts.
+
+Publication and verification share a phase because the public CLI admits them
+as one operation. Cold restore and reseat likewise share a phase. Independent
+background daemon activity is included in whichever phase it actually occurs;
+the measurement does not invent call-site attribution. Retention inventory
+changes and the actual storage-report response are retained as observations,
+not treated as proof that every possible retention branch ran.
+
+File families include source payloads, native sealed graph payloads and
+receipts, text artifacts, provider transcripts, SQLite databases and TEMP files,
+profile controls, source/Git inputs, and runtime metadata. Response handles
+live in registered SQLite storage, so the public response phases identify
+their open cost; there is no assumed one-file-per-response layout. A successful
+run with no SQLite TEMP opens records that workload's observed zero, not a
+guarantee that arbitrary larger sorts never spill.
+
+strace changes scheduling and adds overhead. Compare open counts, failure
+counts, paths, and actual operation completion. Do not use these runs as latency
+budgets, infer milliseconds of endpoint policy from them, or replace the
+project's durability and byte-identity tests.
+
+## Accounting controls
+
+`python3 scripts/test-audit-file-opens.py` checks resumed syscalls, descriptor
+relative paths, native thread ancestry, helper exec boundaries, separate client
+accounting, failed opens, and malformed evidence. On Linux with strace it also
+runs an actual process with three known main/worker-thread opens and a fourth
+helper-process open, requiring exactly three attributed opens. The existing
+hot-path benchmark tests continue to own its readiness, semantic-edit,
+subprocess cleanup, and private-profile contracts.
