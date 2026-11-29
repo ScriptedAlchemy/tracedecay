@@ -427,54 +427,6 @@ jobs:
         shell: bash
         run: bash .github/actions/setup-bazel/report_disk.sh
 
-  # Temporary persistence measurement; remove before this branch is merged.
-  daemon-observability-persistence-diagnostic:
-    name: Daemon observability persistence diagnostic
-    if: >-
-      ${{ github.event_name == 'pull_request' && github.event.pull_request.draft
-        && github.head_ref == 'fix/lexical-artifact-publication'
-        && github.event.pull_request.head.repo.full_name == github.repository }}
-    permissions:
-      contents: read
-      id-token: write
-    runs-on: ubuntu-latest
-    timeout-minutes: 240
-    env:
-      CARGO_BAZEL_TIMEOUT: "3600"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-
-      - uses: ./.github/actions/setup-bazel
-        id: bazel
-        with:
-          release-download-token: ${{ github.token }}
-          cache-key: ci-linux-test-v2
-          tailscale-client-id: >-
-            ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-                && ((github.actor_id == '25274700' && vars.TS_BAZEL_CLIENT_ID)
-                    || (github.actor_id == '158243242' && vars.TS_BAZEL_BOT_CLIENT_ID)
-                    || (github.actor_id == '29139614' && vars.TS_BAZEL_RENOVATE_CLIENT_ID)) || '' }}
-
-      - name: Trace the complete daemon-service unit suite
-        run: >-
-          bazel test --config=ci //crates/tracedecay-daemon-service:unit_test
-          --test_env=TRACEDECAY_SPAN_TIMINGS=1
-          --test_env=RUST_LOG=warn,tracedecay_application::observability=trace,tracedecay_global_db=trace,tracedecay_runtime_core::db=trace,tracedecay_rusqlite_runtime=trace
-          --test_arg=--nocapture --test_output=errors
-
-      - name: Preserve complete observability persistence diagnostics
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: daemon-observability-persistence-diagnostic
-          path: |
-            bazel-testlogs/crates/tracedecay-daemon-service/unit_test/test.log
-            bazel-testlogs/crates/tracedecay-daemon-service/unit_test/test.xml
-          if-no-files-found: error
-          retention-days: 7
-
   # A trusted fleet run submits the whole workspace from one hosted runner.
   # Hosted-only runs retain their shards so local CPU and disk limits do not
   # serialize the entire workspace. Both routes feed the Test Linux check.
