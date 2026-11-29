@@ -363,20 +363,29 @@ def current_generation(status: dict | None) -> str | None:
 
 
 def current_graph_page(value: dict | None, generation: str) -> bool:
-    """A completed native catalog read, with matching owner and page identities."""
+    """The shipped callable-code receipt, not the separate primitive page shape."""
     page = completed_application_payload(value)
-    graph = (value or {}).get("code_graph") or {}
-    worktree = graph.get("worktree")
+    contract = (value or {}).get("contract") or {}
+    evidence = ((value or {}).get("outcome") or {}).get("value") or {}
+    temporal = evidence.get("temporal") or {}
+    coverage = evidence.get("coverage") or {}
+    cost = (value or {}).get("cost") or {}
+    points = (cost.get("point_reads") or {}).get("graph_sealed")
+    adjacency = cost.get("adjacency_queries")
     return (
-        page is not None
+        contract.get("schema_id") == "schema.application.code-query.callees.result"
+        and type(contract.get("schema_revision")) is int
+        and contract["schema_revision"] == 1
+        and page is not None
         and isinstance(page.get("items"), list)
         and page.get("generation") == generation
-        and (page.get("freshness") or {}).get("state") == "current"
-        and graph.get("generation") == generation
-        and (graph.get("freshness") or {}).get("state") == "current"
-        and (worktree is None or worktree.get("state") == "fresh")
+        and temporal.get("source_generation") == generation
+        and temporal.get("freshness") == "current"
+        and coverage.get("completeness") == "complete"
+        # An empty page is useful only when its native read actually ran.
+        and type(points) is int and points > 0
+        and type(adjacency) is int and adjacency > 0
     )
-
 
 def response_fixture_source(target: Path) -> tuple[str, str]:
     """The same semantic edit in both runs also forces real handle publication."""

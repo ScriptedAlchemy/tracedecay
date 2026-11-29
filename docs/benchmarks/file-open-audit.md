@@ -37,16 +37,19 @@ background import is not accepted as a complete scan, even when old messages
 are already searchable.
 
 Initial publication and restore complete only after a native `callees` catalog
-read succeeds under the exact current generation. The envelope and result page
-must agree on that generation and current freshness, the operation receipt must
-say completed, and a subsequent status read must still name that generation.
-A graph released from memory may restore on this read; its `warming` status
+read succeeds under the exact current generation. The callable-code receipt's
+temporal source generation and result page must
+agree on that generation; temporal freshness and coverage must be current and
+complete, the operation receipt must say completed, and the cost receipt must
+show an actual sealed point read and adjacency query. A subsequent status read
+must still name that generation. A graph released from memory may restore on this read; its `warming` status
 alone never qualifies. The semantic successor must also return the exact new
 symbol under its new generation. Raw status and read receipts remain in the
 artifacts when any check fails; the audit does not rewrite a residency label.
 
 The one-file semantic edit appends the same function in both runs, including a
-32 KiB ASCII comment inside its body. This adds no files to the 324-file corpus.
+32 KiB ASCII comment inside its body. This adds no files to the corpus containing
+324 Rust source files.
 The exact extension byte count is recorded in the operation receipts, worker
 record, and summary. Public `source_body` must return the entire exact edited
 body and publish a response handle through the normal 15,000-byte rendering
@@ -58,7 +61,8 @@ make the audit incomplete.
 The helper never builds. Build Rust artifacts through Bazel separately, or use
 a checksum-verified release binary. The File-open audit workflow uses immutable
 beta104 and beta115 release archives on the same runner and the same committed
-324-Rust-file corpus drawn from four production crates at
+corpus containing 324 Rust source files drawn from four production crate
+directories at
 `61dc4284692159b8dd272cf4a1fa90ba089b5341`. Beta104 precedes packed source
 storage; beta115 contains the shipped format-25 packed storage. This comparison
 includes other intervening changes and must not be described as an isolated
@@ -121,7 +125,9 @@ accounting, failed opens, and malformed evidence. On Linux with strace it also
 runs an actual process with three known main/worker-thread opens and a fourth
 helper-process open, requiring exactly three attributed opens. The existing
 hot-path benchmark tests continue to own its unchanged readiness, semantic-edit,
-subprocess cleanup, and private-profile contracts. Audit-specific controls
-reject incomplete or stale native graph receipts, a generation switch after
+subprocess cleanup, and private-profile contracts. The two native callees receipts captured from the pinned release binaries are
+retained as regression fixtures, including their run and binary provenance.
+They carry temporal evidence and a CodeQueryPage, not the alternate primitive
+SymbolGraphPage fields. Audit-specific controls reject incomplete or stale native graph receipts, a generation switch after
 the read, unrelated edit symbols, missing transcript messages under both search
 caps, late final-query success, absent handles, and changed retrieved bytes.

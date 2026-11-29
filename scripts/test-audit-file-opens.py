@@ -234,14 +234,25 @@ class OpenAuditTests(unittest.TestCase):
 
     @staticmethod
     def native_graph_result(generation="generation.fixture"):
-        return {
-            "code_graph": {"generation": generation, "freshness": {"state": "current"}},
-            "outcome": {"outcome": "evidence", "value": {
-                "execution": {"termination": "completed"},
-                "payload": {"generation": generation, "freshness": {"state": "current"},
-                            "items": []},
-            }},
-        }
+        path = ROOT / "scripts" / "fixtures" / "file-open-audit-callees-beta104.json"
+        result = json.loads(path.read_text(encoding="utf-8"))["result"]
+        evidence = result["outcome"]["value"]
+        evidence["temporal"]["source_generation"] = generation
+        evidence["payload"]["generation"] = generation
+        return result
+
+    def test_both_pinned_native_callable_receipts_qualify_the_exact_generation(self):
+        for release in ["beta104", "beta115"]:
+            path = ROOT / "scripts" / "fixtures" / f"file-open-audit-callees-{release}.json"
+            fixture = json.loads(path.read_text(encoding="utf-8"))
+            result = fixture["result"]
+            generation = result["outcome"]["value"]["temporal"]["source_generation"]
+            with self.subTest(release=release):
+                self.assertEqual(fixture["provenance"]["run_id"], 46300698414)
+                self.assertNotIn("code_graph", result)
+                self.assertNotIn("freshness", result["outcome"]["value"]["payload"])
+                self.assertTrue(AUDIT.current_graph_page(result, generation))
+                self.assertFalse(AUDIT.current_graph_page(result, "generation.other"))
 
     @staticmethod
     def native_status(generation="generation.fixture", state="warming"):
@@ -262,9 +273,15 @@ class OpenAuditTests(unittest.TestCase):
             (["outcome", "value", "execution", "termination"], "partial"),
             (["outcome", "value", "execution", "termination"], "failed"),
             (["outcome", "value", "payload", "generation"], "generation.other"),
-            (["outcome", "value", "payload", "freshness", "state"], "last_complete_stale"),
-            (["code_graph", "freshness", "state"], "last_complete_stale"),
-            (["code_graph", "worktree"], {"state": "stale"}),
+            (["outcome", "value", "temporal", "source_generation"], "generation.other"),
+            (["outcome", "value", "temporal", "source_generation"], None),
+            (["outcome", "value", "temporal", "freshness"], "stale"),
+            (["outcome", "value", "coverage", "completeness"], "partial"),
+            (["contract", "schema_id"], "schema.application.unrelated.result"),
+            (["contract", "schema_revision"], 2),
+            (["cost", "point_reads", "graph_sealed"], 0),
+            (["cost", "point_reads", "graph_sealed"], True),
+            (["cost", "adjacency_queries"], 0),
             (["outcome", "value", "payload", "items"], None),
         ]
         for path, value in cases:
