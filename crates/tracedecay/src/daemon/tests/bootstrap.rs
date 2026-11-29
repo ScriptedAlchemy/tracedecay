@@ -114,6 +114,21 @@ fn tools_that_declare_the_session_stores_wait_for_registered_publication() {
     };
     for (name, arguments, requirement) in [
         (
+            "tracedecay_status",
+            json!({"format": "json", "include_branch_diagnostics": true}),
+            ProjectServerRequirement::RegisteredHostIngest,
+        ),
+        (
+            "tracedecay_status",
+            json!({"format": "json", "include_branch_diagnostics": false}),
+            ProjectServerRequirement::Core,
+        ),
+        (
+            "tracedecay_status",
+            json!({"admission_only": true, "include_branch_diagnostics": true}),
+            ProjectServerRequirement::Core,
+        ),
+        (
             "tracedecay_pr_context",
             json!({"base_ref": "main"}),
             ProjectServerRequirement::Core,
