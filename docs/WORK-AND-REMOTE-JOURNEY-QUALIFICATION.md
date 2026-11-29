@@ -303,6 +303,27 @@ recovery, large task graphs, workflow effect execution, or dashboard work.
 Those measurements are needed before concluding that deferring recovery or
 changing ownership would have no observable benefit.
 
+**Schema admission on the recovery path.** Each workflow attachment validates
+the same canonical table contracts before serving a request or a recovery page.
+That validation previously acquired a registered reader for the table
+definitions, another for the schema identity, and one per table for its column
+contract: eleven reader admissions and eleven SQL statements for nine tables.
+The column checks now share one ordered `pragma_table_info` query, and an
+attachment performs all three checks in one registered read snapshot. The same
+validator serves run control without creating another schema owner or caching a
+past admission. Column names, types, nullability, primary-key order, exact table
+definitions, and the singleton schema identity remain required.
+
+The registered-store regression in `workflow_runtime_storage.rs` measures the
+reader admission and SQLite statement counters on repeated attachments. It
+requires one reader admission and three statements each time, no writer
+transaction, and a typed reset refusal if the schema changes before a later
+attachment. Separate cases retain refusal of missing tables, altered columns,
+and duplicate schema identities. This is a bound on schema-admission work;
+it is not a project-open latency or resident-memory measurement. Recovery
+cadence, durable histories, and the qualified journeys above retain their
+existing owners and behavior.
+
 **Durable ownership.** The table identifies each canonical store and its
 writing paths. Atomicity and identity checks depend on the operation: graph
 checkpoints bind a journal prefix, topology generations bind a definition and

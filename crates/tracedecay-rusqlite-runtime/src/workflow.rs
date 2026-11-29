@@ -57,7 +57,16 @@ impl WorkflowSqliteAuthority {
     ) -> Result<Self, WorkflowSqliteAuthorityBuildError> {
         let authority = Self { retained };
         authority
-            .read(|authority| require_workflow_schema(authority.handle()))
+            .read(|authority| {
+                // One admission observes one schema generation on one
+                // registered reader. Keeping the snapshot local also leaves
+                // subsequent attachments responsible for revalidation.
+                let snapshot = authority
+                    .handle()
+                    .begin_read_snapshot(Duration::from_secs(5))
+                    .map_err(|_| WorkflowSqliteAuthorityBuildError::Unavailable)?;
+                require_workflow_schema(&snapshot)
+            })
             .await
             .map_err(|_| WorkflowSqliteAuthorityBuildError::Unavailable)??;
         Ok(authority)
@@ -322,6 +331,10 @@ pub(crate) fn require_workflow_schema(
         .map(|(index, _)| format!("?{}", index + 1))
         .collect::<Vec<_>>()
         .join(", ");
+    let table_names = WORKFLOW_TABLE_CONTRACTS_V1
+        .iter()
+        .map(|table| ExactSqlValue::Text(table.name.to_owned()))
+        .collect::<Vec<_>>();
     let rows = source
         .work_query(
             ExactSqlStatement::new(
@@ -331,10 +344,7 @@ pub(crate) fn require_workflow_schema(
                        AND name IN ({table_parameters})
                      ORDER BY name"
                 ),
-                WORKFLOW_TABLE_CONTRACTS_V1
-                    .iter()
-                    .map(|table| ExactSqlValue::Text(table.name.to_owned()))
-                    .collect(),
+                table_names.clone(),
             )
             .map_err(|_| WorkflowSqliteAuthorityBuildError::Unavailable)?,
         )
@@ -385,34 +395,53 @@ pub(crate) fn require_workflow_schema(
     if !valid_schema {
         return Err(WorkflowSqliteAuthorityBuildError::ResetRequired);
     }
-    for table in WORKFLOW_TABLE_CONTRACTS_V1 {
-        require_columns(source, table)?;
-    }
-    Ok(())
-}
-
-fn require_columns(
-    source: &impl RegisteredWorkQuery,
-    table: &WorkflowTableContractV1,
-) -> Result<(), WorkflowSqliteAuthorityBuildError> {
+    // Read every owned table's ordered columns together, using the same
+    // canonical contracts as the definition check. Recovery and run-control
+    // reads need full validation without a round trip per table.
     let columns = source
         .work_query(
-            ExactSqlStatement::new(format!("PRAGMA table_info({})", table.name), Vec::new())
-                .map_err(|_| WorkflowSqliteAuthorityBuildError::Unavailable)?,
+            ExactSqlStatement::new(
+                format!(
+                    "SELECT tables.name, columns.name, columns.type,
+                            columns.\"notnull\", columns.pk
+                     FROM sqlite_master AS tables
+                     JOIN pragma_table_info(tables.name) AS columns
+                     WHERE tables.type = 'table' AND tables.name IN ({table_parameters})
+                     ORDER BY tables.name, columns.cid"
+                ),
+                table_names,
+            )
+            .map_err(|_| WorkflowSqliteAuthorityBuildError::Unavailable)?,
         )
         .map_err(|_| WorkflowSqliteAuthorityBuildError::Unavailable)?;
-    let exact = columns.rows.len() == table.columns.len()
-        && columns
-            .rows
-            .iter()
-            .zip(table.columns)
-            .all(|(row, column)| {
-                matches!(row.values.get(1), Some(ExactSqlValue::Text(actual)) if actual == column.name)
-                    && matches!(row.values.get(2), Some(ExactSqlValue::Text(actual)) if actual == column.sql_type)
-                    && matches!(row.values.get(3), Some(ExactSqlValue::Integer(actual)) if *actual == column.not_null)
-                    && matches!(row.values.get(5), Some(ExactSqlValue::Integer(actual)) if *actual == column.primary_key)
-            });
-    if exact {
+    let actual_columns = columns.rows.iter().map(|row| match row.values.as_slice() {
+        [
+            ExactSqlValue::Text(table),
+            ExactSqlValue::Text(name),
+            ExactSqlValue::Text(sql_type),
+            ExactSqlValue::Integer(not_null),
+            ExactSqlValue::Integer(primary_key),
+        ] => Some((
+            table.as_str(),
+            name.as_str(),
+            sql_type.as_str(),
+            *not_null,
+            *primary_key,
+        )),
+        _ => None,
+    });
+    let expected_columns = WORKFLOW_TABLE_CONTRACTS_V1.iter().flat_map(|table| {
+        table.columns.iter().map(move |column| {
+            (
+                table.name,
+                column.name,
+                column.sql_type,
+                column.not_null,
+                column.primary_key,
+            )
+        })
+    });
+    if actual_columns.eq(expected_columns.map(Some)) {
         Ok(())
     } else {
         Err(WorkflowSqliteAuthorityBuildError::ResetRequired)
