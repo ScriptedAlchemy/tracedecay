@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.115](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.114...v1.0.0-beta.115) (2026-11-29)
+
+
+### Bug Fixes
+
+* **bench:** read current sealed proof telemetry ([#5008](https://github.com/ScriptedAlchemy/tracedecay/issues/5008)) ([e284dc6](https://github.com/ScriptedAlchemy/tracedecay/commit/e284dc60663513ccc6df57465fc231a3a396655b))
+* **build:** match native scripts to consumer features ([#5011](https://github.com/ScriptedAlchemy/tracedecay/issues/5011)) ([828fd99](https://github.com/ScriptedAlchemy/tracedecay/commit/828fd99e5201d9eb85cfd46da161e60dab008c4d))
+* **retention:** anchor segment collection to held directories ([#5015](https://github.com/ScriptedAlchemy/tracedecay/issues/5015)) ([a74e634](https://github.com/ScriptedAlchemy/tracedecay/commit/a74e634795bc67de5ef56134e51816c22857988f))
+* **retention:** bound registered worktree scope maintenance ([#5016](https://github.com/ScriptedAlchemy/tracedecay/issues/5016)) ([68ea698](https://github.com/ScriptedAlchemy/tracedecay/commit/68ea698bb32431f7b163c0e3cc495a7564558517))
+* **storage:** preserve committed response-handle lifetimes ([#5009](https://github.com/ScriptedAlchemy/tracedecay/issues/5009)) ([912f2d1](https://github.com/ScriptedAlchemy/tracedecay/commit/912f2d1f09fad8ec8f107ba917e159c532c2e9ff))
+
+
+### Performance Improvements
+
+* **workflow:** batch schema admission on one reader snapshot ([#5013](https://github.com/ScriptedAlchemy/tracedecay/issues/5013)) ([64d43ed](https://github.com/ScriptedAlchemy/tracedecay/commit/64d43ed4bbda701bfebbbecd047cef289face2ab))
+
 ## [1.0.0-beta.114](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.113...v1.0.0-beta.114) (2026-11-29)
 
 
