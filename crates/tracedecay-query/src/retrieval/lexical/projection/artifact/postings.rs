@@ -177,9 +177,7 @@ pub(super) fn raw_override_query_ngrams(bytes: &[u8]) -> Option<Vec<(i64, u32)>>
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use tracedecay_code_index::production::{
-        CodeIndexExecutionControlV1, CodeIndexInterruptionV1,
-    };
+    use tracedecay_code_index::production::{CodeIndexExecutionControlV1, CodeIndexInterruptionV1};
 
     use super::{
         CodeLexicalArtifactErrorV1, document_ngram_scratch, document_ngrams,
