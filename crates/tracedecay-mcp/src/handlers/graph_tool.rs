@@ -12,7 +12,7 @@ use tracedecay_contracts::graph_tool::{GraphToolCompletionV1, GraphToolResultV1}
 use tracedecay_contracts::retrieval::{
     AdminCliSurfaceRequestV1, DerivesResultV1, ImpactResultV1, NodeResultV1, PrContextResultV1,
     PrContextSurfaceRequestV1, PrContextViewV1, PrimitiveSearchFreshnessV1,
-    RenamePreviewPrimitiveOutcomeV1, RetrieveResultV1, StatusResultV1,
+    RenamePreviewPrimitiveOutcomeV1, RetrieveResultV1, StatusResultV1, StatusSurfaceRequestV1,
 };
 use tracedecay_contracts::retrieval::{CallableCodeOperationKind, callable_code_operation};
 use tracedecay_domain::errors::{Result, TraceDecayError};
@@ -70,6 +70,20 @@ pub fn graph_tool_owner_stores(
         OwnerStoreDeclarationV1::PerAction => Value::Object(arguments.clone()),
     };
     let declared = match operation {
+        ApplicationSurfaceOperation::Status => decode_primitive_request::<StatusSurfaceRequestV1>(
+            &action,
+            operation.mcp_tool_name(),
+        )
+        .map(|request| {
+            // A complete branch listing can exceed the response frame. The core
+            // owner has no registered response-handle publisher, so it cannot
+            // promise that the caller can recover that listing.
+            if request.include_branch_diagnostics && !request.admission_only {
+                OwnerStoresV1::ProjectSessions
+            } else {
+                OwnerStoresV1::ProjectGraph
+            }
+        }),
         ApplicationSurfaceOperation::AdminCli => {
             decode_primitive_request::<AdminCliSurfaceRequestV1>(&action, operation.mcp_tool_name())
                 .map(|request| request.owner_stores())
