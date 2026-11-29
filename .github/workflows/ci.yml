@@ -427,6 +427,42 @@ jobs:
         shell: bash
         run: bash .github/actions/setup-bazel/report_disk.sh
 
+  # Temporary paired measurement; remove before this branch is merged.
+  lexical-ngram-paired-diagnostic:
+    name: Lexical ngram paired diagnostic
+    if: >-
+      ${{ github.event_name == 'pull_request' && github.event.pull_request.draft
+        && github.head_ref == 'fix/lexical-artifact-publication'
+        && github.event.pull_request.head.repo.full_name == github.repository }}
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      CARGO_BAZEL_TIMEOUT: "3600"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - uses: ./.github/actions/setup-bazel
+        id: bazel
+        with:
+          release-download-token: ${{ github.token }}
+          cache-key: ci-linux-test-v2
+          tailscale-client-id: >-
+            ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+                && ((github.actor_id == '25274700' && vars.TS_BAZEL_CLIENT_ID)
+                    || (github.actor_id == '158243242' && vars.TS_BAZEL_BOT_CLIENT_ID)
+                    || (github.actor_id == '29139614' && vars.TS_BAZEL_RENOVATE_CLIENT_ID)) || '' }}
+
+      - name: Measure both ngram algorithms in one query unit process
+        run: >-
+          bazel test --config=ci //crates/tracedecay-query:unit_test
+          --test_filter=retrieval::lexical::projection::artifact::postings::tests::temporary_paired_document_ngram_costs
+          --test_arg=--exact --test_arg=--nocapture --test_output=all
+
   # A trusted fleet run submits the whole workspace from one hosted runner.
   # Hosted-only runs retain their shards so local CPU and disk limits do not
   # serialize the entire workspace. Both routes feed the Test Linux check.
@@ -624,7 +660,7 @@ jobs:
           retention-days: 7
 
       - name: Upload failed test diagnostics
-        if: failure() || (!cancelled() && github.head_ref == 'fix/lexical-artifact-publication')
+        if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bazel-test-logs-${{ runner.os }}-${{ matrix.shard }}

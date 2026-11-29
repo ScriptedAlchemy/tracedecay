@@ -234,16 +234,6 @@ def rust_test(name, tags = [], runfiles_env = {}, **kwargs):
         "TRACEDECAY_DATA_DIR": "/dev/null",
         "TRACEDECAY_DISABLE_GLOBAL_DB": "1",
     }
-    # Temporary hosted profiling; remove before this branch is merged.
-    if native.package_name() == "crates/tracedecay" and name == "mcp_suite":
-        env.update({
-            "TRACEDECAY_SPAN_TIMINGS": "1",
-            "RUST_LOG": "warn,tracedecay=trace",
-        })
-        test_attributes["args"] = test_attributes.get("args", []) + [
-            "context_lexical_anchor_eval_test",
-            "--nocapture",
-        ]
     # Owned resource globs can overlap a suite's explicit data declarations.
     # Normalize relative labels before deduplication, including runtime tools.
     data = depset([

@@ -380,6 +380,166 @@ mod tests {
         }
     }
 
+    // Temporary same-process diagnostic; remove before this branch is merged.
+    #[test]
+    fn temporary_paired_document_ngram_costs() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        // Exact pre-change algorithm, with the same admission and checkpoints.
+        fn original_document_ngrams(
+            bytes: &[u8],
+            control: &dyn CodeIndexExecutionControlV1,
+        ) -> Result<Vec<u32>, CodeLexicalArtifactErrorV1> {
+            let mut ngrams = super::admitted_document_ngram_scratch(bytes.len())?;
+            let mut observed = 0usize;
+            for width in 1..=bytes.len().min(3) {
+                for window in bytes.windows(width) {
+                    if observed.is_multiple_of(4_096) {
+                        super::checkpoint(control)?;
+                    }
+                    ngrams.push(super::super::super::pack_byte_ngram(window));
+                    observed = observed.checked_add(1).ok_or_else(|| {
+                        CodeLexicalArtifactErrorV1::Contract(
+                            "lexical artifact n-gram work count overflowed".to_owned(),
+                        )
+                    })?;
+                }
+            }
+            ngrams.sort_unstable();
+            ngrams.dedup();
+            Ok(ngrams)
+        }
+
+        // The three generated inputs match the MCP exact-import fixture's
+        // generator, then receive its ASCII-normalized search projection.
+        fn validator(plugin: &str, definitions: usize) -> Vec<u8> {
+            let properties = [
+                "version",
+                "requiredVersion",
+                "strictVersion",
+                "singleton",
+                "eager",
+                "shareScope",
+                "shareKey",
+                "import",
+                "local",
+                "usage",
+                "surface",
+                "patch",
+                "safety",
+                "review",
+                "summarize",
+                "locate",
+                "dependency",
+                "dependencyType",
+                "packageName",
+                "runtime",
+            ];
+            let mut source = String::from(
+                "/*\n * This file was automatically generated.\n * DO NOT MODIFY BY HAND.\n * Run `yarn special-lint-fix` to update\n */\n\"use strict\";",
+            );
+            source.push_str(&format!(
+                "export const validate={plugin}Check;export default {plugin}Check;const schema={{definitions:{{}}}};"
+            ));
+            source.push_str(&format!(
+                "function {plugin}Check(t,{{instancePath:e=\"\",parentData:n,parentDataProperty:s,rootData:o=t}}={{}}){{let r=null,a=0;"
+            ));
+            for definition in 0..definitions {
+                for (offset, property) in properties.iter().enumerate() {
+                    let ordinal = definition * properties.len() + offset;
+                    source.push_str(&format!(
+                        "if(void 0!==t.{property}){{let i=t.{property};const l=a;if(\"string\"!=typeof i){{const t={{params:{{type:\"string\"}},keyword:\"type\",instancePath:e+\"/{property}\",schemaPath:\"#/definitions/{plugin}{definition}/properties/{property}\",message:\"{property} must be a string ({ordinal})\"}};null===r?r=[t]:r.push(t);a++}}if(l===a&&i.length<1){{const t={{params:{{}},keyword:\"minLength\",instancePath:e+\"/{property}\",message:\"{property} must not be empty ({ordinal})\"}};null===r?r=[t]:r.push(t);a++}}}}"
+                    ));
+                }
+            }
+            source.push_str(&format!("return {plugin}Check.errors=r,0===a}}\n"));
+            source.make_ascii_lowercase();
+            source.into_bytes()
+        }
+
+        let binary = (0..=u8::MAX).collect::<Vec<_>>();
+        let mut varied = vec![0; 200_000];
+        let mut state = 1_u32;
+        for byte in &mut varied {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            *byte = (state >> 24) as u8;
+        }
+        let fixtures = [
+            (
+                "repeated",
+                b"repeated lowercase source and UPPERCASE boundaries\0".repeat(4_000),
+            ),
+            ("all_bytes", binary.repeat(800)),
+            (
+                "utf8",
+                "A\u{00e9}\u{1f600}B\u{00c9}c".repeat(20_000).into_bytes(),
+            ),
+            ("varied", varied),
+            (
+                "ModuleFederationPlugin",
+                validator("ModuleFederationPlugin", 60),
+            ),
+            ("ContainerPlugin", validator("ContainerPlugin", 80)),
+            ("SharePlugin", validator("SharePlugin", 100)),
+        ];
+        type Generate = fn(
+            &[u8],
+            &dyn CodeIndexExecutionControlV1,
+        ) -> Result<Vec<u32>, CodeLexicalArtifactErrorV1>;
+        for (name, bytes) in fixtures {
+            let (_, scratch_bytes) = document_ngram_scratch(bytes.len()).expect("scratch");
+            let mut expected = original_document_ngrams(&bytes, &ActiveControl).expect("old keys");
+            expected.shrink_to_fit();
+            assert_eq!(
+                document_ngrams(&bytes, &ActiveControl).expect("dense keys"),
+                expected
+            );
+            let mut old_samples = Vec::new();
+            let mut dense_samples = Vec::new();
+            for iteration in 0_usize..8 {
+                let order = if iteration.is_multiple_of(2) {
+                    [0, 1]
+                } else {
+                    [1, 0]
+                };
+                let mut elapsed = [0_u128; 2];
+                for algorithm in order {
+                    let generate: Generate = if algorithm == 0 {
+                        original_document_ngrams
+                    } else {
+                        document_ngrams
+                    };
+                    let started = Instant::now();
+                    let actual = generate(black_box(&bytes), black_box(&ActiveControl))
+                        .expect("paired n-gram generation");
+                    elapsed[algorithm] = started.elapsed().as_nanos();
+                    // Parity, retained capacity, and deallocation stay outside
+                    // the measured interval for both algorithms.
+                    assert_eq!(actual, expected);
+                    assert!(actual.capacity() * std::mem::size_of::<u32>() <= scratch_bytes);
+                }
+                old_samples.push(elapsed[0]);
+                dense_samples.push(elapsed[1]);
+                println!(
+                    "ngram_pair fixture={name} bytes={} scratch={scratch_bytes} round={iteration} first={} old_ns={} dense_ns={}",
+                    bytes.len(),
+                    order[0],
+                    elapsed[0],
+                    elapsed[1],
+                );
+            }
+            old_samples.sort_unstable();
+            dense_samples.sort_unstable();
+            println!(
+                "ngram_pair_summary fixture={name} bytes={} rounds=8 old_middle_ns={:?} dense_middle_ns={:?}",
+                bytes.len(),
+                &old_samples[3..5],
+                &dense_samples[3..5],
+            );
+        }
+    }
+
     #[test]
     fn ngram_scratch_charge_covers_real_reservations() {
         for (text_len, expected_windows, expected_capacity) in [
