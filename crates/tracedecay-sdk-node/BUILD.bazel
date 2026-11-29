@@ -28,18 +28,6 @@ rust_shared_library(
     crate_features = [],
 )
 
-cargo_build_script(
-    name = "build_script_build",
-    crate_name = "build_script_build",
-    crate_root = "build.rs",
-    srcs = ["build.rs"],
-    deps = all_crate_deps(build = True, build_proc_macro = True) + [],
-    edition = crate_edition(),
-    pkg_name = "tracedecay-sdk-node",
-    version = "0.1.0",
-    crate_features = [],
-)
-
 rust_shared_library_output(
     name = "addon_library",
     library = ":tracedecay-sdk-node",
@@ -51,6 +39,18 @@ genrule(
     outs = ["tracedecay_sdk_node.node"],
     cmd = "cp $< $@",
     cmd_ps = "Copy-Item -Path '$<' -Destination '$@'",
+)
+
+cargo_build_script(
+    name = "build_script_build",
+    crate_name = "build_script_build",
+    crate_root = "build.rs",
+    srcs = ["build.rs"],
+    deps = all_crate_deps(build = True, build_proc_macro = True) + [],
+    edition = crate_edition(),
+    pkg_name = "tracedecay-sdk-node",
+    version = "0.1.0",
+    crate_features = [],
 )
 
 filegroup(
