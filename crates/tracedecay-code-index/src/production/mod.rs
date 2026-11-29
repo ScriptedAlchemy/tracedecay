@@ -801,6 +801,10 @@ impl CodeIndexSealedPublicationV1 {
         })
     }
 
+    /// Share the authenticated metadata with the durable publication owner.
+    pub fn metadata(&self) -> &Arc<VerifiedSealedTextGenerationMetadataV1> {
+        &self.metadata
+    }
     pub fn manifest(&self) -> &CodeGenerationManifestV1 {
         self.metadata.manifest()
     }

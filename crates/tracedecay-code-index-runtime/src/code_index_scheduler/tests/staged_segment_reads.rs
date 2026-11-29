@@ -2702,6 +2702,7 @@ fn staged_evidence_pack_writer_authentication_avoids_extra_opens_and_refuses_rep
             .authenticated_segments
             .get(&path)
             .expect("the evidence pack must retain its writer's authenticated inode")
+            .metadata
             .clone();
         assert!(
             files
