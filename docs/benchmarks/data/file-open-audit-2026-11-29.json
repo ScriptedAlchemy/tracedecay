@@ -386,7 +386,7 @@
           "write_attempts": 0
         },
         {
-          "attempts": 14478,
+          "attempts": 14390,
           "directories": 8305,
           "failures": 4764,
           "family": "profile_control",
@@ -441,9 +441,9 @@
             }
           ],
           "role": "daemon",
-          "successes": 9714,
-          "unique_paths": 334,
-          "write_attempts": 1665
+          "successes": 9626,
+          "unique_paths": 318,
+          "write_attempts": 1617
         },
         {
           "attempts": 279,
@@ -778,7 +778,7 @@
           "write_attempts": 0
         },
         {
-          "attempts": 123,
+          "attempts": 211,
           "directories": 0,
           "failures": 0,
           "family": "sqlite_database",
@@ -816,26 +816,26 @@
               "path": "$PROFILE/user-sessions.db-wal"
             },
             {
-              "attempts": 4,
-              "path": "$PROFILE/global.db-shm"
+              "attempts": 8,
+              "path": "$PROFILE/global.db.tracedecay-init/schema.sqlite"
             },
             {
-              "attempts": 4,
-              "path": "$PROFILE/projects/proj_f05ae0799d864333/sessions.db-shm"
+              "attempts": 8,
+              "path": "$PROFILE/user-sessions.db.tracedecay-init/schema.sqlite"
             },
             {
-              "attempts": 4,
-              "path": "$PROFILE/projects/proj_f05ae0799d864333/tracedecay.db-shm"
+              "attempts": 8,
+              "path": "$PROFILE/projects/proj_f05ae0799d864333/sessions.db.tracedecay-init/schema.sqlite"
             },
             {
-              "attempts": 4,
-              "path": "$PROFILE/user-sessions.db-shm"
+              "attempts": 8,
+              "path": "$PROFILE/projects/proj_f05ae0799d864333/tracedecay.db.tracedecay-init/schema.sqlite"
             }
           ],
           "role": "daemon",
-          "successes": 123,
-          "unique_paths": 16,
-          "write_attempts": 52
+          "successes": 211,
+          "unique_paths": 32,
+          "write_attempts": 100
         },
         {
           "attempts": 234,
@@ -1939,15 +1939,15 @@
           "write_attempts": 0
         },
         {
-          "attempts": 137,
+          "attempts": 93,
           "directories": 39,
           "failures": 3,
           "family": "profile_control",
           "phase": "daemon_start",
           "role": "daemon",
-          "successes": 134,
-          "unique_paths": 29,
-          "write_attempts": 38
+          "successes": 90,
+          "unique_paths": 21,
+          "write_attempts": 14
         },
         {
           "attempts": 17,
@@ -1972,15 +1972,15 @@
           "write_attempts": 0
         },
         {
-          "attempts": 36,
+          "attempts": 80,
           "directories": 0,
           "failures": 0,
           "family": "sqlite_database",
           "phase": "daemon_start",
           "role": "daemon",
-          "successes": 36,
-          "unique_paths": 8,
-          "write_attempts": 12
+          "successes": 80,
+          "unique_paths": 16,
+          "write_attempts": 36
         },
         {
           "attempts": 2,
@@ -2104,15 +2104,15 @@
           "write_attempts": 0
         },
         {
-          "attempts": 5122,
+          "attempts": 5078,
           "directories": 3023,
           "failures": 1847,
           "family": "profile_control",
           "phase": "initial_publication_and_verification",
           "role": "daemon",
-          "successes": 3275,
-          "unique_paths": 255,
-          "write_attempts": 644
+          "successes": 3231,
+          "unique_paths": 247,
+          "write_attempts": 620
         },
         {
           "attempts": 29,
@@ -2181,15 +2181,15 @@
           "write_attempts": 0
         },
         {
-          "attempts": 38,
+          "attempts": 82,
           "directories": 0,
           "failures": 0,
           "family": "sqlite_database",
           "phase": "initial_publication_and_verification",
           "role": "daemon",
-          "successes": 38,
-          "unique_paths": 8,
-          "write_attempts": 13
+          "successes": 82,
+          "unique_paths": 16,
+          "write_attempts": 37
         },
         {
           "attempts": 4,
@@ -4667,7 +4667,7 @@
           "write_attempts": 0
         },
         {
-          "attempts": 13099,
+          "attempts": 13011,
           "directories": 6442,
           "failures": 3641,
           "family": "profile_control",
@@ -4722,9 +4722,9 @@
             }
           ],
           "role": "daemon",
-          "successes": 9458,
-          "unique_paths": 336,
-          "write_attempts": 2630
+          "successes": 9370,
+          "unique_paths": 320,
+          "write_attempts": 2582
         },
         {
           "attempts": 171,
@@ -5151,7 +5151,7 @@
           "write_attempts": 0
         },
         {
-          "attempts": 124,
+          "attempts": 212,
           "directories": 0,
           "failures": 0,
           "family": "sqlite_database",
@@ -5189,26 +5189,26 @@
               "path": "$PROFILE/user-sessions.db-wal"
             },
             {
-              "attempts": 4,
-              "path": "$PROFILE/global.db-shm"
+              "attempts": 8,
+              "path": "$PROFILE/global.db.tracedecay-init/schema.sqlite"
             },
             {
-              "attempts": 4,
-              "path": "$PROFILE/projects/proj_d0f8395de253c021/sessions.db-shm"
+              "attempts": 8,
+              "path": "$PROFILE/user-sessions.db.tracedecay-init/schema.sqlite"
             },
             {
-              "attempts": 4,
-              "path": "$PROFILE/projects/proj_d0f8395de253c021/tracedecay.db-shm"
+              "attempts": 8,
+              "path": "$PROFILE/projects/proj_d0f8395de253c021/sessions.db.tracedecay-init/schema.sqlite"
             },
             {
-              "attempts": 4,
-              "path": "$PROFILE/user-sessions.db-shm"
+              "attempts": 8,
+              "path": "$PROFILE/projects/proj_d0f8395de253c021/tracedecay.db.tracedecay-init/schema.sqlite"
             }
           ],
           "role": "daemon",
-          "successes": 124,
-          "unique_paths": 16,
-          "write_attempts": 52
+          "successes": 212,
+          "unique_paths": 32,
+          "write_attempts": 100
         },
         {
           "attempts": 300,
@@ -6334,15 +6334,15 @@
           "write_attempts": 0
         },
         {
-          "attempts": 135,
+          "attempts": 91,
           "directories": 37,
           "failures": 3,
           "family": "profile_control",
           "phase": "daemon_start",
           "role": "daemon",
-          "successes": 132,
-          "unique_paths": 29,
-          "write_attempts": 38
+          "successes": 88,
+          "unique_paths": 21,
+          "write_attempts": 14
         },
         {
           "attempts": 17,
@@ -6356,15 +6356,15 @@
           "write_attempts": 0
         },
         {
-          "attempts": 36,
+          "attempts": 80,
           "directories": 0,
           "failures": 0,
           "family": "sqlite_database",
           "phase": "daemon_start",
           "role": "daemon",
-          "successes": 36,
-          "unique_paths": 8,
-          "write_attempts": 12
+          "successes": 80,
+          "unique_paths": 16,
+          "write_attempts": 36
         },
         {
           "attempts": 2,
@@ -6510,15 +6510,15 @@
           "write_attempts": 0
         },
         {
-          "attempts": 4753,
+          "attempts": 4709,
           "directories": 2219,
           "failures": 1352,
           "family": "profile_control",
           "phase": "initial_publication_and_verification",
           "role": "daemon",
-          "successes": 3401,
-          "unique_paths": 261,
-          "write_attempts": 1096
+          "successes": 3357,
+          "unique_paths": 253,
+          "write_attempts": 1072
         },
         {
           "attempts": 20,
@@ -6598,15 +6598,15 @@
           "write_attempts": 0
         },
         {
-          "attempts": 40,
+          "attempts": 84,
           "directories": 0,
           "failures": 0,
           "family": "sqlite_database",
           "phase": "initial_publication_and_verification",
           "role": "daemon",
-          "successes": 40,
-          "unique_paths": 10,
-          "write_attempts": 14
+          "successes": 84,
+          "unique_paths": 18,
+          "write_attempts": 38
         },
         {
           "attempts": 4,
@@ -8827,6 +8827,546 @@
     "benchmark_script_blob_sha": "2162cbec43112bc9535e2cf1709dea17d2f58b0a",
     "checkout_base": "1a8ff5c01c5403578018a00ff728cb456d494333",
     "checkout_commit": "b336f21b29ab425653eeae424e3383fc6d834869",
+    "family_reclassification": {
+      "classifier_blob_sha": "2963ff2b966d752b9007db5ccdffe53f85c839cb",
+      "method": "Replay the recorded SQLite opens and process ancestry; require exact agreement with every affected path count in the original summaries. All operation receipts, total/phase counts, and source artifact hashes remain unchanged.",
+      "reason": "Recognize native schema.sqlite initialization databases and their WAL, SHM, and journal sidecars.",
+      "runs": {
+        "result-after": {
+          "attempts": 88,
+          "directories": 0,
+          "failures": 0,
+          "moved_from": "profile_control",
+          "moved_to": "sqlite_database",
+          "phase_paths": [
+            {
+              "attempts": 8,
+              "path": "$PROFILE/global.db.tracedecay-init/schema.sqlite",
+              "phase": "daemon_start",
+              "role": "daemon"
+            },
+            {
+              "attempts": 3,
+              "path": "$PROFILE/global.db.tracedecay-init/schema.sqlite-journal",
+              "phase": "daemon_start",
+              "role": "daemon"
+            },
+            {
+              "attempts": 4,
+              "path": "$PROFILE/global.db.tracedecay-init/schema.sqlite-shm",
+              "phase": "daemon_start",
+              "role": "daemon"
+            },
+            {
+              "attempts": 7,
+              "path": "$PROFILE/global.db.tracedecay-init/schema.sqlite-wal",
+              "phase": "daemon_start",
+              "role": "daemon"
+            },
+            {
+              "attempts": 8,
+              "path": "$PROFILE/user-sessions.db.tracedecay-init/schema.sqlite",
+              "phase": "daemon_start",
+              "role": "daemon"
+            },
+            {
+              "attempts": 3,
+              "path": "$PROFILE/user-sessions.db.tracedecay-init/schema.sqlite-journal",
+              "phase": "daemon_start",
+              "role": "daemon"
+            },
+            {
+              "attempts": 4,
+              "path": "$PROFILE/user-sessions.db.tracedecay-init/schema.sqlite-shm",
+              "phase": "daemon_start",
+              "role": "daemon"
+            },
+            {
+              "attempts": 7,
+              "path": "$PROFILE/user-sessions.db.tracedecay-init/schema.sqlite-wal",
+              "phase": "daemon_start",
+              "role": "daemon"
+            },
+            {
+              "attempts": 8,
+              "path": "$PROFILE/projects/proj_f05ae0799d864333/sessions.db.tracedecay-init/schema.sqlite",
+              "phase": "initial_publication_and_verification",
+              "role": "daemon"
+            },
+            {
+              "attempts": 3,
+              "path": "$PROFILE/projects/proj_f05ae0799d864333/sessions.db.tracedecay-init/schema.sqlite-journal",
+              "phase": "initial_publication_and_verification",
+              "role": "daemon"
+            },
+            {
+              "attempts": 4,
+              "path": "$PROFILE/projects/proj_f05ae0799d864333/sessions.db.tracedecay-init/schema.sqlite-shm",
+              "phase": "initial_publication_and_verification",
+              "role": "daemon"
+            },
+            {
+              "attempts": 7,
+              "path": "$PROFILE/projects/proj_f05ae0799d864333/sessions.db.tracedecay-init/schema.sqlite-wal",
+              "phase": "initial_publication_and_verification",
+              "role": "daemon"
+            },
+            {
+              "attempts": 8,
+              "path": "$PROFILE/projects/proj_f05ae0799d864333/tracedecay.db.tracedecay-init/schema.sqlite",
+              "phase": "initial_publication_and_verification",
+              "role": "daemon"
+            },
+            {
+              "attempts": 3,
+              "path": "$PROFILE/projects/proj_f05ae0799d864333/tracedecay.db.tracedecay-init/schema.sqlite-journal",
+              "phase": "initial_publication_and_verification",
+              "role": "daemon"
+            },
+            {
+              "attempts": 4,
+              "path": "$PROFILE/projects/proj_f05ae0799d864333/tracedecay.db.tracedecay-init/schema.sqlite-shm",
+              "phase": "initial_publication_and_verification",
+              "role": "daemon"
+            },
+            {
+              "attempts": 7,
+              "path": "$PROFILE/projects/proj_f05ae0799d864333/tracedecay.db.tracedecay-init/schema.sqlite-wal",
+              "phase": "initial_publication_and_verification",
+              "role": "daemon"
+            }
+          ],
+          "raw_trace_members": [
+            {
+              "path": "result-after/raw/trace.13417",
+              "sha256": "cf7ada1d1877272ccf18fc8bb39770626c338d78b50347fede5b1d22bcc24bbf"
+            },
+            {
+              "path": "result-after/raw/trace.13419",
+              "sha256": "cc2036545b5ca549158aa0731b24e05c152f198b6395c44f9d4de3c4fe101311"
+            },
+            {
+              "path": "result-after/raw/trace.13421",
+              "sha256": "a5d88cad764d6c7f485651de1ee99cbcbcee7d23155db4764901ff443ef39736"
+            },
+            {
+              "path": "result-after/raw/trace.13424",
+              "sha256": "636a42aace7d7b60867855267f72aa5405b27c3e67cfd9ff0cf4f8b2d3d33faf"
+            },
+            {
+              "path": "result-after/raw/trace.13425",
+              "sha256": "0e34aedc1853034a8edb9b53c24c1e48f24fe060ff8644a7bcdec872e314599a"
+            }
+          ],
+          "successes": 88,
+          "unique_paths": 16,
+          "write_attempts": 48
+        },
+        "result-before": {
+          "attempts": 88,
+          "directories": 0,
+          "failures": 0,
+          "moved_from": "profile_control",
+          "moved_to": "sqlite_database",
+          "phase_paths": [
+            {
+              "attempts": 8,
+              "path": "$PROFILE/global.db.tracedecay-init/schema.sqlite",
+              "phase": "daemon_start",
+              "role": "daemon"
+            },
+            {
+              "attempts": 3,
+              "path": "$PROFILE/global.db.tracedecay-init/schema.sqlite-journal",
+              "phase": "daemon_start",
+              "role": "daemon"
+            },
+            {
+              "attempts": 4,
+              "path": "$PROFILE/global.db.tracedecay-init/schema.sqlite-shm",
+              "phase": "daemon_start",
+              "role": "daemon"
+            },
+            {
+              "attempts": 7,
+              "path": "$PROFILE/global.db.tracedecay-init/schema.sqlite-wal",
+              "phase": "daemon_start",
+              "role": "daemon"
+            },
+            {
+              "attempts": 8,
+              "path": "$PROFILE/user-sessions.db.tracedecay-init/schema.sqlite",
+              "phase": "daemon_start",
+              "role": "daemon"
+            },
+            {
+              "attempts": 3,
+              "path": "$PROFILE/user-sessions.db.tracedecay-init/schema.sqlite-journal",
+              "phase": "daemon_start",
+              "role": "daemon"
+            },
+            {
+              "attempts": 4,
+              "path": "$PROFILE/user-sessions.db.tracedecay-init/schema.sqlite-shm",
+              "phase": "daemon_start",
+              "role": "daemon"
+            },
+            {
+              "attempts": 7,
+              "path": "$PROFILE/user-sessions.db.tracedecay-init/schema.sqlite-wal",
+              "phase": "daemon_start",
+              "role": "daemon"
+            },
+            {
+              "attempts": 8,
+              "path": "$PROFILE/projects/proj_d0f8395de253c021/sessions.db.tracedecay-init/schema.sqlite",
+              "phase": "initial_publication_and_verification",
+              "role": "daemon"
+            },
+            {
+              "attempts": 3,
+              "path": "$PROFILE/projects/proj_d0f8395de253c021/sessions.db.tracedecay-init/schema.sqlite-journal",
+              "phase": "initial_publication_and_verification",
+              "role": "daemon"
+            },
+            {
+              "attempts": 4,
+              "path": "$PROFILE/projects/proj_d0f8395de253c021/sessions.db.tracedecay-init/schema.sqlite-shm",
+              "phase": "initial_publication_and_verification",
+              "role": "daemon"
+            },
+            {
+              "attempts": 7,
+              "path": "$PROFILE/projects/proj_d0f8395de253c021/sessions.db.tracedecay-init/schema.sqlite-wal",
+              "phase": "initial_publication_and_verification",
+              "role": "daemon"
+            },
+            {
+              "attempts": 8,
+              "path": "$PROFILE/projects/proj_d0f8395de253c021/tracedecay.db.tracedecay-init/schema.sqlite",
+              "phase": "initial_publication_and_verification",
+              "role": "daemon"
+            },
+            {
+              "attempts": 3,
+              "path": "$PROFILE/projects/proj_d0f8395de253c021/tracedecay.db.tracedecay-init/schema.sqlite-journal",
+              "phase": "initial_publication_and_verification",
+              "role": "daemon"
+            },
+            {
+              "attempts": 4,
+              "path": "$PROFILE/projects/proj_d0f8395de253c021/tracedecay.db.tracedecay-init/schema.sqlite-shm",
+              "phase": "initial_publication_and_verification",
+              "role": "daemon"
+            },
+            {
+              "attempts": 7,
+              "path": "$PROFILE/projects/proj_d0f8395de253c021/tracedecay.db.tracedecay-init/schema.sqlite-wal",
+              "phase": "initial_publication_and_verification",
+              "role": "daemon"
+            }
+          ],
+          "raw_trace_members": [
+            {
+              "path": "result-before/raw/trace.6344",
+              "sha256": "53bdb3b36932e72e8953ad3af9d6f09173ce486e8a8f9c8c6ac3a37300e33d78"
+            },
+            {
+              "path": "result-before/raw/trace.6345",
+              "sha256": "b3925012cc652280922864d730c7a00c3bb66ebc220ca0dfebfd2e4460c2160d"
+            },
+            {
+              "path": "result-before/raw/trace.6348",
+              "sha256": "8f15239fd9722fa30730d78ab072785fcac74f492a00d9733babd4f01d8090ea"
+            },
+            {
+              "path": "result-before/raw/trace.6350",
+              "sha256": "5526e4495e7500199432611c4d75ab405fa27595cc3611341ecdd9a4632eb422"
+            },
+            {
+              "path": "result-before/raw/trace.6351",
+              "sha256": "71f33dff2071ce8a2788ce40bfddef49a382ee447b13b127d9da1a8c76ceb7de"
+            },
+            {
+              "path": "result-before/raw/trace.6355",
+              "sha256": "bfe159eaeb57e8669811c3a79c30931ef638789a0118062901553fb05794ccb6"
+            }
+          ],
+          "successes": 88,
+          "unique_paths": 16,
+          "write_attempts": 48
+        },
+        "result-preflight-after": {
+          "attempts": 88,
+          "directories": 0,
+          "failures": 0,
+          "moved_from": "profile_control",
+          "moved_to": "sqlite_database",
+          "phase_paths": [
+            {
+              "attempts": 8,
+              "path": "$PROFILE/global.db.tracedecay-init/schema.sqlite",
+              "phase": "daemon_start",
+              "role": "daemon"
+            },
+            {
+              "attempts": 3,
+              "path": "$PROFILE/global.db.tracedecay-init/schema.sqlite-journal",
+              "phase": "daemon_start",
+              "role": "daemon"
+            },
+            {
+              "attempts": 4,
+              "path": "$PROFILE/global.db.tracedecay-init/schema.sqlite-shm",
+              "phase": "daemon_start",
+              "role": "daemon"
+            },
+            {
+              "attempts": 7,
+              "path": "$PROFILE/global.db.tracedecay-init/schema.sqlite-wal",
+              "phase": "daemon_start",
+              "role": "daemon"
+            },
+            {
+              "attempts": 8,
+              "path": "$PROFILE/user-sessions.db.tracedecay-init/schema.sqlite",
+              "phase": "daemon_start",
+              "role": "daemon"
+            },
+            {
+              "attempts": 3,
+              "path": "$PROFILE/user-sessions.db.tracedecay-init/schema.sqlite-journal",
+              "phase": "daemon_start",
+              "role": "daemon"
+            },
+            {
+              "attempts": 4,
+              "path": "$PROFILE/user-sessions.db.tracedecay-init/schema.sqlite-shm",
+              "phase": "daemon_start",
+              "role": "daemon"
+            },
+            {
+              "attempts": 7,
+              "path": "$PROFILE/user-sessions.db.tracedecay-init/schema.sqlite-wal",
+              "phase": "daemon_start",
+              "role": "daemon"
+            },
+            {
+              "attempts": 8,
+              "path": "$PROFILE/projects/proj_c81afadd3cb547ac/sessions.db.tracedecay-init/schema.sqlite",
+              "phase": "initial_publication_and_verification",
+              "role": "daemon"
+            },
+            {
+              "attempts": 3,
+              "path": "$PROFILE/projects/proj_c81afadd3cb547ac/sessions.db.tracedecay-init/schema.sqlite-journal",
+              "phase": "initial_publication_and_verification",
+              "role": "daemon"
+            },
+            {
+              "attempts": 4,
+              "path": "$PROFILE/projects/proj_c81afadd3cb547ac/sessions.db.tracedecay-init/schema.sqlite-shm",
+              "phase": "initial_publication_and_verification",
+              "role": "daemon"
+            },
+            {
+              "attempts": 7,
+              "path": "$PROFILE/projects/proj_c81afadd3cb547ac/sessions.db.tracedecay-init/schema.sqlite-wal",
+              "phase": "initial_publication_and_verification",
+              "role": "daemon"
+            },
+            {
+              "attempts": 8,
+              "path": "$PROFILE/projects/proj_c81afadd3cb547ac/tracedecay.db.tracedecay-init/schema.sqlite",
+              "phase": "initial_publication_and_verification",
+              "role": "daemon"
+            },
+            {
+              "attempts": 3,
+              "path": "$PROFILE/projects/proj_c81afadd3cb547ac/tracedecay.db.tracedecay-init/schema.sqlite-journal",
+              "phase": "initial_publication_and_verification",
+              "role": "daemon"
+            },
+            {
+              "attempts": 4,
+              "path": "$PROFILE/projects/proj_c81afadd3cb547ac/tracedecay.db.tracedecay-init/schema.sqlite-shm",
+              "phase": "initial_publication_and_verification",
+              "role": "daemon"
+            },
+            {
+              "attempts": 7,
+              "path": "$PROFILE/projects/proj_c81afadd3cb547ac/tracedecay.db.tracedecay-init/schema.sqlite-wal",
+              "phase": "initial_publication_and_verification",
+              "role": "daemon"
+            }
+          ],
+          "raw_trace_members": [
+            {
+              "path": "result-preflight-after/raw/trace.4484",
+              "sha256": "66272a8d11088decaaf511fb0f6205045006567d62e8c7d6d4dd4a4729f79428"
+            },
+            {
+              "path": "result-preflight-after/raw/trace.4485",
+              "sha256": "d817f8eee527dc3586df7ff14eacea49e4a825e7e3470e4c47d6793809867954"
+            },
+            {
+              "path": "result-preflight-after/raw/trace.4488",
+              "sha256": "3e377bac6c6f76f4d55849140d202d355406c76ca7f19c85c1f550e3e0589838"
+            },
+            {
+              "path": "result-preflight-after/raw/trace.4490",
+              "sha256": "b37fca06d465e10e076561b0f82006e7f2e7cb57268f1bc311e0fb59009b30d2"
+            },
+            {
+              "path": "result-preflight-after/raw/trace.4491",
+              "sha256": "1fe18dd15b36e649ab995da1ea572f9cf7304fd1298b28328d0b791166adf4c1"
+            },
+            {
+              "path": "result-preflight-after/raw/trace.4506",
+              "sha256": "1719ad93ae01e30c77b4eb471390cf8a0841ca170e52c7c225183a8173998a92"
+            },
+            {
+              "path": "result-preflight-after/raw/trace.4507",
+              "sha256": "835bbbee0b152e68c002392c901d389042f5ca6554cdb0a8536bcc8c58fdab8b"
+            }
+          ],
+          "successes": 88,
+          "unique_paths": 16,
+          "write_attempts": 48
+        },
+        "result-preflight-before": {
+          "attempts": 88,
+          "directories": 0,
+          "failures": 0,
+          "moved_from": "profile_control",
+          "moved_to": "sqlite_database",
+          "phase_paths": [
+            {
+              "attempts": 8,
+              "path": "$PROFILE/global.db.tracedecay-init/schema.sqlite",
+              "phase": "daemon_start",
+              "role": "daemon"
+            },
+            {
+              "attempts": 3,
+              "path": "$PROFILE/global.db.tracedecay-init/schema.sqlite-journal",
+              "phase": "daemon_start",
+              "role": "daemon"
+            },
+            {
+              "attempts": 4,
+              "path": "$PROFILE/global.db.tracedecay-init/schema.sqlite-shm",
+              "phase": "daemon_start",
+              "role": "daemon"
+            },
+            {
+              "attempts": 7,
+              "path": "$PROFILE/global.db.tracedecay-init/schema.sqlite-wal",
+              "phase": "daemon_start",
+              "role": "daemon"
+            },
+            {
+              "attempts": 8,
+              "path": "$PROFILE/user-sessions.db.tracedecay-init/schema.sqlite",
+              "phase": "daemon_start",
+              "role": "daemon"
+            },
+            {
+              "attempts": 3,
+              "path": "$PROFILE/user-sessions.db.tracedecay-init/schema.sqlite-journal",
+              "phase": "daemon_start",
+              "role": "daemon"
+            },
+            {
+              "attempts": 4,
+              "path": "$PROFILE/user-sessions.db.tracedecay-init/schema.sqlite-shm",
+              "phase": "daemon_start",
+              "role": "daemon"
+            },
+            {
+              "attempts": 7,
+              "path": "$PROFILE/user-sessions.db.tracedecay-init/schema.sqlite-wal",
+              "phase": "daemon_start",
+              "role": "daemon"
+            },
+            {
+              "attempts": 8,
+              "path": "$PROFILE/projects/proj_ea969bc2160124ad/sessions.db.tracedecay-init/schema.sqlite",
+              "phase": "initial_publication_and_verification",
+              "role": "daemon"
+            },
+            {
+              "attempts": 3,
+              "path": "$PROFILE/projects/proj_ea969bc2160124ad/sessions.db.tracedecay-init/schema.sqlite-journal",
+              "phase": "initial_publication_and_verification",
+              "role": "daemon"
+            },
+            {
+              "attempts": 4,
+              "path": "$PROFILE/projects/proj_ea969bc2160124ad/sessions.db.tracedecay-init/schema.sqlite-shm",
+              "phase": "initial_publication_and_verification",
+              "role": "daemon"
+            },
+            {
+              "attempts": 7,
+              "path": "$PROFILE/projects/proj_ea969bc2160124ad/sessions.db.tracedecay-init/schema.sqlite-wal",
+              "phase": "initial_publication_and_verification",
+              "role": "daemon"
+            },
+            {
+              "attempts": 8,
+              "path": "$PROFILE/projects/proj_ea969bc2160124ad/tracedecay.db.tracedecay-init/schema.sqlite",
+              "phase": "initial_publication_and_verification",
+              "role": "daemon"
+            },
+            {
+              "attempts": 3,
+              "path": "$PROFILE/projects/proj_ea969bc2160124ad/tracedecay.db.tracedecay-init/schema.sqlite-journal",
+              "phase": "initial_publication_and_verification",
+              "role": "daemon"
+            },
+            {
+              "attempts": 4,
+              "path": "$PROFILE/projects/proj_ea969bc2160124ad/tracedecay.db.tracedecay-init/schema.sqlite-shm",
+              "phase": "initial_publication_and_verification",
+              "role": "daemon"
+            },
+            {
+              "attempts": 7,
+              "path": "$PROFILE/projects/proj_ea969bc2160124ad/tracedecay.db.tracedecay-init/schema.sqlite-wal",
+              "phase": "initial_publication_and_verification",
+              "role": "daemon"
+            }
+          ],
+          "raw_trace_members": [
+            {
+              "path": "result-preflight-before/raw/trace.2600",
+              "sha256": "6014f8476cac282ba84cb769190404bff4c3f41771943acf3c98b3f320280219"
+            },
+            {
+              "path": "result-preflight-before/raw/trace.2601",
+              "sha256": "c43bf2df6dd68ad4dee0bdc402dba344277638ca173b33de703bc577cd56cd36"
+            },
+            {
+              "path": "result-preflight-before/raw/trace.2603",
+              "sha256": "b3aeb32991c7fe639e44daeb91d70dcaeb21bf6af3cc37f01168e689f861b21a"
+            },
+            {
+              "path": "result-preflight-before/raw/trace.2605",
+              "sha256": "b049628c7dca79816737ab89e593c6d8715db038da6e33e2246ff58794251b5e"
+            },
+            {
+              "path": "result-preflight-before/raw/trace.2607",
+              "sha256": "0cb18a9d671787cb06c6d90f145a92b08b5c03888a3e088874f1e71a0b8caf38"
+            }
+          ],
+          "successes": 88,
+          "unique_paths": 16,
+          "write_attempts": 48
+        }
+      },
+      "source_artifact_sha256": "35a4747e5e08dfed97d6913f5612ea6900f1f1ef45379ca65d4ffb57f5c211f7"
+    },
     "full_maintenance_observation_seconds": 30,
     "hosted_accounting_tests": 28,
     "index_wait_limit_seconds": 600,
@@ -8844,7 +9384,8 @@
       "Family unique_paths are recomputed from the union of raw per-phase paths; per-phase unique counts are not added.",
       "The retained data contains all phase/family rows and the 12 most opened paths per role/family. Full path maps and raw traces remain in the named artifact.",
       "strace changes scheduling and adds overhead; these durations are not uninstrumented latency budgets.",
-      "The scheduling acknowledgement omits the source_frontiers inventory here; its count and canonical JSON SHA256 are retained separately. Full original journals remain in the hashed worker.json and raw transcript receipts. Completion uses the retained fresh LCM epochs and exact-message checks, not that inventory."
+      "The scheduling acknowledgement omits the source_frontiers inventory here; its count and canonical JSON SHA256 are retained separately. Full original journals remain in the hashed worker.json and raw transcript receipts. Completion uses the retained fresh LCM epochs and exact-message checks, not that inventory.",
+      "SQLite initialization families were reclassified from the same raw artifact after measurement. Original summary.json hashes still identify the unmodified source; corrected phase/family counts and the exact correction provenance are retained under family_reclassification."
     ],
     "pr_head": "a5b32a8a00d8381e4258e695c11e4617cfd3735c",
     "pr_number": 5033,
@@ -9246,7 +9787,7 @@
           "write_attempts": 0
         },
         {
-          "attempts": 2266,
+          "attempts": 2178,
           "directories": 576,
           "failures": 191,
           "family": "profile_control",
@@ -9301,9 +9842,9 @@
             }
           ],
           "role": "daemon",
-          "successes": 2075,
-          "unique_paths": 308,
-          "write_attempts": 646
+          "successes": 1987,
+          "unique_paths": 292,
+          "write_attempts": 598
         },
         {
           "attempts": 159,
@@ -9606,7 +10147,7 @@
           "write_attempts": 0
         },
         {
-          "attempts": 120,
+          "attempts": 208,
           "directories": 0,
           "failures": 0,
           "family": "sqlite_database",
@@ -9644,26 +10185,26 @@
               "path": "$PROFILE/user-sessions.db-wal"
             },
             {
-              "attempts": 4,
-              "path": "$PROFILE/global.db-shm"
+              "attempts": 8,
+              "path": "$PROFILE/global.db.tracedecay-init/schema.sqlite"
             },
             {
-              "attempts": 4,
-              "path": "$PROFILE/projects/proj_c81afadd3cb547ac/sessions.db-shm"
+              "attempts": 8,
+              "path": "$PROFILE/user-sessions.db.tracedecay-init/schema.sqlite"
             },
             {
-              "attempts": 4,
-              "path": "$PROFILE/projects/proj_c81afadd3cb547ac/tracedecay.db-shm"
+              "attempts": 8,
+              "path": "$PROFILE/projects/proj_c81afadd3cb547ac/sessions.db.tracedecay-init/schema.sqlite"
             },
             {
-              "attempts": 4,
-              "path": "$PROFILE/user-sessions.db-shm"
+              "attempts": 8,
+              "path": "$PROFILE/projects/proj_c81afadd3cb547ac/tracedecay.db.tracedecay-init/schema.sqlite"
             }
           ],
           "role": "daemon",
-          "successes": 120,
-          "unique_paths": 16,
-          "write_attempts": 50
+          "successes": 208,
+          "unique_paths": 32,
+          "write_attempts": 98
         },
         {
           "attempts": 222,
@@ -10858,15 +11399,15 @@
           "write_attempts": 0
         },
         {
-          "attempts": 137,
+          "attempts": 93,
           "directories": 39,
           "failures": 3,
           "family": "profile_control",
           "phase": "daemon_start",
           "role": "daemon",
-          "successes": 134,
-          "unique_paths": 29,
-          "write_attempts": 38
+          "successes": 90,
+          "unique_paths": 21,
+          "write_attempts": 14
         },
         {
           "attempts": 17,
@@ -10891,15 +11432,15 @@
           "write_attempts": 0
         },
         {
-          "attempts": 36,
+          "attempts": 80,
           "directories": 0,
           "failures": 0,
           "family": "sqlite_database",
           "phase": "daemon_start",
           "role": "daemon",
-          "successes": 36,
-          "unique_paths": 8,
-          "write_attempts": 12
+          "successes": 80,
+          "unique_paths": 16,
+          "write_attempts": 36
         },
         {
           "attempts": 2,
@@ -11023,15 +11564,15 @@
           "write_attempts": 0
         },
         {
-          "attempts": 615,
+          "attempts": 571,
           "directories": 164,
           "failures": 96,
           "family": "profile_control",
           "phase": "initial_publication_and_verification",
           "role": "daemon",
-          "successes": 519,
-          "unique_paths": 234,
-          "write_attempts": 221
+          "successes": 475,
+          "unique_paths": 226,
+          "write_attempts": 197
         },
         {
           "attempts": 5,
@@ -11100,15 +11641,15 @@
           "write_attempts": 0
         },
         {
-          "attempts": 38,
+          "attempts": 82,
           "directories": 0,
           "failures": 0,
           "family": "sqlite_database",
           "phase": "initial_publication_and_verification",
           "role": "daemon",
-          "successes": 38,
-          "unique_paths": 8,
-          "write_attempts": 13
+          "successes": 82,
+          "unique_paths": 16,
+          "write_attempts": 37
         },
         {
           "attempts": 1,
@@ -13339,7 +13880,7 @@
           "write_attempts": 0
         },
         {
-          "attempts": 2401,
+          "attempts": 2313,
           "directories": 582,
           "failures": 202,
           "family": "profile_control",
@@ -13394,9 +13935,9 @@
             }
           ],
           "role": "daemon",
-          "successes": 2199,
-          "unique_paths": 310,
-          "write_attempts": 678
+          "successes": 2111,
+          "unique_paths": 294,
+          "write_attempts": 630
         },
         {
           "attempts": 86,
@@ -13759,7 +14300,7 @@
           "write_attempts": 0
         },
         {
-          "attempts": 120,
+          "attempts": 208,
           "directories": 0,
           "failures": 0,
           "family": "sqlite_database",
@@ -13797,26 +14338,26 @@
               "path": "$PROFILE/user-sessions.db-wal"
             },
             {
-              "attempts": 4,
-              "path": "$PROFILE/global.db-shm"
+              "attempts": 8,
+              "path": "$PROFILE/global.db.tracedecay-init/schema.sqlite"
             },
             {
-              "attempts": 4,
-              "path": "$PROFILE/projects/proj_ea969bc2160124ad/sessions.db-shm"
+              "attempts": 8,
+              "path": "$PROFILE/user-sessions.db.tracedecay-init/schema.sqlite"
             },
             {
-              "attempts": 4,
-              "path": "$PROFILE/projects/proj_ea969bc2160124ad/tracedecay.db-shm"
+              "attempts": 8,
+              "path": "$PROFILE/projects/proj_ea969bc2160124ad/sessions.db.tracedecay-init/schema.sqlite"
             },
             {
-              "attempts": 4,
-              "path": "$PROFILE/user-sessions.db-shm"
+              "attempts": 8,
+              "path": "$PROFILE/projects/proj_ea969bc2160124ad/tracedecay.db.tracedecay-init/schema.sqlite"
             }
           ],
           "role": "daemon",
-          "successes": 120,
-          "unique_paths": 16,
-          "write_attempts": 50
+          "successes": 208,
+          "unique_paths": 32,
+          "write_attempts": 98
         },
         {
           "attempts": 283,
@@ -15011,15 +15552,15 @@
           "write_attempts": 0
         },
         {
-          "attempts": 135,
+          "attempts": 91,
           "directories": 37,
           "failures": 3,
           "family": "profile_control",
           "phase": "daemon_start",
           "role": "daemon",
-          "successes": 132,
-          "unique_paths": 29,
-          "write_attempts": 38
+          "successes": 88,
+          "unique_paths": 21,
+          "write_attempts": 14
         },
         {
           "attempts": 17,
@@ -15033,15 +15574,15 @@
           "write_attempts": 0
         },
         {
-          "attempts": 36,
+          "attempts": 80,
           "directories": 0,
           "failures": 0,
           "family": "sqlite_database",
           "phase": "daemon_start",
           "role": "daemon",
-          "successes": 36,
-          "unique_paths": 8,
-          "write_attempts": 12
+          "successes": 80,
+          "unique_paths": 16,
+          "write_attempts": 36
         },
         {
           "attempts": 2,
@@ -15165,15 +15706,15 @@
           "write_attempts": 0
         },
         {
-          "attempts": 668,
+          "attempts": 624,
           "directories": 170,
           "failures": 100,
           "family": "profile_control",
           "phase": "initial_publication_and_verification",
           "role": "daemon",
-          "successes": 568,
-          "unique_paths": 239,
-          "write_attempts": 230
+          "successes": 524,
+          "unique_paths": 231,
+          "write_attempts": 206
         },
         {
           "attempts": 5,
@@ -15253,15 +15794,15 @@
           "write_attempts": 0
         },
         {
-          "attempts": 38,
+          "attempts": 82,
           "directories": 0,
           "failures": 0,
           "family": "sqlite_database",
           "phase": "initial_publication_and_verification",
           "role": "daemon",
-          "successes": 38,
-          "unique_paths": 8,
-          "write_attempts": 13
+          "successes": 82,
+          "unique_paths": 16,
+          "write_attempts": 37
         },
         {
           "attempts": 1,

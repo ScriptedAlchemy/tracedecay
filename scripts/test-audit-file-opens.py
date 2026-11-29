@@ -644,6 +644,24 @@ class OpenAuditTests(unittest.TestCase):
                          "source", "storage-looking source names are still source inputs")
         self.assertEqual(AUDIT.family("/private/repo/fixture.db", "O_RDONLY", self.roots), "source")
 
+    def test_native_sqlite_initialization_family_keeps_database_accounting(self):
+        self.trace(10, '9.000000 execve("/bin/td", ["/bin/td", "daemon", "run"], 0x0) = 0\n'
+                   '10.100000 openat(AT_FDCWD</private>, "profile/global.db.tracedecay-init/schema.sqlite", O_RDWR|O_CREAT, 0600) = 3\n'
+                   '10.200000 openat(AT_FDCWD</private>, "profile/global.db.tracedecay-init/schema.sqlite-wal", O_RDWR|O_CREAT, 0600) = 4\n'
+                   '10.300000 openat(AT_FDCWD</private>, "profile/global.db.tracedecay-init/schema.sqlite-shm", O_RDWR|O_CREAT, 0600) = 5\n'
+                   '10.400000 openat(AT_FDCWD</private>, "profile/global.db.tracedecay-init/schema.sqlite-journal", O_RDONLY) = -1 ENOENT (No such file or directory)\n')
+        result = AUDIT.summarize(self.root, self.phases, self.roots, "/bin/td")
+        self.assertEqual(len(result["rows"]), 1)
+        row = result["rows"][0]
+        self.assertEqual(row["family"], "sqlite_database")
+        self.assertEqual(row["attempts"], 4)
+        self.assertEqual(row["successes"], 3)
+        self.assertEqual(row["failures"], 1)
+        self.assertEqual(row["write_attempts"], 3)
+        self.assertEqual(row["unique_paths"], 4)
+        self.assertEqual(AUDIT.family("/private/repo/fixture.sqlite", "O_RDONLY", self.roots),
+                         "source", "a source fixture is not a runtime database")
+
     @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("strace"),
                          "real ancestry control requires Linux strace")
     def test_real_strace_counts_thread_opens_and_excludes_exec_helper(self):

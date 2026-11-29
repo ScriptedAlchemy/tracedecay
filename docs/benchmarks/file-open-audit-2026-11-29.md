@@ -22,6 +22,14 @@ underlying benchmark are byte-identical between that checkout and the PR head.
 Later manual-dispatch cleanup `ffef355de0cf972e9910ae5729120a903aa0b8b5`
 was not a new measurement.
 
+A subsequent classifier correction includes native initialization databases
+named `schema.sqlite` and their WAL, SHM, and journal sidecars. Replaying the
+same immutable raw traces moved 88 successful daemon opens per run from profile
+controls to SQLite databases; 48 of those opens carried write flags. Every
+affected phase/path count matches the original summary. The tables and JSON
+below include that correction. No binary or scenario was rerun, and total
+opens, phase totals, failures, and operation receipts are unchanged.
+
 | Input | beta104 | beta115 |
 | --- | --- | --- |
 | Release | `v1.0.0-beta.104` | `v1.0.0-beta.115` |
@@ -123,7 +131,7 @@ one implementation change from this trace alone.
 | --- | ---: | ---: |
 | Process and cgroup metadata | 3,012,549 | 3,974,262 |
 | Git files | 22,227 | 25,784 |
-| Profile controls | 13,099 | 14,478 |
+| Profile controls | 13,011 | 14,390 |
 | Source files | 10,980 | 10,818 |
 | Sealed source payloads | 7,073 | 23 |
 | Sealed graph payloads | 24 | 24 |
@@ -132,7 +140,7 @@ one implementation change from this trace alone.
 | Text artifacts | 43 | 45 |
 | Provider transcript files | 1,985 | 1,926 |
 | Provider metadata | 171 | 279 |
-| SQLite databases and sidecars | 124 | 123 |
+| SQLite databases and sidecars | 212 | 211 |
 | SQLite TEMP | 300 | 234 |
 | Flat response-handle files | 6,603 | 0 |
 | Other runtime paths | 2,068 | 2,108 |
@@ -220,6 +228,10 @@ The large scheduling source-frontier inventories are represented by their
 counts and canonical JSON hashes; they are not the completion fence. Raw,
 unmodified journals remain in the artifact. Source `summary.json`,
 `worker.json`, and `samples.jsonl` hashes bind the extract to those files.
+The `family_reclassification` record identifies the corrected classifier blob,
+the unchanged artifact, hashes of the affected raw trace members, and all
+reclassified phase/path counts. The original `summary.json` hashes identify the
+source summaries before that correction, rather than rewritten artifacts.
 
 The [raw artifact](https://github.com/ScriptedAlchemy/tracedecay/actions/runs/46311084058/artifacts/15331703034)
 contains the complete per-thread traces, path maps, stdout/stderr receipts, and

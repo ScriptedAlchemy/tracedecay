@@ -214,7 +214,8 @@ def family(path: str, flags: str, roots: dict[str, str]) -> str:
         # e.g. tracedecay.sealed/<generation>/generation.grafeo.
         if any(part.endswith(".sealed") for part in Path(path).parts):
             return "sealed_graph_payload" if name.endswith(".grafeo") else "sealed_graph_control"
-        if name.endswith((".db", ".db-wal", ".db-shm", ".db-journal")):
+        if name.endswith((".db", ".db-wal", ".db-shm", ".db-journal",
+                          ".sqlite", ".sqlite-wal", ".sqlite-shm", ".sqlite-journal")):
             return "sqlite_database"
         if name.endswith(".grafeo"):
             return "live_graph"
