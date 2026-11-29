@@ -282,8 +282,8 @@ impl FormattedTracingCapture {
         Self::start_with_output(false)
     }
 
-    /// Also writes each line to stderr so a terminated measurement retains
-    /// the events emitted before its deadline.
+    /// Also writes events and span-close timings to stderr so a terminated
+    /// measurement retains the work observed before its deadline.
     #[must_use]
     pub fn start_with_stderr() -> Self {
         Self::start_with_output(true)
@@ -299,6 +299,7 @@ impl FormattedTracingCapture {
             set_tracing_capture(
                 subscriber
                     .with_timer(tracing_subscriber::fmt::time::uptime())
+                    .with_span_events(tracing_subscriber::fmt::format::FmtSpan::CLOSE)
                     .finish(),
             )
         } else {

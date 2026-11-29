@@ -3668,12 +3668,33 @@ async fn branch_list_reads_profile_sharded_branch_meta() {
     drop(runtime);
 
     let _daemon = crate::common::spawn_tracedecay_daemon(home.path());
+    // Compact status can succeed before retained owners publish. Request full
+    // diagnostics through the tool's bounded warm-up path before expanding them.
+    let warm_deadline = Instant::now() + cli_timeout();
     let mut warm = tracedecay_command_without_daemon(home.path(), project.path());
-    warm.args(["status", "--json"]);
-    let warm_output = run_with_timeout(warm, cli_timeout());
+    warm.args([
+        "tool",
+        "tracedecay_status",
+        "--args",
+        r#"{"include_branch_diagnostics":true,"include_storage_health":false,"include_session_ingest":false,"include_staleness":false}"#,
+        "--json",
+    ])
+    .env(
+        tracedecay_daemon_protocol::TOOL_REQUEST_DEADLINE_ENV,
+        warm_deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis()
+            .to_string(),
+    );
+    let warm_output = run_with_timeout(
+        warm,
+        warm_deadline.saturating_duration_since(Instant::now()),
+    );
     assert!(
         warm_output.status.success(),
-        "fixture project should mount before branch metadata expands"
+        "fixture project should settle before branch metadata expands\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&warm_output.stdout),
+        String::from_utf8_lossy(&warm_output.stderr)
     );
 
     let tracked_branches = (0..300)
@@ -3801,7 +3822,8 @@ fn branch_add_admits_background_publication_and_remove_retires_its_exact_artifac
     git(&project_root, &["checkout", "-b", "feature/new"]);
     let project_id = default_profile_project_id(&project_root);
     let shard_root = profile_sharded_data_root(&profile_root(home.path()), &project_id);
-    let daemon = crate::common::spawn_tracedecay_daemon(home.path());
+    let daemon_log = home.path().join("branch-add-daemon.log");
+    let daemon = crate::common::spawn_tracedecay_daemon_logged(home.path(), &daemon_log, |_| {});
     let mut command = tracedecay_command_without_daemon(home.path(), &project_root);
     command.args(["branch", "add", "feature/new"]);
     let output = run_with_timeout(command, cli_timeout());
@@ -3864,7 +3886,8 @@ fn branch_add_admits_background_publication_and_remove_retires_its_exact_artifac
         }
         assert!(
             started.elapsed() < Duration::from_secs(30),
-            "background branch publication did not seal exact provenance"
+            "background branch publication did not seal exact provenance\ndaemon:\n{}",
+            std::fs::read_to_string(&daemon_log).expect("read isolated daemon log")
         );
         std::thread::sleep(Duration::from_millis(100));
     };

@@ -7,6 +7,10 @@ use super::{ARTIFACT_DOCUMENT_SCRATCH_LIMIT_BYTES, CodeLexicalArtifactErrorV1, c
 pub(super) const NGRAM_NORMALIZED: i64 = 0;
 pub(super) const NGRAM_RAW_OVERRIDE: i64 = 1;
 
+const NGRAM_DOMAIN_SIZES: [usize; 3] = [1 << 8, 1 << 16, 1 << 24];
+const NGRAM_BITMAP_WORDS: usize =
+    (NGRAM_DOMAIN_SIZES[0] + NGRAM_DOMAIN_SIZES[1] + NGRAM_DOMAIN_SIZES[2]) / u32::BITS as usize;
+
 /// A conservative pre-dedup n-gram scratch reservation for one document. The
 /// calculation is arithmetic-only so a page can be refused before any n-gram
 /// scratch allocation is attempted.
@@ -91,6 +95,21 @@ pub(super) fn document_ngrams(
     control: &dyn CodeIndexExecutionControlV1,
 ) -> Result<Vec<u32>, CodeLexicalArtifactErrorV1> {
     let mut ngrams = admitted_document_ngram_scratch(bytes.len())?;
+    // A large document repeats many windows. The finite byte domains can
+    // deduplicate them while scanning, without sorting the full population.
+    // Both the bitmap and its worst-case unique output must fit the existing
+    // scratch reservation; shorter documents keep the sparse sort below.
+    let bitmap_and_output = NGRAM_DOMAIN_SIZES.iter().enumerate().try_fold(
+        NGRAM_BITMAP_WORDS,
+        |slots, (offset, domain)| {
+            slots.checked_add(bytes.len().saturating_sub(offset).min(*domain))
+        },
+    );
+    if let Some(slots) = bitmap_and_output.filter(|slots| *slots <= ngrams.capacity()) {
+        checkpoint(control)?;
+        ngrams.resize(slots, 0);
+        return dense_document_ngrams(bytes, ngrams, control);
+    }
     let mut observed = 0usize;
     for width in 1..=bytes.len().min(3) {
         for window in bytes.windows(width) {
@@ -108,6 +127,64 @@ pub(super) fn document_ngrams(
     ngrams.sort_unstable();
     ngrams.dedup();
     Ok(ngrams)
+}
+
+/// The bitmap and output are disjoint regions of one admitted allocation.
+/// Enumerating set bits in domain order preserves the canonical numeric key
+/// order. Output writes are bounded by the preflighted unique-key maximum;
+/// no insertion can grow the vector.
+fn dense_document_ngrams(
+    bytes: &[u8],
+    mut scratch: Vec<u32>,
+    control: &dyn CodeIndexExecutionControlV1,
+) -> Result<Vec<u32>, CodeLexicalArtifactErrorV1> {
+    let (bitmap, output) = scratch.split_at_mut(NGRAM_BITMAP_WORDS);
+    let mut domain_start = 0;
+    let mut observed = 0usize;
+    for (offset, domain) in NGRAM_DOMAIN_SIZES.iter().enumerate() {
+        for window in bytes.windows(offset + 1) {
+            if observed.is_multiple_of(4_096) {
+                checkpoint(control)?;
+            }
+            let value = (super::super::pack_byte_ngram(window) & 0x00ff_ffff) as usize;
+            bitmap[domain_start + value / u32::BITS as usize] |= 1 << (value % u32::BITS as usize);
+            observed += 1;
+        }
+        domain_start += domain / u32::BITS as usize;
+    }
+
+    let mut output = output.iter_mut();
+    let mut written = 0;
+    domain_start = 0;
+    for (offset, domain) in NGRAM_DOMAIN_SIZES.iter().enumerate() {
+        let domain_words = domain / u32::BITS as usize;
+        for (index, word) in bitmap[domain_start..domain_start + domain_words]
+            .iter()
+            .enumerate()
+        {
+            // At most 4,096 keys lie in 128 words, including dense binary
+            // input; empty bitmap runs also observe cancellation promptly.
+            if index.is_multiple_of(128) {
+                checkpoint(control)?;
+            }
+            let mut remaining = *word;
+            while remaining != 0 {
+                let key = ((offset as u32 + 1) << 24)
+                    | (index as u32 * u32::BITS + remaining.trailing_zeros());
+                *output.next().ok_or_else(|| {
+                    CodeLexicalArtifactErrorV1::Unreserved(
+                        "lexical n-gram bitmap exceeded its admitted output capacity".to_owned(),
+                    )
+                })? = key;
+                written += 1;
+                remaining &= remaining - 1;
+            }
+        }
+        domain_start += domain_words;
+    }
+    scratch.copy_within(NGRAM_BITMAP_WORDS..NGRAM_BITMAP_WORDS + written, 0);
+    scratch.truncate(written);
+    Ok(scratch)
 }
 
 /// Only windows touching an ASCII uppercase byte need a raw override.
@@ -175,6 +252,7 @@ pub(super) fn raw_override_query_ngrams(bytes: &[u8]) -> Option<Vec<(i64, u32)>>
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use tracedecay_code_index::production::{CodeIndexExecutionControlV1, CodeIndexInterruptionV1};
@@ -222,11 +300,14 @@ mod tests {
         }
     }
 
-    struct CancelOnSecondCheck(AtomicUsize);
+    struct CancelAfterChecks {
+        permitted: usize,
+        observed: AtomicUsize,
+    }
 
-    impl CodeIndexExecutionControlV1 for CancelOnSecondCheck {
+    impl CodeIndexExecutionControlV1 for CancelAfterChecks {
         fn is_cancelled(&self) -> bool {
-            self.0.fetch_add(1, Ordering::Relaxed) >= 1
+            self.observed.fetch_add(1, Ordering::Relaxed) >= self.permitted
         }
 
         fn is_deadline_exceeded(&self) -> bool {
@@ -236,13 +317,67 @@ mod tests {
 
     #[test]
     fn raw_override_scans_observe_cancellation_without_matching_windows() {
-        let control = CancelOnSecondCheck(AtomicUsize::new(0));
+        let control = CancelAfterChecks {
+            permitted: 1,
+            observed: AtomicUsize::new(0),
+        };
         assert!(matches!(
             raw_override_document_ngrams(&vec![b'a'; 8_192], &control),
             Err(CodeLexicalArtifactErrorV1::Interrupted(
                 CodeIndexInterruptionV1::Cancelled
             ))
         ));
+    }
+
+    #[test]
+    fn large_document_ngrams_preserve_every_byte_window_within_scratch() {
+        let binary = (0..=u8::MAX).collect::<Vec<_>>();
+        let mut varied = vec![0; 200_000];
+        let mut state = 1_u32;
+        for byte in &mut varied {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            *byte = (state >> 24) as u8;
+        }
+        for bytes in [
+            b"repeated lowercase source and UPPERCASE boundaries\0".repeat(4_000),
+            binary.repeat(800),
+            "A\u{00e9}\u{1f600}B\u{00c9}c".repeat(20_000).into_bytes(),
+            varied,
+        ] {
+            let expected = (1..=3)
+                .flat_map(|width| {
+                    bytes
+                        .windows(width)
+                        .map(super::super::super::pack_byte_ngram)
+                })
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>();
+            let actual = document_ngrams(&bytes, &ActiveControl).expect("bounded byte windows");
+            assert_eq!(actual, expected);
+            let (_, scratch_bytes) = document_ngram_scratch(bytes.len()).expect("scratch charge");
+            assert!(actual.capacity() * std::mem::size_of::<u32>() <= scratch_bytes);
+        }
+    }
+
+    #[test]
+    fn large_document_ngrams_observe_cancellation() {
+        let bytes = vec![b'a'; 200_000];
+        let (windows, _) = document_ngram_scratch(bytes.len()).expect("scratch charge");
+        // Refuse both during input scanning and after every input window has
+        // been admitted, while the sparse result traverses the dense domain.
+        for permitted in [2, 1 + windows.div_ceil(4_096)] {
+            let control = CancelAfterChecks {
+                permitted,
+                observed: AtomicUsize::new(0),
+            };
+            assert!(matches!(
+                document_ngrams(&bytes, &control),
+                Err(CodeLexicalArtifactErrorV1::Interrupted(
+                    CodeIndexInterruptionV1::Cancelled
+                ))
+            ));
+        }
     }
 
     #[test]
