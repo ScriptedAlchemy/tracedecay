@@ -1,7 +1,7 @@
 #[cfg(any(test, feature = "test-transport"))]
 use super::super::production_harness::ProductionProjectCompositionHarnessV1;
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,10 +18,25 @@ use crate::daemon::maintenance::project_store_maintenance_lease;
 use crate::test_support::git::git;
 use tracedecay_code_index_retention::code_index_generations::{
     CodeGenerationRetentionErrorV1, MAX_CODE_GENERATION_RETENTION_BATCH_V1,
-    code_generation_segments_root, prepare_next_code_generation_retention_cancellable,
+    code_generation_segments_root, code_text_artifacts_root,
+    prepare_next_code_generation_retention_cancellable,
 };
 use tracedecay_maintenance::tick::{MaintenanceContinuation, MaintenanceTickOutcome};
 use tracedecay_runtime_core::path_safety::canonical_existing_identity;
+
+fn sealed_generation_directories(root: &Path) -> BTreeSet<PathBuf> {
+    std::fs::read_dir(root)
+        .expect("sealed graph root")
+        .map(|entry| entry.expect("sealed graph entry"))
+        .filter(|entry| entry.file_type().expect("sealed entry kind").is_dir())
+        .filter(|entry| {
+            entry.file_name().to_str().is_some_and(|name| {
+                name.len() == 64 && name.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+        })
+        .map(|entry| entry.path())
+        .collect()
+}
 
 fn initialize_git_project(root: &Path) {
     git(root, &["init", "-q", "-b", "main"]);
@@ -298,8 +313,8 @@ async fn mounted_code_generation_retention_continues_capped_segment_reclamation(
     harness.shutdown().await;
 }
 
-/// The scheduled maintenance path must preserve a real mounted reader's old
-/// sealed graph, then reclaim it after that reader releases its admission.
+/// Mounted retention isolates unsafe unreferenced artifacts, preserves a live
+/// reader, and converges physical sealed storage after the reader releases.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mounted_retention_preserves_a_reader_then_reclaims_its_sealed_generation() {
     let isolation = TempDir::new().expect("isolated production composition");
@@ -371,9 +386,94 @@ async fn mounted_retention_preserves_a_reader_then_reclaims_its_sealed_generatio
         .expect("the reader's exact sealed generation exists");
 
     let mut latest = first.clone();
-    for revision in 1..=4 {
-        latest = publish_code_edit(schedulers, &canonical_root, &latest, revision).await;
-    }
+    let mut published_graphs = BTreeSet::from([graph_generation.as_str().to_owned()]);
+    let intermediate_readers = tokio::time::timeout(Duration::from_mins(1), async {
+        let mut readers = Vec::new();
+        for revision in 1..=4 {
+            latest = publish_code_edit(schedulers, &canonical_root, &latest, revision).await;
+            // Source publication precedes the native graph. Admit each exact
+            // graph before editing again so successors cannot be coalesced.
+            let store = loop {
+                if let Some(serving) = schedulers.latest_text_serving_for_scope(&scope).await
+                    && let Ok(store) = serving.interactive_graph_store()
+                    && store.generation() == &latest
+                    && store.interactive_catalog_has_completed_a_warm()
+                {
+                    break store;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            };
+            let admission = store
+                .await_rewarm_and_retain_for(
+                    Duration::from_secs(5),
+                    CodeGraphReadinessRequirement::Catalog,
+                )
+                .expect("retain each materialized graph");
+            readers.push(
+                store
+                    .interactive_reader_with_cancellation(&latest, Arc::new(NeverCancelled))
+                    .expect("retain each exact generation through the physical census"),
+            );
+            drop(admission);
+            published_graphs.insert(
+                code_graph_generation_id(
+                    &latest,
+                    &GraphProjectorRevision::try_from(CODE_GRAPH_PROJECTOR_REVISION.to_owned())
+                        .expect("projector revision"),
+                )
+                .expect("materialized graph generation")
+                .as_str()
+                .to_owned(),
+            );
+        }
+        readers
+    })
+    .await
+    .expect("five exact native graph publications materialize");
+    assert_eq!(published_graphs.len(), 5);
+    let materialized = sealed_generation_directories(&sealed_root);
+    let physical_graphs = materialized
+        .iter()
+        .map(|path| {
+            let receipt: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(path.join("sealed.json")).expect("materialized sealed receipt"),
+            )
+            .expect("materialized sealed receipt JSON");
+            receipt["generation"]
+                .as_str()
+                .expect("sealed generation identity")
+                .to_owned()
+        })
+        .collect::<BTreeSet<_>>();
+    assert!(
+        published_graphs.is_subset(&physical_graphs),
+        "all five admitted generations must physically exist before retention: {physical_graphs:?}"
+    );
+    // Keep only the first reader across maintenance. The latest graph remains
+    // pinned by its production serving owner.
+    drop(intermediate_readers);
+
+    let code_store_root =
+        tracedecay_code_index_runtime::code_index_scheduler::scoped_code_index_store_root(
+            &graph.store_layout().data_root.join("code-index-v1"),
+            &canonical_root,
+        );
+    let artifact_root = code_text_artifacts_root(&code_store_root);
+    std::fs::create_dir_all(&artifact_root).expect("shared text artifact root");
+    let corrupt_bytes = b"unreferenced bytes with the wrong content address";
+    let corrupt_artifact = artifact_root.join(format!(
+        "text-artifact-{}.bin",
+        sha256_hex(b"different artifact contents")
+    ));
+    std::fs::write(&corrupt_artifact, corrupt_bytes).expect("corrupt unreferenced artifact");
+    let unknown_artifact = artifact_root.join("unrecognized-artifact.bin");
+    let unknown_bytes = b"unknown bytes must not authorize deletion";
+    std::fs::write(&unknown_artifact, unknown_bytes).expect("unknown artifact");
+    let orphan_bytes = b"verified independent unreferenced artifact";
+    let orphan_artifact =
+        artifact_root.join(format!("text-artifact-{}.bin", sha256_hex(orphan_bytes)));
+    std::fs::write(&orphan_artifact, orphan_bytes).expect("verified orphan artifact");
+
     let observations = resources.store_administration.store_telemetry_sampling();
     let cancellation = tracedecay_runtime_core::cancellation::CancellationToken::new();
     let lease = project_store_maintenance_lease(graph.as_ref());
@@ -414,9 +514,9 @@ async fn mounted_retention_preserves_a_reader_then_reclaims_its_sealed_generatio
     );
 
     drop(reader);
-    tokio::time::timeout(Duration::from_mins(1), async {
-        while first_directory.exists() {
-            tracedecay_maintenance::generation::run_project_generation_maintenance(
+    let (retained, latest_store) = tokio::time::timeout(Duration::from_mins(1), async {
+        loop {
+            let outcome = tracedecay_maintenance::generation::run_project_generation_maintenance(
                 &lease,
                 schedulers,
                 &observations,
@@ -425,17 +525,73 @@ async fn mounted_retention_preserves_a_reader_then_reclaims_its_sealed_generatio
                 None,
             )
             .await;
-            if first_directory.exists() {
-                tokio::time::sleep(Duration::from_millis(50)).await;
+            let retained = sealed_generation_directories(&sealed_root);
+            if outcome.is_complete()
+                && !first_directory.exists()
+                && (1..=2).contains(&retained.len())
+                && !orphan_artifact.exists()
+                && let Some(serving) = schedulers.latest_text_serving_for_scope(&scope).await
+                && let Ok(store) = serving.interactive_graph_store()
+                && store.generation() == &latest
+            {
+                return (retained, store);
             }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
     })
     .await
-    .expect("maintenance reclaims the sealed graph after its last reader releases");
+    .expect("retention converges to the live sealed graph and at most one previous generation");
+    assert!(
+        !retained.contains(&first_directory),
+        "the released reader must not leave its old sealed generation behind"
+    );
+    assert_eq!(
+        std::fs::read(&corrupt_artifact).expect("unsafe artifact is preserved"),
+        corrupt_bytes
+    );
+    assert_eq!(
+        std::fs::read(&unknown_artifact).expect("unknown artifact is preserved"),
+        unknown_bytes
+    );
+    let latest_graph_generation = code_graph_generation_id(
+        &latest,
+        &GraphProjectorRevision::try_from(CODE_GRAPH_PROJECTOR_REVISION.to_owned())
+            .expect("projector revision"),
+    )
+    .expect("latest graph generation");
+    assert!(
+        retained.iter().any(|path| {
+            let receipt: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(path.join("sealed.json")).expect("retained sealed receipt"),
+            )
+            .expect("retained sealed receipt JSON");
+            receipt["generation"].as_str() == Some(latest_graph_generation.as_str())
+        }),
+        "the surviving physical artifacts must include the exact latest graph"
+    );
+    let latest_admission = latest_store
+        .await_rewarm_and_retain_for(
+            Duration::from_secs(5),
+            CodeGraphReadinessRequirement::Catalog,
+        )
+        .expect("read the live graph after collection");
+    let latest_reader = latest_store
+        .interactive_reader_with_cancellation(&latest, Arc::new(NeverCancelled))
+        .expect("admit the exact latest generation");
+    assert_eq!(
+        latest_reader
+            .resolve_simple_name("retained", Some("function"), 10, Arc::new(NeverCancelled))
+            .expect("the surviving generation still serves")
+            .len(),
+        1
+    );
     assert_eq!(
         schedulers.latest_generation_id(&canonical_root).await,
         Some(latest)
     );
+    drop(latest_reader);
+    drop(latest_admission);
+    drop(latest_store);
     drop(lease);
     drop(graph);
     harness.shutdown().await;
