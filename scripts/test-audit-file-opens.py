@@ -134,6 +134,15 @@ class OpenAuditTests(unittest.TestCase):
         self.assertEqual(AUDIT.family("/private/profile/.sealed/abc/generation.grafeo",
                                       "O_RDONLY", self.roots), "sealed_graph_payload")
         self.assertEqual(AUDIT.family("/private/repo/src/lib.rs", "O_RDONLY", self.roots), "source")
+        self.assertEqual(AUDIT.family(
+            "/private/profile/projects/p/tracedecay.sealed/abc/generation.grafeo",
+            "O_RDONLY", self.roots), "sealed_graph_payload")
+        self.assertEqual(AUDIT.family(
+            "/private/profile/projects/p/tracedecay.sealed/abc/sealed.json",
+            "O_RDONLY", self.roots), "sealed_graph_control")
+        self.assertEqual(AUDIT.family("/private/repo/segment-fixture.json", "O_RDONLY", self.roots),
+                         "source", "storage-looking source names are still source inputs")
+        self.assertEqual(AUDIT.family("/private/repo/fixture.db", "O_RDONLY", self.roots), "source")
 
     @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("strace"),
                          "real ancestry control requires Linux strace")

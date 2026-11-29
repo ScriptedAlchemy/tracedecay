@@ -195,34 +195,35 @@ def opened_path(event: Event) -> tuple[str, str]:
 
 def family(path: str, flags: str, roots: dict[str, str]) -> str:
     name = Path(path).name
+    if path == roots["repo"] or path.startswith(roots["repo"] + "/"):
+        return "git" if "/.git/" in path or path.endswith("/.git") else "source"
     if name.startswith("etilqs_"):
         return "sqlite_temp"
     if "O_TMPFILE" in flags:
         return "anonymous_temp"
+    if path == roots["profile"] or path.startswith(roots["profile"] + "/"):
+        if "/response-handles/" in path or path.endswith("/response-handles"):
+            return "response_handle_file"
+        if name.startswith("segment-") and name.endswith(".json"):
+            return "sealed_source_payload"
+        if name.startswith("text-artifact-") and name.endswith(".bin"):
+            return "text_artifact"
+        # Native generations use database_path.with_extension("sealed"),
+        # e.g. tracedecay.sealed/<generation>/generation.grafeo.
+        if any(part.endswith(".sealed") for part in Path(path).parts):
+            return "sealed_graph_payload" if name.endswith(".grafeo") else "sealed_graph_control"
+        if name.endswith((".db", ".db-wal", ".db-shm", ".db-journal")):
+            return "sqlite_database"
+        if name.endswith(".grafeo"):
+            return "live_graph"
+        return "profile_control"
     if "/.codex/" in path or "/.claude/" in path or "/agent-transcripts/" in path:
         return "provider_transcript" if name.endswith(".jsonl") else "provider_metadata"
-    if "/response-handles/" in path or path.endswith("/response-handles"):
-        return "response_handle_file"
-    if name.startswith("segment-") and name.endswith(".json"):
-        return "sealed_source_payload"
-    if name.startswith("text-artifact-") and name.endswith(".bin"):
-        return "text_artifact"
-    if "/.sealed/" in path:
-        return "sealed_graph_payload" if name.endswith(".grafeo") else "sealed_graph_control"
-    if name.endswith((".db", ".db-wal", ".db-shm", ".db-journal")):
-        return "sqlite_database"
-    if name.endswith(".grafeo"):
-        return "live_graph"
-    if path == roots["profile"] or path.startswith(roots["profile"] + "/"):
-        return "profile_control"
-    if path == roots["repo"] or path.startswith(roots["repo"] + "/"):
-        return "git" if "/.git/" in path or path.endswith("/.git") else "source"
     if path.startswith("/proc/") or path.startswith("/sys/"):
         return "process_metadata"
     if path.startswith("unresolved:"):
         return "unresolved_path"
     return "runtime_other"
-
 
 def summarize(raw: Path, phases: list[dict], roots: dict[str, str], binary: str) -> dict:
     files = sorted(raw.glob("trace.*"))
