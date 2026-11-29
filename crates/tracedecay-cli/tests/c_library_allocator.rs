@@ -106,7 +106,11 @@ fn payload(id: i64) -> Vec<u8> {
 }
 
 fn assert_rows(connection: &rusqlite::Connection, table: &str) {
-    assert_expected_rows(connection, table, (0..ROW_COUNT).map(|id| (id, payload(id))));
+    assert_expected_rows(
+        connection,
+        table,
+        (0..ROW_COUNT).map(|id| (id, payload(id))),
+    );
 }
 
 fn assert_expected_rows(
