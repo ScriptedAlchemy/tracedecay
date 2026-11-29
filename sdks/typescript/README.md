@@ -128,7 +128,11 @@ Automatic reconnect remains opt-in through `maxReconnects`.
 
 `pnpm test` runs the fast, mock-server unit suite only; it does not by itself
 demonstrate that the built package works against a real daemon. `npm publish`
-runs `prepublishOnly`, which also requires `pnpm run test:installed`,
+runs `prepublishOnly`, which first verifies that the facade declares every
+release platform package in `optionalDependencies` at the exact SDK version.
+The development manifest is unlinked and fails this check; publish the
+conformance-tested tarball staged by the release workflow. The hook also
+requires `pnpm run test:installed`,
 a check that requires a prebuilt production `tracedecay` executable at
 `target/debug/tracedecay`, or at the absolute path supplied through
 `TRACEDECAY_TEST_BIN`; the check does not build the daemon. It starts that

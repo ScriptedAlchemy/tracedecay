@@ -46,7 +46,7 @@
     "test": "vitest run --exclude test/installed-package.test.ts",
     "test:installed": "vitest run test/installed-package.test.ts",
     "prepack": "pnpm run build",
-    "prepublishOnly": "pnpm run typecheck && pnpm test && pnpm run test:installed",
+    "prepublishOnly": "node scripts/native-packages.mjs verify-linked && pnpm run typecheck && pnpm test && pnpm run test:installed",
     "pack": "npm pack --dry-run --ignore-scripts"
   },
   "devDependencies": {

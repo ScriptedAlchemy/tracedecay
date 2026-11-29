@@ -7,6 +7,7 @@
 //
 //   native-packages.mjs stage --target <rust-triple> --addon <file> --out <dir>
 //   native-packages.mjs link
+//   native-packages.mjs verify-linked
 //   native-packages.mjs verify --packages <artifact-directory>
 //
 // `stage` writes one platform package directory. `link` writes the main
@@ -60,6 +61,20 @@ function optionalDependencies(version) {
       .map((target) => [`@tracedecay/sdk-${platformOf(target).suffix}`, version])
       .sort(([a], [b]) => a.localeCompare(b)),
   );
+}
+
+function verifyLinkedPackage() {
+  const main = mainPackage();
+  const expected = optionalDependencies(main.version);
+  const actual = main.optionalDependencies;
+  if (actual === null || typeof actual !== "object" || Array.isArray(actual)
+      || Object.keys(actual).length !== Object.keys(expected).length
+      || Object.entries(expected).some(([name, version]) => actual[name] !== version)) {
+    throw new Error(
+      `native SDK optionalDependencies must contain exactly the release platforms at version ${main.version}; `
+      + "publish the conformance-tested facade tarball staged by .github/workflows/release.yml",
+    );
+  }
 }
 
 function verifyPackages(directory) {
@@ -126,8 +141,10 @@ if (command === "stage") {
   const file = path.join(packageRoot, "package.json");
   const main = mainPackage();
   writeJson(file, { ...main, optionalDependencies: optionalDependencies(main.version) });
+} else if (command === "verify-linked") {
+  verifyLinkedPackage();
 } else if (command === "verify") {
   verifyPackages(path.resolve(argument(args, "--packages")));
 } else {
-  throw new Error("usage: native-packages.mjs stage --target <triple> --addon <file> --out <dir> | link | verify --packages <dir>");
+  throw new Error("usage: native-packages.mjs stage --target <triple> --addon <file> --out <dir> | link | verify-linked | verify --packages <dir>");
 }

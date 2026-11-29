@@ -38,10 +38,35 @@ test("native packages cover the release roster and retain the exact addon bytes"
       archives.push(archive);
     }
     run("verify", "--packages", artifacts);
+    assert.throws(() => run("verify-linked"), /native SDK optionalDependencies/);
     run("link");
-    const linked = JSON.parse(readFileSync(path.join(packageRoot, "package.json")));
+    const manifestPath = path.join(packageRoot, "package.json");
+    const linkedBytes = readFileSync(manifestPath, "utf8");
+    const linked = JSON.parse(linkedBytes);
     assert.equal(Object.keys(linked.optionalDependencies).length, targets.length);
     assert.ok(Object.values(linked.optionalDependencies).every((version) => version === linked.version));
+    run("verify-linked");
+    assert.equal(readFileSync(manifestPath, "utf8"), linkedBytes);
+
+    const firstPlatform = Object.keys(linked.optionalDependencies)[0];
+    const wrongVersion = { ...linked.optionalDependencies, [firstPlatform]: "0.0.0" };
+    const incomplete = { ...linked.optionalDependencies };
+    delete incomplete[firstPlatform];
+    const extraPlatform = { ...linked.optionalDependencies, "@tracedecay/sdk-unreleased": linked.version };
+    for (const optionalDependencies of [wrongVersion, incomplete, extraPlatform]) {
+      const manifest = JSON.stringify({ ...linked, optionalDependencies });
+      writeFileSync(manifestPath, manifest);
+      assert.throws(() => run("verify-linked"), /native SDK optionalDependencies/);
+      assert.equal(readFileSync(manifestPath, "utf8"), manifest);
+    }
+    const reordered = JSON.stringify({
+      ...linked,
+      optionalDependencies: Object.fromEntries(Object.entries(linked.optionalDependencies).reverse()),
+    });
+    writeFileSync(manifestPath, reordered);
+    run("verify-linked");
+    assert.equal(readFileSync(manifestPath, "utf8"), reordered);
+    writeFileSync(manifestPath, linkedBytes);
 
     writeFileSync(path.join(path.dirname(archives[0]), "tracedecay_sdk_node.node"), "different binary");
     assert.throws(() => run("verify", "--packages", artifacts));
