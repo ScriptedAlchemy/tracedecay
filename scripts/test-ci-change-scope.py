@@ -101,6 +101,8 @@ class ChangeScopeTests(unittest.TestCase):
             "crates/tracedecay-code-extraction/src/lean_extractor.rs",
             "crates/tracedecay-code-index/tests/code_index_suite/language_registry.rs",
             "crates/tracedecay-cli/BUILD.bazel",
+            "BUILD.bazel",
+            "dashboard/BUILD.bazel",
             "crates/tracedecay/Cargo.toml",
             "crates/tracedecay-query/Cargo.toml",
             ".github/actions/setup-bazel/action.yml",

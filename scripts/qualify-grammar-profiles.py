@@ -230,7 +230,8 @@ def qualify(output: Path, samples: int) -> dict:
                     if measured[phase]["returncode"] != 0:
                         raise RuntimeError(f"{name} {phase} Bazel build failed")
                 binary_root = Path(capture(["bazel", "info", *BUILD_FLAGS, "bazel-bin"]))
-                artifacts[name] = binary_root / relative
+                suffix = ".exe" if os.name == "nt" else ""
+                artifacts[name] = binary_root / f"{relative}{suffix}"
                 measured["artifact"] = artifact_identity(artifacts[name])
                 save_report(report, output)
 

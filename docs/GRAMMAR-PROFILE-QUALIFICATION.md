@@ -40,6 +40,10 @@ semantic construct of every registered language.
 
 ## Reproduce and inspect evidence
 
+The hosted qualification runs on Linux. Its results do not establish Windows
+or macOS measurements. Local Windows runs resolve Bazel's `.exe` artifact names;
+any result still records the actual host on which it was collected.
+
 From a clean tracked checkout with Bazel configured:
 
 ```bash
@@ -74,7 +78,7 @@ use the same distribution configuration.
 
 The `Grammar profile qualification` job in the existing CI workflow runs for
 ready PRs that change grammar sources, crate feature manifests/generated build
-graphs, Bazel policy, or this runner. Its scope decision comes from the reviewed
+graphs, the root or dashboard build definitions, Bazel policy, or this runner. Its scope decision comes from the reviewed
 base revision's existing `ci-change-scope.py`. An older base without the new
 scope output runs qualification, and incomplete path evidence also runs it.
 A manual CI dispatch can request it with `run_grammars=true`.

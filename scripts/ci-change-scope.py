@@ -27,6 +27,7 @@ SKIPPABLE_DIRECTORIES = frozenset({"mockups", "docs"})
 # required Bazel gate. The same reviewed base-revision script makes both choices.
 GRAMMAR_PROFILE_FILES = frozenset({
     ".bazelrc", ".bazelversion", ".cargo/acquisition.toml",
+    "BUILD.bazel", "dashboard/BUILD.bazel",
     "Cargo.toml", "Cargo.lock", "MODULE.bazel", "MODULE.bazel.lock",
     "rust-toolchain.toml", ".github/workflows/ci.yml",
     "scripts/ci-change-scope.py",
