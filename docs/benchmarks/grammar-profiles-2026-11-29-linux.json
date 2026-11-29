@@ -1,0 +1,2673 @@
+{
+  "artifact_comparison": {
+    "full_minus_medium_bytes": 85498336,
+    "medium_reduction_percent_of_full": 20.779774993092232
+  },
+  "bazel_version": "bazel 9.3.3",
+  "build_flags": [
+    "--config=dist",
+    "--config=ci"
+  ],
+  "cache_limit": "Initial means the first invocation in this job, with the configured restored repository/action caches. Full follows Medium and may reuse shared actions. Warm means an immediate unchanged repeat. Neither is a clean-build measurement.",
+  "host": {
+    "machine": "x86_64",
+    "platform": "Linux-7.0.0-1018-aws-x86_64-with-glibc2.43"
+  },
+  "profile_order": [
+    "medium",
+    "full"
+  ],
+  "profiles": {
+    "full": {
+      "artifact": {
+        "bytes": 411449768,
+        "sha256": "5d512d73ef2dcfee57dd48413efffd873369ba7aab368123728448b885af22b8"
+      },
+      "bazel_output": "crates/tracedecay-cli/full/tracedecay",
+      "initial": {
+        "build_metrics": {
+          "actionSummary": {
+            "actionCacheStatistics": {
+              "cacheCheckSemaphoreWaitTimeInMs": "75567",
+              "hits": 3392,
+              "missDetails": [
+                {},
+                {
+                  "reason": "DIFFERENT_DEPS"
+                },
+                {
+                  "reason": "DIFFERENT_ENVIRONMENT"
+                },
+                {
+                  "reason": "DIFFERENT_FILES"
+                },
+                {
+                  "reason": "CORRUPTED_CACHE_ENTRY"
+                },
+                {
+                  "count": 43,
+                  "reason": "NOT_CACHED"
+                },
+                {
+                  "count": 1,
+                  "reason": "UNCONDITIONAL_EXECUTION"
+                },
+                {
+                  "reason": "DIGEST_MISMATCH"
+                }
+              ],
+              "misses": 44,
+              "saveTimeInMs": "6",
+              "sizeInBytes": "2272425"
+            },
+            "actionData": [
+              {
+                "actionsCreated": "1484",
+                "actionsExecuted": "27",
+                "firstStartedMs": "1795980162374",
+                "lastEndedMs": "1795982260033",
+                "mnemonic": "Rustc",
+                "systemTime": "67.942s",
+                "userTime": "3914.122s"
+              },
+              {
+                "actionsCreated": "450",
+                "actionsExecuted": "3",
+                "firstStartedMs": "1795980161246",
+                "lastEndedMs": "1795980161360",
+                "mnemonic": "RepoMappingManifest"
+              },
+              {
+                "actionsCreated": "450",
+                "actionsExecuted": "3",
+                "firstStartedMs": "1795980161249",
+                "lastEndedMs": "1795980161344",
+                "mnemonic": "SymlinkTree"
+              },
+              {
+                "actionsCreated": "450",
+                "actionsExecuted": "3",
+                "firstStartedMs": "1795980161247",
+                "lastEndedMs": "1795980161343",
+                "mnemonic": "SourceSymlinkManifest"
+              },
+              {
+                "actionsCreated": "450",
+                "actionsExecuted": "3",
+                "firstStartedMs": "1795980163149",
+                "lastEndedMs": "1795982260045",
+                "mnemonic": "RunfilesTree"
+              },
+              {
+                "actionsCreated": "230",
+                "actionsExecuted": "2",
+                "firstStartedMs": "1795980161290",
+                "lastEndedMs": "1795980161365",
+                "mnemonic": "FileWrite"
+              },
+              {
+                "actionsCreated": "220",
+                "actionsExecuted": "2",
+                "firstStartedMs": "1795980163301",
+                "lastEndedMs": "1795980172860",
+                "mnemonic": "CargoBuildScriptRun"
+              },
+              {
+                "actionsCreated": "1",
+                "actionsExecuted": "1",
+                "firstStartedMs": "1795980158593",
+                "lastEndedMs": "1795980158635",
+                "mnemonic": "BazelWorkspaceStatusAction"
+              },
+              {
+                "actionsCreated": "8",
+                "mnemonic": "TranslateBuildInfo"
+              },
+              {
+                "actionsCreated": "1216",
+                "mnemonic": "ExtractCargoTomlEnvVars"
+              },
+              {
+                "actionsCreated": "2",
+                "mnemonic": "NpmLifecycleHook"
+              },
+              {
+                "actionsCreated": "8",
+                "mnemonic": "TemplateExpand"
+              },
+              {
+                "actionsCreated": "20",
+                "mnemonic": "SolibSymlink"
+              },
+              {
+                "actionsCreated": "4",
+                "mnemonic": "CppArchive"
+              },
+              {
+                "actionsCreated": "1726",
+                "mnemonic": "Symlink"
+              },
+              {
+                "actionsCreated": "4",
+                "mnemonic": "CppLink"
+              },
+              {
+                "actionsCreated": "2",
+                "mnemonic": "Rsbuild"
+              },
+              {
+                "actionsCreated": "748",
+                "mnemonic": "UnresolvedSymlink"
+              },
+              {
+                "actionsCreated": "1344",
+                "mnemonic": "CopyFile"
+              },
+              {
+                "actionsCreated": "4",
+                "mnemonic": "Genrule"
+              }
+            ],
+            "actionsCreated": "4646",
+            "actionsCreatedNotIncludingAspects": "4646",
+            "actionsExecuted": "44",
+            "runnerCount": [
+              {
+                "count": 44,
+                "name": "total"
+              },
+              {
+                "count": 2,
+                "execKind": "Remote",
+                "name": "remote cache hit"
+              },
+              {
+                "count": 15,
+                "name": "internal"
+              },
+              {
+                "count": 25,
+                "execKind": "Local",
+                "name": "processwrapper-sandbox"
+              },
+              {
+                "count": 2,
+                "execKind": "Remote",
+                "name": "remote"
+              }
+            ]
+          },
+          "artifactMetrics": {
+            "outputArtifactsFromActionCache": {
+              "count": 21252,
+              "sizeInBytes": "4525839274"
+            },
+            "outputArtifactsSeen": {
+              "count": 21409,
+              "sizeInBytes": "6093516598"
+            },
+            "sourceArtifactsRead": {},
+            "topLevelArtifacts": {
+              "count": 4,
+              "sizeInBytes": "822899813"
+            }
+          },
+          "buildGraphMetrics": {
+            "actionCount": 4647,
+            "actionCountNotIncludingAspects": 4646,
+            "actionLookupValueCount": 51721,
+            "actionLookupValueCountNotIncludingAspects": 51720,
+            "builtValues": [
+              {
+                "count": "3",
+                "skyfunctionName": "BUILD_CONFIGURATION"
+              },
+              {
+                "count": "1",
+                "skyfunctionName": "TARGET_PATTERN"
+              },
+              {
+                "count": "23",
+                "skyfunctionName": "SINGLE_TOOLCHAIN_RESOLUTION"
+              },
+              {
+                "count": "19",
+                "skyfunctionName": "TOOLCHAIN_RESOLUTION"
+              },
+              {
+                "count": "5782",
+                "skyfunctionName": "ARTIFACT_NESTED_SET"
+              },
+              {
+                "count": "2",
+                "skyfunctionName": "REGISTERED_TOOLCHAINS"
+              },
+              {
+                "count": "440",
+                "skyfunctionName": "ARTIFACT"
+              },
+              {
+                "count": "2",
+                "skyfunctionName": "BASELINE_OPTIONS"
+              },
+              {
+                "count": "3436",
+                "skyfunctionName": "ACTION_EXECUTION"
+              },
+              {
+                "count": "1",
+                "skyfunctionName": "BUILD_DRIVER"
+              },
+              {
+                "count": "4500",
+                "skyfunctionName": "CONFIGURED_TARGET"
+              },
+              {
+                "count": "2",
+                "skyfunctionName": "REGISTERED_EXECUTION_PLATFORMS"
+              },
+              {
+                "count": "1",
+                "skyfunctionName": "TARGET_COMPLETION"
+              },
+              {
+                "count": "1",
+                "skyfunctionName": "TARGET_PATTERN_PHASE"
+              }
+            ],
+            "changedValues": [
+              {
+                "count": "1",
+                "skyfunctionName": "ERROR_TRANSIENCE"
+              },
+              {
+                "count": "3",
+                "skyfunctionName": "PRECOMPUTED"
+              }
+            ],
+            "dirtiedValues": [
+              {
+                "count": "1",
+                "skyfunctionName": "BUILD_CONFIGURATION"
+              },
+              {
+                "count": "1",
+                "skyfunctionName": "BASELINE_OPTIONS"
+              }
+            ],
+            "evaluatedValues": [
+              {
+                "count": "5",
+                "skyfunctionName": "BUILD_CONFIGURATION"
+              },
+              {
+                "count": "1",
+                "skyfunctionName": "TARGET_PATTERN"
+              },
+              {
+                "count": "32",
+                "skyfunctionName": "SINGLE_TOOLCHAIN_RESOLUTION"
+              },
+              {
+                "count": "37",
+                "skyfunctionName": "TOOLCHAIN_RESOLUTION"
+              },
+              {
+                "count": "9613",
+                "skyfunctionName": "ARTIFACT_NESTED_SET"
+              },
+              {
+                "count": "4",
+                "skyfunctionName": "REGISTERED_TOOLCHAINS"
+              },
+              {
+                "count": "880",
+                "skyfunctionName": "ARTIFACT"
+              },
+              {
+                "count": "2",
+                "skyfunctionName": "BASELINE_OPTIONS"
+              },
+              {
+                "count": "5335",
+                "skyfunctionName": "ACTION_EXECUTION"
+              },
+              {
+                "count": "3",
+                "skyfunctionName": "BUILD_DRIVER"
+              },
+              {
+                "count": "7503",
+                "skyfunctionName": "CONFIGURED_TARGET"
+              },
+              {
+                "count": "2",
+                "skyfunctionName": "REGISTERED_EXECUTION_PLATFORMS"
+              },
+              {
+                "count": "2",
+                "skyfunctionName": "TARGET_COMPLETION"
+              },
+              {
+                "count": "2",
+                "skyfunctionName": "TARGET_PATTERN_PHASE"
+              }
+            ],
+            "inputFileConfiguredTargetCount": 49048,
+            "otherConfiguredTargetCount": 247,
+            "outputArtifactCount": 5463,
+            "postInvocationSkyframeNodeCount": 351621
+          },
+          "cumulativeMetrics": {
+            "numAnalyses": 3,
+            "numBuilds": 3
+          },
+          "dynamicExecutionMetrics": {
+            "raceStatistics": [
+              {
+                "localRunner": "processwrapper-sandbox",
+                "localWins": 25,
+                "mnemonic": "Rustc",
+                "remoteRunner": "remote"
+              }
+            ]
+          },
+          "memoryMetrics": {
+            "garbageMetrics": [
+              {
+                "garbageCollected": "4297088",
+                "type": "CodeHeap 'non-profiled nmethods'"
+              },
+              {
+                "garbageCollected": "7606528",
+                "type": "CodeHeap 'profiled nmethods'"
+              },
+              {
+                "garbageCollected": "172656",
+                "type": "Compressed Class Space"
+              },
+              {
+                "garbageCollected": "8841592832",
+                "type": "G1 Eden Space"
+              },
+              {
+                "garbageCollected": "40815224",
+                "type": "G1 Old Gen"
+              },
+              {
+                "garbageCollected": "78742808",
+                "type": "G1 Survivor Space"
+              },
+              {
+                "garbageCollected": "637504",
+                "type": "Metaspace"
+              }
+            ]
+          },
+          "networkMetrics": {
+            "systemNetworkStats": {
+              "bytesRecv": "1705417563",
+              "bytesSent": "2786906689",
+              "packetsRecv": "2430268",
+              "packetsSent": "2185319",
+              "peakBytesRecvPerSec": "455098918",
+              "peakBytesSentPerSec": "16058658",
+              "peakPacketsRecvPerSec": "306622",
+              "peakPacketsSentPerSec": "14474"
+            }
+          },
+          "packageMetrics": {},
+          "remoteAnalysisCacheStatistics": {},
+          "targetMetrics": {
+            "targetsConfigured": "4493",
+            "targetsConfiguredNotIncludingAspects": "4493"
+          },
+          "timingMetrics": {
+            "actionsExecutionStartInMs": "3360",
+            "analysisPhaseTimeInMs": "2603",
+            "cpuTimeInMs": "68840",
+            "criticalPathTime": "2097.716919758s",
+            "executionPhaseTimeInMs": "2098812",
+            "wallTimeInMs": "2102357"
+          },
+          "workerPoolMetrics": {}
+        },
+        "command": [
+          "bazel",
+          "build",
+          "--config=dist",
+          "--config=ci",
+          "//crates/tracedecay-cli:tracedecay-full"
+        ],
+        "elapsed_seconds": 2103.1863668059996,
+        "returncode": 0,
+        "test_summaries": []
+      },
+      "launch": {
+        "max_ms": 4.290065000532195,
+        "median_ms": 3.138901999591326,
+        "min_ms": 2.614523000374902,
+        "samples_ms": [
+          3.8519810004800092,
+          3.529626000272401,
+          3.138901999591326,
+          2.905672999986564,
+          2.749571999629552,
+          4.290065000532195,
+          2.614523000374902
+        ],
+        "stdout": "tracedecay 1.0.0-beta.115+b6160cc55a9208ab158d50cf16db9d82d1b38c34"
+      },
+      "target": "//crates/tracedecay-cli:tracedecay-full",
+      "warm": {
+        "build_metrics": {
+          "actionSummary": {
+            "actionCacheStatistics": {
+              "hits": 1,
+              "missDetails": [
+                {},
+                {
+                  "reason": "DIFFERENT_DEPS"
+                },
+                {
+                  "reason": "DIFFERENT_ENVIRONMENT"
+                },
+                {
+                  "reason": "DIFFERENT_FILES"
+                },
+                {
+                  "reason": "CORRUPTED_CACHE_ENTRY"
+                },
+                {
+                  "reason": "NOT_CACHED"
+                },
+                {
+                  "count": 1,
+                  "reason": "UNCONDITIONAL_EXECUTION"
+                },
+                {
+                  "reason": "DIGEST_MISMATCH"
+                }
+              ],
+              "misses": 1,
+              "saveTimeInMs": "7",
+              "sizeInBytes": "2272520"
+            },
+            "actionData": [
+              {
+                "actionsCreated": "1",
+                "actionsExecuted": "1",
+                "firstStartedMs": "1795982261916",
+                "lastEndedMs": "1795982261991",
+                "mnemonic": "BazelWorkspaceStatusAction"
+              },
+              {
+                "actionsCreated": "8",
+                "mnemonic": "TranslateBuildInfo"
+              },
+              {
+                "actionsCreated": "1484",
+                "mnemonic": "Rustc"
+              },
+              {
+                "actionsCreated": "450",
+                "mnemonic": "RepoMappingManifest"
+              },
+              {
+                "actionsCreated": "1216",
+                "mnemonic": "ExtractCargoTomlEnvVars"
+              },
+              {
+                "actionsCreated": "2",
+                "mnemonic": "NpmLifecycleHook"
+              },
+              {
+                "actionsCreated": "230",
+                "mnemonic": "FileWrite"
+              },
+              {
+                "actionsCreated": "220",
+                "mnemonic": "CargoBuildScriptRun"
+              },
+              {
+                "actionsCreated": "8",
+                "mnemonic": "TemplateExpand"
+              },
+              {
+                "actionsCreated": "20",
+                "mnemonic": "SolibSymlink"
+              },
+              {
+                "actionsCreated": "4",
+                "mnemonic": "CppArchive"
+              },
+              {
+                "actionsCreated": "450",
+                "mnemonic": "SymlinkTree"
+              },
+              {
+                "actionsCreated": "1726",
+                "mnemonic": "Symlink"
+              },
+              {
+                "actionsCreated": "4",
+                "mnemonic": "CppLink"
+              },
+              {
+                "actionsCreated": "2",
+                "mnemonic": "Rsbuild"
+              },
+              {
+                "actionsCreated": "450",
+                "mnemonic": "SourceSymlinkManifest"
+              },
+              {
+                "actionsCreated": "748",
+                "mnemonic": "UnresolvedSymlink"
+              },
+              {
+                "actionsCreated": "1344",
+                "mnemonic": "CopyFile"
+              },
+              {
+                "actionsCreated": "450",
+                "mnemonic": "RunfilesTree"
+              },
+              {
+                "actionsCreated": "4",
+                "mnemonic": "Genrule"
+              }
+            ],
+            "actionsExecuted": "1",
+            "runnerCount": [
+              {
+                "count": 1,
+                "name": "total"
+              },
+              {
+                "count": 1,
+                "name": "internal"
+              }
+            ]
+          },
+          "artifactMetrics": {
+            "outputArtifactsFromActionCache": {
+              "count": 1,
+              "sizeInBytes": "41"
+            },
+            "outputArtifactsSeen": {
+              "count": 3,
+              "sizeInBytes": "236"
+            },
+            "sourceArtifactsRead": {},
+            "topLevelArtifacts": {}
+          },
+          "buildGraphMetrics": {
+            "builtValues": [
+              {
+                "count": "1",
+                "skyfunctionName": "ACTION_EXECUTION"
+              },
+              {
+                "count": "1",
+                "skyfunctionName": "BUILD_DRIVER"
+              }
+            ],
+            "changedValues": [
+              {
+                "count": "1",
+                "skyfunctionName": "ERROR_TRANSIENCE"
+              },
+              {
+                "count": "2",
+                "skyfunctionName": "PRECOMPUTED"
+              }
+            ],
+            "cleanedValues": [
+              {
+                "count": "1",
+                "skyfunctionName": "ACTION_EXECUTION"
+              }
+            ],
+            "dirtiedValues": [
+              {
+                "count": "5",
+                "skyfunctionName": "ACTION_EXECUTION"
+              },
+              {
+                "count": "1",
+                "skyfunctionName": "BUILD_DRIVER"
+              },
+              {
+                "count": "11",
+                "skyfunctionName": "ARTIFACT_NESTED_SET"
+              },
+              {
+                "count": "2",
+                "skyfunctionName": "ARTIFACT"
+              },
+              {
+                "count": "1",
+                "skyfunctionName": "TARGET_COMPLETION"
+              }
+            ],
+            "evaluatedValues": [
+              {
+                "count": "2",
+                "skyfunctionName": "ACTION_EXECUTION"
+              },
+              {
+                "count": "2",
+                "skyfunctionName": "BUILD_DRIVER"
+              }
+            ],
+            "postInvocationSkyframeNodeCount": 351620
+          },
+          "cumulativeMetrics": {
+            "numAnalyses": 4,
+            "numBuilds": 4
+          },
+          "dynamicExecutionMetrics": {},
+          "memoryMetrics": {},
+          "networkMetrics": {
+            "systemNetworkStats": {
+              "bytesRecv": "1705477203",
+              "bytesSent": "2787688181",
+              "packetsRecv": "2430744",
+              "packetsSent": "2185912",
+              "peakBytesRecvPerSec": "455098918",
+              "peakBytesSentPerSec": "16058658",
+              "peakPacketsRecvPerSec": "306622",
+              "peakPacketsSentPerSec": "14474"
+            }
+          },
+          "packageMetrics": {},
+          "remoteAnalysisCacheStatistics": {},
+          "targetMetrics": {},
+          "timingMetrics": {
+            "actionsExecutionStartInMs": "876",
+            "analysisPhaseTimeInMs": "40",
+            "cpuTimeInMs": "3090",
+            "criticalPathTime": "0.075245945s",
+            "executionPhaseTimeInMs": "19",
+            "wallTimeInMs": "906"
+          },
+          "workerPoolMetrics": {}
+        },
+        "command": [
+          "bazel",
+          "build",
+          "--config=dist",
+          "--config=ci",
+          "//crates/tracedecay-cli:tracedecay-full"
+        ],
+        "elapsed_seconds": 1.2017280159998336,
+        "returncode": 0,
+        "test_summaries": []
+      }
+    },
+    "medium": {
+      "artifact": {
+        "bytes": 325951432,
+        "sha256": "3e927e52aacb18ee849170225fa0173a68a6ca927aa05cb32490819b912293e8"
+      },
+      "bazel_output": "crates/tracedecay-cli/tracedecay",
+      "initial": {
+        "build_metrics": {
+          "actionSummary": {
+            "actionCacheStatistics": {
+              "cacheCheckSemaphoreWaitTimeInMs": "5",
+              "loadTimeInMs": "1",
+              "missDetails": [
+                {},
+                {
+                  "reason": "DIFFERENT_DEPS"
+                },
+                {
+                  "reason": "DIFFERENT_ENVIRONMENT"
+                },
+                {
+                  "reason": "DIFFERENT_FILES"
+                },
+                {
+                  "reason": "CORRUPTED_CACHE_ENTRY"
+                },
+                {
+                  "count": 3434,
+                  "reason": "NOT_CACHED"
+                },
+                {
+                  "count": 1,
+                  "reason": "UNCONDITIONAL_EXECUTION"
+                },
+                {
+                  "reason": "DIGEST_MISMATCH"
+                }
+              ],
+              "misses": 3435,
+              "saveTimeInMs": "8",
+              "sizeInBytes": "2257924"
+            },
+            "actionData": [
+              {
+                "actionsCreated": "742",
+                "actionsExecuted": "741",
+                "firstStartedMs": "1795977480974",
+                "lastEndedMs": "1795980147007",
+                "mnemonic": "Rustc",
+                "systemTime": "102.939s",
+                "userTime": "4937.658s"
+              },
+              {
+                "actionsCreated": "672",
+                "actionsExecuted": "667",
+                "firstStartedMs": "1795977477715",
+                "lastEndedMs": "1795977480742",
+                "mnemonic": "CopyFile"
+              },
+              {
+                "actionsCreated": "608",
+                "actionsExecuted": "608",
+                "firstStartedMs": "1795977485200",
+                "lastEndedMs": "1795977552694",
+                "mnemonic": "ExtractCargoTomlEnvVars"
+              },
+              {
+                "actionsCreated": "374",
+                "actionsExecuted": "373",
+                "firstStartedMs": "1795977477672",
+                "lastEndedMs": "1795977478619",
+                "mnemonic": "UnresolvedSymlink"
+              },
+              {
+                "actionsCreated": "218",
+                "actionsExecuted": "218",
+                "firstStartedMs": "1795977479622",
+                "lastEndedMs": "1795977481714",
+                "mnemonic": "NpmPackageExtract"
+              },
+              {
+                "actionsCreated": "863",
+                "actionsExecuted": "146",
+                "firstStartedMs": "1795977478041",
+                "lastEndedMs": "1795977480965",
+                "mnemonic": "Symlink"
+              },
+              {
+                "actionsCreated": "116",
+                "actionsExecuted": "112",
+                "firstStartedMs": "1795977477654",
+                "lastEndedMs": "1795977478680",
+                "mnemonic": "FileWrite"
+              },
+              {
+                "actionsCreated": "110",
+                "actionsExecuted": "110",
+                "firstStartedMs": "1795977481751",
+                "lastEndedMs": "1795977670589",
+                "mnemonic": "CargoBuildScriptRun"
+              },
+              {
+                "actionsCreated": "225",
+                "actionsExecuted": "109",
+                "firstStartedMs": "1795977477614",
+                "lastEndedMs": "1795977478620",
+                "mnemonic": "RepoMappingManifest"
+              },
+              {
+                "actionsCreated": "225",
+                "actionsExecuted": "109",
+                "firstStartedMs": "1795977477637",
+                "lastEndedMs": "1795977479819",
+                "mnemonic": "SymlinkTree"
+              },
+              {
+                "actionsCreated": "225",
+                "actionsExecuted": "109",
+                "firstStartedMs": "1795977477614",
+                "lastEndedMs": "1795977479200",
+                "mnemonic": "SourceSymlinkManifest"
+              },
+              {
+                "actionsCreated": "225",
+                "actionsExecuted": "109",
+                "firstStartedMs": "1795977478338",
+                "lastEndedMs": "1795980147019",
+                "mnemonic": "RunfilesTree"
+              },
+              {
+                "actionsCreated": "17",
+                "actionsExecuted": "17",
+                "firstStartedMs": "1795977477726",
+                "lastEndedMs": "1795977480728",
+                "mnemonic": "ExecutableSymlink"
+              },
+              {
+                "actionsCreated": "4",
+                "actionsExecuted": "2",
+                "firstStartedMs": "1795977478308",
+                "lastEndedMs": "1795977478604",
+                "mnemonic": "TemplateExpand"
+              },
+              {
+                "actionsCreated": "2",
+                "actionsExecuted": "2",
+                "firstStartedMs": "1795977478615",
+                "lastEndedMs": "1795977567763",
+                "mnemonic": "Genrule"
+              },
+              {
+                "actionsCreated": "1",
+                "actionsExecuted": "1",
+                "firstStartedMs": "1795977480923",
+                "lastEndedMs": "1795977481198",
+                "mnemonic": "NpmLifecycleHook"
+              },
+              {
+                "actionsCreated": "1",
+                "actionsExecuted": "1",
+                "firstStartedMs": "1795977481720",
+                "lastEndedMs": "1795977481949",
+                "mnemonic": "Rsbuild"
+              },
+              {
+                "actionsCreated": "1",
+                "actionsExecuted": "1",
+                "firstStartedMs": "1795977060115",
+                "lastEndedMs": "1795977060211",
+                "mnemonic": "BazelWorkspaceStatusAction"
+              },
+              {
+                "actionsCreated": "4",
+                "mnemonic": "TranslateBuildInfo"
+              },
+              {
+                "actionsCreated": "10",
+                "mnemonic": "SolibSymlink"
+              }
+            ],
+            "actionsCreated": "4649",
+            "actionsCreatedNotIncludingAspects": "4648",
+            "actionsExecuted": "3435",
+            "runnerCount": [
+              {
+                "count": 3435,
+                "name": "total"
+              },
+              {
+                "count": 1861,
+                "execKind": "Remote",
+                "name": "remote cache hit"
+              },
+              {
+                "count": 1087,
+                "name": "internal"
+              },
+              {
+                "count": 485,
+                "execKind": "Local",
+                "name": "processwrapper-sandbox"
+              },
+              {
+                "count": 2,
+                "execKind": "Remote",
+                "name": "remote"
+              }
+            ]
+          },
+          "artifactMetrics": {
+            "outputArtifactsFromActionCache": {},
+            "outputArtifactsSeen": {
+              "count": 21406,
+              "sizeInBytes": "6003824063"
+            },
+            "sourceArtifactsRead": {
+              "count": 49029,
+              "sizeInBytes": "2784012006"
+            },
+            "topLevelArtifacts": {
+              "count": 4,
+              "sizeInBytes": "651903126"
+            }
+          },
+          "buildGraphMetrics": {
+            "actionCount": 4647,
+            "actionCountNotIncludingAspects": 4646,
+            "actionLookupValueCount": 51721,
+            "actionLookupValueCountNotIncludingAspects": 51720,
+            "builtValues": [
+              {
+                "count": "10803",
+                "skyfunctionName": "DIRECTORY_LISTING"
+              },
+              {
+                "count": "1336",
+                "skyfunctionName": "IGNORED_SUBDIRECTORIES"
+              },
+              {
+                "count": "4",
+                "skyfunctionName": "BUILD_CONFIGURATION"
+              },
+              {
+                "count": "1",
+                "skyfunctionName": "STARLARK_BUILTINS"
+              },
+              {
+                "count": "1336",
+                "skyfunctionName": "REPO_FILE"
+              },
+              {
+                "count": "1",
+                "skyfunctionName": "PLATFORM"
+              },
+              {
+                "count": "92",
+                "skyfunctionName": "TARGET_PATTERN"
+              },
+              {
+                "count": "23",
+                "skyfunctionName": "SINGLE_TOOLCHAIN_RESOLUTION"
+              },
+              {
+                "count": "27",
+                "skyfunctionName": "SINGLE_EXTENSION"
+              },
+              {
+                "count": "1056",
+                "skyfunctionName": "PACKAGE"
+              },
+              {
+                "count": "19",
+                "skyfunctionName": "TOOLCHAIN_RESOLUTION"
+              },
+              {
+                "count": "5782",
+                "skyfunctionName": "ARTIFACT_NESTED_SET"
+              },
+              {
+                "count": "1335",
+                "skyfunctionName": "REPOSITORY_DIRECTORY"
+              },
+              {
+                "count": "3",
+                "skyfunctionName": "RECURSIVE_FILESYSTEM_TRAVERSAL"
+              },
+              {
+                "count": "1494",
+                "skyfunctionName": "LOCAL_REPOSITORY_LOOKUP"
+              },
+              {
+                "count": "2",
+                "skyfunctionName": "REGISTERED_TOOLCHAINS"
+              },
+              {
+                "count": "2",
+                "skyfunctionName": "BAZEL_LOCK_FILE"
+              },
+              {
+                "count": "1335",
+                "skyfunctionName": "REPOSITORY_MAPPING"
+              },
+              {
+                "count": "14181",
+                "skyfunctionName": "PACKAGE_LOOKUP"
+              },
+              {
+                "count": "1",
+                "skyfunctionName": "BAZEL_DEP_GRAPH"
+              },
+              {
+                "count": "49470",
+                "skyfunctionName": "ARTIFACT"
+              },
+              {
+                "count": "2",
+                "skyfunctionName": "BASELINE_OPTIONS"
+              },
+              {
+                "count": "192",
+                "skyfunctionName": "MODULE_FILE"
+              },
+              {
+                "count": "38",
+                "skyfunctionName": "YANKED_VERSIONS"
+              },
+              {
+                "count": "89749",
+                "skyfunctionName": "FILE_STATE"
+              },
+              {
+                "count": "26",
+                "skyfunctionName": "MODULE_EXTENSION_REPO_MAPPING_ENTRIES"
+              },
+              {
+                "count": "1",
+                "skyfunctionName": "REGISTRY"
+              },
+              {
+                "count": "27",
+                "skyfunctionName": "SINGLE_EXTENSION_USAGES"
+              },
+              {
+                "count": "27",
+                "skyfunctionName": "SINGLE_EXTENSION_EVAL"
+              },
+              {
+                "count": "3436",
+                "skyfunctionName": "ACTION_EXECUTION"
+              },
+              {
+                "count": "3136",
+                "skyfunctionName": "CONTAINING_PACKAGE_LOOKUP"
+              },
+              {
+                "count": "2",
+                "skyfunctionName": "BUILD_OPTIONS_SCOPE"
+              },
+              {
+                "count": "1",
+                "skyfunctionName": "BAZEL_MODULE_RESOLUTION"
+              },
+              {
+                "count": "1",
+                "skyfunctionName": "BUILD_DRIVER"
+              },
+              {
+                "count": "38",
+                "skyfunctionName": "REPO_SPEC"
+              },
+              {
+                "count": "843",
+                "skyfunctionName": "REPO_PACKAGE_ARGS"
+              },
+              {
+                "count": "636",
+                "skyfunctionName": "GLOBS"
+              },
+              {
+                "count": "3",
+                "skyfunctionName": "BUILD_CONFIGURATION_KEY"
+              },
+              {
+                "count": "94903",
+                "skyfunctionName": "FILE"
+              },
+              {
+                "count": "2247",
+                "skyfunctionName": "BZL_LOAD"
+              },
+              {
+                "count": "10725",
+                "skyfunctionName": "DIRECTORY_LISTING_STATE"
+              },
+              {
+                "count": "53743",
+                "skyfunctionName": "CONFIGURED_TARGET"
+              },
+              {
+                "count": "1",
+                "skyfunctionName": "BUILD_INFO"
+              },
+              {
+                "count": "1335",
+                "skyfunctionName": "REPO_DEFINITION"
+              },
+              {
+                "count": "2",
+                "skyfunctionName": "REGISTERED_EXECUTION_PLATFORMS"
+              },
+              {
+                "count": "1",
+                "skyfunctionName": "CLIENT_ENVIRONMENT_VARIABLE"
+              },
+              {
+                "count": "1",
+                "skyfunctionName": "PLATFORM_MAPPING"
+              },
+              {
+                "count": "36",
+                "skyfunctionName": "REPOSITORY_ENVIRONMENT_VARIABLE"
+              },
+              {
+                "count": "1",
+                "skyfunctionName": "TARGET_COMPLETION"
+              },
+              {
+                "count": "1",
+                "skyfunctionName": "PROJECT_FILES_LOOKUP"
+              },
+              {
+                "count": "6",
+                "skyfunctionName": "TARGET_PATTERN_PHASE"
+              }
+            ],
+            "evaluatedValues": [
+              {
+                "count": "21528",
+                "skyfunctionName": "DIRECTORY_LISTING"
+              },
+              {
+                "count": "4008",
+                "skyfunctionName": "IGNORED_SUBDIRECTORIES"
+              },
+              {
+                "count": "6",
+                "skyfunctionName": "BUILD_CONFIGURATION"
+              },
+              {
+                "count": "2",
+                "skyfunctionName": "STARLARK_BUILTINS"
+              },
+              {
+                "count": "2734",
+                "skyfunctionName": "REPO_FILE"
+              },
+              {
+                "count": "3",
+                "skyfunctionName": "PLATFORM"
+              },
+              {
+                "count": "305",
+                "skyfunctionName": "TARGET_PATTERN"
+              },
+              {
+                "count": "27",
+                "skyfunctionName": "SINGLE_TOOLCHAIN_RESOLUTION"
+              },
+              {
+                "count": "81",
+                "skyfunctionName": "SINGLE_EXTENSION"
+              },
+              {
+                "count": "4400",
+                "skyfunctionName": "PACKAGE"
+              },
+              {
+                "count": "37",
+                "skyfunctionName": "TOOLCHAIN_RESOLUTION"
+              },
+              {
+                "count": "11528",
+                "skyfunctionName": "ARTIFACT_NESTED_SET"
+              },
+              {
+                "count": "4037",
+                "skyfunctionName": "REPOSITORY_DIRECTORY"
+              },
+              {
+                "count": "11",
+                "skyfunctionName": "RECURSIVE_FILESYSTEM_TRAVERSAL"
+              },
+              {
+                "count": "1494",
+                "skyfunctionName": "LOCAL_REPOSITORY_LOOKUP"
+              },
+              {
+                "count": "5",
+                "skyfunctionName": "REGISTERED_TOOLCHAINS"
+              },
+              {
+                "count": "4",
+                "skyfunctionName": "BAZEL_LOCK_FILE"
+              },
+              {
+                "count": "1363",
+                "skyfunctionName": "REPOSITORY_MAPPING"
+              },
+              {
+                "count": "44854",
+                "skyfunctionName": "PACKAGE_LOOKUP"
+              },
+              {
+                "count": "2",
+                "skyfunctionName": "BAZEL_DEP_GRAPH"
+              },
+              {
+                "count": "98385",
+                "skyfunctionName": "ARTIFACT"
+              },
+              {
+                "count": "4",
+                "skyfunctionName": "BASELINE_OPTIONS"
+              },
+              {
+                "count": "209",
+                "skyfunctionName": "MODULE_FILE"
+              },
+              {
+                "count": "38",
+                "skyfunctionName": "YANKED_VERSIONS"
+              },
+              {
+                "count": "89749",
+                "skyfunctionName": "FILE_STATE"
+              },
+              {
+                "count": "26",
+                "skyfunctionName": "MODULE_EXTENSION_REPO_MAPPING_ENTRIES"
+              },
+              {
+                "count": "2",
+                "skyfunctionName": "REGISTRY"
+              },
+              {
+                "count": "27",
+                "skyfunctionName": "SINGLE_EXTENSION_USAGES"
+              },
+              {
+                "count": "121",
+                "skyfunctionName": "SINGLE_EXTENSION_EVAL"
+              },
+              {
+                "count": "6163",
+                "skyfunctionName": "ACTION_EXECUTION"
+              },
+              {
+                "count": "7113",
+                "skyfunctionName": "CONTAINING_PACKAGE_LOOKUP"
+              },
+              {
+                "count": "2",
+                "skyfunctionName": "BUILD_OPTIONS_SCOPE"
+              },
+              {
+                "count": "17",
+                "skyfunctionName": "BAZEL_MODULE_RESOLUTION"
+              },
+              {
+                "count": "3",
+                "skyfunctionName": "BUILD_DRIVER"
+              },
+              {
+                "count": "38",
+                "skyfunctionName": "REPO_SPEC"
+              },
+              {
+                "count": "1664",
+                "skyfunctionName": "REPO_PACKAGE_ARGS"
+              },
+              {
+                "count": "3464",
+                "skyfunctionName": "GLOBS"
+              },
+              {
+                "count": "6",
+                "skyfunctionName": "BUILD_CONFIGURATION_KEY"
+              },
+              {
+                "count": "198775",
+                "skyfunctionName": "FILE"
+              },
+              {
+                "count": "5898",
+                "skyfunctionName": "BZL_LOAD"
+              },
+              {
+                "count": "10725",
+                "skyfunctionName": "DIRECTORY_LISTING_STATE"
+              },
+              {
+                "count": "58525",
+                "skyfunctionName": "CONFIGURED_TARGET"
+              },
+              {
+                "count": "1",
+                "skyfunctionName": "BUILD_INFO"
+              },
+              {
+                "count": "1365",
+                "skyfunctionName": "REPO_DEFINITION"
+              },
+              {
+                "count": "2",
+                "skyfunctionName": "REGISTERED_EXECUTION_PLATFORMS"
+              },
+              {
+                "count": "1",
+                "skyfunctionName": "CLIENT_ENVIRONMENT_VARIABLE"
+              },
+              {
+                "count": "2",
+                "skyfunctionName": "PLATFORM_MAPPING"
+              },
+              {
+                "count": "36",
+                "skyfunctionName": "REPOSITORY_ENVIRONMENT_VARIABLE"
+              },
+              {
+                "count": "2",
+                "skyfunctionName": "TARGET_COMPLETION"
+              },
+              {
+                "count": "5",
+                "skyfunctionName": "PROJECT_FILES_LOOKUP"
+              },
+              {
+                "count": "12",
+                "skyfunctionName": "TARGET_PATTERN_PHASE"
+              }
+            ],
+            "inputFileConfiguredTargetCount": 49048,
+            "otherConfiguredTargetCount": 247,
+            "outputArtifactCount": 5463,
+            "postInvocationSkyframeNodeCount": 349726
+          },
+          "cumulativeMetrics": {
+            "numAnalyses": 1,
+            "numBuilds": 1
+          },
+          "dynamicExecutionMetrics": {
+            "raceStatistics": [
+              {
+                "localRunner": "processwrapper-sandbox",
+                "mnemonic": "Rustc",
+                "remoteRunner": "remote cache hit",
+                "remoteWins": 2
+              },
+              {
+                "localRunner": "processwrapper-sandbox",
+                "localWins": 485,
+                "mnemonic": "Rustc",
+                "remoteRunner": "remote"
+              }
+            ]
+          },
+          "memoryMetrics": {
+            "garbageMetrics": [
+              {
+                "garbageCollected": "16325632",
+                "type": "CodeHeap 'non-profiled nmethods'"
+              },
+              {
+                "garbageCollected": "49207936",
+                "type": "CodeHeap 'profiled nmethods'"
+              },
+              {
+                "garbageCollected": "11616",
+                "type": "Compressed Class Space"
+              },
+              {
+                "garbageCollected": "37262196736",
+                "type": "G1 Eden Space"
+              },
+              {
+                "garbageCollected": "1219673936",
+                "type": "G1 Old Gen"
+              },
+              {
+                "garbageCollected": "330583832",
+                "type": "G1 Survivor Space"
+              },
+              {
+                "garbageCollected": "40400",
+                "type": "Metaspace"
+              }
+            ]
+          },
+          "networkMetrics": {
+            "systemNetworkStats": {
+              "bytesRecv": "1652047676",
+              "bytesSent": "1823252985",
+              "packetsRecv": "1979854",
+              "packetsSent": "1530408",
+              "peakBytesRecvPerSec": "455098918",
+              "peakBytesSentPerSec": "15795742",
+              "peakPacketsRecvPerSec": "306622",
+              "peakPacketsSentPerSec": "14474"
+            }
+          },
+          "packageMetrics": {
+            "packagesLoaded": "1056"
+          },
+          "remoteAnalysisCacheStatistics": {},
+          "targetMetrics": {
+            "targetsConfigured": "53612",
+            "targetsConfiguredNotIncludingAspects": "53611"
+          },
+          "timingMetrics": {
+            "actionsExecutionStartInMs": "459611",
+            "analysisPhaseTimeInMs": "417396",
+            "cpuTimeInMs": "275800",
+            "criticalPathTime": "2654.028985447s",
+            "executionPhaseTimeInMs": "2669448",
+            "wallTimeInMs": "3129370"
+          },
+          "workerPoolMetrics": {}
+        },
+        "command": [
+          "bazel",
+          "build",
+          "--config=dist",
+          "--config=ci",
+          "//crates/tracedecay-cli:tracedecay"
+        ],
+        "elapsed_seconds": 3136.534154546,
+        "returncode": 0,
+        "test_summaries": []
+      },
+      "launch": {
+        "max_ms": 15.928760999486258,
+        "median_ms": 3.0244270001276163,
+        "min_ms": 2.731923000283132,
+        "samples_ms": [
+          15.928760999486258,
+          3.1354149996332126,
+          3.5155779996784986,
+          3.0244270001276163,
+          2.973268999994616,
+          2.8893929993500933,
+          2.731923000283132
+        ],
+        "stdout": "tracedecay 1.0.0-beta.115+b6160cc55a9208ab158d50cf16db9d82d1b38c34"
+      },
+      "target": "//crates/tracedecay-cli:tracedecay",
+      "warm": {
+        "build_metrics": {
+          "actionSummary": {
+            "actionCacheStatistics": {
+              "hits": 3,
+              "missDetails": [
+                {},
+                {
+                  "reason": "DIFFERENT_DEPS"
+                },
+                {
+                  "reason": "DIFFERENT_ENVIRONMENT"
+                },
+                {
+                  "reason": "DIFFERENT_FILES"
+                },
+                {
+                  "reason": "CORRUPTED_CACHE_ENTRY"
+                },
+                {
+                  "reason": "NOT_CACHED"
+                },
+                {
+                  "count": 1,
+                  "reason": "UNCONDITIONAL_EXECUTION"
+                },
+                {
+                  "reason": "DIGEST_MISMATCH"
+                }
+              ],
+              "misses": 1,
+              "saveTimeInMs": "9",
+              "sizeInBytes": "2258071"
+            },
+            "actionData": [
+              {
+                "actionsCreated": "1",
+                "actionsExecuted": "1",
+                "firstStartedMs": "1795980155093",
+                "lastEndedMs": "1795980155156",
+                "mnemonic": "BazelWorkspaceStatusAction"
+              },
+              {
+                "actionsCreated": "4",
+                "mnemonic": "TranslateBuildInfo"
+              },
+              {
+                "actionsCreated": "742",
+                "mnemonic": "Rustc"
+              },
+              {
+                "actionsCreated": "225",
+                "mnemonic": "RepoMappingManifest"
+              },
+              {
+                "actionsCreated": "608",
+                "mnemonic": "ExtractCargoTomlEnvVars"
+              },
+              {
+                "actionsCreated": "1",
+                "mnemonic": "NpmLifecycleHook"
+              },
+              {
+                "actionsCreated": "116",
+                "mnemonic": "FileWrite"
+              },
+              {
+                "actionsCreated": "110",
+                "mnemonic": "CargoBuildScriptRun"
+              },
+              {
+                "actionsCreated": "4",
+                "mnemonic": "TemplateExpand"
+              },
+              {
+                "actionsCreated": "10",
+                "mnemonic": "SolibSymlink"
+              },
+              {
+                "actionsCreated": "2",
+                "mnemonic": "CppArchive"
+              },
+              {
+                "actionsCreated": "225",
+                "mnemonic": "SymlinkTree"
+              },
+              {
+                "actionsCreated": "863",
+                "mnemonic": "Symlink"
+              },
+              {
+                "actionsCreated": "2",
+                "mnemonic": "CppLink"
+              },
+              {
+                "actionsCreated": "1",
+                "mnemonic": "Rsbuild"
+              },
+              {
+                "actionsCreated": "225",
+                "mnemonic": "SourceSymlinkManifest"
+              },
+              {
+                "actionsCreated": "374",
+                "mnemonic": "UnresolvedSymlink"
+              },
+              {
+                "actionsCreated": "672",
+                "mnemonic": "CopyFile"
+              },
+              {
+                "actionsCreated": "225",
+                "mnemonic": "RunfilesTree"
+              },
+              {
+                "actionsCreated": "2",
+                "mnemonic": "Genrule"
+              }
+            ],
+            "actionsExecuted": "1",
+            "runnerCount": [
+              {
+                "count": 1,
+                "name": "total"
+              },
+              {
+                "count": 1,
+                "name": "internal"
+              }
+            ]
+          },
+          "artifactMetrics": {
+            "outputArtifactsFromActionCache": {
+              "count": 109,
+              "sizeInBytes": "330409085"
+            },
+            "outputArtifactsSeen": {
+              "count": 111,
+              "sizeInBytes": "330409280"
+            },
+            "sourceArtifactsRead": {},
+            "topLevelArtifacts": {}
+          },
+          "buildGraphMetrics": {
+            "actionCount": 4647,
+            "actionCountNotIncludingAspects": 4646,
+            "actionLookupValueCount": 51721,
+            "actionLookupValueCountNotIncludingAspects": 51720,
+            "builtValues": [
+              {
+                "count": "11",
+                "skyfunctionName": "ARTIFACT_NESTED_SET"
+              },
+              {
+                "count": "2",
+                "skyfunctionName": "BAZEL_LOCK_FILE"
+              },
+              {
+                "count": "2",
+                "skyfunctionName": "ARTIFACT"
+              },
+              {
+                "count": "190",
+                "skyfunctionName": "MODULE_FILE"
+              },
+              {
+                "count": "1",
+                "skyfunctionName": "FILE_STATE"
+              },
+              {
+                "count": "1",
+                "skyfunctionName": "REGISTRY"
+              },
+              {
+                "count": "3",
+                "skyfunctionName": "ACTION_EXECUTION"
+              },
+              {
+                "count": "1",
+                "skyfunctionName": "BAZEL_MODULE_RESOLUTION"
+              },
+              {
+                "count": "1",
+                "skyfunctionName": "BUILD_DRIVER"
+              },
+              {
+                "count": "2",
+                "skyfunctionName": "FILE"
+              }
+            ],
+            "changedValues": [
+              {
+                "count": "2",
+                "skyfunctionName": "FILE_STATE"
+              },
+              {
+                "count": "1",
+                "skyfunctionName": "ERROR_TRANSIENCE"
+              },
+              {
+                "count": "1",
+                "skyfunctionName": "PRECOMPUTED"
+              }
+            ],
+            "cleanedValues": [
+              {
+                "count": "26",
+                "skyfunctionName": "SINGLE_EXTENSION_EVAL"
+              },
+              {
+                "count": "1",
+                "skyfunctionName": "BAZEL_DEP_GRAPH"
+              },
+              {
+                "count": "1",
+                "skyfunctionName": "ACTION_EXECUTION"
+              },
+              {
+                "count": "38",
+                "skyfunctionName": "REPO_SPEC"
+              }
+            ],
+            "dirtiedValues": [
+              {
+                "count": "9847",
+                "skyfunctionName": "DIRECTORY_LISTING"
+              },
+              {
+                "count": "27",
+                "skyfunctionName": "SINGLE_EXTENSION_EVAL"
+              },
+              {
+                "count": "3436",
+                "skyfunctionName": "ACTION_EXECUTION"
+              },
+              {
+                "count": "1334",
+                "skyfunctionName": "IGNORED_SUBDIRECTORIES"
+              },
+              {
+                "count": "3118",
+                "skyfunctionName": "CONTAINING_PACKAGE_LOOKUP"
+              },
+              {
+                "count": "3",
+                "skyfunctionName": "BUILD_CONFIGURATION"
+              },
+              {
+                "count": "1",
+                "skyfunctionName": "STARLARK_BUILTINS"
+              },
+              {
+                "count": "2",
+                "skyfunctionName": "BUILD_OPTIONS_SCOPE"
+              },
+              {
+                "count": "1334",
+                "skyfunctionName": "REPO_FILE"
+              },
+              {
+                "count": "1",
+                "skyfunctionName": "PLATFORM"
+              },
+              {
+                "count": "1",
+                "skyfunctionName": "BAZEL_MODULE_RESOLUTION"
+              },
+              {
+                "count": "92",
+                "skyfunctionName": "TARGET_PATTERN"
+              },
+              {
+                "count": "23",
+                "skyfunctionName": "SINGLE_TOOLCHAIN_RESOLUTION"
+              },
+              {
+                "count": "1",
+                "skyfunctionName": "BUILD_DRIVER"
+              },
+              {
+                "count": "27",
+                "skyfunctionName": "SINGLE_EXTENSION"
+              },
+              {
+                "count": "1056",
+                "skyfunctionName": "PACKAGE"
+              },
+              {
+                "count": "38",
+                "skyfunctionName": "REPO_SPEC"
+              },
+              {
+                "count": "843",
+                "skyfunctionName": "REPO_PACKAGE_ARGS"
+              },
+              {
+                "count": "572",
+                "skyfunctionName": "GLOBS"
+              },
+              {
+                "count": "19",
+                "skyfunctionName": "TOOLCHAIN_RESOLUTION"
+              },
+              {
+                "count": "5710",
+                "skyfunctionName": "ARTIFACT_NESTED_SET"
+              },
+              {
+                "count": "3",
+                "skyfunctionName": "BUILD_CONFIGURATION_KEY"
+              },
+              {
+                "count": "84352",
+                "skyfunctionName": "FILE"
+              },
+              {
+                "count": "2242",
+                "skyfunctionName": "BZL_LOAD"
+              },
+              {
+                "count": "1268",
+                "skyfunctionName": "DIRECTORY_LISTING_STATE"
+              },
+              {
+                "count": "53743",
+                "skyfunctionName": "CONFIGURED_TARGET"
+              },
+              {
+                "count": "1334",
+                "skyfunctionName": "REPOSITORY_DIRECTORY"
+              },
+              {
+                "count": "3",
+                "skyfunctionName": "RECURSIVE_FILESYSTEM_TRAVERSAL"
+              },
+              {
+                "count": "1334",
+                "skyfunctionName": "REPO_DEFINITION"
+              },
+              {
+                "count": "2",
+                "skyfunctionName": "REGISTERED_EXECUTION_PLATFORMS"
+              },
+              {
+                "count": "2",
+                "skyfunctionName": "REGISTERED_TOOLCHAINS"
+              },
+              {
+                "count": "2",
+                "skyfunctionName": "BAZEL_LOCK_FILE"
+              },
+              {
+                "count": "1335",
+                "skyfunctionName": "REPOSITORY_MAPPING"
+              },
+              {
+                "count": "12587",
+                "skyfunctionName": "PACKAGE_LOOKUP"
+              },
+              {
+                "count": "1",
+                "skyfunctionName": "PLATFORM_MAPPING"
+              },
+              {
+                "count": "1",
+                "skyfunctionName": "BAZEL_DEP_GRAPH"
+              },
+              {
+                "count": "45145",
+                "skyfunctionName": "ARTIFACT"
+              },
+              {
+                "count": "2",
+                "skyfunctionName": "BASELINE_OPTIONS"
+              },
+              {
+                "count": "190",
+                "skyfunctionName": "MODULE_FILE"
+              },
+              {
+                "count": "1",
+                "skyfunctionName": "TARGET_COMPLETION"
+              },
+              {
+                "count": "38",
+                "skyfunctionName": "YANKED_VERSIONS"
+              },
+              {
+                "count": "10126",
+                "skyfunctionName": "FILE_STATE"
+              },
+              {
+                "count": "26",
+                "skyfunctionName": "MODULE_EXTENSION_REPO_MAPPING_ENTRIES"
+              },
+              {
+                "count": "6",
+                "skyfunctionName": "TARGET_PATTERN_PHASE"
+              },
+              {
+                "count": "1",
+                "skyfunctionName": "REGISTRY"
+              },
+              {
+                "count": "27",
+                "skyfunctionName": "SINGLE_EXTENSION_USAGES"
+              }
+            ],
+            "evaluatedValues": [
+              {
+                "count": "11",
+                "skyfunctionName": "ARTIFACT_NESTED_SET"
+              },
+              {
+                "count": "2",
+                "skyfunctionName": "BAZEL_LOCK_FILE"
+              },
+              {
+                "count": "1",
+                "skyfunctionName": "BAZEL_DEP_GRAPH"
+              },
+              {
+                "count": "2",
+                "skyfunctionName": "ARTIFACT"
+              },
+              {
+                "count": "190",
+                "skyfunctionName": "MODULE_FILE"
+              },
+              {
+                "count": "1",
+                "skyfunctionName": "FILE_STATE"
+              },
+              {
+                "count": "1",
+                "skyfunctionName": "REGISTRY"
+              },
+              {
+                "count": "26",
+                "skyfunctionName": "SINGLE_EXTENSION_EVAL"
+              },
+              {
+                "count": "4",
+                "skyfunctionName": "ACTION_EXECUTION"
+              },
+              {
+                "count": "13",
+                "skyfunctionName": "BAZEL_MODULE_RESOLUTION"
+              },
+              {
+                "count": "3",
+                "skyfunctionName": "BUILD_DRIVER"
+              },
+              {
+                "count": "38",
+                "skyfunctionName": "REPO_SPEC"
+              },
+              {
+                "count": "2",
+                "skyfunctionName": "FILE"
+              }
+            ],
+            "inputFileConfiguredTargetCount": 49048,
+            "otherConfiguredTargetCount": 247,
+            "outputArtifactCount": 5463,
+            "postInvocationSkyframeNodeCount": 349726
+          },
+          "cumulativeMetrics": {
+            "numAnalyses": 2,
+            "numBuilds": 2
+          },
+          "dynamicExecutionMetrics": {},
+          "memoryMetrics": {
+            "garbageMetrics": [
+              {
+                "garbageCollected": "10112",
+                "type": "CodeHeap 'non-profiled nmethods'"
+              },
+              {
+                "garbageCollected": "48000",
+                "type": "CodeHeap 'profiled nmethods'"
+              },
+              {
+                "garbageCollected": "1163919360",
+                "type": "G1 Eden Space"
+              },
+              {
+                "garbageCollected": "20700944",
+                "type": "G1 Old Gen"
+              }
+            ]
+          },
+          "networkMetrics": {
+            "systemNetworkStats": {
+              "bytesRecv": "1652393989",
+              "bytesSent": "1824895730",
+              "packetsRecv": "1980988",
+              "packetsSent": "1531810",
+              "peakBytesRecvPerSec": "455098918",
+              "peakBytesSentPerSec": "15795742",
+              "peakPacketsRecvPerSec": "306622",
+              "peakPacketsSentPerSec": "14474"
+            }
+          },
+          "packageMetrics": {},
+          "remoteAnalysisCacheStatistics": {},
+          "targetMetrics": {},
+          "timingMetrics": {
+            "actionsExecutionStartInMs": "2620",
+            "analysisPhaseTimeInMs": "548",
+            "cpuTimeInMs": "12000",
+            "criticalPathTime": "0.129492986s",
+            "executionPhaseTimeInMs": "562",
+            "wallTimeInMs": "3201"
+          },
+          "workerPoolMetrics": {}
+        },
+        "command": [
+          "bazel",
+          "build",
+          "--config=dist",
+          "--config=ci",
+          "//crates/tracedecay-cli:tracedecay"
+        ],
+        "elapsed_seconds": 3.790758499000276,
+        "returncode": 0,
+        "test_summaries": []
+      }
+    }
+  },
+  "quality": {
+    "build_metrics": {
+      "actionSummary": {
+        "actionCacheStatistics": {
+          "missDetails": [
+            {},
+            {
+              "reason": "DIFFERENT_DEPS"
+            },
+            {
+              "reason": "DIFFERENT_ENVIRONMENT"
+            },
+            {
+              "reason": "DIFFERENT_FILES"
+            },
+            {
+              "reason": "CORRUPTED_CACHE_ENTRY"
+            },
+            {
+              "count": 1730,
+              "reason": "NOT_CACHED"
+            },
+            {
+              "count": 4,
+              "reason": "UNCONDITIONAL_EXECUTION"
+            },
+            {
+              "reason": "DIGEST_MISMATCH"
+            }
+          ],
+          "misses": 1734,
+          "saveTimeInMs": "6",
+          "sizeInBytes": "2762888"
+        },
+        "actionData": [
+          {
+            "actionsCreated": "2031",
+            "actionsExecuted": "545",
+            "firstStartedMs": "1795982276459",
+            "lastEndedMs": "1795982286195",
+            "mnemonic": "Rustc"
+          },
+          {
+            "actionsCreated": "1653",
+            "actionsExecuted": "437",
+            "firstStartedMs": "1795982280406",
+            "lastEndedMs": "1795982283138",
+            "mnemonic": "ExtractCargoTomlEnvVars"
+          },
+          {
+            "actionsCreated": "2411",
+            "actionsExecuted": "146",
+            "firstStartedMs": "1795982276334",
+            "lastEndedMs": "1795982276424",
+            "mnemonic": "Symlink"
+          },
+          {
+            "actionsCreated": "652",
+            "actionsExecuted": "98",
+            "firstStartedMs": "1795982276312",
+            "lastEndedMs": "1795982276582",
+            "mnemonic": "RepoMappingManifest"
+          },
+          {
+            "actionsCreated": "330",
+            "actionsExecuted": "98",
+            "firstStartedMs": "1795982276294",
+            "lastEndedMs": "1795982276550",
+            "mnemonic": "FileWrite"
+          },
+          {
+            "actionsCreated": "652",
+            "actionsExecuted": "98",
+            "firstStartedMs": "1795982276356",
+            "lastEndedMs": "1795982277410",
+            "mnemonic": "SymlinkTree"
+          },
+          {
+            "actionsCreated": "652",
+            "actionsExecuted": "98",
+            "firstStartedMs": "1795982276299",
+            "lastEndedMs": "1795982276603",
+            "mnemonic": "SourceSymlinkManifest"
+          },
+          {
+            "actionsCreated": "652",
+            "actionsExecuted": "98",
+            "firstStartedMs": "1795982276369",
+            "lastEndedMs": "1795982286241",
+            "mnemonic": "RunfilesTree"
+          },
+          {
+            "actionsCreated": "315",
+            "actionsExecuted": "95",
+            "firstStartedMs": "1795982277253",
+            "lastEndedMs": "1795982284049",
+            "mnemonic": "CargoBuildScriptRun"
+          },
+          {
+            "actionsCreated": "52",
+            "actionsExecuted": "17",
+            "firstStartedMs": "1795982276334",
+            "lastEndedMs": "1795982276389",
+            "mnemonic": "ExecutableSymlink"
+          },
+          {
+            "actionsCreated": "6",
+            "actionsExecuted": "3",
+            "firstStartedMs": "1795982284713",
+            "lastEndedMs": "1795982333686",
+            "mnemonic": "TestRunner",
+            "systemTime": "17.986s",
+            "userTime": "68.637s"
+          },
+          {
+            "actionsCreated": "1",
+            "actionsExecuted": "1",
+            "firstStartedMs": "1795982264661",
+            "lastEndedMs": "1795982264727",
+            "mnemonic": "BazelWorkspaceStatusAction"
+          },
+          {
+            "actionsCreated": "3",
+            "mnemonic": "Clippy"
+          },
+          {
+            "actionsCreated": "2",
+            "mnemonic": "NpmLifecycleHook"
+          },
+          {
+            "actionsCreated": "748",
+            "mnemonic": "UnresolvedSymlink"
+          },
+          {
+            "actionsCreated": "1347",
+            "mnemonic": "CopyFile"
+          },
+          {
+            "actionsCreated": "4",
+            "mnemonic": "Genrule"
+          },
+          {
+            "actionsCreated": "436",
+            "mnemonic": "NpmPackageExtract"
+          },
+          {
+            "actionsCreated": "12",
+            "mnemonic": "TranslateBuildInfo"
+          },
+          {
+            "actionsCreated": "8",
+            "mnemonic": "TemplateExpand"
+          }
+        ],
+        "actionsCreated": "2722",
+        "actionsCreatedNotIncludingAspects": "2719",
+        "actionsExecuted": "1734",
+        "runnerCount": [
+          {
+            "count": 1734,
+            "name": "total"
+          },
+          {
+            "count": 1077,
+            "execKind": "Remote",
+            "name": "remote cache hit"
+          },
+          {
+            "count": 654,
+            "name": "internal"
+          },
+          {
+            "count": 6,
+            "execKind": "Local",
+            "name": "processwrapper-sandbox"
+          }
+        ]
+      },
+      "artifactMetrics": {
+        "outputArtifactsFromActionCache": {},
+        "outputArtifactsSeen": {
+          "count": 2512,
+          "sizeInBytes": "3949625044"
+        },
+        "sourceArtifactsRead": {
+          "count": 4959,
+          "sizeInBytes": "499794031"
+        },
+        "topLevelArtifacts": {
+          "count": 26202,
+          "sizeInBytes": "6626213552"
+        }
+      },
+      "buildGraphMetrics": {
+        "actionCount": 2723,
+        "actionCountNotIncludingAspects": 2719,
+        "actionLookupValueCount": 36320,
+        "actionLookupValueCountNotIncludingAspects": 36316,
+        "builtValues": [
+          {
+            "count": "1074",
+            "skyfunctionName": "DIRECTORY_LISTING"
+          },
+          {
+            "count": "19",
+            "skyfunctionName": "IGNORED_SUBDIRECTORIES"
+          },
+          {
+            "count": "4",
+            "skyfunctionName": "BUILD_CONFIGURATION"
+          },
+          {
+            "count": "19",
+            "skyfunctionName": "REPO_FILE"
+          },
+          {
+            "count": "6",
+            "skyfunctionName": "TARGET_PATTERN"
+          },
+          {
+            "count": "14",
+            "skyfunctionName": "SINGLE_TOOLCHAIN_RESOLUTION"
+          },
+          {
+            "count": "24",
+            "skyfunctionName": "PACKAGE"
+          },
+          {
+            "count": "18",
+            "skyfunctionName": "TOOLCHAIN_RESOLUTION"
+          },
+          {
+            "count": "3950",
+            "skyfunctionName": "ARTIFACT_NESTED_SET"
+          },
+          {
+            "count": "19",
+            "skyfunctionName": "REPOSITORY_DIRECTORY"
+          },
+          {
+            "count": "3",
+            "skyfunctionName": "REGISTERED_TOOLCHAINS"
+          },
+          {
+            "count": "19",
+            "skyfunctionName": "REPOSITORY_MAPPING"
+          },
+          {
+            "count": "1119",
+            "skyfunctionName": "PACKAGE_LOOKUP"
+          },
+          {
+            "count": "5149",
+            "skyfunctionName": "ARTIFACT"
+          },
+          {
+            "count": "2",
+            "skyfunctionName": "BASELINE_OPTIONS"
+          },
+          {
+            "count": "3",
+            "skyfunctionName": "TEST_COMPLETION"
+          },
+          {
+            "count": "8263",
+            "skyfunctionName": "FILE_STATE"
+          },
+          {
+            "count": "1734",
+            "skyfunctionName": "ACTION_EXECUTION"
+          },
+          {
+            "count": "59",
+            "skyfunctionName": "CONTAINING_PACKAGE_LOOKUP"
+          },
+          {
+            "count": "2",
+            "skyfunctionName": "BUILD_OPTIONS_SCOPE"
+          },
+          {
+            "count": "3",
+            "skyfunctionName": "BUILD_DRIVER"
+          },
+          {
+            "count": "19",
+            "skyfunctionName": "REPO_PACKAGE_ARGS"
+          },
+          {
+            "count": "20",
+            "skyfunctionName": "GLOBS"
+          },
+          {
+            "count": "3",
+            "skyfunctionName": "BUILD_CONFIGURATION_KEY"
+          },
+          {
+            "count": "8340",
+            "skyfunctionName": "FILE"
+          },
+          {
+            "count": "22",
+            "skyfunctionName": "BZL_LOAD"
+          },
+          {
+            "count": "1074",
+            "skyfunctionName": "DIRECTORY_LISTING_STATE"
+          },
+          {
+            "count": "9311",
+            "skyfunctionName": "CONFIGURED_TARGET"
+          },
+          {
+            "count": "19",
+            "skyfunctionName": "REPO_DEFINITION"
+          },
+          {
+            "count": "3",
+            "skyfunctionName": "TEST_SUITE_EXPANSION"
+          },
+          {
+            "count": "3",
+            "skyfunctionName": "REGISTERED_EXECUTION_PLATFORMS"
+          },
+          {
+            "count": "3",
+            "skyfunctionName": "TARGET_COMPLETION"
+          },
+          {
+            "count": "2",
+            "skyfunctionName": "PROJECT_FILES_LOOKUP"
+          },
+          {
+            "count": "3",
+            "skyfunctionName": "ASPECT"
+          },
+          {
+            "count": "1",
+            "skyfunctionName": "TARGET_PATTERN_PHASE"
+          }
+        ],
+        "changedValues": [
+          {
+            "count": "1",
+            "skyfunctionName": "ERROR_TRANSIENCE"
+          },
+          {
+            "count": "3",
+            "skyfunctionName": "PRECOMPUTED"
+          }
+        ],
+        "dirtiedValues": [
+          {
+            "count": "1",
+            "skyfunctionName": "BUILD_CONFIGURATION"
+          },
+          {
+            "count": "1",
+            "skyfunctionName": "BASELINE_OPTIONS"
+          }
+        ],
+        "evaluatedValues": [
+          {
+            "count": "2148",
+            "skyfunctionName": "DIRECTORY_LISTING"
+          },
+          {
+            "count": "57",
+            "skyfunctionName": "IGNORED_SUBDIRECTORIES"
+          },
+          {
+            "count": "7",
+            "skyfunctionName": "BUILD_CONFIGURATION"
+          },
+          {
+            "count": "38",
+            "skyfunctionName": "REPO_FILE"
+          },
+          {
+            "count": "6",
+            "skyfunctionName": "TARGET_PATTERN"
+          },
+          {
+            "count": "22",
+            "skyfunctionName": "SINGLE_TOOLCHAIN_RESOLUTION"
+          },
+          {
+            "count": "106",
+            "skyfunctionName": "PACKAGE"
+          },
+          {
+            "count": "39",
+            "skyfunctionName": "TOOLCHAIN_RESOLUTION"
+          },
+          {
+            "count": "6812",
+            "skyfunctionName": "ARTIFACT_NESTED_SET"
+          },
+          {
+            "count": "56",
+            "skyfunctionName": "REPOSITORY_DIRECTORY"
+          },
+          {
+            "count": "5",
+            "skyfunctionName": "REGISTERED_TOOLCHAINS"
+          },
+          {
+            "count": "19",
+            "skyfunctionName": "REPOSITORY_MAPPING"
+          },
+          {
+            "count": "3374",
+            "skyfunctionName": "PACKAGE_LOOKUP"
+          },
+          {
+            "count": "10279",
+            "skyfunctionName": "ARTIFACT"
+          },
+          {
+            "count": "4",
+            "skyfunctionName": "BASELINE_OPTIONS"
+          },
+          {
+            "count": "9",
+            "skyfunctionName": "TEST_COMPLETION"
+          },
+          {
+            "count": "8263",
+            "skyfunctionName": "FILE_STATE"
+          },
+          {
+            "count": "3008",
+            "skyfunctionName": "ACTION_EXECUTION"
+          },
+          {
+            "count": "135",
+            "skyfunctionName": "CONTAINING_PACKAGE_LOOKUP"
+          },
+          {
+            "count": "2",
+            "skyfunctionName": "BUILD_OPTIONS_SCOPE"
+          },
+          {
+            "count": "9",
+            "skyfunctionName": "BUILD_DRIVER"
+          },
+          {
+            "count": "36",
+            "skyfunctionName": "REPO_PACKAGE_ARGS"
+          },
+          {
+            "count": "107",
+            "skyfunctionName": "GLOBS"
+          },
+          {
+            "count": "3",
+            "skyfunctionName": "BUILD_CONFIGURATION_KEY"
+          },
+          {
+            "count": "17729",
+            "skyfunctionName": "FILE"
+          },
+          {
+            "count": "45",
+            "skyfunctionName": "BZL_LOAD"
+          },
+          {
+            "count": "1074",
+            "skyfunctionName": "DIRECTORY_LISTING_STATE"
+          },
+          {
+            "count": "12428",
+            "skyfunctionName": "CONFIGURED_TARGET"
+          },
+          {
+            "count": "19",
+            "skyfunctionName": "REPO_DEFINITION"
+          },
+          {
+            "count": "3",
+            "skyfunctionName": "TEST_SUITE_EXPANSION"
+          },
+          {
+            "count": "3",
+            "skyfunctionName": "REGISTERED_EXECUTION_PLATFORMS"
+          },
+          {
+            "count": "6",
+            "skyfunctionName": "TARGET_COMPLETION"
+          },
+          {
+            "count": "6",
+            "skyfunctionName": "PROJECT_FILES_LOOKUP"
+          },
+          {
+            "count": "5",
+            "skyfunctionName": "ASPECT"
+          },
+          {
+            "count": "3",
+            "skyfunctionName": "TARGET_PATTERN_PHASE"
+          }
+        ],
+        "inputFileConfiguredTargetCount": 34659,
+        "otherConfiguredTargetCount": 210,
+        "outputArtifactCount": 3440,
+        "postInvocationSkyframeNodeCount": 375721
+      },
+      "cumulativeMetrics": {
+        "numAnalyses": 5,
+        "numBuilds": 5
+      },
+      "dynamicExecutionMetrics": {
+        "raceStatistics": [
+          {
+            "localRunner": "processwrapper-sandbox",
+            "localWins": 6,
+            "mnemonic": "TestRunner",
+            "remoteRunner": "remote"
+          },
+          {
+            "localRunner": "processwrapper-sandbox",
+            "mnemonic": "Rustc",
+            "remoteRunner": "remote cache hit",
+            "remoteWins": 350
+          }
+        ]
+      },
+      "memoryMetrics": {
+        "garbageMetrics": [
+          {
+            "garbageCollected": "2223104",
+            "type": "CodeHeap 'non-profiled nmethods'"
+          },
+          {
+            "garbageCollected": "5128576",
+            "type": "CodeHeap 'profiled nmethods'"
+          },
+          {
+            "garbageCollected": "6337593344",
+            "type": "G1 Eden Space"
+          },
+          {
+            "garbageCollected": "313567056",
+            "type": "G1 Old Gen"
+          },
+          {
+            "garbageCollected": "15490256",
+            "type": "G1 Survivor Space"
+          }
+        ]
+      },
+      "networkMetrics": {
+        "systemNetworkStats": {
+          "bytesRecv": "1917012171",
+          "bytesSent": "2799973054",
+          "packetsRecv": "2601002",
+          "packetsSent": "2265820",
+          "peakBytesRecvPerSec": "455098918",
+          "peakBytesSentPerSec": "16058658",
+          "peakPacketsRecvPerSec": "306622",
+          "peakPacketsSentPerSec": "14474"
+        }
+      },
+      "packageMetrics": {
+        "packagesLoaded": "24"
+      },
+      "remoteAnalysisCacheStatistics": {},
+      "targetMetrics": {
+        "targetsConfigured": "8452",
+        "targetsConfiguredNotIncludingAspects": "8449"
+      },
+      "timingMetrics": {
+        "actionsExecutionStartInMs": "12481",
+        "analysisPhaseTimeInMs": "11611",
+        "cpuTimeInMs": "57120",
+        "criticalPathTime": "55.583798800s",
+        "executionPhaseTimeInMs": "57420",
+        "wallTimeInMs": "69928"
+      },
+      "workerPoolMetrics": {}
+    },
+    "command": [
+      "bazel",
+      "test",
+      "--config=ci",
+      "--nocache_test_results",
+      "--test_output=errors",
+      "//crates/tracedecay-code-index:code_index_suite",
+      "//crates/tracedecay-code-index:unit_test",
+      "//crates/tracedecay-code-extraction:main"
+    ],
+    "elapsed_seconds": 70.57849231599994,
+    "returncode": 0,
+    "test_summaries": [
+      {
+        "label": "//crates/tracedecay-code-extraction:main",
+        "summary": {
+          "attemptCount": 1,
+          "firstStartTime": "2026-11-29T19:58:04.722Z",
+          "firstStartTimeMillis": "1795982284722",
+          "lastStopTime": "2026-11-29T19:58:06.248Z",
+          "lastStopTimeMillis": "1795982286248",
+          "overallStatus": "PASSED",
+          "passed": [
+            {
+              "uri": "bytestream://100.125.144.4:50051/main/blobs/1ec5e44cfa446498ed75bef8b84ce7300ca982dac45834862e4d9a99017c0635/37373"
+            }
+          ],
+          "runCount": 1,
+          "totalRunCount": 1,
+          "totalRunDuration": "1.526s",
+          "totalRunDurationMillis": "1526"
+        }
+      },
+      {
+        "label": "//crates/tracedecay-code-index:code_index_suite",
+        "summary": {
+          "attemptCount": 1,
+          "firstStartTime": "2026-11-29T19:58:06.247Z",
+          "firstStartTimeMillis": "1795982286247",
+          "lastStopTime": "2026-11-29T19:58:18.857Z",
+          "lastStopTimeMillis": "1795982298857",
+          "overallStatus": "PASSED",
+          "passed": [
+            {
+              "uri": "bytestream://100.125.144.4:50051/main/blobs/0096f35fa46988ab272264a48c4c11d1eb574543228e407cf71ff92ad258825d/22561"
+            }
+          ],
+          "runCount": 1,
+          "totalRunCount": 1,
+          "totalRunDuration": "12.610s",
+          "totalRunDurationMillis": "12610"
+        }
+      },
+      {
+        "label": "//crates/tracedecay-code-index:unit_test",
+        "summary": {
+          "attemptCount": 1,
+          "firstStartTime": "2026-11-29T19:58:06.250Z",
+          "firstStartTimeMillis": "1795982286250",
+          "lastStopTime": "2026-11-29T19:58:26.418Z",
+          "lastStopTimeMillis": "1795982306418",
+          "overallStatus": "PASSED",
+          "passed": [
+            {
+              "uri": "bytestream://100.125.144.4:50051/main/blobs/5f369ea900a56cf330d8e2d2755b9739cfe11bf164fa25eeaa0dd0f5974a84c7/42249"
+            }
+          ],
+          "runCount": 1,
+          "totalRunCount": 1,
+          "totalRunDuration": "20.168s",
+          "totalRunDurationMillis": "20168"
+        }
+      }
+    ]
+  },
+  "quality_counts": {
+    "//crates/tracedecay-code-extraction:main": {
+      "failed": 0,
+      "ignored": 0,
+      "passed": 664
+    },
+    "//crates/tracedecay-code-index:code_index_suite": {
+      "failed": 0,
+      "ignored": 0,
+      "passed": 229
+    },
+    "//crates/tracedecay-code-index:unit_test": {
+      "failed": 0,
+      "ignored": 0,
+      "passed": 420
+    }
+  },
+  "run_url": "https://github.com/ScriptedAlchemy/tracedecay/actions/runs/46294874371",
+  "schema_version": 1,
+  "source_commit": "b6160cc55a9208ab158d50cf16db9d82d1b38c34",
+  "source_tree": "4283f68609040c98cb5df03f710ac54ef33dad01",
+  "startup_limit": "Paired --version measurements cover process launch after build and hashing, with an uncontrolled warm OS cache. They do not measure daemon or index startup.",
+  "status": "passed"
+}

@@ -8,8 +8,8 @@ use tracedecay_code_index_retention::code_index_generations::fixture::{
     write_generation_store_fixture, write_generation_store_fixture_range,
 };
 use tracedecay_code_index_retention::code_index_generations::{
-    acquire_code_generation_store_lock, code_generation_graph_replay_release_page,
-    code_index_store_root, record_scope_root,
+    SCOPE_ROOT_RECORD_FILE, acquire_code_generation_store_lock,
+    code_generation_graph_replay_release_page, code_index_store_root, record_scope_root,
 };
 use tracedecay_code_index_runtime::code_index_scheduler::CodeIndexSchedulerRegistryV1;
 use tracedecay_global_db::tests::harness::RegisteredGlobalDbTestRuntime;
@@ -321,6 +321,63 @@ async fn registered_scope_windows_bound_work_and_resume_changed_inventory() {
             "each collected scope preserves every retired graph generation"
         );
     }
+}
+
+/// Only root evidence read at the selected scope's turn can authorize its
+/// collection. Bad records and vanished checkouts leave generations intact.
+#[tokio::test]
+async fn registered_scope_windows_revalidate_selected_root_evidence() {
+    let fixture = ScopeWindowsFixture::new().await;
+    fixture.seed(0);
+    fixture.seed(2);
+    let mounted = BTreeSet::new();
+    let cancellation = CancellationToken::new();
+    fixture.run(&mounted, &cancellation).await;
+    assert_eq!(fixture.counts(), [Some(1), None, Some(4), None, None]);
+
+    let (scope, checkout) = &fixture.scopes[2];
+    record_scope_root(scope, &fixture.scopes[4].1).expect("write a mismatched root record");
+    fixture.run(&mounted, &cancellation).await;
+    assert_eq!(
+        generation_file_count(scope),
+        4,
+        "a foreign root record cannot authorize collection"
+    );
+    fixture.run(&mounted, &cancellation).await;
+
+    std::fs::remove_file(scope.join(SCOPE_ROOT_RECORD_FILE)).expect("remove root evidence");
+    fixture.run(&mounted, &cancellation).await;
+    assert_eq!(
+        generation_file_count(scope),
+        4,
+        "an unproved secondary scope must remain untouched"
+    );
+    fixture.run(&mounted, &cancellation).await;
+
+    record_scope_root(scope, checkout).expect("restore exact root record");
+    std::fs::remove_dir(checkout).expect("remove the empty checkout");
+    fixture.run(&mounted, &cancellation).await;
+    assert_eq!(
+        generation_file_count(scope),
+        4,
+        "a vanished checkout belongs to stranded-scope reconciliation"
+    );
+    fixture.run(&mounted, &cancellation).await;
+
+    std::fs::create_dir(checkout).expect("restore checkout");
+    fixture.run(&mounted, &cancellation).await;
+    assert_eq!(
+        generation_file_count(scope),
+        1,
+        "later turns must re-read valid root evidence and collect normally"
+    );
+    assert_eq!(
+        code_generation_graph_replay_release_page(scope, None)
+            .expect("retired generations retain replay authority")
+            .releases
+            .len(),
+        3
+    );
 }
 
 /// A blocked sibling keeps the traversal alive, but must not turn a prior

@@ -42,6 +42,7 @@ fn routed_c_libraries_preserve_live_pages_and_release_temp_files() {
     // inspect dirty pages that exist only in the live connection's cache.
     for temp_store in [2, 1] {
         assert_temp_integrity_and_reclamation(temp_store);
+        assert_sqlite_pages_survive_creator_thread_exit(temp_store);
     }
 }
 
@@ -105,14 +106,26 @@ fn payload(id: i64) -> Vec<u8> {
 }
 
 fn assert_rows(connection: &rusqlite::Connection, table: &str) {
+    assert_expected_rows(
+        connection,
+        table,
+        (0..ROW_COUNT).map(|id| (id, payload(id))),
+    );
+}
+
+fn assert_expected_rows(
+    connection: &rusqlite::Connection,
+    table: &str,
+    expected: impl IntoIterator<Item = (i64, Vec<u8>)>,
+) {
     let mut statement = connection
         .prepare(&format!("SELECT id, body FROM {table} ORDER BY id"))
         .expect("read the fixture's complete row set");
     let mut rows = statement.query([]).expect("query fixture rows");
-    for id in 0..ROW_COUNT {
+    for (id, body) in expected {
         let row = rows.next().expect("read row").expect("no missing row");
         assert_eq!(row.get::<_, i64>(0).expect("id"), id);
-        assert_eq!(row.get::<_, Vec<u8>>(1).expect("body"), payload(id));
+        assert_eq!(row.get::<_, Vec<u8>>(1).expect("body"), body);
     }
     assert!(rows.next().expect("end of rows").is_none());
 }
@@ -146,6 +159,103 @@ fn collect_with_cross_thread_frees() {
     assert_eq!(live, payload(97), "collection must preserve live blocks");
 }
 
+fn seed_durable_rows(connection: &mut rusqlite::Connection) {
+    let transaction = connection.transaction().expect("seed durable data");
+    {
+        let mut insert = transaction
+            .prepare("INSERT INTO durable VALUES (?1, ?2)")
+            .expect("prepare fixture insert");
+        for id in 0..ROW_COUNT {
+            insert
+                .execute(rusqlite::params![id, payload(id)])
+                .expect("insert fixture row");
+        }
+    }
+    transaction.commit().expect("commit durable data");
+}
+
+fn assert_sqlite_pages_survive_creator_thread_exit(temp_store: i64) {
+    let root = tempfile::tempdir().expect("isolated thread handoff root");
+    let path = root.path().join("durable.db");
+    let creator_path = path.clone();
+    let connection = std::thread::spawn(move || {
+        let mut connection =
+            rusqlite::Connection::open(&creator_path).expect("open on the creator thread");
+        connection
+            .execute_batch(&format!(
+                "PRAGMA journal_mode=WAL;
+                 PRAGMA temp_store={temp_store};
+                 PRAGMA cache_size=2048;
+                 PRAGMA temp.cache_size=2048;
+                 PRAGMA cache_spill=OFF;
+                 CREATE TABLE durable(id INTEGER PRIMARY KEY, body BLOB NOT NULL);"
+            ))
+            .expect("configure the live handoff fixture");
+        assert_eq!(
+            connection
+                .query_row("PRAGMA temp_store", [], |row| row.get::<_, i64>(0))
+                .expect("read handoff TEMP mode"),
+            temp_store
+        );
+        assert_eq!(
+            connection
+                .query_row("PRAGMA cache_spill", [], |row| row.get::<_, i64>(0))
+                .expect("read dirty page spill policy"),
+            0
+        );
+        seed_durable_rows(&mut connection);
+        connection
+            .execute_batch(
+                "CREATE TEMP TABLE scratch(id INTEGER PRIMARY KEY, body BLOB NOT NULL);
+                 INSERT INTO scratch SELECT id, body FROM main.durable;
+                 BEGIN IMMEDIATE;
+                 UPDATE main.durable SET body=zeroblob(4096);
+                 DELETE FROM temp.scratch WHERE id % 3 = 0;",
+            )
+            .expect("leave main and TEMP pages dirty before the creator exits");
+        collect_calling_thread_allocator_v1();
+        connection
+    })
+    .join()
+    .expect("creator exits while its SQLite connection remains live");
+
+    // Joining retires the creating thread's allocator state. Both databases
+    // still have dirty pages, so collection and later frees must preserve C
+    // allocations that outlive that thread, just as the routed Rust blocks do.
+    assert!(!connection.is_autocommit(), "the transaction remains live");
+    collect_with_cross_thread_frees();
+    assert_expected_rows(
+        &connection,
+        "main.durable",
+        (0..ROW_COUNT).map(|id| (id, vec![0; 4096])),
+    );
+    assert_expected_rows(
+        &connection,
+        "temp.scratch",
+        (0..ROW_COUNT)
+            .filter(|id| id % 3 != 0)
+            .map(|id| (id, payload(id))),
+    );
+    assert_integrity(&connection, "main");
+    assert_integrity(&connection, "temp");
+    connection
+        .execute_batch("ROLLBACK")
+        .expect("roll back both databases on the receiving thread");
+    assert_rows(&connection, "main.durable");
+    assert_rows(&connection, "temp.scratch");
+    assert_integrity(&connection, "main");
+    assert_integrity(&connection, "temp");
+    connection
+        .close()
+        .expect("free the exited creator's SQLite allocations on the receiving thread");
+    collect_calling_thread_allocator_v1();
+
+    let reopened = rusqlite::Connection::open(&path).expect("reopen after cross-thread close");
+    assert_rows(&reopened, "main.durable");
+    assert_integrity(&reopened, "main");
+    reopened.close().expect("close reopened handoff fixture");
+}
+
 fn assert_temp_integrity_and_reclamation(temp_store: i64) {
     let root = tempfile::tempdir().expect("isolated storage root");
     let path = root.path().join("durable.db");
@@ -167,20 +277,7 @@ fn assert_temp_integrity_and_reclamation(temp_store: i64) {
             .expect("read TEMP mode"),
         temp_store
     );
-    {
-        let transaction = connection.transaction().expect("seed durable data");
-        {
-            let mut insert = transaction
-                .prepare("INSERT INTO durable VALUES (?1, ?2)")
-                .expect("prepare fixture insert");
-            for id in 0..ROW_COUNT {
-                insert
-                    .execute(rusqlite::params![id, payload(id)])
-                    .expect("insert fixture row");
-            }
-        }
-        transaction.commit().expect("commit durable data");
-    }
+    seed_durable_rows(&mut connection);
     connection
         .execute_batch(
             "CREATE TEMP TABLE scratch(id INTEGER PRIMARY KEY, body BLOB NOT NULL);

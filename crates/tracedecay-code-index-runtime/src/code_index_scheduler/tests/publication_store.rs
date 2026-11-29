@@ -411,6 +411,14 @@ fn a_prepared_publication_retries_without_a_construction_worker_reservation() {
         target_store.path().to_path_buf(),
         Arc::new(SharedCodeIndexBytePoolV1::default()),
     );
+    // Production mount binds the process authority before preparing any build.
+    let limit = NonZeroU64::new(64 * 1024 * 1024).expect("limit");
+    let pressure = Arc::new(ResidentMemoryPressureV1::with_sampler(
+        limit,
+        Arc::new(|| None),
+    ));
+    let memory = Arc::new(ProcessResidentMemoryV1::with_pressure(limit, pressure));
+    target.bind_resident_memory(Arc::clone(&memory));
     let operation = target
         .publication
         .resident_memory_authority()
@@ -431,14 +439,10 @@ fn a_prepared_publication_retries_without_a_construction_worker_reservation() {
             publication,
         });
 
-    let limit = NonZeroU64::new(64 * 1024 * 1024).expect("limit");
-    let pressure = Arc::new(ResidentMemoryPressureV1::with_sampler(
-        limit,
-        Arc::new(|| None),
-    ));
-    let memory = Arc::new(ProcessResidentMemoryV1::with_pressure(limit, pressure));
-    target.bind_resident_memory(Arc::clone(&memory));
-    let standing_bytes = limit.get() - RESIDENT_MEMORY_PRESSURE_ADMISSION_FLOOR_BYTES_V1 + 1;
+    let standing_bytes = limit.get()
+        - memory.snapshot().used_bytes
+        - RESIDENT_MEMORY_PRESSURE_ADMISSION_FLOOR_BYTES_V1
+        + 1;
     let standing = memory
         .reserve_process_shared(
             ResidentMemoryComponentIdV1::new("other-build").expect("component"),
@@ -2615,7 +2619,14 @@ fn bounded_pack_compaction_drops_deleted_and_superseded_extents() {
 // inode witness. Windows' retained immutable handles prevent that rewrite.
 #[cfg(unix)]
 #[test]
-fn inherited_pack_corruption_before_or_after_binding_cannot_publish() {
+fn inherited_pack_corruption_before_binding_or_commit_cannot_publish() {
+    #[derive(Clone, Copy, Debug)]
+    enum CorruptionPoint {
+        BeforeBinding,
+        AfterBinding,
+        AfterAuthentication,
+    }
+
     let fixture = GitFixture::new(&[
         ("src/carried.rs", "pub fn carried() -> usize { 0 }\n"),
         ("src/edited.rs", "pub fn edited() -> usize { 0 }\n"),
@@ -2676,7 +2687,11 @@ fn inherited_pack_corruption_before_or_after_binding_cannot_publish() {
         child.manifest().parent_generation.as_ref(),
         Some(&parent.manifest().generation_id)
     );
-    for before_bind in [true, false] {
+    for point in [
+        CorruptionPoint::BeforeBinding,
+        CorruptionPoint::AfterBinding,
+        CorruptionPoint::AfterAuthentication,
+    ] {
         let operation = target
             .resident_memory_authority()
             .expect("canonical process authority")
@@ -2688,7 +2703,7 @@ fn inherited_pack_corruption_before_or_after_binding_cannot_publish() {
                 &operation,
             )
             .expect("prepare the actual successor");
-        if before_bind {
+        if matches!(point, CorruptionPoint::BeforeBinding) {
             corrupt_parent();
         }
         preparation
@@ -2706,7 +2721,16 @@ fn inherited_pack_corruption_before_or_after_binding_cannot_publish() {
                 .any(|inherited| inherited.digest == pack.digest),
             "the child must reference the corruptible parent pack"
         );
-        if !before_bind {
+        if matches!(point, CorruptionPoint::AfterAuthentication) {
+            let writer =
+                acquire_code_generation_store_lock(target_root.path()).expect("hold writer");
+            assert!(matches!(
+                target.commit(&mut preparation, &publication),
+                Err(CodeIndexPublicationStoreErrorV1::StoreLockContended)
+            ));
+            drop(writer);
+        }
+        if !matches!(point, CorruptionPoint::BeforeBinding) {
             corrupt_parent();
         }
         let error = target
@@ -2717,14 +2741,14 @@ fn inherited_pack_corruption_before_or_after_binding_cannot_publish() {
                 error,
                 CodeIndexPublicationStoreErrorV1::CorruptionResetRequired(_)
             ),
-            "corruption before_bind={before_bind} must retain its typed refusal: {error:?}"
+            "corruption at {point:?} must retain its typed refusal: {error:?}"
         );
         preparation.abort().expect("abort the refused successor");
         assert_eq!(
             std::fs::read(target_root.path().join("active-code-generation-v1.json"))
                 .expect("parent pointer survives refusal"),
             parent_pointer,
-            "corruption before_bind={before_bind} must not publish the child"
+            "corruption at {point:?} must not publish the child"
         );
         std::fs::set_permissions(&pack_path, writable_permissions.clone())
             .expect("repair fixture permissions");

@@ -26,6 +26,20 @@ use std::sync::atomic::AtomicUsize;
 thread_local! {
     static PREPARED_SEGMENT_DIGEST_OPENS: std::cell::Cell<u64> =
         const { std::cell::Cell::new(0) };
+    static PREPARED_SEGMENT_DIGEST_BYTES: std::cell::Cell<u64> =
+        const { std::cell::Cell::new(0) };
+}
+
+#[cfg(all(test, unix))]
+struct CountedPreparedSegmentReadV1<'f>(&'f mut File);
+
+#[cfg(all(test, unix))]
+impl Read for CountedPreparedSegmentReadV1<'_> {
+    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.0.read(bytes)?;
+        PREPARED_SEGMENT_DIGEST_BYTES.with(|count| count.set(count.get() + read as u64));
+        Ok(read)
+    }
 }
 
 #[cfg(not(unix))]
@@ -47,7 +61,9 @@ use tracedecay_domain::{
     canonical_text::encode_tagged_lowercase_hex, sha256_hex_suffix,
 };
 use tracedecay_graph_db::{GraphBudgetKind, GraphDbError};
-use tracedecay_private_fs::framed_log::DirectorySyncPolicy;
+#[cfg(unix)]
+use tracedecay_private_fs::RewriteWitness;
+use tracedecay_private_fs::{ChangeClockReading, framed_log::DirectorySyncPolicy};
 use tracedecay_runtime_core::resident_memory::{
     ProcessResidentMemoryV1, ProcessSharedMemoryReservationV1, ResidentMemoryComponentIdV1,
     ResidentMemoryKeyV1, ResidentMemoryOperationV1, ResidentMemoryReservationV1, ResidentOwnersV1,
@@ -83,6 +99,10 @@ use pack_read_pass::{
 #[cfg(all(test, unix))]
 #[path = "tests/staged_segment_reads.rs"]
 mod staged_segment_reads;
+
+#[cfg(all(test, unix))]
+#[path = "tests/prepared_pack_proofs.rs"]
+mod prepared_pack_proofs;
 
 #[cfg(all(test, unix))]
 #[path = "tests/immutable_segment_equality.rs"]
@@ -578,9 +598,17 @@ pub(super) struct ActiveSealedManifestV1 {
 
 /// Cloned metadata shares its allocation charge and authenticated pack map.
 pub(super) struct AdmittedSealedMetadataV1 {
-    value: VerifiedSealedTextGenerationMetadataV1,
+    value: Arc<VerifiedSealedTextGenerationMetadataV1>,
     layout: SealedGenerationPackLayoutV1,
     manifest_bytes: Arc<[u8]>,
+    /// Physical SHA proofs earned at settled canonical identities. A cold
+    /// manifest load owns no such proofs. Logical graph verification remains
+    /// independent; these only avoid repeating the publication store's SHA pass.
+    #[cfg(unix)]
+    verified_packs: Vec<(ManifestDigest, std::fs::Metadata)>,
+    /// A warm publication shares its construction-time manifest charge; a
+    /// cold load admits those allocations in `_memory` while decoding them.
+    _publication_memory: Option<Arc<ProcessSharedMemoryReservationV1>>,
     _memory: PreparedPackMemoryV1,
 }
 
@@ -679,13 +707,8 @@ struct BoundParentPacksV1 {
 }
 
 struct CommittedPreparationPacksV1 {
-    layout: Arc<AdmittedPackLayoutV1>,
+    metadata: Arc<AdmittedSealedMetadataV1>,
     open_read_pass: Arc<SealedGenerationPackReadFactoryV1>,
-}
-
-struct AdmittedPackLayoutV1 {
-    layout: SealedGenerationPackLayoutV1,
-    _memory: PreparedPackMemoryV1,
 }
 
 /// Payloads close before this operation releases its shared store lease.
@@ -827,9 +850,9 @@ impl DaemonCodeIndexPreparationFilesV1 {
                 .as_ref()
                 .map_or(0, |(path, _)| path.capacity()),
             |bytes, (path, _)| {
-                bytes
-                    .saturating_add(path.capacity())
-                    .saturating_add(size_of::<(PathBuf, std::fs::Metadata)>().saturating_mul(11))
+                bytes.saturating_add(path.capacity()).saturating_add(
+                    size_of::<(PathBuf, AuthenticatedSegmentV1)>().saturating_mul(11),
+                )
             },
         );
         #[cfg(not(unix))]
@@ -1495,8 +1518,9 @@ impl CodeIndexPreparationPort for DaemonCodeIndexPreparationV1 {
             DaemonCodeIndexPublicationStoreV1::corruption(error)
         })?;
         // These handles pin the parent's current identity, not a completed
-        // digest proof. Corruption may predate this binding, so inherited
-        // bytes still pass the canonical digest check before publication.
+        // digest proof. Only a matching settled SHA proof from this exact
+        // manifest owner can skip the canonical digest check at publication.
+        // A cold load or a changed pre-bind identity must authenticate bytes.
         files.parent = Some(BoundParentPacksV1 {
             manifest: Arc::clone(manifest),
             read,
@@ -1620,7 +1644,13 @@ impl CodeIndexPreparationPort for DaemonCodeIndexPreparationV1 {
                 }
                 #[cfg(unix)]
                 if let Some((path, identity)) = files.evidence.authenticated.take() {
-                    files.segments.authenticated_segments.insert(path, identity);
+                    files.segments.authenticated_segments.insert(
+                        path,
+                        AuthenticatedSegmentV1 {
+                            metadata: identity,
+                            settled_sha: false,
+                        },
+                    );
                 }
                 files.evidence_identity = Some(SealedGenerationSegmentIdentityV1 {
                     digest: segment_digest.clone(),
@@ -1673,7 +1703,10 @@ impl CodeIndexPreparationPort for DaemonCodeIndexPreparationV1 {
                 }
                 DaemonCodeIndexPreparationStateV1::Committed(committed) => {
                     let read = (committed.open_read_pass)()?;
-                    committed.layout.layout.read(request, buffer, read.as_ref())
+                    committed
+                        .metadata
+                        .layout
+                        .read(request, buffer, read.as_ref())
                 }
             }
         })
@@ -1912,7 +1945,13 @@ impl CodeIndexPreparationPort for DaemonCodeIndexPreparationV1 {
         }
         #[cfg(unix)]
         if let Some((path, identity)) = content.authenticated.take() {
-            files.segments.authenticated_segments.insert(path, identity);
+            files.segments.authenticated_segments.insert(
+                path,
+                AuthenticatedSegmentV1 {
+                    metadata: identity,
+                    settled_sha: false,
+                },
+            );
         }
         // An inherited pack is the parent's descriptor verbatim: the same
         // physical identity, size, and complete extent list. Its digest stays
@@ -2021,6 +2060,15 @@ pub(super) struct TemporaryPayloadPackV1 {
     authenticated: Option<(PathBuf, std::fs::Metadata)>,
 }
 
+/// The preparation's byte-authenticated file identity and proof provenance.
+#[cfg(unix)]
+struct AuthenticatedSegmentV1 {
+    metadata: std::fs::Metadata,
+    /// Only a completed canonical SHA pass with a pre-read settled witness
+    /// may outlive this preparation. Private writer witnesses never transfer.
+    settled_sha: bool,
+}
+
 /// One seal's new file segments. Each keeps a temporary name until the whole
 /// batch is durable, so a content-addressed segment name always holds its
 /// complete bytes, even across a power loss mid-seal.
@@ -2031,7 +2079,7 @@ struct StagedGenerationSegmentsV1 {
     // their original opened handles. Commit rechecks inode identity rather
     // than reopening and hashing already authenticated segment pathnames.
     #[cfg(unix)]
-    authenticated_segments: BTreeMap<PathBuf, std::fs::Metadata>,
+    authenticated_segments: BTreeMap<PathBuf, AuthenticatedSegmentV1>,
 }
 
 impl StagedGenerationSegmentsV1 {
@@ -2107,12 +2155,17 @@ impl StagedGenerationSegmentsV1 {
             // Bind every pending pathname to the bytes authenticated during
             // staging before any immutable canonical name is published.
             #[cfg(unix)]
-            let authenticated =
-                Some(self.authenticated_segments.get(&temporary).ok_or_else(|| {
-                    DaemonCodeIndexPublicationStoreV1::corruption(
-                        "staged sealed segment lacks its authenticated inode",
-                    )
-                })?);
+            let authenticated = Some(
+                &self
+                    .authenticated_segments
+                    .get(&temporary)
+                    .ok_or_else(|| {
+                        DaemonCodeIndexPublicationStoreV1::corruption(
+                            "staged sealed segment lacks its authenticated inode",
+                        )
+                    })?
+                    .metadata,
+            );
             #[cfg(not(unix))]
             let authenticated = None;
             Self::validate_authenticated_temporary(&temporary, authenticated)?;
@@ -2308,9 +2361,11 @@ impl TemporaryPayloadPackV1 {
                 let actual = DaemonCodeIndexPublicationStoreV1::state_digest_existing_segment(
                     &final_path,
                     &metadata,
+                    &|| Ok(()),
                 )?;
                 #[cfg(not(unix))]
-                let actual = DaemonCodeIndexPublicationStoreV1::state_digest_file(&final_path)?;
+                let actual =
+                    DaemonCodeIndexPublicationStoreV1::state_digest_file(&final_path, &|| Ok(()))?;
                 if actual != segment_digest.as_str() {
                     return Err(DaemonCodeIndexPublicationStoreV1::corruption(
                         "existing sealed evidence pack does not match its content address",
@@ -2396,7 +2451,7 @@ impl TemporaryPayloadPackV1 {
             }
             file.seek(SeekFrom::Start(0))
                 .map_err(DaemonCodeIndexPublicationStoreV1::unavailable)?;
-            if DaemonCodeIndexPublicationStoreV1::state_digest_reader(file)?
+            if DaemonCodeIndexPublicationStoreV1::state_digest_reader(file, &|| Ok(()))?
                 != segment_digest.as_str()
             {
                 return Err(DaemonCodeIndexPublicationStoreV1::corruption(
@@ -2730,15 +2785,15 @@ impl DaemonCodeIndexPublicationStoreV1 {
             .map_err(Self::unavailable)
     }
 
-    /// Writes one new sealed segment under a temporary name in `staged`, or
-    /// verifies the already-named segment with its content address. A new
-    /// segment takes its name only when [`StagedGenerationSegmentsV1::publish`]
-    /// has made the whole seal's segments durable.
+    /// Authenticates the exact opened inode and requires its canonical name to
+    /// retain that identity before the caller may reuse the digest proof.
     #[cfg(unix)]
     fn state_digest_existing_segment(
         path: &Path,
         original: &std::fs::Metadata,
+        check: &dyn Fn() -> Result<(), CodeIndexPublicationStoreErrorV1>,
     ) -> Result<String, CodeIndexPublicationStoreErrorV1> {
+        check()?;
         #[cfg(test)]
         PREPARED_SEGMENT_DIGEST_OPENS.with(|count| count.set(count.get().saturating_add(1)));
         let mut file = File::open(path).map_err(Self::unavailable)?;
@@ -2748,7 +2803,11 @@ impl DaemonCodeIndexPublicationStoreV1 {
                 "existing sealed segment changed before authentication",
             ));
         }
-        let digest = Self::state_digest_reader(&mut file)?;
+        #[cfg(test)]
+        let digest =
+            Self::state_digest_reader(&mut CountedPreparedSegmentReadV1(&mut file), check)?;
+        #[cfg(not(test))]
+        let digest = Self::state_digest_reader(&mut file, check)?;
         let after = file.metadata().map_err(Self::unavailable)?;
         let named = path.symlink_metadata().map_err(Self::unavailable)?;
         if !Self::same_unix_segment_identity(original, &after)
@@ -2761,24 +2820,35 @@ impl DaemonCodeIndexPublicationStoreV1 {
         Ok(digest)
     }
 
-    fn state_digest_file(path: &Path) -> Result<String, CodeIndexPublicationStoreErrorV1> {
+    fn state_digest_file(
+        path: &Path,
+        check: &dyn Fn() -> Result<(), CodeIndexPublicationStoreErrorV1>,
+    ) -> Result<String, CodeIndexPublicationStoreErrorV1> {
+        check()?;
         #[cfg(all(test, unix))]
         PREPARED_SEGMENT_DIGEST_OPENS.with(|count| count.set(count.get().saturating_add(1)));
         let mut file = File::open(path).map_err(Self::unavailable)?;
-        Self::state_digest_reader(&mut file)
+        Self::state_digest_reader(&mut file, check)
     }
 
     fn state_digest_reader(
         reader: &mut impl Read,
+        check: &dyn Fn() -> Result<(), CodeIndexPublicationStoreErrorV1>,
     ) -> Result<String, CodeIndexPublicationStoreErrorV1> {
+        check()?;
         let mut hasher = Sha256::new();
         let mut buffer = vec![0_u8; DURABLE_GENERATION_IO_CHUNK_BYTES_V1];
         loop {
-            let read = reader.read(&mut buffer).map_err(Self::unavailable)?;
+            let read = reader.read(&mut buffer);
+            // Cancellation that arrives during blocking I/O must win over its
+            // result, including a stale I/O error, before any proof is retained.
+            check()?;
+            let read = read.map_err(Self::unavailable)?;
             if read == 0 {
                 break;
             }
             hasher.update(&buffer[..read]);
+            check()?;
         }
         Ok(encode_tagged_lowercase_hex("sha256:", &hasher.finalize()))
     }
@@ -4463,9 +4533,8 @@ impl DaemonCodeIndexPublicationStoreV1 {
         }
         let retained = size_of::<ActiveSealedManifestV1>()
             .saturating_add(size_of::<AdmittedSealedMetadataV1>())
-            .saturating_sub(size_of::<VerifiedSealedTextGenerationMetadataV1>())
             .saturating_sub(size_of::<SealedGenerationPackLayoutV1>())
-            .saturating_add(size_of::<usize>().saturating_mul(4))
+            .saturating_add(size_of::<usize>().saturating_mul(6))
             .saturating_add(manifest.retained_bytes())
             .saturating_add(layout.retained_bytes())
             .saturating_add(bytes.len())
@@ -4473,9 +4542,12 @@ impl DaemonCodeIndexPublicationStoreV1 {
         let manifest_bytes: Arc<[u8]> = Arc::from(bytes);
         memory.resize(retained)?;
         let metadata = Arc::new(AdmittedSealedMetadataV1 {
-            value: manifest,
+            value: Arc::new(manifest),
             layout,
             manifest_bytes: Arc::clone(&manifest_bytes),
+            #[cfg(unix)]
+            verified_packs: Vec::new(),
+            _publication_memory: None,
             _memory: memory,
         });
         let active = ActiveSealedManifestV1 {
@@ -5143,38 +5215,83 @@ impl DaemonCodeIndexPublicationStoreV1 {
         &self,
         files: &DaemonCodeIndexPreparationFilesV1,
         generation: &CodeIndexSealedPublicationV1,
-    ) -> Result<Arc<CommittedPreparationPacksV1>, CodeIndexPublicationStoreErrorV1> {
+    ) -> Result<
+        (Arc<CommittedPreparationPacksV1>, ActiveSealedManifestV1),
+        CodeIndexPublicationStoreErrorV1,
+    > {
         let state_digest = files
             .manifest_identity
             .as_ref()
             .ok_or_else(|| Self::unavailable("prepared manifest identity is absent"))?;
         let suffix = sha256_hex_suffix(state_digest)
             .ok_or_else(|| Self::corruption("prepared manifest digest is not sha256"))?;
+        let publication_memory = generation
+            .shared_metadata_memory()
+            .map_err(Self::corruption)?;
         let mut memory = PreparedPackMemoryV1::new(files.memory.operation())?;
+        #[cfg(unix)]
+        let proof_bytes = MAX_PACK_READ_PASS_HANDLES_V1.saturating_mul(
+            size_of::<(ManifestDigest, std::fs::Metadata)>()
+                .saturating_add(size_of::<SealedGenerationSegmentIdentityV1>())
+                .saturating_add(("sha256:".len() + 64).saturating_mul(2)),
+        );
+        #[cfg(not(unix))]
+        let proof_bytes = 0;
+        // Shared manifest allocations keep their original charge through the
+        // handoff. Admit only the new map, proof vector and reader factory.
         memory.admit(
             generation
                 .pack_layout()
                 .retained_bytes()
-                .saturating_add(size_of::<AdmittedPackLayoutV1>())
+                .saturating_add(size_of::<AdmittedSealedMetadataV1>())
                 .saturating_add(size_of::<CommittedPreparationPacksV1>())
+                .saturating_add(size_of::<ActiveSealedManifestV1>())
                 .saturating_add(size_of::<GenerationReadAuthorityV1>())
                 .saturating_add(size_of::<DurableSealedCodeGenerationIdentityV1>())
-                .saturating_add(size_of::<usize>().saturating_mul(10))
+                .saturating_add(size_of::<usize>().saturating_mul(14))
                 .saturating_add(self.active_path.as_os_str().len())
-                .saturating_add(self.segments_root.as_os_str().len())
-                .saturating_add(state_digest.len().saturating_mul(2)),
+                .saturating_add(
+                    self.segments_root
+                        .as_os_str()
+                        .len()
+                        .saturating_add(1 + "segment-".len() + 64 + ".json".len())
+                        .saturating_mul(3),
+                )
+                .saturating_add(state_digest.len().saturating_mul(3))
+                .saturating_add(proof_bytes),
         )?;
+        #[cfg(unix)]
+        let verified_packs = {
+            let mut proven = Vec::with_capacity(MAX_PACK_READ_PASS_HANDLES_V1);
+            for identity in generation.pack_layout().pack_identities() {
+                let suffix = sha256_hex_suffix(identity.digest.as_str())
+                    .ok_or_else(|| Self::corruption("prepared pack digest is not sha256"))?;
+                let path = self.segments_root.join(format!("segment-{suffix}.json"));
+                if let Some(proof) = files.segments.authenticated_segments.get(&path)
+                    && proof.settled_sha
+                    && proof.metadata.len() == identity.size_bytes
+                {
+                    proven.push((identity.digest, proof.metadata.clone()));
+                }
+            }
+            proven
+        };
         let identity = DurableSealedCodeGenerationIdentityV1 {
             locator: format!("generation-{suffix}.json"),
             digest: ManifestDigest::new(state_digest.clone()).map_err(Self::corruption)?,
             size_bytes: u64::try_from(generation.manifest_bytes().len())
                 .map_err(Self::unavailable)?,
         };
-        let layout = Arc::new(AdmittedPackLayoutV1 {
+        let metadata = Arc::new(AdmittedSealedMetadataV1 {
+            value: Arc::clone(generation.metadata()),
             layout: generation.pack_layout().clone(),
+            manifest_bytes: Arc::clone(generation.manifest_bytes()),
+            #[cfg(unix)]
+            verified_packs,
+            _publication_memory: Some(publication_memory),
             _memory: memory,
         });
-        let factory_layout = Arc::clone(&layout);
+        let factory_metadata = Arc::clone(&metadata);
         let authority = self.read_authority();
         let open_read_pass: Arc<SealedGenerationPackReadFactoryV1> = Arc::new(move || {
             let lease = authority
@@ -5182,8 +5299,8 @@ impl DaemonCodeIndexPublicationStoreV1 {
                 .ok_or(CodeIndexPublicationStoreErrorV1::StoreLockContended)?;
             let pass = Mutex::new(authority.open_under_lease(
                 &identity,
-                &factory_layout.layout,
-                factory_layout._memory.operation(),
+                &factory_metadata.layout,
+                factory_metadata._memory.operation(),
                 lease,
             )?);
             Ok(Arc::new(
@@ -5199,10 +5316,18 @@ impl DaemonCodeIndexPublicationStoreV1 {
                 },
             ) as Arc<SealedSegmentReaderV1>)
         });
-        Ok(Arc::new(CommittedPreparationPacksV1 {
-            layout,
-            open_read_pass,
-        }))
+        let active = ActiveSealedManifestV1 {
+            state_digest: state_digest.clone(),
+            manifest_bytes: Arc::clone(generation.manifest_bytes()),
+            metadata: Arc::clone(&metadata),
+        };
+        Ok((
+            Arc::new(CommittedPreparationPacksV1 {
+                metadata,
+                open_read_pass,
+            }),
+            active,
+        ))
     }
 
     fn commit_prepared(
@@ -5249,10 +5374,10 @@ impl DaemonCodeIndexPublicationStoreV1 {
         // against this session's staged files or the canonical shared store.
         // Stream under the shared retention lease, before the final scope and
         // cache locks; canonical names are immutable and staging is frozen.
-        self.verify_prepared_segments(files, generation)?;
+        self.verify_prepared_segments(files, generation, ChangeClockReading::now())?;
         // Finish all allocations and admission before either pointer commit.
         // Replacing the open state then drops staging and its larger charge.
-        let committed = self.committed_preparation_owner(files, generation)?;
+        let (committed, active_manifest) = self.committed_preparation_owner(files, generation)?;
         let _store_lock = try_acquire_code_generation_store_lock(store_root)
             .map_err(Self::unavailable)?
             .ok_or(CodeIndexPublicationStoreErrorV1::StoreLockContended)?;
@@ -5302,7 +5427,7 @@ impl DaemonCodeIndexPublicationStoreV1 {
                 return Err(CodeIndexPublicationStoreErrorV1::CompareAndSwap);
             }
             Self::sync_directory(store_root)?;
-            self.finish_prepared_cache(&mut cache, generation, generation_size);
+            self.finish_prepared_cache(&mut cache, generation, generation_size, active_manifest);
             drop(source_fence);
             *session = DaemonCodeIndexPreparationStateV1::Committed(committed);
             return Ok(Arc::clone(manifest_bytes));
@@ -5338,7 +5463,7 @@ impl DaemonCodeIndexPublicationStoreV1 {
             let metadata = path.symlink_metadata().map_err(Self::unavailable)?;
             if !metadata.file_type().is_file()
                 || metadata.len() != entry.size_bytes
-                || Self::state_digest_file(&path)? != entry.state_digest
+                || Self::state_digest_file(&path, &|| self.seal_checkpoint())? != entry.state_digest
             {
                 return Err(Self::corruption(
                     "parent generation manifest identity is corrupt",
@@ -5391,7 +5516,8 @@ impl DaemonCodeIndexPublicationStoreV1 {
                 .as_file_mut()
                 .seek(SeekFrom::Start(0))
                 .map_err(Self::unavailable)?;
-            let digest = Self::state_digest_reader(temporary.as_file_mut())?;
+            let digest =
+                Self::state_digest_reader(temporary.as_file_mut(), &|| self.seal_checkpoint())?;
             if digest != Self::state_digest(manifest_bytes) {
                 return Err(Self::corruption(
                     "staged generation bytes changed after serialization",
@@ -5522,7 +5648,7 @@ impl DaemonCodeIndexPublicationStoreV1 {
             self.commit_observed_pointer(&_store_lock, prior_bytes.as_deref(), &pointer, &bytes)?;
         }
         drop(source_fence);
-        self.finish_prepared_cache(&mut cache, generation, generation_size);
+        self.finish_prepared_cache(&mut cache, generation, generation_size, active_manifest);
         *session = DaemonCodeIndexPreparationStateV1::Committed(committed);
         Ok(Arc::clone(manifest_bytes))
     }
@@ -5564,9 +5690,12 @@ impl DaemonCodeIndexPublicationStoreV1 {
 
     fn verify_prepared_segments(
         &self,
-        files: &DaemonCodeIndexPreparationFilesV1,
+        files: &mut DaemonCodeIndexPreparationFilesV1,
         publication: &CodeIndexSealedPublicationV1,
+        change_clock: ChangeClockReading,
     ) -> Result<(), CodeIndexPublicationStoreErrorV1> {
+        #[cfg(not(unix))]
+        let _ = change_clock;
         let layout = publication.pack_layout();
         if files.content_packs.as_ref() != Some(layout.content_packs())
             || files.evidence_identity.as_ref() != Some(layout.evidence_pack())
@@ -5610,7 +5739,7 @@ impl DaemonCodeIndexPublicationStoreV1 {
             }
             #[cfg(unix)]
             if let Some(original) = files.segments.authenticated_segments.get(path) {
-                if !Self::same_unix_segment_identity(original, &metadata) {
+                if !Self::same_unix_segment_identity(&original.metadata, &metadata) {
                     return Err(Self::corruption(
                         "previously verified sealed segment changed before commit",
                     ));
@@ -5618,14 +5747,70 @@ impl DaemonCodeIndexPublicationStoreV1 {
                 verified = Some((digest, size_bytes));
                 continue;
             }
-            if Self::state_digest_file(path)? != digest.as_str() {
+            #[cfg(unix)]
+            let inherited_proof = path == &canonical
+                && files.parent.as_ref().is_some_and(|parent| {
+                    parent
+                        .manifest
+                        .verified_packs
+                        .iter()
+                        .any(|(proven, original)| {
+                            proven == &digest
+                                && Self::same_unix_segment_identity(original, &metadata)
+                        })
+                });
+            // A prior-generation proof is a hint. Repair or replacement before
+            // binding misses it and reauthenticates the current canonical bytes;
+            // the pinned parent refuses any identity change after binding.
+            #[cfg(unix)]
+            let actual = if inherited_proof {
+                None
+            } else {
+                Some(Self::state_digest_existing_segment(
+                    path,
+                    &metadata,
+                    &|| self.seal_checkpoint(),
+                )?)
+            };
+            #[cfg(not(unix))]
+            let actual = Some(Self::state_digest_file(path, &|| self.seal_checkpoint())?);
+            if actual
+                .as_deref()
+                .is_some_and(|actual| actual != digest.as_str())
+            {
                 return Err(Self::corruption(
                     "prepared generation segment does not match its manifest identity",
                 ));
             }
+            #[cfg(unix)]
+            if inherited_proof
+                || RewriteWitness::NATIVE
+                    .stamp(&metadata, change_clock)
+                    .is_settled()
+            {
+                // Only a successful SHA earns this witness, either in this pass
+                // or at the same settled identity in the bound parent's owner.
+                // The clock sampled before a new read must settle its change
+                // time. Writer metadata cannot earn cross-generation authority.
+                let witness_bytes = path.capacity().saturating_add(
+                    size_of::<(PathBuf, AuthenticatedSegmentV1)>().saturating_mul(11),
+                );
+                files.admit(witness_bytes)?;
+                let path = files.segments.pending.get(&canonical).unwrap_or(&canonical);
+                files.segments.authenticated_segments.insert(
+                    path.clone(),
+                    AuthenticatedSegmentV1 {
+                        metadata,
+                        settled_sha: true,
+                    },
+                );
+            }
             verified = Some((digest, size_bytes));
         }
-        Ok(())
+        if let Some(parent) = &files.parent {
+            parent.read.revalidate().map_err(Self::corruption)?;
+        }
+        self.seal_checkpoint()
     }
 
     fn publication_source_fence(
@@ -5644,6 +5829,7 @@ impl DaemonCodeIndexPublicationStoreV1 {
         state: &mut DecodedGenerationStateV1,
         generation: &CodeIndexSealedPublicationV1,
         generation_size: u64,
+        active_manifest: ActiveSealedManifestV1,
     ) {
         state.forget(&generation.manifest().generation_id);
         if self.disposition == CodeIndexPublicationDispositionV1::Active {
@@ -5655,11 +5841,13 @@ impl DaemonCodeIndexPublicationStoreV1 {
                 .active_decode_charge
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner) = None;
+            *self
+                .active_manifest_memo
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) =
+                (generation.manifest().sanitizer_revision == self.expected_sanitizer_revision)
+                    .then_some(active_manifest);
         }
-        *self
-            .active_manifest_memo
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = None;
         self.cache.ready.notify_all();
     }
 }

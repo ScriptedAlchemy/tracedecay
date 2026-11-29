@@ -23,7 +23,7 @@ use tracedecay_domain::{
     WorkAuthority, WorkflowDefinition, WorkflowDefinitionId, WorkflowFanOutCensusV1,
     WorkflowRunProjection,
 };
-use tracedecay_rusqlite_runtime::exact_sql::ExactSqlHandle;
+use tracedecay_rusqlite_runtime::exact_sql::{ExactSqlHandle, ExactSqlTransaction};
 use tracedecay_rusqlite_runtime::native_runtime::block_on;
 use tracedecay_rusqlite_runtime::reader::{ExistingReaderLocator, ReaderPool, ReaderQueryExecutor};
 use tracedecay_rusqlite_runtime::repository::RetainedExactSqlCapability;
@@ -161,6 +161,13 @@ impl RegisteredWorkflowStore {
                 })
                 .unwrap_or_else(|error| panic!("count {table}: {error}"))
         })
+    }
+
+    /// Holds the actual registered writer while another thread exercises readers.
+    pub fn hold_writer(&self) -> ExactSqlTransaction {
+        self.storage
+            .begin_immediate()
+            .expect("hold registered workflow writer")
     }
 
     pub fn reader_telemetry(&self) -> tracedecay_rusqlite_runtime::ReaderAdmissionSnapshot {

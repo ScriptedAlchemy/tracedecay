@@ -47,7 +47,8 @@
     "test:installed": "vitest run test/installed-package.test.ts",
     "prepack": "pnpm run build",
     "prepublishOnly": "node scripts/native-packages.mjs verify-linked && pnpm run typecheck && pnpm test && pnpm run test:installed",
-    "pack": "npm pack --dry-run --ignore-scripts"
+    "pack": "npm pack --dry-run --ignore-scripts",
+    "test:native-package": "node scripts/check-native-installation.mjs"
   },
   "devDependencies": {
     "@rslib/core": "^1.0.0",

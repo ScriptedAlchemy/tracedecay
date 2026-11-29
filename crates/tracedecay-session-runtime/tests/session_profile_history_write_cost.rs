@@ -25,8 +25,9 @@
 //! covers generated Codex JSONL import, not the incident's complete provider
 //! corpus or compressed inputs. A separate fresh-process regression resumes a
 //! partially admitted rollout, verifies completed profile coverage across a
-//! second restart, and admits appends. It does not model the incident's full
-//! mixed-provider import or durable mid-directory discovery continuation.
+//! second restart, and admits appends. Another covers 2,010 small rollouts,
+//! including an idle restart after the append. Neither models the incident's
+//! full mixed-provider import or durable mid-directory discovery continuation.
 
 // The shared support module reads WAL frames through Unix file APIs.
 #![cfg(unix)]
@@ -104,6 +105,17 @@ impl ProfileIdentityReadPort for FixtureIdentity {
 /// `event_msg`s with kilobyte-scale text. Its mtime is a day old, as on a
 /// daemon re-importing history after a store reset.
 fn write_rollout(home: &Path, cwd: &Path, day: usize, index: usize) -> u64 {
+    write_rollout_with_shape(home, cwd, day, index, MESSAGES_PER_ROLLOUT, MESSAGE_WORDS)
+}
+
+fn write_rollout_with_shape(
+    home: &Path,
+    cwd: &Path,
+    day: usize,
+    index: usize,
+    messages: usize,
+    message_words: usize,
+) -> u64 {
     let dir = home.join(format!(".codex/sessions/2026/01/{:02}", day + 1));
     std::fs::create_dir_all(&dir).unwrap();
     let session = format!("019a0000-0000-7000-8000-{day:04}{index:08}");
@@ -115,7 +127,7 @@ fn write_rollout(home: &Path, cwd: &Path, day: usize, index: usize) -> u64 {
             second % 60
         )
     };
-    let prose = "context ".repeat(MESSAGE_WORDS);
+    let prose = "context ".repeat(message_words);
     let mut body = String::new();
     body.push_str(
         &json!({"timestamp": at(0), "type": "session_meta",
@@ -123,7 +135,7 @@ fn write_rollout(home: &Path, cwd: &Path, day: usize, index: usize) -> u64 {
         .to_string(),
     );
     body.push('\n');
-    for message in 0..MESSAGES_PER_ROLLOUT {
+    for message in 0..messages {
         let second = message + 1;
         let (role, kind, text) = if message % 2 == 0 {
             (
@@ -732,9 +744,25 @@ fn committed_cursors(store: &Path) -> BTreeMap<String, ObservationSourceCursorV1
 /// and could report success without checking durable coverage at all.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn profile_codex_restart_resumes_partial_import_and_skips_completed_rollouts() {
+    profile_codex_restart(8, MESSAGES_PER_ROLLOUT, MESSAGE_WORDS, true).await;
+}
+
+/// Exercise the reported rollout count through a fresh profile process. Small
+/// records keep the probe focused on per-file discovery and cursor overhead;
+/// the separate write-cost test retains its kilobyte-scale message corpus.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn profile_codex_restart_skips_a_large_unchanged_corpus() {
+    profile_codex_restart(2_010, 1, 4, false).await;
+}
+
+async fn profile_codex_restart(
+    rollouts: usize,
+    messages_per_rollout: usize,
+    message_words: usize,
+    begin_with_partial: bool,
+) {
     const ROOT: &str = "TRACEDECAY_PROFILE_RESTART_TEST_ROOT";
     const PHASE: &str = "TRACEDECAY_PROFILE_RESTART_TEST_PHASE";
-    const ROLLOUTS: usize = 8;
     const FIRST_SESSION: &str = "019a0000-0000-7000-8000-000000000000";
     const APPENDED_MESSAGE: &str = "appended after the idle profile restart";
 
@@ -752,7 +780,7 @@ async fn profile_codex_restart_resumes_partial_import_and_skips_completed_rollou
             .registered_database_lease(HostAdmissionScope::Profile)
             .unwrap();
         let registry = runtime.profile_registry_lease();
-        if phase == "partial" {
+        if matches!(phase.as_str(), "partial" | "import") {
             register_project_root(&registry, &root.join("registered-project")).await;
         }
         let cpu = Arc::new(ProcessBackgroundCpuV1::new(
@@ -809,7 +837,7 @@ async fn profile_codex_restart_resumes_partial_import_and_skips_completed_rollou
             let partial = census(&store);
             assert!(
                 partial.observations > 0
-                    && partial.observations < (2 * MESSAGES_PER_ROLLOUT + 1) as u64,
+                    && partial.observations < (2 * messages_per_rollout + 1) as u64,
                 "the first process must commit a strict prefix of one rollout"
             );
             assert_eq!(partial.source_mutations, partial.observations);
@@ -833,13 +861,15 @@ async fn profile_codex_restart_resumes_partial_import_and_skips_completed_rollou
         if phase == "resume" {
             assert!(
                 !retained_observations.is_empty()
-                    && retained_observations.len() < 2 * MESSAGES_PER_ROLLOUT + 1,
+                    && retained_observations.len() < 2 * messages_per_rollout + 1,
                 "the second process must reopen the committed partial import"
             );
             assert_eq!(retained_cursors.len(), 1);
         }
         let ingestor = ingestor(&profile_root, &database, &registry, &home, &hub, &cpu);
+        let started = Instant::now();
         let (_, work) = run_to_completion(&ingestor, &database, &store).await;
+        let elapsed = started.elapsed();
         ingestor.cancel();
 
         let passes = counts.passes.load(Ordering::Relaxed);
@@ -850,10 +880,12 @@ async fn profile_codex_restart_resumes_partial_import_and_skips_completed_rollou
             "the {phase} process must execute the Codex provider"
         );
         eprintln!(
-            "profile restart phase={phase} passes={passes} offered_files={offered} \
-             captured_frames={captured} writer={work:?}"
+            "profile restart phase={phase} rollouts={rollouts} passes={passes} \
+             offered_files={offered} captured_frames={captured} \
+             elapsed_ms={} writer={work:?}",
+            elapsed.as_millis()
         );
-        if phase == "restart" {
+        if matches!(phase.as_str(), "restart" | "restart_after_append") {
             assert_eq!(
                 offered, 0,
                 "durable completion must prevent even zero-byte re-offers"
@@ -863,15 +895,16 @@ async fn profile_codex_restart_resumes_partial_import_and_skips_completed_rollou
                 "an unchanged restart must commit nothing"
             );
         } else {
-            assert!(matches!(phase.as_str(), "resume" | "append"));
+            assert!(matches!(phase.as_str(), "import" | "resume" | "append"));
             assert!(
                 offered > 0 && work.committed > 0,
                 "the {phase} process must admit real work"
             );
         }
         let census = census(&store);
-        let expected = u64::try_from(ROLLOUTS * (2 * MESSAGES_PER_ROLLOUT + 1)).unwrap()
-            + u64::from(phase == "append");
+        let has_append = matches!(phase.as_str(), "append" | "restart_after_append");
+        let expected = u64::try_from(rollouts * (2 * messages_per_rollout + 1)).unwrap()
+            + u64::from(has_append);
         assert_eq!(
             captured,
             expected - retained_count,
@@ -891,7 +924,7 @@ async fn profile_codex_restart_resumes_partial_import_and_skips_completed_rollou
             );
         }
         let cursors = committed_cursors(&store);
-        assert_eq!(cursors.len(), ROLLOUTS);
+        assert_eq!(cursors.len(), rollouts);
         for (session, retained) in retained_cursors {
             let cursor = cursors.get(&session).unwrap();
             assert!(cursor.checked_cmp(&retained).unwrap().is_ge());
@@ -900,7 +933,7 @@ async fn profile_codex_restart_resumes_partial_import_and_skips_completed_rollou
                 assert!(cursor.position() > retained.position());
             }
         }
-        for index in 0..ROLLOUTS {
+        for index in 0..rollouts {
             let day = index % 2;
             let session = format!("019a0000-0000-7000-8000-{day:04}{index:08}");
             let path = home.join(format!(
@@ -929,7 +962,7 @@ async fn profile_codex_restart_resumes_partial_import_and_skips_completed_rollou
             .unwrap();
         assert_eq!(
             appended,
-            i64::from(phase == "append"),
+            i64::from(has_append),
             "the appended text must project exactly once into its own session"
         );
         return;
@@ -941,13 +974,25 @@ async fn profile_codex_restart_resumes_partial_import_and_skips_completed_rollou
     let scratch = root.join("unregistered-scratch");
     std::fs::create_dir_all(&scratch).unwrap();
     std::fs::create_dir_all(root.join("registered-project")).unwrap();
-    for index in 0..ROLLOUTS {
-        write_rollout(&home, &scratch, index % 2, index);
+    for index in 0..rollouts {
+        write_rollout_with_shape(
+            &home,
+            &scratch,
+            index % 2,
+            index,
+            messages_per_rollout,
+            message_words,
+        );
     }
     settle_rollout_tree(&home);
     let thread = std::thread::current();
     let test = thread.name().unwrap();
-    for phase in ["partial", "resume", "restart", "append"] {
+    let phases = if begin_with_partial {
+        ["partial", "resume", "restart", "append"]
+    } else {
+        ["import", "restart", "append", "restart_after_append"]
+    };
+    for phase in phases {
         if phase == "append" {
             let path = home.join(format!(
                 ".codex/sessions/2026/01/01/rollout-2026-01-01T00-00-00-{FIRST_SESSION}.jsonl"

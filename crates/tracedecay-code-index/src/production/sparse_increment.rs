@@ -428,13 +428,8 @@ impl SparseBuildV1<'_> {
         drop(parent_rows);
         drop(capability);
         drop(manifest);
-        let policy_bytes = super::resident_bytes::chunk_policy_heap_bytes(&chunk_policy);
         drop(chunk_policy);
-        memory.resize(count(super::resident_bytes::sealed_publication_bytes(
-            &publication,
-            policy_bytes,
-        ))?)?;
-        publication.construction_memory = Some(Arc::new(memory));
+        publication.retain_construction_memory(memory)?;
         Ok(Ok(publication))
     }
 

@@ -109,6 +109,51 @@ fn shared_guard_growth_coalesces_ownership_without_releasing_headroom() {
 }
 
 #[test]
+fn shared_guard_split_preserves_admission_and_operation_until_final_drop() {
+    let authority = operation_authority(100);
+    let component = ResidentMemoryComponentIdV1::new("construction").unwrap();
+    let operation = authority.begin_operation();
+    let mut construction = operation
+        .reserve_process_shared(component, bytes(80))
+        .unwrap();
+    let neighbor = authority
+        .reserve_process_shared(component, bytes(20))
+        .unwrap();
+    authority.wait_for_headroom(1, 99);
+    let epoch = authority.pressure.subscribe_headroom();
+    let before_epoch = *epoch.borrow();
+    let before = authority.snapshot();
+    let metadata = Arc::new(construction.split_off(bytes(30)).unwrap());
+    assert_eq!(construction.reserved_bytes(), 50);
+    assert_eq!(metadata.reserved_bytes(), 30);
+    assert_eq!(authority.snapshot(), before);
+    assert_eq!(*epoch.borrow(), before_epoch, "splitting emits no headroom");
+    assert_eq!(
+        operation
+            .witnessed_reconstruction_requirement(100)
+            .unwrap()
+            .unwrap()
+            .required_bytes(),
+        80,
+        "both regions retain their operation attribution"
+    );
+    assert!(construction.split_off(bytes(51)).is_err());
+    assert_eq!(construction.reserved_bytes(), 50);
+    assert_eq!(authority.snapshot(), before);
+    assert!(construction.try_grow(bytes(1)).is_err());
+
+    let retained = Arc::clone(&metadata);
+    drop(construction);
+    assert_eq!(authority.snapshot().used_bytes, 50);
+    drop(metadata);
+    assert_eq!(authority.snapshot().used_bytes, 50);
+    drop(retained);
+    assert_eq!(authority.snapshot().used_bytes, 20);
+    drop(neighbor);
+    assert_eq!(authority.snapshot().used_bytes, 0);
+}
+
+#[test]
 fn operation_growth_checks_nominal_rss_headroom_only_for_additional_bytes() {
     const MIB: u64 = 1024 * 1024;
     let sampled = Arc::new(AtomicU64::new(200 * MIB));

@@ -2431,6 +2431,28 @@ impl ProcessSharedMemoryReservationV1 {
         self.reserved_bytes
     }
 
+    /// Give part of an admitted region its own lifetime without releasing or
+    /// readmitting bytes. Both guards retain the exact component and operation.
+    pub fn split_off(
+        &mut self,
+        bytes: NonZeroU64,
+    ) -> Result<Self, ResidentMemoryAdjustmentFailureV1> {
+        let Some(remaining) = self.reserved_bytes.checked_sub(bytes.get()) else {
+            return Err(ResidentMemoryAdjustmentFailureV1 {
+                reserved_bytes: self.reserved_bytes,
+                measured_bytes: bytes.get(),
+            });
+        };
+        let separated = Self {
+            authority: Arc::clone(&self.authority),
+            component: self.component,
+            operation: self.operation.clone(),
+            reserved_bytes: bytes.get(),
+        };
+        self.reserved_bytes = remaining;
+        Ok(separated)
+    }
+
     /// Admit growth on this exact component and operation, retaining one guard
     /// for the whole region. Coalescing ownership never releases ledger bytes
     /// or emits headroom; a refusal leaves the existing reservation intact.

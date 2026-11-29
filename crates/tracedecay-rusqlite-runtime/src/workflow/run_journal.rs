@@ -5,6 +5,8 @@
 //! enforced once per run, and artifact payloads are digest-addressed rows that
 //! are verified against their declared reference on every hydration.
 
+use std::time::Duration;
+
 use tracedecay_contracts::{
     WORKFLOW_ACTIVE_RECOVERY_PAGE_SIZE_V1, WorkflowActiveRunRecoveryCursorV1,
     WorkflowActiveRunRecoveryPageV1, WorkflowArtifactPayload, WorkflowArtifactPersistOutcome,
@@ -18,7 +20,7 @@ use tracedecay_domain::{
 };
 
 use super::{ExactSqlValue, WorkflowSqliteAuthority, encode_json, execute_tx, query_tx, sql_text};
-use crate::exact_sql::ExactSqlTransaction;
+use crate::exact_sql::ExactSqlReadSnapshot;
 use crate::work::{RegisteredWorkQuery, registered_work_query};
 use crate::work_run_control::WorkSqliteJobStorage;
 
@@ -115,27 +117,25 @@ pub(crate) fn append_in_transaction(
     rebuild(&appended).map(WorkflowRunAppendOutcome::Appended)
 }
 
-fn deferred<R>(
+fn read_snapshot<R>(
     authority: &WorkflowSqliteAuthority,
-    read: impl FnOnce(&ExactSqlTransaction) -> Result<R, WorkflowRunStorageError>,
+    read: impl FnOnce(&ExactSqlReadSnapshot) -> Result<R, WorkflowRunStorageError>,
 ) -> Result<R, WorkflowRunStorageError> {
-    let transaction = authority
+    let snapshot = authority
         .handle()
-        .begin_deferred()
+        .begin_read_snapshot(Duration::from_secs(5))
         .map_err(run_journal_unavailable)?;
-    let result = read(&transaction);
-    let _ = transaction.rollback();
-    result
+    read(&snapshot)
 }
 
 impl WorkflowRunReadPort for WorkflowSqliteAuthority {
     fn projection(&self, run_id: &RunId) -> Result<WorkflowRunProjection, WorkflowRunStorageError> {
-        deferred(self, |transaction| projection_from(transaction, run_id))
+        read_snapshot(self, |snapshot| projection_from(snapshot, run_id))
     }
 
     #[tracing::instrument(name = "rusqlite.workflow.projections_scan", level = "trace", skip_all)]
     fn projections(&self) -> Result<Vec<WorkflowRunProjection>, WorkflowRunStorageError> {
-        deferred(self, projections_from)
+        read_snapshot(self, projections_from)
     }
 
     #[tracing::instrument(name = "rusqlite.workflow.recovery_page", level = "trace", skip_all)]
@@ -144,8 +144,8 @@ impl WorkflowRunReadPort for WorkflowSqliteAuthority {
         authority: &WorkAuthority,
         after: Option<&WorkflowActiveRunRecoveryCursorV1>,
     ) -> Result<WorkflowActiveRunRecoveryPageV1, WorkflowRunStorageError> {
-        deferred(self, |transaction| {
-            active_projection_page_from(transaction, authority, after)
+        read_snapshot(self, |snapshot| {
+            active_projection_page_from(snapshot, authority, after)
         })
     }
 
@@ -154,9 +154,7 @@ impl WorkflowRunReadPort for WorkflowSqliteAuthority {
         &self,
         identity: &WorkAttemptIdentityV1,
     ) -> Result<Option<WorkflowFanOutAttemptBindingV1>, WorkflowRunStorageError> {
-        deferred(self, |transaction| {
-            fan_out_binding_from(transaction, identity)
-        })
+        read_snapshot(self, |snapshot| fan_out_binding_from(snapshot, identity))
     }
 }
 

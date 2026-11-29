@@ -353,6 +353,49 @@ active delay despite a write signal. These tests do not measure daemon CPU,
 RSS, steady-state database admissions, or the full retained Work journey. The
 previous attach measurements above predate this scheduling change.
 
+**Read-only workflow access.** The standalone run-journal and fan-out census
+read ports previously opened deferred transactions on the registered writer.
+That serialized projection reconstruction and recovery scans behind durable
+writes even though all eight operations issue only SELECT statements. These
+ports now use the existing registered reader pool, with one read snapshot
+covering each operation's head query and history/census hydration. A reader
+snapshot preserves the consistency of a multi-statement read and cannot
+write. Admission failures still return the port's unavailable error; invalid
+history, foreign-scope filtering, and missing-run results are unchanged.
+
+The implementations used inside a Work writer job still read that job's
+transaction. Safe retry, append/version checks, census persistence, and effect
+execution therefore continue to see their own uncommitted changes and commit
+atomically through the canonical writer. There is no new connection owner,
+cache, scheduler, durable table, or alternate history representation.
+
+The registered-store regressions assert the following runtime telemetry.
+Attachment is measured separately by the schema-admission test above.
+
+| Registered-store operation | Reader admissions | Reader SQL statements | Additional writer transactions / commits |
+| --- | --- | --- | --- |
+| All eight standalone reads on an empty store | 8 | 8 | 0 / 0 |
+| Active and census-backfill pages over the first 32 of 34 retained run heads | 2 | 66 | 0 / 0 |
+| The final two retained heads after a full store restart | 2 | 6 | 0 / 0 |
+| All eight reads with a paused run and two retained censuses, while the writer holds an uncommitted change | 8 | 12 | 0 / 0 |
+
+The retained-page case is
+`active_recovery_pages_resume_after_restart_and_exclude_foreign_authority`
+in `workflow_run_journal_storage.rs`. It also checks the exact continuation,
+the matching fan-out plan, and exclusion of a foreign Work authority from
+both page types after restart. The held-writer case extends
+`census_replay_conflict_and_restart_recover_the_durable_transition` in
+`workflow_fan_out_census_storage.rs`: the reads must complete before the
+writer releases its transaction, see the committed pending observation,
+and retain replay/conflict and restart behavior.
+
+These are counts of actual registered-reader admissions, SQL statements,
+writer transactions, and commits. They establish the selected reduction in
+writer-lane occupancy, including a retained workload and writer contention;
+they do not claim a process RSS or end-to-end latency improvement. The page
+still reconstructs at most 32 histories per read, and full history scanning
+has not been replaced with another current-state authority.
+
 **Durable ownership.** The table identifies each canonical store and its
 writing paths. Atomicity and identity checks depend on the operation: graph
 checkpoints bind a journal prefix, topology generations bind a definition and
@@ -383,6 +426,25 @@ source and holds no independent state. A safe retry coordinates attempt
 state, graph linkage, the retry receipt, and the workflow child rebind in one
 writer transaction (`RegisteredWorkProductServicesV1::retry_attempt`), which
 is the correct shape for one atomic effect and not duplication.
+
+**Default-footprint decision.** Retain the mounted Work and workflow jobs and
+their current canonical owners. The measured project-registration cost above,
+the qualified parallel/pause/restart/synthesis journey, and the explicit owner
+map do not justify another deployment boundary or a second scheduler/store.
+Reduce the demonstrated repeated work within those owners: one schema snapshot
+instead of eleven reader admissions, notification-driven empty recovery,
+and reader snapshots for standalone workflow reads. The resulting read-cost
+regressions cover both empty and retained stores without relying on missing
+adoption data.
+
+No renderer, navigation control, or default canvas view changes in this
+decision. Loom retains Weave/Strata/Rails with Weave as its default; Brain
+retains Neural/Luminous/Points/Atlas and project scope with Neural as its
+default; Cortex retains Luminous/Plate/Relief with Luminous as its default.
+The qualified Work job retains its operator steps, artifacts, and recovery
+path. Remote Brain keeps its existing isolation and replay authority.
+Larger resident-memory or deployment changes would require their own measured
+benefit and the same preserved journeys.
 
 ## Retained behavior
 
