@@ -187,27 +187,42 @@ pub(super) async fn run_recovery_loop<F, Fut>(
                 }
             }
         }
-        tokio::select! {
-            biased;
-            () = cancellation.cancelled() => return,
-            changed = signal.changed() => {
-                if changed.is_err() {
-                    return;
-                }
-                trigger = RecoveryTriggerV1::Notification;
-            }
-            fired = timer_fired(operation, schedule.safety_interval) => {
-                if !fired {
-                    return;
-                }
-                trigger = RecoveryTriggerV1::Safety;
-            }
+        let Some(next_trigger) = wait_for_recovery(
+            &mut signal,
+            &cancellation,
+            operation,
+            schedule.safety_interval,
+            true,
+        )
+        .await
+        else {
+            return;
+        };
+        trigger = next_trigger;
+    }
+}
+
+/// Shares cancellation, notification coalescing, and native timing across
+/// recovery owners. Active work can keep its minimum delay by ignoring writes.
+pub(super) async fn wait_for_recovery(
+    signal: &mut tokio::sync::watch::Receiver<u64>,
+    cancellation: &CancellationToken,
+    operation: &'static str,
+    after: Duration,
+    notifications: bool,
+) -> Option<RecoveryTriggerV1> {
+    tokio::select! {
+        biased;
+        () = cancellation.cancelled() => None,
+        changed = signal.changed(), if notifications => {
+            changed.ok().map(|()| RecoveryTriggerV1::Notification)
         }
+        fired = timer_fired(operation, after) => fired.then_some(RecoveryTriggerV1::Safety),
     }
 }
 
 /// A loop that cannot time its next wake stops rather than spin.
-async fn timer_fired(operation: &'static str, after: Duration) -> bool {
+pub(super) async fn timer_fired(operation: &'static str, after: Duration) -> bool {
     match native_runtime::sleep_until(Instant::now() + after).await {
         Ok(()) => true,
         Err(error) => {

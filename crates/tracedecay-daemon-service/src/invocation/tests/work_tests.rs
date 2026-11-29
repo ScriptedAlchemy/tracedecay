@@ -930,18 +930,18 @@ async fn work_requests_admit_past_the_registration_horizon() {
 
 /// One registered project with the Work runtime mounted and an empty proposal
 /// route table, invoked through the production daemon invocation service.
-struct RegisteredWorkFixture {
+pub(in crate::invocation) struct RegisteredWorkFixture {
     _host: tracedecay_project::test_support::host_admission::HostAdmissionTestRuntimeV1,
     _profile: tempfile::TempDir,
-    project: tempfile::TempDir,
-    database: tracedecay_global_db::RegisteredGlobalDbLeaseV1,
+    pub(in crate::invocation) project: tempfile::TempDir,
+    pub(in crate::invocation) database: tracedecay_global_db::RegisteredGlobalDbLeaseV1,
     scope: ResolvedScope,
-    service: DaemonInvocationService,
+    pub(in crate::invocation) service: DaemonInvocationService,
     registry: Arc<Mutex<LspSessionRegistry>>,
 }
 
 impl RegisteredWorkFixture {
-    async fn start(name: &str) -> Self {
+    pub(in crate::invocation) async fn start(name: &str) -> Self {
         // Workflow dispatch admits at the wall clock, not the request's
         // observed time.
         let expires_at = UtcMicros(tracedecay_contracts::now_micros().0 + 3_600_000_000);

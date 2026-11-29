@@ -136,6 +136,8 @@ mod source_edit_tests;
 mod work_routing_fixtures;
 mod work_tests;
 
+pub(super) use work_tests::RegisteredWorkFixture;
+
 #[tokio::test]
 async fn independent_daemon_compositions_have_separate_managed_test_frontiers() {
     let first = DaemonInvocationService::default();
