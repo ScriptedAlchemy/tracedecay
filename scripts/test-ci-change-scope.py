@@ -105,6 +105,9 @@ class ChangeScopeTests(unittest.TestCase):
             "crates/tracedecay-query/Cargo.toml",
             ".github/actions/setup-bazel/action.yml",
             "scripts/qualify-grammar-profiles.py",
+            "scripts/bazel/rust_test.bzl",
+            ".bazelversion",
+            ".cargo/acquisition.toml",
             "Cargo.lock",
         ):
             with self.subTest(path=path):

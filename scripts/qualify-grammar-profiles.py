@@ -103,6 +103,24 @@ def rust_test_counts(path: Path) -> dict:
     return {"passed": passed, "failed": failed, "ignored": ignored}
 
 
+def require_quality_summaries(measurement: dict) -> None:
+    """Require fresh successful executions of all three selected targets."""
+    if measurement["returncode"] != 0:
+        raise ValueError("the quality Bazel invocation failed")
+    for target in QUALITY_TARGETS:
+        entries = [
+            entry["summary"] for entry in measurement["test_summaries"]
+            if entry["label"] == target
+        ]
+        if len(entries) != 1:
+            raise ValueError(f"expected one current test summary for {target}")
+        summary = entries[0]
+        runs = summary.get("totalRunCount")
+        if (summary.get("overallStatus") != "PASSED" or type(runs) is not int
+                or runs <= 0 or summary.get("totalNumCached", 0) != 0):
+            raise ValueError(f"missing successful uncached test execution for {target}")
+
+
 def version_launches(artifacts: dict[str, Path], samples: int) -> dict:
     if samples < 3:
         raise ValueError("at least three paired launch samples are required")
@@ -235,6 +253,7 @@ def qualify(output: Path, samples: int) -> dict:
             save_report(report, output)
             if report["quality"]["returncode"] != 0:
                 raise RuntimeError("grammar quality suites failed")
+            require_quality_summaries(report["quality"])
             test_root = Path(capture(["bazel", "info", "--config=ci", "bazel-testlogs"]))
             report["quality_counts"] = {
                 target: rust_test_counts(

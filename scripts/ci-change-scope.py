@@ -26,16 +26,17 @@ SKIPPABLE_DIRECTORIES = frozenset({"mockups", "docs"})
 # The paired distribution build is optional and deliberately narrower than the
 # required Bazel gate. The same reviewed base-revision script makes both choices.
 GRAMMAR_PROFILE_FILES = frozenset({
-    ".bazelrc", "Cargo.toml", "Cargo.lock", "MODULE.bazel", "MODULE.bazel.lock",
+    ".bazelrc", ".bazelversion", ".cargo/acquisition.toml",
+    "Cargo.toml", "Cargo.lock", "MODULE.bazel", "MODULE.bazel.lock",
     "rust-toolchain.toml", ".github/workflows/ci.yml",
-    "scripts/bazel/gen_builds.py", "scripts/ci-change-scope.py",
+    "scripts/ci-change-scope.py",
     "scripts/test-ci-change-scope.py", "scripts/qualify-grammar-profiles.py",
     "scripts/test-qualify-grammar-profiles.py",
 })
 GRAMMAR_PROFILE_DIRECTORIES = (
     "crates/tracedecay-code-extraction/", "crates/tracedecay-code-index/",
     "patches/tokensave-medium-treesitters/", ".github/actions/setup-bazel/",
-    ".github/actions/build-cli/",
+    ".github/actions/build-cli/", "scripts/bazel/",
 )
 
 

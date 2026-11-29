@@ -69,6 +69,23 @@ class GrammarQualificationTests(unittest.TestCase):
                 with self.subTest(text=text), self.assertRaises(ValueError):
                     QUALIFY.rust_test_counts(log)
 
+    def test_quality_requires_fresh_successful_bep_results_for_every_target(self) -> None:
+        entries = [
+            {"label": target, "summary": {"overallStatus": "PASSED", "totalRunCount": 1}}
+            for target in QUALIFY.QUALITY_TARGETS
+        ]
+        QUALIFY.require_quality_summaries({"returncode": 0, "test_summaries": entries})
+        for invalid in ([], entries[:-1], [*entries, entries[0]]):
+            with self.subTest(entries=invalid), self.assertRaises(ValueError):
+                QUALIFY.require_quality_summaries({"returncode": 0, "test_summaries": invalid})
+        for changed in (
+            {"overallStatus": "FAILED"}, {"totalRunCount": 0}, {"totalNumCached": 1},
+        ):
+            invalid = json.loads(json.dumps(entries))
+            invalid[0]["summary"].update(changed)
+            with self.subTest(summary=changed), self.assertRaises(ValueError):
+                QUALIFY.require_quality_summaries({"returncode": 0, "test_summaries": invalid})
+
     def test_launch_pairs_alternate_order_and_keep_every_sample(self) -> None:
         with patch.object(QUALIFY.subprocess, "run") as run:
             run.return_value = SimpleNamespace(stdout="tracedecay 1.2.3\n")
