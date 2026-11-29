@@ -15,10 +15,10 @@ use tracedecay_contracts::{
     WorkflowArtifactPersistOutcome, WorkflowArtifactStoreError, WorkflowArtifactStorePort,
     WorkflowExecutionFence, WorkflowFailurePolicy, WorkflowFanOutCensusReadPort,
     WorkflowFanOutInput, WorkflowFanOutRequest, WorkflowProviderAdmission,
-    WorkflowRunAppendOutcome, WorkflowRunAppendRequest,
-    WorkflowRunReadPort, WorkflowRunService, WorkflowRunServiceError, WorkflowRunStorageError,
-    WorkflowRunStoragePort, durable_workflow_fan_out_plan, prepare_workflow_fan_out,
-    work_executable_catalog_digest, workflow_artifact_payload_digest,
+    WorkflowRunAppendOutcome, WorkflowRunAppendRequest, WorkflowRunReadPort, WorkflowRunService,
+    WorkflowRunServiceError, WorkflowRunStorageError, WorkflowRunStoragePort,
+    durable_workflow_fan_out_plan, prepare_workflow_fan_out, work_executable_catalog_digest,
+    workflow_artifact_payload_digest,
 };
 use tracedecay_domain::{
     ActorId, AttemptId, CommitId, ConfigurationRevisionId, ConfigurationSnapshotId, InitiativeId,
@@ -564,10 +564,20 @@ fn empty_workflow_reads_use_readers_without_writer_transactions() {
         .unwrap();
     assert!(active.projections.is_empty());
     assert_eq!(active.continuation, None);
-    assert!(authority.fan_out_binding(&absent_attempt).unwrap().is_none());
+    assert!(
+        authority
+            .fan_out_binding(&absent_attempt)
+            .unwrap()
+            .is_none()
+    );
     assert!(authority.latest_census(&absent_run).unwrap().is_none());
     assert!(authority.census_before(&absent_run, 1).unwrap().is_none());
-    assert!(authority.pending_census_observations(16).unwrap().is_empty());
+    assert!(
+        authority
+            .pending_census_observations(16)
+            .unwrap()
+            .is_empty()
+    );
     let backfill = authority
         .census_backfill_projection_page(&registered_authority, None)
         .unwrap();
@@ -576,7 +586,10 @@ fn empty_workflow_reads_use_readers_without_writer_transactions() {
 
     let reader_after = store.reader_telemetry();
     let writer_after = store.writer_telemetry();
-    assert_eq!(reader_after.acquire_events - reader_before.acquire_events, 8);
+    assert_eq!(
+        reader_after.acquire_events - reader_before.acquire_events,
+        8
+    );
     assert_eq!(
         reader_after.sqlite_vm.statements - reader_before.sqlite_vm.statements,
         8
@@ -625,7 +638,10 @@ fn active_recovery_pages_resume_after_restart_and_exclude_foreign_authority() {
         .unwrap();
     let reader_after = store.reader_telemetry();
     let writer_after = store.writer_telemetry();
-    assert_eq!(reader_after.acquire_events - reader_before.acquire_events, 2);
+    assert_eq!(
+        reader_after.acquire_events - reader_before.acquire_events,
+        2
+    );
     assert_eq!(
         reader_after.sqlite_vm.statements - reader_before.sqlite_vm.statements,
         66,
@@ -653,7 +669,10 @@ fn active_recovery_pages_resume_after_restart_and_exclude_foreign_authority() {
         .unwrap();
     let reader_after = store.reader_telemetry();
     let writer_after = store.writer_telemetry();
-    assert_eq!(reader_after.acquire_events - reader_before.acquire_events, 2);
+    assert_eq!(
+        reader_after.acquire_events - reader_before.acquire_events,
+        2
+    );
     assert_eq!(
         reader_after.sqlite_vm.statements - reader_before.sqlite_vm.statements,
         6,

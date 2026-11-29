@@ -394,8 +394,7 @@ fn census_replay_conflict_and_restart_recover_the_durable_transition() {
     held_writer
         .execute(
             ExactSqlStatement::new(
-                "UPDATE workflow_fan_out_census_journal SET observability_settled = 1"
-                    .to_owned(),
+                "UPDATE workflow_fan_out_census_journal SET observability_settled = 1".to_owned(),
                 Vec::new(),
             )
             .unwrap(),
@@ -451,7 +450,10 @@ fn census_replay_conflict_and_restart_recover_the_durable_transition() {
     let backfill = backfill.unwrap();
     assert!(backfill.projections.is_empty());
     assert_eq!(backfill.continuation, None);
-    assert_eq!(reader_after.acquire_events - reader_before.acquire_events, 8);
+    assert_eq!(
+        reader_after.acquire_events - reader_before.acquire_events,
+        8
+    );
     assert_eq!(
         reader_after.sqlite_vm.statements - reader_before.sqlite_vm.statements,
         12
