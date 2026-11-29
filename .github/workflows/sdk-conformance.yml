@@ -35,11 +35,26 @@ on:
       - ".github/workflows/sdk-conformance.yml"
       - ".github/actions/build-sdk-addon/**"
       - ".github/actions/setup-bazel/**"
+      - ".github/actions/setup-pnpm/**"
       - ".github/release-targets.json"
+      - ".bazelrc"
+      - ".bazelversion"
+      - "MODULE.bazel"
+      - "MODULE.bazel.lock"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".cargo/acquisition.toml"
+      - "scripts/bazel/**"
       - "crates/tracedecay-sdk/**"
       - "crates/tracedecay-sdk-node/**"
+      - "crates/tracedecay-contracts/**"
+      - "crates/tracedecay-domain/**"
+      - "crates/tracedecay-policy/**"
+      - "crates/tracedecay-tool-catalog/**"
       - "sdks/typescript/**"
+      - "package.json"
       - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
   workflow_dispatch:
 
 permissions:
@@ -224,6 +239,7 @@ jobs:
         id: bazel
         with:
           release-download-token: ${{ github.token }}
+          remote-download-outputs: toplevel
           cache-key: sdk-native-${{ matrix.target }}
           tailscale-client-id: >-
             ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
