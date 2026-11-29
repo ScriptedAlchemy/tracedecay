@@ -281,6 +281,8 @@ async fn extra_workflow_schema_identity_requires_reset_without_mutation() {
     assert_workflow_schema_reset_without_mutation(schema).await;
 }
 
+/// Two workers preserve concurrent fixture progress while keeping each private
+/// runtime bounded when libtest runs multiple cases on a many-core executor.
 mod published_artifact_ceiling {
     use std::future::Future;
     use std::path::{Path, PathBuf};
@@ -919,7 +921,7 @@ mod published_artifact_ceiling {
 
     /// The census asks what attach would decide. It must admit a store the
     /// real attach can upgrade, and must not leave that upgrade behind.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn attach_refusal_inspection_admits_without_upgrading() {
         let daemon_store = DaemonPublishedStore::create().await;
         let store = &daemon_store.store;
@@ -985,7 +987,7 @@ mod published_artifact_ceiling {
     /// store, answers typed recovering from workflow storage, and keeps every
     /// other authority serving; convergence then completes the move for clients
     /// issued before it committed, and the old table's pages leave the file.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn daemon_admission_defers_the_copy_to_convergence() {
         let _trace = tracedecay_runtime_core::logging::FormattedTracingCapture::start_with_stderr();
         let daemon_store = DaemonPublishedStore::create().await;
@@ -1072,7 +1074,7 @@ mod published_artifact_ceiling {
     /// Convergence observes shutdown at every statement. At each sampled point
     /// the store is either wholly published or wholly final, a cancelled store
     /// stays typed recovering, and the next open finishes the job.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn background_upgrade_is_atomic_at_every_cancellation_point() {
         let _trace = tracedecay_runtime_core::logging::FormattedTracingCapture::start_with_stderr();
         #[tracing::instrument(
@@ -1205,7 +1207,7 @@ mod published_artifact_ceiling {
 
     /// Retirement aborts the worker, which drops the upgrade wherever it is
     /// parked. Nothing of it may survive, and the next open starts over.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn dropping_the_background_upgrade_mid_copy_rolls_it_back() {
         let daemon_store = DaemonPublishedStore::create().await;
         let store = &daemon_store.store;
@@ -1243,7 +1245,7 @@ mod published_artifact_ceiling {
     /// WAL readers see the store as it was for as long as the copy runs. Readers
     /// are what the upgrade must never hold up, so this parks it between two
     /// batches with the writer lane held.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn reads_serve_while_the_upgrade_holds_the_writer() {
         let daemon_store = DaemonPublishedStore::create().await;
         let store = &daemon_store.store;
@@ -1305,7 +1307,7 @@ mod published_artifact_ceiling {
     /// A store changed between admission and convergence is proven again under
     /// the write lock: it is held in its typed reset state, untouched, and
     /// clients issued before the verdict see it too.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn background_refusal_holds_the_store_in_its_reset_state() {
         let daemon_store = DaemonPublishedStore::create().await;
         let store = &daemon_store.store;
@@ -1330,7 +1332,7 @@ mod published_artifact_ceiling {
 
     /// A failure that can clear says nothing about the store: workflow storage
     /// stays recovering, nothing changed, and the next attempt finishes.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn held_lock_at_convergence_keeps_the_store_recovering() {
         let daemon_store = DaemonPublishedStore::create().await;
         let store = &daemon_store.store;
@@ -1516,7 +1518,7 @@ mod published_artifact_ceiling {
     /// transaction rolls back. A refused statement is the store's typed reset;
     /// a held database or a full disk is not, so a passing condition never asks
     /// for one.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn failure_at_any_upgrade_step_rolls_back_with_the_right_typed_state() {
         let _trace = tracedecay_runtime_core::logging::FormattedTracingCapture::start_with_stderr();
         let daemon_store = DaemonPublishedStore::create().await;
@@ -1611,7 +1613,7 @@ mod published_artifact_ceiling {
     /// Classification runs before the write lock. A peer that finished the
     /// upgrade in between leaves nothing to do; one that changed the store into
     /// another shape in between gets the refusal, not a blind rewrite.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_write_lock_proof_decides_after_a_stale_classification() {
         let daemon_store = DaemonPublishedStore::create().await;
         let store = &daemon_store.store;
@@ -1653,7 +1655,7 @@ mod published_artifact_ceiling {
 
     /// A peer holding the write lock delays admission and says nothing about
     /// the store: the attach fails retryably, and the next one admits.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn held_write_lock_delays_admission_without_a_reset() {
         let daemon_store = DaemonPublishedStore::create().await;
         let store = &daemon_store.store;
@@ -1689,7 +1691,7 @@ mod published_artifact_ceiling {
 
     /// A store whose schema refuses the rename keeps serving its other
     /// authorities, and the census names the same refusal attach reaches.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn census_and_attach_agree_on_a_schema_that_refuses_the_move() {
         let daemon_store = DaemonPublishedStore::create().await;
         let store = &daemon_store.store;
@@ -1720,7 +1722,7 @@ mod published_artifact_ceiling {
     /// Asking whether a store can upgrade costs no payload IO: the census
     /// leaves the WAL at its prior size however much the store holds, while the
     /// same store's convergence still moves every row.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn census_writes_no_payload_bytes() {
         let _trace = tracedecay_runtime_core::logging::FormattedTracingCapture::start_with_stderr();
         let daemon_store = DaemonPublishedStore::create().await;
@@ -1810,7 +1812,7 @@ mod published_artifact_ceiling {
 
     /// A store that already carries the final contract is complete, with no
     /// upgrade work, whatever version label the binary that wrote it carried.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn final_shape_store_has_nothing_to_upgrade() {
         let daemon_store = DaemonPublishedStore::create().await;
         let store = &daemon_store.store;
