@@ -36,6 +36,7 @@ OPEN_CALLS = {"open", "openat", "openat2", "creat"}
 FORK_CALLS = {"clone", "clone3", "fork", "vfork"}
 EXEC_CALLS = {"execve", "execveat"}
 TRACE_CALLS = sorted(OPEN_CALLS | FORK_CALLS | EXEC_CALLS)
+SOURCE_BODY_PADDING_CHARS = 32 * 1024
 REQUIRED_PHASES = (
     "cli_startup", "daemon_start", "initial_publication_and_verification",
     "memory_after_index", "warm_graph_reads", "memory_after_requests",
@@ -323,6 +324,71 @@ def completed_import_receipt(stdout: bytes) -> str:
                      "scheduled background catch-up is not a completed measurement")
 
 
+
+def structured_result(call) -> dict | None:
+    if not call.ok:
+        return None
+    try:
+        envelope = json.loads(call.stdout)
+        if not isinstance(envelope, dict) or envelope.get("isError") is True:
+            return None
+        value = envelope.get("structuredContent")
+        return value if isinstance(value, dict) else None
+    except (ValueError, TypeError):
+        return None
+
+
+def completed_application_payload(value: dict | None) -> dict | None:
+    if not isinstance(value, dict):
+        return None
+    outcome = value.get("outcome") or {}
+    evidence = outcome.get("value") or {}
+    if (outcome.get("outcome") != "evidence"
+            or (evidence.get("execution") or {}).get("termination") != "completed"):
+        return None
+    payload = evidence.get("payload")
+    return payload if isinstance(payload, dict) else None
+
+
+def current_generation(status: dict | None) -> str | None:
+    freshness = (status or {}).get("code_index_freshness") or {}
+    worktree = freshness.get("worktree") or {}
+    serving = worktree.get("code_graph_serving") or {}
+    generation = worktree.get("latest_generation_id")
+    if (freshness.get("status") == "current"
+            and serving.get("state") in {"ready", "warming"}
+            and isinstance(generation, str) and generation):
+        return generation
+    return None
+
+
+def current_graph_page(value: dict | None, generation: str) -> bool:
+    """A completed native catalog read, with matching owner and page identities."""
+    page = completed_application_payload(value)
+    graph = (value or {}).get("code_graph") or {}
+    worktree = graph.get("worktree")
+    return (
+        page is not None
+        and isinstance(page.get("items"), list)
+        and page.get("generation") == generation
+        and (page.get("freshness") or {}).get("state") == "current"
+        and graph.get("generation") == generation
+        and (graph.get("freshness") or {}).get("state") == "current"
+        and (worktree is None or worktree.get("state") == "fresh")
+    )
+
+
+def response_fixture_source(target: Path) -> tuple[str, str]:
+    """The same semantic edit in both runs also forces real handle publication."""
+    symbol = "tracedecay_file_open_audit_response_fixture"
+    padding = "x" * SOURCE_BODY_PADDING_CHARS
+    if target.suffix == ".rs":
+        body = f"pub fn {symbol}() -> u64 {{\n    // {padding}\n    7u64\n}}"
+    else:
+        body = f"def {symbol}():\n    # {padding}\n    return 7"
+    return symbol, "\n" + body + "\n"
+
+
 class AuditRun(BENCH.Run):
     def __init__(self, args, run_dir: Path, revision: str):
         super().__init__(args, run_dir, revision)
@@ -350,6 +416,9 @@ class AuditRun(BENCH.Run):
         self.session_marker = "tracedecayaudittranscript"
         self._phase_file = self.out / "phases.jsonl"
         self.coverage_gaps = []
+        self.last_readiness = {}
+        self._probe_nodes = {}
+        self.response_fixture = None
 
     @contextmanager
     def phase(self, name: str):
@@ -364,6 +433,100 @@ class AuditRun(BENCH.Run):
             self.phases.append(row)
             with self._phase_file.open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(row, sort_keys=True) + "\n")
+
+    def lookup_node(self, symbol: str, generation: str, exact: bool = False) -> str | None:
+        call = self.tool("tracedecay_search",
+                         {"query": symbol, "limit": 10, "format": "json"})
+        value = structured_result(call)
+        self.last_readiness["search"] = value or {
+            "ok": call.ok, "stderr": call.stderr[-2000:].decode(errors="replace")}
+        if value is None or value.get("code_generation") != generation:
+            return None
+        hits = value.get("results")
+        if not isinstance(hits, list):
+            return None
+        for hit in hits:
+            if not isinstance(hit, dict):
+                continue
+            if exact and (hit.get("display") or {}).get("name") != symbol:
+                continue
+            node = hit.get("node_id")
+            if isinstance(node, str) and node:
+                return node
+        return None
+
+    def verify_graph_read(self, generation: str) -> bool:
+        node = self._probe_nodes.get(generation)
+        if node is None:
+            for symbol in self.seed_symbols:
+                node = self.lookup_node(symbol, generation)
+                if node is not None:
+                    self._probe_nodes[generation] = node
+                    break
+        if node is None:
+            return False
+        # Callees opens the native Catalog and rejects absent seeds. Even an
+        # empty completed page proves a real read of the verified generation.
+        call = self.tool("tracedecay_callees",
+                         {"node_id": node, "maximum_depth": 1, "format": "json"})
+        value = structured_result(call)
+        self.last_readiness["graph_read"] = value or {
+            "ok": call.ok, "stderr": call.stderr[-2000:].decode(errors="replace")}
+        if not current_graph_page(value, generation):
+            return False
+        status = self.status_payload()
+        self.last_readiness["after_read_status"] = status
+        if current_generation(status) != generation:
+            return False
+        self.record("readiness", "verified_graph_read", generation_id=generation,
+                    node_id=node, result=value, status_after=status)
+        return True
+
+    def wait_for_ready(self, lane, previous_generation, verify_generation=None):
+        pid = self.daemon_pid()
+        start = time.perf_counter()
+        deadline = time.monotonic() + self.index_timeout
+        peak_rss_kb = None
+        polls = 0
+        while time.monotonic() <= deadline:
+            self.daemon_pid()
+            memory = BENCH.proc_status(pid)
+            if memory and "VmRSS" in memory:
+                peak_rss_kb = max(peak_rss_kb or 0, memory["VmRSS"])
+            status = self.status_payload()
+            polls += 1
+            self.last_readiness = {"lane": lane, "status": status, "status_polls": polls}
+            freshness = (status or {}).get("code_index_freshness") or {}
+            worktree = freshness.get("worktree") or {}
+            serving = worktree.get("code_graph_serving") or {}
+            self.last_readiness["freshness_status"] = freshness.get("status")
+            self.last_readiness["serving_state"] = serving.get("state")
+            if status is not None and "code_index_freshness" not in status:
+                raise AuditError("status schema omitted code_index_freshness")
+            if serving.get("state") == "refused":
+                raise AuditError(f"the daemon refused to serve a graph: {serving}")
+            generation = current_generation(status)
+            if (generation is not None and generation != previous_generation
+                    and time.monotonic() <= deadline
+                    and self.verify_graph_read(generation)
+                    and (verify_generation is None or verify_generation(generation))
+                    and time.monotonic() <= deadline):
+                return {"wall_ms": (time.perf_counter() - start) * 1000,
+                        "peak_daemon_rss_kb": peak_rss_kb,
+                        "generation_id": generation, "status_polls": polls}
+            time.sleep(min(1, max(0, deadline - time.monotonic())))
+        raise AuditError(f"{lane}: no completed native read of the current verified "
+                         f"generation within {self.index_timeout} s")
+
+    def edited_symbol_in_generation(self, symbol: str, generation: str) -> bool:
+        node = self.lookup_node(symbol, generation, exact=True)
+        status = self.status_payload()
+        self.last_readiness["after_edit_search_status"] = status
+        if node is None or current_generation(status) != generation:
+            return False
+        self.record("edit_reconcile", "verified_edited_symbol", symbol=symbol,
+                    node_id=node, generation_id=generation)
+        return True
 
     def lane_cli_startup(self):
         with self.phase("cli_startup"):
@@ -387,7 +550,71 @@ class AuditRun(BENCH.Run):
 
     def lane_edit_reconcile(self):
         with self.phase("successor_publication_and_verification"):
-            super().lane_edit_reconcile()
+            self.edit_and_verify()
+
+    def edit_and_verify(self):
+        # Keep the benchmark's tracked-file/symlink boundary and the timer
+        # before the write. Only the audit's completion proof differs: it
+        # performs a catalog read instead of waiting for transient residency.
+        listing = subprocess.run(
+            ["git", "-C", str(self.repo), "ls-files", "-z", "--", "*.rs", "*.py"],
+            capture_output=True, check=True,
+        ).stdout
+        repo_root = self.repo.resolve()
+        selected = None
+        for raw_name in listing.split(b"\0"):
+            if not raw_name:
+                continue
+            name = os.fsdecode(raw_name)
+            candidate = self.repo / name
+            if (not candidate.is_symlink() and candidate.is_file()
+                    and candidate.resolve().is_relative_to(repo_root)):
+                selected = (name, candidate)
+                break
+        if selected is None:
+            raise AuditError("edit_reconcile: no tracked regular .rs or .py file")
+        tracked_file, target = selected
+        symbol, edit = response_fixture_source(target)
+        if symbol in target.read_text(encoding="utf-8"):
+            raise AuditError("response fixture symbol already exists in the selected source")
+        previous_generation = current_generation(self.status_payload())
+        if previous_generation is None or not self.verify_graph_read(previous_generation):
+            raise AuditError("edit_reconcile: no verified current graph read before editing")
+        proof_log = self.run_dir / "daemon.log"
+        proof_offset = proof_log.stat().st_size
+        start = time.perf_counter()
+        rss_sampler = BENCH.DaemonRssSampler(self.daemon_pid())
+        rss_sampler.start()
+        try:
+            with target.open("a", encoding="utf-8") as handle:
+                handle.write(edit)
+            sync = self.require(self.client(["sync"]), "semantic source sync")
+            ready = self.wait_for_ready(
+                "edit_reconcile", previous_generation,
+                lambda generation: self.edited_symbol_in_generation(symbol, generation),
+            )
+            ready_at = time.perf_counter()
+        finally:
+            peak_rss_kb = rss_sampler.stop()
+        if peak_rss_kb is None:
+            ready.pop("peak_daemon_rss_kb", None)
+            ready["unsupported"] = "daemon RSS sampling unavailable"
+        else:
+            ready["peak_daemon_rss_kb"] = peak_rss_kb
+            ready["peak_rss_source"] = "linux_proc"
+        self.generation = ready["generation_id"]
+        self.response_fixture = {"symbol": symbol, "body": edit.strip("\n"),
+                                 "file": tracked_file, "extension_bytes": len(edit.encode()),
+                                 "padding_chars": SOURCE_BODY_PADDING_CHARS}
+        work = BENCH.sealed_source_work(proof_log, proof_offset)
+        self.record("edit_reconcile", "sealed_source_work", **(work if work is not None else {
+            "unavailable": "no complete sealed source proof telemetry in measured window"}))
+        self.record("edit_reconcile", "sync_request", wall_ms=sync.wall_ms)
+        self.record("edit_reconcile", "edited_file", path=tracked_file, symbol=symbol,
+                    extension_bytes=self.response_fixture["extension_bytes"],
+                    padding_chars=SOURCE_BODY_PADDING_CHARS)
+        self.record("edit_reconcile", "edit_to_ready",
+                    **{**ready, "wall_ms": (ready_at - start) * 1000})
 
     def require(self, call, operation: str):
         if not call.ok:
@@ -403,7 +630,7 @@ class AuditRun(BENCH.Run):
         source.mkdir(parents=True)
         for index in range(64):
             session = f"019a0000-0000-7000-8000-{index:012d}"
-            marker = f"{self.session_marker}group{index // 32} item{index:04d}"
+            marker = f"{self.session_marker}item{index:04d} native message {index:04d}"
             rows = [
                 {"timestamp": "2026-01-01T00:00:00.000Z", "type": "session_meta",
                  "payload": {"id": session, "cwd": str(self.repo), "model_provider": "openai"}},
@@ -423,18 +650,21 @@ class AuditRun(BENCH.Run):
                 self.client(["sessions", "import", "--project-path", str(self.repo)]), name)
             receipt = completed_import_receipt(imported.stdout)
             self.record(name, "completed_import", receipt=receipt)
-            # The public search surface clamps every page to 50. Two distinct
-            # 32-message markers prove all 64 fixtures within that real bound.
+            # Search caps a page at 50 and provider diversity at four. One
+            # unique token per fixture proves coverage without requiring a
+            # provider to occupy a whole page or displacing another fixture.
             pending = {
-                f"{self.session_marker}group{group}": {
-                    f"{self.session_marker}group{group} item{index:04d}"
-                    for index in range(group * 32, (group + 1) * 32)
-                } for group in range(2)
+                f"{self.session_marker}item{index:04d}": {
+                    f"{self.session_marker}item{index:04d} native message {index:04d}"
+                } for index in range(64)
             }
             verified = set()
             deadline = time.monotonic() + 120
             while pending:
                 for query, expected in list(pending.items()):
+                    if time.monotonic() > deadline:
+                        raise AuditError(f"{name}: all 64 exact transcript messages "
+                                         "were not searchable within 120 s")
                     call = self.client(["sessions", "search", query, "--provider", "codex",
                                         "--project-path", str(self.repo), "--limit", "50", "--json"])
                     if call.ok:
@@ -444,42 +674,65 @@ class AuditRun(BENCH.Run):
                         if expected <= matched:
                             verified.update(expected)
                             del pending[query]
+                # A final successful subprocess may itself cross the deadline.
+                if time.monotonic() > deadline:
+                    raise AuditError(f"{name}: all 64 exact transcript messages "
+                                     "were not searchable within 120 s")
                 if not pending:
                     self.record(name, "verified_import", expected_messages=64,
                                 observed_results=len(verified))
                     return
-                if time.monotonic() > deadline:
-                    raise AuditError(f"{name}: all 64 exact transcript messages were not searchable")
                 time.sleep(0.5)
 
     def response_handles(self):
         with self.phase("response_handle_publish"):
-            call = self.require(self.tool("tracedecay_search",
-                                          {"query": self.seed_symbols[0], "limit": 1000,
-                                           "format": "json"}), "response search")
+            fixture = self.response_fixture
+            if fixture is None:
+                raise AuditError("the semantic edit did not publish the response fixture")
+            node = self.lookup_node(fixture["symbol"], self.generation, exact=True)
+            if node is None:
+                raise AuditError("response fixture is not in the verified successor graph")
+            call = self.require(self.tool("tracedecay_source_body",
+                                          {"node_id": node, "format": "json"}),
+                                "response source body")
             envelope = json.loads(call.stdout)
-            handle = None
+            body = completed_application_payload(structured_result(call))
+            if (body is None or body.get("node_id") != node or body.get("file") != fixture["file"]
+                    or body.get("body") != fixture["body"]):
+                raise AuditError("response source body does not match the exact semantic edit")
+            truncated = None
             for block in envelope.get("content", []):
                 try:
                     value = json.loads(block.get("text", ""))
                 except (ValueError, TypeError):
                     continue
                 if isinstance(value, dict) and isinstance(value.get("handle"), str):
-                    handle = value["handle"]
+                    truncated = value
                     break
-            if handle is None:
-                self.coverage_gaps.append("the query did not produce a response handle")
-                self.record("response_handle_publish", "coverage",
-                            unavailable=self.coverage_gaps[-1])
-                return
+            if (truncated is None or truncated.get("truncated") is not True
+                    or not isinstance(truncated.get("preview"), str)
+                    or len(truncated["preview"]) < 1000
+                    or type(truncated.get("original_chars")) is not int
+                    or truncated["original_chars"] <= SOURCE_BODY_PADDING_CHARS):
+                raise AuditError("the oversized exact source body did not publish a response handle")
+            handle = truncated["handle"]
+            # preview is a prefix of the actual original serialized response,
+            # not a Python reserialization with possibly different key order.
+            expected_page = truncated["preview"][:1000]
+            self.record("response_handle_publish", "verified_exact_body", handle=handle,
+                        symbol=fixture["symbol"], extension_bytes=fixture["extension_bytes"],
+                        body_chars=len(fixture["body"]), original_chars=truncated["original_chars"],
+                        body_sha256=hashlib.sha256(fixture["body"].encode()).hexdigest())
         with self.phase("response_handle_retrieve"):
             call = self.require(self.tool("tracedecay_retrieve",
-                                          {"handle": handle, "max_chars": 1000, "format": "json"}),
-                                "response retrieve")
-            payload = json.loads(call.stdout).get("structuredContent", {})
-            if payload.get("handle") != handle or not isinstance(payload.get("content"), str):
-                raise AuditError("response handle did not retrieve its immutable content")
-            self.record("response_handle_retrieve", "verified_page", chars=len(payload["content"]))
+                                          {"handle": handle, "offset": 0, "max_chars": 1000,
+                                           "format": "json"}), "response retrieve")
+            payload = structured_result(call) or {}
+            if (payload.get("handle") != handle or payload.get("offset") != 0
+                    or payload.get("content") != expected_page):
+                raise AuditError("response handle page differs from the original serialized response")
+            self.record("response_handle_retrieve", "verified_page", chars=len(expected_page),
+                        page_sha256=hashlib.sha256(expected_page.encode()).hexdigest())
 
     def restore(self):
         with self.phase("daemon_stop_before_restore"):
@@ -567,7 +820,9 @@ def worker(args) -> int:
     complete = error is None and not run.coverage_gaps
     (run.out / "worker.json").write_text(json.dumps(
         {"complete": complete, "error": error, "coverage_gaps": run.coverage_gaps,
-         "target_revision": revision}, sort_keys=True) + "\n")
+         "last_readiness": run.last_readiness, "target_revision": revision,
+         "semantic_extension_bytes": (run.response_fixture or {}).get("extension_bytes"),
+         "semantic_padding_chars": SOURCE_BODY_PADDING_CHARS}, sort_keys=True) + "\n")
     return 0 if complete else 2
 
 
@@ -627,7 +882,9 @@ def main() -> int:
                                and phase_error is None)
         (out / "summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n")
         lines = ["# File-open audit", "", f"Binary SHA256: `{summary['binary_sha256']}`",
-                 f"Complete: {summary['complete']}", "",
+                 f"Complete: {summary['complete']}",
+                 f"Semantic extension: {summary['worker'].get('semantic_extension_bytes')} bytes "
+                 f"({SOURCE_BODY_PADDING_CHARS} ASCII padding characters)", "",
                  "| Phase | Process | Family | Attempts | Successes | Failed | Unique paths |",
                  "| --- | --- | --- | ---: | ---: | ---: | ---: |"]
         for row in summary["rows"]:

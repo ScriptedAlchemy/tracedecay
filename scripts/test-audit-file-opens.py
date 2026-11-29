@@ -164,14 +164,14 @@ class OpenAuditTests(unittest.TestCase):
             self.assertEqual(arguments[:2], ["sessions", "search"])
             query = arguments[2]
             queries.append(query)
-            self.assertLessEqual(len(queries), 2, "verification must not repeat an impossible page")
+            self.assertLessEqual(len(queries), 64, "verification must not repeat an impossible page")
             messages = []
             for path in sorted(Path(run.env["CODEX_HOME"]).rglob("*.jsonl")):
                 rows = [json.loads(line) for line in path.read_text().splitlines()]
                 self.assertEqual(len(rows), 2, "all 64 native fixtures keep one message")
                 messages.append(rows[1]["payload"]["message"])
             self.assertEqual(len(set(messages)), 64)
-            limit = min(50, int(arguments[arguments.index("--limit") + 1]))
+            limit = min(50, 4, int(arguments[arguments.index("--limit") + 1]))
             selected = [message for message in messages if query in message][:limit]
             if omit_last:
                 selected = selected[:-1]
@@ -180,12 +180,12 @@ class OpenAuditTests(unittest.TestCase):
                                    stdout=json.dumps({"results": results}).encode())
         return client
 
-    def test_all_64_transcripts_verify_under_the_real_50_result_page_cap(self):
+    def test_all_64_transcripts_verify_under_page_and_provider_diversity_caps(self):
         run = self.make_run()
         queries = []
         with mock.patch.object(run, "client", side_effect=self.capped_search_client(run, queries)):
             run.import_and_search("transcript_import", seed=True)
-        self.assertEqual(len(set(queries)), 2)
+        self.assertEqual(len(set(queries)), 64)
         records = [json.loads(line) for line in (run.out / "samples.jsonl").read_text().splitlines()]
         verified = [row for row in records if row["op"] == "verified_import"]
         self.assertEqual(len(verified), 1)
@@ -198,13 +198,226 @@ class OpenAuditTests(unittest.TestCase):
         client = self.capped_search_client(run, queries, omit_last=True)
         with (
             mock.patch.object(run, "client", side_effect=client),
-            mock.patch.object(AUDIT.time, "monotonic", side_effect=[0, 121]),
+            mock.patch.object(AUDIT.time, "monotonic", side_effect=[0, *([0] * 64), 121]),
         ):
             with self.assertRaisesRegex(AUDIT.AuditError, "all 64 exact transcript messages"):
                 run.import_and_search("transcript_import", seed=True)
         self.assertFalse(run.phases[-1]["complete"])
         records = [json.loads(line) for line in (run.out / "samples.jsonl").read_text().splitlines()]
         self.assertFalse(any(row["op"] == "verified_import" for row in records))
+
+    def test_transcript_queries_do_not_start_after_the_shared_deadline(self):
+        run = self.make_run()
+        queries = []
+        with (
+            mock.patch.object(run, "client", side_effect=self.capped_search_client(run, queries)),
+            mock.patch.object(AUDIT.time, "monotonic", side_effect=[0, 121]),
+        ):
+            with self.assertRaisesRegex(AUDIT.AuditError, "within 120 s"):
+                run.import_and_search("transcript_import", seed=True)
+        self.assertEqual(queries, [])
+        self.assertFalse(run.phases[-1]["complete"])
+
+    def test_late_successful_final_query_cannot_pass_the_shared_deadline(self):
+        run = self.make_run()
+        queries = []
+        with (
+            mock.patch.object(run, "client", side_effect=self.capped_search_client(run, queries)),
+            mock.patch.object(AUDIT.time, "monotonic", side_effect=[0, *([0] * 64), 121]),
+        ):
+            with self.assertRaisesRegex(AUDIT.AuditError, "within 120 s"):
+                run.import_and_search("transcript_import", seed=True)
+        self.assertEqual(len(queries), 64)
+        self.assertFalse(run.phases[-1]["complete"])
+        records = [json.loads(line) for line in (run.out / "samples.jsonl").read_text().splitlines()]
+        self.assertFalse(any(row["op"] == "verified_import" for row in records))
+
+    @staticmethod
+    def native_graph_result(generation="generation.fixture"):
+        return {
+            "code_graph": {"generation": generation, "freshness": {"state": "current"}},
+            "outcome": {"outcome": "evidence", "value": {
+                "execution": {"termination": "completed"},
+                "payload": {"generation": generation, "freshness": {"state": "current"},
+                            "items": []},
+            }},
+        }
+
+    @staticmethod
+    def native_status(generation="generation.fixture", state="warming"):
+        return {"code_index_freshness": {"status": "current", "worktree": {
+            "latest_generation_id": generation, "code_graph_serving": {"state": state},
+        }}}
+
+    @staticmethod
+    def tool_call(value, ok=True):
+        return SimpleNamespace(ok=ok, stderr=b"",
+                               stdout=json.dumps({"structuredContent": value}).encode())
+
+    def test_graph_read_requires_completed_matching_native_generation(self):
+        good = self.native_graph_result()
+        self.assertTrue(AUDIT.current_graph_page(good, "generation.fixture"))
+        self.assertFalse(AUDIT.current_graph_page(good, "generation.other"))
+        cases = [
+            (["outcome", "value", "execution", "termination"], "partial"),
+            (["outcome", "value", "execution", "termination"], "failed"),
+            (["outcome", "value", "payload", "generation"], "generation.other"),
+            (["outcome", "value", "payload", "freshness", "state"], "last_complete_stale"),
+            (["code_graph", "freshness", "state"], "last_complete_stale"),
+            (["code_graph", "worktree"], {"state": "stale"}),
+            (["outcome", "value", "payload", "items"], None),
+        ]
+        for path, value in cases:
+            damaged = json.loads(json.dumps(good))
+            parent = damaged
+            for key in path[:-1]:
+                parent = parent[key]
+            parent[path[-1]] = value
+            with self.subTest(path=path, value=value):
+                self.assertFalse(AUDIT.current_graph_page(damaged, "generation.fixture"))
+        self.assertFalse(AUDIT.current_graph_page({"problem": {"code": "unavailable"}},
+                                                  "generation.fixture"))
+
+    def test_resident_state_is_not_a_substitute_for_an_actual_read(self):
+        run = self.make_run()
+        generation = "generation.fixture"
+        run._probe_nodes[generation] = "node.fixture"
+        good = self.tool_call(self.native_graph_result())
+        with (
+            mock.patch.object(run, "tool", return_value=good) as tool,
+            mock.patch.object(run, "status_payload", return_value=self.native_status()),
+        ):
+            self.assertTrue(run.verify_graph_read(generation))
+            self.assertEqual(tool.call_args.args[0], "tracedecay_callees")
+        with (
+            mock.patch.object(run, "tool", return_value=self.tool_call({}, ok=False)),
+            mock.patch.object(run, "status_payload", return_value=self.native_status(state="ready")),
+        ):
+            self.assertFalse(run.verify_graph_read(generation))
+        with (
+            mock.patch.object(run, "tool", return_value=good),
+            mock.patch.object(run, "status_payload",
+                              return_value=self.native_status(generation="generation.other")),
+        ):
+            self.assertFalse(run.verify_graph_read(generation))
+
+    def test_wait_accepts_a_completed_current_read_after_memory_release(self):
+        run = self.make_run()
+        run._probe_nodes["generation.fixture"] = "node.fixture"
+        with (
+            mock.patch.object(run, "daemon_pid", return_value=123),
+            mock.patch.object(AUDIT.BENCH, "proc_status", return_value=None),
+            mock.patch.object(run, "status_payload", return_value=self.native_status()),
+            mock.patch.object(run, "tool",
+                              return_value=self.tool_call(self.native_graph_result())) as tool,
+            mock.patch.object(AUDIT.time, "monotonic", side_effect=[0, 0, 0, 0]),
+        ):
+            result = run.wait_for_ready("restore", None)
+        self.assertEqual(result["generation_id"], "generation.fixture")
+        tool.assert_called_once_with("tracedecay_callees",
+                                     {"node_id": "node.fixture", "maximum_depth": 1,
+                                      "format": "json"})
+
+    def test_wait_cannot_accept_warming_without_a_completed_read(self):
+        run = self.make_run()
+        with (
+            mock.patch.object(run, "daemon_pid", return_value=123),
+            mock.patch.object(AUDIT.BENCH, "proc_status", return_value=None),
+            mock.patch.object(run, "status_payload", return_value=self.native_status()),
+            mock.patch.object(run, "verify_graph_read", return_value=False) as read,
+            mock.patch.object(AUDIT.time, "monotonic", side_effect=[0, 0, 0, 0, 2]),
+            mock.patch.object(AUDIT.time, "sleep"),
+        ):
+            with self.assertRaisesRegex(AUDIT.AuditError, "no completed native read"):
+                run.wait_for_ready("index", None)
+        read.assert_called_once_with("generation.fixture")
+        self.assertEqual(run.last_readiness["status"], self.native_status())
+
+    def test_wait_checks_the_deadline_after_the_native_read(self):
+        run = self.make_run()
+        with (
+            mock.patch.object(run, "daemon_pid", return_value=123),
+            mock.patch.object(AUDIT.BENCH, "proc_status", return_value=None),
+            mock.patch.object(run, "status_payload", return_value=self.native_status()),
+            mock.patch.object(run, "verify_graph_read", return_value=True),
+            mock.patch.object(AUDIT.time, "monotonic", side_effect=[0, 0, 0, 2, 2, 2]),
+            mock.patch.object(AUDIT.time, "sleep"),
+        ):
+            with self.assertRaisesRegex(AUDIT.AuditError, "no completed native read"):
+                run.wait_for_ready("index", None)
+
+    def test_semantic_successor_still_requires_its_own_exact_symbol(self):
+        run = self.make_run()
+        generation = "generation.fixture"
+        symbol = "edited_symbol"
+        for hit_name, hit_generation, status_generation, expected in [
+            (symbol, generation, generation, True),
+            ("unrelated_symbol", generation, generation, False),
+            (symbol, "generation.other", generation, False),
+            (symbol, generation, "generation.other", False),
+        ]:
+            result = {"code_generation": hit_generation,
+                      "results": [{"node_id": "node.edit", "display": {"name": hit_name}}]}
+            with (
+                self.subTest(hit_name=hit_name, hit_generation=hit_generation,
+                             status_generation=status_generation),
+                mock.patch.object(run, "tool", return_value=self.tool_call(result)),
+                mock.patch.object(run, "status_payload",
+                                  return_value=self.native_status(status_generation)),
+            ):
+                self.assertEqual(run.edited_symbol_in_generation(symbol, generation), expected)
+
+    def handle_client(self, run, wrong_body=False, missing_handle=False, wrong_page=False):
+        symbol, edit = AUDIT.response_fixture_source(Path("src/lib.rs"))
+        run.generation = "generation.fixture"
+        run.response_fixture = {"symbol": symbol, "file": "src/lib.rs", "body": edit.strip("\n"),
+                                "extension_bytes": len(edit.encode())}
+        payload = {"node_id": "node.fixture", "file": "src/lib.rs",
+                   "body": "wrong" if wrong_body else edit.strip("\n")}
+        value = {"outcome": {"outcome": "evidence", "value": {
+            "execution": {"termination": "completed"}, "payload": payload}}}
+        original = json.dumps(value, separators=(",", ":"))
+        preview = {"truncated": True, "handle": "handle.fixture",
+                   "preview": original[:12000], "original_chars": len(original)}
+        if missing_handle:
+            del preview["handle"]
+
+        def tool(name, arguments):
+            if name == "tracedecay_source_body":
+                return SimpleNamespace(ok=True, stderr=b"", stdout=json.dumps({
+                    "structuredContent": value,
+                    "content": [{"text": json.dumps(preview)}],
+                }).encode())
+            self.assertEqual(name, "tracedecay_retrieve")
+            self.assertEqual(arguments["handle"], "handle.fixture")
+            self.assertEqual((arguments["offset"], arguments["max_chars"]), (0, 1000))
+            return self.tool_call({"handle": "handle.fixture", "offset": 0,
+                                   "content": "wrong" if wrong_page else original[:1000]})
+        return tool
+
+    def test_response_handle_reads_the_original_serialized_body_page(self):
+        run = self.make_run()
+        tool = self.handle_client(run)
+        with (mock.patch.object(run, "lookup_node", return_value="node.fixture"),
+              mock.patch.object(run, "tool", side_effect=tool)):
+            run.response_handles()
+        self.assertTrue(all(row["complete"] for row in run.phases))
+        self.assertGreater(len(run.response_fixture["body"]), 32 * 1024)
+        for extension in [".rs", ".py"]:
+            first = AUDIT.response_fixture_source(Path("a" + extension))
+            second = AUDIT.response_fixture_source(Path("b" + extension))
+            self.assertEqual(first, second, "before and after must append identical bytes")
+
+    def test_response_handle_rejects_wrong_body_absent_handle_and_wrong_page(self):
+        run = self.make_run()
+        for keyword in ["wrong_body", "missing_handle", "wrong_page"]:
+            tool = self.handle_client(run, **{keyword: True})
+            with (self.subTest(corruption=keyword),
+                  mock.patch.object(run, "lookup_node", return_value="node.fixture"),
+                  mock.patch.object(run, "tool", side_effect=tool)):
+                with self.assertRaises(AUDIT.AuditError):
+                    run.response_handles()
+            self.assertFalse(run.phases[-1]["complete"])
 
     def test_family_does_not_call_every_temporary_file_sqlite(self):
         self.assertEqual(AUDIT.family("/tmp/random", "O_RDWR", self.roots), "runtime_other")

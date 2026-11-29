@@ -26,11 +26,34 @@ home, and the temporary root is canonicalized before syscall classification.
 It then drives a semantic source edit, native Codex
 transcript import and unchanged rescan, response publication/retrieval, a fresh
 daemon restore against the same durable profile, and a bounded maintenance and
-storage-report observation. It requires the import command to report complete source coverage, checks exact
-all 64 exact imported messages through two 32-message query groups (the public
-search page is capped at 50), and refuses a complete audit if the query never produces
-a response handle. A scheduled background import is not accepted as a complete
-scan, even when old messages are already searchable.
+storage-report observation. It requires the import command to report complete
+source coverage and checks all 64 exact imported messages with one distinct
+query token per message. The public page cap is 50 and the temporal ranker keeps
+at most four results per provider, so a single broad query cannot prove this
+coverage. A shared 120-second completion deadline is checked before every query
+and before accepting the final result. Individual CLI calls retain their native
+request bounds; the outer worker timeout is the hard process bound. A scheduled
+background import is not accepted as a complete scan, even when old messages
+are already searchable.
+
+Initial publication and restore complete only after a native `callees` catalog
+read succeeds under the exact current generation. The envelope and result page
+must agree on that generation and current freshness, the operation receipt must
+say completed, and a subsequent status read must still name that generation.
+A graph released from memory may restore on this read; its `warming` status
+alone never qualifies. The semantic successor must also return the exact new
+symbol under its new generation. Raw status and read receipts remain in the
+artifacts when any check fails; the audit does not rewrite a residency label.
+
+The one-file semantic edit appends the same function in both runs, including a
+32 KiB ASCII comment inside its body. This adds no files to the 324-file corpus.
+The exact extension byte count is recorded in the operation receipts, worker
+record, and summary. Public `source_body` must return the entire exact edited
+body and publish a response handle through the normal 15,000-byte rendering
+limit. Retrieval must return the exact first 1,000 characters of that original
+serialized response, compared with the renderer's retained preview rather than
+a reserialized Python object. Missing handles and differing body/page content
+make the audit incomplete.
 
 The helper never builds. Build Rust artifacts through Bazel separately, or use
 a checksum-verified release binary. The File-open audit workflow uses immutable
@@ -93,5 +116,8 @@ relative paths, native thread ancestry, helper exec boundaries, separate client
 accounting, failed opens, and malformed evidence. On Linux with strace it also
 runs an actual process with three known main/worker-thread opens and a fourth
 helper-process open, requiring exactly three attributed opens. The existing
-hot-path benchmark tests continue to own its readiness, semantic-edit,
-subprocess cleanup, and private-profile contracts.
+hot-path benchmark tests continue to own its unchanged readiness, semantic-edit,
+subprocess cleanup, and private-profile contracts. Audit-specific controls
+reject incomplete or stale native graph receipts, a generation switch after
+the read, unrelated edit symbols, missing transcript messages under both search
+caps, late final-query success, absent handles, and changed retrieved bytes.
