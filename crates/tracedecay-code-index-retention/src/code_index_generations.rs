@@ -15,9 +15,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use cap_fs_ext::DirExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+use tracedecay_private_fs::capability_dir::sync_directory as sync_capability_directory;
 use tracedecay_private_fs::framed_log::{DirectorySyncPolicy, atomic_write};
 // The census gates on the exact revision the publisher writes. A second copy of
 // that number here let the writer be versioned to 3 while retention still
@@ -118,6 +120,7 @@ use text_artifacts::{
 use generation_scan::{read_generation_format_revision_from_file, read_generation_metadata};
 #[cfg(test)]
 use scope_quarantine::ScopeQuarantineAuthority;
+use scope_quarantine::directory_identity;
 
 pub const MAX_DURABLE_GENERATION_INDEX_ENTRIES_V1: usize = 32;
 pub const MAX_DURABLE_GENERATION_INDEX_BYTES_V1: u64 = 8 * 1024 * 1024 * 1024;
@@ -1400,11 +1403,20 @@ fn sweep_unreferenced_generation_segments(
 ) -> Result<(bool, bool), CodeGenerationRetentionErrorV1> {
     let mut remaining_entries = remaining_entries;
     let segments_root = code_generation_segments_root(store_root);
-    let entries = match std::fs::read_dir(&segments_root) {
-        Ok(entries) => entries,
+    let Some(project) =
+        file_quarantine::open_optional_dir(generation_segment_project_root(store_root))?
+    else {
+        return Ok((false, false));
+    };
+    let segments = match project.open_dir_nofollow(GENERATION_SEGMENTS_DIRECTORY) {
+        Ok(segments) => segments,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((false, false)),
         Err(error) => return Err(storage(error)),
     };
+    // Keep enumeration, inspection and reclamation under this held root.
+    // A pathname rebind after the scan starts cannot authorize deleting
+    // same-named segments or preparations in another directory.
+    let entries = segments.read_dir(".").map_err(storage)?;
     let manifest_directories =
         segment_manifest_directories(store_root, &mut remaining_entries, is_cancelled)?;
     let mut live_segments = BTreeSet::new();
@@ -1529,12 +1541,15 @@ fn sweep_unreferenced_generation_segments(
         }
         charge_entry_budget(&mut remaining_entries)?;
         let entry = entry.map_err(storage)?;
-        let path = entry.path();
-        let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+        let name = entry.file_name();
+        let path = segments_root.join(&name);
+        let Some(file_name) = name.to_str() else {
             continue;
         };
         if file_name.starts_with(CODE_INDEX_PREPARATION_DIRECTORY_PREFIX_V1) {
-            let metadata = path.symlink_metadata().map_err(deferred_if_absent)?;
+            let metadata = segments
+                .symlink_metadata(&name)
+                .map_err(deferred_if_absent)?;
             if !metadata.file_type().is_dir() {
                 return Err(CodeGenerationRetentionErrorV1::UnsafeState(format!(
                     "generation preparation '{}' is not a regular directory",
@@ -1547,23 +1562,27 @@ fn sweep_unreferenced_generation_segments(
             }
             // The caller holds the exclusive project segment lock, which
             // excludes every live preparation's shared lease. Runtime staging
-            // is flat; refusing other entry types avoids following any links.
+            // is flat; inspect and unlink through the same no-follow child
+            // handle even if the preparation's pathname is replaced.
+            let staging = segments.open_dir_nofollow(&name).map_err(storage)?;
             let mut complete = true;
-            for staged in std::fs::read_dir(&path).map_err(storage)? {
+            for staged in staging.read_dir(".").map_err(storage)? {
                 if is_cancelled() {
                     return Err(CodeGenerationRetentionErrorV1::Cancelled);
                 }
                 charge_entry_budget(&mut remaining_entries)?;
                 let staged = staged.map_err(storage)?;
-                let staged_path = staged.path();
-                let metadata = staged_path.symlink_metadata().map_err(deferred_if_absent)?;
+                let staged_name = staged.file_name();
+                let metadata = staging
+                    .symlink_metadata(&staged_name)
+                    .map_err(deferred_if_absent)?;
                 if !metadata.file_type().is_file() {
                     return Err(CodeGenerationRetentionErrorV1::UnsafeState(format!(
                         "generation preparation entry '{}' is not a regular file",
-                        staged_path.display()
+                        path.join(&staged_name).display()
                     )));
                 }
-                std::fs::remove_file(&staged_path).map_err(storage)?;
+                staging.remove_file(&staged_name).map_err(storage)?;
                 reclaimed = reclaimed.saturating_add(metadata.len());
                 reclaimed_segments += 1;
                 if reclaimed_segments == MAX_CODE_GENERATION_RETENTION_BATCH_V1 {
@@ -1572,10 +1591,46 @@ fn sweep_unreferenced_generation_segments(
                 }
             }
             if complete {
-                std::fs::remove_dir(&path).map_err(storage)?;
+                if is_cancelled() {
+                    return Err(CodeGenerationRetentionErrorV1::Cancelled);
+                }
+                // Do not search the preparation's new parent after a rename:
+                // that would scan an unbounded sibling inventory under the
+                // segment lock. Verify only its original parent/name binding.
+                let current = match segments.open_dir_nofollow(&name) {
+                    Ok(current) => current,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        return Err(CodeGenerationRetentionErrorV1::Conflict(format!(
+                            "generation preparation '{}' moved during collection",
+                            path.display()
+                        )));
+                    }
+                    Err(error) => return Err(storage(error)),
+                };
+                if directory_identity(&current).map_err(storage)?
+                    != directory_identity(&staging).map_err(storage)?
+                {
+                    return Err(CodeGenerationRetentionErrorV1::Conflict(format!(
+                        "generation preparation '{}' changed during collection",
+                        path.display()
+                    )));
+                }
+                // Nonrecursive unlink cannot delete a replacement's payload.
+                // Identity verification and unlink remain separate operations;
+                // a later rename can still substitute an empty directory.
+                // Drop our handles before removal for Windows sharing rules.
+                drop(current);
+                drop(staging);
+                segments.remove_dir(&name).map_err(|error| {
+                    file_quarantine::mutation_failed(
+                        "preparation directory unlink",
+                        &path.display().to_string(),
+                        &error,
+                    )
+                })?;
                 reclaimed_segments += 1;
             } else {
-                sync_directory(&path)?;
+                sync_capability_directory(&staging).map_err(storage)?;
             }
             if reclaimed_segments >= MAX_CODE_GENERATION_RETENTION_BATCH_V1 {
                 break;
@@ -1593,7 +1648,9 @@ fn sweep_unreferenced_generation_segments(
         if live_segments.contains(&digest) {
             continue;
         }
-        let metadata = path.symlink_metadata().map_err(deferred_if_absent)?;
+        let metadata = segments
+            .symlink_metadata(&name)
+            .map_err(deferred_if_absent)?;
         if !metadata.file_type().is_file() {
             return Err(CodeGenerationRetentionErrorV1::UnsafeState(format!(
                 "generation segment '{}' is not a regular file",
@@ -1604,7 +1661,7 @@ fn sweep_unreferenced_generation_segments(
         if !apply {
             return Ok((true, false));
         }
-        std::fs::remove_file(&path).map_err(storage)?;
+        segments.remove_file(&name).map_err(storage)?;
         reclaimed = reclaimed.saturating_add(metadata.len());
         reclaimed_segments += 1;
         if reclaimed_segments == MAX_CODE_GENERATION_RETENTION_BATCH_V1 {
@@ -1612,7 +1669,7 @@ fn sweep_unreferenced_generation_segments(
         }
     }
     if reclaimed > 0 || reclaimed_segments > 0 {
-        sync_directory(&segments_root)?;
+        sync_capability_directory(&segments).map_err(storage)?;
     }
     Ok((
         found,

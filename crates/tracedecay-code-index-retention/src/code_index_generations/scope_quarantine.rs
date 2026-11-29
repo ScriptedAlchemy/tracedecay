@@ -481,7 +481,7 @@ fn durable_file_id(_directory: &Dir, _metadata: &cap_std::fs::Metadata) -> io::R
     Ok((0, 0))
 }
 
-fn directory_identity(directory: &Dir) -> io::Result<ScopeDirectoryIdentityV1> {
+pub(super) fn directory_identity(directory: &Dir) -> io::Result<ScopeDirectoryIdentityV1> {
     let metadata = directory.metadata(".")?;
     #[cfg(unix)]
     let (modified_secs, modified_nanos) = {

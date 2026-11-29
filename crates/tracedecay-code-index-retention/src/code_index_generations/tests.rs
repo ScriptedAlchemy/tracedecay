@@ -4215,6 +4215,174 @@ fn preparation_directory_collection_observes_cancellation_entry_and_batch_bounds
 
 #[cfg(unix)]
 #[test]
+fn segment_collection_keeps_its_open_root_after_path_substitution() {
+    let store = tempfile::TempDir::new().expect("store");
+    let segments = code_generation_segments_root(store.path());
+    std::fs::create_dir_all(&segments).expect("segments root");
+    let moved = store.path().join("original-segments");
+    let foreign = tempfile::TempDir::new().expect("foreign segments");
+    let segment = format!("segment-{}.json", "a".repeat(64));
+    let preparation = format!("{CODE_INDEX_PREPARATION_DIRECTORY_PREFIX_V1}fixture");
+    for root in [segments.as_path(), foreign.path()] {
+        std::fs::write(root.join(&segment), b"segment bytes").expect("segment");
+        std::fs::create_dir(root.join(&preparation)).expect("preparation");
+        std::fs::write(root.join(&preparation).join("pack.tmp"), b"prepared bytes")
+            .expect("prepared pack");
+    }
+    let _store_lock = acquire_code_generation_store_lock(store.path()).expect("store lease");
+    let _segments_lock = acquire_generation_segments_lock_checked(
+        store.path(),
+        StoreLockAdmissionV1::TryOnce,
+        &|| false,
+    )
+    .expect("exclusive segment lease");
+    let substituted = std::cell::Cell::new(false);
+    let exhausted = collect_unreferenced_generation_segments(store.path(), None, &|| {
+        // This store has no manifests. Its first cancellation checkpoint is
+        // after the segment directory has been opened for enumeration.
+        if !substituted.replace(true) {
+            std::fs::rename(&segments, &moved).expect("move the enumerated root");
+            std::os::unix::fs::symlink(foreign.path(), &segments)
+                .expect("substitute the root pathname");
+        }
+        false
+    })
+    .expect("reclaim through the held segment root");
+    assert!(substituted.get());
+    assert!(!exhausted);
+    assert!(!moved.join(&segment).exists());
+    assert!(!moved.join(&preparation).exists());
+    assert_eq!(
+        std::fs::read(foreign.path().join(&segment)).expect("foreign segment survives"),
+        b"segment bytes"
+    );
+    assert_eq!(
+        std::fs::read(foreign.path().join(&preparation).join("pack.tmp"))
+            .expect("foreign preparation survives"),
+        b"prepared bytes"
+    );
+    assert!(
+        segments
+            .symlink_metadata()
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn preparation_collection_refuses_a_changed_binding_after_reclaiming_held_payloads() {
+    for replace in [false, true] {
+        let store = tempfile::TempDir::new().expect("store");
+        let segments = code_generation_segments_root(store.path());
+        std::fs::create_dir_all(&segments).expect("segments root");
+        let preparation = segments.join(format!(
+            "{CODE_INDEX_PREPARATION_DIRECTORY_PREFIX_V1}fixture"
+        ));
+        std::fs::create_dir(&preparation).expect("preparation");
+        std::fs::write(preparation.join("pack.tmp"), b"owned").expect("prepared pack");
+        let moved = store.path().join("original-preparation");
+        let _store_lock = acquire_code_generation_store_lock(store.path()).expect("store lease");
+        let _segments_lock = acquire_generation_segments_lock_checked(
+            store.path(),
+            StoreLockAdmissionV1::TryOnce,
+            &|| false,
+        )
+        .expect("exclusive segment lease");
+        let checkpoints = std::cell::Cell::new(0);
+        let result = collect_unreferenced_generation_segments(store.path(), None, &|| {
+            checkpoints.set(checkpoints.get() + 1);
+            // The second checkpoint is the first prepared file, after its
+            // containing directory has been opened for bounded enumeration.
+            if checkpoints.get() == 2 {
+                std::fs::rename(&preparation, &moved).expect("move the opened preparation");
+                if replace {
+                    std::fs::create_dir(&preparation).expect("substitute a foreign real directory");
+                    std::fs::write(preparation.join("pack.tmp"), b"foreign")
+                        .expect("same-named foreign pack");
+                    std::fs::write(preparation.join("sentinel"), b"preserve")
+                        .expect("foreign sentinel");
+                }
+            }
+            false
+        });
+        assert!(checkpoints.get() >= 2);
+        assert!(matches!(
+            result,
+            Err(CodeGenerationRetentionErrorV1::Conflict(_))
+        ));
+        assert!(moved.is_dir(), "do not chase a moved preparation");
+        assert_eq!(std::fs::read_dir(&moved).unwrap().count(), 0);
+        if replace {
+            assert_eq!(
+                std::fs::read(preparation.join("pack.tmp")).unwrap(),
+                b"foreign"
+            );
+            assert_eq!(
+                std::fs::read(preparation.join("sentinel")).unwrap(),
+                b"preserve"
+            );
+        } else {
+            assert!(!preparation.exists());
+        }
+    }
+}
+
+#[test]
+fn preparation_collection_observes_cancellation_before_directory_unlink() {
+    let store = tempfile::TempDir::new().expect("store");
+    let segments = code_generation_segments_root(store.path());
+    std::fs::create_dir_all(&segments).expect("segments root");
+    let preparation = segments.join(format!(
+        "{CODE_INDEX_PREPARATION_DIRECTORY_PREFIX_V1}fixture"
+    ));
+    std::fs::create_dir(&preparation).expect("empty preparation");
+    let _store_lock = acquire_code_generation_store_lock(store.path()).expect("store lease");
+    let _segments_lock = acquire_generation_segments_lock_checked(
+        store.path(),
+        StoreLockAdmissionV1::TryOnce,
+        &|| false,
+    )
+    .expect("exclusive segment lease");
+    let checkpoints = std::cell::Cell::new(0);
+    let result = collect_unreferenced_generation_segments(store.path(), None, &|| {
+        checkpoints.set(checkpoints.get() + 1);
+        // The empty preparation has no file checkpoint. The second check
+        // must observe cancellation immediately before its final unlink.
+        checkpoints.get() == 2
+    });
+    assert!(matches!(
+        result,
+        Err(CodeGenerationRetentionErrorV1::Cancelled)
+    ));
+    assert!(preparation.is_dir());
+}
+
+#[cfg(unix)]
+#[test]
+fn segment_collection_refuses_a_preexisting_linked_root() {
+    let store = tempfile::TempDir::new().expect("store");
+    let segments = code_generation_segments_root(store.path());
+    let foreign = tempfile::TempDir::new().expect("foreign segments");
+    let segment = foreign
+        .path()
+        .join(format!("segment-{}.json", "b".repeat(64)));
+    std::fs::write(&segment, b"foreign segment").expect("foreign pack");
+    std::os::unix::fs::symlink(foreign.path(), &segments).expect("linked segment root");
+    assert!(collect_unreferenced_generation_segments(store.path(), None, &|| false).is_err());
+    assert_eq!(std::fs::read(segment).unwrap(), b"foreign segment");
+    assert!(
+        segments
+            .symlink_metadata()
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn preparation_collection_refuses_symbolic_links_without_following_them() {
     let store = tempfile::TempDir::new().expect("store");
     let segments = code_generation_segments_root(store.path());
