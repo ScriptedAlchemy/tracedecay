@@ -464,6 +464,7 @@ async fn registered_scope_first_failure_survives_another_project_window() {
     let mut cursor: Option<String> = None;
     for turn in 0..3 {
         pending.retain_stores(&keys);
+        pending.seed_stores(&keys);
         let (window, next) = select_store_window(&keys, cursor.as_deref(), 8);
         assert_eq!(
             window.contains(&0),
@@ -481,11 +482,12 @@ async fn registered_scope_first_failure_survives_another_project_window() {
                 &cancellation,
             )
             .await;
-            pending.record(&keys[index], unit);
+            pending.record_full_pass(&keys[index], unit);
             outcome = outcome.combine(unit);
         }
         outcome = pending.combine(outcome);
         if outcome.is_complete() {
+            pending.finish_journey();
             fixture
                 .observations
                 .finish_registered_scope_retention_journey();
