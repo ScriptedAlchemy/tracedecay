@@ -1390,9 +1390,8 @@ mod scope_inventory_tests {
                     for event in bytes[..count].chunks_exact(event_bytes) {
                         // SAFETY: the chunk holds one complete event; its byte buffer
                         // is not required to have the alignment of inotify_event.
-                        let event = unsafe {
-                            read_unaligned(event.as_ptr().cast::<libc::inotify_event>())
-                        };
+                        let event =
+                            unsafe { read_unaligned(event.as_ptr().cast::<libc::inotify_event>()) };
                         assert_eq!(event.len, 0, "a file watch has no name payload");
                         assert_eq!(
                             event.mask,
@@ -1442,7 +1441,11 @@ mod scope_inventory_tests {
                     0,
                     "the complete directory census must not reopen root records"
                 );
-                assert!(read_code_index_scope(selected.clone()).recorded_root.is_some());
+                assert!(
+                    read_code_index_scope(selected.clone())
+                        .recorded_root
+                        .is_some()
+                );
                 let opens = observations.drain_opens();
                 assert_eq!(opens, 1);
                 selected_opens += opens;
