@@ -161,6 +161,11 @@ def _isolated_rust_test_impl(ctx):
     environment["RUSTC_WRAPPER"] = ""
     environment["RUSTC_WORKSPACE_WRAPPER"] = ""
     environment.setdefault("RUST_TEST_THREADS", "4")
+    # Default Tokio runtimes, including child fixtures and the test-only
+    # process runtime, must fit the CPUs this test reserves. Remote workers
+    # expose the host CPU count, which can be much larger than that admission.
+    # Explicit runtime worker counts still take precedence over this default.
+    environment.setdefault("TOKIO_WORKER_THREADS", ctx.attr.exec_properties["cpu_count"])
     return [
         DefaultInfo(executable = executable, runfiles = runfiles),
         OutputGroupInfo(
