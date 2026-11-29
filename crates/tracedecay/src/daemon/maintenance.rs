@@ -1549,27 +1549,28 @@ impl MaintenanceCoordinator {
         let keys = work.iter().map(|(key, _)| key.clone()).collect::<Vec<_>>();
         {
             let mut continuations = self.store_continuations.lock().await;
-            continuations.retain_stores(&keys);
+            if registry_listed {
+                continuations.retain_stores(&keys);
+            }
             if !optional && continuation.is_none() {
                 // A fixed-only cycle visits every mounted shard through the
                 // same bounded window. Unvisited stores keep the short cadence.
-                for key in &keys {
-                    continuations.record(
-                        key,
-                        MaintenanceTickOutcome::Continue(MaintenanceContinuation::StoreRetention),
-                    );
-                }
+                continuations.seed_stores(&keys);
             }
         }
-        self.writer_jobs.retain(
-            &work
-                .iter()
-                .filter_map(|(key, unit)| match unit.writer_scope() {
-                    WriterScope::StoreMaintenance { data_root } => Some((key.clone(), data_root)),
-                    WriterScope::Daemon | WriterScope::Store { .. } => None,
-                })
-                .collect(),
-        );
+        if registry_listed {
+            self.writer_jobs.retain(
+                &work
+                    .iter()
+                    .filter_map(|(key, unit)| match unit.writer_scope() {
+                        WriterScope::StoreMaintenance { data_root } => {
+                            Some((key.clone(), data_root))
+                        }
+                        WriterScope::Daemon | WriterScope::Store { .. } => None,
+                    })
+                    .collect(),
+            );
+        }
         let after = self.store_cursor.lock().await.clone();
         let (window, _) =
             select_store_window(&keys, after.as_deref(), MAINTENANCE_STORE_PAGE_LIMIT);
@@ -1763,6 +1764,10 @@ impl MaintenanceCoordinator {
                     outcome = outcome.combine(unit_outcome);
                 }
                 None => {
+                    self.store_continuations
+                        .lock()
+                        .await
+                        .record(&keys[index], MaintenanceTickOutcome::Retry);
                     deferred = deferred.saturating_add(1);
                     outcome = MaintenanceTickOutcome::Retry;
                 }
@@ -1906,6 +1911,9 @@ impl MaintenanceCoordinator {
             }
         }
 
+        if outcome.is_complete() {
+            maintenance_observations.finish_registered_scope_retention_journey();
+        }
         let mut metrics = self.metrics.lock().await;
         metrics.ticks = metrics.ticks.saturating_add(1);
         metrics.deferred_stores = metrics.deferred_stores.saturating_add(deferred);

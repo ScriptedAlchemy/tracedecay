@@ -99,10 +99,10 @@ pub async fn run_project_generation_maintenance(
     finalize_generation_outcome(outcome, cancellation)
 }
 
-/// Run code-generation retention over the scopes of one registered project
-/// that no mounted graph owns. It is the whole unit on a full tick and on a
-/// code-generation continuation alike: an unmounted store has no compaction
-/// pass of its own here.
+/// Advance one unmounted scope of a registered project on either a full tick
+/// or a code-generation continuation. The maintenance registry retains its
+/// round-robin position and per-scope outcomes until the eligible inventory
+/// settles. An unmounted store has no compaction pass of its own here.
 #[tracing::instrument(
     name = "daemon.maintenance.registered_generation",
     level = "trace",

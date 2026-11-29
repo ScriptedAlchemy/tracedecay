@@ -1,6 +1,6 @@
 //! Maintenance tick policy: continuation, cadence, and store-window selection.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 /// Resume bounded store maintenance over the normal store window.
@@ -61,40 +61,48 @@ impl MaintenanceTickOutcome {
 }
 
 /// Retains unfinished store work across round-robin windows. An idle window
-/// must not cancel a continuation another mounted store still needs.
+/// must not cancel another store's continuation or downgrade its full retry.
 #[derive(Debug, Default)]
 pub struct StoreMaintenanceContinuations {
-    pending: BTreeSet<String>,
+    pending: BTreeMap<String, MaintenanceTickOutcome>,
 }
 
 impl StoreMaintenanceContinuations {
     /// The coordinator's work keys are sorted and represent current mounts.
     pub fn retain_stores(&mut self, sorted_keys: &[String]) {
         self.pending
-            .retain(|key| sorted_keys.binary_search(key).is_ok());
+            .retain(|key, _| sorted_keys.binary_search(key).is_ok());
+    }
+
+    /// A new fixed-work cycle owes every listed store a turn. A retry cycle
+    /// must preserve failures already observed outside its current window.
+    pub fn seed_stores(&mut self, sorted_keys: &[String]) {
+        for key in sorted_keys {
+            self.pending
+                .entry(key.clone())
+                .or_insert(MaintenanceTickOutcome::Continue(
+                    MaintenanceContinuation::StoreRetention,
+                ));
+        }
     }
 
     pub fn record(&mut self, key: &str, outcome: MaintenanceTickOutcome) {
         match outcome {
-            MaintenanceTickOutcome::Continue(_) => {
-                self.pending.insert(key.to_owned());
+            MaintenanceTickOutcome::Continue(_) | MaintenanceTickOutcome::Retry => {
+                self.pending.insert(key.to_owned(), outcome);
             }
             MaintenanceTickOutcome::Complete => {
                 self.pending.remove(key);
             }
-            MaintenanceTickOutcome::Retry => {}
         }
     }
 
     #[must_use]
     pub fn combine(&self, current: MaintenanceTickOutcome) -> MaintenanceTickOutcome {
-        if self.pending.is_empty() {
-            current
-        } else {
-            current.combine(MaintenanceTickOutcome::Continue(
-                MaintenanceContinuation::StoreRetention,
-            ))
-        }
+        self.pending
+            .values()
+            .copied()
+            .fold(current, MaintenanceTickOutcome::combine)
     }
 }
 
@@ -294,6 +302,40 @@ mod tests {
         assert_eq!(
             pending.combine(MaintenanceTickOutcome::Complete),
             MaintenanceTickOutcome::Complete
+        );
+    }
+
+    #[test]
+    fn seeding_unvisited_stores_preserves_an_existing_full_retry() {
+        let keys = vec!["a".to_owned(), "b".to_owned()];
+        let progress = MaintenanceTickOutcome::Continue(MaintenanceContinuation::StoreRetention);
+        let mut pending = StoreMaintenanceContinuations::default();
+        pending.record("a", MaintenanceTickOutcome::Retry);
+        pending.seed_stores(&keys);
+        pending.record("b", MaintenanceTickOutcome::Complete);
+        assert_eq!(
+            pending.combine(MaintenanceTickOutcome::Complete),
+            MaintenanceTickOutcome::Retry
+        );
+
+        pending.record("a", progress);
+        assert_eq!(
+            pending.combine(MaintenanceTickOutcome::Complete),
+            progress,
+            "an actually progressing retry can resume only the remaining phase"
+        );
+        pending.record("a", MaintenanceTickOutcome::Complete);
+        assert_eq!(
+            pending.combine(MaintenanceTickOutcome::Complete),
+            MaintenanceTickOutcome::Complete
+        );
+
+        pending.record("a", MaintenanceTickOutcome::Retry);
+        pending.retain_stores(&["b".to_owned()]);
+        assert_eq!(
+            pending.combine(MaintenanceTickOutcome::Complete),
+            MaintenanceTickOutcome::Complete,
+            "an authoritative retirement releases a failed work item"
         );
     }
 
