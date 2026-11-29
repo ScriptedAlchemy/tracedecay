@@ -125,14 +125,14 @@ impl TranscriptStore for UnusedTranscriptStore {
         &self,
         _: &Path,
     ) -> impl std::future::Future<Output = TranscriptStoreResult<ParseOffset>> + Send {
-        std::future::ready(Ok(ParseOffset::default()))
+        async { panic!("OpenCode must read cursors through its admission facade") }
     }
 
     fn persist_transcript_batch(
         &self,
         _: TranscriptWriteBatch,
     ) -> impl std::future::Future<Output = TranscriptStoreResult<()>> + Send {
-        std::future::ready(Ok(()))
+        async { panic!("OpenCode must persist records through its admission facade") }
     }
 }
 
