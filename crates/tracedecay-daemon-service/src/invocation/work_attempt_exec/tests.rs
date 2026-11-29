@@ -1943,6 +1943,10 @@ async fn a_cancellation_requested_before_mark_running_seals_cancelled() {
 #[cfg(unix)]
 #[test]
 fn a_wall_exhausted_provider_seals_timed_out_and_emits_the_no_progress_terminal() {
+    // Temporary process-wide capture includes the separately spawned producer worker.
+    if std::env::var_os("TRACEDECAY_SPAN_TIMINGS").is_some_and(|value| value == "1") {
+        crate::logging::install_stderr_tracing(crate::logging::StderrTracingDefault::Silent);
+    }
     on_installed_runtime(verify_wall_exhausted_provider_terminal());
 }
 

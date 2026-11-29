@@ -427,9 +427,9 @@ jobs:
         shell: bash
         run: bash .github/actions/setup-bazel/report_disk.sh
 
-  # Temporary paired measurement; remove before this branch is merged.
-  lexical-ngram-paired-diagnostic:
-    name: Lexical ngram paired diagnostic
+  # Temporary persistence measurement; remove before this branch is merged.
+  daemon-observability-persistence-diagnostic:
+    name: Daemon observability persistence diagnostic
     if: >-
       ${{ github.event_name == 'pull_request' && github.event.pull_request.draft
         && github.head_ref == 'fix/lexical-artifact-publication'
@@ -457,11 +457,23 @@ jobs:
                     || (github.actor_id == '158243242' && vars.TS_BAZEL_BOT_CLIENT_ID)
                     || (github.actor_id == '29139614' && vars.TS_BAZEL_RENOVATE_CLIENT_ID)) || '' }}
 
-      - name: Measure both ngram algorithms in one query unit process
+      - name: Trace the complete daemon-service unit suite
         run: >-
-          bazel test --config=ci //crates/tracedecay-query:unit_test
-          --test_filter=retrieval::lexical::projection::artifact::postings::tests::temporary_paired_document_ngram_costs
-          --test_arg=--exact --test_arg=--nocapture --test_output=all
+          bazel test --config=ci //crates/tracedecay-daemon-service:unit_test
+          --test_env=TRACEDECAY_SPAN_TIMINGS=1
+          --test_env=RUST_LOG=warn,tracedecay_application::observability=trace,tracedecay_global_db=trace,tracedecay_runtime_core::db=trace,tracedecay_rusqlite_runtime=trace
+          --test_arg=--nocapture --test_output=errors
+
+      - name: Preserve complete observability persistence diagnostics
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: daemon-observability-persistence-diagnostic
+          path: |
+            bazel-testlogs/crates/tracedecay-daemon-service/unit_test/test.log
+            bazel-testlogs/crates/tracedecay-daemon-service/unit_test/test.xml
+          if-no-files-found: error
+          retention-days: 7
 
   # A trusted fleet run submits the whole workspace from one hosted runner.
   # Hosted-only runs retain their shards so local CPU and disk limits do not
