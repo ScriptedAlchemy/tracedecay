@@ -28,6 +28,8 @@ use crate::tick::MaintenanceTickOutcome;
 
 #[cfg(test)]
 mod reclaim_tests;
+mod registered_scopes;
+use registered_scopes::RegisteredScopeRetentionV1;
 mod text_artifact_scans;
 use text_artifact_scans::TextArtifactScansV1;
 
@@ -494,6 +496,7 @@ pub struct StoreTelemetrySamplingRegistry {
     /// Where table-growth state survives a restart; `None` keeps it in memory.
     table_growth_state_path: Option<PathBuf>,
     graph_replay_release: Arc<std::sync::Mutex<HashMap<PathBuf, GraphReplayReleaseProgressV1>>>,
+    registered_scope_retention: RegisteredScopeRetentionV1,
     text_artifact_scans: TextArtifactScansV1,
     graph_staging_release: Arc<std::sync::Mutex<HashMap<PathBuf, GraphStagingReleaseProgressV1>>>,
     /// Consecutive `GenerationStoreBusy` deferrals per scope root. The
@@ -668,6 +671,7 @@ impl StoreTelemetrySamplingRegistry {
     }
 
     pub fn release_retained_handles_for_shutdown(&self) {
+        self.finish_registered_scope_retention_journey();
         self.text_artifact_scans
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -690,6 +694,10 @@ impl StoreTelemetrySamplingRegistry {
     /// Mounted-only pruning would restart a registered scope at the same
     /// preserved directory prefix, or at zero deferrals, on every tick.
     pub fn retain_text_artifact_scan_projects(&self, active_data_roots: &BTreeSet<PathBuf>) {
+        self.registered_scope_retention
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|data_root, _| active_data_roots.contains(data_root));
         self.text_artifact_scans
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

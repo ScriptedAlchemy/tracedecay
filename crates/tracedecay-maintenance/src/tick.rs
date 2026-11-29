@@ -1,6 +1,6 @@
 //! Maintenance tick policy: continuation, cadence, and store-window selection.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 /// Resume bounded store maintenance over the normal store window.
@@ -60,41 +60,94 @@ impl MaintenanceTickOutcome {
     }
 }
 
-/// Retains unfinished store work across round-robin windows. An idle window
-/// must not cancel a continuation another mounted store still needs.
+/// Retains each store's full-pass obligation and bounded progress across
+/// round-robin windows. An idle window must neither settle an unvisited store
+/// nor cancel another store's continuation or downgrade its full retry.
 #[derive(Debug, Default)]
 pub struct StoreMaintenanceContinuations {
-    pending: BTreeSet<String>,
+    stores: BTreeMap<String, StoreMaintenanceProgress>,
+}
+
+#[derive(Debug)]
+struct StoreMaintenanceProgress {
+    outcome: MaintenanceTickOutcome,
+    full_pass_complete: bool,
+}
+
+impl Default for StoreMaintenanceProgress {
+    fn default() -> Self {
+        Self {
+            outcome: MaintenanceTickOutcome::Continue(MaintenanceContinuation::StoreRetention),
+            full_pass_complete: false,
+        }
+    }
 }
 
 impl StoreMaintenanceContinuations {
     /// The coordinator's work keys are sorted and represent current mounts.
     pub fn retain_stores(&mut self, sorted_keys: &[String]) {
-        self.pending
-            .retain(|key| sorted_keys.binary_search(key).is_ok());
+        self.stores
+            .retain(|key, _| sorted_keys.binary_search(key).is_ok());
+    }
+
+    /// Each newly listed store owes a full pass, even if its first window is
+    /// reached during a continuation. Settled stores remain known until the
+    /// whole journey completes, so later windows do not recreate their debt.
+    pub fn seed_stores(&mut self, sorted_keys: &[String]) {
+        for key in sorted_keys {
+            self.stores.entry(key.clone()).or_default();
+        }
     }
 
     pub fn record(&mut self, key: &str, outcome: MaintenanceTickOutcome) {
-        match outcome {
-            MaintenanceTickOutcome::Continue(_) => {
-                self.pending.insert(key.to_owned());
-            }
-            MaintenanceTickOutcome::Complete => {
-                self.pending.remove(key);
-            }
-            MaintenanceTickOutcome::Retry => {}
+        self.stores.entry(key.to_owned()).or_default().outcome = outcome;
+    }
+
+    /// Choose the phase inside the admitted operation. Queued jobs may run
+    /// after the tick that created them, and no admission or CPU refusal can
+    /// stand in for the store's first successful full pass.
+    #[must_use]
+    pub fn store_continuation(
+        &self,
+        key: &str,
+        continuation: Option<MaintenanceContinuation>,
+    ) -> Option<MaintenanceContinuation> {
+        self.stores
+            .get(key)
+            .filter(|progress| progress.full_pass_complete)
+            .and(continuation)
+    }
+
+    /// Called only after the actual full routine returns under its configured
+    /// policy. A failed pass still owes a full retry. An admitted job whose
+    /// store was retired meanwhile cannot recreate an obsolete obligation.
+    pub fn record_full_pass(&mut self, key: &str, outcome: MaintenanceTickOutcome) {
+        if let Some(progress) = self.stores.get_mut(key) {
+            progress.outcome = outcome;
+            progress.full_pass_complete |= outcome.succeeded();
         }
     }
 
     #[must_use]
     pub fn combine(&self, current: MaintenanceTickOutcome) -> MaintenanceTickOutcome {
-        if self.pending.is_empty() {
-            current
-        } else {
-            current.combine(MaintenanceTickOutcome::Continue(
-                MaintenanceContinuation::StoreRetention,
-            ))
-        }
+        self.stores
+            .values()
+            .map(|progress| {
+                if progress.full_pass_complete {
+                    progress.outcome
+                } else {
+                    progress.outcome.combine(MaintenanceTickOutcome::Continue(
+                        MaintenanceContinuation::StoreRetention,
+                    ))
+                }
+            })
+            .fold(current, MaintenanceTickOutcome::combine)
+    }
+
+    /// Only the coordinator's globally complete outcome ends the journey.
+    /// The next cadence then owes every current store a fresh full pass.
+    pub fn finish_journey(&mut self) {
+        self.stores.clear();
     }
 }
 
@@ -275,9 +328,9 @@ mod tests {
     fn idle_windows_do_not_forget_another_stores_pending_work() {
         let progress = MaintenanceTickOutcome::Continue(MaintenanceContinuation::StoreRetention);
         let mut pending = StoreMaintenanceContinuations::default();
-        pending.retain_stores(&["a".to_owned(), "b".to_owned()]);
-        pending.record("a", progress);
-        pending.record("b", MaintenanceTickOutcome::Complete);
+        pending.seed_stores(&["a".to_owned(), "b".to_owned()]);
+        pending.record_full_pass("a", progress);
+        pending.record_full_pass("b", MaintenanceTickOutcome::Complete);
         assert_eq!(pending.combine(MaintenanceTickOutcome::Complete), progress);
         pending.record("a", MaintenanceTickOutcome::Retry);
         assert_eq!(
@@ -295,6 +348,86 @@ mod tests {
             pending.combine(MaintenanceTickOutcome::Complete),
             MaintenanceTickOutcome::Complete
         );
+    }
+
+    #[test]
+    fn seeding_unvisited_stores_preserves_an_existing_full_retry() {
+        let keys = vec!["a".to_owned(), "b".to_owned()];
+        let progress = MaintenanceTickOutcome::Continue(MaintenanceContinuation::StoreRetention);
+        let mut pending = StoreMaintenanceContinuations::default();
+        pending.record("a", MaintenanceTickOutcome::Retry);
+        pending.seed_stores(&keys);
+        pending.record_full_pass("b", MaintenanceTickOutcome::Complete);
+        assert_eq!(
+            pending.combine(MaintenanceTickOutcome::Complete),
+            MaintenanceTickOutcome::Retry
+        );
+
+        pending.record_full_pass("a", progress);
+        assert_eq!(
+            pending.combine(MaintenanceTickOutcome::Complete),
+            progress,
+            "an actually progressing retry can resume only the remaining phase"
+        );
+        pending.record("a", MaintenanceTickOutcome::Complete);
+        assert_eq!(
+            pending.combine(MaintenanceTickOutcome::Complete),
+            MaintenanceTickOutcome::Complete
+        );
+
+        pending.record("a", MaintenanceTickOutcome::Retry);
+        pending.retain_stores(&["b".to_owned()]);
+        assert_eq!(
+            pending.combine(MaintenanceTickOutcome::Complete),
+            MaintenanceTickOutcome::Complete,
+            "an authoritative retirement releases a failed work item"
+        );
+    }
+
+    #[test]
+    fn a_continuation_only_resumes_stores_whose_full_pass_succeeded() {
+        let keys = vec!["a".to_owned(), "b".to_owned()];
+        let continuation = Some(MaintenanceContinuation::StoreRetention);
+        let progress = MaintenanceTickOutcome::Continue(MaintenanceContinuation::StoreRetention);
+        let mut pending = StoreMaintenanceContinuations::default();
+        pending.seed_stores(&keys);
+        assert_eq!(pending.store_continuation("a", continuation), None);
+        pending.record("a", MaintenanceTickOutcome::Retry);
+        pending.record_full_pass("b", MaintenanceTickOutcome::Complete);
+        assert_eq!(pending.store_continuation("a", continuation), None);
+        assert_eq!(pending.store_continuation("b", continuation), continuation);
+
+        pending.record_full_pass("a", MaintenanceTickOutcome::Retry);
+        assert_eq!(pending.store_continuation("a", continuation), None);
+        pending.record("a", MaintenanceTickOutcome::Complete);
+        assert_eq!(
+            pending.combine(MaintenanceTickOutcome::Complete),
+            progress,
+            "a non-full result cannot discharge the full-pass obligation"
+        );
+        pending.record_full_pass("a", progress);
+        assert_eq!(pending.store_continuation("a", continuation), continuation);
+        pending.record("a", MaintenanceTickOutcome::Complete);
+        pending.seed_stores(&keys);
+        assert_eq!(
+            pending.combine(MaintenanceTickOutcome::Complete),
+            MaintenanceTickOutcome::Complete,
+            "later census windows must not restart already settled stores"
+        );
+
+        pending.seed_stores(&["c".to_owned()]);
+        assert_eq!(pending.store_continuation("c", continuation), None);
+        pending.retain_stores(&keys);
+        pending.record_full_pass("c", progress);
+        assert_eq!(
+            pending.combine(MaintenanceTickOutcome::Complete),
+            MaintenanceTickOutcome::Complete,
+            "a retired job cannot recreate its former obligation"
+        );
+        pending.finish_journey();
+        pending.seed_stores(&keys);
+        assert_eq!(pending.store_continuation("a", continuation), None);
+        assert_eq!(pending.store_continuation("b", continuation), None);
     }
 
     #[test]

@@ -35,6 +35,10 @@ use tracedecay_runtime_core::native_runtime::{self, NativeTask, TimeoutError};
 use tracedecay_store_runtime::WriterScope;
 const MAINTENANCE_STORE_PAGE_LIMIT: usize = 8;
 const REGISTERED_PROJECT_PAGE_LIMIT: usize = 64;
+
+#[cfg(all(test, unix))]
+mod store_windows_tests;
+
 /// One owned fair acquisition and its work. Cancellation only governs the
 /// acquisition; admitted journaled work finishes cooperatively.
 struct RetentionWriterJob<Output> {
@@ -1135,12 +1139,16 @@ struct MountedGraphListing {
     data_root: PathBuf,
 }
 
-/// The work-list key of a mounted project graph: its root and serving branch.
+/// The work-list key includes both the logical graph and its exact store
+/// paths. A remount at another store owes its own full pass even if the root
+/// and serving branch have not changed.
 fn graph_work_key(graph: &tracedecay_project::project::TraceDecay) -> String {
     format!(
-        "g:{}\u{1f}{}",
+        "g:{}\u{1f}{}\u{1f}{}\u{1f}{}",
         graph.project_root().display(),
-        graph.serving_branch().unwrap_or_default()
+        graph.serving_branch().unwrap_or_default(),
+        graph.store_layout().data_root.display(),
+        graph.db().database_path().display(),
     )
 }
 
@@ -1519,7 +1527,7 @@ impl MaintenanceCoordinator {
         // Build one stably-sorted work list across both store kinds so the
         // per-tick budget and round-robin cursor bound the total work, not each
         // loop independently. Keys are unique on-disk identities (session db
-        // path; project root + serving branch), prefixed by kind so the order
+        // path; graph root, branch and store paths), prefixed by kind so the order
         // is deterministic regardless of the mounted maps' iteration order.
         let mut work: Vec<(String, MaintenanceStoreWork)> = Vec::with_capacity(
             session_databases.len() + project_graphs.len() + registered_projects.len(),
@@ -1549,27 +1557,24 @@ impl MaintenanceCoordinator {
         let keys = work.iter().map(|(key, _)| key.clone()).collect::<Vec<_>>();
         {
             let mut continuations = self.store_continuations.lock().await;
-            continuations.retain_stores(&keys);
-            if !optional && continuation.is_none() {
-                // A fixed-only cycle visits every mounted shard through the
-                // same bounded window. Unvisited stores keep the short cadence.
-                for key in &keys {
-                    continuations.record(
-                        key,
-                        MaintenanceTickOutcome::Continue(MaintenanceContinuation::StoreRetention),
-                    );
-                }
+            if registry_listed {
+                continuations.retain_stores(&keys);
             }
+            continuations.seed_stores(&keys);
         }
-        self.writer_jobs.retain(
-            &work
-                .iter()
-                .filter_map(|(key, unit)| match unit.writer_scope() {
-                    WriterScope::StoreMaintenance { data_root } => Some((key.clone(), data_root)),
-                    WriterScope::Daemon | WriterScope::Store { .. } => None,
-                })
-                .collect(),
-        );
+        if registry_listed {
+            self.writer_jobs.retain(
+                &work
+                    .iter()
+                    .filter_map(|(key, unit)| match unit.writer_scope() {
+                        WriterScope::StoreMaintenance { data_root } => {
+                            Some((key.clone(), data_root))
+                        }
+                        WriterScope::Daemon | WriterScope::Store { .. } => None,
+                    })
+                    .collect(),
+            );
+        }
         let after = self.store_cursor.lock().await.clone();
         let (window, _) =
             select_store_window(&keys, after.as_deref(), MAINTENANCE_STORE_PAGE_LIMIT);
@@ -1648,6 +1653,7 @@ impl MaintenanceCoordinator {
             let job_schedulers = code_index_schedulers.clone();
             let job_retention = retention.clone();
             let job_observations = maintenance_observations.clone();
+            let job_continuations = Arc::clone(&self.store_continuations);
             let job_key = keys[index].clone();
             let job_unit = work[index].1.clone();
             let admitted = admit_retention_writer(
@@ -1669,7 +1675,11 @@ impl MaintenanceCoordinator {
                         return MaintenanceTickOutcome::Retry;
                     };
                     let (key, unit) = (&job_key, &job_unit);
-                    match unit {
+                    let store_continuation = job_continuations
+                        .lock()
+                        .await
+                        .store_continuation(key, continuation);
+                    let unit_outcome = match unit {
                         MaintenanceStoreWork::Session(database_path) => {
                             let Some(database) = administration
                                 .mounted_registered_session_databases()
@@ -1681,7 +1691,7 @@ impl MaintenanceCoordinator {
                             };
                             if !optional {
                                 run_registered_terminal_housekeeping(&database).await
-                            } else if continuation.is_some() {
+                            } else if store_continuation.is_some() {
                                 run_registered_storage_continuation(&database, retention).await
                             } else {
                                 run_registered_store_retention(&database, retention).await
@@ -1699,9 +1709,8 @@ impl MaintenanceCoordinator {
                             else {
                                 return MaintenanceTickOutcome::Complete;
                             };
-                            // A same-key remount can replace its store between
-                            // listing and admission. The old gate cannot
-                            // authorize maintenance against the replacement.
+                            // Revalidate the exact store under writer admission:
+                            // the old gate cannot authorize a replacement.
                             if graph.db().database_path() != database_path
                                 || graph.store_layout().data_root != *data_root
                             {
@@ -1713,7 +1722,7 @@ impl MaintenanceCoordinator {
                                 &maintenance_observations,
                                 cancellation,
                                 retention.compaction.as_ref(),
-                                continuation,
+                                store_continuation,
                             )
                             .await
                         }
@@ -1749,7 +1758,20 @@ impl MaintenanceCoordinator {
                             )
                             .await
                         }
+                    };
+                    // A policy refusal disables session LCM before this job
+                    // starts. Independent work may succeed, but it cannot
+                    // discharge that store's still-unauthorized full pass.
+                    if store_continuation.is_none()
+                        && (!matches!(unit, MaintenanceStoreWork::Session(_))
+                            || policy_outcome.succeeded())
+                    {
+                        job_continuations
+                            .lock()
+                            .await
+                            .record_full_pass(key, unit_outcome);
                     }
+                    unit_outcome
                 },
             )
             .await;
@@ -1763,6 +1785,10 @@ impl MaintenanceCoordinator {
                     outcome = outcome.combine(unit_outcome);
                 }
                 None => {
+                    self.store_continuations
+                        .lock()
+                        .await
+                        .record(&keys[index], MaintenanceTickOutcome::Retry);
                     deferred = deferred.saturating_add(1);
                     outcome = MaintenanceTickOutcome::Retry;
                 }
@@ -1779,6 +1805,9 @@ impl MaintenanceCoordinator {
             outcome = MaintenanceTickOutcome::Retry;
         }
         if !optional {
+            if outcome.is_complete() {
+                self.store_continuations.lock().await.finish_journey();
+            }
             return outcome;
         }
 
@@ -1906,6 +1935,10 @@ impl MaintenanceCoordinator {
             }
         }
 
+        if outcome.is_complete() {
+            self.store_continuations.lock().await.finish_journey();
+            maintenance_observations.finish_registered_scope_retention_journey();
+        }
         let mut metrics = self.metrics.lock().await;
         metrics.ticks = metrics.ticks.saturating_add(1);
         metrics.deferred_stores = metrics.deferred_stores.saturating_add(deferred);

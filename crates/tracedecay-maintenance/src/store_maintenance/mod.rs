@@ -597,8 +597,11 @@ pub struct RegisteredProjectStoreV1 {
     pub canonical_root: PathBuf,
 }
 
-/// Collect superseded generations in every scope of a registered project that
-/// no mounted graph owns.
+/// Advance one unmounted scope of a registered project per admitted store unit.
+/// The maintenance registry retains the position and sweep outcome so the
+/// daemon's existing store window bounds expensive scope work even when one
+/// repository has hundreds of linked worktrees. A complete census still
+/// precedes every unit; only protection, planning, and collection are paged.
 ///
 /// Mounted scopes are skipped: their pass runs with the mounted graph lease.
 /// An unmounted scope has no graph lease, so the graph-replay release queue
@@ -627,6 +630,10 @@ pub async fn run_registered_code_generation_retention(
     observations: &StoreTelemetrySamplingRegistry,
     cancellation: &CancellationToken,
 ) -> CodeGenerationRetentionOutcomeV1 {
+    if cancellation.is_cancelled() {
+        log_code_generation_retention_degraded(observations, "retention_cancelled");
+        return CodeGenerationRetentionOutcomeV1::Failed;
+    }
     let scopes = match code_index_scopes(&store.data_root) {
         Ok(scopes) => scopes,
         Err(error) => {
@@ -652,75 +659,108 @@ pub async fn run_registered_code_generation_retention(
             .map(|scope| scope.store_root.clone())
             .collect::<BTreeSet<_>>(),
     );
+    let eligible = scopes
+        .iter()
+        .filter_map(|scope| {
+            unmounted_scope_root(store, scope, mounted_store_roots).map(|root| (scope, root))
+        })
+        .collect::<Vec<_>>();
+    let Some(selected) = observations.next_registered_scope_retention(
+        &store.data_root,
+        &eligible
+            .iter()
+            .map(|(scope, _)| scope.store_root.clone())
+            .collect(),
+    ) else {
+        return CodeGenerationRetentionOutcomeV1::Complete;
+    };
+    let Some((scope, root)) = eligible
+        .into_iter()
+        .find(|(scope, _)| scope.store_root == selected)
+    else {
+        log_code_generation_retention_degraded(observations, "selected_scope_unavailable");
+        return CodeGenerationRetentionOutcomeV1::Failed;
+    };
+    let outcome = run_registered_scope_retention(
+        store,
+        scope,
+        &root,
+        schedulers,
+        profile_database,
+        observations,
+        cancellation,
+    )
+    .await;
+    observations.record_registered_scope_retention(&store.data_root, &scope.store_root, outcome)
+}
+
+#[tracing::instrument(
+    name = "daemon.git.maintenance.registered_scope_retention",
+    level = "trace",
+    skip_all,
+    fields(scope_root = %scope.store_root.display())
+)]
+async fn run_registered_scope_retention(
+    store: &RegisteredProjectStoreV1,
+    scope: &CodeIndexScopeV1,
+    root: &Path,
+    schedulers: &CodeIndexSchedulerRegistryV1,
+    profile_database: &RegisteredGlobalDb,
+    observations: &StoreTelemetrySamplingRegistry,
+    cancellation: &CancellationToken,
+) -> CodeGenerationRetentionOutcomeV1 {
+    let protection = match code_generation_protection(schedulers, profile_database, root).await {
+        Ok(protection) => protection,
+        Err(unavailable) => {
+            log_code_generation_retention_degraded(observations, unavailable.reason());
+            return CodeGenerationRetentionOutcomeV1::Failed;
+        }
+    };
     let graph_replay_pool_root = store
         .data_root
         .join(tracedecay_runtime_core::config::DB_FILENAME)
         .with_extension("graph-replay");
-    let mut outcome = CodeGenerationRetentionOutcomeV1::Complete;
-    for scope in scopes {
-        if cancellation.is_cancelled() {
-            log_code_generation_retention_degraded(observations, "retention_cancelled");
-            return CodeGenerationRetentionOutcomeV1::Failed;
-        }
-        let Some(root) = unmounted_scope_root(store, &scope, mounted_store_roots) else {
-            continue;
-        };
-        let protection = match code_generation_protection(schedulers, profile_database, &root).await
-        {
-            Ok(protection) => protection,
-            Err(unavailable) => {
-                log_code_generation_retention_degraded(observations, unavailable.reason());
-                outcome = outcome.with_pass(CodeGenerationRetentionOutcomeV1::Failed);
-                continue;
-            }
-        };
-        if graph_replay::replay_pool_is_held(&graph_replay_pool_root) {
-            return outcome.with_pass(defer_graph_replay_pool_busy(observations, &root));
-        }
-        let plan = match plan_collection(
-            &scope.store_root,
-            &protection.sources,
-            &graph_replay_pool_root,
-            &root,
-            &store.data_root,
-            observations,
-            cancellation,
-            generation_store_admission(observations, &scope.store_root),
-        )
-        .await
-        {
-            Ok(plan) => plan,
-            Err(failed) => {
-                outcome = outcome.with_pass(failed);
-                continue;
-            }
-        };
-        if !plan.has_collectable_work() {
-            if plan.has_pending_text_artifact_inventory() {
-                outcome = outcome.with_pass(CodeGenerationRetentionOutcomeV1::MoreWork);
-            }
-            continue;
-        }
-        match execute_collection(
-            &scope.store_root,
-            plan,
-            &graph_replay_pool_root,
-            &root,
-            &store.data_root,
-            observations,
-            cancellation,
-            generation_store_admission(observations, &scope.store_root),
-        )
-        .await
-        {
-            Ok(report) if collection_left_work(&report) => {
-                outcome = outcome.with_pass(CodeGenerationRetentionOutcomeV1::MoreWork);
-            }
-            Ok(_) => {}
-            Err(failed) => outcome = outcome.with_pass(failed),
-        }
+    if graph_replay::replay_pool_is_held(&graph_replay_pool_root) {
+        return defer_graph_replay_pool_busy(observations, root);
     }
-    outcome
+    let plan = match plan_collection(
+        &scope.store_root,
+        &protection.sources,
+        &graph_replay_pool_root,
+        root,
+        &store.data_root,
+        observations,
+        cancellation,
+        generation_store_admission(observations, &scope.store_root),
+    )
+    .await
+    {
+        Ok(plan) => plan,
+        Err(failed) => return failed,
+    };
+    if !plan.has_collectable_work() {
+        return if plan.has_pending_text_artifact_inventory() {
+            CodeGenerationRetentionOutcomeV1::MoreWork
+        } else {
+            CodeGenerationRetentionOutcomeV1::Complete
+        };
+    }
+    match execute_collection(
+        &scope.store_root,
+        plan,
+        &graph_replay_pool_root,
+        root,
+        &store.data_root,
+        observations,
+        cancellation,
+        generation_store_admission(observations, &scope.store_root),
+    )
+    .await
+    {
+        Ok(report) if collection_left_work(&report) => CodeGenerationRetentionOutcomeV1::MoreWork,
+        Ok(_) => CodeGenerationRetentionOutcomeV1::Complete,
+        Err(failed) => failed,
+    }
 }
 
 /// The generation the mounted scheduler is currently serving, when one is
