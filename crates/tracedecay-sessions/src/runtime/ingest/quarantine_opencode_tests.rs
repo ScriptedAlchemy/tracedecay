@@ -4,6 +4,7 @@ use rusqlite::{Connection, params};
 use serde_json::json;
 use tracedecay_domain::{ObservationScopeV1, ProjectId};
 use tracedecay_runtime_core::config::ProfileRoot;
+use tracedecay_store::{ParseOffset, TranscriptStore, TranscriptStoreResult, TranscriptWriteBatch};
 
 use crate::admission::test_support::MemoryHostAdmission;
 use crate::admission::{HostAdmissionOutcome, HostAdmissionStatus};
@@ -13,12 +14,14 @@ use crate::runtime::hosts::codex::CodexDiscoveryHub;
 use crate::runtime::hosts::opencode::opencode_data_dir;
 use crate::runtime::ingest::project_provider::ProjectProviderRun;
 use crate::runtime::jsonl_observation_admission::install_test_shared_jsonl_preparation_authority;
+use crate::runtime::store_port::TranscriptIngestStore;
 
 use super::project::with_transcript_source_profile;
 use super::quarantine_contract::REFUSED_REASON;
 use super::quarantine_snapshot_tests::{
     home_with_project, provider_keeps_refused_source_contract, settle,
 };
+use super::user_provider::UserProviderUnit;
 
 fn message_payload(created: i64) -> String {
     json!({"role": "user", "time": {"created": created}}).to_string()
@@ -114,8 +117,35 @@ async fn opencode_keeps_the_refused_source_contract() {
     .await;
 }
 
+/// OpenCode cursors belong to the admission facade, not the legacy store.
+struct UnusedTranscriptStore;
+
+impl TranscriptStore for UnusedTranscriptStore {
+    fn get_parse_offset(
+        &self,
+        _: &Path,
+    ) -> impl std::future::Future<Output = TranscriptStoreResult<ParseOffset>> + Send {
+        std::future::ready(Ok(ParseOffset::default()))
+    }
+
+    fn persist_transcript_batch(
+        &self,
+        _: TranscriptWriteBatch,
+    ) -> impl std::future::Future<Output = TranscriptStoreResult<()>> + Send {
+        std::future::ready(Ok(()))
+    }
+}
+
+impl TranscriptIngestStore for UnusedTranscriptStore {}
+
 #[tokio::test]
 async fn a_refusal_after_a_committed_message_is_quarantined_at_the_refused_message() {
+    for profile_scope in [false, true] {
+        assert_refused_message_does_not_create_retry_backlog(profile_scope).await;
+    }
+}
+
+async fn assert_refused_message_does_not_create_retry_backlog(profile_scope: bool) {
     install_test_shared_jsonl_preparation_authority();
     let (_temp, home, project) = home_with_project();
     let database = opencode_data_dir(&home).join("opencode.db");
@@ -126,10 +156,15 @@ async fn a_refusal_after_a_committed_message_is_quarantined_at_the_refused_messa
     );
     settle(&database);
     let hub = CodexDiscoveryHub::default();
-    hub.register("project", Some(&home));
+    let consumer = if profile_scope { "profile" } else { "project" };
+    hub.register(consumer, Some(&home));
     let project_id = ProjectId::new("project-opencode-split-refusal").unwrap();
-    let scope = ObservationScopeV1::Project {
-        project_id: project_id.clone(),
+    let scope = if profile_scope {
+        ObservationScopeV1::Profile
+    } else {
+        ObservationScopeV1::Project {
+            project_id: project_id.clone(),
+        }
     };
     let admission = MemoryHostAdmission::default();
     admission.fail_captures_for_session_from(
@@ -145,18 +180,36 @@ async fn a_refusal_after_a_committed_message_is_quarantined_at_the_refused_messa
     );
     let cancellation = ObservationCancellation::default();
     let pass = || {
-        let run = ProjectProviderRun {
-            project_root: &project,
-            project_id: &project_id,
-            facade: &admission,
-            scope: &scope,
-            candidate: SessionProvider::OpenCode,
-            max_new_bytes: u64::MAX,
-            cancellation: &cancellation,
-            codex_discovery: Some((&hub, "project")),
-        };
-        with_transcript_source_profile(ProfileRoot::under_home(home.clone()), async move {
-            run.run().await.outcome
+        with_transcript_source_profile(ProfileRoot::under_home(home.clone()), async {
+            if profile_scope {
+                UserProviderUnit {
+                    store: &UnusedTranscriptStore,
+                    profile_root: &home,
+                    roots: &[],
+                    facade: &admission,
+                    candidate: SessionProvider::OpenCode,
+                    max_new_bytes: u64::MAX,
+                    cancellation: &cancellation,
+                    codex_discovery: Some((&hub, consumer)),
+                }
+                .run()
+                .await
+                .outcome
+            } else {
+                ProjectProviderRun {
+                    project_root: &project,
+                    project_id: &project_id,
+                    facade: &admission,
+                    scope: &scope,
+                    candidate: SessionProvider::OpenCode,
+                    max_new_bytes: u64::MAX,
+                    cancellation: &cancellation,
+                    codex_discovery: Some((&hub, consumer)),
+                }
+                .run()
+                .await
+                .outcome
+            }
         })
     };
     let reports = |outcome: &super::failure::ProviderRunOutcome| {
@@ -169,6 +222,7 @@ async fn a_refusal_after_a_committed_message_is_quarantined_at_the_refused_messa
 
     let first = pass().await;
     assert_eq!(reports(&first), [(REFUSED_REASON, false)]);
+    assert_eq!(first.deferred_units, 0);
     assert_eq!(
         admission.observations().len(),
         1,
@@ -176,11 +230,18 @@ async fn a_refusal_after_a_committed_message_is_quarantined_at_the_refused_messa
     );
     let attempts = admission.failed_session_capture_attempts();
 
-    let second = pass().await;
-    assert_eq!(reports(&second), [], "the refusal is reported once");
-    assert_eq!(
-        admission.failed_session_capture_attempts(),
-        attempts,
-        "the refused message is not attempted again"
-    );
+    for _ in 0..2 {
+        let unchanged = pass().await;
+        assert_eq!(reports(&unchanged), [], "the refusal is reported once");
+        assert!(unchanged.bytes_consumed > 0);
+        assert_eq!(
+            unchanged.deferred_units, 0,
+            "rereading known quarantine is not retryable history backlog"
+        );
+        assert_eq!(
+            admission.failed_session_capture_attempts(),
+            attempts,
+            "the refused message is not attempted again"
+        );
+    }
 }

@@ -747,7 +747,11 @@ async fn known_quarantined_streams_keep_partial_coverage_without_recapture() {
         )
         .await
         .unwrap();
-        assert!(outcome.deferred_by_byte_cap);
+        assert!(
+            !outcome.deferred_by_byte_cap,
+            "quarantine alone must not schedule another history pass"
+        );
+        assert!(outcome.bytes_consumed > 0);
         assert_eq!(outcome.scan_non_durable_units, 0);
         assert!(admission.observations().is_empty());
         assert_partial_without_clean_generation(&admission).await;

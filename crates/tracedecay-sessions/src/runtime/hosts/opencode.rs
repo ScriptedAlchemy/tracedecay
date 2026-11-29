@@ -651,10 +651,7 @@ pub(crate) async fn capture_opencode_observations_with_sweep(
             scan_budget.mark_unavailable();
         }
     }
-    if has_unresolved_refusal
-        || scan_budget.evidence().is_deferred()
-        || rewrite_frontier.byte_offset != u64::MAX
-    {
+    if scan_budget.evidence().is_deferred() || rewrite_frontier.byte_offset != u64::MAX {
         runner.defer();
     }
     let evidence = scan_budget.evidence();
@@ -683,7 +680,10 @@ pub(crate) async fn capture_opencode_observations_with_sweep(
         .saturating_add(u64::from(
             outcome.deferred_by_byte_cap
                 || outcome.scan_cancelled
-                || outcome.scan_input_bound_reached,
+                || outcome.scan_input_bound_reached
+                // A permanent refusal keeps coverage partial, but does not
+                // schedule another pass over the same quarantined record.
+                || has_unresolved_refusal,
         ));
     if !outcome.scan_cancelled {
         persist_host_provider_coverage(
