@@ -406,6 +406,9 @@ pub(crate) async fn capture_opencode_observations_with_sweep(
         cancellation.clone(),
     );
     let mut runner = SnapshotAdmissionRunner::new(PROVIDER, max_new_bytes);
+    // SourceSweep owns refusal diagnostics. Retain its unresolved evidence
+    // without also reporting valid native rows as malformed scan input.
+    let mut has_unresolved_refusal = false;
     // Registered-root changes can make previously excluded records visible
     // without changing the database. Bind the existing frontier to both.
     let settled_generation = scan_source.settled_generation(database.settled_generation);
@@ -501,7 +504,7 @@ pub(crate) async fn capture_opencode_observations_with_sweep(
                                 &record.session_id,
                                 &[record.native_record_id.as_bytes()],
                             ) else {
-                                returned_budget.mark_non_durable();
+                                has_unresolved_refusal = true;
                                 return false;
                             };
                             claims.insert(
@@ -513,7 +516,7 @@ pub(crate) async fn capture_opencode_observations_with_sweep(
                     )
                     .await?;
                 for refusal in refusals {
-                    returned_budget.mark_non_durable();
+                    has_unresolved_refusal = true;
                     let key = (refusal.session_id, refusal.native_record_id);
                     let Some(claim) = claims.remove(&key) else {
                         return Err(refusal.error);
@@ -522,7 +525,8 @@ pub(crate) async fn capture_opencode_observations_with_sweep(
                 }
             }
             let incomplete_records = returned_budget.evidence().non_durable_units > 0
-                || returned_budget.evidence().unavailable_units > 0;
+                || returned_budget.evidence().unavailable_units > 0
+                || has_unresolved_refusal;
             if incomplete_records {
                 // A crash must not turn refused input into a clean generation.
                 invalidate_generation(facade, &scope, &mut generation_frontier, rewrite_frontier)
@@ -647,7 +651,10 @@ pub(crate) async fn capture_opencode_observations_with_sweep(
             scan_budget.mark_unavailable();
         }
     }
-    if scan_budget.evidence().is_deferred() || rewrite_frontier.byte_offset != u64::MAX {
+    if has_unresolved_refusal
+        || scan_budget.evidence().is_deferred()
+        || rewrite_frontier.byte_offset != u64::MAX
+    {
         runner.defer();
     }
     let evidence = scan_budget.evidence();

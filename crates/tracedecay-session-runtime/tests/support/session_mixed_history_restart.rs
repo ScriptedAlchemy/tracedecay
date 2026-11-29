@@ -413,6 +413,7 @@ async fn mixed_profile_history_resumes_and_stays_idle_after_restart() {
         let cpu = Arc::new(ProcessBackgroundCpuV1::new(
             std::num::NonZeroUsize::new(4).unwrap(),
         ));
+        let hub = mounted_hub(&cpu);
         if phase == "partial" {
             register_project_root(&registry, &root.join("registered-project")).await;
             let authority = GlobalDbSessionIngestAuthority::new(database.clone())
@@ -498,7 +499,7 @@ async fn mixed_profile_history_resumes_and_stays_idle_after_restart() {
             &database,
             &registry,
             &home,
-            &mounted_hub(&cpu),
+            &hub,
             &cpu,
         );
         let started = Instant::now();

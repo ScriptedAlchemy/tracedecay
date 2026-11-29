@@ -747,14 +747,15 @@ async fn known_quarantined_streams_keep_partial_coverage_without_recapture() {
         )
         .await
         .unwrap();
-        assert!(outcome.scan_non_durable_units > 0);
+        assert!(outcome.deferred_by_byte_cap);
+        assert_eq!(outcome.scan_non_durable_units, 0);
         assert!(admission.observations().is_empty());
         assert_partial_without_clean_generation(&admission).await;
-        let attempts = admission.capture_call_counts();
+        let attempts = admission.failed_session_capture_attempts();
         if let Some(first) = first_attempts {
             assert_eq!(attempts, first, "known quarantine must suppress recapture");
         } else {
-            assert!(attempts.0 + attempts.1 > 0);
+            assert!(attempts > 0);
             first_attempts = Some(attempts);
         }
     }
