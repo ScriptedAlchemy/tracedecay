@@ -1,0 +1,64 @@
+name: Retention failure diagnostics
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/retention-failure-diagnostics.yml"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  inspect-existing-failure:
+    name: Inspect retained Linux test failure
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Fetch existing test logs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: "15323597953"
+          run-id: "46292145931"
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/retention-failure
+
+      - name: Print bounded failure diagnostics
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          root = Path(os.environ["RUNNER_TEMP"]) / "retention-failure"
+          logs = sorted(root.rglob("test.log"))
+          selected = [p for p in logs if p.as_posix().endswith("/crates/tracedecay/unit_test/test.log")]
+          if len(selected) != 1:
+              raise SystemExit(f"Expected one tracedecay unit-test log; found {len(selected)} among {len(logs)} logs")
+          path = selected[0]
+          xml_path = path.with_suffix(".xml")
+          if xml_path.is_file():
+              document = ET.parse(xml_path).getroot()
+              print("XML suite:", document.attrib)
+              for failure in list(document.iter("failure"))[:12] + list(document.iter("error"))[:12]:
+                  print("XML failure:", failure.attrib, (failure.text or "")[:2000])
+          lines = re.sub(r"\x1b\[[0-9;]*m", "", path.read_text(errors="replace")).splitlines()
+          matches = [i for i, line in enumerate(lines) if re.search(r"panicked at|\bFAILED\b|^failures:|^---- .* stdout ----", line)]
+          print(f"Failure log: {path.relative_to(root)}, {len(lines)} lines, {len(matches)} diagnostic matches")
+          windows = []
+          for index in matches[-16:]:
+              start, end = max(0, index - 3), min(len(lines), index + 12)
+              if windows and start <= windows[-1][1]:
+                  windows[-1] = (windows[-1][0], max(end, windows[-1][1]))
+              else:
+                  windows.append((start, end))
+          for start, end in windows:
+              print(f"Diagnostic window {start + 1}..{end}")
+              for number in range(start, end):
+                  print(f"{number + 1}: {lines[number][:1800]}")
+          print("Final test summary:")
+          for number in range(max(0, len(lines) - 45), len(lines)):
+              print(f"{number + 1}: {lines[number][:1800]}")
+          PY
