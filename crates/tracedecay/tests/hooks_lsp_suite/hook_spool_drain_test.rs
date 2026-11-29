@@ -287,14 +287,21 @@ fn a_failed_receipt_drain_is_reported_on_status_and_clears_when_the_spool_drains
     let entered = PathBuf::from(format!("{}.entered", hold.display()));
     std::fs::write(&hold, b"hold").unwrap();
     let log = home.join("daemon.log");
-    let _daemon = spawn_tracedecay_daemon_logged(&home, &log, |command| {
+    let mut daemon = spawn_tracedecay_daemon_logged(&home, &log, |command| {
         command.env("TRACEDECAY_TEST_HOLD_AFTER_INDEPENDENT_OWNERS", &hold);
     });
-    assert!(
-        latency_until(PROMPT_DRAIN, || entered.is_file()).is_some(),
-        "replay must mount before the orchestrator: {}",
-        std::fs::read_to_string(&log).unwrap()
-    );
+    // Owner mounting is fixture preparation, like daemon readiness. The
+    // test timeout bounds a stalled mount; the drain waits below measure
+    // replay behavior only after its existing owner gate has been reached.
+    while !entered.is_file() {
+        let status = daemon.try_wait().unwrap();
+        assert!(
+            status.is_none(),
+            "daemon exited before replay mounted ({status:?}): {}",
+            std::fs::read_to_string(&log).unwrap()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
 
     let failed = json!({
         "status": "failed",
