@@ -25,14 +25,18 @@
 //! covers generated Codex JSONL import, not the incident's complete provider
 //! corpus or compressed inputs. A separate fresh-process regression resumes a
 //! partially admitted rollout, verifies completed profile coverage across a
-//! second restart, and admits appends. It does not model the incident's full
-//! mixed-provider import or durable mid-directory discovery continuation.
+//! second restart, and admits appends. A bounded four-provider native fixture
+//! additionally checks durable prefix continuation and write-free restarts.
+//! Neither fixture reproduces the incident's full mixed-provider corpus.
 
 // The shared support module reads WAL frames through Unix file APIs.
 #![cfg(unix)]
 
 #[path = "support/session_store_read_cost.rs"]
 pub mod support;
+
+#[path = "support/session_mixed_history_restart.rs"]
+mod mixed_restart;
 
 use std::collections::BTreeMap;
 use std::io::Write as _;

@@ -13,7 +13,7 @@ use tracedecay_store::ParseOffset;
 
 use crate::admission::{HostAdmission, test_support::MemoryHostAdmission};
 use crate::observation::ObservationCancellation;
-use crate::runtime::source::TranscriptIngestError;
+use crate::runtime::source::{TranscriptIngestError, spin_until_jsonl_change_settled};
 
 use super::{OpenCodeSource, capture_opencode_observations};
 
@@ -82,9 +82,19 @@ fn fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
     (temp, project, database)
 }
 
+fn settle_database_family(database: &std::path::Path) -> bool {
+    let mut settled = spin_until_jsonl_change_settled(database);
+    let wal = database.with_extension("db-wal");
+    if wal.exists() {
+        settled &= spin_until_jsonl_change_settled(&wal);
+    }
+    settled
+}
+
 #[tokio::test]
 async fn steady_state_restart_keeps_high_water_without_per_row_durability_reads() {
     let (_temp, project, database) = fixture();
+    let settled = settle_database_family(&database);
     let admission = MemoryHostAdmission::default();
 
     capture_opencode_observations(
@@ -116,6 +126,21 @@ async fn steady_state_restart_keeps_high_water_without_per_row_durability_reads(
     assert_eq!(coverage.file_id, 1);
     assert_eq!(coverage.byte_offset, 0);
     let reads_after_first_sweep = admission.session_message_read_count();
+    let calls_after_first_sweep = admission.capture_call_counts();
+    let mut completed_frontiers = Vec::new();
+    for key in [
+        crate::runtime::hosts::opencode_frontier::GENERATION_KEY,
+        crate::runtime::hosts::opencode_frontier::REWRITE_KEY,
+    ] {
+        completed_frontiers.push((
+            key,
+            admission
+                .get_parse_offset(&ObservationScopeV1::Profile, key)
+                .await
+                .unwrap()
+                .unwrap(),
+        ));
+    }
 
     let restarted = capture_opencode_observations(
         &admission,
@@ -133,6 +158,92 @@ async fn steady_state_restart_keeps_high_water_without_per_row_durability_reads(
         reads_after_first_sweep,
         "a quiet restart must not repeat per-row durability lookups"
     );
+    if settled {
+        assert_eq!(
+            admission.capture_call_counts(),
+            calls_after_first_sweep,
+            "a settled restart must not re-admit the unchanged native records"
+        );
+        for (key, before) in completed_frontiers {
+            assert_eq!(
+                admission
+                    .get_parse_offset(&ObservationScopeV1::Profile, key)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                before,
+                "a settled restart must not rewrite the completed frontier"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn byte_limited_page_restarts_retire_only_the_admitted_prefix() {
+    let (_temp, project, database) = fixture();
+    let writer = Connection::open(&database).unwrap();
+    writer.execute_batch("DELETE FROM part; DELETE FROM message;").unwrap();
+    for index in 0..6 {
+        let message = format!("bounded-{index}");
+        writer
+            .execute(
+                "INSERT INTO message(id, session_id, time_created, data)
+                 VALUES (?1, 'ses_project', ?2, ?3)",
+                rusqlite::params![
+                    message,
+                    index,
+                    json!({"role": "user", "time": {"created": index}}).to_string()
+                ],
+            )
+            .unwrap();
+        writer
+            .execute(
+                "INSERT INTO part(id, message_id, session_id, data)
+                 VALUES (?1, ?2, 'ses_project', ?3)",
+                rusqlite::params![
+                    format!("bounded-part-{index}"),
+                    message,
+                    json!({"type": "text", "text": "x".repeat(4096)}).to_string()
+                ],
+            )
+            .unwrap();
+    }
+    writer.close().unwrap();
+    let settled = settle_database_family(&database);
+    let source = OpenCodeSource::with_database_for_project(database, project);
+    let admission = MemoryHostAdmission::default();
+    let mut previous = 0;
+    for pass in 1..=3 {
+        let outcome = capture_opencode_observations(
+            &admission,
+            &source,
+            ObservationScopeV1::Profile,
+            Some(10 * 1024),
+            &ObservationCancellation::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome.stats.messages_upserted, 2, "pass {pass}");
+        let frontier = admission
+            .get_parse_offset(
+                &ObservationScopeV1::Profile,
+                super::OPENCODE_SQL_FRONTIER_KEY,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(frontier.byte_offset, previous + 2, "pass {pass}");
+        assert_eq!(admission.observations().len() as u64, frontier.byte_offset);
+        previous = frontier.byte_offset;
+    }
+    assert_eq!(previous, 6);
+    if settled {
+        assert_eq!(
+            admission.capture_call_counts(),
+            (0, 3),
+            "each bounded restart admits only its new two-record prefix"
+        );
+    }
 }
 
 #[tokio::test]
@@ -365,7 +476,8 @@ async fn content_generation_sweep_recovers_deleted_and_reused_rowids() {
 #[tokio::test]
 async fn profile_scope_is_the_complement_of_registered_project_scope() {
     let (_temp, project, database) = fixture();
-    let source = OpenCodeSource::with_database_for_user(database, vec![project]);
+    settle_database_family(&database);
+    let source = OpenCodeSource::with_database_for_user(database.clone(), vec![project]);
     let admission = MemoryHostAdmission::default();
 
     let outcome = capture_opencode_observations(
@@ -385,6 +497,23 @@ async fn profile_scope_is_the_complement_of_registered_project_scope() {
         observations[0].observation().source().session_id().as_str(),
         "ses_other"
     );
+
+    // Removing a registered root expands profile scope even though the
+    // settled database bytes and its rowid high-water marks are unchanged.
+    let expanded = capture_opencode_observations(
+        &admission,
+        &OpenCodeSource::with_database_for_user(database, Vec::new()),
+        ObservationScopeV1::Profile,
+        None,
+        &ObservationCancellation::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(expanded.stats.messages_upserted, 1);
+    assert_eq!(admission.observations().len(), 2);
+    assert!(admission.observations().iter().any(|stored| {
+        stored.observation().source().session_id().as_str() == "ses_project"
+    }));
 }
 
 #[tokio::test]
@@ -539,6 +668,17 @@ async fn cancellation_during_admission_is_typed_and_persists_no_payloads() {
         }
     ));
     assert!(admission.observations().is_empty());
+    assert!(
+        admission
+            .get_parse_offset(
+                &ObservationScopeV1::Profile,
+                super::OPENCODE_SQL_FRONTIER_KEY,
+            )
+            .await
+            .unwrap()
+            .is_none(),
+        "cancelled admission must not retire the materialized prefix"
+    );
 }
 
 #[cfg(unix)]
@@ -1123,6 +1263,7 @@ async fn wal_reuse_updates_existing_parts_without_changing_file_headers() {
         .execute_batch("PRAGMA wal_checkpoint(RESTART)")
         .unwrap();
     update("first-reused-wal-content");
+    settle_database_family(&database);
     let header = fs::read(&database).unwrap()[..100].to_vec();
     let wal = database.with_extension("db-wal");
     let wal_header = fs::read(&wal).unwrap()[..32].to_vec();
@@ -1142,6 +1283,7 @@ async fn wal_reuse_updates_existing_parts_without_changing_file_headers() {
     assert_eq!(header, fs::read(&database).unwrap()[..100]);
     assert_eq!(wal_header, fs::read(&wal).unwrap()[..32]);
     assert_eq!(wal_len, fs::metadata(&wal).unwrap().len());
+    let settled = settle_database_family(&database);
     let updated = capture_opencode_observations(
         &admission,
         &source,
@@ -1176,6 +1318,12 @@ async fn wal_reuse_updates_existing_parts_without_changing_file_headers() {
         calls_after.1 - calls_before.1 <= 1,
         "unchanged siblings share one admission window"
     );
+    if settled {
+        assert_eq!(
+            calls_after, calls_before,
+            "the settled WAL witness must make the following unchanged pass read-only"
+        );
+    }
 }
 
 const RETAINED_PROJECT_PAYLOAD: &str = r#"{"message":{"id":"msg_ses_project","role":"user","sessionID":"ses_project","time":{"created":1}},"parts":[{"id":"part_ses_project","text":"secret-ses_project","type":"text"}],"transcript_path":"{transcript}"}"#;

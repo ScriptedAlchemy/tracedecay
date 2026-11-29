@@ -112,6 +112,7 @@ struct OpenCodeMaterializedPage {
     records: Vec<OpenCodeRecord>,
     input_bytes: u64,
     fully_processed: bool,
+    last_processed_rowid: Option<i64>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -244,6 +245,27 @@ impl OpenCodeSource {
 }
 
 impl OpenCodeScanSource {
+    fn settled_generation(&self, family: Option<u64>) -> Option<u64> {
+        let family = family?.to_le_bytes();
+        let (kind, mut roots): (&[u8], Vec<&Path>) = match &self.scope {
+            OpenCodeSourceScope::Project(root) => (b"project", vec![root.as_path()]),
+            OpenCodeSourceScope::Profile(roots) => {
+                (b"profile", roots.iter().map(PathBuf::as_path).collect())
+            }
+        };
+        roots.sort_unstable();
+        roots.dedup();
+        let mut fields = vec![family.as_slice(), kind];
+        fields.extend(roots.iter().map(|root| root.as_os_str().as_encoded_bytes()));
+        Some(
+            content_hash64(&canonical_framed_sha256(
+                b"tracedecay.opencode.settled-scope.v1",
+                &fields,
+            ))
+            .max(1),
+        )
+    }
+
     pub(super) fn scope_matcher(&self) -> TranscriptScopeMatcher {
         match &self.scope {
             OpenCodeSourceScope::Project(root) => TranscriptScopeMatcher::project(root),
@@ -339,11 +361,14 @@ pub(crate) async fn capture_opencode_observations_with_sweep(
         cancellation.clone(),
     );
     let mut runner = SnapshotAdmissionRunner::new(PROVIDER, max_new_bytes);
-    let current_generation = database.generation.generation_id();
+    // Registered-root changes can make previously excluded records visible
+    // without changing the database. Bind the existing frontier to both.
+    let settled_generation = scan_source.settled_generation(database.settled_generation);
+    let current_generation = settled_generation.unwrap_or(0);
     let (mut generation_frontier, mut rewrite_frontier) = prepare_generation_rewrite(
         facade,
         &scope,
-        current_generation,
+        settled_generation,
         database.source_file_identity,
     )
     .await?;
@@ -401,8 +426,14 @@ pub(crate) async fn capture_opencode_observations_with_sweep(
             let previous_cursor = cursor;
             cursor = page.next;
             let mut page_fully_processed = returned_budget.checkpoint();
+            let mut partial_cursor = None;
             if let Some(materialized) = materialized {
                 page_fully_processed = materialized.fully_processed;
+                if !matches!(scan_kind, OpenCodeScanKind::Parts) {
+                    partial_cursor = materialized
+                        .last_processed_rowid
+                        .map(|after_rowid| OpenCodePageCursor { after_rowid });
+                }
                 let mut claims: HashMap<(String, String), SourceClaim> = HashMap::new();
                 let refusals = runner
                     .admit_batch_gated(
@@ -443,9 +474,21 @@ pub(crate) async fn capture_opencode_observations_with_sweep(
                     sweep.refused(claim, refusal.error)?;
                 }
             }
-            if page_fully_processed && cursor != previous_cursor {
+            // A byte-limited message page can still durably retire its
+            // admitted prefix. Part scans use a different rowid index and
+            // retain their complete-page rule. Failed admission returns
+            // above before either frontier can advance.
+            let admitted_cursor = if page_fully_processed {
+                Some(cursor)
+            } else {
+                partial_cursor
+            };
+            if let Some(admitted_cursor) =
+                admitted_cursor.filter(|admitted| *admitted != previous_cursor)
+            {
                 durable_frontier = ParseOffset {
-                    byte_offset: u64::try_from(cursor.after_rowid).map_err(|_| invalid_frame())?,
+                    byte_offset: u64::try_from(admitted_cursor.after_rowid)
+                        .map_err(|_| invalid_frame())?,
                     mtime: durable_frontier.mtime.saturating_add(1),
                     file_id: database.source_file_identity,
                 };
@@ -832,6 +875,7 @@ fn materialize_reference_page(
     let before = budget.consumed_input_bytes();
     let mut records = Vec::with_capacity(references.len());
     let mut fully_processed = true;
+    let mut last_processed_rowid = None;
     for reference in references {
         if !budget.checkpoint() {
             fully_processed = false;
@@ -843,6 +887,7 @@ fn materialize_reference_page(
         {
             let _ = budget.try_charge_input(reference.measured_bytes);
             budget.mark_non_durable();
+            last_processed_rowid = Some(reference.rowid);
             continue;
         }
         if !budget.try_charge_input(reference.measured_bytes) {
@@ -858,12 +903,14 @@ fn materialize_reference_page(
             Some(record) => records.push(record),
             None => budget.mark_non_durable(),
         }
+        last_processed_rowid = Some(reference.rowid);
     }
     Ok((
         OpenCodeMaterializedPage {
             records,
             input_bytes: budget.consumed_input_bytes().saturating_sub(before),
             fully_processed,
+            last_processed_rowid,
         },
         budget,
     ))

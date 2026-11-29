@@ -4,7 +4,10 @@ use tracedecay_domain::ObservationSourceGenerationV1;
 
 use super::opencode::scan_error;
 use crate::runtime::host_scan::HostScanBudget;
-use crate::runtime::source::{HostCoverageReason, TranscriptIngestError, TranscriptIngestResult};
+use crate::runtime::ingest::quarantine::Witness;
+use crate::runtime::source::{
+    HostCoverageReason, TranscriptIngestError, TranscriptIngestResult, content_hash64,
+};
 
 const PROVIDER: &str = "opencode";
 /// A verified snapshot establishes the physical source identity before admission.
@@ -13,6 +16,9 @@ pub(super) struct OpenCodeDatabase {
     pub(super) reader: tracedecay_rusqlite_runtime::VerifiedReader,
     pub(super) generation: ObservationSourceGenerationV1,
     pub(super) source_file_identity: u64,
+    /// Only equal settled witnesses of the main database and WAL can certify
+    /// an unchanged family across processes. Physical identity alone cannot.
+    pub(super) settled_generation: Option<u64>,
 }
 
 pub(super) enum OpenedOpenCodeDatabase {
@@ -83,6 +89,7 @@ fn inspect_database(
     if !budget.checkpoint() {
         return Ok((OpenedOpenCodeDatabase::Stopped, budget));
     }
+    let before = family_witness(path, &mut budget)?;
     let reader = match tracedecay_rusqlite_runtime::open_verified_read_snapshot(path) {
         Ok(reader) => reader,
         Err(error) => {
@@ -95,6 +102,18 @@ fn inspect_database(
             return Ok((OpenedOpenCodeDatabase::Refused(reason), budget));
         }
     };
+    let after = family_witness(path, &mut budget)?;
+    if !budget.checkpoint() {
+        return Ok((OpenedOpenCodeDatabase::Stopped, budget));
+    }
+    let settled_generation = before
+        .filter(|before| Some(*before) == after)
+        .map(|witness| {
+            let encoded = serde_json::to_string(&witness)
+                .map_err(|error| scan_error("encode OpenCode change witness", path, error))?;
+            Ok::<_, TranscriptIngestError>(content_hash64(&encoded).max(1))
+        })
+        .transpose()?;
     let identity = reader.file_identity();
     let generation =
         ObservationSourceGenerationV1::new(identity).map_err(TranscriptIngestError::from)?;
@@ -103,9 +122,24 @@ fn inspect_database(
             reader,
             generation,
             source_file_identity: identity,
+            settled_generation,
         })),
         budget,
     ))
+}
+
+fn family_witness(
+    path: &Path,
+    budget: &mut HostScanBudget,
+) -> TranscriptIngestResult<Option<Witness>> {
+    // The shared witness includes missing members as well as each file's
+    // native change stamp. SHM is lock state, not committed database content.
+    for _ in 0..2 {
+        if !budget.try_charge_unit() {
+            return Ok(None);
+        }
+    }
+    Witness::settled_files(&[path.to_path_buf(), sqlite_sidecar(path, "-wal")])
 }
 
 fn sqlite_sidecar(path: &Path, suffix: &str) -> PathBuf {
