@@ -18,6 +18,10 @@ on:
         description: "Also run stock host integrations"
         type: boolean
         default: false
+      run_grammars:
+        description: "Qualify Medium and Full grammar distribution artifacts"
+        type: boolean
+        default: false
       native_platform:
         description: "Native platform to test when run_os is enabled"
         type: choice
@@ -37,7 +41,7 @@ permissions:
 # checks, so it still reports a result. GitHub keeps only the newest pending run.
 # Shorter shards reduce that run's wait. Shards are configured separately.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'workflow_dispatch' && format('os-{0}-{1}-hosts-{2}', inputs.run_os, inputs.native_platform, inputs.run_hosts) || 'default' }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'workflow_dispatch' && format('os-{0}-{1}-hosts-{2}-grammars-{3}', inputs.run_os, inputs.native_platform, inputs.run_hosts, inputs.run_grammars) || 'default' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 env:
@@ -70,6 +74,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       bazel: ${{ steps.decide.outputs.bazel }}
+      grammar_profiles: ${{ steps.decide.outputs.grammar_profiles }}
     steps:
       # The base revision, never the head or merge commit: the script that
       # decides the scope of this run comes from the branch being targeted.
@@ -125,6 +130,67 @@ jobs:
           git show "HEAD:scripts/ci-change-scope.py" > "$script"
           python3 "$script" \
             --event-name "$EVENT_NAME" --changed-paths "$listing" --expected-count "$EXPECTED_COUNT"
+
+  # Full is manual and therefore absent from //... builds. Qualify both
+  # distribution profiles when grammar/build inputs change or on explicit
+  # dispatch. The reviewed base script selects the scope; an older base that
+  # has no grammar_profiles output runs this job rather than silently skipping.
+  grammar-profiles:
+    needs: [change-scope]
+    permissions:
+      contents: read
+      id-token: write
+    name: Grammar profile qualification
+    if: >-
+      ${{ !cancelled() && (
+      (github.event_name == 'workflow_dispatch' && inputs.run_grammars) ||
+      (github.event_name == 'pull_request' && !github.event.pull_request.draft &&
+      needs.change-scope.outputs.grammar_profiles != 'false')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Test qualification evidence handling
+        run: python3 scripts/test-qualify-grammar-profiles.py
+
+      - uses: ./.github/actions/setup-bazel
+        with:
+          release-download-token: ${{ github.token }}
+          cache-key: grammar-profiles-dist-linux
+          remote-download-outputs: toplevel
+          tailscale-client-id: >-
+            ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+                && ((github.actor_id == '25274700' && vars.TS_BAZEL_CLIENT_ID)
+                    || (github.actor_id == '158243242' && vars.TS_BAZEL_BOT_CLIENT_ID)
+                    || (github.actor_id == '29139614' && vars.TS_BAZEL_RENOVATE_CLIENT_ID)) || '' }}
+
+      - name: Build, measure, and exercise both current grammar profiles
+        run: python3 scripts/qualify-grammar-profiles.py --output "$RUNNER_TEMP/grammar-profiles"
+
+      - name: Publish the qualification summary
+        if: always()
+        shell: bash
+        run: |
+          if [[ -f "$RUNNER_TEMP/grammar-profiles/grammar-profiles.md" ]]; then
+            cat "$RUNNER_TEMP/grammar-profiles/grammar-profiles.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Retain exact qualification evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: grammar-profiles-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/grammar-profiles/
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Report final build disk usage
+        if: ${{ always() && hashFiles('.github/actions/setup-bazel/report_disk.sh') != '' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: bash
+        run: bash .github/actions/setup-bazel/report_disk.sh
 
   # One dev-profile `tracedecay` binary for the explicitly requested stock
   # host integrations. Ordinary Linux validation needs no CLI artifact, so
