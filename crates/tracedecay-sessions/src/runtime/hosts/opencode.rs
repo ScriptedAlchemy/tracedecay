@@ -20,8 +20,7 @@ use crate::runtime::host_scan::{HOST_SCAN_WINDOW, HostScanBudget, HostScanEviden
 use crate::runtime::hosts::opencode_frontier::{
     GENERATION_KEY as OPENCODE_GENERATION_FRONTIER_KEY,
     REWRITE_KEY as OPENCODE_REWRITE_FRONTIER_KEY, invalidate as invalidate_generation,
-    prepare_generation_rewrite,
-    read as read_frontier, write as write_frontier,
+    prepare_generation_rewrite, read as read_frontier, write as write_frontier,
 };
 use crate::runtime::ingest::quarantine::{SourceClaim, SourceSweep};
 use crate::runtime::shared::{ProjectMembership, TranscriptScopeMatcher};

@@ -76,13 +76,7 @@ impl tracing::Subscriber for AdmissionSubscriber {
             if fields.records > 0 {
                 let provider = fields.provider.expect("capture identifies its provider");
                 assert!(PROVIDERS.contains(&provider.as_str()), "{provider}");
-                *self
-                    .0
-                    .records
-                    .lock()
-                    .unwrap()
-                    .entry(provider)
-                    .or_default() += fields.records;
+                *self.0.records.lock().unwrap().entry(provider).or_default() += fields.records;
             }
         }
         tracing::span::Id::from_u64(self.0.next_span.fetch_add(1, Ordering::Relaxed) + 1)
@@ -110,9 +104,8 @@ fn jsonl_paths(home: &Path, cwd: &Path) -> [(&'static str, PathBuf); 3] {
         ),
         (
             "codex",
-            home.join(".codex/sessions/2026/01/01").join(format!(
-                "rollout-2026-01-01T00-00-00-{CODEX_SESSION}.jsonl"
-            )),
+            home.join(".codex/sessions/2026/01/01")
+                .join(format!("rollout-2026-01-01T00-00-00-{CODEX_SESSION}.jsonl")),
         ),
         (
             "pi",
@@ -200,7 +193,10 @@ fn write_native_inputs(home: &Path, cwd: &Path) {
             .unwrap();
         }
         for index in 0..MESSAGES_PER_ROLLOUT {
-            let text = format!("mixed {provider} {index:04} {}", "context ".repeat(MESSAGE_WORDS));
+            let text = format!(
+                "mixed {provider} {index:04} {}",
+                "context ".repeat(MESSAGE_WORDS)
+            );
             let record = if provider == "claude" {
                 claude_record(cwd, index, &text)
             } else {
@@ -239,7 +235,10 @@ fn write_native_inputs(home: &Path, cwd: &Path) {
         .unwrap();
     let transaction = connection.transaction().unwrap();
     for index in 0..MESSAGES_PER_ROLLOUT {
-        let text = format!("mixed opencode {index:04} {}", "context ".repeat(MESSAGE_WORDS));
+        let text = format!(
+            "mixed opencode {index:04} {}",
+            "context ".repeat(MESSAGE_WORDS)
+        );
         insert_opencode_message(&transaction, index, &text);
     }
     transaction.commit().unwrap();
@@ -284,7 +283,10 @@ fn settle_native_inputs(home: &Path, cwd: &Path) {
         )
         .is_settled()
     }) {
-        assert!(Instant::now() < deadline, "native source witnesses never settled");
+        assert!(
+            Instant::now() < deadline,
+            "native source witnesses never settled"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -369,7 +371,10 @@ fn assert_complete_native_frontiers(store: &Path, home: &Path, cwd: &Path, appen
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(rewrite, -1, "the registered SQLite store must retain completion");
+    assert_eq!(
+        rewrite, -1,
+        "the registered SQLite store must retain completion"
+    );
     for provider in PROVIDERS {
         let coverage: (u64, u64) = connection
             .query_row(
@@ -394,7 +399,9 @@ async fn mixed_profile_history_resumes_and_stays_idle_after_restart() {
         let profile_root = root.join("profile");
         let home = root.join("home");
         let cwd = root.join("unregistered-scratch");
-        let runtime = HostAdmissionTestRuntimeV1::profile(&profile_root).await.unwrap();
+        let runtime = HostAdmissionTestRuntimeV1::profile(&profile_root)
+            .await
+            .unwrap();
         let database = runtime
             .registered_database_lease(HostAdmissionScope::Profile)
             .unwrap();
@@ -455,7 +462,13 @@ async fn mixed_profile_history_resumes_and_stays_idle_after_restart() {
                 let committed = observed.get(name).copied().unwrap_or(0);
                 assert!(committed > 0 && committed < expected_records(false)[name]);
                 assert_eq!(
-                    counts.records.lock().unwrap().get(name).copied().unwrap_or(0),
+                    counts
+                        .records
+                        .lock()
+                        .unwrap()
+                        .get(name)
+                        .copied()
+                        .unwrap_or(0),
                     committed,
                     "{name} must admit only its committed prefix"
                 );
@@ -547,9 +560,11 @@ async fn mixed_profile_history_resumes_and_stays_idle_after_restart() {
                 assert_eq!(after.file_identity(), before.file_identity());
             }
         }
-        let connection =
-            rusqlite::Connection::open_with_flags(&store, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-                .unwrap();
+        let connection = rusqlite::Connection::open_with_flags(
+            &store,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
         for (provider, session) in [
             ("claude", CLAUDE_SESSION),
             ("codex", CODEX_SESSION),
@@ -579,7 +594,13 @@ async fn mixed_profile_history_resumes_and_stays_idle_after_restart() {
     settle_native_inputs(&home, &cwd);
     let thread = std::thread::current();
     let test = thread.name().unwrap();
-    for phase in ["partial", "resume", "restart", "append", "restart_after_append"] {
+    for phase in [
+        "partial",
+        "resume",
+        "restart",
+        "append",
+        "restart_after_append",
+    ] {
         if phase == "append" {
             append_native_inputs(&home, &cwd);
             settle_native_inputs(&home, &cwd);

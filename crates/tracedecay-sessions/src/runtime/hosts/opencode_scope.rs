@@ -7,15 +7,16 @@ use std::time::Instant;
 
 use rusqlite::{Connection, params};
 
-use super::{
-    MAX_ID_BYTES, MAX_MESSAGES_PER_PASS, OpenCodeScanSource, install_progress_handler,
-    invalid_frame, scan_error, sql_text,
-};
 use crate::observation::ObservationCancellation;
 use crate::runtime::host_scan::{HOST_SCAN_WINDOW, HostScanBudget};
 use crate::runtime::shared::ProjectMembership;
 use crate::runtime::snapshot_observation::MAX_SNAPSHOT_METADATA_BYTES;
 use crate::runtime::source::{TranscriptIngestError, TranscriptIngestResult};
+
+use super::{
+    MAX_ID_BYTES, MAX_MESSAGES_PER_PASS, OpenCodeScanSource, install_progress_handler,
+    invalid_frame, scan_error, sql_text,
+};
 
 pub(super) type MembershipSnapshot = Arc<BTreeMap<String, bool>>;
 
