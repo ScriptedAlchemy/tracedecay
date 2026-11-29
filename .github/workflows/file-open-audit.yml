@@ -124,6 +124,18 @@ jobs:
                          "--seed-symbol", "CodeIndex", "--seed-symbol", "SessionSync",
                          "--maintenance-seconds", "30", "--timeout", "1500"]
               result = subprocess.run(command, check=False)
+              output = root / ("result-" + label)
+              print(f"=== {label}: {release['tag']} ===", flush=True)
+              report = output / "summary.md"
+              if report.exists():
+                  print(report.read_text(), flush=True)
+              worker = output / "worker.json"
+              if worker.exists():
+                  print(worker.read_text(), flush=True)
+              summary = output / "summary.json"
+              if summary.exists():
+                  observed = json.loads(summary.read_text())
+                  print(json.dumps({"phase_validation_error": observed.get("phase_validation_error")}), flush=True)
               if result.returncode:
                   failures.append(label)
           if failures:

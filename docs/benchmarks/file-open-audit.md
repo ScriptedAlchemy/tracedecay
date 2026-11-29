@@ -24,8 +24,10 @@ clone and gives the daemon its own HOME, provider roots, temporary directory,
 socket, and profile. It then drives a semantic source edit, native Codex
 transcript import and unchanged rescan, response publication/retrieval, a fresh
 daemon restore against the same durable profile, and a bounded maintenance and
-storage-report observation. It checks exact imported message text and refuses a
-complete audit if the query never produces a response handle.
+storage-report observation. It requires the import command to report complete source coverage, checks exact
+imported message text, and refuses a complete audit if the query never produces
+a response handle. A scheduled background import is not accepted as a complete
+scan, even when old messages are already searchable.
 
 The helper never builds. Build Rust artifacts through Bazel separately, or use
 a checksum-verified release binary. The File-open audit workflow uses immutable
@@ -45,7 +47,9 @@ clone are normalized in the summary. The raw per-thread strace files preserve
 the original events for independent reclassification. `samples.jsonl` retains
 the original benchmark's operation receipts and source-proof counters when the
 selected binary exposes them. `worker.json` states whether every required
-scenario completed.
+scenario completed. A successful summary also requires every expected phase
+in order, a completed receipt for each phase, and non-overlapping valid time
+intervals.
 
 The parser assigns the binary's daemon and CLI processes from successful
 `execve` events. Native worker threads inherit that role through observed
@@ -64,9 +68,11 @@ not treated as proof that every possible retention branch ran.
 
 File families include source payloads, native sealed graph payloads and
 receipts, text artifacts, provider transcripts, SQLite databases and TEMP files,
-profile controls, source/Git inputs, and runtime metadata. Response handles
+profile controls, source/Git inputs, and runtime metadata. Anonymous temporary
+opens that cannot be attributed to SQLite remain a separate family. Beta104's
+flat response-handle files have their own family. Beta115's response handles
 live in registered SQLite storage, so the public response phases identify
-their open cost; there is no assumed one-file-per-response layout. A successful
+their open cost across both layouts. A successful
 run with no SQLite TEMP opens records that workload's observed zero, not a
 guarantee that arbitrary larger sorts never spill.
 

@@ -36,6 +36,14 @@ OPEN_CALLS = {"open", "openat", "openat2", "creat"}
 FORK_CALLS = {"clone", "clone3", "fork", "vfork"}
 EXEC_CALLS = {"execve", "execveat"}
 TRACE_CALLS = sorted(OPEN_CALLS | FORK_CALLS | EXEC_CALLS)
+REQUIRED_PHASES = (
+    "cli_startup", "daemon_start", "initial_publication_and_verification",
+    "memory_after_index", "warm_graph_reads", "memory_after_requests",
+    "successor_publication_and_verification", "memory_after_edit_reconcile",
+    "transcript_import", "transcript_unchanged_scan", "response_handle_publish",
+    "response_handle_retrieve", "daemon_stop_before_restore", "cold_restore_and_reseat",
+    "transcript_restart_scan", "maintenance_and_storage_report", "shutdown",
+)
 LINE = re.compile(r"^(\d+)\.(\d+) (.*)$")
 COMPLETE = re.compile(r"^(\w+)\((.*)\)\s+=\s+(-?\d+)(.*)$")
 RESUMED = re.compile(r"^<\.\.\. (\w+) resumed>(.*)$")
@@ -187,10 +195,14 @@ def opened_path(event: Event) -> tuple[str, str]:
 
 def family(path: str, flags: str, roots: dict[str, str]) -> str:
     name = Path(path).name
-    if name.startswith("etilqs_") or "O_TMPFILE" in flags:
+    if name.startswith("etilqs_"):
         return "sqlite_temp"
+    if "O_TMPFILE" in flags:
+        return "anonymous_temp"
     if "/.codex/" in path or "/.claude/" in path or "/agent-transcripts/" in path:
         return "provider_transcript" if name.endswith(".jsonl") else "provider_metadata"
+    if "/response-handles/" in path or path.endswith("/response-handles"):
+        return "response_handle_file"
     if name.startswith("segment-") and name.endswith(".json"):
         return "sealed_source_payload"
     if name.startswith("text-artifact-") and name.endswith(".bin"):
@@ -266,6 +278,26 @@ def summarize(raw: Path, phases: list[dict], roots: dict[str, str], binary: str)
             ]}
 
 
+def validate_phases(phases: list[dict]) -> None:
+    if [row.get("name") for row in phases] != list(REQUIRED_PHASES):
+        raise AuditError("required operation phases are missing, duplicated, or out of order")
+    previous_end = 0
+    for row in phases:
+        start, end = row.get("start_ns"), row.get("end_ns")
+        if (type(start) is not int or type(end) is not int or start < previous_end
+                or end <= start or row.get("complete") is not True):
+            raise AuditError(f"incomplete or invalid phase interval: {row.get('name')}")
+        previous_end = end
+
+
+def completed_import_receipt(stdout: bytes) -> str:
+    for line in stdout.decode("utf-8").splitlines():
+        if re.fullmatch(r"session import completed \([^)]+\)", line.strip()):
+            return line.strip()
+    raise AuditError("session import did not report complete source coverage; "
+                     "scheduled background catch-up is not a completed measurement")
+
+
 class AuditRun(BENCH.Run):
     def __init__(self, args, run_dir: Path, revision: str):
         super().__init__(args, run_dir, revision)
@@ -323,6 +355,10 @@ class AuditRun(BENCH.Run):
         return call
 
     def transcript_import(self):
+        self.import_and_search("transcript_import", seed=True)
+        self.import_and_search("transcript_unchanged_scan")
+
+    def write_transcripts(self):
         source = Path(self.env["CODEX_HOME"]) / "sessions" / "2026" / "01" / "01"
         source.mkdir(parents=True)
         for index in range(64):
@@ -331,9 +367,6 @@ class AuditRun(BENCH.Run):
             rows = [
                 {"timestamp": "2026-01-01T00:00:00.000Z", "type": "session_meta",
                  "payload": {"id": session, "cwd": str(self.repo), "model_provider": "openai"}},
-                {"timestamp": "2026-01-01T00:00:01.000Z", "type": "response_item",
-                 "payload": {"type": "message", "role": "user",
-                             "content": [{"type": "input_text", "text": marker}]}},
                 {"timestamp": "2026-01-01T00:00:01.000Z", "type": "event_msg",
                  "payload": {"type": "user_message", "message": marker}},
             ]
@@ -341,13 +374,15 @@ class AuditRun(BENCH.Run):
             path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
             settled = time.time() - 10
             os.utime(path, (settled, settled))
-        self.import_and_search("transcript_import")
-        self.import_and_search("transcript_unchanged_scan")
 
-    def import_and_search(self, name: str):
+    def import_and_search(self, name: str, seed: bool = False):
         with self.phase(name):
-            self.require(self.client(["sessions", "import", "--project-path", str(self.repo)]),
-                         name)
+            if seed:
+                self.write_transcripts()
+            imported = self.require(
+                self.client(["sessions", "import", "--project-path", str(self.repo)]), name)
+            receipt = completed_import_receipt(imported.stdout)
+            self.record(name, "completed_import", receipt=receipt)
             deadline = time.monotonic() + 120
             while True:
                 call = self.client(["sessions", "search", self.session_marker, "--provider", "codex",
@@ -518,7 +553,14 @@ def main() -> int:
             summary["binary_sha256"] = hashlib.file_digest(handle, "sha256").hexdigest()
         summary["strace_version"] = subprocess.run(
             ["strace", "--version"], check=True, capture_output=True, text=True).stdout.splitlines()[0]
-        summary["complete"] = observed.returncode == 0 and summary["worker"]["complete"]
+        phase_error = None
+        try:
+            validate_phases(phases)
+        except AuditError as error:
+            phase_error = str(error)
+        summary["phase_validation_error"] = phase_error
+        summary["complete"] = (observed.returncode == 0 and summary["worker"]["complete"]
+                               and phase_error is None)
         (out / "summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n")
         lines = ["# File-open audit", "", f"Binary SHA256: `{summary['binary_sha256']}`",
                  f"Complete: {summary['complete']}", "",

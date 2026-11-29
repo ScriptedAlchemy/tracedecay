@@ -79,9 +79,38 @@ class OpenAuditTests(unittest.TestCase):
                     for event in AUDIT.events(path):
                         AUDIT.opened_path(event)
 
+    def test_complete_audit_requires_every_phase_and_valid_intervals(self):
+        phases = [{"name": name, "start_ns": index * 10 + 1, "end_ns": index * 10 + 5,
+                   "complete": True} for index, name in enumerate(AUDIT.REQUIRED_PHASES)]
+        AUDIT.validate_phases(phases)
+        with self.assertRaises(AUDIT.AuditError):
+            AUDIT.validate_phases(phases[:-1])
+        with self.assertRaises(AUDIT.AuditError):
+            AUDIT.validate_phases([phases[0], *phases])
+        for invalid in [
+            {"complete": False}, {"end_ns": 0}, {"start_ns": "1"}, {"start_ns": -1},
+            {"name": "unrelated"},
+        ]:
+            changed = [dict(row) for row in phases]
+            changed[1].update(invalid)
+            with self.subTest(invalid=invalid), self.assertRaises(AUDIT.AuditError):
+                AUDIT.validate_phases(changed)
+
+    def test_only_completed_native_imports_end_the_scan_phase(self):
+        receipt = b"session import completed (operation.fixture)\n"
+        self.assertEqual(AUDIT.completed_import_receipt(receipt), receipt.decode().strip())
+        with self.assertRaises(AUDIT.AuditError):
+            AUDIT.completed_import_receipt(
+                b"session import scheduled (operation.fixture); historical catch-up continues\n")
+        with self.assertRaises(AUDIT.AuditError):
+            AUDIT.completed_import_receipt(b"an unrelated operation completed\n")
+
     def test_family_does_not_call_every_temporary_file_sqlite(self):
         self.assertEqual(AUDIT.family("/tmp/random", "O_RDWR", self.roots), "runtime_other")
         self.assertEqual(AUDIT.family("/tmp/etilqs_abcd", "O_RDWR", self.roots), "sqlite_temp")
+        self.assertEqual(AUDIT.family("/tmp", "O_RDWR|O_TMPFILE", self.roots), "anonymous_temp")
+        self.assertEqual(AUDIT.family("/private/profile/response-handles/rh_abc.json",
+                                      "O_RDONLY", self.roots), "response_handle_file")
         self.assertEqual(AUDIT.family("/private/profile/.sealed/abc/generation.grafeo",
                                       "O_RDONLY", self.roots), "sealed_graph_payload")
         self.assertEqual(AUDIT.family("/private/repo/src/lib.rs", "O_RDONLY", self.roots), "source")
