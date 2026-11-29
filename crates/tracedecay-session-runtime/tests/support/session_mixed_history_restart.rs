@@ -4,6 +4,7 @@
 //! proves durable continuation and quiet restarts without pretending to
 //! reproduce the reporter's compressed or historical provider corpus.
 
+use std::io::Write as _;
 use std::sync::Mutex;
 
 use super::*;
