@@ -70,14 +70,6 @@ impl SourceLedger {
             .map(|recorded| recorded.quarantined)
     }
 
-    fn recorded_converged(&self, key: &SourceKey) -> bool {
-        self.inner
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(key)
-            .is_some_and(|recorded| !recorded.quarantined)
-    }
-
     fn record(
         &self,
         key: &SourceKey,
@@ -196,14 +188,10 @@ impl SourceClaim {
         key: SourceKey,
         witness: Option<Witness>,
     ) -> Option<Self> {
-        if let Some(ledger) = ledger {
-            let recorded = match witness {
-                Some(witness) => ledger.holds(&key, witness),
-                None => ledger.recorded_converged(&key),
-            };
-            if recorded {
-                return None;
-            }
+        if let Some((ledger, witness)) = ledger.zip(witness)
+            && ledger.holds(&key, witness)
+        {
+            return None;
         }
         Some(Self {
             key,
@@ -257,16 +245,14 @@ impl SourceClaim {
             return Ok(FileSourceObservation::Skipped);
         };
         let witness = Witness::settled_file(path, &metadata)?;
-        if let Some(witness) = witness {
-            if let Some(quarantined) = ledger.observed_quarantine(&key, witness) {
-                return Ok(if quarantined {
-                    FileSourceObservation::Quarantined
-                } else {
-                    FileSourceObservation::Skipped
-                });
-            }
-        } else if ledger.recorded_converged(&key) {
-            return Ok(FileSourceObservation::Skipped);
+        if let Some(witness) = witness
+            && let Some(quarantined) = ledger.observed_quarantine(&key, witness)
+        {
+            return Ok(if quarantined {
+                FileSourceObservation::Quarantined
+            } else {
+                FileSourceObservation::Skipped
+            });
         }
         Ok(FileSourceObservation::Read(Self {
             key,
@@ -543,6 +529,88 @@ mod tests {
         let mut outcome = ProviderRunOutcome::skipped();
         sweep.report_into(&mut outcome);
         outcome.failures
+    }
+
+    #[test]
+    fn a_completed_source_needs_a_current_witness_before_it_can_be_skipped() {
+        install_test_shared_jsonl_preparation_authority();
+        let ledger = SourceLedger::default();
+        let key = SourceKey::file(Path::new("rollout.jsonl"));
+        let before = Witness::content(&[b"first record"]);
+        ledger.record(&key, before, false).unwrap();
+        assert!(
+            SourceClaim::unless_recorded(Some(&ledger), key.clone(), Some(before)).is_none(),
+            "an exact settled witness still avoids a redundant admission"
+        );
+
+        // An unsettled timestamp or unvouched member produces no witness.
+        // The previous completed bytes say nothing about that observation.
+        for _ in 0..2 {
+            let claim = SourceClaim::unless_recorded(Some(&ledger), key.clone(), None)
+                .expect("a previous completion cannot vouch for unobserved bytes");
+            assert!(claim.settled().is_none());
+            claim.finished().unwrap();
+        }
+
+        let after = Witness::content(&[b"other record"]);
+        let claim = SourceClaim::unless_recorded(Some(&ledger), key.clone(), Some(after))
+            .expect("a changed settled witness must be admitted");
+        claim.finished().unwrap();
+        assert!(SourceClaim::unless_recorded(Some(&ledger), key, Some(after)).is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_completed_path_that_loses_its_file_witness_is_rechecked() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("rollout.jsonl");
+        let task = home.path().join("task");
+        std::fs::write(&path, "{}\n").unwrap();
+        assert!(spin_until_jsonl_change_settled(&path));
+        let hub = registered_hub(home.path());
+
+        sweep(&hub)
+            .observe_file(&path)
+            .await
+            .unwrap()
+            .unwrap()
+            .finished()
+            .unwrap();
+        sweep(&hub)
+            .observe_files(&task, vec![path.clone()])
+            .await
+            .unwrap()
+            .unwrap()
+            .finished()
+            .unwrap();
+        assert!(sweep(&hub).observe_file(&path).await.unwrap().is_none());
+        assert!(
+            sweep(&hub)
+                .observe_files(&task, vec![path.clone()])
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // A directory cannot supply a file witness, independently of native
+        // clock precision. Both production entry points must return it to
+        // admission, where the invalid source is reported, instead of hiding
+        // it behind the old file's successful completion.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let ledger = hub.source_ledger("consumer").unwrap();
+        assert!(matches!(
+            SourceClaim::observe_file_discovery_blocking(Some(&ledger), &path).unwrap(),
+            FileSourceObservation::Read(_)
+        ));
+        assert!(sweep(&hub).observe_file(&path).await.unwrap().is_some());
+        assert!(
+            sweep(&hub)
+                .observe_files(&task, vec![path])
+                .await
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[tokio::test]
