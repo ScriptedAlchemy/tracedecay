@@ -493,9 +493,11 @@ async fn mixed_profile_history_resumes_and_stays_idle_after_restart() {
             let captured = records.get(provider).copied().unwrap_or(0);
             let new_records = expected[provider] - prior_counts[provider];
             if phase == "append" && provider == "opencode" {
-                // A changed native database still reconciles bounded old
-                // records to catch in-place edits and WAL reuse.
-                assert!(captured >= new_records && captured <= expected[provider] + new_records);
+                // Changed native content still reconciles old records.
+                // Duplicate batches can require one scalar CAS-recovery
+                // replay because duplicates do not advance the cursor.
+                let bound = new_records + 2 * prior_counts[provider];
+                assert!(captured >= new_records && captured <= bound);
             } else {
                 assert_eq!(
                     captured, new_records,
