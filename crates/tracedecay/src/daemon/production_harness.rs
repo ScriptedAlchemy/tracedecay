@@ -1322,6 +1322,12 @@ async fn wait_for_production_composition_code_index(
         Ok(()) => Ok(()),
         Err(_) => {
             let elapsed_wait = wait_started.elapsed();
+            let runtime_workers = tokio::runtime::Handle::try_current()
+                .ok()
+                .map(|runtime| runtime.metrics().num_workers());
+            let available_parallelism = std::thread::available_parallelism()
+                .ok()
+                .map(std::num::NonZeroUsize::get);
             let admission = production_composition_admission_gate().snapshot();
             let scheduler_state = invocation
                 .code_index_schedulers
@@ -1347,6 +1353,8 @@ async fn wait_for_production_composition_code_index(
                 message: format!(
                     "production-composition code index did not publish for '{}' \
                      after {} ms; composition gate capacity={}, admitted={}, waiting={}; \
+                     runtime_workers={runtime_workers:?}, \
+                     available_parallelism={available_parallelism:?}; \
                      scheduler_state={scheduler_state:?}; \
                      awaited_scope=project_id={:?}, repository={:?}, worktree={:?}; \
                      mounted_generation={mounted_identity:?}",
