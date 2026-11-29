@@ -57,12 +57,10 @@ fn reserve_ngram_scratch(
     Ok(scratch)
 }
 
-/// Canonical bounded value projection for out-of-transaction preparation.
-pub(super) fn document_ngrams(
-    bytes: &[u8],
-    control: &dyn CodeIndexExecutionControlV1,
+fn admitted_document_ngram_scratch(
+    text_len: usize,
 ) -> Result<Vec<u32>, CodeLexicalArtifactErrorV1> {
-    let (_, scratch_bytes) = document_ngram_scratch(bytes.len())?;
+    let (_, scratch_bytes) = document_ngram_scratch(text_len)?;
     if scratch_bytes > ARTIFACT_DOCUMENT_SCRATCH_LIMIT_BYTES {
         return Err(CodeLexicalArtifactErrorV1::Contract(format!(
             "one lexical document requires {scratch_bytes} bytes of n-gram scratch, exceeding the {}-byte bound",
@@ -70,7 +68,7 @@ pub(super) fn document_ngrams(
         )));
     }
     let reservation_capacity = scratch_bytes / std::mem::size_of::<u32>();
-    let mut ngrams = reserve_ngram_scratch(reservation_capacity)?;
+    let ngrams = reserve_ngram_scratch(reservation_capacity)?;
     let allocated_bytes = ngrams
         .capacity()
         .checked_mul(std::mem::size_of::<u32>())
@@ -84,6 +82,15 @@ pub(super) fn document_ngrams(
             "lexical n-gram allocator retained {allocated_bytes} bytes beyond the {scratch_bytes}-byte scratch authority"
         )));
     }
+    Ok(ngrams)
+}
+
+/// Canonical bounded value projection for out-of-transaction preparation.
+pub(super) fn document_ngrams(
+    bytes: &[u8],
+    control: &dyn CodeIndexExecutionControlV1,
+) -> Result<Vec<u32>, CodeLexicalArtifactErrorV1> {
+    let mut ngrams = admitted_document_ngram_scratch(bytes.len())?;
     let mut observed = 0usize;
     for width in 1..=bytes.len().min(3) {
         for window in bytes.windows(width) {
@@ -96,6 +103,37 @@ pub(super) fn document_ngrams(
                     "lexical artifact n-gram work count overflowed".to_owned(),
                 )
             })?;
+        }
+    }
+    ngrams.sort_unstable();
+    ngrams.dedup();
+    Ok(ngrams)
+}
+
+/// Only windows touching an ASCII uppercase byte need a raw override.
+/// Enumerating those windows directly avoids packing and sorting the much
+/// larger lowercase-only population in generated source. Adjacent uppercase
+/// bytes may share a window; `next_start` admits that window just once.
+pub(super) fn raw_override_document_ngrams(
+    bytes: &[u8],
+    control: &dyn CodeIndexExecutionControlV1,
+) -> Result<Vec<u32>, CodeLexicalArtifactErrorV1> {
+    let mut ngrams = admitted_document_ngram_scratch(bytes.len())?;
+    for width in 1..=bytes.len().min(3) {
+        let mut next_start = 0;
+        for (offset, byte) in bytes.iter().enumerate() {
+            if offset.is_multiple_of(4_096) {
+                checkpoint(control)?;
+            }
+            if !byte.is_ascii_uppercase() {
+                continue;
+            }
+            let first = offset.saturating_sub(width - 1).max(next_start);
+            let last = offset.min(bytes.len() - width);
+            for start in first..=last {
+                ngrams.push(super::super::pack_byte_ngram(&bytes[start..start + width]));
+            }
+            next_start = last + 1;
         }
     }
     ngrams.sort_unstable();
@@ -137,7 +175,75 @@ pub(super) fn raw_override_query_ngrams(bytes: &[u8]) -> Option<Vec<(i64, u32)>>
 
 #[cfg(test)]
 mod tests {
-    use super::{document_ngram_scratch, reserve_ngram_scratch};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use tracedecay_code_index::production::{CodeIndexExecutionControlV1, CodeIndexInterruptionV1};
+
+    use super::{
+        CodeLexicalArtifactErrorV1, document_ngram_scratch, document_ngrams,
+        ngram_is_case_sensitive, raw_override_document_ngrams, reserve_ngram_scratch,
+    };
+
+    struct ActiveControl;
+
+    impl CodeIndexExecutionControlV1 for ActiveControl {
+        fn is_cancelled(&self) -> bool {
+            false
+        }
+
+        fn is_deadline_exceeded(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn raw_override_windows_match_the_canonical_case_sensitive_projection() {
+        let binary = (0..=u8::MAX).collect::<Vec<_>>();
+        for bytes in [
+            &b""[..],
+            &b"A"[..],
+            &b"aA"[..],
+            &b"Aa"[..],
+            &b"AAAaABaaaZ"[..],
+            &b"lowercase only: no raw overrides"[..],
+            "A\u{00e9}\u{1f600}B\u{00c9}c".as_bytes(),
+            binary.as_slice(),
+        ] {
+            let expected = document_ngrams(bytes, &ActiveControl)
+                .expect("canonical windows")
+                .into_iter()
+                .filter(|ngram| ngram_is_case_sensitive(*ngram))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                raw_override_document_ngrams(bytes, &ActiveControl).expect("raw overrides"),
+                expected,
+                "raw matching must preserve every byte window at uppercase boundaries"
+            );
+        }
+    }
+
+    struct CancelOnSecondCheck(AtomicUsize);
+
+    impl CodeIndexExecutionControlV1 for CancelOnSecondCheck {
+        fn is_cancelled(&self) -> bool {
+            self.0.fetch_add(1, Ordering::Relaxed) >= 1
+        }
+
+        fn is_deadline_exceeded(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn raw_override_scans_observe_cancellation_without_matching_windows() {
+        let control = CancelOnSecondCheck(AtomicUsize::new(0));
+        assert!(matches!(
+            raw_override_document_ngrams(&vec![b'a'; 8_192], &control),
+            Err(CodeLexicalArtifactErrorV1::Interrupted(
+                CodeIndexInterruptionV1::Cancelled
+            ))
+        ));
+    }
 
     #[test]
     fn ngram_scratch_charge_covers_real_reservations() {

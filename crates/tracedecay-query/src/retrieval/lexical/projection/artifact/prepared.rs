@@ -16,7 +16,7 @@ use super::format::{
     hash_bytes, ngram_page_digest,
 };
 use super::postings::{
-    NGRAM_NORMALIZED, NGRAM_RAW_OVERRIDE, document_ngrams, ngram_is_case_sensitive,
+    NGRAM_NORMALIZED, NGRAM_RAW_OVERRIDE, document_ngrams, raw_override_document_ngrams,
 };
 use super::row_codec::{BlockRowV1, RowDictionaryTableV1, encode_artifact_row, encode_row_blocks};
 use super::schema::field_code;
@@ -563,9 +563,8 @@ pub(super) fn document_ngram_keys(
         .collect::<Vec<_>>();
     if sanitized_text.as_bytes() != normalized_text.as_bytes() {
         keys.extend(
-            document_ngrams(sanitized_text.as_bytes(), control)?
+            raw_override_document_ngrams(sanitized_text.as_bytes(), control)?
                 .into_iter()
-                .filter(|ngram| ngram_is_case_sensitive(*ngram))
                 .map(|ngram| (NGRAM_RAW_OVERRIDE, i64::from(ngram))),
         );
     }
