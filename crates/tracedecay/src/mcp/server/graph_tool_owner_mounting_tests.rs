@@ -89,6 +89,18 @@ async fn a_session_store_tool_on_the_core_owner_is_mounting_while_graph_tools_an
         "{pr_context}"
     );
 
+    let branch_status = call_tool(
+        &server,
+        "tracedecay_status",
+        json!({"format": "json", "include_branch_diagnostics": true}),
+    )
+    .await;
+    assert_eq!(
+        branch_status["structuredContent"]["problem"]["code"],
+        json!("application.runtime.mounting"),
+        "{branch_status}"
+    );
+
     let brief = call_tool(
         &server,
         "tracedecay_pr_context",
