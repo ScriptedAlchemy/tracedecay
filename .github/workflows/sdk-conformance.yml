@@ -29,6 +29,17 @@ on:
       - "scripts/plan-release-recovery.py"
       - "scripts/test-plan-release-recovery.py"
       - "tests/release_safety_test.sh"
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+    paths:
+      - ".github/workflows/sdk-conformance.yml"
+      - ".github/actions/build-sdk-addon/**"
+      - ".github/actions/setup-bazel/**"
+      - ".github/release-targets.json"
+      - "crates/tracedecay-sdk/**"
+      - "crates/tracedecay-sdk-node/**"
+      - "sdks/typescript/**"
+      - "pnpm-lock.yaml"
   workflow_dispatch:
 
 permissions:
@@ -76,6 +87,7 @@ jobs:
           .github/workflows/release-pr-integrity.yml
           .github/workflows/runner-policy.yml
   packages:
+    if: github.event_name != 'pull_request'
     permissions:
       contents: read
       id-token: write
@@ -128,6 +140,7 @@ jobs:
         run: bash .github/actions/setup-bazel/report_disk.sh
 
   production-router:
+    if: github.event_name != 'pull_request'
     permissions:
       contents: read
       id-token: write
@@ -170,6 +183,77 @@ jobs:
         env:
           TRACEDECAY_SDK_ADDON: ${{ steps.addon.outputs.path }}
 
+      - name: Report final build disk usage
+        if: ${{ always() && hashFiles('.github/actions/setup-bazel/report_disk.sh') != '' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: bash
+        run: bash .github/actions/setup-bazel/report_disk.sh
+
+  native-installation:
+    name: Native SDK installation (${{ matrix.target }})
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && !github.event.pull_request.draft) }}
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ${{ fromJSON(matrix.runner) }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: '"macos-26"'
+            target: aarch64-apple-darwin
+          - runner: '"ubuntu-22.04"'
+            target: x86_64-unknown-linux-gnu
+          - runner: '"ubuntu-22.04-arm"'
+            target: aarch64-unknown-linux-gnu
+          - runner: '"windows-latest"'
+            target: x86_64-pc-windows-msvc
+    env:
+      BAZEL_LINKOPTS: ${{ matrix.target == 'aarch64-unknown-linux-gnu' && '-fuse-ld=bfd' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+      - uses: ./.github/actions/setup-pnpm
+      - uses: ./.github/actions/setup-bazel
+        id: bazel
+        with:
+          release-download-token: ${{ github.token }}
+          cache-key: sdk-native-${{ matrix.target }}
+          tailscale-client-id: >-
+            ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+                && ((github.actor_id == '25274700' && vars.TS_BAZEL_CLIENT_ID)
+                    || (github.actor_id == '158243242' && vars.TS_BAZEL_BOT_CLIENT_ID)) || '' }}
+      - name: Build the shipping native addon
+        id: addon
+        uses: ./.github/actions/build-sdk-addon
+        with:
+          config: dist
+          dest: native-artifact
+      - name: Build and link the release facade
+        shell: bash
+        run: |
+          pnpm --dir sdks/typescript run build
+          node sdks/typescript/scripts/native-packages.mjs link
+      - name: Verify offline package and companion installation
+        shell: bash
+        working-directory: sdks/typescript
+        env:
+          TRACEDECAY_SDK_ADDON: ${{ steps.addon.outputs.path }}
+          SDK_TARGET: ${{ matrix.target }}
+        run: npm run test:native-package -- --target "$SDK_TARGET"
+      - name: Publish native artifact measurements
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sdk-native-installation-${{ matrix.target }}
+          path: sdks/typescript/native-installation.json
+          if-no-files-found: error
+          retention-days: 7
       - name: Report final build disk usage
         if: ${{ always() && hashFiles('.github/actions/setup-bazel/report_disk.sh') != '' }}
         continue-on-error: true
