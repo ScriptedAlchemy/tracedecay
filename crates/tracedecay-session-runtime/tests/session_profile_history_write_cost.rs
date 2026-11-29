@@ -60,10 +60,11 @@ use tracedecay_session_runtime::session_temporal_refresh_scheduler::history::{
 };
 use tracedecay_sessions::admission::HostAdmissionScope;
 use tracedecay_sessions::observation::ObservationCancellation;
-use tracedecay_sessions::runtime::hosts::codex::CodexDiscoveryHub;
+use tracedecay_sessions::runtime::hosts::codex::{CodexDiscoveryHub, CodexSource};
 use tracedecay_sessions::runtime::ingest::test_support::{
     default_ingest_pass_bounds, ingest_user_global_sources_for_provider_with_roots_bounded,
 };
+use tracedecay_sessions::runtime::source::TranscriptSource as _;
 use tracedecay_sessions::runtime::{SessionProvider, with_transcript_source_profile};
 
 /// Allow many bounded Codex units while keeping a stalled history import
@@ -760,8 +761,27 @@ async fn profile_codex_restart_resumes_partial_import_and_skips_completed_rollou
             // Exercise the existing bounded provider entry point so this
             // process exits after committing only a prefix of one rollout.
             // No production budget or cursor is changed by the fixture.
+            let rollouts = CodexSource::with_home(&home).transcript_paths(&root);
+            let first_rollout = std::fs::read(rollouts.first().unwrap()).unwrap();
+            // The reader finishes a valid record across a nominal byte cap.
+            // Align the grant to a record boundary in the generated rollouts;
+            // discovery need not emit them in the same directory order.
+            let partial_bytes = first_rollout
+                .iter()
+                .enumerate()
+                .find_map(|(offset, byte)| {
+                    (offset + 1 >= 64 * 1024 && *byte == b'\n').then_some(offset + 1)
+                })
+                .unwrap();
+            assert!(
+                rollouts.iter().all(|path| {
+                    let rollout = std::fs::read(path).unwrap();
+                    partial_bytes < rollout.len() && rollout[partial_bytes - 1] == b'\n'
+                }),
+                "every rollout must share the complete partial-byte boundary"
+            );
             let mut bounds = default_ingest_pass_bounds();
-            bounds.bytes_per_unit = 64 * 1024;
+            bounds.bytes_per_unit = u64::try_from(partial_bytes).unwrap();
             bounds.bytes_per_pass = bounds.bytes_per_unit;
             let authority = GlobalDbSessionIngestAuthority::new(database.clone())
                 .with_background_cpu(Arc::clone(&cpu));
