@@ -33,6 +33,7 @@ use super::{
 };
 use crate::daemon::engine::DaemonEngine;
 use crate::daemon::invocation_dispatch::execute_daemon_invocation;
+use crate::daemon::project_open_admission::{ProjectOpenTaskClaim, ProjectOpenTasks};
 use tracedecay_application::primitives::{PrimitiveProjectRuntime, StorageStatusPrimitiveRequest};
 use tracedecay_contracts::retrieval::catalog::primitive_read_operation;
 use tracedecay_contracts::retrieval::{PrimitiveInvocation, PrimitiveRequest};
@@ -106,7 +107,6 @@ async fn unopened_committed_fixture(
 
 #[tokio::test]
 async fn doctor_probe_preserves_a_stalled_project_open_cause_and_retry_delay() {
-    use crate::daemon::project_open_admission::{ProjectOpenTaskClaim, ProjectOpenTasks};
     use tracedecay_domain::errors::{ProjectOpenFailureKind, TraceDecayError};
 
     let (_temp, _database_scope, engine, handshake) =
@@ -364,6 +364,29 @@ async fn doctor_probe_preserves_project_server_capacity() {
     assert!(
         !leased_servers.is_empty(),
         "the fixture must hold a live owner"
+    );
+    // Filling the cache does not settle this route's background open. Record
+    // its real capacity refusal before asserting that Doctor does not resend.
+    let ProjectOpenTaskClaim::InFlight(state) = engine
+        .begin_project_open(refused_handshake.clone(), None)
+        .await
+        .expect("start the tracked capacity-refused project open")
+    else {
+        panic!("the refused route must start its tracked project open");
+    };
+    let error = ProjectOpenTasks::wait_for_completion(state)
+        .await
+        .expect_err("held project owners must refuse capacity");
+    assert!(
+        matches!(
+            error.project_route_context(),
+            Some((
+                tracedecay_daemon_protocol::PROJECT_SERVER_CAPACITY_REASON_CODE,
+                true,
+                _
+            ))
+        ),
+        "the tracked open must record the retryable capacity refusal: {error}"
     );
     assert_socket_doctor_project_open_refusal(
         &engine,
