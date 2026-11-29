@@ -9,6 +9,8 @@ use tracedecay_contracts::{
 };
 use tracedecay_domain::UtcMicros;
 
+use crate::invocation::recovery_schedule::{timer_fired, wait_for_recovery};
+
 use super::super::workflow_effect_journal::workflow_storage_problem;
 use super::super::workflow_run_control::{
     workflow_run_storage_problem, workflow_runtime_unavailable,
@@ -18,15 +20,23 @@ use super::reconcile_workflow_fan_out;
 use tracedecay_contracts::now_micros;
 
 const RECOVERY_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(5);
+const IDLE_SAFETY_INTERVAL: std::time::Duration = std::time::Duration::from_mins(1);
 
-/// Waits `delay` on the native clock. An unavailable timer ends the wait now,
-/// like an elapsed one.
-async fn recovery_backoff(delay: std::time::Duration) {
-    if let Err(error) =
-        tracedecay_runtime_core::native_runtime::sleep_until(std::time::Instant::now() + delay)
-            .await
-    {
-        tracing::warn!(%error, "workflow fan-out recovery backoff timer unavailable");
+struct RecoveredWorkflowFanOutPageV1 {
+    continuation: Option<tracedecay_contracts::WorkflowActiveRunRecoveryCursorV1>,
+    has_pending_work: bool,
+}
+
+impl RecoveredWorkflowFanOutPageV1 {
+    fn next_wait(&self, sweep_has_pending_work: &mut bool) -> (std::time::Duration, bool) {
+        *sweep_has_pending_work |= self.has_pending_work;
+        if self.continuation.is_some() {
+            (std::time::Duration::from_millis(100), false)
+        } else if *sweep_has_pending_work {
+            (RECOVERY_RETRY_DELAY, false)
+        } else {
+            (IDLE_SAFETY_INTERVAL, true)
+        }
     }
 }
 
@@ -62,7 +72,7 @@ async fn reconcile_active_workflow_fan_out_page(
         Arc<tracedecay_application::observability::BoundedObservabilityProducerV1>,
     >,
     cursor: Option<tracedecay_contracts::WorkflowActiveRunRecoveryCursorV1>,
-) -> Result<Option<tracedecay_contracts::WorkflowActiveRunRecoveryCursorV1>, ApplicationProblem> {
+) -> Result<RecoveredWorkflowFanOutPageV1, ApplicationProblem> {
     let services = tracedecay_application::work::RegisteredWorkflowApplicationServicesV1::attach(
         &registered.database,
     )
@@ -89,6 +99,7 @@ async fn reconcile_active_workflow_fan_out_page(
             })
             .await?
     };
+    let has_active_runs = !page.projections.is_empty();
     for projection in page.projections {
         let Some(identity) = projection
             .fan_out_plans()
@@ -126,6 +137,7 @@ async fn reconcile_active_workflow_fan_out_page(
     if census_page.continuation != page.continuation {
         return Err(workflow_runtime_unavailable());
     }
+    let has_pending_work = has_active_runs || !census_page.projections.is_empty();
     for projection in census_page.projections {
         let Some(identity) = projection
             .fan_out_plans()
@@ -148,7 +160,10 @@ async fn reconcile_active_workflow_fan_out_page(
         )
         .await;
     }
-    Ok(page.continuation)
+    Ok(RecoveredWorkflowFanOutPageV1 {
+        continuation: page.continuation,
+        has_pending_work,
+    })
 }
 
 async fn resume_work_attempts_for_workflow_recovery(
@@ -249,12 +264,20 @@ impl WorkflowFanOutRecoveryOwnerV1 {
             .map_err(|_| workflow_runtime_unavailable())?;
         let cancellation = tracedecay_runtime_core::cancellation::CancellationToken::new();
         let worker_cancellation = cancellation.clone();
+        let mut durable_writes = registered.durable_write_signal.subscribe();
         let registered = Arc::new(std::sync::Mutex::new(registered));
         let worker_registered = Arc::clone(&registered);
         let task = tracedecay_runtime_core::native_runtime::NativeTask::spawn(async move {
             let mut cursor = None;
             let mut resume_pending = true;
+            let mut sweep_has_pending_work = false;
             loop {
+                if cursor.is_none() {
+                    // Mark before reading: a write during the sweep must wake
+                    // the subsequent idle wait instead of being lost.
+                    durable_writes.borrow_and_update();
+                    sweep_has_pending_work = false;
+                }
                 let admission = tokio::select! {
                     biased;
                     () = worker_cancellation.cancelled() => return,
@@ -268,7 +291,15 @@ impl WorkflowFanOutRecoveryOwnerV1 {
                     tokio::select! {
                         biased;
                         () = worker_cancellation.cancelled() => return,
-                        () = recovery_backoff(RECOVERY_RETRY_DELAY) => continue,
+                        elapsed = timer_fired(
+                            "workflow fan-out recovery",
+                            RECOVERY_RETRY_DELAY,
+                        ) => {
+                            if elapsed {
+                                continue;
+                            }
+                            return;
+                        }
                     }
                 };
 
@@ -297,7 +328,15 @@ impl WorkflowFanOutRecoveryOwnerV1 {
                             tokio::select! {
                                 biased;
                                 () = worker_cancellation.cancelled() => return,
-                                () = recovery_backoff(RECOVERY_RETRY_DELAY) => continue,
+                                elapsed = timer_fired(
+                                    "workflow fan-out recovery",
+                                    RECOVERY_RETRY_DELAY,
+                                ) => {
+                                    if elapsed {
+                                        continue;
+                                    }
+                                    return;
+                                }
                             }
                         }
                     }
@@ -315,34 +354,38 @@ impl WorkflowFanOutRecoveryOwnerV1 {
                     cursor.clone(),
                 );
                 tokio::pin!(page);
-                let delay = tokio::select! {
+                let (delay, idle) = tokio::select! {
                     biased;
                     () = worker_cancellation.cancelled() => {
                         return;
                     }
                     result = &mut page => match result {
-                        Ok(continuation) => {
-                            cursor = continuation;
-                            if cursor.is_some() {
-                                std::time::Duration::from_millis(100)
-                            } else {
-                                RECOVERY_RETRY_DELAY
-                            }
+                        Ok(page) => {
+                            let wait = page.next_wait(&mut sweep_has_pending_work);
+                            cursor = page.continuation;
+                            wait
                         }
                         Err(problem) => {
                             tracing::warn!(
                                 ?problem,
                                 "bounded workflow fan-out recovery page failed"
                             );
-                            RECOVERY_RETRY_DELAY
+                            (RECOVERY_RETRY_DELAY, false)
                         }
                     },
                 };
                 drop(_holder_admission);
-                tokio::select! {
-                    biased;
-                    () = worker_cancellation.cancelled() => return,
-                    () = recovery_backoff(delay) => {}
+                if wait_for_recovery(
+                    &mut durable_writes,
+                    &worker_cancellation,
+                    "workflow fan-out recovery",
+                    delay,
+                    idle,
+                )
+                .await
+                .is_none()
+                {
+                    return;
                 }
             }
         })
@@ -420,10 +463,16 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use tracedecay_domain::test_fixtures::id;
-    use tracedecay_domain::{WorkAttemptIdentityV1, WorktreeId};
+    use tracedecay_application::work::RegisteredWorkflowApplicationServicesV1;
+    use tracedecay_contracts::{WorkflowAdmissionSnapshot, work_executable_catalog_digest};
+    use tracedecay_domain::test_fixtures::{digest, id};
+    use tracedecay_domain::{
+        UtcMicros, WorkAttemptIdentityV1, WorkflowDefinition, WorkflowRunCommand,
+        WorkflowRunEventContext, WorkflowRunProjection, WorkflowStep, WorktreeId,
+    };
 
     use super::super::super::super::work_attempt_exec::WorkAttemptProcessRegistryV1;
+    use crate::invocation::tests::RegisteredWorkFixture;
 
     #[test]
     fn a_reconcile_page_dispatches_a_child_from_a_synchronous_host() {
@@ -449,5 +498,288 @@ mod tests {
         child_ran
             .recv_timeout(Duration::from_secs(30))
             .expect("the dispatched child must run");
+    }
+
+    async fn cancel_recovery_run(
+        services: &RegisteredWorkflowApplicationServicesV1,
+        projection: WorkflowRunProjection,
+    ) {
+        let run_id = projection.run_id().clone();
+        let cancelling = services
+            .apply_run(
+                run_id.clone(),
+                projection.sequence(),
+                WorkflowRunCommand::RequestCancellation,
+                WorkflowRunEventContext {
+                    command_id: id(&format!("command.{}.cancel", run_id.as_str())),
+                    input_digest: digest('2'),
+                    occurred_at: UtcMicros(2),
+                },
+            )
+            .await
+            .expect("request cancellation");
+        let terminal = services
+            .apply_run(
+                run_id.clone(),
+                cancelling.sequence(),
+                WorkflowRunCommand::ReconcileCancelled,
+                WorkflowRunEventContext {
+                    command_id: id(&format!("command.{}.cancelled", run_id.as_str())),
+                    input_digest: digest('3'),
+                    occurred_at: UtcMicros(3),
+                },
+            )
+            .await
+            .expect("settle cancellation");
+        assert!(terminal.status().is_terminal());
+    }
+
+    #[tokio::test]
+    async fn registered_pages_only_idle_after_a_complete_empty_sweep() {
+        let fixture = RegisteredWorkFixture::start("fan-out-recovery-pages").await;
+        let registered = fixture
+            .service
+            .project_runtimes
+            .read::<super::RegisteredWorkRuntime, _, _>(fixture.project.path(), Clone::clone)
+            .await
+            .expect("registered Work runtime");
+        // Control the durable page contents without a concurrent owner
+        // consuming or changing them between assertions.
+        registered.shut_down_background_recovery().await;
+        let services = RegisteredWorkflowApplicationServicesV1::attach(&fixture.database)
+            .await
+            .expect("registered workflow services");
+        let processes = Arc::clone(&fixture.service.work_attempt_processes);
+
+        let empty = super::reconcile_active_workflow_fan_out_page(
+            &registered,
+            Arc::clone(&processes),
+            fixture.project.path(),
+            None,
+            None,
+        )
+        .await
+        .expect("empty recovery page");
+        assert!(empty.continuation.is_none());
+        assert!(!empty.has_pending_work);
+        let mut sweep_has_pending_work = false;
+        assert_eq!(
+            empty.next_wait(&mut sweep_has_pending_work),
+            (super::IDLE_SAFETY_INTERVAL, true)
+        );
+
+        let catalog_digest = work_executable_catalog_digest().expect("Work executable catalog");
+        let definition = WorkflowDefinition::new(
+            id("workflow.definition.recovery-pages"),
+            1,
+            registered.grant.scope.project_id.clone(),
+            vec![WorkflowStep {
+                step_id: id("prepare"),
+                operation: id("operation.work.start_attempt"),
+                predecessors: std::collections::BTreeSet::new(),
+                inputs: Vec::new(),
+                outputs: vec![id("context")],
+                fan_out: None,
+            }],
+            registered.policy_digest.clone(),
+            registered.configuration_digest.clone(),
+            catalog_digest.clone(),
+        )
+        .expect("workflow definition");
+        let admission = WorkflowAdmissionSnapshot {
+            policy_digest: registered.policy_digest.clone(),
+            configuration_digest: registered.configuration_digest.clone(),
+            catalog_digest,
+            topology_digest: digest('c'),
+            provider_registry_digest: digest('d'),
+        };
+        let mut active_run = None;
+        // The durable query pages 32 journal heads, including terminal heads.
+        // Only the first head remains active; the last page is wholly terminal.
+        for ordinal in 0..=32 {
+            let projection = services
+                .admit_run(
+                    id(&format!("run.recovery-pages.{ordinal:02}")),
+                    definition.clone(),
+                    admission.clone(),
+                    Vec::new(),
+                    WorkflowRunEventContext {
+                        command_id: id(&format!("command.recovery-pages.{ordinal:02}.admit")),
+                        input_digest: digest('1'),
+                        occurred_at: UtcMicros(1),
+                    },
+                )
+                .await
+                .expect("admit durable workflow run");
+            if ordinal == 0 {
+                active_run = Some(projection);
+            } else {
+                cancel_recovery_run(&services, projection).await;
+            }
+        }
+
+        let first = super::reconcile_active_workflow_fan_out_page(
+            &registered,
+            Arc::clone(&processes),
+            fixture.project.path(),
+            None,
+            None,
+        )
+        .await
+        .expect("first recovery page");
+        assert!(first.has_pending_work);
+        assert!(first.continuation.is_some());
+        assert_eq!(
+            first.next_wait(&mut sweep_has_pending_work),
+            (Duration::from_millis(100), false)
+        );
+        let last = super::reconcile_active_workflow_fan_out_page(
+            &registered,
+            Arc::clone(&processes),
+            fixture.project.path(),
+            None,
+            first.continuation,
+        )
+        .await
+        .expect("terminal final page");
+        assert!(last.continuation.is_none());
+        assert!(!last.has_pending_work);
+        assert_eq!(
+            last.next_wait(&mut sweep_has_pending_work),
+            (super::RECOVERY_RETRY_DELAY, false),
+            "an empty final page cannot hide active work earlier in the sweep"
+        );
+
+        cancel_recovery_run(&services, active_run.expect("the first run stayed active")).await;
+        sweep_has_pending_work = false;
+        let first = super::reconcile_active_workflow_fan_out_page(
+            &registered,
+            Arc::clone(&processes),
+            fixture.project.path(),
+            None,
+            None,
+        )
+        .await
+        .expect("terminal first page");
+        assert!(!first.has_pending_work);
+        assert!(first.continuation.is_some());
+        assert_eq!(
+            first.next_wait(&mut sweep_has_pending_work),
+            (Duration::from_millis(100), false),
+            "an empty intermediate page must continue the bounded sweep"
+        );
+        let last = super::reconcile_active_workflow_fan_out_page(
+            &registered,
+            processes,
+            fixture.project.path(),
+            None,
+            first.continuation,
+        )
+        .await
+        .expect("terminal final page");
+        assert!(last.continuation.is_none());
+        assert!(!last.has_pending_work);
+        assert_eq!(
+            last.next_wait(&mut sweep_has_pending_work),
+            (super::IDLE_SAFETY_INTERVAL, true)
+        );
+    }
+
+    #[test]
+    fn idle_recovery_wakes_for_writes_without_losing_scan_time_notifications() {
+        tracedecay_runtime_core::native_runtime::block_on(async {
+            let signal = crate::invocation::types::WorkDurableWriteSignalV1::default();
+            let mut receiver = signal.subscribe();
+            let cancellation = tracedecay_runtime_core::cancellation::CancellationToken::new();
+            // The owner marks the signal before its sweep. Writes committed
+            // while that sweep runs must be visible before the next timer.
+            receiver.borrow_and_update();
+            for _ in 0..100 {
+                signal.bump();
+            }
+            assert!(
+                tracedecay_runtime_core::native_runtime::timeout(
+                    Duration::from_secs(30),
+                    super::wait_for_recovery(
+                        &mut receiver,
+                        &cancellation,
+                        "fixture workflow fan-out recovery",
+                        super::IDLE_SAFETY_INTERVAL,
+                        true,
+                    ),
+                )
+                .await
+                .expect("the durable write must wake idle recovery")
+                .is_some()
+            );
+
+            // The burst coalesces to one wake; it cannot cause another scan
+            // until another write, cancellation, or the safety interval.
+            assert!(
+                tracedecay_runtime_core::native_runtime::timeout(
+                    Duration::from_millis(20),
+                    super::wait_for_recovery(
+                        &mut receiver,
+                        &cancellation,
+                        "fixture workflow fan-out recovery",
+                        super::IDLE_SAFETY_INTERVAL,
+                        true,
+                    ),
+                )
+                .await
+                .is_err()
+            );
+            cancellation.cancel();
+            assert!(
+                super::wait_for_recovery(
+                    &mut receiver,
+                    &cancellation,
+                    "fixture workflow fan-out recovery",
+                    super::IDLE_SAFETY_INTERVAL,
+                    true,
+                )
+                .await
+                .is_none()
+            );
+        })
+        .expect("native runtime");
+    }
+
+    #[test]
+    fn active_recovery_keeps_its_delay_despite_its_own_write_signal() {
+        tracedecay_runtime_core::native_runtime::block_on(async {
+            let signal = crate::invocation::types::WorkDurableWriteSignalV1::default();
+            let mut receiver = signal.subscribe();
+            let cancellation = tracedecay_runtime_core::cancellation::CancellationToken::new();
+            signal.bump();
+            let delay = Duration::from_millis(20);
+            let started = std::time::Instant::now();
+            assert!(
+                super::wait_for_recovery(
+                    &mut receiver,
+                    &cancellation,
+                    "fixture workflow fan-out recovery",
+                    delay,
+                    false,
+                )
+                .await
+                .is_some()
+            );
+            assert!(started.elapsed() >= delay);
+            assert!(receiver.has_changed().expect("signal owner is alive"));
+            cancellation.cancel();
+            assert!(
+                super::wait_for_recovery(
+                    &mut receiver,
+                    &cancellation,
+                    "fixture workflow fan-out recovery",
+                    delay,
+                    false,
+                )
+                .await
+                .is_none()
+            );
+        })
+        .expect("native runtime");
     }
 }

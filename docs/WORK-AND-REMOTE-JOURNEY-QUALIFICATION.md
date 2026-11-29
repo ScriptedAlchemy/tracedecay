@@ -255,19 +255,21 @@ three recovery owners. Their schedules differ:
 - Blocked-interval and fan-out census recovery run at startup, then react to
   durable-write signals and one-minute safety scans. Failures use bounded
   retry backoff (`crates/tracedecay-daemon-service/src/invocation/recovery_schedule.rs`).
-- Fan-out startup recovery resumes attempts once, then continuously
-  reconciles active workflow pages. It waits 100 ms between pages with a
-  continuation and five seconds after the final page or a failure
-  (`crates/tracedecay-daemon-service/src/invocation/work/workflow_fan_out/recovery.rs`). This loop does not wait for
-  a durable-write signal.
+- Fan-out startup recovery resumes attempts once, then reconciles bounded
+  workflow pages. It waits 100 ms between continuation pages and five seconds
+  after a sweep with active runs, pending census work, or a failure
+  (`crates/tracedecay-daemon-service/src/invocation/work/workflow_fan_out/recovery.rs`).
+  A complete empty sweep waits for the existing durable-write signal or a
+  one-minute safety scan. It marks the signal before reading so a write
+  committed during that sweep cannot be lost.
 
 The background scans attach application services themselves. Constructor
 cost is therefore paid outside foreground requests too.
 
-**Instrumentation.** None of those boundaries had a span, so the cost was
-invisible under `TRACEDECAY_SPAN_TIMINGS=1`. This change adds
-`daemon.service.work.register`, `application.work.attach`,
-`application.workflow.attach`, and one span per recovery scan
+**Instrumentation.** Before the original instrumentation pass, those
+boundaries had no span, so the cost was invisible under
+`TRACEDECAY_SPAN_TIMINGS=1`. That pass added `daemon.service.work.register`,
+`application.work.attach`, `application.workflow.attach`, and one span per recovery scan
 (`daemon.service.work.recover_blocked_intervals`,
 `daemon.service.workflow.recover_census`,
 `daemon.service.workflow.recover_fan_out_startup`,
@@ -296,12 +298,13 @@ and the loaded-host measurements do not separate execution from scheduling
 cost. The ratio of the attach and Work-request medians is 19% (30 µs versus
 162 µs); these small samples are not a bound on other requests.
 
-**Decision: retain behavior while measuring broader workloads.** This change
-adds instrumentation only. The sample covers initial open and two lightweight
-CLI reads. It does not measure steady-state fan-out polling, retained-store
-recovery, large task graphs, workflow effect execution, or dashboard work.
-Those measurements are needed before concluding that deferring recovery or
-changing ownership would have no observable benefit.
+**Initial measurement decision: retain behavior while measuring broader
+workloads.** The original pass added instrumentation only. Its sample covered
+initial open and two lightweight CLI reads. It did not measure steady-state
+fan-out polling, retained-store recovery, large task graphs, workflow effect
+execution, or dashboard work. Those measurements remain necessary to assess
+broader recovery and ownership changes. The subsequent schema-admission and
+idle-scheduling changes below have narrower regression coverage.
 
 **Schema admission on the recovery path.** Each workflow attachment validates
 the same canonical table contracts before serving a request or a recovery page.
@@ -320,9 +323,35 @@ requires one reader admission and three statements each time, no writer
 transaction, and a typed reset refusal if the schema changes before a later
 attachment. Separate cases retain refusal of missing tables, altered columns,
 and duplicate schema identities. This is a bound on schema-admission work;
-it is not a project-open latency or resident-memory measurement. Recovery
-cadence, durable histories, and the qualified journeys above retain their
-existing owners and behavior.
+it is not a project-open latency or resident-memory measurement. The
+durable histories and the qualified journeys above retain their existing
+owners and behavior.
+
+**Idle recovery.** The original fan-out loop repeated its schema attachment
+and both page reads every five seconds even after an empty sweep. The owner
+now retains its active-work and continuation cadence while waiting for durable
+write notifications after a complete empty sweep. Pending terminal census work
+also retains active cadence, and a notification cannot accelerate active work
+into a self-notifying loop. The one-minute safety scan covers missed signals
+and writes by other processes. An unavailable native timer stops the owner
+instead of repeatedly opening the store without a delay.
+
+The registered-store regression calls the production page reconciler on an
+empty store, an active run, and a multi-page sweep whose final page contains
+only terminal runs. It verifies that active work on an earlier page retains
+the five-second cadence, and only a complete empty sweep becomes idle. The
+existing `census_persist_failure_restarts_and_backfills_the_current_projection`
+storage regression covers a failed terminal census write, restart, selection
+of that exact terminal projection, and a successful backfill that empties the
+pending page. Both active projections and pending census projections count as
+work in the recovery owner.
+
+The shared recovery wait retains the other owners' notification coalescing and
+failure backoff. Focused wait regressions cover writes committed during a scan,
+an idle wait after consuming that burst, cancellation, and preserving the
+active delay despite a write signal. These tests do not measure daemon CPU,
+RSS, steady-state database admissions, or the full retained Work journey. The
+previous attach measurements above predate this scheduling change.
 
 **Durable ownership.** The table identifies each canonical store and its
 writing paths. Atomicity and identity checks depend on the operation: graph
