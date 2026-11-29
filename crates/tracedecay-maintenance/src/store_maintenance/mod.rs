@@ -15,8 +15,9 @@ use crate::lease::ProjectStoreMaintenanceLeaseV1;
 use crate::telemetry::StoreTelemetrySamplingRegistry;
 use tracedecay_code_index_retention::code_index_generations::{
     CodeGenerationRetentionErrorV1, CodeGenerationRetentionModeV1, CodeGenerationRetentionPlanV1,
-    CodeGenerationRetentionReportV1, CodeIndexScopeV1, StoreLockAdmissionV1, code_index_scopes,
-    code_index_store_root, execute_code_generation_retention_with_admission,
+    CodeGenerationRetentionReportV1, CodeIndexScopeV1, StoreLockAdmissionV1,
+    code_index_scope_directories, code_index_store_root,
+    execute_code_generation_retention_with_admission, read_code_index_scope,
 };
 use tracedecay_code_index_runtime::code_index_scheduler::CodeIndexSchedulerRegistryV1;
 use tracedecay_domain::CodeGenerationId;
@@ -600,8 +601,9 @@ pub struct RegisteredProjectStoreV1 {
 /// Advance one unmounted scope of a registered project per admitted store unit.
 /// The maintenance registry retains the position and sweep outcome so the
 /// daemon's existing store window bounds expensive scope work even when one
-/// repository has hundreds of linked worktrees. A complete census still
-/// precedes every unit; only protection, planning, and collection are paged.
+/// repository has hundreds of linked worktrees. A complete directory census
+/// still precedes every unit. Root-record reads, checkout probes, protection,
+/// planning, and collection are limited to the selected scope.
 ///
 /// Mounted scopes are skipped: their pass runs with the mounted graph lease.
 /// An unmounted scope has no graph lease, so the graph-replay release queue
@@ -634,7 +636,7 @@ pub async fn run_registered_code_generation_retention(
         log_code_generation_retention_degraded(observations, "retention_cancelled");
         return CodeGenerationRetentionOutcomeV1::Failed;
     }
-    let scopes = match code_index_scopes(&store.data_root) {
+    let scopes = match code_index_scope_directories(&store.data_root) {
         Ok(scopes) => scopes,
         Err(error) => {
             observations.mark_loud_retention_log();
@@ -652,38 +654,27 @@ pub async fn run_registered_code_generation_retention(
     // A project may remain registered long after individual scope directories
     // are retired. Only a successful canonical scope census can release their
     // retained directory streams; an inventory failure above preserves them.
-    observations.retain_text_artifact_scan_scopes(
-        &store.data_root,
-        &scopes
-            .iter()
-            .map(|scope| scope.store_root.clone())
-            .collect::<BTreeSet<_>>(),
-    );
-    let eligible = scopes
-        .iter()
-        .filter_map(|scope| {
-            unmounted_scope_root(store, scope, mounted_store_roots).map(|root| (scope, root))
-        })
-        .collect::<Vec<_>>();
-    let Some(selected) = observations.next_registered_scope_retention(
-        &store.data_root,
-        &eligible
-            .iter()
-            .map(|(scope, _)| scope.store_root.clone())
-            .collect(),
-    ) else {
+    let scopes = scopes.into_iter().collect::<BTreeSet<_>>();
+    observations.retain_text_artifact_scan_scopes(&store.data_root, &scopes);
+    let unmounted = scopes.difference(mounted_store_roots).cloned().collect();
+    let Some(selected) = observations.next_registered_scope_retention(&store.data_root, &unmounted)
+    else {
         return CodeGenerationRetentionOutcomeV1::Complete;
     };
-    let Some((scope, root)) = eligible
-        .into_iter()
-        .find(|(scope, _)| scope.store_root == selected)
-    else {
-        log_code_generation_retention_degraded(observations, "selected_scope_unavailable");
-        return CodeGenerationRetentionOutcomeV1::Failed;
+    let scope = read_code_index_scope(selected);
+    let Some(root) = unmounted_scope_root(store, &scope, mounted_store_roots) else {
+        // An unproved or vanished checkout cannot authorize collection.
+        // Revisit its current record on a later turn without opening every
+        // sibling's record merely to select this unit.
+        return observations.record_registered_scope_retention(
+            &store.data_root,
+            &scope.store_root,
+            CodeGenerationRetentionOutcomeV1::Complete,
+        );
     };
     let outcome = run_registered_scope_retention(
         store,
-        scope,
+        &scope,
         &root,
         schedulers,
         profile_database,

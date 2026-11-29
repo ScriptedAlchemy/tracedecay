@@ -17,8 +17,8 @@ pub(super) type RegisteredScopeRetentionV1 =
     Arc<Mutex<HashMap<PathBuf, RegisteredScopeRetentionProgressV1>>>;
 
 impl StoreTelemetrySamplingRegistry {
-    /// Reconcile the complete eligible inventory before selecting the next
-    /// scope. Every eligible scope keeps its round-robin turn: one may gain
+    /// Reconcile the complete unmounted inventory before selecting the next
+    /// scope. Every unmounted scope keeps its round-robin turn: one may gain
     /// new generations while a sibling remains blocked. Newly discovered or
     /// newly unmounted scopes join the same traversal. The cursor advances
     /// only after an attempted unit.
