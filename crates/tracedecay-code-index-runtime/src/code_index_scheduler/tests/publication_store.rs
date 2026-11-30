@@ -64,7 +64,9 @@ use tracedecay_code_index::production::{
     CodeIndexInterruptionV1, CodeIndexPreparationPort, CodeIndexProductionErrorV1,
     CodeIndexPublicationStoreErrorV1, CodeIndexPublishedGenerationV1,
     DAEMON_CODE_INDEX_CHUNKER_REVISION, MAX_SEALED_GENERATION_CONTENT_PACKS_V1,
-    SEALED_GENERATION_FORMAT_REVISION_V1, SealedGenerationPackLayoutV1,
+    MemorySealedPublicationStoreV1, SEALED_GENERATION_FORMAT_REVISION_V1,
+    SealedGenerationContentRosterV1, SealedGenerationPackLayoutV1,
+    SealedGenerationSegmentIdentityV1, SealedGenerationSegmentPublicationV1,
     SealedGenerationSegmentReadV1, SharedDecodedContentPoolV1, UninterruptibleCodeIndexControlV1,
     VerifiedSealedLexicalPageReadV1,
 };
@@ -2411,11 +2413,344 @@ fn retention_reclaims_a_superseded_pack_only_once_no_live_successor_needs_it() {
     );
 }
 
+fn mirror_compaction_generation(
+    scheduler: &mut CodeIndexWorktreeSchedulerV1,
+    memory: &mut MemorySealedPublicationStoreV1,
+) {
+    let generation = Arc::clone(
+        &scheduler
+            .latest_complete()
+            .expect("decode the actual publication")
+            .generation,
+    );
+    let scope = generation.sealed_scope();
+    let parent = memory.load_active(&scope).expect("in-memory parent");
+    let expected = parent.as_ref().map(|parent| {
+        parent
+            .metadata()
+            .expect("in-memory parent metadata")
+            .manifest()
+            .generation_id
+            .clone()
+    });
+    let operation = scheduler
+        .publication
+        .resident_memory_authority()
+        .expect("shared production memory authority")
+        .begin_operation();
+    let mut preparation = memory
+        .prepare(&scope, expected.as_ref(), &operation)
+        .expect("in-memory preparation");
+    if let Some(parent) = parent {
+        preparation
+            .bind_parent(&parent)
+            .expect("bind in-memory parent");
+    }
+    let publication = generation
+        .stage_publication(&mut preparation, &operation)
+        .expect("stage the actual generation through the in-memory writer");
+    memory
+        .commit(&mut preparation, &publication)
+        .expect("commit the in-memory generation");
+    let durable = scheduler
+        .publication
+        .load_active(&scope)
+        .expect("durable active generation")
+        .expect("published durable generation");
+    assert_eq!(
+        publication.manifest_bytes().as_ref(),
+        durable.manifest_bytes(),
+        "the production stores must emit the same canonical pack layout and logical bytes"
+    );
+}
+
+fn finalize_minimum_copy_compaction(
+    preparation: &mut impl CodeIndexPreparationPort,
+    required: &[SealedGenerationSegmentIdentityV1],
+    changed: &[u8],
+    parent: &SealedGenerationContentRosterV1,
+    folded: &ManifestDigest,
+    expected_bytes: &[u8],
+) -> SealedGenerationContentRosterV1 {
+    let changed_digest =
+        ManifestDigest::from_sha256_bytes(&Sha256::digest(changed)).expect("changed digest");
+    preparation
+        .write_segment(SealedGenerationSegmentPublicationV1::File {
+            digest: &changed_digest,
+            bytes: changed,
+        })
+        .expect("stage the changed segment through the production writer");
+    let empty = ManifestDigest::from_sha256_bytes(&Sha256::digest([])).expect("empty digest");
+    preparation
+        .write_segment(
+            SealedGenerationSegmentPublicationV1::GenerationEvidenceCommit {
+                segment_digest: &empty,
+                segment_size_bytes: 0,
+                page_count: 0,
+            },
+        )
+        .expect("seal the empty evidence role");
+    let roster = preparation
+        .finalize_content_pack(required)
+        .expect("compact through the production finalizer");
+    roster
+        .validate(required)
+        .expect("complete exact logical roster");
+    assert_eq!(roster.packs.len(), MAX_SEALED_GENERATION_CONTENT_PACKS_V1);
+    for pack in &parent.packs {
+        let retained = roster
+            .packs
+            .iter()
+            .find(|current| current.digest == pack.digest);
+        if &pack.digest == folded {
+            assert!(
+                retained.is_none(),
+                "the cheapest live extent must be folded"
+            );
+        } else {
+            assert_eq!(
+                retained,
+                Some(pack),
+                "every other physical pack must retain its exact parent identity and extents"
+            );
+        }
+    }
+    let written = roster
+        .packs
+        .iter()
+        .find(|pack| !parent.packs.iter().any(|prior| prior.digest == pack.digest))
+        .expect("the successor writes a new content pack");
+    assert_eq!(
+        written.extents.len(),
+        2,
+        "copy only the live and changed extents"
+    );
+    assert_eq!(written.size_bytes, expected_bytes.len() as u64);
+    assert_eq!(
+        written.digest,
+        ManifestDigest::from_sha256_bytes(&Sha256::digest(expected_bytes))
+            .expect("expected copied bytes digest")
+    );
+    let mut actual = Vec::new();
+    preparation.pack_reader()(
+        SealedGenerationSegmentReadV1::Whole {
+            digest: &written.digest,
+            size_bytes: written.size_bytes,
+        },
+        &mut actual,
+    )
+    .expect("read the actual newly written physical pack");
+    assert_eq!(
+        actual, expected_bytes,
+        "compaction must preserve byte-exact extents"
+    );
+    roster
+}
+
+fn assert_compaction_copies_only_the_cheapest_live_extent(
+    scheduler: &mut CodeIndexWorktreeSchedulerV1,
+    memory: &mut MemorySealedPublicationStoreV1,
+    parent: &SealedGenerationPackLayoutV1,
+) {
+    // Retain all extents in the digest-first pack, but only one small extent
+    // in a larger, higher-digest pack. Both digest-first and physical-size
+    // policies therefore copy more bytes than this actual successor needs.
+    let packs = &parent.content_packs().packs;
+    assert_eq!(packs.len(), MAX_SEALED_GENERATION_CONTENT_PACKS_V1);
+    let (folded_index, folded) = packs
+        .iter()
+        .enumerate()
+        .skip(1)
+        .max_by_key(|(_, pack)| pack.size_bytes)
+        .expect("a higher-digest inherited pack");
+    let kept = folded
+        .extents
+        .iter()
+        .filter(|extent| extent.size_bytes > 0)
+        .min_by_key(|extent| (extent.size_bytes, &extent.digest))
+        .expect("a real nonempty inherited extent");
+    assert!(
+        packs
+            .iter()
+            .enumerate()
+            .any(|(index, pack)| index != folded_index && pack.size_bytes < folded.size_bytes),
+        "physical-size order must disagree with the least live-byte cost"
+    );
+    assert!(
+        packs
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != folded_index)
+            .all(|(_, pack)| pack.size_bytes > kept.size_bytes),
+        "the selected live extent must cost less than every other inherited pack"
+    );
+    assert!(
+        kept.size_bytes.saturating_mul(4) < packs[0].size_bytes,
+        "the low-digest control must require substantial unchanged source reads"
+    );
+    let changed = b"new changed logical source for bounded compaction";
+    let changed_digest =
+        ManifestDigest::from_sha256_bytes(&Sha256::digest(changed)).expect("changed digest");
+    assert!(parent.content_packs().locate(&changed_digest).is_none());
+    let mut required = packs
+        .iter()
+        .enumerate()
+        .flat_map(|(index, pack)| {
+            pack.extents
+                .iter()
+                .filter(move |extent| index != folded_index || extent.digest == kept.digest)
+        })
+        .map(|extent| SealedGenerationSegmentIdentityV1 {
+            digest: extent.digest.clone(),
+            size_bytes: extent.size_bytes,
+        })
+        .collect::<Vec<_>>();
+    required.push(SealedGenerationSegmentIdentityV1 {
+        digest: changed_digest.clone(),
+        size_bytes: changed.len() as u64,
+    });
+    required.sort_unstable_by(|left, right| left.digest.cmp(&right.digest));
+
+    let generation = Arc::clone(
+        &scheduler
+            .latest_complete()
+            .expect("decode the current parent")
+            .generation,
+    );
+    let scope = generation.sealed_scope();
+    let durable_parent = scheduler
+        .publication
+        .load_active(&scope)
+        .expect("load the durable parent")
+        .expect("durable parent exists");
+    let mut kept_bytes = Vec::new();
+    {
+        let reader = durable_parent
+            .begin_read_pass()
+            .expect("pin real parent packs");
+        parent
+            .read(
+                SealedGenerationSegmentReadV1::Whole {
+                    digest: &kept.digest,
+                    size_bytes: kept.size_bytes,
+                },
+                &mut kept_bytes,
+                reader.as_ref(),
+            )
+            .expect("read the exact inherited extent");
+    }
+    assert_eq!(
+        ManifestDigest::from_sha256_bytes(&Sha256::digest(&kept_bytes)).unwrap(),
+        kept.digest
+    );
+    let expected_bytes = if kept.digest < changed_digest {
+        [kept_bytes.as_slice(), changed.as_slice()].concat()
+    } else {
+        [changed.as_slice(), kept_bytes.as_slice()].concat()
+    };
+    let operation = scheduler
+        .publication
+        .resident_memory_authority()
+        .expect("shared process memory authority")
+        .begin_operation();
+    let mut durable_preparation = scheduler
+        .publication
+        .prepare(
+            &scope,
+            Some(&generation.manifest().generation_id),
+            &operation,
+        )
+        .expect("prepare real durable successor");
+    durable_preparation
+        .bind_parent(&durable_parent)
+        .expect("bind the exact durable parent");
+    let before = scheduler
+        .publication
+        .seal_existing_segment_bytes_read
+        .load(std::sync::atomic::Ordering::Relaxed);
+    let durable_roster = finalize_minimum_copy_compaction(
+        &mut durable_preparation,
+        &required,
+        changed,
+        parent.content_packs(),
+        &folded.digest,
+        &expected_bytes,
+    );
+    let copied = scheduler
+        .publication
+        .seal_existing_segment_bytes_read
+        .load(std::sync::atomic::Ordering::Relaxed)
+        - before;
+    assert_eq!(
+        copied, kept.size_bytes,
+        "the actual inherited range reads must copy only the cheapest live bytes"
+    );
+
+    let memory_parent = memory
+        .load_active(&scope)
+        .expect("load the in-memory parent")
+        .expect("in-memory parent exists");
+    let mut memory_preparation = memory
+        .prepare(
+            &scope,
+            Some(&generation.manifest().generation_id),
+            &operation,
+        )
+        .expect("prepare real in-memory successor");
+    memory_preparation
+        .bind_parent(&memory_parent)
+        .expect("bind the exact in-memory parent");
+    let before = packs
+        .iter()
+        .map(|pack| memory.segment_reads(&pack.digest))
+        .collect::<Vec<_>>();
+    let memory_roster = finalize_minimum_copy_compaction(
+        &mut memory_preparation,
+        &required,
+        changed,
+        parent.content_packs(),
+        &folded.digest,
+        &expected_bytes,
+    );
+    assert_eq!(memory_roster, durable_roster);
+    for (index, pack) in packs.iter().enumerate() {
+        assert_eq!(
+            memory.segment_reads(&pack.digest) - before[index],
+            u64::from(index == folded_index),
+            "in-memory assembly reads only the selected parent extent"
+        );
+    }
+    durable_preparation
+        .abort()
+        .expect("discard the measured candidate");
+    memory_preparation
+        .abort()
+        .expect("discard the in-memory candidate");
+    assert_eq!(
+        scheduler
+            .publication
+            .load_active(&scope)
+            .unwrap()
+            .unwrap()
+            .manifest_bytes(),
+        durable_parent.manifest_bytes(),
+        "a measured, aborted candidate cannot replace the active publication"
+    );
+    assert_eq!(
+        memory
+            .load_active(&scope)
+            .unwrap()
+            .unwrap()
+            .manifest_bytes(),
+        memory_parent.manifest_bytes()
+    );
+}
+
 #[test]
-fn bounded_pack_compaction_drops_deleted_and_superseded_extents() {
+fn bounded_pack_compaction_copies_live_bytes_and_reclaims_obsolete_extents() {
     // Each newly written pack keeps three independently addressable files.
-    // At the bound, deleting one and editing another still leaves that pack
-    // needed, so the next publication must fold it rather than just drop it.
+    // At the bound, every pack keeps one live file after deletion and edit.
+    // Whichever pack has the lowest copy cost must lose its obsolete extents.
     let files = (0..MAX_SEALED_GENERATION_CONTENT_PACKS_V1 * 3)
         .map(|index| {
             (
@@ -2435,6 +2770,7 @@ fn bounded_pack_compaction_drops_deleted_and_superseded_extents() {
         store.path().to_path_buf(),
         Arc::new(SharedCodeIndexBytePoolV1::default()),
     );
+    let mut memory = MemorySealedPublicationStoreV1::default();
     let active_manifest = || {
         let pointer = active_pointer(store.path());
         std::fs::read(
@@ -2450,10 +2786,18 @@ fn bounded_pack_compaction_drops_deleted_and_superseded_extents() {
             .reconcile_now()
             .expect("publish the cold generation"),
     );
+    mirror_compaction_generation(&mut scheduler, &mut memory);
     for batch in 0..MAX_SEALED_GENERATION_CONTENT_PACKS_V1 - 1 {
+        let values = (0..(batch + 1) * 16)
+            .map(|value| value.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
         let mut changed = Vec::new();
         for (index, (path, _)) in files.iter().enumerate().skip(batch * 3).take(3) {
-            fixture.edit(path, &format!("pub fn item_{index}() -> usize {{ 1 }}\n"));
+            fixture.edit(
+                path,
+                &format!("pub fn item_{index}() -> usize {{ [{values}][0] }}\n"),
+            );
             changed.push(PathBuf::from(path));
         }
         scheduler.notify_hook_paths(changed);
@@ -2462,6 +2806,7 @@ fn bounded_pack_compaction_drops_deleted_and_superseded_extents() {
                 .reconcile_now()
                 .expect("publish disjoint file edits"),
         );
+        mirror_compaction_generation(&mut scheduler, &mut memory);
         let layout = SealedGenerationPackLayoutV1::open(&active_manifest())
             .expect("canonical intermediate pack layout");
         assert_eq!(
@@ -2474,58 +2819,65 @@ fn bounded_pack_compaction_drops_deleted_and_superseded_extents() {
     let parent_bytes = active_manifest();
     let parent_layout =
         SealedGenerationPackLayoutV1::open(&parent_bytes).expect("canonical parent layout");
-    let folded = &parent_layout.content_packs().packs[0];
+    assert_compaction_copies_only_the_cheapest_live_extent(
+        &mut scheduler,
+        &mut memory,
+        &parent_layout,
+    );
+    drop(memory);
     let parent_manifest: serde_json::Value =
         serde_json::from_slice(&parent_bytes).expect("parent manifest JSON");
     let parent_files = parent_manifest["generation"]["snapshot"]["files"]
         .as_array()
         .expect("parent snapshot files");
-    let candidates = parent_manifest["generation"]["file_segments"]
+    let mut candidates = BTreeMap::<ManifestDigest, Vec<(String, ManifestDigest, u64)>>::new();
+    for segment in parent_manifest["generation"]["file_segments"]
         .as_array()
         .expect("parent file segments")
-        .iter()
-        .filter_map(|segment| {
-            let digest =
-                ManifestDigest::new(segment["segment_digest"].as_str().expect("file digest"))
-                    .expect("file digest identity");
-            let size_bytes = segment["segment_size_bytes"].as_u64().expect("file size");
-            let resolved = parent_layout
-                .resolve(SealedGenerationSegmentReadV1::Whole {
-                    digest: &digest,
-                    size_bytes,
-                })
-                .expect("current file resolves through its parent");
-            let SealedGenerationSegmentReadV1::Range {
-                digest: physical, ..
-            } = resolved
-            else {
-                panic!("a file segment must resolve into a physical pack");
-            };
-            if physical != &folded.digest {
-                return None;
-            }
-            let key = usize::try_from(segment["file_key"].as_u64().expect("file key"))
-                .expect("file key fits usize");
-            Some((
-                parent_files[key]["logical_path"]
-                    .as_str()
-                    .expect("logical path")
-                    .to_owned(),
-                digest,
+    {
+        let digest = ManifestDigest::new(segment["segment_digest"].as_str().expect("file digest"))
+            .expect("file digest identity");
+        let size_bytes = segment["segment_size_bytes"].as_u64().expect("file size");
+        let resolved = parent_layout
+            .resolve(SealedGenerationSegmentReadV1::Whole {
+                digest: &digest,
                 size_bytes,
-            ))
-        })
-        .collect::<Vec<_>>();
-    assert!(
-        candidates.len() >= 3,
-        "the pack selected for folding must retain a live file after deletion and edit"
-    );
-    let (deleted_path, deleted_digest, deleted_size) = &candidates[0];
-    let (edited_path, edited_digest, edited_size) = &candidates[1];
-    let (carried_path, carried_digest, carried_size) = &candidates[2];
-    fixture.remove(deleted_path);
-    fixture.edit(edited_path, "pub fn compacted_edit() -> usize { 2 }\n");
-    scheduler.notify_hook_paths([PathBuf::from(deleted_path), PathBuf::from(edited_path)]);
+            })
+            .expect("current file resolves through its parent");
+        let SealedGenerationSegmentReadV1::Range {
+            digest: physical, ..
+        } = resolved
+        else {
+            panic!("a file segment must resolve into a physical pack");
+        };
+        let key = usize::try_from(segment["file_key"].as_u64().expect("file key"))
+            .expect("file key fits usize");
+        candidates.entry(physical.clone()).or_default().push((
+            parent_files[key]["logical_path"]
+                .as_str()
+                .expect("logical path")
+                .to_owned(),
+            digest,
+            size_bytes,
+        ));
+    }
+    assert_eq!(candidates.len(), parent_layout.content_packs().packs.len());
+    let mut changed = Vec::new();
+    for (index, files) in candidates.values().enumerate() {
+        assert!(
+            files.len() >= 3,
+            "every compaction candidate must retain a live file after deletion and edit"
+        );
+        let (deleted_path, _, _) = &files[0];
+        let (edited_path, _, _) = &files[1];
+        fixture.remove(deleted_path);
+        fixture.edit(
+            edited_path,
+            &format!("pub fn compacted_edit_{index}() -> usize {{ 2 }}\n"),
+        );
+        changed.extend([PathBuf::from(deleted_path), PathBuf::from(edited_path)]);
+    }
+    scheduler.notify_hook_paths(changed);
     let compacted = published(
         scheduler
             .reconcile_now()
@@ -2539,14 +2891,30 @@ fn bounded_pack_compaction_drops_deleted_and_superseded_extents() {
         compacted_layout.content_packs().packs.len(),
         MAX_SEALED_GENERATION_CONTENT_PACKS_V1
     );
-    assert!(
-        !compacted_layout
-            .content_packs()
-            .packs
-            .iter()
-            .any(|pack| pack.digest == folded.digest),
-        "the overflowing successor must replace the selected inherited pack"
+    let folded = parent_layout
+        .content_packs()
+        .packs
+        .iter()
+        .filter(|pack| {
+            !compacted_layout
+                .content_packs()
+                .packs
+                .iter()
+                .any(|current| current.digest == pack.digest)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        folded.len(),
+        1,
+        "the overflowing successor folds exactly one pack"
     );
+    let folded = folded[0];
+    let files = candidates
+        .get(&folded.digest)
+        .expect("folded pack file roster");
+    let (deleted_path, deleted_digest, deleted_size) = &files[0];
+    let (edited_path, edited_digest, edited_size) = &files[1];
+    let (carried_path, carried_digest, carried_size) = &files[2];
     for (digest, size_bytes) in [
         (deleted_digest, *deleted_size),
         (edited_digest, *edited_size),

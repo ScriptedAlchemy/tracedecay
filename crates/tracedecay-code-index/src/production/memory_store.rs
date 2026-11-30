@@ -580,6 +580,7 @@ impl CodeIndexPreparationPort for MemoryCodeIndexPreparationV1 {
         // inherited by reference, verbatim, so its digest stays reproducible;
         // only the rest is written to a new pack.
         let mut inherited: BTreeSet<usize> = BTreeSet::new();
+        let mut inherited_bytes = [0_u64; MAX_SEALED_GENERATION_CONTENT_PACKS_V1];
         let mut written: Vec<SealedGenerationSegmentIdentityV1> =
             Vec::with_capacity(segments.len());
         for identity in segments {
@@ -601,6 +602,11 @@ impl CodeIndexPreparationPort for MemoryCodeIndexPreparationV1 {
             match located {
                 Some(index) => {
                     inherited.insert(index);
+                    inherited_bytes[index] = inherited_bytes[index]
+                        .checked_add(identity.size_bytes)
+                        .ok_or_else(|| {
+                            Self::unavailable("inherited content byte count overflowed")
+                        })?;
                 }
                 None => written.push(identity.clone()),
             }
@@ -609,7 +615,15 @@ impl CodeIndexPreparationPort for MemoryCodeIndexPreparationV1 {
             .len()
             .saturating_add(1)
             .saturating_sub(MAX_SEALED_GENERATION_CONTENT_PACKS_V1);
-        for index in inherited.iter().copied().take(overflow).collect::<Vec<_>>() {
+        let mut folded = [0_usize; MAX_SEALED_GENERATION_CONTENT_PACKS_V1];
+        if overflow > 0 {
+            for (slot, index) in folded.iter_mut().zip(&inherited) {
+                *slot = *index;
+            }
+            folded[..inherited.len()]
+                .sort_unstable_by_key(|index| (inherited_bytes[*index], *index));
+        }
+        for index in folded.into_iter().take(overflow) {
             inherited.remove(&index);
             let parent = state
                 .parent
