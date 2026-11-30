@@ -33,19 +33,27 @@ concurrency:
 
 jobs:
   compare-releases:
-    name: Measure full-repository incremental indexing
+    name: Measure full-repository indexing (${{ matrix.target }})
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [x86_64-linux, aarch64-macos]
+    runs-on: ${{ matrix.target == 'aarch64-macos' && 'macos-26' || 'ubuntu-latest' }}
     timeout-minutes: 240
     env:
       BASELINE_RELEASE: ${{ inputs.baseline_release || 'v1.0.0-beta.104' }}
       CANDIDATE_RELEASE: ${{ inputs.candidate_release || 'v1.0.0-beta.121' }}
       CORPUS_REVISION: ${{ inputs.corpus_revision || '0788d980a06b2ac8fcc2db2ea2a6fd71fadd41eb' }}
       REPETITIONS: ${{ inputs.repetitions || '3' }}
+      RELEASE_TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15.2"
       - name: Check the native benchmark harness
         run: python3 scripts/test-bench-hot-paths.py
       - name: Prepare verified release binaries and the complete source corpus
@@ -67,8 +75,13 @@ jobs:
           root.mkdir()
           revision = os.environ["CORPUS_REVISION"]
           repetitions = int(os.environ["REPETITIONS"])
+          target = os.environ["RELEASE_TARGET"]
           if not re.fullmatch(r"[0-9a-f]{40}", revision) or not 1 <= repetitions <= 5:
               raise ValueError("require an exact corpus SHA and one through five repetitions")
+          expected_host = {"x86_64-linux": ("Linux", "x86_64"),
+                           "aarch64-macos": ("Darwin", "arm64")}
+          if (platform.system(), platform.machine()) != expected_host[target]:
+              raise RuntimeError(f"{target}: release architecture does not match this runner")
           releases = {}
           for label, variable in (("baseline", "BASELINE_RELEASE"), ("candidate", "CANDIDATE_RELEASE")):
               tag = os.environ[variable]
@@ -81,10 +94,10 @@ jobs:
               )
               with urllib.request.urlopen(request) as response:
                   release = json.load(response)
-              asset_name = f"tracedecay-beta-{tag}-x86_64-linux.tar.gz"
+              asset_name = f"tracedecay-beta-{tag}-{target}.tar.gz"
               matches = [asset for asset in release["assets"] if asset["name"] == asset_name]
               if len(matches) != 1 or not re.fullmatch(r"sha256:[0-9a-f]{64}", matches[0].get("digest") or ""):
-                  raise RuntimeError(f"{tag}: missing unique Linux release asset with a published SHA-256")
+                  raise RuntimeError(f"{tag}: missing unique {target} release asset with a published SHA-256")
               asset = matches[0]
               archive = root / asset_name
               urllib.request.urlretrieve(asset["browser_download_url"], archive)
@@ -116,13 +129,18 @@ jobs:
           listing = subprocess.run(["git", "-C", str(corpus), "ls-files", "-z"],
                                    capture_output=True, check=True).stdout
           paths = [corpus / os.fsdecode(name) for name in listing.split(b"\0") if name]
+          memory = ({"source": "/proc/meminfo", "reading": Path("/proc/meminfo").read_text()}
+                    if platform.system() == "Linux" else
+                    {"source": "sysctl hw.memsize", "bytes": int(subprocess.run(
+                        ["sysctl", "-n", "hw.memsize"], check=True,
+                        capture_output=True, text=True).stdout.strip())})
           metadata = {
               "releases": releases, "corpus": str(corpus), "corpus_revision": revision,
               "tracked_files": len(paths),
               "regular_tracked_bytes": sum(path.stat().st_size for path in paths
                                            if path.is_file() and not path.is_symlink()),
-              "repetitions": repetitions, "host": platform.platform(), "logical_cpus": os.cpu_count(),
-              "memory": Path("/proc/meminfo").read_text(),
+              "repetitions": repetitions, "target": target, "host": platform.platform(),
+              "logical_cpus": os.cpu_count(), "memory": memory,
               "harness_sha256": hashlib.sha256(Path("scripts/bench-hot-paths.py").read_bytes()).hexdigest(),
           }
           (root / "inputs.json").write_text(json.dumps(metadata, indent=2) + "\n")
@@ -159,7 +177,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: incremental-index-benchmark
+          name: incremental-index-benchmark-${{ matrix.target }}
           path: |
             ${{ runner.temp }}/incremental-index-benchmark/inputs.json
             ${{ runner.temp }}/incremental-index-benchmark/result-*

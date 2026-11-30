@@ -253,13 +253,22 @@ class BenchHotPathsTests(unittest.TestCase):
             run.wait_for_ready = ready
             sampler = mock.Mock()
             sampler.start.side_effect = lambda: sequence.append("sampling")
-            sampler.stop.side_effect = lambda: sequence.append("stopped") or 768
+
+            def stop_sampling():
+                sequence.append("stopped")
+                with proof_log.open("a") as stream:
+                    stream.write(event)
+                return 768
+
+            sampler.stop.side_effect = stop_sampling
             with mock.patch.object(module, "DaemonRssSampler", return_value=sampler):
                 run.lane_index()
             self.assertEqual(sequence, ["sampling", "init", "ready", "stopped"])
             observed = {row["op"]: row for row in rows}
             self.assertEqual(observed["sealed_source_work"]["proofs"], 1)
             self.assertEqual(observed["sealed_source_work"]["range_bytes"], 90)
+            self.assertEqual(observed["sealed_source_work"]["log_start_offset"], len(event))
+            self.assertEqual(observed["sealed_source_work"]["log_end_offset"], 2 * len(event))
             self.assertEqual(observed["init_to_ready"]["peak_daemon_rss_kb"], 768)
             self.assertEqual(run.generation, "generation.1")
 
@@ -652,6 +661,12 @@ class BenchHotPathsTests(unittest.TestCase):
 
                 def stop(self) -> int:
                     events.append("sampler_stopped")
+                    with (run.run_dir / "daemon.log").open("ab") as stream:
+                        stream.write(
+                            b"INFO tracedecay::sealed_source_proof: event=sealed_source_proof "
+                            b"reused_segments=99 hashed_segments=99 range_reads=99 "
+                            b"range_bytes=99999 content_pack_bytes=99999 pack_open_attempts=99\n"
+                        )
                     return 8192
 
             with mock.patch.object(module, "DaemonRssSampler", RecordingSampler), mock.patch.object(
@@ -678,7 +693,10 @@ class BenchHotPathsTests(unittest.TestCase):
                 data for lane, op, data in records
                 if (lane, op) == ("edit_reconcile", "sealed_source_work")
             )
-            self.assertEqual(source_work, {
+            self.assertEqual(source_work["log_start_offset"], 0)
+            self.assertLess(source_work["log_end_offset"], (run.run_dir / "daemon.log").stat().st_size)
+            self.assertEqual({key: value for key, value in source_work.items()
+                              if not key.startswith("log_")}, {
                 "proofs": 1, "reused_segments": 12, "hashed_segments": 3,
                 "range_reads": 5, "range_bytes": 10240, "content_pack_bytes": 8192,
                 "pack_open_attempts": 3,
@@ -716,6 +734,17 @@ class BenchHotPathsTests(unittest.TestCase):
                  "pack_open_attempts": 7},
             )
             self.assertIsNone(module.sealed_source_work(log_path, log_path.stat().st_size))
+            completed_end = log_path.stat().st_size
+            with log_path.open("ab") as stream:
+                stream.write(prefix)
+            bounded = module.sealed_source_work(log_path, len(prefix), completed_end)
+            self.assertEqual(bounded["proofs"], 2)
+            self.assertEqual(bounded["pack_open_attempts"], 7)
+            # Cut after the first digit of the final `99` field. A regex may
+            # accept that `9` at EOF, but it is not a complete proof event.
+            self.assertIsNone(module.sealed_source_work(
+                log_path, len(prefix), log_path.stat().st_size - 2,
+            ))
             with log_path.open("ab") as stream:
                 stream.write(
                     b"INFO tracedecay::sealed_source_proof: event=sealed_source_proof "

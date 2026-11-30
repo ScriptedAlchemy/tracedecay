@@ -9,7 +9,8 @@ generation serves that exact symbol under the same generation identity.
 
 Run the workflow manually with two published beta release tags, a complete
 40-character corpus commit, and one through five repetitions. Both release
-binaries run sequentially on the same GitHub-hosted Linux runner. Their order
+binaries run sequentially on the same GitHub-hosted runner, independently on
+Linux x86-64 and macOS ARM64. Their order
 alternates between repetitions. Each sample uses a new profile and disposable
 clone; operating-system page caches are not flushed.
 
@@ -21,8 +22,8 @@ No binary is built by this observation workflow.
 
 ## Evidence
 
-The `incremental-index-benchmark` artifact contains one directory per release
-and repetition:
+Each platform's `incremental-index-benchmark-<target>` artifact contains one
+directory per release and repetition:
 
 - `samples.jsonl` retains individual calls and phase observations.
 - `summary.json` and `summary.md` summarize those observations.
@@ -36,14 +37,19 @@ search that verifies its symbol. Both lanes also report `sealed_source_work`:
 completed proofs, reused and hashed segments, authentication range reads and
 bytes, content-pack authentication bytes, and physical pack open attempts.
 Missing or incomplete telemetry is reported as unavailable, never zero.
+Each source-work row records byte offsets into `daemon.log`; its window ends
+at readiness before the RSS sampler stops. A window ending inside a log event
+is unavailable rather than accepting truncated counter fields.
 
 These byte counters measure authentication reads issued by completed proofs,
 not unique device I/O, total process I/O, extraction work, or total bytes written.
 Cold versus successor observations establish which source work is reused;
 same-corpus release comparisons measure the complete edit-to-serving journey.
 Report individual samples as well as medians, and preserve unavailable fields.
-The historical macOS incident is a separate observation; Linux results do not
-establish a macOS speedup or a Windows cache-reuse guarantee.
+The historical macOS incident is a separate observation. Compare releases only
+within a platform; the hosted macOS runner does not reproduce a managed
+machine's endpoint-security policy. These runs make no Windows cache-reuse
+guarantee.
 
 The harness keeps its existing readiness deadlines and source identity checks.
 The workflow makes no wall-time threshold into a correctness gate. Native

@@ -72,7 +72,9 @@ SOURCE_PROOF_FIELDS = (
 )
 
 
-def sealed_source_work(log_path: Path, start_offset: int) -> dict[str, int] | None:
+def sealed_source_work(
+    log_path: Path, start_offset: int, end_offset: int | None = None,
+) -> dict[str, int] | None:
     """Count authenticated source work from completed daemon proof events only.
 
     This deliberately reports unavailable, not zero, if the active binary
@@ -85,8 +87,17 @@ def sealed_source_work(log_path: Path, start_offset: int) -> dict[str, int] | No
     proofs = 0
     try:
         with log_path.open("rb") as stream:
+            length = stream.seek(0, os.SEEK_END)
+            end = length if end_offset is None else end_offset
+            if not 0 <= start_offset <= end <= length:
+                return None
             stream.seek(start_offset)
-            for line in stream:
+            while stream.tell() < end:
+                line = stream.readline(end - stream.tell())
+                # A boundary inside an event must not turn a partial numeric
+                # field into a complete observation through the regex's `$`.
+                if not line.endswith(b"\n"):
+                    return None
                 if b"tracedecay::sealed_source_proof" not in line or b"event=sealed_source_proof" not in line:
                     continue
                 counters = {}
@@ -462,6 +473,7 @@ class Run:
                 raise HarnessError(f"`tracedecay init` failed: {init.stderr[-2000:].decode(errors='replace')}")
             ready = self.wait_for_ready("index", None)
             ready_at = time.perf_counter()
+            proof_end = proof_log.stat().st_size
         finally:
             peak_rss_kb = rss_sampler.stop()
         if peak_rss_kb is None:
@@ -473,8 +485,9 @@ class Run:
         else:
             ready["peak_daemon_rss_kb"] = peak_rss_kb
             ready["peak_rss_source"] = "linux_proc" if LINUX else "macos_ps"
-        work = sealed_source_work(proof_log, proof_offset)
-        self.record("index", "sealed_source_work", **(work if work is not None else {
+        work = sealed_source_work(proof_log, proof_offset, proof_end)
+        self.record("index", "sealed_source_work", log_start_offset=proof_offset,
+                    log_end_offset=proof_end, **(work if work is not None else {
             "unavailable": "no complete sealed source proof telemetry in measured window"
         }))
         self.record("index", "init_request", wall_ms=init.wall_ms)
@@ -645,6 +658,7 @@ class Run:
                 lambda generation: self.edited_symbol_in_generation(symbol, generation),
             )
             ready_at = time.perf_counter()
+            proof_end = proof_log.stat().st_size
         finally:
             peak_rss_kb = rss_sampler.stop()
         if peak_rss_kb is None:
@@ -657,9 +671,10 @@ class Run:
             ready["peak_daemon_rss_kb"] = peak_rss_kb
             ready["peak_rss_source"] = "linux_proc" if LINUX else "macos_ps"
         self.generation = ready["generation_id"]
-        work = sealed_source_work(proof_log, proof_offset)
+        work = sealed_source_work(proof_log, proof_offset, proof_end)
         self.record(
             "edit_reconcile", "sealed_source_work",
+            log_start_offset=proof_offset, log_end_offset=proof_end,
             **(work if work is not None else {
                 "unavailable": "no complete sealed source proof telemetry in measured window"
             }),
