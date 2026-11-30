@@ -11,7 +11,7 @@ use std::os::unix::fs::MetadataExt;
 
 use sha2::{Digest, Sha256};
 use tracedecay_domain::{ObservationOrderingDomainV1, ObservationSourceCursorV1};
-#[cfg(test)]
+#[cfg(any(unix, test))]
 use tracedecay_private_fs::ChangeClockReading;
 use tracedecay_private_fs::RewriteWitness;
 
@@ -94,14 +94,21 @@ pub(in crate::runtime) struct JsonlNativeFileIdentity {
 }
 
 #[cfg(unix)]
+impl JsonlNativeFileIdentity {
+    fn from_metadata(metadata: &std::fs::Metadata) -> Self {
+        Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        }
+    }
+}
+
+#[cfg(unix)]
 pub(in crate::runtime) fn jsonl_native_file_identity(
     _file: &std::fs::File,
     metadata: &std::fs::Metadata,
 ) -> Option<JsonlNativeFileIdentity> {
-    Some(JsonlNativeFileIdentity {
-        device: metadata.dev(),
-        inode: metadata.ino(),
-    })
+    Some(JsonlNativeFileIdentity::from_metadata(metadata))
 }
 
 #[cfg(windows)]
@@ -490,7 +497,7 @@ fn remember_unchanged_generation_if_settled(
 /// A cache entry needs a change token whose equality proves the bytes
 /// unchanged; without a rewrite witness callers re-verify content instead.
 fn unchanged_generation_cache_key(
-    file: &std::fs::File,
+    native_identity: Option<JsonlNativeFileIdentity>,
     metadata: &std::fs::Metadata,
     change: JsonlFileChangeToken,
     previous: StoredCursor,
@@ -503,7 +510,7 @@ fn unchanged_generation_cache_key(
         return None;
     }
     Some(UnchangedGenerationCacheKey {
-        native_identity: jsonl_native_file_identity(file, metadata)?,
+        native_identity: native_identity?,
         size: metadata.len(),
         change: Some(change).filter(|change| change.witnesses_rewrites())?,
         position: previous.position,
@@ -1142,6 +1149,10 @@ fn try_stream_new_jsonl_raw_with_frame_limit(
     prefix_recovery: JsonlPrefixRecovery,
     max_frames: usize,
 ) -> TranscriptIngestResult<RawNewJsonl> {
+    #[cfg(unix)]
+    if let Some(proof) = cached_complete_jsonl_proof(path, prev, resume_state) {
+        return complete_cached_jsonl(path, proof);
+    }
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
         Err(error) => return Err(TranscriptIngestError::scan_io("open", path, error)),
@@ -1160,6 +1171,84 @@ fn try_stream_new_jsonl_raw_with_frame_limit(
         },
         || {},
     )
+}
+
+/// A settled EOF proof already authenticated this exact cursor and file's
+/// bytes. Unix can revalidate its identity and rewrite witness without opening
+/// the transcript again. Every miss keeps the opened, byte-verified path.
+#[cfg(unix)]
+fn cached_complete_jsonl_proof(
+    path: &Path,
+    previous: StoredCursor,
+    resume: Option<JsonlResumeState>,
+) -> Option<UnchangedGenerationProof> {
+    let resume = resume?;
+    if previous.position == 0 || previous.file_id != resume.generation {
+        return None;
+    }
+    let clock = ChangeClockReading::now();
+    let metadata = std::fs::metadata(path).ok()?;
+    if !metadata.is_file()
+        || metadata.len() != previous.position
+        || !RewriteWitness::NATIVE.stamp(&metadata, clock).is_settled()
+    {
+        return None;
+    }
+    let key = unchanged_generation_cache_key(
+        Some(JsonlNativeFileIdentity::from_metadata(&metadata)),
+        &metadata,
+        jsonl_file_change_token_under(&metadata, RewriteWitness::NATIVE),
+        previous,
+        resume,
+    )?;
+    cached_unchanged_generation(path, key)
+}
+
+#[cfg(unix)]
+fn complete_cached_jsonl(
+    path: &Path,
+    proof: UnchangedGenerationProof,
+) -> TranscriptIngestResult<RawNewJsonl> {
+    // A path may rotate or mutate while the proof cache is consulted. A
+    // second stat must still name the same settled file version; a cache
+    // hit never converts that race into a completed scan.
+    let current = std::fs::metadata(path)
+        .map_err(|error| TranscriptIngestError::scan_io("stat", path, error))?;
+    let key = proof.key;
+    if !current.is_file()
+        || JsonlNativeFileIdentity::from_metadata(&current) != key.native_identity
+        || current.len() != key.size
+        || jsonl_file_change_token_under(&current, RewriteWitness::NATIVE) != key.change
+    {
+        return Err(TranscriptIngestError::ScanGenerationChanged {
+            path: path.to_path_buf(),
+        });
+    }
+    let replacement_generation = key.generation != key.stable_file_identity;
+    Ok(RawNewJsonl {
+        first_frame_witness: proof.digest.first_frame_witness(),
+        frames: Vec::new(),
+        skipped: Vec::new(),
+        start_offset: key.position,
+        read_through: key.position,
+        file_identity: key.stable_file_identity,
+        new_cursor: StoredCursor {
+            position: key.position,
+            mtime: file_mtime_secs(&current),
+            file_id: key.generation,
+        },
+        replacement_generation,
+        deferred: None,
+        prefix_diverged: false,
+        io: JsonlIoAccounting {
+            change: if replacement_generation {
+                JsonlChangeKind::Rewritten
+            } else {
+                JsonlChangeKind::Unchanged
+            },
+            ..JsonlIoAccounting::default()
+        },
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -1228,7 +1317,13 @@ impl<'a> PreparedJsonlScan<'a> {
         let change = jsonl_file_change_token_under(&metadata, witness);
         let cached_proof = resume_state
             .and_then(|resume| {
-                unchanged_generation_cache_key(file.inner(), &metadata, change, previous, resume)
+                unchanged_generation_cache_key(
+                    jsonl_native_file_identity(file.inner(), &metadata),
+                    &metadata,
+                    change,
+                    previous,
+                    resume,
+                )
             })
             .filter(|key| jsonl_change_token_settled(key.change))
             .and_then(|key| cached_unchanged_generation(path, key));
@@ -1508,7 +1603,7 @@ impl<'a> PreparedJsonlScan<'a> {
                     fingerprint: digest.fingerprint(extent),
                 };
                 if let Some(key) = unchanged_generation_cache_key(
-                    self.file.inner(),
+                    jsonl_native_file_identity(self.file.inner(), &metadata),
                     &metadata,
                     jsonl_file_change_token_under(&metadata, self.generation.witness),
                     cursor,
@@ -1929,7 +2024,7 @@ impl<'a> RawJsonlBatchScanner<'a> {
             file_id: self.generation.file_id,
         };
         if let Some(key) = unchanged_generation_cache_key(
-            file.inner(),
+            jsonl_native_file_identity(file.inner(), &final_metadata),
             &final_metadata,
             final_change,
             cursor,
@@ -2564,6 +2659,157 @@ mod tests {
             "a memoized prefix must be invalidated by a same-size in-place rewrite"
         );
         assert_ne!(rescanned.new_cursor.file_id, checkpoint.generation);
+    }
+
+    #[cfg(unix)]
+    fn settled_complete_source(path: &Path) -> (RawNewJsonl, JsonlResumeState) {
+        std::fs::write(path, b"{\"v\":0}\n").unwrap();
+        assert!(spin_until_jsonl_change_settled(path));
+        let first = try_stream_new_jsonl_raw_strict_with_resume(
+            path,
+            StoredCursor::default(),
+            None,
+            MAX_JSONL_RECORD_BYTES,
+            None,
+        )
+        .unwrap();
+        let resume = JsonlResumeState {
+            generation: first.new_cursor.file_id,
+            file_identity: first.file_identity,
+            fingerprint: first.frames.last().unwrap().resume_fingerprint,
+        };
+        (first, resume)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cached_eof_requires_the_exact_complete_checkpoint_and_keeps_its_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let _hold = HoldUnchangedGenerationCache::enter(dir.path());
+        let path = dir.path().join("complete.jsonl");
+        let (first, resume) = settled_complete_source(&path);
+        let proof = cached_complete_jsonl_proof(&path, first.new_cursor, Some(resume)).unwrap();
+        let complete = complete_cached_jsonl(&path, proof).unwrap();
+        assert_eq!(complete.first_frame_witness, first.first_frame_witness);
+        assert_eq!(complete.new_cursor, first.new_cursor);
+        assert_eq!(complete.file_identity, first.file_identity);
+        assert_eq!(complete.start_offset, first.new_cursor.position);
+        assert_eq!(complete.read_through, first.new_cursor.position);
+        assert!(complete.frames.is_empty());
+        assert!(complete.skipped.is_empty());
+        assert_eq!(complete.deferred, None);
+        assert!(!complete.prefix_diverged);
+        assert!(!complete.replacement_generation);
+        assert_eq!(complete.io, JsonlIoAccounting::default());
+
+        for different in [
+            JsonlResumeState {
+                generation: resume.generation.wrapping_add(1),
+                ..resume
+            },
+            JsonlResumeState {
+                file_identity: resume.file_identity.wrapping_add(1),
+                ..resume
+            },
+            JsonlResumeState {
+                fingerprint: resume.fingerprint.wrapping_add(1),
+                ..resume
+            },
+        ] {
+            assert!(
+                cached_complete_jsonl_proof(&path, first.new_cursor, Some(different)).is_none()
+            );
+        }
+        let partial = StoredCursor {
+            position: first.new_cursor.position - 1,
+            ..first.new_cursor
+        };
+        assert!(cached_complete_jsonl_proof(&path, partial, Some(resume)).is_none());
+        assert!(cached_complete_jsonl_proof(&path, first.new_cursor, None).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cached_eof_proof_rejects_a_same_byte_path_replacement_before_completion() {
+        let dir = tempfile::tempdir().unwrap();
+        let _hold = HoldUnchangedGenerationCache::enter(dir.path());
+        let path = dir.path().join("rotating.jsonl");
+        let replacement = dir.path().join("replacement.jsonl");
+        let (first, resume) = settled_complete_source(&path);
+        let proof = cached_complete_jsonl_proof(&path, first.new_cursor, Some(resume)).unwrap();
+        let metadata = std::fs::metadata(&path).unwrap();
+        std::fs::write(&replacement, b"{\"v\":0}\n").unwrap();
+        filetime::set_file_mtime(
+            &replacement,
+            filetime::FileTime::from_last_modification_time(&metadata),
+        )
+        .unwrap();
+        assert!(
+            JsonlNativeFileIdentity::from_metadata(&metadata)
+                != JsonlNativeFileIdentity::from_metadata(
+                    &std::fs::metadata(&replacement).unwrap()
+                )
+        );
+        std::fs::rename(&replacement, &path).unwrap();
+        assert!(matches!(
+            complete_cached_jsonl(&path, proof),
+            Err(TranscriptIngestError::ScanGenerationChanged { .. })
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cached_eof_proof_rejects_a_restored_mtime_rewrite_before_completion() {
+        let dir = tempfile::tempdir().unwrap();
+        let _hold = HoldUnchangedGenerationCache::enter(dir.path());
+        let path = dir.path().join("rewritten.jsonl");
+        let (first, resume) = settled_complete_source(&path);
+        let proof = cached_complete_jsonl_proof(&path, first.new_cursor, Some(resume)).unwrap();
+        let before = std::fs::metadata(&path).unwrap();
+        std::fs::write(&path, b"{\"v\":1}\n").unwrap();
+        filetime::set_file_mtime(
+            &path,
+            filetime::FileTime::from_last_modification_time(&before),
+        )
+        .unwrap();
+        let after = std::fs::metadata(&path).unwrap();
+        assert_eq!(before.len(), after.len());
+        assert_eq!(before.modified().unwrap(), after.modified().unwrap());
+        assert!(
+            JsonlNativeFileIdentity::from_metadata(&before)
+                == JsonlNativeFileIdentity::from_metadata(&after)
+        );
+        assert!(matches!(
+            complete_cached_jsonl(&path, proof),
+            Err(TranscriptIngestError::ScanGenerationChanged { .. })
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_removed_cached_source_preserves_typed_io_failures() {
+        let dir = tempfile::tempdir().unwrap();
+        let _hold = HoldUnchangedGenerationCache::enter(dir.path());
+        let path = dir.path().join("removed.jsonl");
+        let (first, resume) = settled_complete_source(&path);
+        let proof = cached_complete_jsonl_proof(&path, first.new_cursor, Some(resume)).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(matches!(
+            complete_cached_jsonl(&path, proof),
+            Err(TranscriptIngestError::ScanIo { source, .. })
+                if source.kind() == std::io::ErrorKind::NotFound
+        ));
+        assert!(matches!(
+            try_stream_new_jsonl_raw_strict_with_resume(
+                &path,
+                first.new_cursor,
+                None,
+                MAX_JSONL_RECORD_BYTES,
+                Some(resume),
+            ),
+            Err(TranscriptIngestError::ScanIo { source, .. })
+                if source.kind() == std::io::ErrorKind::NotFound
+        ));
     }
 
     #[test]
