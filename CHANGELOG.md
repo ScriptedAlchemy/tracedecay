@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.116](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.115...v1.0.0-beta.116) (2026-11-30)
+
+
+### Bug Fixes
+
+* **graph:** require settled witnesses for retained segment proofs ([#5023](https://github.com/ScriptedAlchemy/tracedecay/issues/5023)) ([61dc428](https://github.com/ScriptedAlchemy/tracedecay/commit/61dc4284692159b8dd272cf4a1fa90ba089b5341))
+* **index:** retain one charge for shared publication metadata ([4af626c](https://github.com/ScriptedAlchemy/tracedecay/commit/4af626c997d09b8ce00de7b97ecfad9276045918))
+* **sdk:** refuse redirects beyond the admitted daemon endpoint ([#5020](https://github.com/ScriptedAlchemy/tracedecay/issues/5020)) ([d55be4f](https://github.com/ScriptedAlchemy/tracedecay/commit/d55be4f8a110cc38ab4aab4a0c55c17ecd69685e))
+* **sessions:** require current witnesses for source deduplication ([#5018](https://github.com/ScriptedAlchemy/tracedecay/issues/5018)) ([cf69a4f](https://github.com/ScriptedAlchemy/tracedecay/commit/cf69a4febb47914107beed10404024864d43915e))
+
+
+### Performance Improvements
+
+* **index:** reuse settled pack proofs across generations ([1a8ff5c](https://github.com/ScriptedAlchemy/tracedecay/commit/1a8ff5c01c5403578018a00ff728cb456d494333))
+* **index:** reuse settled pack proofs across generations ([7eb9eca](https://github.com/ScriptedAlchemy/tracedecay/commit/7eb9ecab372f0cf99bf6538bdb83d7d4187f6ec9))
+* **query:** bound large-document ngram deduplication ([fab2cde](https://github.com/ScriptedAlchemy/tracedecay/commit/fab2cde70a2a872321bfff146937aac78ca1ace2))
+* **retention:** read only the selected scope root per unit ([#5029](https://github.com/ScriptedAlchemy/tracedecay/issues/5029)) ([09ac846](https://github.com/ScriptedAlchemy/tracedecay/commit/09ac846165288a74cca0649371ad581682976c8a))
+* **retention:** reuse lock descriptors across contended waits ([#5019](https://github.com/ScriptedAlchemy/tracedecay/issues/5019)) ([05ba9a5](https://github.com/ScriptedAlchemy/tracedecay/commit/05ba9a559fec9160e7566d33dac0dc4b09be453a))
+* **workflow:** keep standalone reads off the writer lane ([#5032](https://github.com/ScriptedAlchemy/tracedecay/issues/5032)) ([ae5826c](https://github.com/ScriptedAlchemy/tracedecay/commit/ae5826c24032b360d0bffbd54ee46b8cccaf6928))
+* **workflow:** wait for durable writes after empty recovery sweeps ([#5021](https://github.com/ScriptedAlchemy/tracedecay/issues/5021)) ([b450f3b](https://github.com/ScriptedAlchemy/tracedecay/commit/b450f3b18658b91ba7e1e43864d0f0b373897deb))
+
 ## [1.0.0-beta.115](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.114...v1.0.0-beta.115) (2026-11-29)
 
 
