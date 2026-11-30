@@ -2686,15 +2686,19 @@ where
     J: Iterator<Item = (usize, &'a FileOccurrenceId)>,
     K: ExactSizeIterator<Item = (u32, u64)>,
 {
-    let snapshot_files = snapshot_files.collect::<Vec<_>>();
-    if file_segments.len() != snapshot_files.len() {
-        return Err(CodeIndexProductionErrorV1::Contract(
-            "sealed generation segment count does not match its snapshot".to_owned(),
-        ));
-    }
-    for ((file_key, segment_file), (snapshot_key, snapshot_file)) in
-        file_segments.zip(snapshot_files)
-    {
+    let mut file_segments = file_segments;
+    let mut snapshot_files = snapshot_files;
+    loop {
+        let ((file_key, segment_file), (snapshot_key, snapshot_file)) =
+            match (file_segments.next(), snapshot_files.next()) {
+                (Some(segment), Some(snapshot)) => (segment, snapshot),
+                (None, None) => break,
+                _ => {
+                    return Err(CodeIndexProductionErrorV1::Contract(
+                        "sealed generation segment count does not match its snapshot".to_owned(),
+                    ));
+                }
+            };
         let snapshot_key = u32::try_from(snapshot_key).map_err(|_| {
             CodeIndexProductionErrorV1::Contract(
                 "sealed generation file key exceeds u32".to_owned(),
@@ -2746,19 +2750,23 @@ where
 }
 
 /// File evidence segments are keyed by present snapshot files, at most one
-/// per file, in file key order.
+/// per file, in file key order. Both inputs have canonical increasing keys,
+/// so each snapshot entry is visited at most once without a lookup table.
 fn validate_file_evidence_layout<'a>(
     evidence: impl Iterator<Item = (u32, &'a FileOccurrenceId)>,
-    present_files: impl Iterator<Item = (usize, &'a FileOccurrenceId)>,
+    mut present_files: impl Iterator<Item = (usize, &'a FileOccurrenceId)>,
 ) -> Result<(), CodeIndexProductionErrorV1> {
-    let present = present_files.collect::<HashMap<_, _>>();
     let mut previous = None;
     for (file_key, occurrence) in evidence {
         let canonical = previous.is_none_or(|previous| previous < file_key)
             && usize::try_from(file_key)
                 .ok()
-                .and_then(|key| present.get(&key))
-                .is_some_and(|present| *present == occurrence);
+                .and_then(|key| {
+                    present_files
+                        .find(|(present_key, _)| *present_key >= key)
+                        .filter(|(present_key, _)| *present_key == key)
+                })
+                .is_some_and(|(_, present)| present == occurrence);
         if !canonical {
             return Err(CodeIndexProductionErrorV1::Contract(
                 "sealed file evidence is not canonically keyed".to_owned(),
@@ -2897,24 +2905,8 @@ pub(super) fn parse_partitioned_manifest_admitted(
         let _span = tracing::trace_span!("code_index.restore.manifest_payload_parse").entered();
         manifest_admission::decode(raw.generation.get(), initial, admit)
     }?;
-    // Validation borrows descriptors except for one snapshot-position Vec,
-    // one file-key table, or the sorted logical roster. These temporaries
-    // occupy disjoint phases, so admit their maximum beside the parsed owner.
-    let present = generation
-        .snapshot
-        .files
-        .iter()
-        .filter(|file| file.disposition == SnapshotFileDispositionV1::Present)
-        .count();
-    let positions = present
-        .max(4)
-        .saturating_mul(3)
-        .saturating_mul(size_of::<(usize, &FileOccurrenceId)>());
-    let table_capacity =
-        super::resident_bytes::hash_table_capacity::<(usize, &FileOccurrenceId)>(present)?;
-    let table =
-        super::resident_bytes::hash_table_bytes::<(usize, &FileOccurrenceId)>(table_capacity)
-            .saturating_mul(2);
+    // Canonical file keys let descriptor validation stream the snapshot.
+    // Only the sorted logical roster allocates beside the parsed owner.
     let roster = content_segment_identity_fields(
         &generation.file_segments,
         &generation.file_evidence,
@@ -2926,7 +2918,7 @@ pub(super) fn parse_partitioned_manifest_admitted(
             .saturating_add(size_of::<SealedGenerationSegmentIdentityV1>())
             .saturating_add(digest.as_str().len())
     });
-    admit(decoded_bytes.saturating_add(positions.max(table).max(roster)))?;
+    admit(decoded_bytes.saturating_add(roster))?;
     validate_partitioned_generation_layout(
         generation
             .file_segments
@@ -4630,6 +4622,7 @@ fn verify_content_pack(
 #[cfg(test)]
 mod tests {
     use serde_json::Value;
+    use std::cell::Cell;
 
     use super::*;
 
@@ -5237,6 +5230,22 @@ mod tests {
         )
         .expect("current paged descriptor is canonical");
 
+        validate_partitioned_generation_layout(
+            [(0, &first), (2, &second)].into_iter(),
+            [(0, &first), (2, &second)].into_iter(),
+            9,
+            valid_pages.into_iter(),
+        )
+        .expect("non-present snapshot entries leave valid gaps in file keys");
+
+        validate_partitioned_generation_layout(
+            [].into_iter(),
+            [].into_iter(),
+            9,
+            valid_pages.into_iter(),
+        )
+        .expect("an empty snapshot still authenticates its evidence pages");
+
         for (segments, snapshot, size, pages, expected) in [
             (
                 vec![(0, &first)],
@@ -5245,6 +5254,14 @@ mod tests {
                 vec![(0, 4)],
                 "segment count",
             ),
+            (
+                vec![(0, &first), (1, &second)],
+                vec![&first],
+                4,
+                vec![(0, 4)],
+                "segment count",
+            ),
+            (vec![], vec![&first], 4, vec![(0, 4)], "segment count"),
             (
                 vec![(0, &second), (1, &first)],
                 vec![&first, &second],
@@ -5303,6 +5320,75 @@ mod tests {
                 "expected {expected:?}, got {error}"
             );
         }
+    }
+
+    #[test]
+    fn ordered_manifest_checks_do_not_scan_unneeded_snapshot_entries() {
+        let files: Vec<_> = (0..4096)
+            .map(|key| FileOccurrenceId::new(format!("file.ordered.{key}")).unwrap())
+            .collect();
+        let foreign = FileOccurrenceId::new("file.ordered.foreign").unwrap();
+        let visited = Cell::new(0);
+        let segments = files.iter().enumerate().map(|(key, file)| {
+            (
+                u32::try_from(key).unwrap(),
+                if key == 0 { &foreign } else { file },
+            )
+        });
+        let snapshot = files.iter().enumerate().inspect(|_| {
+            visited.set(visited.get() + 1);
+        });
+        let error =
+            validate_partitioned_generation_layout(segments, snapshot, 4, [(0, 4)].into_iter())
+                .expect_err("a foreign occurrence must fail at its first descriptor");
+        assert!(error.to_string().contains("canonically keyed"));
+        assert_eq!(visited.get(), 1);
+
+        visited.set(0);
+        validate_file_evidence_layout(
+            [(2, &files[1]), (10, &files[5])].into_iter(),
+            files.iter().enumerate().map(|(key, file)| {
+                visited.set(visited.get() + 1);
+                (key * 2, file)
+            }),
+        )
+        .expect("sparse evidence may skip present and non-present file keys");
+        assert_eq!(visited.get(), 6);
+
+        visited.set(0);
+        validate_file_evidence_layout(
+            [].into_iter(),
+            files.iter().enumerate().inspect(|_| {
+                visited.set(visited.get() + 1);
+            }),
+        )
+        .expect("no file evidence needs no snapshot lookup");
+        assert_eq!(visited.get(), 0);
+    }
+
+    #[test]
+    fn sparse_file_evidence_refuses_missing_repeated_or_rebound_entries() {
+        let first = FileOccurrenceId::new("file.evidence.first").unwrap();
+        let second = FileOccurrenceId::new("file.evidence.second").unwrap();
+        let third = FileOccurrenceId::new("file.evidence.third").unwrap();
+        let present = [(0, &first), (2, &second), (4, &third)];
+        validate_file_evidence_layout([(0, &first), (4, &third)].into_iter(), present.into_iter())
+            .expect("evidence may omit an otherwise present file");
+        for evidence in [
+            vec![(1, &first)],
+            vec![(6, &third)],
+            vec![(2, &first)],
+            vec![(2, &second), (2, &second)],
+            vec![(4, &third), (0, &first)],
+        ] {
+            let error = validate_file_evidence_layout(evidence.into_iter(), present.into_iter())
+                .expect_err("evidence must name one ordered present occurrence per key");
+            assert!(error.to_string().contains("canonically keyed"), "{error}");
+        }
+        assert!(
+            validate_file_evidence_layout([(0, &first)].into_iter(), [].into_iter()).is_err(),
+            "an empty snapshot cannot authorize evidence"
+        );
     }
 
     /// The replaced `serde_json::Value` encoder. It survives only here, as the
