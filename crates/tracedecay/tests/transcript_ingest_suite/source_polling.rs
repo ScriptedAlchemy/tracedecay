@@ -192,12 +192,20 @@ async fn unchanged_cursor_ingest_avoids_source_opens_in_each_registered_scope() 
             .search_project_session_messages_for_test(
                 "cursor",
                 Some(project.to_string_lossy().as_ref()),
-                "polling initial marker",
+                "polling",
                 10,
             )
             .await
             .unwrap();
-        assert_eq!(messages.len(), 1);
+        let mut projected = messages
+            .iter()
+            .map(|hit| hit.message.text.as_str())
+            .collect::<Vec<_>>();
+        projected.sort_unstable();
+        assert_eq!(
+            projected,
+            ["polling initial marker", "polling response marker"]
+        );
     }
 }
 
