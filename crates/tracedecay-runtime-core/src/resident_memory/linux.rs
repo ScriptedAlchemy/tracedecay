@@ -174,8 +174,7 @@ mod tests {
     };
 
     const MIB: u64 = 1024 * 1024;
-    const STATUS: &str =
-        "VmRSS: 5120 kB\nRssAnon: 2048 kB\nRssShmem: 1024 kB\nVmSwap: 512 kB\n";
+    const STATUS: &str = "VmRSS: 5120 kB\nRssAnon: 2048 kB\nRssShmem: 1024 kB\nVmSwap: 512 kB\n";
 
     struct Fixture {
         _directory: TempDir,
@@ -425,7 +424,11 @@ mod tests {
                 .contains_key(&fixture.root.join("second/memory.current"))
         );
         assert_eq!(
-            memory.pressure().last_sample().unwrap().cgroup_headroom_bytes,
+            memory
+                .pressure()
+                .last_sample()
+                .unwrap()
+                .cgroup_headroom_bytes,
             Some(MIB)
         );
     }
@@ -467,7 +470,11 @@ mod tests {
             Err(ResidentMemoryAdmissionFailureV1::ObservedOverBudget { .. })
         ));
         assert_eq!(
-            memory.pressure().last_sample().unwrap().cgroup_headroom_bytes,
+            memory
+                .pressure()
+                .last_sample()
+                .unwrap()
+                .cgroup_headroom_bytes,
             Some(MIB)
         );
         let inputs = locked_inputs_v1(&inputs);
