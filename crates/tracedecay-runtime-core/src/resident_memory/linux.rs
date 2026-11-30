@@ -156,6 +156,7 @@ pub(super) fn sampled_process_resident_v1() -> Option<ProcessResidentSampleV1> {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write;
     use std::fs;
     use std::num::NonZeroU64;
     use std::path::{Path, PathBuf};
@@ -442,7 +443,7 @@ mod tests {
             if !relative.is_empty() {
                 relative.push('/');
             }
-            relative.push_str(&format!("level-{index}"));
+            write!(relative, "level-{index}").unwrap();
             fixture.group(&relative, 128 * MIB, 0, 0, 0);
         }
         fs::write(&fixture.membership, format!("0::/{relative}\n")).unwrap();
