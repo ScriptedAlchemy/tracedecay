@@ -975,14 +975,16 @@ mod tests {
         let (callback, syncs) = std::thread::scope(|scope| {
             // Scope ownership releases a held sync before automatic joins on panic.
             let barriers = tracedecay_private_fs::framed_log::sync_latency::hold(&root.0);
-            let acknowledging = scope.spawn(|| {
-                owner.acknowledge_many(&[staged.receipt_id, published.receipt_id])
-            });
+            let acknowledging =
+                scope.spawn(|| owner.acknowledge_many(&[staged.receipt_id, published.receipt_id]));
             // Start the callback at the actual barrier, after metadata and unlink
             // work, so unrelated scheduling cannot masquerade as a held fsync lock.
             let entered = !cfg!(unix) || barriers.wait_for_syncs(1, Duration::from_secs(2));
             let callback = (cfg!(unix) && entered).then(|| {
-                lock_until(&callback_lock, Instant::now() + crate::HOOK_SYNCHRONOUS_BUDGET)
+                lock_until(
+                    &callback_lock,
+                    Instant::now() + crate::HOOK_SYNCHRONOUS_BUDGET,
+                )
             });
             barriers.release();
             let acknowledged = acknowledging.join().unwrap();
@@ -993,7 +995,10 @@ mod tests {
             assert_eq!(acknowledged, Ok(2));
             // Windows has no directory barrier; admission follows acknowledgement.
             let callback = callback.unwrap_or_else(|| {
-                lock_until(&callback_lock, Instant::now() + crate::HOOK_SYNCHRONOUS_BUDGET)
+                lock_until(
+                    &callback_lock,
+                    Instant::now() + crate::HOOK_SYNCHRONOUS_BUDGET,
+                )
             });
             (callback, barriers.syncs())
         });
