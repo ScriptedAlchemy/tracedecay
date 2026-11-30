@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.121](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.120...v1.0.0-beta.121) (2026-11-30)
+
+
+### Performance Improvements
+
+* **sessions:** avoid reopening settled transcript polls ([#5044](https://github.com/ScriptedAlchemy/tracedecay/issues/5044)) ([800e5c7](https://github.com/ScriptedAlchemy/tracedecay/commit/800e5c769e955f1b1b0c115fb75b992fc477ada1))
+
 ## [1.0.0-beta.120](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.119...v1.0.0-beta.120) (2026-11-30)
 
 
