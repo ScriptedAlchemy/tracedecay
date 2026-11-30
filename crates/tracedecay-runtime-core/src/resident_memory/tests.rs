@@ -2154,7 +2154,11 @@ fn cgroup_headroom_bytes_refuse_growth_that_unreclaimable_bytes_would_admit() {
             format!("inactive_file {inactive_file}\n"),
         )
         .expect("stat");
-        let committed = super::cgroup_headroom_bytes_v1(&proc_self_cgroup, &cgroup_root);
+        let committed = super::cgroup_headroom_bytes_v1(
+            &proc_self_cgroup,
+            &cgroup_root,
+            &mut super::linux::KernelInputReadPassV1::default(),
+        );
         let sample = Arc::new(Mutex::new(super::ProcessResidentSampleV1 {
             resident_bytes: 10,
             unreclaimable_bytes: 10,
@@ -2214,12 +2218,20 @@ fn cgroup_headroom_respects_a_larger_but_fuller_ancestor() {
     fs::write(parent.join("memory.max"), (1000 * MIB).to_string()).unwrap();
     fs::write(parent.join("memory.current"), (990 * MIB).to_string()).unwrap();
     assert_eq!(
-        super::cgroup_headroom_bytes_v1(&membership, &root),
+        super::cgroup_headroom_bytes_v1(
+            &membership,
+            &root,
+            &mut super::linux::KernelInputReadPassV1::default(),
+        ),
         Some(10 * MIB)
     );
     fs::write(parent.join("memory.current"), (900 * MIB).to_string()).unwrap();
     assert_eq!(
-        super::cgroup_headroom_bytes_v1(&membership, &root),
+        super::cgroup_headroom_bytes_v1(
+            &membership,
+            &root,
+            &mut super::linux::KernelInputReadPassV1::default(),
+        ),
         Some(100 * MIB)
     );
 }
@@ -2369,7 +2381,11 @@ fn admission_counts_swapped_anonymous_pages() {
     fs::write(cgroup.join("memory.stat"), "inactive_file 0\n").expect("stat");
     fs::write(cgroup.join("memory.swap.current"), format!("{resident}\n")).expect("swap");
     assert_eq!(
-        super::cgroup_headroom_bytes_v1(&proc_self_cgroup, &cgroup_root),
+        super::cgroup_headroom_bytes_v1(
+            &proc_self_cgroup,
+            &cgroup_root,
+            &mut super::linux::KernelInputReadPassV1::default(),
+        ),
         Some(limit_bytes - 2 * resident),
         "the cgroup's swapped pages are committed to it"
     );
