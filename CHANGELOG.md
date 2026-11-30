@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.117](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.116...v1.0.0-beta.117) (2026-11-30)
+
+
+### Bug Fixes
+
+* **sessions:** retain OpenCode progress across quiet restarts ([#5035](https://github.com/ScriptedAlchemy/tracedecay/issues/5035)) ([1226897](https://github.com/ScriptedAlchemy/tracedecay/commit/12268975edd9e3edde889b82e09dc2061ff9fab6))
+
 ## [1.0.0-beta.116](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.115...v1.0.0-beta.116) (2026-11-30)
 
 
