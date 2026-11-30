@@ -1,7 +1,52 @@
+use std::sync::Once;
+
+use tracing_subscriber::filter::Targets;
+use tracing_subscriber::fmt::format::FmtSpan;
+use tracing_subscriber::layer::SubscriberExt;
+
 use crate::dashboard_api_support::*;
+
+fn trace_managed_skill_requests() {
+    static INITIALIZED: Once = Once::new();
+    INITIALIZED.call_once(|| {
+        let targets = Targets::new()
+            .with_target(
+                "tracedecay_dashboard_api::automation_skills_api",
+                tracing::Level::TRACE,
+            )
+            .with_target(
+                "tracedecay_dashboard_api::automation_run_service",
+                tracing::Level::TRACE,
+            )
+            .with_target(
+                "tracedecay::daemon::dashboard_automation",
+                tracing::Level::TRACE,
+            )
+            .with_target(
+                "tracedecay_automation_runtime::automation::managed_skills",
+                tracing::Level::TRACE,
+            )
+            .with_target(
+                "tracedecay_automation_runtime::automation::skill_usage",
+                tracing::Level::TRACE,
+            );
+        // One process-wide subscriber follows requests onto server and blocking
+        // workers. Libtest retains these phase timings when the journey fails.
+        let timings = tracing_subscriber::fmt::layer()
+            .with_ansi(false)
+            .with_test_writer()
+            .with_thread_ids(true)
+            .with_span_events(FmtSpan::NEW | FmtSpan::CLOSE);
+        tracing::subscriber::set_global_default(
+            tracing_subscriber::registry().with(targets).with(timings),
+        )
+        .expect("install managed-skill request timings");
+    });
+}
 
 #[test]
 fn managed_skills_are_dashboard_controllable_and_persistent() {
+    trace_managed_skill_requests();
     let runtime = create_runtime();
     runtime.block_on(async {
         let fixture = start_dashboard_fixture(false).await;
