@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.118](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.117...v1.0.0-beta.118) (2026-11-30)
+
+
+### Performance Improvements
+
+* **code-index:** compact packs by required bytes ([#5039](https://github.com/ScriptedAlchemy/tracedecay/issues/5039)) ([5e92448](https://github.com/ScriptedAlchemy/tracedecay/commit/5e92448e1abd2561b4ff71d7e8bbbaecbc78ba1c))
+
 ## [1.0.0-beta.117](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.116...v1.0.0-beta.117) (2026-11-30)
 
 
