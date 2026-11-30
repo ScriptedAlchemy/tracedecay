@@ -29,6 +29,7 @@ pub(super) async fn load_ledger(profile_root: &Path) -> Result<SkillUsageLedger>
         .map_err(|error| config_error(format!("skill usage load task failed: {error}")))?
 }
 
+#[tracing::instrument(name = "automation.skill_usage.update", level = "trace", skip_all)]
 pub(super) async fn update_record(
     profile_root: &Path,
     skill_id: &str,

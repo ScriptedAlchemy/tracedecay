@@ -28,7 +28,11 @@ pub fn standalone_dashboard_automation_writer() -> DashboardAutomationWriter {
     Arc::new(move |operation| {
         let writer = Arc::clone(&writer);
         Box::pin(async move {
-            let _guard = writer.lock().await;
+            let _guard = tracing::Instrument::instrument(
+                writer.lock(),
+                tracing::trace_span!("dashboard.automation.writer.admit"),
+            )
+            .await;
             operation().await
         })
     })
