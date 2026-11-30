@@ -960,36 +960,54 @@ mod tests {
         assert_eq!(writer.retain(&staged), Ok(HookDeliveryRetentionV1::Staged));
         drop((writer, owner));
 
-        // Each barrier outlasts a callback's whole lock-wait budget.
-        let slow_disk = tracedecay_private_fs::framed_log::sync_latency::inject(
-            &root.0,
-            2 * crate::HOOK_SYNCHRONOUS_BUDGET,
-        );
+        let adoption_syncs =
+            tracedecay_private_fs::framed_log::sync_latency::inject(&root.0, Duration::ZERO);
         let owner = HookDeliveryReceiptSpoolV1::open(&root.0, Duration::ZERO).unwrap();
         let mut pending = owner.pending(64).unwrap();
         pending.sort_by_key(|receipt| receipt.receipt_id);
         let mut expected = vec![staged.clone(), published.clone()];
         expected.sort_by_key(|receipt| receipt.receipt_id);
         assert_eq!(pending, expected);
-        assert_eq!(slow_disk.syncs(), 0, "adoption syncs under the lock");
+        assert_eq!(adoption_syncs.syncs(), 0, "adoption syncs under the lock");
+        drop(adoption_syncs);
 
-        let callback = std::thread::scope(|scope| {
-            let callback = scope.spawn(|| {
-                let lock = open_lock_file(&root.0, LOCK_FILE).unwrap();
-                lock_until(&lock, Instant::now() + crate::HOOK_SYNCHRONOUS_BUDGET)
+        let callback_lock = open_lock_file(&root.0, LOCK_FILE).unwrap();
+        let (callback, syncs) = std::thread::scope(|scope| {
+            // Scope ownership releases a held sync before automatic joins on panic.
+            let barriers = tracedecay_private_fs::framed_log::sync_latency::hold(&root.0);
+            let acknowledging =
+                scope.spawn(|| owner.acknowledge_many(&[staged.receipt_id, published.receipt_id]));
+            // Start the callback at the actual barrier, after metadata and unlink
+            // work, so unrelated scheduling cannot masquerade as a held fsync lock.
+            let entered = !cfg!(unix) || barriers.wait_for_syncs(1, Duration::from_secs(2));
+            let callback = (cfg!(unix) && entered).then(|| {
+                lock_until(
+                    &callback_lock,
+                    Instant::now() + crate::HOOK_SYNCHRONOUS_BUDGET,
+                )
             });
-            assert_eq!(
-                owner.acknowledge_many(&[staged.receipt_id, published.receipt_id]),
-                Ok(2)
+            barriers.release();
+            let acknowledged = acknowledging.join().unwrap();
+            assert!(
+                entered,
+                "acknowledgement never reached its directory sync: {acknowledged:?}"
             );
-            callback.join().unwrap()
+            assert_eq!(acknowledged, Ok(2));
+            // Windows has no directory barrier; admission follows acknowledgement.
+            let callback = callback.unwrap_or_else(|| {
+                lock_until(
+                    &callback_lock,
+                    Instant::now() + crate::HOOK_SYNCHRONOUS_BUDGET,
+                )
+            });
+            (callback, barriers.syncs())
         });
         assert!(
             callback.is_ok(),
-            "a callback waited out an acknowledgement barrier"
+            "a callback waited out an acknowledgement barrier: {callback:?}"
         );
         // Only unix fsyncs a directory; Windows has no directory barrier.
-        assert_eq!(slow_disk.syncs(), u64::from(cfg!(unix)));
+        assert_eq!(syncs, u64::from(cfg!(unix)));
     }
 
     fn retain(
