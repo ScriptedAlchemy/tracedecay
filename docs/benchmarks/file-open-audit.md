@@ -8,11 +8,17 @@ open the same packed file once per page. This audit observes real
 
 ## Recorded comparison
 
-The [2026-11-29 qualified comparison](file-open-audit-2026-11-29.md) completed
-every required scenario in both pinned releases. Total counted opens increased
-31.1%, although sealed source payload opens fell from 7,073 to 23. Issue #4533
-remains open for the remaining per-item metadata paths. The report and its
-committed data preserve the narrower gains, full counts, and completion receipts.
+The [2026-11-30 qualified comparison](file-open-audit-2026-11-30.md) completed
+every required scenario in beta104 and beta121. Counted daemon and CLI opens
+fell from 3,994,030 to 56,623 (98.6%); daemon opens fell from 3,976,117 to 38,479.
+The report preserves full phase/family counts and native completion receipts,
+explains the remaining Linux transcript identity opens, and separates the later
+transcript-health proof fix from the measured release binaries.
+
+The [2026-11-29 comparison](file-open-audit-2026-11-29.md) remains the historical
+beta104/beta115 result: packing reduced source-payload opens, but repeated
+process/cgroup metadata opens increased the total. The later comparison includes
+the retained-descriptor memory sampler that addresses that dominant cost.
 
 ## Run
 
@@ -86,11 +92,12 @@ make the audit incomplete.
 
 The helper never builds. Build Rust artifacts through Bazel separately, or use
 a checksum-verified release binary. The File-open audit workflow uses immutable
-beta104 and beta115 release archives on the same runner and the same committed
+beta104 and beta121 release archives on the same runner and the same committed
 corpus containing 324 Rust source files drawn from four production crate
 directories at
 `61dc4284692159b8dd272cf4a1fa90ba089b5341`. Beta104 precedes packed source
-storage; beta115 contains the shipped format-25 packed storage. This comparison
+storage; beta121 contains packed storage and the retained-descriptor Linux
+memory sampler. This comparison
 includes other intervening changes and must not be described as an isolated
 single-commit speedup or a measurement of an unbuilt later commit.
 
@@ -141,7 +148,7 @@ File families include source payloads, native sealed graph payloads and
 receipts, text artifacts, provider transcripts, SQLite databases and TEMP files,
 profile controls, source/Git inputs, and runtime metadata. Anonymous temporary
 opens that cannot be attributed to SQLite remain a separate family. Beta104's
-flat response-handle files have their own family. Beta115's response handles
+flat response-handle files have their own family. Beta121's response handles
 live in registered SQLite storage, so the public response phases identify
 their open cost across both layouts. A successful
 run with no SQLite TEMP opens records that workload's observed zero, not a
