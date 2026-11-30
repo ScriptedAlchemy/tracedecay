@@ -425,6 +425,67 @@ fn a_restarted_daemon_retires_the_previous_incarnations_records_after_a_quiet_we
     );
 }
 
+/// A restarted daemon can inherit an arbitrarily large ledger from a retired
+/// incarnation. Each commit must still retire at most one bounded batch, and
+/// later commits must drain the rest, so the retirement never monopolises the
+/// writer transaction that discovered it.
+#[test]
+fn a_retired_incarnation_backlog_drains_one_bounded_batch_per_commit() {
+    let week = prune::RETIRED_INCARNATION_QUIET_MICROS;
+    let batch = usize::try_from(prune::MAX_PRUNED_ROWS_PER_COMMIT).unwrap();
+    let seeded = 2 * batch + 3;
+    let start = 1_000_000;
+    let mut connection = Connection::open_in_memory().unwrap();
+    let transaction = connection.transaction().unwrap();
+    initialize_schema(&transaction).unwrap();
+    for index in 0..seeded {
+        let previous = at_authority(
+            &format!("operation.retired.{index}"),
+            &format!("key.retired.{index}"),
+            'a',
+            1,
+            7,
+        );
+        commit(&transaction, &admitted(previous, start));
+    }
+    let retired_left = |rows: &[(i64, i64)]| {
+        rows.iter()
+            .filter(|(incarnation, _)| *incarnation == 1)
+            .count()
+    };
+    let restarted = at_authority("operation.restart.0", "key.restart.0", 'a', 2, 7);
+    commit(&transaction, &admitted(restarted, start + week + 1));
+    assert_eq!(
+        retired_left(&idempotency_rows(&transaction)),
+        seeded - batch,
+        "one commit retires at most one bounded batch, never the whole backlog"
+    );
+
+    let next = at_authority("operation.restart.1", "key.restart.1", 'a', 2, 7);
+    commit(&transaction, &admitted(next, start + week + 2));
+    assert_eq!(
+        retired_left(&idempotency_rows(&transaction)),
+        seeded - 2 * batch,
+        "the next commit retires one more bounded batch"
+    );
+
+    let last = at_authority("operation.restart.2", "key.restart.2", 'a', 2, 7);
+    commit(&transaction, &admitted(last, start + week + 3));
+    let rows = idempotency_rows(&transaction);
+    assert_eq!(
+        retired_left(&rows),
+        0,
+        "later commits drain the remaining backlog"
+    );
+    assert_eq!(
+        rows.iter()
+            .filter(|(incarnation, _)| *incarnation == 2)
+            .count(),
+        3,
+        "the live incarnation keeps every one of its receipts"
+    );
+}
+
 /// A daemon that runs for longer than the retirement window keeps replaying
 /// its own receipts: age alone never retires the live incarnation's records.
 #[test]
