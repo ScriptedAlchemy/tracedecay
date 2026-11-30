@@ -93,13 +93,23 @@ WHERE (shard_json, incarnation, authority_epoch, idempotency_key) IN (
 /// neighbour's raw `committed_at_micros`, which the epoch rule above refuses
 /// to do for authority. Here a wrong value can only retire the receipts of a
 /// daemon generation that no longer owns the profile.
+///
+/// `CROSS JOIN` is the join order, not a cartesian product: SQLite does not
+/// reorder it, so `retired` stays the outer loop and every `record` lookup is
+/// a primary-key search on `(shard_json, incarnation)`. Left as a plain
+/// `JOIN`, the planner (without `ANALYZE` statistics) makes `record` the outer
+/// loop and probes the checkpoint table once per idempotency row of the shard,
+/// so this statement visited the whole shard ledger on every commit: about
+/// 150 ms and one million VDBE steps per commit on a 100,000-row ledger that
+/// had nothing left to retire. The prune runs inside each foreground commit,
+/// so that cost fell on every cursor advance and observation capture.
 const DELETE_RETIRED_INCARNATIONS: &str = r#"
 DELETE FROM td_runtime_writer_idempotency_v2
 WHERE (shard_json, incarnation, authority_epoch, idempotency_key) IN (
     SELECT record.shard_json, record.incarnation,
            record.authority_epoch, record.idempotency_key
     FROM td_runtime_writer_checkpoint_v1 AS retired
-    JOIN td_runtime_writer_idempotency_v2 AS record
+    CROSS JOIN td_runtime_writer_idempotency_v2 AS record
       ON record.shard_json = retired.shard_json
      AND record.incarnation = retired.incarnation
     WHERE retired.shard_json = ?1

@@ -1,3 +1,6 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use rusqlite::Connection;
 
 use super::*;
@@ -444,5 +447,85 @@ fn the_live_incarnation_keeps_replaying_its_own_receipts_past_the_window() {
             LedgerDisposition::Replay(found) if found == receipt
         ),
         "a two-week-old receipt of the live incarnation still replays"
+    );
+}
+
+/// The retired-incarnation prune runs inside every foreground commit, so its
+/// cost must follow the checkpoint table and never the size of the shard
+/// ledger. Left as a plain join, SQLite made the ledger the outer loop and
+/// visited every record of the shard on each commit, even with nothing left
+/// to retire. VDBE steps are counted so the bound does not depend on
+/// wall-clock speed.
+#[test]
+fn a_commit_with_nothing_to_retire_does_not_walk_the_shard_ledger() {
+    fn commit_steps_with_live_records(live_records: usize) -> usize {
+        let week = prune::RETIRED_INCARNATION_QUIET_MICROS;
+        let start = 1_000_000;
+        let mut connection = Connection::open_in_memory().unwrap();
+        let steps = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&steps);
+        connection
+            .progress_handler(
+                1,
+                Some(move || {
+                    observed.fetch_add(1, Ordering::Relaxed);
+                    false
+                }),
+            )
+            .unwrap();
+        let transaction = connection.transaction().unwrap();
+        initialize_schema(&transaction).unwrap();
+        // Incarnation 1 is past the quiet window and has no record left, so
+        // its checkpoint row keeps naming a candidate that finds nothing.
+        commit(
+            &transaction,
+            &admitted(at_authority("operation.old", "key.old", 'a', 1, 7), start),
+        );
+        commit(
+            &transaction,
+            &admitted(
+                at_authority("operation.new.0", "key.new.0", 'a', 2, 7),
+                start + week + 1,
+            ),
+        );
+        assert_eq!(idempotency_rows(&transaction), vec![(2, 7)]);
+        transaction
+            .execute(
+                "WITH RECURSIVE seeded(x) AS (
+                     SELECT 1 UNION ALL SELECT x + 1 FROM seeded WHERE x < ?1
+                 )
+                 INSERT INTO td_runtime_writer_idempotency_v2 (
+                     shard_json, incarnation, authority_epoch, idempotency_key,
+                     request_digest, operation_id, transaction_id, commit_sequence,
+                     durability_json, priority_json, opened_at_micros, committed_at_micros
+                 )
+                 SELECT shard_json, incarnation, authority_epoch, 'key.live.' || seeded.x,
+                        request_digest, operation_id, transaction_id,
+                        commit_sequence + seeded.x, durability_json, priority_json,
+                        opened_at_micros, committed_at_micros
+                 FROM td_runtime_writer_idempotency_v2, seeded
+                 WHERE idempotency_key = 'key.new.0'",
+                [i64::try_from(live_records.saturating_sub(1)).unwrap()],
+            )
+            .unwrap();
+
+        let before = steps.load(Ordering::Relaxed);
+        commit(
+            &transaction,
+            &admitted(
+                at_authority("operation.new.1", "key.new.1", 'a', 2, 7),
+                start + week + 2,
+            ),
+        );
+        let after = steps.load(Ordering::Relaxed);
+        transaction.rollback().unwrap();
+        after - before
+    }
+
+    let small = commit_steps_with_live_records(16);
+    let large = commit_steps_with_live_records(8_192);
+    assert!(
+        large <= small + 256,
+        "a commit's prune scaled with the live ledger: {small} VDBE steps at 16 records, {large} at 8192"
     );
 }
