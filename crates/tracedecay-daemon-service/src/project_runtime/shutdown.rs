@@ -109,7 +109,12 @@ impl ProjectRuntimeRegistryV1 {
         // retirement of roots already torn down.
         let mut lost_work = shut_down_advisory(&runtimes).await;
         lost_work.extend(shut_down_feedback(&runtimes).await);
-        lost_work.extend(shut_down_observability(&mut runtimes, None).await);
+        let observability = shut_down_observability(&mut runtimes, None).await;
+        let observability_joined = observability.is_ok();
+        match observability {
+            Ok(lost) => lost_work.extend(lost),
+            Err(error) => tracing::error!(%error, "retired observability owners did not join"),
+        }
         drop(shut_down_runtimes(runtimes));
         if !lost_work.is_empty() {
             tracing::warn!(
@@ -118,7 +123,7 @@ impl ProjectRuntimeRegistryV1 {
                 "retired project runtimes lost work while shutting down"
             );
         }
-        true
+        observability_joined
     }
 
     fn release_quiesced_roots(&self, roots: &BTreeSet<PathBuf>) {
@@ -339,11 +344,18 @@ impl ProjectRuntimeRegistryV1 {
         step("advisory_shut_down");
         lost_work.extend(shut_down_feedback(&runtimes).await);
         step("feedback_shut_down");
-        lost_work.extend(shut_down_observability(&mut runtimes, deadline).await);
+        let observability = shut_down_observability(&mut runtimes, deadline).await;
+        let observability_joined = observability.is_ok();
+        match observability {
+            Ok(lost) => lost_work.extend(lost),
+            Err(error) => tracing::error!(%error, "observability owners did not join"),
+        }
         step("observability_shut_down");
         release_drained_runtimes(shut_down_runtimes(runtimes));
         step("runtimes_release_detached");
-        if lost_work.is_empty() {
+        if !observability_joined {
+            ProjectRuntimesStop::DidNotStop
+        } else if lost_work.is_empty() {
             ProjectRuntimesStop::Stopped
         } else {
             ProjectRuntimesStop::StoppedWithLostWork(lost_work)
@@ -414,29 +426,75 @@ impl Drop for ProjectRuntimeRootQuiescenceV1 {
 async fn shut_down_observability(
     runtimes: &mut BTreeMap<PathBuf, ProjectRuntime>,
     deadline: Option<Instant>,
-) -> Vec<String> {
+) -> Result<Vec<String>, String> {
+    // Every store gets the same shutdown window. A blocked writer must not
+    // spend that window before another project's producer closes admission.
+    // Each task owns its Work and observability handles through retirement;
+    // dropping a caller's wait detaches the task without abandoning an
+    // InFlight store entry before its writer fence settles.
+    let drains = runtimes
+        .iter_mut()
+        .filter_map(|(project_root, runtime)| {
+            let work = runtime.work.clone();
+            let observability = runtime.observability.take();
+            if work.is_none() && observability.is_none() {
+                return None;
+            }
+            let drain = NativeTask::spawn(async move {
+                if let Some(work) = work.as_ref() {
+                    work.shut_down_background_recovery().await;
+                }
+                let observability = observability?;
+                let shutdown: Pin<
+                    Box<
+                        dyn Future<
+                                Output = Result<(), tracedecay_contracts::ApplicationContractError>,
+                            > + Send,
+                    >,
+                > = Box::pin(observability.shutdown_until(deadline));
+                shutdown.await.err().map(|error| error.to_string())
+            });
+            Some((project_root, drain))
+        })
+        .collect::<Vec<_>>();
     let mut lost_work = Vec::new();
-    for (project_root, runtime) in runtimes.iter_mut() {
-        if let Some(work) = runtime.work.as_ref() {
-            work.shut_down_background_recovery().await;
-        }
-        let Some(observability) = runtime.observability.take() else {
-            continue;
+    let mut join_failures = Vec::new();
+    for (project_root, drain) in drains {
+        let failure = match drain {
+            Ok(drain) => match drain.wait().await {
+                NativeTaskOutcome::Completed(failure) => failure,
+                NativeTaskOutcome::Cancelled => {
+                    join_failures.push(format!("{}: drain was cancelled", project_root.display()));
+                    None
+                }
+                NativeTaskOutcome::Panicked(error) => {
+                    join_failures.push(format!(
+                        "{}: drain panicked: {error}",
+                        project_root.display()
+                    ));
+                    None
+                }
+            },
+            Err(error) => {
+                join_failures.push(format!(
+                    "{}: drain could not start: {error}",
+                    project_root.display()
+                ));
+                None
+            }
         };
-        let shutdown: Pin<
-            Box<
-                dyn Future<Output = Result<(), tracedecay_contracts::ApplicationContractError>>
-                    + Send,
-            >,
-        > = Box::pin(observability.shutdown_until(deadline));
-        if let Err(error) = shutdown.await {
+        if let Some(error) = failure {
             lost_work.push(format!(
                 "{}: observability: {error}",
                 project_root.display()
             ));
         }
     }
-    lost_work
+    if join_failures.is_empty() {
+        Ok(lost_work)
+    } else {
+        Err(join_failures.join("; "))
+    }
 }
 
 /// Terminal teardown for a set of drained runtimes. Shared by full daemon

@@ -1085,6 +1085,79 @@ async fn daemon_shutdown_stays_clean_after_a_producer_write_missed_its_deadline(
 }
 
 #[tokio::test]
+async fn daemon_shutdown_drains_other_projects_while_one_writer_is_blocked() {
+    let (_first_project, first_id, first_database, _first_runtime) =
+        runtime("observability-shutdown-first").await;
+    let (_second_project, second_id, second_database, _second_runtime) =
+        runtime("observability-shutdown-second").await;
+    let service = DaemonInvocationService::default();
+    let first = service
+        .mount_observability_producer(
+            PathBuf::from("/project/a-blocked"),
+            first_database.clone(),
+            first_id.clone(),
+            digest('3'),
+            digest('4'),
+        )
+        .await
+        .expect("first producer");
+    let second = service
+        .mount_observability_producer(
+            PathBuf::from("/project/b-available"),
+            second_database,
+            second_id.clone(),
+            digest('3'),
+            digest('4'),
+        )
+        .await
+        .expect("second producer");
+    let blocker = first_database
+        .begin_write_transaction()
+        .await
+        .expect("hold the first registered writer");
+    first
+        .try_emit(envelope(&first_id, "shutdown:first-blocked"))
+        .expect("enqueue the blocked observation");
+    let shutdown = tokio::spawn(async move {
+        service
+            .expire_all(Some(std::time::Instant::now() + Duration::from_secs(30)))
+            .await
+    });
+
+    let independent = tokio::time::timeout(Duration::from_secs(10), async {
+        while !second.shutdown_settled() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    let first_still_blocked = !first.shutdown_settled();
+    // Release before asserting so even the serial implementation can join
+    // its retained shutdown task and leave no fixture writer running.
+    blocker.commit().await.expect("release the first writer");
+    let joined = shutdown.await.expect("daemon shutdown task");
+
+    assert!(
+        independent.is_ok(),
+        "a blocked project must not prevent another producer from settling"
+    );
+    assert!(
+        first_still_blocked,
+        "the first writer was held through the proof"
+    );
+    assert_eq!(
+        second
+            .try_emit(envelope(&second_id, "shutdown:second-closed"))
+            .unwrap_err(),
+        "observability_producer_closed"
+    );
+    assert_eq!(
+        joined.status,
+        tracedecay_daemon_service::shutdown::ShutdownStatus::Clean
+    );
+    assert!(first.shutdown_settled());
+}
+
+#[tokio::test]
 async fn concurrent_two_alias_release_keeps_the_store_retiring_until_drain_finishes() {
     let (_project, project_id, database, _runtime) =
         runtime("observability-retiring-two-aliases").await;
@@ -1356,7 +1429,10 @@ async fn dropped_last_alias_keeps_the_store_retiring_until_owners_release() {
         ..identity.clone()
     };
     let replacement_mount = store_mount(&replacement_identity);
-    registry.join_retirement_drains().await;
+    registry
+        .join_retirement_drains()
+        .await
+        .expect("retirement drains settle");
     let replacement = registry
         .acquire_or_start(&database, &replacement_mount, || {
             BoundedObservabilityProducerV1::start(database.clone(), replacement_identity.clone(), 1)
@@ -1391,7 +1467,10 @@ async fn joined_retirement_drains_settle_a_dropped_last_alias() {
         })
     };
     drop(mount_as("daemon:joined-drop").expect("registered observability producer"));
-    registry.join_retirement_drains().await;
+    registry
+        .join_retirement_drains()
+        .await
+        .expect("retirement drains settle");
 
     let replacement = mount_as("daemon:joined-drop-replacement")
         .expect("a joined drain vacated the store for a fresh owner");
@@ -1433,7 +1512,10 @@ async fn last_alias_dropped_off_tokio_drains_on_the_native_runtime() {
     .join()
     .expect("drop the last alias handle outside any tokio runtime");
 
-    registry.join_retirement_drains().await;
+    registry
+        .join_retirement_drains()
+        .await
+        .expect("retirement drains settle");
     let replacement_identity = ObservabilityProducerIdentityV1 {
         process_boot_id: "daemon:off-tokio-drop-replacement".to_owned(),
         ..identity.clone()
@@ -1547,7 +1629,7 @@ async fn registered_persistence_failure_releases_only_after_join_and_writer_fenc
 }
 
 #[tokio::test]
-async fn registered_blocked_writer_retries_settlement_only_on_mount_demand() {
+async fn registered_blocked_writer_retries_settlement_only_on_explicit_demand() {
     // The shutdown budget must outlast scheduling delays before the worker's
     // reply and the released writer's fence, so it keeps the production
     // value. Only the persistence deadline is short, so held writes fail fast.
@@ -1560,6 +1642,76 @@ async fn registered_blocked_writer_retries_settlement_only_on_mount_demand() {
         true,
     )
     .await;
+}
+
+#[tokio::test]
+async fn shutdown_join_settles_a_retired_writer_without_a_later_mount() {
+    let (_project, project_id, database, _runtime) =
+        runtime("observability-shutdown-join-fence").await;
+    let identity = ObservabilityProducerIdentityV1 {
+        authorized_scope_ref: project_id.as_str().to_owned(),
+        process_boot_id: "daemon:shutdown-join-fence".to_owned(),
+        producer_revision: "producer.v1".to_owned(),
+        configuration_revision: digest('e').as_str().to_owned(),
+        policy_revision: digest('f').as_str().to_owned(),
+    };
+    let producer = BoundedObservabilityProducerV1::start_with_deadlines(
+        database.clone(),
+        identity.clone(),
+        1,
+        ObservabilityProducerDeadlinesV1 {
+            persistence: Duration::from_millis(50),
+            ..ObservabilityProducerDeadlinesV1::default()
+        },
+    )
+    .expect("producer");
+    let registry = StoreObservabilityRegistryV1::default();
+    let registered = registry
+        .acquire_or_start(&database, &store_mount(&identity), || Ok(producer))
+        .expect("registered producer");
+    let retained = registered.producer();
+    let blocker = database
+        .begin_write_transaction()
+        .await
+        .expect("hold the registered writer");
+    retained
+        .try_emit(envelope(&project_id, "shutdown:join-blocked"))
+        .expect("enqueue the blocked observation");
+    let error = registered
+        .shutdown()
+        .await
+        .expect_err("the held writer cannot settle within the shutdown window");
+    assert!(
+        error
+            .to_string()
+            .contains("observability_persistence_deadline")
+    );
+    assert!(retained.shutdown_joined());
+    assert!(!retained.shutdown_settled());
+
+    blocker
+        .commit()
+        .await
+        .expect("release the registered writer");
+    registry
+        .join_retirement_drains()
+        .await
+        .expect("retirement drains settle");
+    assert!(
+        retained.shutdown_settled(),
+        "shutdown must request the retained writer fence without another mount"
+    );
+    let replacement_identity = ObservabilityProducerIdentityV1 {
+        process_boot_id: "daemon:shutdown-join-fence-replacement".to_owned(),
+        ..identity
+    };
+    let replacement = registry
+        .acquire_or_start(&database, &store_mount(&replacement_identity), || {
+            BoundedObservabilityProducerV1::start(database.clone(), replacement_identity, 1)
+                .map_err(StoreObservabilityMountErrorV1::Unavailable)
+        })
+        .expect("confirmed settlement releases the exact store entry");
+    replacement.shutdown().await.expect("replacement drains");
 }
 
 #[tokio::test]
@@ -1672,7 +1824,15 @@ async fn assert_blocked_writer_retirement(
         Err(StoreObservabilityMountErrorV1::Retiring)
     ));
     assert!(!start_called.load(Ordering::Acquire));
-    registry.join_retirement_drains().await;
+    let unsettled = registry
+        .join_retirement_drains()
+        .await
+        .expect_err("the held writer must keep retirement unresolved");
+    assert!(matches!(
+        unsettled,
+        tracedecay_contracts::ApplicationContractError::Domain(reason)
+            if reason == "observability_retirement_unsettled"
+    ));
     assert!(
         !retained.shutdown_settled(),
         "blocked recheck must not release ownership"
@@ -1709,7 +1869,10 @@ async fn assert_blocked_writer_retirement(
         retry,
         Err(StoreObservabilityMountErrorV1::Retiring)
     ));
-    registry.join_retirement_drains().await;
+    registry
+        .join_retirement_drains()
+        .await
+        .expect("retirement drains settle");
     assert!(retained.shutdown_settled());
     assert_eq!(
         retained

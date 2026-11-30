@@ -432,7 +432,7 @@ impl DaemonInvocationService {
         step("project_runtimes_shut_down");
         // A project open that lost its registration to this shutdown dropped
         // its observability owner, whose drain still holds the store lease.
-        self.store_observability.join_retirement_drains().await;
+        let observability_retirements = self.store_observability.join_retirement_drains().await;
         step("observability_retirements_joined");
         self.session_holder_databases.lock().await.clear();
         // This daemon owns its frontiers; an accepted producer may retain
@@ -449,12 +449,20 @@ impl DaemonInvocationService {
         if !work_attempts_clean {
             tracing::error!("active Work attempt process failed while shutdown joined it");
         }
+        let observability_retirements_clean = observability_retirements.is_ok();
+        if let Err(error) = observability_retirements {
+            tracing::error!(%error, "observability retirement did not settle during shutdown");
+        }
         let (project_runtimes_stopped, lost_work) = match project_runtimes {
             ProjectRuntimesStop::Stopped => (true, Vec::new()),
             ProjectRuntimesStop::StoppedWithLostWork(lost_work) => (true, lost_work),
             ProjectRuntimesStop::DidNotStop => (false, Vec::new()),
         };
-        let status = if project_runtimes_stopped && lease_shutdown_clean && work_attempts_clean {
+        let status = if project_runtimes_stopped
+            && lease_shutdown_clean
+            && work_attempts_clean
+            && observability_retirements_clean
+        {
             ShutdownStatus::Clean
         } else {
             ShutdownStatus::Failed("invocation runtime shutdown was incomplete".to_owned())
