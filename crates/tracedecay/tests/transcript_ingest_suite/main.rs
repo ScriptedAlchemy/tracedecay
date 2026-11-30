@@ -35,5 +35,7 @@ mod restart_atomicity;
 mod session_ingest;
 mod sessions_for_catch_up;
 mod source_identity;
+#[cfg(target_os = "linux")]
+mod source_polling;
 mod vibe;
 mod workflow_ingest;
