@@ -207,6 +207,51 @@ struct TranscriptProgressRead {
     prefix_bytes_hashed: u64,
 }
 
+/// Reuse only this store's already byte-verified verdict. Unix can compare the
+/// native identity and settled rewrite witness without opening the source. A
+/// second stat rejects replacement or mutation during the proof lookup; every
+/// miss still uses the opened, prefix-verifying path below.
+#[cfg(unix)]
+fn unchanged_transcript_progress(
+    path: &Path,
+    previous: &ProvenTranscriptProgress,
+    after_stat: impl FnOnce(),
+) -> std::io::Result<Option<TranscriptProgressRead>> {
+    if !previous.version.change.is_settled() {
+        return Ok(None);
+    }
+    let sampled_at = ChangeClockReading::now();
+    let version = |metadata: &std::fs::Metadata| TranscriptVersion {
+        native_identity: JsonlNativeFileIdentity::from_metadata(metadata),
+        size: metadata.len(),
+        change: RewriteWitness::native_path_stamp(path, metadata, sampled_at),
+    };
+    let stat = || match std::fs::metadata(path) {
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    };
+    let Some(metadata) = stat()? else {
+        return Ok(None);
+    };
+    if !metadata.is_file() || version(&metadata) != previous.version {
+        return Ok(None);
+    }
+    after_stat();
+    let Some(metadata) = stat()? else {
+        return Ok(None);
+    };
+    if !metadata.is_file() || version(&metadata) != previous.version {
+        return Ok(None);
+    }
+    Ok(Some(TranscriptProgressRead {
+        metadata,
+        progress: previous.progress,
+        proven: Some(previous.clone()),
+        prefix_bytes_hashed: 0,
+    }))
+}
+
 /// Resolves progress through the same committed prefix digest ingest resumes
 /// from. A physical replacement can retain its prefix, while an in-place rewrite
 /// can change it without changing the file identity or length.
@@ -223,6 +268,23 @@ fn transcript_progress(
         .flat_map(|source| source.file_bytes.iter())
         .collect::<Vec<_>>();
     cursors.sort_unstable_by_key(|cursor| std::cmp::Reverse(cursor.byte_offset()));
+    let checkpoints = cursors
+        .iter()
+        .filter_map(|cursor| {
+            cursor
+                .file_identity()
+                .and(cursor.resume_fingerprint())
+                .map(|fingerprint| (cursor.byte_offset(), fingerprint))
+        })
+        .collect::<Vec<_>>();
+    #[cfg(unix)]
+    if !cursors.is_empty()
+        && let Some(previous) = previous
+        && previous.checkpoints == checkpoints
+        && let Some(read) = unchanged_transcript_progress(path, previous, || {})?
+    {
+        return Ok(Some(read));
+    }
     let sampled_at = ChangeClockReading::now();
     let mut file = if cursors.is_empty() {
         None
@@ -260,15 +322,6 @@ fn transcript_progress(
             prefix_bytes_hashed: 0,
         }));
     };
-    let checkpoints = cursors
-        .iter()
-        .filter_map(|cursor| {
-            cursor
-                .file_identity()
-                .and(cursor.resume_fingerprint())
-                .map(|fingerprint| (cursor.byte_offset(), fingerprint))
-        })
-        .collect::<Vec<_>>();
     let version = jsonl_native_file_identity(file, &metadata)
         .map(|native_identity| TranscriptVersion {
             native_identity,
@@ -1687,6 +1740,8 @@ mod transcript_progress_tests {
     };
 
     use super::super::super::source::{jsonl_prefix_digest, spin_until_jsonl_change_settled};
+    #[cfg(unix)]
+    use super::unchanged_transcript_progress;
     use super::{
         AdmittedSource, SessionTranscriptProgressProofs, TranscriptProgress,
         TranscriptProgressMemo, transcript_progress,
@@ -1754,6 +1809,102 @@ mod transcript_progress_tests {
             .unwrap();
         assert_eq!(rewritten.progress, TranscriptProgress::Unadmitted);
         assert_eq!(rewritten.prefix_bytes_hashed, length);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn progress_proof_rechecks_changes_between_metadata_observations() {
+        #[derive(Clone, Copy, Debug)]
+        enum Change {
+            Rewrite,
+            Rotation,
+            Truncation,
+            Deletion,
+            Directory,
+        }
+
+        for change in [
+            Change::Rewrite,
+            Change::Rotation,
+            Change::Truncation,
+            Change::Deletion,
+            Change::Directory,
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("session.jsonl");
+            let bytes = b"first\nsecond\n";
+            std::fs::write(&path, bytes).unwrap();
+            let sources = [admitted_through(&path, bytes.len() as u64)];
+            assert!(spin_until_jsonl_change_settled(&path));
+            let previous = transcript_progress(&path, &sources, None)
+                .unwrap()
+                .unwrap()
+                .proven
+                .unwrap();
+            assert!(
+                unchanged_transcript_progress(&path, &previous, || {})
+                    .unwrap()
+                    .is_some()
+            );
+            let original = std::fs::metadata(&path).unwrap();
+            let observed = unchanged_transcript_progress(&path, &previous, || match change {
+                Change::Rewrite => {
+                    std::fs::write(&path, b"first\nSECOND\n").unwrap();
+                    filetime::set_file_mtime(
+                        &path,
+                        filetime::FileTime::from_last_modification_time(&original),
+                    )
+                    .unwrap();
+                }
+                Change::Rotation => {
+                    let replacement = directory.path().join("replacement.jsonl");
+                    std::fs::write(&replacement, bytes).unwrap();
+                    filetime::set_file_mtime(
+                        &replacement,
+                        filetime::FileTime::from_last_modification_time(&original),
+                    )
+                    .unwrap();
+                    std::fs::rename(replacement, &path).unwrap();
+                }
+                Change::Truncation => std::fs::write(&path, b"first\n").unwrap(),
+                Change::Deletion => std::fs::remove_file(&path).unwrap(),
+                Change::Directory => {
+                    std::fs::remove_file(&path).unwrap();
+                    std::fs::create_dir(&path).unwrap();
+                }
+            })
+            .unwrap();
+            assert!(observed.is_none(), "{change:?} must invalidate the proof");
+
+            let reread = transcript_progress(&path, &sources, Some(&previous));
+            match change {
+                Change::Rewrite => {
+                    let reread = reread.unwrap().unwrap();
+                    assert_eq!(reread.progress, TranscriptProgress::Unadmitted);
+                    assert_eq!(reread.prefix_bytes_hashed, bytes.len() as u64);
+                }
+                Change::Rotation => {
+                    let reread = reread.unwrap().unwrap();
+                    assert_eq!(
+                        reread.progress,
+                        TranscriptProgress::AdmittedThrough(bytes.len() as u64)
+                    );
+                    assert_eq!(reread.prefix_bytes_hashed, bytes.len() as u64);
+                }
+                Change::Truncation => {
+                    let reread = reread.unwrap().unwrap();
+                    assert_eq!(reread.progress, TranscriptProgress::Unadmitted);
+                    assert_eq!(reread.metadata.len(), 6);
+                }
+                Change::Deletion => assert!(reread.unwrap().is_none()),
+                Change::Directory => {
+                    let Err(error) = reread else {
+                        panic!("non-file transcript must be refused");
+                    };
+                    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+                }
+            }
+        }
     }
 
     #[test]

@@ -95,7 +95,7 @@ pub(in crate::runtime) struct JsonlNativeFileIdentity {
 
 #[cfg(unix)]
 impl JsonlNativeFileIdentity {
-    fn from_metadata(metadata: &std::fs::Metadata) -> Self {
+    pub(in crate::runtime) fn from_metadata(metadata: &std::fs::Metadata) -> Self {
         Self {
             device: metadata.dev(),
             inode: metadata.ino(),
