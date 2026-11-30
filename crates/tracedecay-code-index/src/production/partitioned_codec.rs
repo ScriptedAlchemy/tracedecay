@@ -349,9 +349,10 @@ impl SealedGenerationContentPackV1 {
 /// A successor inherits unchanged extents from its parent's packs, so a long
 /// run of small edits would otherwise grow the pack set without bound and
 /// every read pass would pay one endpoint-authorized open per pack. Once a
-/// successor would exceed this bound its finalizer folds the still-required
-/// extents from the lowest-digest inherited packs into the new pack. Every
-/// generation's pack count stays bounded independently of its edit history.
+/// successor would exceed this bound its finalizer folds the inherited packs
+/// with the fewest still-required bytes into the new pack, breaking ties by
+/// digest. Every generation's pack count stays bounded independently of its
+/// edit history.
 pub const MAX_SEALED_GENERATION_CONTENT_PACKS_V1: usize = 8;
 
 /// The complete logical content roster of one generation, partitioned across

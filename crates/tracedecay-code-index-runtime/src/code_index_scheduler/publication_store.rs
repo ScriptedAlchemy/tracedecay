@@ -1751,6 +1751,7 @@ impl CodeIndexPreparationPort for DaemonCodeIndexPreparationV1 {
         // inherited by reference. The new pack contains changed extents plus
         // still-required extents from any pack folded to enforce the bound.
         let mut inherited_packs: BTreeSet<usize> = BTreeSet::new();
+        let mut inherited_bytes = [0_u64; MAX_SEALED_GENERATION_CONTENT_PACKS_V1];
         let mut written: Vec<SealedGenerationSegmentIdentityV1> =
             Vec::with_capacity(identities.len());
         for identity in identities {
@@ -1773,25 +1774,36 @@ impl CodeIndexPreparationPort for DaemonCodeIndexPreparationV1 {
             match located {
                 Some(index) => {
                     inherited_packs.insert(index);
+                    inherited_bytes[index] = inherited_bytes[index]
+                        .checked_add(identity.size_bytes)
+                        .ok_or_else(|| {
+                            DaemonCodeIndexPublicationStoreV1::corruption(
+                                "inherited content byte count overflowed",
+                            )
+                        })?;
                 }
                 None => written.push(identity.clone()),
             }
         }
         // Keep the pack count bounded: a long run of small edits would
         // otherwise reference one more pack per edit and every read pass
-        // would pay one endpoint-authorized open per pack. Once the parent's
-        // packs plus this new one would exceed the bound, fold the parent's
-        // lowest-ordered packs into the new pack so the chain restarts here.
+        // would pay one endpoint-authorized open per pack. Fold the fewest
+        // still-required bytes: digest order alone can copy the large unchanged
+        // base while a small edit pack is eligible. Parent indexes break ties
+        // in canonical digest order without another scan of the extent roster.
         let overflow = inherited_packs
             .len()
             .saturating_add(1)
             .saturating_sub(MAX_SEALED_GENERATION_CONTENT_PACKS_V1);
-        for index in inherited_packs
-            .iter()
-            .copied()
-            .take(overflow)
-            .collect::<Vec<_>>()
-        {
+        let mut folded = [0_usize; MAX_SEALED_GENERATION_CONTENT_PACKS_V1];
+        if overflow > 0 {
+            for (slot, index) in folded.iter_mut().zip(&inherited_packs) {
+                *slot = *index;
+            }
+            folded[..inherited_packs.len()]
+                .sort_unstable_by_key(|index| (inherited_bytes[*index], *index));
+        }
+        for index in folded.into_iter().take(overflow) {
             inherited_packs.remove(&index);
             let parent = files
                 .parent
