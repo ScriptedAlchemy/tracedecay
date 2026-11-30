@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.119](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.118...v1.0.0-beta.119) (2026-11-30)
+
+
+### Performance Improvements
+
+* **code-index:** stream sealed manifest descriptor validation ([#5043](https://github.com/ScriptedAlchemy/tracedecay/issues/5043)) ([5da984a](https://github.com/ScriptedAlchemy/tracedecay/commit/5da984aeaf197f253f565622240de1cf78674e50))
+
 ## [1.0.0-beta.118](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.117...v1.0.0-beta.118) (2026-11-30)
 
 
