@@ -1,0 +1,113 @@
+{
+  "provenance": {
+    "release": "v1.0.0-beta.115",
+    "source_commit": "4fa3ebb56ef41c9a0309fe47afd6be4b51243af3",
+    "binary_sha256": "d03f3d8e8358a803db0179476df5ba244b531d816195be445b364d307f643b02",
+    "run_id": 46300698414,
+    "job_id": 141464669885,
+    "audit_commit": "f16076bc5fb7f847a9968c1de823af7aee0dc5cd",
+    "source": "worker.json last_readiness.graph_read; native operation completed, enclosing audit failed its alternate-shape validator"
+  },
+  "result": {
+    "contract": {
+      "schema_id": "schema.application.code-query.callees.result",
+      "schema_revision": 1
+    },
+    "cost": {
+      "adjacency_queries": 1,
+      "adjacency_rows": 0,
+      "bytes_hydrated": 650,
+      "catalog_symbols": 0,
+      "point_reads": {
+        "graph_sealed": 1,
+        "graph_staging": 0
+      },
+      "wall_micros": 166
+    },
+    "outcome": {
+      "outcome": "evidence",
+      "value": {
+        "authority": {
+          "authorized_scope_digest": "sha256:a529e80ec6960a9bd894595cb31b579ce4fe5636365d735e1cfa1d2643dae906",
+          "disclosure": "evidence",
+          "grant_digest": "sha256:abfa2ccbc441bfab6c5faca52a40fa0883f504e0ce72f1cab7f22afc7457d836",
+          "grant_id": "grant.daemon.callable-code.abfa2ccbc441bfab6c5faca52a40fa0883f504e0ce72f1cab7f22afc7457d836",
+          "grant_revision": 1,
+          "policy": {
+            "decision_id": "route.callable-code.binding.tracedecay-daemon.project-open",
+            "digest": "sha256:62f13bfb54c9b9092ca5d71cad067fd977a5572df6678ba8128c027dc5abe5ab",
+            "evaluator_revision": "project-source-access.v1",
+            "revision": 1
+          },
+          "revalidated_at": 1795981906123962
+        },
+        "contributions": [],
+        "coverage": {
+          "completeness": "complete",
+          "domains": [
+            {
+              "completeness": "complete",
+              "domain": "symbol"
+            }
+          ],
+          "eligible": 0,
+          "requested_domains": [
+            "symbol"
+          ],
+          "returned": 0,
+          "visited": 0
+        },
+        "evidence_authorities": [],
+        "execution": {
+          "budget": {
+            "bytes_consumed": 0,
+            "elapsed_micros": 166,
+            "units_consumed": 0
+          },
+          "cancellation": null,
+          "effective_deadline": {
+            "expires_at": 1795981916102626
+          },
+          "ended_at": 1795981906123962,
+          "started_at": 1795981906102688,
+          "termination": "completed"
+        },
+        "omissions": [],
+        "page": {
+          "cursor": null,
+          "expires_at": null,
+          "returned": 0,
+          "sort_contract_id": "sort.application.code-index.v1",
+          "sort_revision": 1,
+          "total": 0
+        },
+        "payload": {
+          "generation": "generation.v1.6072cde2.00000001.290992892f272644c9c6ca5dad3ee74aabf2476d8ecf5439b987dbb1123953ab",
+          "items": [],
+          "next_cursor": null,
+          "query_fallback": null,
+          "total": 0
+        },
+        "scores": [],
+        "temporal": {
+          "freshness": "current",
+          "requested_at": 1795981906123962,
+          "requested_mode": {
+            "kind": "current"
+          },
+          "resolved_at": 1795981906123962,
+          "source_generation": "generation.v1.6072cde2.00000001.290992892f272644c9c6ca5dad3ee74aabf2476d8ecf5439b987dbb1123953ab",
+          "watermark_digest": null
+        }
+      }
+    },
+    "request_id": "request.cli.2745bf28957e6d71c0062fe1dde1266e.0",
+    "scope": {
+      "project_id": "proj_6b6698995eb68416",
+      "reference": "refs/heads/main",
+      "repository_id": "repository.daemon.6579e47acac2ac9748d0f9a046374c334d34b653cd72badfd1ccd7748b7a682f",
+      "scope_digest": "sha256:a529e80ec6960a9bd894595cb31b579ce4fe5636365d735e1cfa1d2643dae906",
+      "worktree_id": "worktree.daemon.6b6698995eb6841617f4a4101634135c5995a5b18e1185e281ec93c276367e01"
+    }
+  }
+}
