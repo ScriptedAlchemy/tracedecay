@@ -1,11 +1,16 @@
 # File-open audit: beta104 and beta115, 2026-11-29
 
+This report preserves the earlier comparison. The
+[2026-11-30 beta104/beta121 comparison](file-open-audit-2026-11-30.md) records the
+subsequent memory-sampler improvement and the daemon-wide audit findings.
+
 **The complete comparison did not reduce total file opens.** Across the full
 scenario, beta115 made **4,091,141** counted daemon and CLI open attempts versus
 **3,121,561** for beta104, an increase of **31.1%**. All required operations
 completed successfully. Sealed source payload opens fell sharply, while process
 and cgroup metadata opens remained dominant. Issue
-[#4533](https://github.com/ScriptedAlchemy/tracedecay/issues/4533) remains open.
+[#4533](https://github.com/ScriptedAlchemy/tracedecay/issues/4533) remained open
+after this measurement.
 
 This is one instrumented comparison of two shipped releases with other changes
 between them. The counts are observations of the complete workload, including

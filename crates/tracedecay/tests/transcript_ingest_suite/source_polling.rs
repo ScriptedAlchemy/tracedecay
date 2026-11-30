@@ -14,6 +14,7 @@ use tracedecay_domain::{
 };
 use tracedecay_private_fs::{ChangeClockReading, RewriteWitness};
 use tracedecay_project::test_support::host_admission::HostAdmissionTestRuntimeV1;
+use tracedecay_sessions::admission::HostAdmissionScope;
 use tracedecay_sessions::runtime::hosts::cursor::{
     CursorTranscriptIngestStats, try_ingest_cursor_transcript_event_capped_with_admission,
 };
@@ -205,6 +206,63 @@ async fn unchanged_cursor_ingest_avoids_source_opens_in_each_registered_scope() 
         assert_eq!(
             projected,
             ["polling initial marker", "polling response marker"]
+        );
+    }
+}
+
+#[tokio::test]
+async fn unchanged_session_health_avoids_source_opens_in_each_registered_scope() {
+    let temporary = tempfile::tempdir().unwrap();
+    let transcript = temporary.path().join("session.jsonl");
+    fs::write(&transcript, INITIAL).unwrap();
+    settle_source(&transcript);
+    let mut opens = SourceOpenWatch::new(&transcript);
+
+    for label in ["health-first", "health-second"] {
+        let (runtime, project_id, project) = registered_scope(temporary.path(), label).await;
+        let event = event(&project, &transcript);
+        assert_eq!(
+            ingest(&runtime, &project_id, &event)
+                .await
+                .unwrap()
+                .observations_committed,
+            2
+        );
+        opens.drain_opens();
+        // Positive control: the observer must distinguish each repeated open
+        // from its intervening close, even with one unchanged inode.
+        for _ in 0..32 {
+            drop(File::open(&transcript).unwrap());
+        }
+        assert_eq!(opens.drain_opens(), 32);
+
+        let registered = runtime
+            .registered_database(HostAdmissionScope::Project)
+            .unwrap();
+        let cold = registered
+            .session_ingest_health_for_provider(Some("cursor"))
+            .await
+            .unwrap();
+        assert_eq!(cold.tracked_transcripts, 1);
+        assert_eq!((cold.pending_transcripts, cold.pending_bytes), (0, 0));
+        assert_eq!(
+            opens.drain_opens(),
+            1,
+            "each registered store must verify its own admitted prefix"
+        );
+        for _ in 0..32 {
+            assert_eq!(
+                registered
+                    .session_ingest_health_for_provider(Some("cursor"))
+                    .await
+                    .unwrap(),
+                cold
+            );
+        }
+        assert_eq!(
+            opens.drain_opens(),
+            0,
+            "unchanged health polls must reuse the store's byte-verified proof"
         );
     }
 }
