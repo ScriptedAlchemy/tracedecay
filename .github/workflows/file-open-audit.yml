@@ -1,0 +1,176 @@
+name: File-open audit
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compare-releases:
+    name: Compare native daemon file opens
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install syscall observer
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y strace
+      - name: Check accounting against actual syscalls
+        run: python3 scripts/test-audit-file-opens.py
+      - name: Prepare immutable binaries and the same production source corpus
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          import tarfile
+          import urllib.request
+
+          root = Path(os.environ["RUNNER_TEMP"]) / "file-open-audit"
+          root.mkdir()
+          releases = {
+              "before": {
+                  "tag": "v1.0.0-beta.104",
+                  "commit": "57dc1d3451de98312dd1cdcf5488e1ba00fa64fa",
+                  "archive": "tracedecay-beta-v1.0.0-beta.104-x86_64-linux.tar.gz",
+                  "sha256": "db7ffd72e02c51aa2966145a4c183429e02b0fd8f46d2f7a12de319a50c4ea0f",
+              },
+              "after": {
+                  "tag": "v1.0.0-beta.115",
+                  "commit": "4fa3ebb56ef41c9a0309fe47afd6be4b51243af3",
+                  "archive": "tracedecay-beta-v1.0.0-beta.115-x86_64-linux.tar.gz",
+                  "sha256": "0ea81d301f87b2cceb069410ffdc3d91eddde02aad45862f6ab796a7f19ee98d",
+              },
+          }
+          for label, release in releases.items():
+              archive = root / release["archive"]
+              url = "https://github.com/ScriptedAlchemy/tracedecay/releases/download/" + release["tag"] + "/" + release["archive"]
+              urllib.request.urlretrieve(url, archive)
+              with archive.open("rb") as handle:
+                  actual = hashlib.file_digest(handle, "sha256").hexdigest()
+              if actual != release["sha256"]:
+                  raise RuntimeError(f"{label} archive checksum mismatch: {actual}")
+              destination = root / label
+              destination.mkdir()
+              with tarfile.open(archive) as bundle:
+                  bundle.extractall(destination, filter="data")
+              binaries = [path for path in destination.rglob("tracedecay")
+                          if path.is_file() and os.access(path, os.X_OK)]
+              if len(binaries) != 1:
+                  raise RuntimeError(f"{label}: expected one executable, got {binaries}")
+              release["binary"] = str(binaries[0])
+          source = "61dc4284692159b8dd272cf4a1fa90ba089b5341"
+          corpus = root / "corpus"
+          corpus.mkdir()
+          paths = [
+              "crates/tracedecay-code-index",
+              "crates/tracedecay-code-index-runtime",
+              "crates/tracedecay-session-runtime",
+              "crates/tracedecay-maintenance",
+          ]
+          archive = root / "corpus.tar"
+          subprocess.run(["git", "fetch", "--no-tags", "--depth=1", "origin", source], check=True)
+          with archive.open("wb") as output:
+              subprocess.run(["git", "archive", source, *paths], stdout=output, check=True)
+          with tarfile.open(archive) as bundle:
+              bundle.extractall(corpus, filter="data")
+          git = ["git", "-C", str(corpus)]
+          subprocess.run([*git, "init", "-q", "--initial-branch=main"], check=True)
+          subprocess.run([*git, "add", "."], check=True)
+          environment = {**os.environ, "GIT_AUTHOR_DATE": "2026-11-29T13:25:00Z",
+                         "GIT_COMMITTER_DATE": "2026-11-29T13:25:00Z"}
+          subprocess.run([*git, "-c", "user.name=File Open Audit",
+                          "-c", "user.email=audit@example.invalid", "commit", "-qm", "production source corpus"],
+                         env=environment, check=True)
+          preflight = root / "preflight-corpus"
+          preflight.mkdir()
+          (preflight / "Cargo.toml").write_text(
+              '[package]\nname = "file-open-audit-preflight"\nversion = "0.0.0"\nedition = "2024"\n'
+              '[lib]\npath = "lib.rs"\n')
+          (preflight / "lib.rs").write_text(
+              '// The daemon serves tool calls through the code index and session sync.\n'
+              'pub fn CodeIndex() -> u64 {\n    let first = SessionSync();\n'
+              '    let second = SessionSync();\n    first + second\n}\n'
+              'pub fn SessionSync() -> u64 { 7 }\n'
+              'pub fn TraceDecay() -> u64 { CodeIndex() }\n')
+          preflight_git = ["git", "-C", str(preflight)]
+          subprocess.run([*preflight_git, "init", "-q", "--initial-branch=main"], check=True)
+          subprocess.run([*preflight_git, "add", "."], check=True)
+          subprocess.run([*preflight_git, "-c", "user.name=File Open Audit",
+                          "-c", "user.email=audit@example.invalid", "commit", "-qm",
+                          "native receipt preflight"], env=environment, check=True)
+          metadata = {"releases": releases, "corpus": str(corpus), "source_commit": source,
+                      "source_paths": paths, "rust_files": len(list(corpus.rglob("*.rs"))),
+                      "preflight_corpus": str(preflight), "preflight_rust_files": 1}
+          (root / "inputs.json").write_text(json.dumps(metadata, indent=2) + "\n")
+          print(json.dumps(metadata, indent=2))
+          PY
+      - name: Qualify native receipts, then observe both releases on this runner
+        timeout-minutes: 55
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+
+          root = Path(os.environ["RUNNER_TEMP"]) / "file-open-audit"
+          inputs = json.loads((root / "inputs.json").read_text())
+          for stage in ("preflight", "comparison"):
+              failures = []
+              for label, release in inputs["releases"].items():
+                  prefix = "result-preflight-" if stage == "preflight" else "result-"
+                  output = root / (prefix + label)
+                  target = inputs["preflight_corpus"] if stage == "preflight" else inputs["corpus"]
+                  command = [sys.executable, "scripts/audit-file-opens.py",
+                             "--bin", release["binary"], "--target-repo", target,
+                             "--out", str(output), "--samples", "1" if stage == "preflight" else "3",
+                             "--seed-symbol", "CodeIndex", "--seed-symbol", "SessionSync",
+                             "--maintenance-seconds", "0" if stage == "preflight" else "30",
+                             "--timeout", "1500"]
+                  result = subprocess.run(command, check=False)
+                  heading = "preflight " + label if stage == "preflight" else label
+                  print(f"=== {heading}: {release['tag']} ===", flush=True)
+                  report = output / "summary.md"
+                  if report.exists():
+                      print(report.read_text(), flush=True)
+                  worker = output / "worker.json"
+                  if worker.exists():
+                      print(worker.read_text(), flush=True)
+                  summary = output / "summary.json"
+                  if summary.exists():
+                      observed = json.loads(summary.read_text())
+                      print(json.dumps({"phase_validation_error": observed.get("phase_validation_error")}), flush=True)
+                  if result.returncode:
+                      failures.append(label)
+              # Every preflight uses its own private profile and clone. Both
+              # native contracts must qualify before the production corpus runs.
+              if failures:
+                  raise SystemExit(f"Incomplete file-open audit {stage}: " + ", ".join(failures))
+          PY
+      - name: Retain raw traces, operation receipts and summaries
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: daemon-file-open-audit
+          path: |
+            ${{ runner.temp }}/file-open-audit/inputs.json
+            ${{ runner.temp }}/file-open-audit/result-before
+            ${{ runner.temp }}/file-open-audit/result-after
+            ${{ runner.temp }}/file-open-audit/result-preflight-before
+            ${{ runner.temp }}/file-open-audit/result-preflight-after
+          if-no-files-found: error
+          retention-days: 14

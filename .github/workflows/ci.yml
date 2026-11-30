@@ -309,6 +309,9 @@ jobs:
       - name: Test the real-repository hot-path benchmark harness
         run: python3 scripts/test-bench-hot-paths.py
 
+      - name: Test file-open audit accounting
+        run: python3 scripts/test-audit-file-opens.py
+
       # Configure the output base and restore caches before the first Bazel
       # invocation so this job does not start two independent Bazel servers.
       - uses: ./.github/actions/setup-bazel
