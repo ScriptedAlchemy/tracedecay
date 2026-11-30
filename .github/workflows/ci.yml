@@ -672,7 +672,41 @@ jobs:
         run: bazel build --config=ci ${{ steps.targets.outputs.patterns }}
 
       - name: Build and test the selected targets
-        run: bazel test --config=ci ${{ steps.targets.outputs.patterns }}
+        env:
+          TEST_SHARD: ${{ matrix.shard }}
+        run: |
+          profile_status=0
+          if [[ "$TEST_SHARD" == fleet || "$TEST_SHARD" == root-a ]]; then
+            mkdir -p "$RUNNER_TEMP/code-index-profile"
+            scripts/require-exact-test.sh bazel test --config=ci \
+              --nocache_test_results --test_output=all --max_test_output_bytes=-1 \
+              --test_env=TRACEDECAY_SPAN_TIMINGS=1 \
+              --test_env=RUST_LOG=warn,tracedecay_code_index=trace,tracedecay_code_index_runtime=trace,tracedecay_query=trace,tracedecay::daemon::production_harness=trace \
+              --test_arg=context_lexical_anchor_eval_test::context_lexical_anchors_admit_every_exact_import_site \
+              --test_arg=--exact --test_arg=--nocapture \
+              //crates/tracedecay:mcp_suite || profile_status=$?
+            for diagnostic in test.log test.xml; do
+              if [[ -f "bazel-testlogs/crates/tracedecay/mcp_suite/$diagnostic" ]]; then
+                cp "bazel-testlogs/crates/tracedecay/mcp_suite/$diagnostic" \
+                  "$RUNNER_TEMP/code-index-profile/$diagnostic"
+              fi
+            done
+          fi
+          suite_status=0
+          bazel test --config=ci ${{ steps.targets.outputs.patterns }} || suite_status=$?
+          if [[ "$profile_status" != 0 ]]; then
+            exit "$profile_status"
+          fi
+          exit "$suite_status"
+
+      - name: Upload code-index phase measurements
+        if: always() && !cancelled() && (matrix.shard == 'fleet' || matrix.shard == 'root-a')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: code-index-phase-measurements-${{ matrix.shard }}
+          path: ${{ runner.temp }}/code-index-profile/
+          if-no-files-found: ignore
+          retention-days: 7
 
       # Preserve real daemon responses from the normal suite without binding
       # CI to individual test names. A test can emit a file before a later
