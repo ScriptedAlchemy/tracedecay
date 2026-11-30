@@ -604,7 +604,9 @@ impl CodeIndexPreparationPort for MemoryCodeIndexPreparationV1 {
                     inherited.insert(index);
                     inherited_bytes[index] = inherited_bytes[index]
                         .checked_add(identity.size_bytes)
-                        .ok_or_else(|| Self::unavailable("inherited content byte count overflowed"))?;
+                        .ok_or_else(|| {
+                            Self::unavailable("inherited content byte count overflowed")
+                        })?;
                 }
                 None => written.push(identity.clone()),
             }

@@ -2442,7 +2442,9 @@ fn mirror_compaction_generation(
         .prepare(&scope, expected.as_ref(), &operation)
         .expect("in-memory preparation");
     if let Some(parent) = parent {
-        preparation.bind_parent(&parent).expect("bind in-memory parent");
+        preparation
+            .bind_parent(&parent)
+            .expect("bind in-memory parent");
     }
     let publication = generation
         .stage_publication(&mut preparation, &operation)
@@ -2491,12 +2493,20 @@ fn finalize_minimum_copy_compaction(
     let roster = preparation
         .finalize_content_pack(required)
         .expect("compact through the production finalizer");
-    roster.validate(required).expect("complete exact logical roster");
+    roster
+        .validate(required)
+        .expect("complete exact logical roster");
     assert_eq!(roster.packs.len(), MAX_SEALED_GENERATION_CONTENT_PACKS_V1);
     for pack in &parent.packs {
-        let retained = roster.packs.iter().find(|current| current.digest == pack.digest);
+        let retained = roster
+            .packs
+            .iter()
+            .find(|current| current.digest == pack.digest);
         if &pack.digest == folded {
-            assert!(retained.is_none(), "the cheapest live extent must be folded");
+            assert!(
+                retained.is_none(),
+                "the cheapest live extent must be folded"
+            );
         } else {
             assert_eq!(
                 retained,
@@ -2510,7 +2520,11 @@ fn finalize_minimum_copy_compaction(
         .iter()
         .find(|pack| !parent.packs.iter().any(|prior| prior.digest == pack.digest))
         .expect("the successor writes a new content pack");
-    assert_eq!(written.extents.len(), 2, "copy only the live and changed extents");
+    assert_eq!(
+        written.extents.len(),
+        2,
+        "copy only the live and changed extents"
+    );
     assert_eq!(written.size_bytes, expected_bytes.len() as u64);
     assert_eq!(
         written.digest,
@@ -2526,7 +2540,10 @@ fn finalize_minimum_copy_compaction(
         &mut actual,
     )
     .expect("read the actual newly written physical pack");
-    assert_eq!(actual, expected_bytes, "compaction must preserve byte-exact extents");
+    assert_eq!(
+        actual, expected_bytes,
+        "compaction must preserve byte-exact extents"
+    );
     roster
 }
 
@@ -2579,9 +2596,9 @@ fn assert_compaction_copies_only_the_cheapest_live_extent(
         .iter()
         .enumerate()
         .flat_map(|(index, pack)| {
-            pack.extents.iter().filter(move |extent| {
-                index != folded_index || extent.digest == kept.digest
-            })
+            pack.extents
+                .iter()
+                .filter(move |extent| index != folded_index || extent.digest == kept.digest)
         })
         .map(|extent| SealedGenerationSegmentIdentityV1 {
             digest: extent.digest.clone(),
@@ -2608,7 +2625,9 @@ fn assert_compaction_copies_only_the_cheapest_live_extent(
         .expect("durable parent exists");
     let mut kept_bytes = Vec::new();
     {
-        let reader = durable_parent.begin_read_pass().expect("pin real parent packs");
+        let reader = durable_parent
+            .begin_read_pass()
+            .expect("pin real parent packs");
         parent
             .read(
                 SealedGenerationSegmentReadV1::Whole {
@@ -2636,7 +2655,11 @@ fn assert_compaction_copies_only_the_cheapest_live_extent(
         .begin_operation();
     let mut durable_preparation = scheduler
         .publication
-        .prepare(&scope, Some(&generation.manifest().generation_id), &operation)
+        .prepare(
+            &scope,
+            Some(&generation.manifest().generation_id),
+            &operation,
+        )
         .expect("prepare real durable successor");
     durable_preparation
         .bind_parent(&durable_parent)
@@ -2668,7 +2691,11 @@ fn assert_compaction_copies_only_the_cheapest_live_extent(
         .expect("load the in-memory parent")
         .expect("in-memory parent exists");
     let mut memory_preparation = memory
-        .prepare(&scope, Some(&generation.manifest().generation_id), &operation)
+        .prepare(
+            &scope,
+            Some(&generation.manifest().generation_id),
+            &operation,
+        )
         .expect("prepare real in-memory successor");
     memory_preparation
         .bind_parent(&memory_parent)
@@ -2693,8 +2720,12 @@ fn assert_compaction_copies_only_the_cheapest_live_extent(
             "in-memory assembly reads only the selected parent extent"
         );
     }
-    durable_preparation.abort().expect("discard the measured candidate");
-    memory_preparation.abort().expect("discard the in-memory candidate");
+    durable_preparation
+        .abort()
+        .expect("discard the measured candidate");
+    memory_preparation
+        .abort()
+        .expect("discard the in-memory candidate");
     assert_eq!(
         scheduler
             .publication
@@ -2706,7 +2737,11 @@ fn assert_compaction_copies_only_the_cheapest_live_extent(
         "a measured, aborted candidate cannot replace the active publication"
     );
     assert_eq!(
-        memory.load_active(&scope).unwrap().unwrap().manifest_bytes(),
+        memory
+            .load_active(&scope)
+            .unwrap()
+            .unwrap()
+            .manifest_bytes(),
         memory_parent.manifest_bytes()
     );
 }
@@ -2800,9 +2835,8 @@ fn bounded_pack_compaction_copies_live_bytes_and_reclaims_obsolete_extents() {
         .as_array()
         .expect("parent file segments")
     {
-        let digest =
-            ManifestDigest::new(segment["segment_digest"].as_str().expect("file digest"))
-                .expect("file digest identity");
+        let digest = ManifestDigest::new(segment["segment_digest"].as_str().expect("file digest"))
+            .expect("file digest identity");
         let size_bytes = segment["segment_size_bytes"].as_u64().expect("file size");
         let resolved = parent_layout
             .resolve(SealedGenerationSegmentReadV1::Whole {
@@ -2869,9 +2903,15 @@ fn bounded_pack_compaction_copies_live_bytes_and_reclaims_obsolete_extents() {
                 .any(|current| current.digest == pack.digest)
         })
         .collect::<Vec<_>>();
-    assert_eq!(folded.len(), 1, "the overflowing successor folds exactly one pack");
+    assert_eq!(
+        folded.len(),
+        1,
+        "the overflowing successor folds exactly one pack"
+    );
     let folded = folded[0];
-    let files = candidates.get(&folded.digest).expect("folded pack file roster");
+    let files = candidates
+        .get(&folded.digest)
+        .expect("folded pack file roster");
     let (deleted_path, deleted_digest, deleted_size) = &files[0];
     let (edited_path, edited_digest, edited_size) = &files[1];
     let (carried_path, carried_digest, carried_size) = &files[2];
