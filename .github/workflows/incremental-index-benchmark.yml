@@ -1,0 +1,183 @@
+name: Incremental index benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      baseline_release:
+        description: Published beta release used as the comparison
+        type: string
+        default: v1.0.0-beta.104
+      candidate_release:
+        description: Published beta release to measure
+        type: string
+        default: v1.0.0-beta.121
+      corpus_revision:
+        description: Exact commit of the complete TraceDecay source corpus
+        type: string
+        default: 0788d980a06b2ac8fcc2db2ea2a6fd71fadd41eb
+      repetitions:
+        description: Independent empty-profile runs per release (1 through 5)
+        type: choice
+        options: ["1", "2", "3", "4", "5"]
+        default: "3"
+  pull_request:
+    paths:
+      - .github/workflows/incremental-index-benchmark.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compare-releases:
+    name: Measure full-repository incremental indexing
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      BASELINE_RELEASE: ${{ inputs.baseline_release || 'v1.0.0-beta.104' }}
+      CANDIDATE_RELEASE: ${{ inputs.candidate_release || 'v1.0.0-beta.121' }}
+      CORPUS_REVISION: ${{ inputs.corpus_revision || '0788d980a06b2ac8fcc2db2ea2a6fd71fadd41eb' }}
+      REPETITIONS: ${{ inputs.repetitions || '3' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the native benchmark harness
+        run: python3 scripts/test-bench-hot-paths.py
+      - name: Prepare verified release binaries and the complete source corpus
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import platform
+          import re
+          import subprocess
+          import tarfile
+          import urllib.request
+
+          root = Path(os.environ["RUNNER_TEMP"]) / "incremental-index-benchmark"
+          root.mkdir()
+          revision = os.environ["CORPUS_REVISION"]
+          repetitions = int(os.environ["REPETITIONS"])
+          if not re.fullmatch(r"[0-9a-f]{40}", revision) or not 1 <= repetitions <= 5:
+              raise ValueError("require an exact corpus SHA and one through five repetitions")
+          releases = {}
+          for label, variable in (("baseline", "BASELINE_RELEASE"), ("candidate", "CANDIDATE_RELEASE")):
+              tag = os.environ[variable]
+              if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+", tag):
+                  raise ValueError("require a published beta release tag")
+              request = urllib.request.Request(
+                  "https://api.github.com/repos/ScriptedAlchemy/tracedecay/releases/tags/" + tag,
+                  headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                           "Accept": "application/vnd.github+json"},
+              )
+              with urllib.request.urlopen(request) as response:
+                  release = json.load(response)
+              asset_name = f"tracedecay-beta-{tag}-x86_64-linux.tar.gz"
+              matches = [asset for asset in release["assets"] if asset["name"] == asset_name]
+              if len(matches) != 1 or not re.fullmatch(r"sha256:[0-9a-f]{64}", matches[0].get("digest") or ""):
+                  raise RuntimeError(f"{tag}: missing unique Linux release asset with a published SHA-256")
+              asset = matches[0]
+              archive = root / asset_name
+              urllib.request.urlretrieve(asset["browser_download_url"], archive)
+              with archive.open("rb") as handle:
+                  archive_digest = hashlib.file_digest(handle, "sha256").hexdigest()
+              if "sha256:" + archive_digest != asset["digest"]:
+                  raise RuntimeError(f"{tag}: archive checksum mismatch")
+              destination = root / label
+              destination.mkdir()
+              with tarfile.open(archive) as bundle:
+                  bundle.extractall(destination, filter="data")
+              binaries = [path for path in destination.rglob("tracedecay")
+                          if path.is_file() and os.access(path, os.X_OK)]
+              if len(binaries) != 1:
+                  raise RuntimeError(f"{tag}: expected one executable")
+              binary = binaries[0]
+              with binary.open("rb") as handle:
+                  binary_digest = hashlib.file_digest(handle, "sha256").hexdigest()
+              version = subprocess.run([str(binary), "--version"], check=True,
+                                       capture_output=True, text=True).stdout.strip()
+              releases[label] = {"tag": tag, "target_commitish": release["target_commitish"],
+                                 "asset": asset_name, "archive_sha256": archive_digest,
+                                 "binary_sha256": binary_digest, "version": version,
+                                 "binary": str(binary)}
+              archive.unlink()
+          subprocess.run(["git", "fetch", "--no-tags", "--depth=1", "origin", revision], check=True)
+          corpus = root / "corpus"
+          subprocess.run(["git", "worktree", "add", "--detach", str(corpus), revision], check=True)
+          listing = subprocess.run(["git", "-C", str(corpus), "ls-files", "-z"],
+                                   capture_output=True, check=True).stdout
+          paths = [corpus / os.fsdecode(name) for name in listing.split(b"\0") if name]
+          metadata = {
+              "releases": releases, "corpus": str(corpus), "corpus_revision": revision,
+              "tracked_files": len(paths),
+              "regular_tracked_bytes": sum(path.stat().st_size for path in paths
+                                           if path.is_file() and not path.is_symlink()),
+              "repetitions": repetitions, "host": platform.platform(), "logical_cpus": os.cpu_count(),
+              "memory": Path("/proc/meminfo").read_text(),
+              "harness_sha256": hashlib.sha256(Path("scripts/bench-hot-paths.py").read_bytes()).hexdigest(),
+          }
+          (root / "inputs.json").write_text(json.dumps(metadata, indent=2) + "\n")
+          print(json.dumps(metadata, indent=2))
+          PY
+      - name: Measure isolated cold indexes and one-file semantic successors
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+
+          root = Path(os.environ["RUNNER_TEMP"]) / "incremental-index-benchmark"
+          inputs = json.loads((root / "inputs.json").read_text())
+          failures = []
+          for repetition in range(1, inputs["repetitions"] + 1):
+              # Both binaries run on this host. Alternate their order, and use
+              # a fresh private daemon, profile and clone for every sample.
+              labels = ("baseline", "candidate") if repetition % 2 else ("candidate", "baseline")
+              for label in labels:
+                  output = root / f"result-{label}-{repetition}"
+                  command = [sys.executable, "scripts/bench-hot-paths.py",
+                             "--bin", inputs["releases"][label]["binary"],
+                             "--target-repo", inputs["corpus"], "--samples", "1", "--out", str(output)]
+                  result = subprocess.run(command, check=False)
+                  if result.returncode:
+                      failures.append(f"{label}-{repetition}")
+          if failures:
+              raise SystemExit("Incomplete benchmark runs: " + ", ".join(failures))
+          PY
+      - name: Retain raw observations, daemon proof events and summaries
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: incremental-index-benchmark
+          path: |
+            ${{ runner.temp }}/incremental-index-benchmark/inputs.json
+            ${{ runner.temp }}/incremental-index-benchmark/result-*
+          if-no-files-found: error
+          retention-days: 14
+      - name: Remove the owned corpus and downloaded binaries
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          import shutil
+          import subprocess
+
+          root = Path(os.environ["RUNNER_TEMP"]) / "incremental-index-benchmark"
+          corpus = root / "corpus"
+          if corpus.exists():
+              subprocess.run(["git", "worktree", "remove", str(corpus)], check=True)
+          if root.exists():
+              shutil.rmtree(root)
+          PY

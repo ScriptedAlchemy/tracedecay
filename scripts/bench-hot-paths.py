@@ -451,13 +451,34 @@ class Run:
 
     def lane_index(self) -> None:
         log("index (init until a current generation serves a ready graph)")
+        proof_log = self.run_dir / "daemon.log"
+        proof_offset = proof_log.stat().st_size
         start = time.perf_counter()
-        init = self.client(["init"])
-        if not init.ok:
-            raise HarnessError(f"`tracedecay init` failed: {init.stderr[-2000:].decode(errors='replace')}")
-        ready = self.wait_for_ready("index", None)
+        rss_sampler = DaemonRssSampler(self.daemon_pid())
+        rss_sampler.start()
+        try:
+            init = self.client(["init"])
+            if not init.ok:
+                raise HarnessError(f"`tracedecay init` failed: {init.stderr[-2000:].decode(errors='replace')}")
+            ready = self.wait_for_ready("index", None)
+            ready_at = time.perf_counter()
+        finally:
+            peak_rss_kb = rss_sampler.stop()
+        if peak_rss_kb is None:
+            ready.pop("peak_daemon_rss_kb", None)
+            ready["unsupported"] = (
+                "daemon RSS sampling unavailable" if (LINUX or MACOS)
+                else "daemon RSS sampling unsupported on this platform"
+            )
+        else:
+            ready["peak_daemon_rss_kb"] = peak_rss_kb
+            ready["peak_rss_source"] = "linux_proc" if LINUX else "macos_ps"
+        work = sealed_source_work(proof_log, proof_offset)
+        self.record("index", "sealed_source_work", **(work if work is not None else {
+            "unavailable": "no complete sealed source proof telemetry in measured window"
+        }))
         self.record("index", "init_request", wall_ms=init.wall_ms)
-        self.record("index", "init_to_ready", **{**ready, "wall_ms": (time.perf_counter() - start) * 1000})
+        self.record("index", "init_to_ready", **{**ready, "wall_ms": (ready_at - start) * 1000})
         self.generation = ready["generation_id"]
 
     def resolve_node(self) -> tuple[str, str] | None:
@@ -801,8 +822,13 @@ def main() -> int:
         status = 2
     finally:
         run.stop_daemon()
-        run.rows.close()
-        shutil.rmtree(run_dir, ignore_errors=True)
+        try:
+            log_path = run_dir / "daemon.log"
+            if log_path.exists():
+                shutil.move(str(log_path), run.out / "daemon.log")
+        finally:
+            run.rows.close()
+            shutil.rmtree(run_dir, ignore_errors=True)
     summary, markdown = summarize(run.out / "samples.jsonl", meta)
     (run.out / "summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n")
     (run.out / "summary.md").write_text(markdown)

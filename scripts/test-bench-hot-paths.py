@@ -49,6 +49,7 @@ FAKE_TRACEDECAY = textwrap.dedent(
         server = socket.socket(socket.AF_UNIX)
         server.bind(argv[argv.index("--socket") + 1])
         server.listen()
+        print("benchmark fixture daemon ready", flush=True)
         dies_at = os.environ.get("FAKE_DAEMON_DIES_AT_GENERATION")
         while dies_at is None or load()["generation"] < int(dies_at):
             time.sleep(0.05)
@@ -186,6 +187,10 @@ class BenchHotPathsTests(unittest.TestCase):
         single = {(row["lane"], row["op"]): row for row in summary["single"]}
         self.assertEqual(single[("daemon_start", "first_status_answered")]["answer"], "project_not_enrolled")
         self.assertEqual(single[("index", "init_to_ready")]["generation_id"], "generation.1")
+        self.assertEqual(
+            single[("index", "sealed_source_work")]["unavailable"],
+            "no complete sealed source proof telemetry in measured window",
+        )
         self.assertEqual(single[("edit_reconcile", "edit_to_ready")]["generation_id"], "generation.2")
         self.assertEqual(single[("edit_reconcile", "edited_file")]["path"], "src/lib.rs")
         self.assertRegex(single[("edit_reconcile", "edited_file")]["symbol"],
@@ -206,8 +211,66 @@ class BenchHotPathsTests(unittest.TestCase):
         self.assertEqual(single[("request", "callers_node")]["seed_symbol"], "DaemonHandshake")
         self.assertEqual(single[("daemon", "alive_after_run")]["ok"], True)
         self.assertEqual(list(self.tmp.iterdir()), [])
+        self.assertIn("benchmark fixture daemon ready", (self.out / "daemon.log").read_text())
         self.assertEqual((self.repo / "src" / "lib.rs").read_text(), "pub fn answer() -> u32 { 42 }\n")
 
+
+    def test_index_observation_covers_init_and_excludes_earlier_proofs(self) -> None:
+        spec = importlib.util.spec_from_file_location("bench_hot_paths_index", BENCH)
+        self.assertIsNotNone(spec)
+        self.assertIsNotNone(spec.loader)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        try:
+            spec.loader.exec_module(module)
+            run = module.Run.__new__(module.Run)
+            run.run_dir = self.root / "run"
+            run.run_dir.mkdir()
+            proof_log = run.run_dir / "daemon.log"
+            event = ("tracedecay::sealed_source_proof: event=sealed_source_proof "
+                     "reused_segments=0 hashed_segments=2 range_reads=3 "
+                     "range_bytes=90 content_pack_bytes=70 pack_open_attempts=2\n")
+            proof_log.write_text(event)
+            run.daemon_pid = lambda: 123
+            sequence = []
+            rows = []
+            run.record = lambda lane, op, **fields: rows.append({"lane": lane, "op": op, **fields})
+
+            def initialize(argv):
+                self.assertEqual(argv, ["init"])
+                self.assertEqual(sequence, ["sampling"])
+                sequence.append("init")
+                with proof_log.open("a") as stream:
+                    stream.write(event)
+                return module.Call(True, b"", b"", 50, 1, 1)
+
+            def ready(lane, previous):
+                self.assertEqual((lane, previous), ("index", None))
+                sequence.append("ready")
+                return {"generation_id": "generation.1", "peak_daemon_rss_kb": 1}
+
+            run.client = initialize
+            run.wait_for_ready = ready
+            sampler = mock.Mock()
+            sampler.start.side_effect = lambda: sequence.append("sampling")
+            sampler.stop.side_effect = lambda: sequence.append("stopped") or 768
+            with mock.patch.object(module, "DaemonRssSampler", return_value=sampler):
+                run.lane_index()
+            self.assertEqual(sequence, ["sampling", "init", "ready", "stopped"])
+            observed = {row["op"]: row for row in rows}
+            self.assertEqual(observed["sealed_source_work"]["proofs"], 1)
+            self.assertEqual(observed["sealed_source_work"]["range_bytes"], 90)
+            self.assertEqual(observed["init_to_ready"]["peak_daemon_rss_kb"], 768)
+            self.assertEqual(run.generation, "generation.1")
+
+            sequence.clear()
+            run.client = lambda argv: module.Call(False, b"", b"refused", 1, 1, 1)
+            with mock.patch.object(module, "DaemonRssSampler", return_value=sampler):
+                with self.assertRaisesRegex(module.HarnessError, "init.*failed"):
+                    run.lane_index()
+            self.assertEqual(sequence, ["sampling", "stopped"])
+        finally:
+            sys.modules.pop(spec.name, None)
 
     def test_macos_rss_samples_the_real_process_reader_without_fabricated_peak(self) -> None:
         # The original 2.3-GB issue was observed on macOS, where /proc is absent.
@@ -687,6 +750,7 @@ class BenchHotPathsTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn("harness error: the daemon is not running", result.stderr)
         self.assertEqual(list(self.tmp.iterdir()), [])
+        self.assertIn("benchmark fixture daemon ready", (self.out / "daemon.log").read_text())
 
     def test_a_missing_binary_fails_preflight_without_output(self) -> None:
         self.binary.unlink()
