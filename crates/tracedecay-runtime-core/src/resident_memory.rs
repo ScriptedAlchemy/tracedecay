@@ -22,6 +22,8 @@ use tokio::sync::watch;
 use tracedecay_domain::process_heap::installed_process_allocator_release_v1;
 use tracedecay_domain::{CodeGenerationId, ProjectId, WorktreeId};
 
+#[cfg(target_os = "linux")]
+mod linux;
 mod owners;
 
 pub use owners::{
@@ -75,6 +77,13 @@ fn cgroup_v2_process_directory_v1(
     cgroup_root: &Path,
 ) -> Option<std::path::PathBuf> {
     let membership = std::fs::read_to_string(proc_self_cgroup).ok()?;
+    cgroup_v2_directory_from_membership_v1(&membership, cgroup_root)
+}
+
+fn cgroup_v2_directory_from_membership_v1(
+    membership: &str,
+    cgroup_root: &Path,
+) -> Option<std::path::PathBuf> {
     let relative = membership.lines().find_map(|line| {
         let mut fields = line.splitn(3, ':');
         let hierarchy = fields.next()?;
@@ -98,12 +107,16 @@ fn cgroup_v2_process_directory_v1(
 }
 
 fn finite_cgroup_memory_value_v1(path: &Path) -> Option<u64> {
-    let value = std::fs::read_to_string(path).ok()?;
+    cgroup_memory_value_v1(&std::fs::read_to_string(path).ok()?).flatten()
+}
+
+/// A valid unlimited control is distinct from a malformed or unavailable one.
+fn cgroup_memory_value_v1(value: &str) -> Option<Option<u64>> {
     let value = value.trim();
     if value == "max" {
-        return None;
+        return Some(None);
     }
-    value.parse::<u64>().ok().map(|value| value.max(1))
+    value.parse::<u64>().ok().map(|value| Some(value.max(1)))
 }
 
 /// The two cgroup-v2 memory controls on this process, walked to the mount root.
@@ -361,23 +374,32 @@ fn memory_stat_field_bytes(stat: &str, field: &str) -> Option<u64> {
 /// A larger ancestor can have less room than a smaller child because it also
 /// contains peers. Inactive file pages are reclaimable; swapped heap is not.
 #[cfg(target_os = "linux")]
-fn cgroup_headroom_bytes_v1(proc_self_cgroup: &Path, cgroup_root: &Path) -> Option<u64> {
-    let mut directory = cgroup_v2_process_directory_v1(proc_self_cgroup, cgroup_root)?;
+fn cgroup_headroom_bytes_v1(
+    proc_self_cgroup: &Path,
+    cgroup_root: &Path,
+    inputs: &mut linux::KernelInputReadPassV1,
+) -> Option<u64> {
+    let mut directory = inputs.read(proc_self_cgroup, |membership| {
+        cgroup_v2_directory_from_membership_v1(membership, cgroup_root)
+    })?;
     let mut headroom = None;
     loop {
-        if let Some(limit) = finite_cgroup_memory_value_v1(&directory.join("memory.max")) {
-            let current = std::fs::read_to_string(directory.join("memory.current"))
-                .ok()?
-                .trim()
-                .parse::<u64>()
-                .ok()?;
-            let inactive_file = std::fs::read_to_string(directory.join("memory.stat"))
-                .ok()
-                .and_then(|stat| memory_stat_field_bytes(&stat, "inactive_file"))
+        if let Some(limit) = inputs
+            .read(&directory.join("memory.max"), cgroup_memory_value_v1)
+            .flatten()
+        {
+            let current = inputs.read(&directory.join("memory.current"), |value| {
+                value.trim().parse::<u64>().ok()
+            })?;
+            let inactive_file = inputs
+                .read(&directory.join("memory.stat"), |stat| {
+                    memory_stat_field_bytes(stat, "inactive_file")
+                })
                 .unwrap_or(0);
-            let swapped = std::fs::read_to_string(directory.join("memory.swap.current"))
-                .ok()
-                .and_then(|value| value.trim().parse::<u64>().ok())
+            let swapped = inputs
+                .read(&directory.join("memory.swap.current"), |value| {
+                    value.trim().parse::<u64>().ok()
+                })
                 .unwrap_or(0);
             let committed = current
                 .saturating_sub(inactive_file)
@@ -419,12 +441,7 @@ fn cgroup_headroom_bytes_v1(proc_self_cgroup: &Path, cgroup_root: &Path) -> Opti
 pub fn sampled_process_resident_v1() -> Option<ProcessResidentSampleV1> {
     #[cfg(target_os = "linux")]
     {
-        let mut sample = process_resident_sample_from_status_v1(
-            &std::fs::read_to_string("/proc/self/status").ok()?,
-        )?;
-        sample.cgroup_headroom_bytes =
-            cgroup_headroom_bytes_v1(Path::new(PROC_SELF_CGROUP_V1), Path::new(CGROUP_V2_ROOT_V1));
-        Some(sample)
+        linux::sampled_process_resident_v1()
     }
     #[cfg(target_os = "windows")]
     {
