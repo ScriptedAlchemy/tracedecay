@@ -19,11 +19,11 @@ use crate::observation::{CaptureObservationRequest, ObservationCancellation};
 use crate::runtime::host_scan::{HOST_SCAN_WINDOW, HostScanBudget, HostScanEvidence};
 use crate::runtime::hosts::opencode_frontier::{
     GENERATION_KEY as OPENCODE_GENERATION_FRONTIER_KEY,
-    REWRITE_KEY as OPENCODE_REWRITE_FRONTIER_KEY, prepare_generation_rewrite,
-    read as read_frontier, write as write_frontier,
+    REWRITE_KEY as OPENCODE_REWRITE_FRONTIER_KEY, invalidate as invalidate_generation,
+    prepare_generation_rewrite, read as read_frontier, write as write_frontier,
 };
 use crate::runtime::ingest::quarantine::{SourceClaim, SourceSweep};
-use crate::runtime::shared::TranscriptScopeMatcher;
+use crate::runtime::shared::{ProjectMembership, TranscriptScopeMatcher};
 use crate::runtime::snapshot_observation::{
     MAX_SNAPSHOT_CAPTURE_UNIT_BYTES, SnapshotAdmissionBatch, SnapshotAdmissionRecord,
     SnapshotAdmissionRunner, SnapshotCaptureOutcome,
@@ -32,6 +32,9 @@ use crate::runtime::source::{
     HostProviderCoverage, TranscriptIngestError, TranscriptIngestResult, canonical_framed_sha256,
     content_hash64, persist_host_provider_coverage,
 };
+
+#[path = "opencode_scope.rs"]
+mod scope;
 
 const PROVIDER: &str = "opencode";
 const MAX_MESSAGES_PER_PASS: usize = 4_096;
@@ -59,6 +62,7 @@ enum OpenCodeSourceScope {
 pub(super) struct OpenCodeScanSource {
     pub(super) source_path: PathBuf,
     scope: OpenCodeSourceScope,
+    membership: Option<scope::MembershipSnapshot>,
 }
 
 #[derive(Clone, Debug)]
@@ -112,6 +116,7 @@ struct OpenCodeMaterializedPage {
     records: Vec<OpenCodeRecord>,
     input_bytes: u64,
     fully_processed: bool,
+    last_processed_rowid: Option<i64>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -244,6 +249,57 @@ impl OpenCodeSource {
 }
 
 impl OpenCodeScanSource {
+    fn settled_generation(&self, family: Option<u64>) -> Option<u64> {
+        let family = family?.to_le_bytes();
+        let membership = self.membership.as_ref()?;
+        let (kind, mut roots): (&[u8], Vec<&Path>) = match &self.scope {
+            OpenCodeSourceScope::Project(root) => (b"project", vec![root.as_path()]),
+            OpenCodeSourceScope::Profile(roots) => {
+                (b"profile", roots.iter().map(PathBuf::as_path).collect())
+            }
+        };
+        roots.sort_unstable();
+        roots.dedup();
+        let mut fields = vec![family.as_slice(), kind];
+        fields.extend(roots.iter().map(|root| root.as_os_str().as_encoded_bytes()));
+        for (directory, accepted) in membership.iter() {
+            fields.push(directory.as_bytes());
+            fields.push(if *accepted { b"1" } else { b"0" });
+        }
+        Some(
+            content_hash64(&canonical_framed_sha256(
+                b"tracedecay.opencode.settled-scope.v1",
+                &fields,
+            ))
+            .max(1),
+        )
+    }
+
+    pub(super) fn accepts_directory(
+        &self,
+        directory: &str,
+        matcher: &TranscriptScopeMatcher,
+        budget: &mut HostScanBudget,
+    ) -> bool {
+        if let Some(membership) = &self.membership {
+            if let Some(accepted) = membership.get(directory) {
+                // All pages consume one captured view. Re-resolving here
+                // could mix A -> B -> A topology with a certificate for A.
+                return *accepted;
+            }
+            // A new directory was not covered by the captured census.
+            budget.mark_unavailable();
+        }
+        match matcher.membership(Some(Path::new(directory))) {
+            ProjectMembership::Match => true,
+            ProjectMembership::NoMatch => false,
+            ProjectMembership::Unknown => {
+                budget.mark_unavailable();
+                false
+            }
+        }
+    }
+
     pub(super) fn scope_matcher(&self) -> TranscriptScopeMatcher {
         match &self.scope {
             OpenCodeSourceScope::Project(root) => TranscriptScopeMatcher::project(root),
@@ -324,11 +380,22 @@ pub(crate) async fn capture_opencode_observations_with_sweep(
             return Ok(outcome);
         }
     };
-    let scan_source = OpenCodeScanSource {
+    let mut scan_source = OpenCodeScanSource {
         source_path: source.database_path.clone(),
         scope: source.scope.clone(),
+        membership: None,
     };
-    drop(database.reader);
+    if database.settled_generation.is_some() {
+        scan_source.membership = scope::sample(
+            &scan_source,
+            Some(database.reader),
+            database.source_file_identity,
+            cancellation,
+        )
+        .await?;
+    } else {
+        drop(database.reader);
+    }
     let max_input_bytes = max_new_bytes
         .unwrap_or(MAX_SNAPSHOT_CAPTURE_UNIT_BYTES)
         .min(MAX_SNAPSHOT_CAPTURE_UNIT_BYTES);
@@ -339,11 +406,17 @@ pub(crate) async fn capture_opencode_observations_with_sweep(
         cancellation.clone(),
     );
     let mut runner = SnapshotAdmissionRunner::new(PROVIDER, max_new_bytes);
-    let current_generation = database.generation.generation_id();
+    // SourceSweep owns refusal diagnostics. Retain its unresolved evidence
+    // without also reporting valid native rows as malformed scan input.
+    let mut has_unresolved_refusal = false;
+    // Registered-root changes can make previously excluded records visible
+    // without changing the database. Bind the existing frontier to both.
+    let settled_generation = scan_source.settled_generation(database.settled_generation);
+    let current_generation = settled_generation.unwrap_or(0);
     let (mut generation_frontier, mut rewrite_frontier) = prepare_generation_rewrite(
         facade,
         &scope,
-        current_generation,
+        settled_generation,
         database.source_file_identity,
     )
     .await?;
@@ -401,8 +474,14 @@ pub(crate) async fn capture_opencode_observations_with_sweep(
             let previous_cursor = cursor;
             cursor = page.next;
             let mut page_fully_processed = returned_budget.checkpoint();
+            let mut partial_cursor = None;
             if let Some(materialized) = materialized {
                 page_fully_processed = materialized.fully_processed;
+                if !matches!(scan_kind, OpenCodeScanKind::Parts) {
+                    partial_cursor = materialized
+                        .last_processed_rowid
+                        .map(|after_rowid| OpenCodePageCursor { after_rowid });
+                }
                 let mut claims: HashMap<(String, String), SourceClaim> = HashMap::new();
                 let refusals = runner
                     .admit_batch_gated(
@@ -425,6 +504,7 @@ pub(crate) async fn capture_opencode_observations_with_sweep(
                                 &record.session_id,
                                 &[record.native_record_id.as_bytes()],
                             ) else {
+                                has_unresolved_refusal = true;
                                 return false;
                             };
                             claims.insert(
@@ -436,6 +516,7 @@ pub(crate) async fn capture_opencode_observations_with_sweep(
                     )
                     .await?;
                 for refusal in refusals {
+                    has_unresolved_refusal = true;
                     let key = (refusal.session_id, refusal.native_record_id);
                     let Some(claim) = claims.remove(&key) else {
                         return Err(refusal.error);
@@ -443,9 +524,29 @@ pub(crate) async fn capture_opencode_observations_with_sweep(
                     sweep.refused(claim, refusal.error)?;
                 }
             }
-            if page_fully_processed && cursor != previous_cursor {
+            let incomplete_records = returned_budget.evidence().non_durable_units > 0
+                || returned_budget.evidence().unavailable_units > 0
+                || has_unresolved_refusal;
+            if incomplete_records {
+                // A crash must not turn refused input into a clean generation.
+                invalidate_generation(facade, &scope, &mut generation_frontier, rewrite_frontier)
+                    .await?;
+            }
+            // A byte-limited message page can still durably retire its
+            // admitted prefix. Part scans use a different rowid index and
+            // retain their complete-page rule. Failed admission returns
+            // above before either frontier can advance.
+            let admitted_cursor = if page_fully_processed {
+                Some(cursor)
+            } else {
+                partial_cursor
+            };
+            if let Some(admitted_cursor) =
+                admitted_cursor.filter(|admitted| *admitted != previous_cursor)
+            {
                 durable_frontier = ParseOffset {
-                    byte_offset: u64::try_from(cursor.after_rowid).map_err(|_| invalid_frame())?,
+                    byte_offset: u64::try_from(admitted_cursor.after_rowid)
+                        .map_err(|_| invalid_frame())?,
                     mtime: durable_frontier.mtime.saturating_add(1),
                     file_id: database.source_file_identity,
                 };
@@ -465,9 +566,14 @@ pub(crate) async fn capture_opencode_observations_with_sweep(
                 && page.source_complete
                 && matches!(scan_kind, OpenCodeScanKind::Rewrite)
             {
-                if generation_frontier.byte_offset == current_generation {
+                if generation_frontier.byte_offset == current_generation || incomplete_records {
+                    // A completed pass over refused input keeps generation
+                    // zero, so it cannot certify a future quiet restart.
                     rewrite_frontier = ParseOffset {
                         byte_offset: u64::MAX,
+                        // SQLite encodes this sentinel as -1; a new revision
+                        // must supersede the last positive rowid.
+                        mtime: durable_frontier.mtime.saturating_add(1),
                         ..durable_frontier
                     };
                     write_frontier(
@@ -493,18 +599,20 @@ pub(crate) async fn capture_opencode_observations_with_sweep(
                         mtime: revision,
                         file_id: database.source_file_identity,
                     };
-                    write_frontier(
-                        facade,
-                        &scope,
-                        OPENCODE_GENERATION_FRONTIER_KEY,
-                        generation_frontier,
-                    )
-                    .await?;
+                    // Reset the scan before publishing its new generation;
+                    // interruption between the writes must remain resumable.
                     write_frontier(
                         facade,
                         &scope,
                         OPENCODE_REWRITE_FRONTIER_KEY,
                         rewrite_frontier,
+                    )
+                    .await?;
+                    write_frontier(
+                        facade,
+                        &scope,
+                        OPENCODE_GENERATION_FRONTIER_KEY,
+                        generation_frontier,
                     )
                     .await?;
                 }
@@ -520,7 +628,30 @@ pub(crate) async fn capture_opencode_observations_with_sweep(
             }
         }
     }
-    if scan_budget.evidence().is_deferred() {
+    if settled_generation.is_some() {
+        let mut revalidated = scan_source.clone();
+        revalidated.membership = match scope::sample(
+            &scan_source,
+            None,
+            database.source_file_identity,
+            cancellation,
+        )
+        .await
+        {
+            Ok(membership) => membership,
+            Err(error) => {
+                invalidate_generation(facade, &scope, &mut generation_frontier, rewrite_frontier)
+                    .await?;
+                return Err(error);
+            }
+        };
+        if revalidated.settled_generation(database.settled_generation) != settled_generation {
+            invalidate_generation(facade, &scope, &mut generation_frontier, rewrite_frontier)
+                .await?;
+            scan_budget.mark_unavailable();
+        }
+    }
+    if scan_budget.evidence().is_deferred() || rewrite_frontier.byte_offset != u64::MAX {
         runner.defer();
     }
     let evidence = scan_budget.evidence();
@@ -549,7 +680,10 @@ pub(crate) async fn capture_opencode_observations_with_sweep(
         .saturating_add(u64::from(
             outcome.deferred_by_byte_cap
                 || outcome.scan_cancelled
-                || outcome.scan_input_bound_reached,
+                || outcome.scan_input_bound_reached
+                // A permanent refusal keeps coverage partial, but does not
+                // schedule another pass over the same quarantined record.
+                || has_unresolved_refusal,
         ));
     if !outcome.scan_cancelled {
         persist_host_provider_coverage(
@@ -756,7 +890,7 @@ fn scan_message_reference_page(
             budget.mark_non_durable();
             continue;
         };
-        if !matcher.accepts(Some(Path::new(&directory))) {
+        if !source.accepts_directory(&directory, &matcher, &mut budget) {
             continue;
         }
         let Ok(message_bytes) = u64::try_from(message_bytes) else {
@@ -832,6 +966,7 @@ fn materialize_reference_page(
     let before = budget.consumed_input_bytes();
     let mut records = Vec::with_capacity(references.len());
     let mut fully_processed = true;
+    let mut last_processed_rowid = None;
     for reference in references {
         if !budget.checkpoint() {
             fully_processed = false;
@@ -843,6 +978,7 @@ fn materialize_reference_page(
         {
             let _ = budget.try_charge_input(reference.measured_bytes);
             budget.mark_non_durable();
+            last_processed_rowid = Some(reference.rowid);
             continue;
         }
         if !budget.try_charge_input(reference.measured_bytes) {
@@ -858,12 +994,14 @@ fn materialize_reference_page(
             Some(record) => records.push(record),
             None => budget.mark_non_durable(),
         }
+        last_processed_rowid = Some(reference.rowid);
     }
     Ok((
         OpenCodeMaterializedPage {
             records,
             input_bytes: budget.consumed_input_bytes().saturating_sub(before),
             fully_processed,
+            last_processed_rowid,
         },
         budget,
     ))

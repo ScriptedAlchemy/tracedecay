@@ -31,10 +31,10 @@ fn trace_managed_skill_requests() {
                 tracing::Level::TRACE,
             );
         // One process-wide subscriber follows requests onto server and blocking
-        // workers. Libtest retains these phase timings when the journey fails.
+        // workers. CI retains these timings for passing and failing journeys.
         let timings = tracing_subscriber::fmt::layer()
             .with_ansi(false)
-            .with_test_writer()
+            .with_writer(std::io::stderr)
             .with_thread_ids(true)
             .with_span_events(FmtSpan::NEW | FmtSpan::CLOSE);
         tracing::subscriber::set_global_default(

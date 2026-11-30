@@ -131,7 +131,7 @@ enum StoreObservabilityDrainV1 {
     /// The background drain was not admitted to the native runtime. The next
     /// mount attempt or store settlement retries it.
     Deferred,
-    /// All workers joined; a later mount may retry their writer fence once.
+    /// All workers joined; a mount or shutdown join may retry their writer fence once.
     AwaitingWriter,
 }
 
@@ -473,19 +473,46 @@ impl StoreObservabilityRegistryV1 {
         }
     }
 
-    /// Shutdown's join of every background retirement drain started so far.
+    /// Join admitted retirements, then drive one bounded settlement attempt
+    /// for owners left waiting on a writer. Shutdown has no later mount to
+    /// request that fence. A failed attempt retains the exact store owner.
     #[tracing::instrument(
         name = "daemon.service.project_runtime.observability_join_retirements",
         level = "trace",
         skip_all
     )]
-    pub async fn join_retirement_drains(&self) {
+    pub async fn join_retirement_drains(&self) -> Result<(), ApplicationContractError> {
         self.retirement_drains.close();
         self.retirement_drains.wait().await;
+        {
+            let mut entries = self
+                .lock_entries()
+                .map_err(|field| ApplicationContractError::Inconsistent { field })?;
+            for entry in entries.iter_mut() {
+                if let StoreObservabilityStateV1::Stopping { core, drain } = &mut entry.state {
+                    self.start_retirement_drain(Arc::clone(core), drain);
+                }
+            }
+        }
+        self.retirement_drains.wait().await;
+        let entries = self
+            .lock_entries()
+            .map_err(|field| ApplicationContractError::Inconsistent { field })?;
+        if entries.iter().any(|entry| {
+            matches!(
+                entry.state,
+                StoreObservabilityStateV1::Stopping { .. } | StoreObservabilityStateV1::Failed
+            )
+        }) {
+            return Err(ApplicationContractError::Domain(
+                "observability_retirement_unsettled".to_owned(),
+            ));
+        }
+        Ok(())
     }
 
-    /// Joined owners retain their exact store while a later mount may retry
-    /// writer settlement. Only its confirmed fence removes the owner; an
+    /// Joined owners retain their exact store while a mount or shutdown join
+    /// may retry writer settlement. Only its confirmed fence removes the owner; an
     /// unconfirmed worker or ancillary shutdown remains failed closed.
     ///
     /// Takes the retiring caller's core handle and drops it before the entry
@@ -798,5 +825,27 @@ impl Drop for RegisteredObservabilityProducerV1 {
         {
             tracing::warn!(%error, "observability alias release was incomplete");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn shutdown_join_reports_a_poisoned_store_registry() {
+        let registry = StoreObservabilityRegistryV1::default();
+        let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _entries = registry.entries.lock().expect("unpoisoned registry");
+            panic!("interrupt registry mutation");
+        }));
+        assert!(poisoned.is_err());
+
+        assert!(matches!(
+            registry.join_retirement_drains().await,
+            Err(ApplicationContractError::Inconsistent {
+                field: "store_observability_registry_lock_poisoned"
+            })
+        ));
     }
 }

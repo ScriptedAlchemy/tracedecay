@@ -35,6 +35,9 @@
 #[path = "support/session_store_read_cost.rs"]
 pub mod support;
 
+#[path = "support/session_mixed_history_restart.rs"]
+mod mixed_restart;
+
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};

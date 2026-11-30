@@ -677,15 +677,18 @@ jobs:
       # Preserve real daemon responses from the normal suite without binding
       # CI to individual test names. A test can emit a file before a later
       # assertion fails: verify its nonzero passing result before importing
-      # any captured response into the checked-in frontend fixtures.
+      # any captured response into the checked-in frontend fixtures. Dashboard
+      # request timings also provide successful baselines for latency failures.
       - name: Upload runtime contract fixture diagnostics
         if: >-
           always() && !cancelled()
-          && (matrix.shard == 'root-b' || matrix.shard == 'fleet')
+          && (matrix.shard == 'root-a' || matrix.shard == 'root-b' || matrix.shard == 'fleet')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: runtime-contract-fixtures-${{ runner.os }}-${{ matrix.shard }}
           path: |
+            bazel-testlogs/crates/tracedecay/dashboard_api_test/test.log
+            bazel-testlogs/crates/tracedecay/dashboard_api_test/test.xml
             bazel-testlogs/crates/tracedecay/runtime_acceptance_suite/test.log
             bazel-testlogs/crates/tracedecay/runtime_acceptance_suite/test.xml
             bazel-testlogs/crates/tracedecay/runtime_acceptance_suite/test.outputs/**

@@ -729,7 +729,8 @@ impl<'a> HostAdmissionFacade<'a> {
     #[tracing::instrument(
         name = "usecases.admission.capture_observation",
         level = "trace",
-        skip_all
+        skip_all,
+        fields(provider = request.provider(), records = 1_u64)
     )]
     pub async fn capture_observation(
         &self,
@@ -769,7 +770,11 @@ impl<'a> HostAdmissionFacade<'a> {
     #[tracing::instrument(
         name = "usecases.admission.capture_observations",
         level = "trace",
-        skip_all
+        skip_all,
+        fields(
+            provider = requests.first().map(|request| request.provider()).unwrap_or("none"),
+            records = requests.len()
+        )
     )]
     pub async fn capture_observations(
         &self,
