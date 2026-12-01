@@ -1,3 +1,6 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use rusqlite::Connection;
 
 use super::*;
@@ -422,6 +425,67 @@ fn a_restarted_daemon_retires_the_previous_incarnations_records_after_a_quiet_we
     );
 }
 
+/// A restarted daemon can inherit an arbitrarily large ledger from a retired
+/// incarnation. Each commit must still retire at most one bounded batch, and
+/// later commits must drain the rest, so the retirement never monopolises the
+/// writer transaction that discovered it.
+#[test]
+fn a_retired_incarnation_backlog_drains_one_bounded_batch_per_commit() {
+    let week = prune::RETIRED_INCARNATION_QUIET_MICROS;
+    let batch = usize::try_from(prune::MAX_PRUNED_ROWS_PER_COMMIT).unwrap();
+    let seeded = 2 * batch + 3;
+    let start = 1_000_000;
+    let mut connection = Connection::open_in_memory().unwrap();
+    let transaction = connection.transaction().unwrap();
+    initialize_schema(&transaction).unwrap();
+    for index in 0..seeded {
+        let previous = at_authority(
+            &format!("operation.retired.{index}"),
+            &format!("key.retired.{index}"),
+            'a',
+            1,
+            7,
+        );
+        commit(&transaction, &admitted(previous, start));
+    }
+    let retired_left = |rows: &[(i64, i64)]| {
+        rows.iter()
+            .filter(|(incarnation, _)| *incarnation == 1)
+            .count()
+    };
+    let restarted = at_authority("operation.restart.0", "key.restart.0", 'a', 2, 7);
+    commit(&transaction, &admitted(restarted, start + week + 1));
+    assert_eq!(
+        retired_left(&idempotency_rows(&transaction)),
+        seeded - batch,
+        "one commit retires at most one bounded batch, never the whole backlog"
+    );
+
+    let next = at_authority("operation.restart.1", "key.restart.1", 'a', 2, 7);
+    commit(&transaction, &admitted(next, start + week + 2));
+    assert_eq!(
+        retired_left(&idempotency_rows(&transaction)),
+        seeded - 2 * batch,
+        "the next commit retires one more bounded batch"
+    );
+
+    let last = at_authority("operation.restart.2", "key.restart.2", 'a', 2, 7);
+    commit(&transaction, &admitted(last, start + week + 3));
+    let rows = idempotency_rows(&transaction);
+    assert_eq!(
+        retired_left(&rows),
+        0,
+        "later commits drain the remaining backlog"
+    );
+    assert_eq!(
+        rows.iter()
+            .filter(|(incarnation, _)| *incarnation == 2)
+            .count(),
+        3,
+        "the live incarnation keeps every one of its receipts"
+    );
+}
+
 /// A daemon that runs for longer than the retirement window keeps replaying
 /// its own receipts: age alone never retires the live incarnation's records.
 #[test]
@@ -444,5 +508,85 @@ fn the_live_incarnation_keeps_replaying_its_own_receipts_past_the_window() {
             LedgerDisposition::Replay(found) if found == receipt
         ),
         "a two-week-old receipt of the live incarnation still replays"
+    );
+}
+
+/// The retired-incarnation prune runs inside every foreground commit, so its
+/// cost must follow the checkpoint table and never the size of the shard
+/// ledger. Left as a plain join, SQLite made the ledger the outer loop and
+/// visited every record of the shard on each commit, even with nothing left
+/// to retire. VDBE steps are counted so the bound does not depend on
+/// wall-clock speed.
+#[test]
+fn a_commit_with_nothing_to_retire_does_not_walk_the_shard_ledger() {
+    fn commit_steps_with_live_records(live_records: usize) -> usize {
+        let week = prune::RETIRED_INCARNATION_QUIET_MICROS;
+        let start = 1_000_000;
+        let mut connection = Connection::open_in_memory().unwrap();
+        let steps = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&steps);
+        connection
+            .progress_handler(
+                1,
+                Some(move || {
+                    observed.fetch_add(1, Ordering::Relaxed);
+                    false
+                }),
+            )
+            .unwrap();
+        let transaction = connection.transaction().unwrap();
+        initialize_schema(&transaction).unwrap();
+        // Incarnation 1 is past the quiet window and has no record left, so
+        // its checkpoint row keeps naming a candidate that finds nothing.
+        commit(
+            &transaction,
+            &admitted(at_authority("operation.old", "key.old", 'a', 1, 7), start),
+        );
+        commit(
+            &transaction,
+            &admitted(
+                at_authority("operation.new.0", "key.new.0", 'a', 2, 7),
+                start + week + 1,
+            ),
+        );
+        assert_eq!(idempotency_rows(&transaction), vec![(2, 7)]);
+        transaction
+            .execute(
+                "WITH RECURSIVE seeded(x) AS (
+                     SELECT 1 UNION ALL SELECT x + 1 FROM seeded WHERE x < ?1
+                 )
+                 INSERT INTO td_runtime_writer_idempotency_v2 (
+                     shard_json, incarnation, authority_epoch, idempotency_key,
+                     request_digest, operation_id, transaction_id, commit_sequence,
+                     durability_json, priority_json, opened_at_micros, committed_at_micros
+                 )
+                 SELECT shard_json, incarnation, authority_epoch, 'key.live.' || seeded.x,
+                        request_digest, operation_id, transaction_id,
+                        commit_sequence + seeded.x, durability_json, priority_json,
+                        opened_at_micros, committed_at_micros
+                 FROM td_runtime_writer_idempotency_v2, seeded
+                 WHERE idempotency_key = 'key.new.0'",
+                [i64::try_from(live_records.saturating_sub(1)).unwrap()],
+            )
+            .unwrap();
+
+        let before = steps.load(Ordering::Relaxed);
+        commit(
+            &transaction,
+            &admitted(
+                at_authority("operation.new.1", "key.new.1", 'a', 2, 7),
+                start + week + 2,
+            ),
+        );
+        let after = steps.load(Ordering::Relaxed);
+        transaction.rollback().unwrap();
+        after - before
+    }
+
+    let small = commit_steps_with_live_records(16);
+    let large = commit_steps_with_live_records(8_192);
+    assert!(
+        large <= small + 256,
+        "a commit's prune scaled with the live ledger: {small} VDBE steps at 16 records, {large} at 8192"
     );
 }
