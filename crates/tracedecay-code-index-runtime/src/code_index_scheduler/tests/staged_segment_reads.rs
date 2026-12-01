@@ -2451,6 +2451,43 @@ fn observed_named_opens(
     opens
 }
 
+/// Wait for `expected` pathname opens of `path` before counting extras.
+///
+/// inotify delivery is asynchronous: on a loaded runner the last of a burst
+/// of opens can land more than one idle window after the reads that caused
+/// it. An idle-only drain then undercounts a correct implementation. Keep
+/// reading until the expected count arrives, then drain once more so an
+/// over-count still fails.
+#[cfg(target_os = "linux")]
+fn await_named_opens(
+    events: &std::sync::mpsc::Receiver<notify::Result<notify::Event>>,
+    path: &Path,
+    expected: usize,
+) -> usize {
+    let mut opens = 0;
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while opens < expected {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let event = match events.recv_timeout(remaining.min(Duration::from_millis(250))) {
+            Ok(event) => event.expect("kernel file watch event"),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        if event.paths.iter().any(|candidate| candidate == path)
+            && matches!(
+                event.kind,
+                notify::EventKind::Access(notify::event::AccessKind::Open(_))
+            )
+        {
+            opens += 1;
+        }
+    }
+    opens + observed_named_opens(events, path)
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn retained_generation_ranges_reuse_one_open_and_refuse_a_replaced_inode() {
@@ -2911,12 +2948,12 @@ fn retained_history_requests_own_fixed_pack_passes_and_refuse_replacement() {
         assert_eq!(range, whole[1..4]);
     }
     assert_eq!(
-        observed_named_opens(&receiver, &path),
+        await_named_opens(&receiver, &path, 17),
         17,
         "each historical request must own one fresh open of this physical pack"
     );
     assert_eq!(
-        observed_named_opens(&lock_receiver, &lock_path),
+        await_named_opens(&lock_receiver, &lock_path, 17),
         17,
         "each historical request acquires and releases its own retention lease"
     );
