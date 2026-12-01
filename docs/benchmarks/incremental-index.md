@@ -33,7 +33,11 @@ directory per release and repetition:
 The `index/init_to_ready` and `edit_reconcile/edit_to_ready` rows measure wall
 time and sampled daemon peak RSS from before their initiating operation through
 generation readiness. The edit's timer includes the source mutation and the
-search that verifies its symbol. Both lanes also report `sealed_source_work`:
+search that verifies its symbol. A daemon that released its resident engine or
+catalog for memory restores it only on a graph read, so each readiness poll that
+observes `warming` issues one search; `rewarm_reads` counts those reads and
+their wall time stays inside the measured window. Both lanes also report
+`sealed_source_work`:
 completed proofs, reused and hashed segments, authentication range reads and
 bytes, content-pack authentication bytes, and physical pack open attempts.
 Missing or incomplete telemetry is reported as unavailable, never zero.

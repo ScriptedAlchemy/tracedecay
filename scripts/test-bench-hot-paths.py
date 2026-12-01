@@ -578,6 +578,53 @@ class BenchHotPathsTests(unittest.TestCase):
         finally:
             sys.modules.pop(spec.name, None)
 
+    def test_a_released_graph_is_rewarmed_by_a_read_not_by_status_polls(self) -> None:
+        # The daemon releases a resident engine or catalog for memory and only
+        # a graph read restores it. Status polls alone must not wait out the
+        # deadline on a daemon that is merely waiting for that read.
+        spec = importlib.util.spec_from_file_location("bench_hot_paths_rewarm", BENCH)
+        self.assertIsNotNone(spec)
+        self.assertIsNotNone(spec.loader)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        try:
+            spec.loader.exec_module(module)
+            run = module.Run.__new__(module.Run)
+            run.repo = self.repo
+            run.index_timeout = 5
+            run.daemon_pid = lambda: 4321
+            calls: list[str] = []
+            rewarmed = False
+
+            def status() -> dict:
+                state = "ready" if rewarmed else "warming"
+                return {"code_index_freshness": {
+                    "status": "current",
+                    "worktree": {
+                        "latest_generation_id": "generation.4",
+                        "code_graph_serving": {"state": state, "reason": "released for memory"},
+                    },
+                }}
+
+            def tool(name: str, args: dict) -> module.Call:
+                nonlocal rewarmed
+                calls.append(name)
+                if name == "tracedecay_search":
+                    rewarmed = True
+                return module.Call(True, b"{}", b"", 0.1, 0.0, 0)
+
+            run.status_payload = lambda: (calls.append("status"), status())[1]
+            run.tool = tool
+            with mock.patch.object(module, "proc_status", return_value=None), mock.patch.object(
+                module.time, "sleep", return_value=None
+            ):
+                result = run.wait_for_ready("index", None)
+            self.assertEqual(result["generation_id"], "generation.4")
+            self.assertEqual(result["rewarm_reads"], 1)
+            self.assertEqual(calls, ["status", "tracedecay_search", "status"])
+        finally:
+            sys.modules.pop(spec.name, None)
+
     def test_edit_waits_for_its_own_served_generation_before_stopping_rss(self) -> None:
         # A concurrent refresh can publish a ready generation before this
         # edit's search becomes visible. Even a matching symbol hit is not

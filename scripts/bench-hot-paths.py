@@ -384,6 +384,7 @@ class Run:
         deadline = time.monotonic() + self.index_timeout
         peak_rss_kb = None
         polls = 0
+        rewarm_reads = 0
         unverified = ""
         while True:
             self.daemon_pid()
@@ -416,12 +417,20 @@ class Run:
                                 "peak_daemon_rss_kb": peak_rss_kb,
                                 "generation_id": generation,
                                 "status_polls": polls,
+                                "rewarm_reads": rewarm_reads,
                             }
                     else:
                         unverified = (
                             f"; edited symbol absent from ready graph at {generation}, "
                             "or search returned a different generation"
                         )
+                elif serving.get("state") == "warming":
+                    # A released engine or catalog is restored only by a graph
+                    # read; status polls never trigger it, so the lane would
+                    # otherwise wait out its whole deadline on a daemon that
+                    # is only waiting for this request.
+                    self.tool("tracedecay_search", {"query": "tracedecay", "limit": 1, "format": "json"})
+                    rewarm_reads += 1
             if time.monotonic() > deadline:
                 raise HarnessError(
                     f"{lane}: no current, ready verified generation within "
