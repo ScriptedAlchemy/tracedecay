@@ -72,7 +72,9 @@ SOURCE_PROOF_FIELDS = (
 )
 
 
-def sealed_source_work(log_path: Path, start_offset: int) -> dict[str, int] | None:
+def sealed_source_work(
+    log_path: Path, start_offset: int, end_offset: int | None = None,
+) -> dict[str, int] | None:
     """Count authenticated source work from completed daemon proof events only.
 
     This deliberately reports unavailable, not zero, if the active binary
@@ -85,8 +87,17 @@ def sealed_source_work(log_path: Path, start_offset: int) -> dict[str, int] | No
     proofs = 0
     try:
         with log_path.open("rb") as stream:
+            length = stream.seek(0, os.SEEK_END)
+            end = length if end_offset is None else end_offset
+            if not 0 <= start_offset <= end <= length:
+                return None
             stream.seek(start_offset)
-            for line in stream:
+            while stream.tell() < end:
+                line = stream.readline(end - stream.tell())
+                # A boundary inside an event must not turn a partial numeric
+                # field into a complete observation through the regex's `$`.
+                if not line.endswith(b"\n"):
+                    return None
                 if b"tracedecay::sealed_source_proof" not in line or b"event=sealed_source_proof" not in line:
                     continue
                 counters = {}
@@ -373,6 +384,7 @@ class Run:
         deadline = time.monotonic() + self.index_timeout
         peak_rss_kb = None
         polls = 0
+        rewarm_reads = 0
         unverified = ""
         while True:
             self.daemon_pid()
@@ -405,12 +417,20 @@ class Run:
                                 "peak_daemon_rss_kb": peak_rss_kb,
                                 "generation_id": generation,
                                 "status_polls": polls,
+                                "rewarm_reads": rewarm_reads,
                             }
                     else:
                         unverified = (
                             f"; edited symbol absent from ready graph at {generation}, "
                             "or search returned a different generation"
                         )
+                elif serving.get("state") == "warming":
+                    # A released engine or catalog is restored only by a graph
+                    # read; status polls never trigger it, so the lane would
+                    # otherwise wait out its whole deadline on a daemon that
+                    # is only waiting for this request.
+                    self.tool("tracedecay_search", {"query": "tracedecay", "limit": 1, "format": "json"})
+                    rewarm_reads += 1
             if time.monotonic() > deadline:
                 raise HarnessError(
                     f"{lane}: no current, ready verified generation within "
@@ -451,13 +471,36 @@ class Run:
 
     def lane_index(self) -> None:
         log("index (init until a current generation serves a ready graph)")
+        proof_log = self.run_dir / "daemon.log"
+        proof_offset = proof_log.stat().st_size
         start = time.perf_counter()
-        init = self.client(["init"])
-        if not init.ok:
-            raise HarnessError(f"`tracedecay init` failed: {init.stderr[-2000:].decode(errors='replace')}")
-        ready = self.wait_for_ready("index", None)
+        rss_sampler = DaemonRssSampler(self.daemon_pid())
+        rss_sampler.start()
+        try:
+            init = self.client(["init"])
+            if not init.ok:
+                raise HarnessError(f"`tracedecay init` failed: {init.stderr[-2000:].decode(errors='replace')}")
+            ready = self.wait_for_ready("index", None)
+            ready_at = time.perf_counter()
+            proof_end = proof_log.stat().st_size
+        finally:
+            peak_rss_kb = rss_sampler.stop()
+        if peak_rss_kb is None:
+            ready.pop("peak_daemon_rss_kb", None)
+            ready["unsupported"] = (
+                "daemon RSS sampling unavailable" if (LINUX or MACOS)
+                else "daemon RSS sampling unsupported on this platform"
+            )
+        else:
+            ready["peak_daemon_rss_kb"] = peak_rss_kb
+            ready["peak_rss_source"] = "linux_proc" if LINUX else "macos_ps"
+        work = sealed_source_work(proof_log, proof_offset, proof_end)
+        self.record("index", "sealed_source_work", log_start_offset=proof_offset,
+                    log_end_offset=proof_end, **(work if work is not None else {
+            "unavailable": "no complete sealed source proof telemetry in measured window"
+        }))
         self.record("index", "init_request", wall_ms=init.wall_ms)
-        self.record("index", "init_to_ready", **{**ready, "wall_ms": (time.perf_counter() - start) * 1000})
+        self.record("index", "init_to_ready", **{**ready, "wall_ms": (ready_at - start) * 1000})
         self.generation = ready["generation_id"]
 
     def resolve_node(self) -> tuple[str, str] | None:
@@ -624,6 +667,7 @@ class Run:
                 lambda generation: self.edited_symbol_in_generation(symbol, generation),
             )
             ready_at = time.perf_counter()
+            proof_end = proof_log.stat().st_size
         finally:
             peak_rss_kb = rss_sampler.stop()
         if peak_rss_kb is None:
@@ -636,9 +680,10 @@ class Run:
             ready["peak_daemon_rss_kb"] = peak_rss_kb
             ready["peak_rss_source"] = "linux_proc" if LINUX else "macos_ps"
         self.generation = ready["generation_id"]
-        work = sealed_source_work(proof_log, proof_offset)
+        work = sealed_source_work(proof_log, proof_offset, proof_end)
         self.record(
             "edit_reconcile", "sealed_source_work",
+            log_start_offset=proof_offset, log_end_offset=proof_end,
             **(work if work is not None else {
                 "unavailable": "no complete sealed source proof telemetry in measured window"
             }),
@@ -801,8 +846,13 @@ def main() -> int:
         status = 2
     finally:
         run.stop_daemon()
-        run.rows.close()
-        shutil.rmtree(run_dir, ignore_errors=True)
+        try:
+            log_path = run_dir / "daemon.log"
+            if log_path.exists():
+                shutil.move(str(log_path), run.out / "daemon.log")
+        finally:
+            run.rows.close()
+            shutil.rmtree(run_dir, ignore_errors=True)
     summary, markdown = summarize(run.out / "samples.jsonl", meta)
     (run.out / "summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n")
     (run.out / "summary.md").write_text(markdown)
