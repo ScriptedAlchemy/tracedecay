@@ -42,6 +42,17 @@ pub(super) fn hook_v2_requires_producer_work(
     )
 }
 
+/// Whether this checkout's hook orchestrator can ever mount. The daemon
+/// registers one per open project only once a complete code-index generation
+/// exists, and a linked worktree without the `sync.watch_linked_worktrees`
+/// opt-in never publishes one (`code_index=linked_worktree_disabled`). This
+/// is the same rule the daemon applies when it builds that worktree's
+/// code-index activation, so hook admission and the mount agree on it.
+pub(super) fn hook_v2_orchestrator_can_mount(cg: &tracedecay_project::project::TraceDecay) -> bool {
+    !tracedecay_runtime_core::worktree::is_linked_worktree(cg.project_root())
+        || cg.get_config().sync.watch_linked_worktrees
+}
+
 pub(super) fn hook_v2_lifecycle_range(
     envelope: &tracedecay_hooks::HookEventEnvelopeV2,
     receipt: tracedecay_hooks::HookAdmissionLedgerReceiptV1,

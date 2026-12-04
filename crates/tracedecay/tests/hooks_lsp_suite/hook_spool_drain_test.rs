@@ -766,3 +766,65 @@ fn an_edit_in_a_never_opened_linked_worktree_binds_it_and_reaches_the_daemon() {
         "later edits admit through the worktree's own binding, got {next}"
     );
 }
+
+/// A linked worktree without the `sync.watch_linked_worktrees` opt-in opens
+/// as `code_index=linked_worktree_disabled`, so the daemon never mounts a
+/// hook orchestrator for it. Producer work admitted there could never run,
+/// and before this journey it piled up in the ledger until it aged out while
+/// `tracedecay_status` reported the drain as `failed`. Admission must not
+/// owe work for a checkout whose orchestrator can never mount.
+#[test]
+fn a_linked_worktree_without_the_watch_opt_in_never_owes_producer_work() {
+    let home = tempfile::TempDir::new().unwrap();
+    let home = home.path().canonicalize().unwrap();
+    let project = init_git_project(&home);
+    let worktree = home.join("project-linked");
+    let git = git_program();
+    let added = Command::new(&git)
+        .args([
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "feature/linked-worktree-hooks",
+            worktree.to_str().unwrap(),
+            "HEAD",
+        ])
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(
+        added.status.success(),
+        "git worktree add failed: {}",
+        String::from_utf8_lossy(&added.stderr)
+    );
+    assert!(
+        tracedecay_runtime_core::worktree::is_linked_worktree(&worktree),
+        "the fixture must be a linked worktree"
+    );
+
+    let _daemon = spawn_tracedecay_daemon(&home);
+    tracedecay(&home, &project, &["init"]);
+    // The default policy is off, so this worktree's code index is disabled
+    // and no orchestrator will ever register for it.
+    tracedecay(&home, &worktree, &["init"]);
+
+    // A Stop owes producer work on a primary checkout. Here it must settle
+    // at admission instead of waiting for an orchestrator that never mounts.
+    capture_stop(&home, &worktree, "linked-worktree-stop");
+    let layout = default_profile_sharded_layout(&worktree, &home.join(".tracedecay")).unwrap();
+    let records = layout
+        .data_root
+        .join("hook-v2-spool/cursor-desktop/records.v1.bin");
+    assert!(
+        drain_latency(&records, PROMPT_DRAIN).is_some(),
+        "the spooled Stop must drain within {PROMPT_DRAIN:?}"
+    );
+
+    let settled = json!({"status": "drained"});
+    let status = await_hook_replay_status(&home, &worktree, &settled, PROMPT_DRAIN);
+    assert_eq!(
+        status, settled,
+        "a linked worktree that can never mount an orchestrator must not report owed or failed producer work"
+    );
+}
