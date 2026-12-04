@@ -20,7 +20,8 @@ use super::context_scout::{
 };
 use super::envelope::{
     daemon_mint_hook_v2_envelope, hook_now, hook_v2_envelope, hook_v2_family_label,
-    hook_v2_lifecycle_range, hook_v2_native_session_id, hook_v2_requires_producer_work,
+    hook_v2_lifecycle_range, hook_v2_native_session_id, hook_v2_orchestrator_can_mount,
+    hook_v2_requires_producer_work,
 };
 use super::required_project_db;
 use crate::handlers::SessionAuthorities;
@@ -701,6 +702,10 @@ async fn admit_hook_v2_envelope_with_lifecycle_inner(
     });
     let data_root = &cg.hook_store_layout().data_root;
     let requires_producer_work = hook_v2_requires_producer_work(envelope);
+    // Owed producer work runs only under a registered orchestrator. A
+    // checkout whose policy never mounts one must not stage work it can
+    // never settle, or the ledger owes it until it ages out.
+    let requires_producer_work = requires_producer_work && hook_v2_orchestrator_can_mount(cg);
     // One ledger commit makes the admission and the producer work it owes
     // durable together, shared with concurrent admissions. The ledger supplies
     // stable daemon order when the provider has no native sequence.
