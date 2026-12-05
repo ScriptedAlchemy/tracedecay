@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.124](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.123...v1.0.0-beta.124) (2026-12-05)
+
+
+### Bug Fixes
+
+* **hooks:** never owe producer work where no orchestrator can mount ([#5075](https://github.com/ScriptedAlchemy/tracedecay/issues/5075)) ([0ba6e5d](https://github.com/ScriptedAlchemy/tracedecay/commit/0ba6e5d4da5558f5ed191e99056d5e7bbf5ba87b)), closes [#5067](https://github.com/ScriptedAlchemy/tracedecay/issues/5067)
+
 ## [1.0.0-beta.123](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.122...v1.0.0-beta.123) (2026-12-01)
 
 
