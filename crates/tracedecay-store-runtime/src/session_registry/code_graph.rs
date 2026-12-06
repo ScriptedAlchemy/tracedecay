@@ -2874,6 +2874,121 @@ impl DaemonSessionRuntimeRegistryV1 {
         })?
     }
 
+    /// Removes the project's sealed code generations its graph journal no
+    /// longer names, returning how many left the disk.
+    ///
+    /// Holds the project shard's corpus build permit throughout: every code
+    /// graph publication journals its replay and seals under that permit, so
+    /// while it is held an artifact the journal does not name cannot be one a
+    /// publication is about to adopt.
+    #[tracing::instrument(
+        name = "daemon.session_registry.reclaim_unjournaled_sealed",
+        level = "trace",
+        skip_all
+    )]
+    pub async fn reclaim_unjournaled_sealed_code_generations(
+        &self,
+        project_id: ProjectId,
+        project_database: &tracedecay_runtime_core::db::Database,
+        cancellation: &tracedecay_runtime_core::cancellation::CancellationToken,
+    ) -> std::result::Result<usize, GraphDbError> {
+        let project_shard = StoreShardIdV1::project(
+            self.identity.brain_id().clone(),
+            self.identity.profile_id().clone(),
+            project_id,
+        );
+        {
+            let attached: Pin<Box<dyn Future<Output = ()> + Send + '_>> =
+                Box::pin(self.ensure_code_graph_shard_attached(&project_shard));
+            attached.await;
+        }
+        let authority = self
+            .registry
+            .retain_graph_store(StoreRuntimeKey::new(
+                project_shard.clone(),
+                self.incarnation,
+            ))
+            .await
+            .map_err(|error| GraphDbError::unavailable(format!("{error:?}")))?;
+        let bound_shard = authority.binding().shard_id.clone();
+        if bound_shard != project_shard {
+            let attached: Pin<Box<dyn Future<Output = ()> + Send + '_>> =
+                Box::pin(self.ensure_code_graph_shard_attached(&bound_shard));
+            attached.await;
+        }
+        let publication_locks = self.retain_project_publication_locks(&bound_shard);
+        let authority_lease: Arc<dyn RetainedGraphStoreLeaseV1> = authority;
+        let mut storage = project_database
+            .graph_publication_storage()
+            .map_err(|error| GraphDbError::unavailable(error.to_string()))?;
+        let graph_registry = self.graph_registry.clone();
+        let graph_lifecycle_cancelled = Arc::clone(&self.graph_lifecycle_cancelled);
+        let cancellation = cancellation.clone();
+        tracedecay_runtime_core::native_runtime::spawn_blocking(move || {
+            let deadline_at = Instant::now() + GRAPH_OPERATION_DEADLINE;
+            let interruption = || {
+                if cancellation.is_cancelled() || graph_lifecycle_cancelled.load(Ordering::Acquire)
+                {
+                    Err(GraphDbError::Cancelled)
+                } else if Instant::now() >= deadline_at {
+                    Err(GraphDbError::DeadlineExceeded)
+                } else {
+                    Ok(())
+                }
+            };
+            let _build = publication_locks.claim_build(&interruption)?;
+            let request_cancellation: Arc<dyn GraphCancellation> =
+                Arc::new(MaintenanceGraphCancellationV1(cancellation.clone()));
+            let cancellation_identity = RuntimeCancellationIdentityV1 {
+                cancellation_id: RuntimeCancellationIdV1::new("graph-unjournaled-sealed-reclaim")
+                    .map_err(|error| GraphDbError::invalid(error.to_string()))?,
+                generation: 1,
+            };
+            let deadline_identity = RuntimeDeadlineV1 {
+                deadline_id: RuntimeDeadlineIdV1::new("graph-unjournaled-sealed-reclaim-deadline")
+                    .map_err(|error| GraphDbError::invalid(error.to_string()))?,
+            };
+            let probe = GraphPublicationProbeV1 {
+                request_cancellation: Arc::clone(&request_cancellation),
+                lifecycle_cancellation: graph_lifecycle_cancellation(
+                    &graph_lifecycle_cancelled,
+                    None,
+                ),
+                deadline_at,
+                cancellation: cancellation_identity.clone(),
+                deadline: deadline_identity.clone(),
+                commit_started: AtomicBool::new(false),
+                deadline_warned: AtomicBool::new(false),
+            };
+            let control = RuntimeRequestControlV1 {
+                requested_at: tracedecay_contracts::clock::now_micros(),
+                deadline: deadline_identity,
+                cancellation: cancellation_identity,
+            };
+            let context = GraphPublicationOperationContextV1::new(&control, &probe)
+                .map_err(|error| GraphDbError::invalid(error.to_string()))?;
+            let registration = GraphDbRegistration {
+                authority_lease,
+                cancellation: request_cancellation,
+                lifecycle_cancellation: Arc::new(AtomicGraphCancellationV1::new(Arc::clone(
+                    &graph_lifecycle_cancelled,
+                ))),
+                deadline: deadline_at,
+            };
+            graph_registry.reclaim_unjournaled_sealed_generations(
+                registration,
+                &mut storage,
+                &context,
+            )
+        })
+        .await
+        .map_err(|error| {
+            GraphDbError::unavailable(format!(
+                "unjournaled sealed reclaim blocking task failed: {error}"
+            ))
+        })?
+    }
+
     #[tracing::instrument(
         name = "daemon.session_registry.reconcile_graph_replays",
         level = "trace",

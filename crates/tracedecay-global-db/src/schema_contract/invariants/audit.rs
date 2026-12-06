@@ -13,7 +13,9 @@ use crate::observation_projection::{ProjectionOutputAuthority, ProjectionRowsBat
 
 use tracedecay_runtime_core::db::engine::{Executor, QueryExecutor, params};
 
-use super::projection_repair::{ProjectionRepairLedger, admit_provenance_row};
+use super::projection_repair::{
+    AdmittedRendering, ProjectionRepairLedger, admit_provenance_row, disagreement,
+};
 use super::rows::{audit_read_error, authority_violation, decode_authority_observation};
 use super::{AUDIT_PAGE_ROWS, INCOMPLETE_EXHAUSTIVE_PASS, projection_checkpoint};
 const AUDIT_NAME: &str = "observation-authority";
@@ -669,7 +671,13 @@ async fn validate_message_projection_row(
     else {
         return Ok(false);
     };
-    admit_provenance_row(provenance, projection)?;
+    let own_rendering = admit_provenance_row(
+        provenance,
+        projection,
+        resolved
+            .projection_rows
+            .message(&message.provider, &message.message_id),
+    )?;
     resolved
         .ownership(&message.provider, &message.message_id)
         .validate()?;
@@ -697,13 +705,42 @@ async fn validate_message_projection_row(
     ) else {
         return Ok(false);
     };
-    admit_provenance_row(owner_provenance, &owner_projection)?;
+    let owner_message = owner_projection.message();
+    let owner_rendering = admit_provenance_row(
+        owner_provenance,
+        &owner_projection,
+        resolved
+            .projection_rows
+            .message(&owner_message.provider, &owner_message.message_id),
+    )?;
+    // The stored row is the owner's rendering, so a superseded creator's
+    // digest pairing with it is not a rendering this audit can re-derive.
+    if own_rendering == AdmittedRendering::Prior
+        && authority.canonical_observation_id != observation_id
+    {
+        return Err(disagreement("output_digest", provenance, projection));
+    }
+    if owner_rendering == AdmittedRendering::Prior {
+        // The owner's rows and digest are one prior binary's rendering. The
+        // write step re-renders both from the durable observation, or retires
+        // the output when this binary's sanitizer quarantines it; their
+        // comparison against this binary's rendering is moot until then.
+        tracing::info!(
+            projector = owner_projection.provenance().projector_version(),
+            observation = authority.canonical_observation_id.as_str(),
+            output_ordinal = owner_projection.output_ordinal(),
+            output_provider = owner_message.provider.as_str(),
+            output_message_id = owner_message.message_id.as_str(),
+            "projection output holds a prior rendering; converging it to this binary's"
+        );
+        resolved.released.record(&owner_projection);
+        return Ok(true);
+    }
     // Convergence supersedes an existing output row, and reinserts a
     // vanished one only where provenance still names this observation as
     // its creator. A surviving body that disagrees with the deterministic
     // output stays a hard failure. Session repair is only the uniquely
     // owned current output whose session row is absent.
-    let owner_message = owner_projection.message();
     let output_row_present = resolved
         .projection_rows
         .message(&owner_message.provider, &owner_message.message_id)

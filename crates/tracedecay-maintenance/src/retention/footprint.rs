@@ -778,14 +778,7 @@ fn entry_statement(entry: &ProfileFootprintEntryV1, evidence_key: &str) -> Strin
             });
     let breakdown = entry
         .kinds
-        .filter(|kinds| kinds.graph_container > 0 || kinds.graph_replay_pool > 0)
-        .map_or_else(String::new, |kinds| {
-            format!(
-                "; graph container {}, replay pool {}",
-                format_bytes(kinds.graph_container),
-                format_bytes(kinds.graph_replay_pool)
-            )
-        });
+        .map_or_else(String::new, largest_store_components);
     let reclaim = if entry.family == ProfileFamilyV1::UserSessions
         && entry.bytes > entry.bound_bytes
     {
@@ -826,6 +819,34 @@ fn entry_statement(entry: &ProfileFootprintEntryV1, evidence_key: &str) -> Strin
         // Preserve the root's liveness and measured pressure if the complete
         // recovery command cannot fit within the diagnostic limit.
         render(&root_state, "")
+    }
+}
+
+/// The three largest families of a project store, so an overbound finding
+/// points at what to reclaim rather than at a fixed pair of families. A store
+/// with a single non-empty family gets none: it would only repeat the total.
+fn largest_store_components(kinds: StoreKindBytesV1) -> String {
+    let mut components = [
+        ("sealed graph", kinds.sealed_graph),
+        ("sessions", kinds.sessions),
+        ("graph container", kinds.graph_container),
+        ("replay pool", kinds.graph_replay_pool),
+        ("code index", kinds.generation_artifacts),
+        ("text artifacts", kinds.text_artifacts),
+        ("graph database", kinds.graph_database),
+        ("other", kinds.other),
+    ];
+    components.sort_by_key(|(_, bytes)| std::cmp::Reverse(*bytes));
+    let named: Vec<String> = components
+        .iter()
+        .filter(|(_, bytes)| *bytes > 0)
+        .take(3)
+        .map(|(label, bytes)| format!("{label} {}", format_bytes(*bytes)))
+        .collect();
+    if named.len() < 2 {
+        String::new()
+    } else {
+        format!("; largest: {}", named.join(", "))
     }
 }
 
@@ -1280,6 +1301,50 @@ mod tests {
                 .coverage()
                 .statement()
                 .contains("graph container 5.9 KB, replay pool 400 B")
+        );
+    }
+
+    /// An overbound store must name what is actually large. Naming a fixed
+    /// pair of families hid a 21 GB sealed root behind "graph container
+    /// 91 MB, replay pool 1.1 GB", leaving `projects forget` as the only lead.
+    #[test]
+    fn overbound_project_store_names_its_largest_components() {
+        let temporary = tempfile::tempdir().expect("profile fixture");
+        let profile = temporary.path().join("profile");
+        let checkout = temporary.path().join("checkout");
+        std::fs::create_dir_all(&checkout).expect("checkout");
+        for (relative, bytes) in [
+            ("projects/proj_big/tracedecay.db", 100),
+            (
+                "projects/proj_big/tracedecay.sealed/generation/generation.grafeo",
+                9_000,
+            ),
+            ("projects/proj_big/sessions.db", 3_000),
+            ("projects/proj_big/tracedecay.grafeo", 200),
+            (
+                "projects/proj_big/tracedecay.graph-replay/generation.grafeo",
+                50,
+            ),
+        ] {
+            sized(&profile.join(relative), bytes);
+        }
+        let registered = BTreeMap::from([(
+            "proj_big".to_owned(),
+            checkout.to_string_lossy().into_owned(),
+        )]);
+        let footprint = census_profile_footprint(
+            &profile,
+            &registered,
+            &BTreeMap::from([("projects/proj_big".to_owned(), 1)]),
+        );
+        let findings = findings(&footprint);
+        let finding = &findings["projects/proj_big"];
+        assert_eq!(finding.finding().state(), DoctorEvidenceStateV1::Degraded);
+        let statement = finding.finding().coverage().statement();
+        assert!(
+            statement
+                .contains("; largest: sealed graph 8.8 KB, sessions 2.9 KB, graph container 200 B"),
+            "{statement}"
         );
     }
 

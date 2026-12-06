@@ -501,15 +501,20 @@ pub(super) fn is_semantically_sensitive_key(key: &NormalizedSensitiveKey) -> boo
     }
 
     let suffix = separated.rsplit('_').next().unwrap_or(separated);
-    matches!(
-        suffix,
-        "credential" | "pass" | "passphrase" | "passwd" | "password" | "secret" | "token"
-    ) || matches!(
-        separated,
-        "access_key" | "api_key" | "private_key" | "secret_key"
-    ) || ["_access_key", "_api_key", "_private_key", "_secret_key"]
-        .iter()
-        .any(|compound| separated.ends_with(compound))
+    // `pass` abbreviates a password only in an identifier (`DB_PASS`); ending
+    // a phrase ("All tests pass") it is the verb.
+    (suffix == "pass" && !key.is_phrase())
+        || matches!(
+            suffix,
+            "credential" | "passphrase" | "passwd" | "password" | "secret" | "token"
+        )
+        || matches!(
+            separated,
+            "access_key" | "api_key" | "private_key" | "secret_key"
+        )
+        || ["_access_key", "_api_key", "_private_key", "_secret_key"]
+            .iter()
+            .any(|compound| separated.ends_with(compound))
 }
 
 /// `locators` name string values that hold filesystem paths: credential

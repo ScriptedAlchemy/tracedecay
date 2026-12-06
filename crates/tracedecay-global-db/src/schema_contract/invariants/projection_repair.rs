@@ -3,18 +3,20 @@
 //!
 //! A provenance row holds no data of its own: every field is derived from the
 //! durable observation it references, except the historical `message_created`
-//! flag. A row whose identity or content digest disagrees with this binary's
-//! deterministic output is refused, named. The audit records interrupted
-//! writes of the current rendering (a missing output or session row, owned
-//! storage columns needing a rewrite, a missing location) on
-//! [`ProjectionRepairLedger`] so the step that holds the write transaction can
-//! converge them.
+//! flag. A row whose identity disagrees with this binary's deterministic
+//! output, or whose content digest pairs with neither this binary's rendering
+//! nor the output row stored beside it, is refused, named. The audit records
+//! interrupted writes of the current rendering (a missing output or session
+//! row, owned storage columns needing a rewrite, a missing location) and prior
+//! renderings on [`ProjectionRepairLedger`] so the step that holds the write
+//! transaction can converge them.
 
 use std::sync::Mutex;
 
 use tracedecay_runtime_core::db::engine::{Executor, params};
 use tracedecay_store::{
     ProjectionStoreError, SESSION_MESSAGE_PROJECTOR_VERSION, SessionMessageProjection,
+    SessionMessageRecord, message_output_digest,
 };
 
 use super::audit::ProjectionProvenanceRow;
@@ -187,7 +189,7 @@ fn provenance_identity_disagreement(
 }
 
 /// Names the row, the field, and the projector an operator has to look at.
-fn disagreement(
+pub(super) fn disagreement(
     field: &'static str,
     actual: &ProjectionProvenanceRow,
     projection: &SessionMessageProjection,
@@ -204,23 +206,60 @@ fn disagreement(
     ))
 }
 
-/// Admits one stored provenance row: its identity and content digest must be
-/// exactly the output this binary derives.
+/// Which rendering an admitted provenance row's digest names.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum AdmittedRendering {
+    /// Exactly the output this binary derives.
+    Current,
+    /// A prior binary's rendering, paired with the output row stored beside
+    /// it. The rendering runs the LCM privacy sanitizer, whose rules change
+    /// without a projector version, so the durable observation re-renders it.
+    Prior,
+}
+
+/// Admits one stored provenance row. Its identity must be exactly the output
+/// this binary derives; its content digest must name either that rendering or
+/// a prior binary's rendering of the same output, proven by pairing with the
+/// output row stored beside it. A digest pairing with neither is corruption.
+///
+/// A prior rendering is admitted only where this binary's rendering exists or
+/// is the sanitizer's quarantine verdict, the two outcomes convergence writes.
 pub(super) fn admit_provenance_row(
     actual: &ProjectionProvenanceRow,
     projection: &SessionMessageProjection,
-) -> tracedecay_domain::errors::Result<()> {
+    stored: Option<&SessionMessageRecord>,
+) -> tracedecay_domain::errors::Result<AdmittedRendering> {
     if let Some(field) = provenance_identity_disagreement(actual, projection) {
         return Err(disagreement(field, actual, projection));
     }
     match stored_output_digest(projection) {
-        Ok(derived_digest) if actual.output_digest == derived_digest.as_str() => Ok(()),
-        Ok(_) | Err(ProjectionStoreError::SanitizationRefused { .. }) => {
-            Err(disagreement("output_digest", actual, projection))
+        Ok(derived_digest) if actual.output_digest == derived_digest.as_str() => {
+            return Ok(AdmittedRendering::Current);
         }
-        Err(_) => Err(authority_violation(
-            "projection output digest is not canonically derivable",
-        )),
+        Ok(_)
+        | Err(ProjectionStoreError::SanitizationRefused {
+            quarantined: true, ..
+        }) => {}
+        Err(ProjectionStoreError::SanitizationRefused { .. }) => {
+            return Err(disagreement("output_digest", actual, projection));
+        }
+        Err(_) => {
+            return Err(authority_violation(
+                "projection output digest is not canonically derivable",
+            ));
+        }
+    }
+    let Some(stored) = stored else {
+        return Err(disagreement("output_digest", actual, projection));
+    };
+    let stored_digest =
+        message_output_digest(projection.session(), stored, projection.output_ordinal()).map_err(
+            |_| authority_violation("stored projection output digest is not canonically derivable"),
+        )?;
+    if actual.output_digest == stored_digest.as_str() {
+        Ok(AdmittedRendering::Prior)
+    } else {
+        Err(disagreement("output_digest", actual, projection))
     }
 }
 
@@ -601,6 +640,89 @@ mod tests {
         assert_eq!(restored.session_id, SESSION);
         let snapshot = database.read_snapshot().await.unwrap();
         assert_eq!(stored_output(&snapshot, RECORD_ID).await, current);
+    }
+
+    /// The rendering includes the LCM privacy sanitizer, whose rules change
+    /// independently of the projector version. A provenance digest that pairs
+    /// with the output row stored beside it is a prior binary's rendering, not
+    /// corruption: Doctor admits it, and schema convergence re-renders the
+    /// output from the durable observation instead of halting the store.
+    #[tokio::test]
+    async fn prior_rendering_paired_with_its_row_converges_to_this_binary() {
+        let directory = TempDir::new().unwrap();
+        let runtime = HostAdmissionTestRuntimeV1::profile(directory.path())
+            .await
+            .unwrap();
+        seed(&runtime, &observation()).await.unwrap();
+        let database = runtime
+            .registered_database(HostAdmissionScope::Profile)
+            .expect("registered profile database");
+        let snapshot = database.read_snapshot().await.unwrap();
+        let current = stored_output(&snapshot, RECORD_ID).await;
+        drop(snapshot);
+
+        // What a binary with different sanitizer rules stored: its own body
+        // and the digest of exactly that body, a self-consistent pair.
+        let derived = crate::observation_projection::apply::derive_projection(&observation())
+            .expect("derive the fixture projection");
+        let projection = derived.message().expect("the fixture projects a message");
+        let mut prior = projection.message().clone();
+        prior.text = format!("{} [rendered under prior detector rules]", prior.text);
+        let prior_digest = tracedecay_store::message_output_digest(
+            projection.session(),
+            &tracedecay_lcm::raw::projection_stored_message(&prior).unwrap(),
+            projection.output_ordinal(),
+        )
+        .unwrap();
+        let transaction = database
+            .runtime_database()
+            .begin_write_transaction("store a prior binary's rendering")
+            .await
+            .unwrap();
+        tracedecay_lcm::raw::upsert_projection_raw_message(&transaction, &prior, None)
+            .await
+            .expect("write the prior rendering's row");
+        let restamped = transaction
+            .execute(
+                "UPDATE observation_projection_provenance SET output_digest = ?2
+                 WHERE projector_version = ?1 AND observation_id = ?3",
+                tracedecay_runtime_core::params![
+                    SESSION_MESSAGE_PROJECTOR_VERSION,
+                    prior_digest.as_str(),
+                    canonical_observation_id()
+                ],
+            )
+            .await
+            .unwrap();
+        assert_eq!(restamped, 1);
+        transaction
+            .execute("DELETE FROM authority_audit_checkpoints", ())
+            .await
+            .unwrap();
+        transaction.commit().await.unwrap();
+
+        let snapshot = database.read_snapshot().await.unwrap();
+        let stale = stored_output(&snapshot, RECORD_ID).await;
+        assert_ne!(
+            stale.text, current.text,
+            "the prior rendering must be stored"
+        );
+        assert_eq!(stale.digest, prior_digest.as_str());
+        super::super::validate_authority_rows_exhaustive(&snapshot)
+            .await
+            .expect("Doctor must admit a prior rendering paired with its own row");
+        drop(snapshot);
+
+        super::super::ensure_authority_invariants(database.runtime_database(), true, false)
+            .await
+            .expect("convergence must re-render a prior rendering instead of halting");
+
+        let snapshot = database.read_snapshot().await.unwrap();
+        assert_eq!(stored_output(&snapshot, RECORD_ID).await, current);
+        drop(snapshot);
+        super::super::ensure_authority_invariants(database.runtime_database(), true, false)
+            .await
+            .expect("a converged store must audit clean on the next pass");
     }
 
     /// A digest matching neither this binary's rendering nor the output row it
