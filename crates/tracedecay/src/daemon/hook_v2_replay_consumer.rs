@@ -23,6 +23,7 @@ use tracedecay_hooks::{
     HookSpoolV1, admit_replayed_envelope_with_authoritative_session, drain_host_spool_once,
     envelope_identity_hash16, hook_v2_spool_root, published_hook_scope_binding,
 };
+use tracedecay_runtime_core::path_safety::{canonical_existing_identity, plain_host_path};
 use tracedecay_runtime_core::{git_open, git_repository, scope_identity};
 
 use tracedecay_mcp::handlers::hook_runtime::{
@@ -114,9 +115,10 @@ struct ReplayWorktrees {
 
 impl ReplayWorktrees {
     fn read(graph: &tracedecay_project::project::TraceDecay) -> Option<Self> {
-        let root = graph.project_root();
+        let root = canonical_existing_identity(graph.project_root()).ok()?;
+        let root = root.as_path();
         let topology = git_repository::repository_topology(root).ok()?;
-        if topology.worktree_root.as_deref() != Some(root) {
+        if plain_host_path(topology.worktree_root.as_deref()?) != root {
             return None;
         }
         let primary = if topology.git_dir == topology.common_dir {
@@ -992,6 +994,14 @@ mod tests {
             3
         );
         git(&project, &["worktree", "remove", sibling.to_str().unwrap()]);
+        let mut inventory = ReplayWorktrees::read(&graph).expect("complete Git worktree inventory");
+        assert_eq!(inventory.repository, primary.repository_id);
+        assert_eq!(inventory.primary, primary.worktree_id);
+        assert!(!inventory.watch_linked);
+        assert!(inventory.cannot_run(&disabled));
+        inventory.watch_linked = true;
+        assert!(inventory.cannot_run(&removed));
+        assert!(!inventory.cannot_run(&disabled));
 
         let mut sweep = HookReplaySweepV1::default();
         redrive_pending_work(
@@ -1004,11 +1014,11 @@ mod tests {
             &mut PendingWorkRedriveGate::default(),
         )
         .await;
+        assert!(sweep.failures.is_empty(), "{:?}", sweep.failures);
         assert_eq!(
             hook_v2_pending_work_envelopes(data_root, host, hook_replay_now()).unwrap(),
             vec![primary.clone()]
         );
-        assert!(sweep.failures.is_empty(), "{:?}", sweep.failures);
         assert_eq!(sweep.waiting.len(), 1);
         assert!(sweep.waiting[0].cause.starts_with("1 pending"));
         for event in [&removed, &disabled] {
