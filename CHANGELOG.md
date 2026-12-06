@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.125](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.124...v1.0.0-beta.125) (2026-12-06)
+
+
+### Bug Fixes
+
+* correct privacy and session results in TraceDecay ([341fee3](https://github.com/ScriptedAlchemy/tracedecay/commit/341fee3b545fffbcf770bbd83abe7cd8d3ef6972))
+* **hooks:** report stale Stop scope and settle obsolete replay work ([#5082](https://github.com/ScriptedAlchemy/tracedecay/issues/5082)) ([470e286](https://github.com/ScriptedAlchemy/tracedecay/commit/470e286d34d5e53c5de05e171f7c51f0c924d4eb))
+* **privacy:** preserve Sentry checksum fields in JSON sources ([3dfb0c1](https://github.com/ScriptedAlchemy/tracedecay/commit/3dfb0c16fae772d737374674900faf8f0421c32a))
+* **session:** bound session summaries in message search ([91844c0](https://github.com/ScriptedAlchemy/tracedecay/commit/91844c082c828877a52fdb68447e10a82014e7e5))
+* **status:** report ingest health for all project providers ([92a1294](https://github.com/ScriptedAlchemy/tracedecay/commit/92a1294563ee11702c2b80e1e14a952564f2978f))
+
 ## [1.0.0-beta.124](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.123...v1.0.0-beta.124) (2026-12-05)
 
 
