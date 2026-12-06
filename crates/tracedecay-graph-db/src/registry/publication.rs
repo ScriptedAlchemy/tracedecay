@@ -885,6 +885,160 @@ impl GraphDbRegistry {
         self.retire_superseded_projection_replays_inner(&operation, authority, context, projection)
     }
 
+    /// Reclaims sealed code generations the journal no longer names, returning
+    /// how many artifacts left the disk.
+    ///
+    /// Ordinary retirement is driven by a journaled replay or tombstone, so a
+    /// sealed artifact whose journal record is gone (a relational reset, or a
+    /// record lost by an earlier build) is never revisited and holds its bytes
+    /// forever. This census retains every generation that is a verified head,
+    /// a pending or active replay, a dependency of either, or a retired replay
+    /// still awaiting cleanup, plus everything the process holds in memory,
+    /// and removes the rest. The caller must exclude publication to this
+    /// shard for the duration: the journal-then-seal order is what makes an
+    /// unnamed artifact unreachable rather than not-yet-journaled.
+    #[tracing::instrument(
+        name = "graph_db.sealed_store.reclaim_unjournaled",
+        level = "trace",
+        skip_all
+    )]
+    pub fn reclaim_unjournaled_sealed_generations(
+        &self,
+        registration: GraphDbRegistration,
+        authority: &mut dyn GraphPublicationStoreV1,
+        context: &GraphPublicationOperationContextV1<'_>,
+    ) -> Result<usize, GraphDbError> {
+        let operation = self.registered_operation(registration)?;
+        operation.check(self, context)?;
+        let database = operation.database().clone();
+        let mut retained = BTreeSet::new();
+        let mut projection_after = None;
+        loop {
+            let request = GraphPublicationProjectionPageRequestV1::new(
+                operation.binding().shard_id.clone(),
+                projection_after.clone(),
+                MAX_GRAPH_PUBLICATION_PROJECTION_PAGE_RECORDS_V1,
+            )
+            .map_err(|error| GraphDbError::invalid(error.to_string()))?;
+            let page = authority
+                .projection_page(&request, context)
+                .map_err(GraphDbError::from)?;
+            for projection in page.projections {
+                operation.require_projection_binding(&projection)?;
+                if let Some(head) = authority
+                    .verified_head(&projection, context)
+                    .map_err(GraphDbError::from)?
+                {
+                    retained.insert(locator_from_key(&head.key)?);
+                }
+                if let Some(pending) = authority
+                    .pending_replay(&projection, context)
+                    .map_err(GraphDbError::from)?
+                {
+                    retained.insert(locator_from_key(&pending.publication.key)?);
+                    for dependency in &pending.publication.direct_dependency_generations {
+                        retained.insert(locator_from_dependency_in_binding(
+                            operation.binding(),
+                            dependency,
+                        )?);
+                    }
+                }
+                let mut replay_after = None;
+                loop {
+                    let request = GraphPublicationReplayPageRequestV1::new(
+                        projection.clone(),
+                        replay_after.clone(),
+                        MAX_GRAPH_REPLAY_PAGE_RECORDS_V1,
+                    )
+                    .map_err(|error| GraphDbError::invalid(error.to_string()))?;
+                    let page = authority
+                        .replay_page(&request, context)
+                        .map_err(GraphDbError::from)?;
+                    for replay in page.records {
+                        if replay.publication.key.projection != projection {
+                            return Err(GraphDbError::Corrupt {
+                                message: "relational graph replay page escaped its projection"
+                                    .to_owned(),
+                            });
+                        }
+                        retained.insert(locator_from_key(&replay.publication.key)?);
+                        for dependency in &replay.publication.direct_dependency_generations {
+                            retained.insert(locator_from_dependency_in_binding(
+                                operation.binding(),
+                                dependency,
+                            )?);
+                        }
+                    }
+                    let Some(continuation) = page.continuation else {
+                        break;
+                    };
+                    validate_replay_cursor(
+                        &projection,
+                        replay_after.as_ref(),
+                        &continuation,
+                        "relational graph replay",
+                    )?;
+                    replay_after = Some(continuation);
+                }
+                let mut cleanup_after = None;
+                loop {
+                    let request = GraphPublicationRetiredCleanupPageRequestV1::new(
+                        projection.clone(),
+                        cleanup_after.clone(),
+                        MAX_GRAPH_REPLAY_PAGE_RECORDS_V1,
+                    )
+                    .map_err(|error| GraphDbError::invalid(error.to_string()))?;
+                    let page = authority
+                        .retired_cleanup_page(&request, context)
+                        .map_err(GraphDbError::from)?;
+                    for tombstone in page.records {
+                        if tombstone.key.projection != projection {
+                            return Err(GraphDbError::Corrupt {
+                                message: "retired graph cleanup page escaped its projection"
+                                    .to_owned(),
+                            });
+                        }
+                        retained.insert(locator_from_key(&tombstone.key)?);
+                    }
+                    let Some(continuation) = page.continuation else {
+                        break;
+                    };
+                    validate_replay_cursor(
+                        &projection,
+                        cleanup_after.as_ref(),
+                        &continuation,
+                        "retired graph cleanup",
+                    )?;
+                    cleanup_after = Some(continuation);
+                }
+            }
+            let Some(continuation) = page.continuation else {
+                break;
+            };
+            operation.require_projection_binding(&continuation)?;
+            if projection_after
+                .as_ref()
+                .is_some_and(|previous| continuation <= *previous)
+            {
+                return Err(GraphDbError::Corrupt {
+                    message: "relational graph projection cursor did not advance".to_owned(),
+                });
+            }
+            projection_after = Some(continuation);
+        }
+        retained.extend(self.live_direct_sealed_locators()?);
+        operation.check(self, context)?;
+        let reclaimed = database.retire_unjournaled_sealed_generations(retained)?;
+        if reclaimed > 0 {
+            tracing::info!(
+                event = "graph_unjournaled_sealed_generations_reclaimed",
+                reclaimed,
+                "reclaimed sealed generations no journal record names"
+            );
+        }
+        Ok(reclaimed)
+    }
+
     fn retire_superseded_projection_replays_inner(
         &self,
         operation: &RegisteredGraphDbOperationV1,

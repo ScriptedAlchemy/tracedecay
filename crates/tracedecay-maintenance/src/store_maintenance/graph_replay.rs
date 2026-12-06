@@ -187,18 +187,50 @@ pub async fn reconcile_graph_replay_releases(
                 )
                 .await;
             match staging_release {
-                Ok(continuation) => {
+                Ok(Some(continuation)) => {
                     // The release visits one projection at a time. Only a later empty
                     // page proves traversal is exhausted; retain the short cadence
                     // while the cursor still names a visited projection.
-                    let more_work = continuation.is_some();
-                    observations.record_graph_staging_release_cursor(project_root, continuation);
-                    if more_work {
-                        ReconcileOutcome::MoreWork
-                    } else {
+                    observations
+                        .record_graph_staging_release_cursor(project_root, Some(continuation));
+                    ReconcileOutcome::MoreWork
+                }
+                // The traversal is the once-per-daemon reconcile of the sealed
+                // root against the journal; its end is where artifacts no
+                // journal record names (left by a relational reset or an
+                // earlier build) are reclaimed. A failure leaves the traversal
+                // pending so the next tick retries both.
+                Ok(None) => match lease
+                    .store_runtime()
+                    .reclaim_unjournaled_sealed_code_generations(
+                        project_id.clone(),
+                        lease.graph_db(),
+                        cancellation,
+                    )
+                    .await
+                {
+                    Ok(reclaimed) => {
+                        if reclaimed > 0 {
+                            log_daemon_event(
+                                "unjournaled_sealed_generations_reclaimed",
+                                &[("reclaimed", reclaimed.to_string())],
+                            );
+                        }
+                        observations.record_graph_staging_release_cursor(project_root, None);
                         ReconcileOutcome::Complete
                     }
-                }
+                    Err(error) => {
+                        if release_failure_is_runtime_unhealthy(&error) {
+                            observations.record_graph_replay_release_unhealthy(project_root);
+                        }
+                        log_code_generation_retention_degraded_with_error(
+                            observations,
+                            "unjournaled_sealed_reclaim_failed",
+                            &error,
+                        );
+                        ReconcileOutcome::Failed
+                    }
+                },
                 Err(error) => {
                     log_code_generation_retention_degraded_with_error(
                         observations,

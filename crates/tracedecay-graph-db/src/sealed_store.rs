@@ -698,26 +698,8 @@ pub(crate) fn discard_superseded_sealed_generations(
         std::ffi::OsStr::new(SEALED_STORE_RECEIPT_FILE),
         MAX_SEALED_RECEIPT_BYTES,
         |name, bytes| {
-            let Some(name) = name.to_str() else {
-                return false;
-            };
-            if name.len() != 64 || !name.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                return false;
-            }
-            let Ok(receipt) = serde_json::from_slice::<SealedStoreReceiptV1>(bytes) else {
-                return false;
-            };
-            let recognized_form = match receipt.form.as_str() {
-                SEALED_STORE_FORM_COMPACT => receipt.base.is_none(),
-                SEALED_STORE_FORM_LAYERED => receipt.base.is_some(),
-                _ => false,
-            };
-            recognized_form
-                && receipt.version == SEALED_STORE_RECEIPT_VERSION
-                && sealed_receipt_matches_generation_entry(&receipt, name)
-                && !receipt.recovered_digest.is_empty()
-                && receipt.graph_format > 0
-                && receipt.graph_format < GraphFormatVersion::current().get()
+            installed_generation_receipt(name, bytes)
+                .is_some_and(|receipt| receipt.graph_format < GraphFormatVersion::current().get())
         },
     );
     match reclaimed {
@@ -728,6 +710,80 @@ pub(crate) fn discard_superseded_sealed_generations(
             error,
         )),
     }
+}
+
+/// Removes every sealed code-graph generation beside `database_path` whose
+/// receipted locator `retained` does not name, returning how many left.
+///
+/// The journal appends a generation's replay before any seal of it starts, and
+/// every retirement path removes the artifact before finalizing the replay's
+/// tombstone. A current-format code-shard artifact the journal (and this
+/// process) no longer names is therefore unreachable: no publication, recovery,
+/// or retirement will ever open or delete it. The caller computes `retained`
+/// from the journal while publication of the shard is excluded. Unrecognized
+/// receipts, non-code namespaces, and `.staging-*` builds are never candidates.
+pub(crate) fn retire_unjournaled_sealed_generations(
+    database_path: &Path,
+    retained: &std::collections::BTreeSet<GenerationLocator>,
+) -> Result<usize, GraphDbError> {
+    let root = sealed_store_root(database_path);
+    let reclaimed = tracedecay_private_fs::capability_dir::remove_receipted_directories_nofollow(
+        &root,
+        std::ffi::OsStr::new(SEALED_STORE_RECEIPT_FILE),
+        MAX_SEALED_RECEIPT_BYTES,
+        |name, bytes| {
+            let Some(receipt) = installed_generation_receipt(name, bytes)
+                .filter(|receipt| receipt.graph_format <= GraphFormatVersion::current().get())
+            else {
+                return false;
+            };
+            let (Ok(namespace), Ok(projection), Ok(generation)) = (
+                GraphNamespace::new(receipt.namespace),
+                GraphProjectionId::new(receipt.projection),
+                GraphGenerationId::new(receipt.generation),
+            ) else {
+                return false;
+            };
+            crate::is_code_graph_shard_namespace(&namespace)
+                && !retained.contains(&GenerationLocator::new(
+                    GraphProjectionIdentity::new(namespace, projection),
+                    generation,
+                ))
+        },
+    );
+    match reclaimed {
+        Ok(removed) => Ok(removed),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(0),
+        Err(error) => Err(sealed_store_io_failure(
+            "unjournaled sealed generation removal failed",
+            error,
+        )),
+    }
+}
+
+/// The receipt of an installed generation entry: a `<64 hex>` directory whose
+/// well-formed receipt binds that exact entry. Anything else, including
+/// `.staging-*` builds and unrecognized receipts, is never a deletion candidate.
+fn installed_generation_receipt(
+    name: &std::ffi::OsStr,
+    bytes: &[u8],
+) -> Option<SealedStoreReceiptV1> {
+    let name = name.to_str()?;
+    if name.len() != 64 || !name.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let receipt = serde_json::from_slice::<SealedStoreReceiptV1>(bytes).ok()?;
+    let recognized_form = match receipt.form.as_str() {
+        SEALED_STORE_FORM_COMPACT => receipt.base.is_none(),
+        SEALED_STORE_FORM_LAYERED => receipt.base.is_some(),
+        _ => false,
+    };
+    (recognized_form
+        && receipt.version == SEALED_STORE_RECEIPT_VERSION
+        && !receipt.recovered_digest.is_empty()
+        && receipt.graph_format > 0
+        && sealed_receipt_matches_generation_entry(&receipt, name))
+    .then_some(receipt)
 }
 
 /// A physical generation entry is deletable only if the receipt's logical
@@ -1981,6 +2037,48 @@ impl GraphDb {
             locator,
             None,
         )
+    }
+
+    /// [`retire_unjournaled_sealed_generations`] for this store, also
+    /// retaining every generation this process holds a reader, lease, or
+    /// retirement fence for, whatever the journal says.
+    pub(crate) fn retire_unjournaled_sealed_generations(
+        &self,
+        mut retained: std::collections::BTreeSet<GenerationLocator>,
+    ) -> Result<usize, GraphDbError> {
+        let Some(database_path) = self
+            .inner
+            .reopen
+            .as_ref()
+            .and_then(|reopen| reopen.config.path.clone())
+        else {
+            return Ok(0);
+        };
+        retained.extend(
+            self.inner
+                .sealed_generations
+                .read()
+                .map_err(|_| GraphDbError::unavailable("sealed generation registry lock poisoned"))?
+                .keys()
+                .cloned(),
+        );
+        {
+            let state = self.wait_verified_generations_write()?;
+            let mut visited = std::collections::BTreeSet::new();
+            let mut leases: Vec<_> = state.heads.values().cloned().collect();
+            while let Some(lease) = leases.pop() {
+                if visited.insert(lease.locator.clone()) {
+                    leases.extend(lease.dependencies.values().cloned());
+                }
+            }
+            retained.extend(visited);
+            retained.extend(state.known.keys().cloned());
+            retained.extend(state.stored.keys().cloned());
+            retained.extend(state.sealed_only.iter().cloned());
+            retained.extend(state.retiring.keys().cloned());
+            retained.extend(state.quarantined.iter().cloned());
+        }
+        retire_unjournaled_sealed_generations(&database_path, &retained)
     }
 }
 

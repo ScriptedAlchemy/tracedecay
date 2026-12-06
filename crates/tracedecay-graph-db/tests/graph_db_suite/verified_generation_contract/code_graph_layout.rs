@@ -570,6 +570,118 @@ fn installing_a_head_retires_every_superseded_generation_it_no_longer_needs() {
     assert_eq!(recovered.generation().as_str(), "sup-g3");
 }
 
+/// A sealed code generation whose journal record is gone (a relational reset,
+/// or a build that crashed between seal and journal cleanup) has no replay,
+/// head, or tombstone left to drive its ordinary retirement, so nothing would
+/// ever reclaim its directory. The journal reconcile removes exactly those
+/// artifacts and keeps every generation the journal still names, including a
+/// superseded one whose own retirement has not run yet.
+#[test]
+fn reconcile_reclaims_sealed_generations_the_journal_no_longer_names() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    let mut authority = RelationalAuthority::default();
+    let kept = canonical_projection("worktree.kept");
+    let forgotten = canonical_projection("worktree.forgotten");
+    let (forgotten_record, kept_head_record) = {
+        let registered = RegisteredGraph::new_mounted(root).unwrap();
+        let (_, g1_commit) = publish_generation(
+            &registered,
+            root,
+            &mut authority,
+            &kept,
+            "kept-g1",
+            None,
+            '1',
+        );
+        let g1_head = g1_commit.head.clone();
+        drop(g1_commit);
+        let (g2_record, g2_commit) = publish_generation(
+            &registered,
+            root,
+            &mut authority,
+            &kept,
+            "kept-g2",
+            Some(g1_head),
+            '2',
+        );
+        drop(g2_commit);
+        let (forgotten_record, forgotten_commit) = publish_generation(
+            &registered,
+            root,
+            &mut authority,
+            &forgotten,
+            "forgotten-g1",
+            None,
+            '3',
+        );
+        drop(forgotten_commit);
+        (forgotten_record, g2_record)
+    };
+    assert_eq!(sealed_generation_count(root), 3);
+    // The journal forgets one projection entirely, as a relational reset does.
+    authority
+        .records
+        .remove(&forgotten_record.publication.key)
+        .unwrap();
+    authority
+        .heads
+        .remove(&forgotten_record.publication.key.projection)
+        .unwrap();
+    // Entries without a recognizable receipt are never deletion candidates.
+    let sealed_root = support::graph_path(root).with_extension("sealed");
+    let unreadable = sealed_root.join("e".repeat(64));
+    std::fs::create_dir_all(&unreadable).unwrap();
+    std::fs::write(unreadable.join("sealed.json"), b"not a receipt").unwrap();
+    let foreign = sealed_root.join("operator-notes");
+    std::fs::create_dir_all(&foreign).unwrap();
+
+    // A restarted daemon holds no in-memory record of the orphan.
+    let registered = RegisteredGraph::new_mounted(root).unwrap();
+    let (control, probe) = control_and_probe();
+    let reclaimed = registered
+        .registry
+        .reclaim_unjournaled_sealed_generations(
+            registration(registered.binding.clone(), root),
+            &mut authority,
+            &fresh_context(&control, &probe),
+        )
+        .unwrap();
+    assert_eq!(reclaimed, 1, "only the forgotten generation is reclaimed");
+    assert_eq!(
+        sealed_generation_count(root),
+        3,
+        "both journaled generations and the unreadable entry remain"
+    );
+    assert!(unreadable.join("sealed.json").is_file());
+    assert!(foreign.is_dir());
+
+    let (control, probe) = control_and_probe();
+    assert_eq!(
+        registered
+            .registry
+            .reclaim_unjournaled_sealed_generations(
+                registration(registered.binding.clone(), root),
+                &mut authority,
+                &fresh_context(&control, &probe),
+            )
+            .unwrap(),
+        0,
+        "the reconcile is idempotent"
+    );
+    let (control, probe) = control_and_probe();
+    let recovered = registered
+        .registry
+        .recover_verified_snapshot(
+            registration(registered.binding.clone(), root),
+            &mut authority,
+            &fresh_context(&control, &probe),
+            &kept_head_record.publication.key.projection,
+        )
+        .unwrap();
+    assert_eq!(recovered.generation().as_str(), "kept-g2");
+}
+
 /// Cancellation after one tombstone must not leave the unvisited candidates
 /// reserved forever. Retry against the same resident owner: closing it would
 /// reset the generation state and hide leaked retirement fences.
