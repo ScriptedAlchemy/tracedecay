@@ -23,7 +23,7 @@ use tracedecay_contracts::retrieval::{
 use tracedecay_contracts::storage::{SchemaConvergenceFindingV1, SchemaConvergenceStateV1};
 use tracedecay_domain::ProjectId;
 use tracedecay_domain::errors::Result;
-use tracedecay_global_db::{GlobalDbGitCorrelationStore, RegisteredGlobalDb, SessionIngestHealth};
+use tracedecay_global_db::{GlobalDbGitCorrelationStore, SessionIngestHealth};
 use tracedecay_runtime_core::resident_memory::{
     ProcessAdmissionReservationsV1, RESIDENT_OWNER_SHED_ORDER_V1, ResidentMemoryPressureStateV1,
     ResidentMemoryPressureV1, ResidentOwnerKindV1, ResidentOwnersV1,
@@ -592,11 +592,6 @@ pub async fn compute_status(
         attach_compact_branch_summary(open_active_branch, serving_branch, &mut status);
     }
 
-    // Session-transcript ingest health (recall trust): last ingest time and
-    // any un-ingested transcript backlog from the admitted project session
-    // authority. Match tracedecay_runtime: consult the lease directly rather
-    // than gating on the layout path existing on disk (fixtures and some
-    // retained mounts hold an open authority before the path is observed).
     if request.include_session_ingest {
         match ctx.authorized_project_session_db() {
             None => {
@@ -610,15 +605,15 @@ pub async fn compute_status(
                 }));
             }
             Some((lease, _)) => {
-                let db = lease.as_ref();
-                match tracing::Instrument::instrument(
-                    db.cursor_session_ingest_health(),
+                let health = tracing::Instrument::instrument(
+                    lease.as_ref().session_ingest_health_for_provider(None),
                     tracing::trace_span!("mcp.info.status.session_ingest"),
                 )
-                .await
-                {
+                .await;
+                let mut catch_up = match health {
                     Ok(ingest) => {
                         status.session_ingest = Some(serde_json::to_value(&ingest)?);
+                        historical_session_catch_up_state(&ingest)
                     }
                     Err(error) => {
                         status.session_ingest = Some(json!({
@@ -626,21 +621,22 @@ pub async fn compute_status(
                             "reason": "session_ingest_query_failed",
                             "message": error,
                         }));
+                        json!({
+                            "status": "unavailable",
+                            "coverage": "unknown",
+                            "authority": "daemon",
+                            "reason": "historical_backlog_measurement_failed",
+                            "message": error,
+                        })
                     }
-                }
-                // A corrupt cursor health read must not suppress the independent
-                // historical worker's blocker or its across-provider coverage.
-                status.session_history_catch_up = Some(
-                    tracing::Instrument::instrument(
-                        historical_session_catch_up(
-                            db,
-                            history_progress.as_ref(),
-                            status.session_projection.reason.as_deref(),
-                        ),
-                        tracing::trace_span!("mcp.info.status.session_history"),
-                    )
-                    .await,
+                };
+                apply_historical_worker_blocker(
+                    &mut catch_up,
+                    status.session_projection.reason.as_deref(),
                 );
+                catch_up["progress"] =
+                    historical_session_catch_up_progress(history_progress.as_ref());
+                status.session_history_catch_up = Some(catch_up);
             }
         }
     }
@@ -809,30 +805,6 @@ fn session_git_evidence_state(health: CorrelationIndexHealth) -> StatusSessionGi
     }
 }
 
-/// Reports daemon-owned historical warming when any provider's backlog exceeds
-/// the ordinary catch-up threshold, so partial recall is never read as current.
-/// `progress` is the refresh worker's pass history, which separates a slow
-/// backlog from a stalled one.
-async fn historical_session_catch_up(
-    db: &RegisteredGlobalDb,
-    progress: Option<&SessionHistoryCatchUpProgress>,
-    projection_reason: Option<&str>,
-) -> Value {
-    let mut state = match db.session_ingest_health_for_provider(None).await {
-        Ok(ingest) => historical_session_catch_up_state(&ingest),
-        Err(error) => json!({
-            "status": "unavailable",
-            "coverage": "unknown",
-            "authority": "daemon",
-            "reason": "historical_backlog_measurement_failed",
-            "message": error,
-        }),
-    };
-    apply_historical_worker_blocker(&mut state, projection_reason);
-    state["progress"] = historical_session_catch_up_progress(progress);
-    state
-}
-
 /// A complete database sweep cannot establish current history when the
 /// independently mounted refresh worker has a terminal provider blocker.
 /// Preserve an unavailable measurement instead of disguising its failure.
@@ -881,6 +853,7 @@ fn historical_session_catch_up_progress(progress: Option<&SessionHistoryCatchUpP
         "passes_without_progress": progress.passes_without_progress,
         "stalled_after_passes": SESSION_HISTORY_STALLED_PASSES,
         "last_progress_at_unix_micros": progress.last_progress_at_unix_micros,
+        "unit": "provider_run",
         "providers": providers,
     })
 }

@@ -4,11 +4,12 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde_json::Value;
 use tracedecay_contracts::retained_surfaces::{
     GitScopeV1, HydrationStateResultV1, MessageSearchHitV1, MessageSearchRequestV1,
     MessageSearchResultV1, RetainedNextActionV1, RetainedOutcomeStatusV1, RetainedSurfaceOperation,
-    RetainedSurfaceResultV1, SessionMessageV1, SessionRecordV1, SessionRefreshRequestV1,
-    SessionRefreshScopeV1, SessionsForRequestV1, SessionsForResultV1, TemporalCoverageOmissionV1,
+    RetainedSurfaceResultV1, SessionMessageV1, SessionRefreshRequestV1, SessionRefreshScopeV1,
+    SessionSummaryV1, SessionsForRequestV1, SessionsForResultV1, TemporalCoverageOmissionV1,
     TemporalExplanationV1, TemporalFreshnessV1, TemporalMetadataV1, TemporalOmissionV1,
     TemporalPopulationCountV1, WorkflowsRequestV1, WorkflowsResultV1,
 };
@@ -33,6 +34,7 @@ use tracedecay_sessions::runtime::{
     ProviderScope, SessionMessageRecord, SessionMessageSearchResult, SessionMessageType,
     SessionRecord, SessionSearchScope,
 };
+use tracedecay_store::EDITED_FILES_KEY;
 use tracedecay_temporal_query::context::ContextBudget;
 use tracedecay_temporal_query::ranking::DiversityLimits;
 use tracedecay_temporal_query::snapshot::TemporalCandidateFilterV1;
@@ -1028,7 +1030,7 @@ fn message_search_hit(
         ));
     }
     Ok(MessageSearchHitV1 {
-        session: session_record(result.session),
+        session: session_summary(result.session),
         message: session_message(result.message),
         score: result.score,
         project_id: None,
@@ -1036,8 +1038,12 @@ fn message_search_hit(
     })
 }
 
-fn session_record(record: SessionRecord) -> SessionRecordV1 {
-    SessionRecordV1 {
+fn session_summary(record: SessionRecord) -> SessionSummaryV1 {
+    let edited_file_count = record.metadata_json.as_deref().and_then(|metadata| {
+        let metadata = serde_json::from_str::<Value>(metadata).ok()?;
+        metadata.get(EDITED_FILES_KEY)?.as_array().map(Vec::len)
+    });
+    SessionSummaryV1 {
         provider: record.provider,
         session_id: record.session_id,
         project_key: record.project_key,
@@ -1046,7 +1052,7 @@ fn session_record(record: SessionRecord) -> SessionRecordV1 {
         started_at: record.started_at,
         ended_at: record.ended_at,
         transcript_path: record.transcript_path,
-        metadata_json: record.metadata_json,
+        edited_file_count,
         parent_session_id: record.parent_session_id,
         is_subagent: record.is_subagent,
         agent_id: record.agent_id,

@@ -45,7 +45,7 @@ use regex_automata::{Input, Span};
 use serde::Deserialize;
 use thiserror::Error;
 
-use super::detector_kernel::entropy_bits_per_mille;
+use super::detector_kernel::{NormalizedSensitiveKey, entropy_bits_per_mille};
 
 /// Community catalogue, byte-for-byte upstream. Do not edit; refresh per
 /// `rules/vendor/gitleaks/PROVENANCE.md`.
@@ -612,6 +612,9 @@ impl CredentialPattern {
     }
 
     fn admits(&self, text: &str, whole: Span, secret: Span, scan: &mut CredentialScan<'_>) -> bool {
+        if self.id == "sentry-access-token" && sentry_json_checksum_field(text, whole, secret) {
+            return false;
+        }
         // Abstention keeps the finding. A score we cannot represent is not
         // evidence that the token is innocent.
         if let Some(threshold) = self.min_entropy_per_mille
@@ -625,6 +628,38 @@ impl CredentialPattern {
             .iter()
             .any(|allowlist| allowlist.excuses(text, whole, secret, scan))
     }
+}
+
+/// Sentry's old token format is indistinguishable from a SHA-256 digest by
+/// bytes alone. Its context rule also accepts any identifier containing
+/// "sentry", including JSON fields that explicitly name a checksum.
+fn sentry_json_checksum_field(text: &str, whole: Span, secret: Span) -> bool {
+    if !text[..whole.start].ends_with('"') || !text[secret.end..].starts_with('"') {
+        return false;
+    }
+    let Some((key, delimiter)) = text[whole.start..secret.start].split_once('"') else {
+        return false;
+    };
+    if delimiter.trim_start().strip_prefix(':').map(str::trim) != Some("\"") {
+        return false;
+    }
+    let normalized = NormalizedSensitiveKey::new(key);
+    let credential_words = [
+        "auth",
+        "credential",
+        "key",
+        "pass",
+        "passphrase",
+        "passwd",
+        "password",
+        "secret",
+        "token",
+    ];
+    normalized.separated().ends_with("_sha256")
+        && !normalized
+            .separated()
+            .split('_')
+            .any(|word| credential_words.contains(&word))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1566,6 +1601,23 @@ mod tests {
             generic,
             r#"let auth = "Zx9Kq2Lm7swagger4Ns8Rt3Wy6";"#
         ));
+    }
+
+    #[test]
+    fn sentry_checksum_metadata_does_not_exempt_token_fields() {
+        let compiled = patterns(CredentialPatternProfile::Observation);
+        let sentry = rule(&compiled, "sentry-access-token");
+        let value = "0123456789abcdef".repeat(4);
+        for key in ["sentryAssetSha256", "SENTRY_ASSET_SHA256"] {
+            assert!(!matches(sentry, &format!(r#"{{"{key}":"{value}"}}"#)));
+        }
+        for key in [
+            "sentryAuthToken",
+            "sentryAuthTokenSha256",
+            "sentryAssetSha256Prefix",
+        ] {
+            assert!(matches(sentry, &format!(r#"{{"{key}":"{value}"}}"#)));
+        }
     }
 
     #[test]
