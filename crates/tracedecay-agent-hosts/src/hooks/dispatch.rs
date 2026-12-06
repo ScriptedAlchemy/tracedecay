@@ -11,6 +11,7 @@ use tracedecay_contracts::retrieval::{
     HookRuntimeDispositionV1, HookRuntimeResultV1, HookRuntimeSurfaceRequestV1,
     HookV2ProfileAdmissionResultV1,
 };
+use tracedecay_domain::git::GitHeadStateV1;
 use tracedecay_domain::{HostIntegrationIdV1, NativeHostIdentityV1, sha256_prefix16};
 use tracedecay_domain::{ProjectId, UtcMicros};
 #[cfg(test)]
@@ -30,6 +31,7 @@ use crate::agents::context_scout::{
     ContextScoutDeliveryReceiptHookV1, context_scout_delivery_receipt_id,
 };
 use crate::ports::hook_runtime::HookRuntimeV1;
+use tracedecay_runtime_core::git_repository::GitRepositoryAuthority;
 use tracedecay_runtime_core::lifecycle_lease::{
     LifecycleLease, SharedLeaseAttempt, try_acquire_shared_for_profile,
 };
@@ -914,11 +916,21 @@ async fn dispatch_decoded(
                 feedback: None,
                 outcome: None,
             });
+            let claude_stop_checkout = (host == NativeHostIdentityV1::ClaudeCode
+                && matches!(
+                    envelope.event,
+                    tracedecay_hooks::HookEventV2::SessionBoundary {
+                        boundary: tracedecay_hooks::HookBoundaryV1::TurnComplete
+                            | tracedecay_hooks::HookBoundaryV1::End,
+                    }
+                ))
+            .then_some(project_root);
             let guidance = match render_host_delivery(
                 result.rendered_guidance,
                 context_scout_address.as_ref(),
                 delivered.feedback.as_ref(),
                 github_stack_signal_available,
+                claude_stop_checkout,
             ) {
                 Ok(guidance) => guidance,
                 Err(_) => return unavailable(),
@@ -937,12 +949,40 @@ fn render_host_delivery(
     context_scout_address: Option<&ContextScoutAddressV1>,
     feedback_notice: Option<&tracedecay_application::advisory::AdvisoryHookLookupNoticeV1>,
     github_stack_signal_available: bool,
+    claude_stop_checkout: Option<&Path>,
 ) -> Result<Option<String>, serde_json::Error> {
     let scout_address = context_scout_address
         .map(serde_json::to_string)
         .transpose()?
         .map(|address| {
             format!("TraceDecay Context Scout address for authorized operations: {address}")
+        });
+    let checkout_status = feedback_notice
+        .zip(claude_stop_checkout)
+        .and_then(|(notice, root)| {
+            let head = GitRepositoryAuthority::discover(root).and_then(|repo| repo.head());
+            let current = match head {
+                Ok(GitHeadStateV1::Attached { branch, commit }) => {
+                    let branch = format!("refs/heads/{branch}");
+                    if notice.scope.branch_ref == branch
+                        && notice.scope.head_commit_id.as_str() == commit.as_str()
+                    {
+                        return None;
+                    }
+                    format!("Current checkout is {branch} at {commit}")
+                }
+                Ok(GitHeadStateV1::Detached { commit }) => {
+                    format!("Current checkout has detached HEAD at {commit}")
+                }
+                Ok(GitHeadStateV1::Unborn { branch }) => {
+                    format!("Current checkout is refs/heads/{branch} with no commit")
+                }
+                Err(_) => return Some(
+                    "Current checkout could not be verified. The feedback lookup uses the recorded scope below."
+                        .to_owned(),
+                ),
+            };
+            Some(format!("{current}. The feedback lookup uses an older checkout scope below."))
         });
     let notice = feedback_notice
         .map(serde_json::to_string)
@@ -953,6 +993,7 @@ fn render_host_delivery(
     Ok([
         guidance,
         scout_address,
+        checkout_status,
         notice,
         stack_wakeup.map(str::to_owned),
     ]

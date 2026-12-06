@@ -200,7 +200,7 @@ fn daemon_feedback_notice_survives_into_host_delivery() {
     ));
     assert_eq!(admitted.feedback_notice, Some(notice.clone()));
 
-    let rendered = render_host_delivery(None, None, Some(&notice), false)
+    let rendered = render_host_delivery(None, None, Some(&notice), false, None)
         .expect("feedback notice serializes")
         .expect("feedback notice renders");
     assert!(rendered.starts_with("TraceDecay feedback ready for authorized lookup: "));
@@ -208,6 +208,67 @@ fn daemon_feedback_notice_survives_into_host_delivery() {
     assert_eq!(
         serde_json::from_str::<tracedecay_application::advisory::AdvisoryHookLookupNoticeV1>(
             encoded
+        )
+        .unwrap(),
+        notice
+    );
+}
+
+#[test]
+fn stop_feedback_identifies_the_current_head_after_the_old_branch_is_deleted() {
+    let project = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let output =
+            std::process::Command::new(tracedecay_runtime_core::git::try_git_program().unwrap())
+                .args([
+                    "-c",
+                    "user.name=TraceDecay",
+                    "-c",
+                    "user.email=test@tracedecay.dev",
+                ])
+                .args(args)
+                .current_dir(project.path())
+                .output()
+                .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q", "-b", "old"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "old head"]);
+    let old_head = git(&["rev-parse", "HEAD"]);
+    let mut notice = sample_notice();
+    notice.scope.branch_ref = "refs/heads/old".to_owned();
+    notice.scope.head_commit_id = CommitId::new(old_head.clone()).unwrap();
+    let render = |notice| {
+        render_host_delivery(None, None, Some(notice), false, Some(project.path()))
+            .unwrap()
+            .unwrap()
+    };
+    assert!(render(&notice).starts_with("TraceDecay feedback ready for authorized lookup: "));
+    git(&["switch", "-q", "-c", "current"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "new head"]);
+    git(&["branch", "-d", "old"]);
+    let current_head = git(&["rev-parse", "HEAD"]);
+    notice.generation_id = CodeGenerationId::new("generation.after-branch-change").unwrap();
+
+    let rendered = render(&notice);
+    assert!(
+        rendered.contains(&format!(
+            "Current checkout is refs/heads/current at {current_head}"
+        )),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("feedback lookup uses an older checkout scope"),
+        "{rendered}"
+    );
+    let encoded = rendered
+        .lines()
+        .find_map(|line| line.strip_prefix("TraceDecay feedback ready for authorized lookup: "))
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<tracedecay_application::advisory::AdvisoryHookLookupNoticeV1>(
+            encoded,
         )
         .unwrap(),
         notice
@@ -226,7 +287,7 @@ fn context_scout_address_is_rendered_for_the_admitted_host() {
         logical_message_id: [7; 16],
         project_id: [8; 16],
     };
-    let rendered = render_host_delivery(None, Some(&address), None, false)
+    let rendered = render_host_delivery(None, Some(&address), None, false, None)
         .expect("authorized Scout address serializes")
         .expect("authorized Scout address renders");
     let encoded = rendered
@@ -253,7 +314,7 @@ fn github_stack_wakeup_is_content_free() {
     let admitted = daemon_admission_response(&response);
     assert!(admitted.github_stack_signal_available);
 
-    let rendered = render_host_delivery(None, None, None, true)
+    let rendered = render_host_delivery(None, None, None, true, None)
         .expect("stack wakeup serialization succeeds")
         .expect("stack wakeup renders");
 

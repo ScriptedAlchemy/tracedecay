@@ -337,7 +337,7 @@ fn a_failed_receipt_drain_is_reported_on_status_and_clears_when_the_spool_drains
         "waiting": [{
             "host": "cursor_desktop",
             "spool": "pending_work",
-            "cause": "1 pending producer work obligation(s) remain unresolved; the first awaits the project's hook orchestrator",
+            "cause": "1 pending producer work obligation(s) remain unresolved; the first awaits the project's hook orchestrator. Open the originating checkout and run tracedecay sync to reconcile its code index.",
         }],
     });
     assert_eq!(
@@ -549,7 +549,10 @@ fn delivery_receipts_drain_promptly_after_the_last_append_and_after_a_restart() 
                             entry["host"] == "cursor_desktop"
                                 && entry["spool"] == "pending_work"
                                 && entry["cause"].as_str().is_some_and(|cause| {
-                                    cause.ends_with("awaits the project's hook orchestrator")
+                                    cause.contains("awaits the project's hook orchestrator")
+                                        && cause.ends_with(
+                                            "run tracedecay sync to reconcile its code index.",
+                                        )
                                 })
                         })
                 }))

@@ -18,15 +18,16 @@ use tracedecay_domain::UtcMicros;
 use tracedecay_domain::canonical_text::encode_lowercase_hex;
 use tracedecay_global_db::DeliverySourceReceiptReadV1;
 use tracedecay_hooks::{
-    HookDeliveryReceiptSpoolV1, HookDeliverySourceReceiptV1, HookReplayAdmissionOutcomeV1,
-    HookReplayPassReportV1, HookScopeBindingV1, HookSpoolConfigV1, HookSpoolV1,
-    admit_replayed_envelope_with_authoritative_session, drain_host_spool_once, hook_v2_spool_root,
-    published_hook_scope_binding,
+    HookDeliveryReceiptSpoolV1, HookDeliverySourceReceiptV1, HookEventEnvelopeV2,
+    HookReplayAdmissionOutcomeV1, HookReplayPassReportV1, HookScopeBindingV1, HookSpoolConfigV1,
+    HookSpoolV1, admit_replayed_envelope_with_authoritative_session, drain_host_spool_once,
+    envelope_identity_hash16, hook_v2_spool_root, published_hook_scope_binding,
 };
+use tracedecay_runtime_core::{git_open, git_repository, scope_identity};
 
 use tracedecay_mcp::handlers::hook_runtime::{
     HookV2AdmissionOutcomeV1, admit_hook_v2_replayed_envelope_with_lifecycle,
-    hook_v2_pending_work_envelopes,
+    hook_v2_pending_work_envelopes, supersede_hook_v2_pending_work,
 };
 
 mod spool_opener;
@@ -99,7 +100,99 @@ fn pending_work_redrive_backoff(attempts: u32) -> i64 {
 /// An admitted event whose orchestrator has not mounted yet. Production
 /// registers one per open project once a complete code-index generation
 /// exists, so this work waits rather than fails.
-const AWAITING_ORCHESTRATOR: &str = "awaits the project's hook orchestrator";
+const AWAITING_ORCHESTRATOR: &str = "awaits the project's hook orchestrator. Open the originating checkout and run tracedecay sync to reconcile its code index.";
+
+/// A complete Git census is required before absence can settle durable work.
+/// The primary is independent of which sibling currently owns the shared
+/// replay consumer.
+struct ReplayWorktrees {
+    repository: [u8; 16],
+    primary: [u8; 16],
+    linked: BTreeSet<[u8; 16]>,
+    watch_linked: bool,
+}
+
+impl ReplayWorktrees {
+    fn read(graph: &tracedecay_project::project::TraceDecay) -> Option<Self> {
+        let root = graph.project_root();
+        let topology = git_repository::repository_topology(root).ok()?;
+        if topology.worktree_root.as_deref() != Some(root) {
+            return None;
+        }
+        let primary = if topology.git_dir == topology.common_dir {
+            root.to_path_buf()
+        } else {
+            tracedecay_runtime_core::worktree::primary_checkout_root(
+                root,
+                Some(&topology.common_dir),
+            )?
+        };
+        let locator = |path: &Path| {
+            scope_identity::worktree_id_for(path)
+                .map(|id| envelope_identity_hash16("worktree", id.as_str()))
+                .map_err(std::io::Error::other)
+        };
+        let primary = locator(&primary).ok()?;
+        let repo = git_open::open(root).ok()?;
+        let id = scope_identity::repository_id_for_common_dir(&topology.common_dir).ok()?;
+        let mut linked = BTreeSet::new();
+        git_open::visit_linked_worktrees(&repo, |_, path| {
+            linked.insert(locator(path)?);
+            Ok(())
+        })
+        .ok()?;
+        Some(Self {
+            repository: envelope_identity_hash16("repository", id.as_str()),
+            primary,
+            linked,
+            watch_linked: graph.get_config().sync.watch_linked_worktrees,
+        })
+    }
+
+    fn cannot_run(&self, envelope: &HookEventEnvelopeV2) -> bool {
+        envelope.repository_id == self.repository
+            && envelope.worktree_id != self.primary
+            && (!self.watch_linked || !self.linked.contains(&envelope.worktree_id))
+    }
+}
+
+async fn settle_obsolete_worktree_work(
+    graph: &tracedecay_project::project::TraceDecay,
+    host: NativeHostIdentityV1,
+    now: UtcMicros,
+    pending: Vec<HookEventEnvelopeV2>,
+    sweep: &mut HookReplaySweepV1,
+) -> Vec<HookEventEnvelopeV2> {
+    if pending.is_empty() {
+        return pending;
+    }
+    let Some(worktrees) = ReplayWorktrees::read(graph) else {
+        return pending;
+    };
+    let (obsolete, retained): (Vec<_>, Vec<_>) = pending
+        .into_iter()
+        .partition(|envelope| worktrees.cannot_run(envelope));
+    if !obsolete.is_empty() {
+        let count = obsolete.len();
+        let data_root = graph.hook_store_layout().data_root.clone();
+        let settlement = tracedecay_runtime_core::native_runtime::spawn_blocking(move || {
+            supersede_hook_v2_pending_work(&data_root, host, &obsolete, now)
+                .map_err(|error| error.to_string())
+        })
+        .await
+        .map_err(|error| error.to_string())
+        .and_then(|result| result);
+        match settlement {
+            Ok(()) => tracing::debug!(
+                host = host.hook_key(),
+                count,
+                "settled hook work for removed or disabled linked worktrees"
+            ),
+            Err(cause) => sweep.fail(host, StatusHookReplaySpoolV1::PendingWork, cause),
+        }
+    }
+    retained
+}
 
 /// The cause a pending-work redrive left its producer work owed, or `None`
 /// when the normal driver admitted or settled it.
@@ -336,6 +429,11 @@ async fn redrive_pending_work(
     };
     pending_work
         .retain(|envelope| project_id.is_none_or(|project_id| envelope.project_id == project_id));
+    let pending_work = if project_id.is_some() {
+        settle_obsolete_worktree_work(graph, host, now, pending_work, sweep).await
+    } else {
+        pending_work
+    };
     let pending_ids: BTreeSet<_> = pending_work
         .iter()
         .map(|envelope| envelope.event_id)
@@ -790,6 +888,165 @@ mod tests {
         ] {
             assert_eq!(unresolved_pending_work(&outcome), Some(cause));
         }
+    }
+
+    #[tokio::test]
+    async fn replay_settles_removed_and_disabled_worktree_debt_and_retains_primary_debt() {
+        use crate::test_support::git::git;
+        use tracedecay_hooks::{
+            HookAdmissionLedgerLimitsV1, HookAdmissionLedgerV1, HookBoundaryV1, HookEventV2,
+            HookOrderingV1,
+        };
+        use tracedecay_mcp::handlers::hook_runtime::daemon_mint_hook_v2_envelope;
+
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("project");
+        let sibling = temp.path().join("sibling");
+        let disabled = temp.path().join("disabled");
+        std::fs::create_dir(&project).unwrap();
+        git(&project, &["init", "-q", "-b", "main"]);
+        git(&project, &["commit", "-q", "--allow-empty", "-m", "seed"]);
+        for (branch, path) in [("sibling", &sibling), ("disabled", &disabled)] {
+            git(
+                &project,
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    "-b",
+                    branch,
+                    path.to_str().unwrap(),
+                ],
+            );
+        }
+        let (fixture, graph, _) = replay_owner_fixture_at(temp, project.clone()).await;
+        let data_root = &graph.hook_store_layout().data_root;
+        let host = NativeHostIdentityV1::ClaudeCode;
+        let now = hook_replay_now();
+        let hook_runtime = crate::hook_runtime(tracedecay_runtime_core::config::ProfileRoot::new(
+            fixture._temp.path().join("profile"),
+        ));
+        let mut sibling_layout = graph.hook_store_layout().clone();
+        sibling_layout.project_root = sibling.clone();
+        tracedecay_agent_hosts::hooks::publish_hook_bindings(&hook_runtime, &sibling_layout)
+            .unwrap();
+        let mut disabled_layout = sibling_layout.clone();
+        disabled_layout.project_root = disabled;
+        tracedecay_agent_hosts::hooks::publish_hook_bindings(&hook_runtime, &disabled_layout)
+            .unwrap();
+        let envelope = |layout, event_id| {
+            let worktree =
+                tracedecay_agent_hosts::hooks::hook_worktree_id_for_layout(&hook_runtime, layout)
+                    .unwrap();
+            let binding =
+                published_hook_scope_binding(data_root, worktree, host, hook_replay_now()).unwrap();
+            HookEventEnvelopeV2 {
+                schema_version: tracedecay_hooks::HOOK_EVENT_SCHEMA_VERSION,
+                event_id: [event_id; 16],
+                producer: host,
+                protected_session_id: [9; 32],
+                project_id: binding.project_id,
+                repository_id: binding.repository_id,
+                worktree_id: binding.worktree_id,
+                worktree_epoch: binding.worktree_epoch,
+                binding_token: binding.binding_token,
+                ordering: HookOrderingV1::Unknown,
+                observed_at: now,
+                event: HookEventV2::SessionBoundary {
+                    boundary: HookBoundaryV1::TurnComplete,
+                },
+            }
+        };
+        let removed = envelope(&sibling_layout, 1);
+        let primary = envelope(graph.hook_store_layout(), 2);
+        let disabled = envelope(&disabled_layout, 3);
+        {
+            let (mut ledger, _) = HookAdmissionLedgerV1::open(
+                data_root
+                    .join(tracedecay_hooks::PROJECT_HOOK_ADMISSIONS_DIR)
+                    .join(host.hook_key()),
+                host,
+                HookAdmissionLedgerLimitsV1::stock(),
+                now,
+            )
+            .unwrap();
+            for event in [&removed, &primary, &disabled] {
+                ledger
+                    .stage_admission(
+                        &daemon_mint_hook_v2_envelope(event),
+                        Some(event),
+                        None,
+                        Some(0),
+                        now,
+                    )
+                    .unwrap()
+                    .commit
+                    .wait()
+                    .unwrap();
+            }
+        }
+        assert_eq!(
+            hook_v2_pending_work_envelopes(data_root, host, hook_replay_now())
+                .unwrap()
+                .len(),
+            3
+        );
+        git(&project, &["worktree", "remove", sibling.to_str().unwrap()]);
+
+        let mut sweep = HookReplaySweepV1::default();
+        redrive_pending_work(
+            &graph,
+            host,
+            hook_replay_now(),
+            &mut sweep,
+            &fixture.project_sessions,
+            &fixture.background_cpu,
+            &mut PendingWorkRedriveGate::default(),
+        )
+        .await;
+        assert_eq!(
+            hook_v2_pending_work_envelopes(data_root, host, hook_replay_now()).unwrap(),
+            vec![primary.clone()]
+        );
+        assert!(sweep.failures.is_empty(), "{:?}", sweep.failures);
+        assert_eq!(sweep.waiting.len(), 1);
+        assert!(sweep.waiting[0].cause.starts_with("1 pending"));
+        for event in [&removed, &disabled] {
+            assert!(matches!(
+                admit_hook_v2_replayed_envelope_with_lifecycle(
+                    &graph,
+                    event,
+                    None,
+                    None,
+                    &fixture.project_sessions,
+                    &fixture.background_cpu,
+                    hook_replay_now(),
+                )
+                .await,
+                HookV2AdmissionOutcomeV1::ExactDuplicate { .. }
+            ));
+        }
+        let next_disabled = HookEventEnvelopeV2 {
+            event_id: [4; 16],
+            ..disabled
+        };
+        assert!(matches!(
+            admit_hook_v2_replayed_envelope_with_lifecycle(
+                &graph,
+                &next_disabled,
+                None,
+                None,
+                &fixture.project_sessions,
+                &fixture.background_cpu,
+                hook_replay_now(),
+            )
+            .await,
+            HookV2AdmissionOutcomeV1::Admitted { .. }
+        ));
+        assert_eq!(
+            hook_v2_pending_work_envelopes(data_root, host, hook_replay_now()).unwrap(),
+            vec![primary]
+        );
     }
 
     #[tokio::test]
@@ -1427,6 +1684,13 @@ mod tests {
     async fn replay_owner_fixture() -> (ReplayOwnerFixture, ProjectGraph, ProjectGraph) {
         let temp = tempfile::tempdir().expect("replay owner fixture");
         let project = temp.path().join("project");
+        replay_owner_fixture_at(temp, project).await
+    }
+
+    async fn replay_owner_fixture_at(
+        temp: tempfile::TempDir,
+        project: PathBuf,
+    ) -> (ReplayOwnerFixture, ProjectGraph, ProjectGraph) {
         let profile = temp.path().join("profile");
         std::fs::create_dir_all(project.join("src")).expect("project source directory");
         std::fs::write(project.join("src/lib.rs"), "pub fn fixture() {}\n").expect("source");
