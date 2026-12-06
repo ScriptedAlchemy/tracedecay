@@ -205,6 +205,39 @@ pub fn hook_v2_pending_work_envelopes(
     )??)
 }
 
+/// Settle exact retained work after the replay owner proves its worktree
+/// cannot run it. Keep the original admission and duplicate suppression.
+pub fn supersede_hook_v2_pending_work(
+    data_root: &Path,
+    host: tracedecay_domain::NativeHostIdentityV1,
+    envelopes: &[tracedecay_hooks::HookEventEnvelopeV2],
+    now: UtcMicros,
+) -> std::result::Result<(), HookV2AdmissionLedgerUnavailable> {
+    let mut last = None;
+    let staged = with_hook_v2_admission_ledger(
+        hook_v2_admission_ledger_root(data_root, host),
+        host,
+        now,
+        |ledger| {
+            for envelope in envelopes {
+                let canonical = daemon_mint_hook_v2_envelope(envelope);
+                if let Some(commit) = ledger.stage_work_settlement(
+                    &canonical,
+                    tracedecay_hooks::HookAdmissionWorkSettlementV1::Superseded,
+                )? {
+                    last = Some(commit);
+                }
+            }
+            Ok::<_, tracedecay_hooks::HookAdmissionLedgerError>(())
+        },
+    );
+    if let Some(commit) = last {
+        commit.wait()?;
+    }
+    staged??;
+    Ok(())
+}
+
 /// Why the daemon could not use a Hook V2 admission ledger.
 #[derive(Debug, thiserror::Error)]
 pub enum HookV2AdmissionLedgerUnavailable {
@@ -705,7 +738,8 @@ async fn admit_hook_v2_envelope_with_lifecycle_inner(
     // Owed producer work runs only under a registered orchestrator. A
     // checkout whose policy never mounts one must not stage work it can
     // never settle, or the ledger owes it until it ages out.
-    let requires_producer_work = requires_producer_work && hook_v2_orchestrator_can_mount(cg);
+    let requires_producer_work =
+        requires_producer_work && hook_v2_orchestrator_can_mount(cg, envelope);
     // One ledger commit makes the admission and the producer work it owes
     // durable together, shared with concurrent admissions. The ledger supplies
     // stable daemon order when the provider has no native sequence.

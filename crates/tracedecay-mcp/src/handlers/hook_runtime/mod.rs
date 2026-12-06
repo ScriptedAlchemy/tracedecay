@@ -25,7 +25,10 @@ mod test_support;
 pub use admission::{
     HookV2AdmissionLedgerUnavailable, HookV2AdmissionOutcomeV1,
     admit_hook_v2_replayed_envelope_with_lifecycle, hook_v2_pending_work_envelopes,
+    supersede_hook_v2_pending_work,
 };
+#[cfg(feature = "test-helpers")]
+pub use envelope::daemon_mint_hook_v2_envelope;
 pub use envelope::daemon_mint_hook_v2_file_id;
 pub use hermes::replay_projectless_hermes_host_admission;
 

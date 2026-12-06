@@ -3,6 +3,9 @@ use sha2::{Digest, Sha256};
 use tracedecay_automation_runtime::automation::config_error;
 use tracedecay_domain::errors::Result;
 use tracedecay_domain::{ObservationSourceRangeV1, SessionId, UtcMicros};
+use tracedecay_hooks::{HookEventEnvelopeV2, envelope_identity_hash16};
+use tracedecay_project::project::TraceDecay;
+use tracedecay_runtime_core::{scope_identity, worktree};
 
 pub(super) fn hook_now() -> UtcMicros {
     tracedecay_runtime_core::tracedecay::utc_now_or_one()
@@ -48,9 +51,24 @@ pub(super) fn hook_v2_requires_producer_work(
 /// opt-in never publishes one (`code_index=linked_worktree_disabled`). This
 /// is the same rule the daemon applies when it builds that worktree's
 /// code-index activation, so hook admission and the mount agree on it.
-pub(super) fn hook_v2_orchestrator_can_mount(cg: &tracedecay_project::project::TraceDecay) -> bool {
-    !tracedecay_runtime_core::worktree::is_linked_worktree(cg.project_root())
-        || cg.get_config().sync.watch_linked_worktrees
+pub(super) fn hook_v2_orchestrator_can_mount(
+    cg: &TraceDecay,
+    envelope: &HookEventEnvelopeV2,
+) -> bool {
+    if cg.get_config().sync.watch_linked_worktrees {
+        return true;
+    }
+    // Replay can run under a sibling's graph because the spools are shared.
+    // The checkout that owns the envelope determines its indexing admission.
+    let root = cg.project_root();
+    let primary = if worktree::is_linked_worktree(root) {
+        worktree::repository_identity_root(root)
+    } else {
+        Some(root.to_path_buf())
+    };
+    primary
+        .and_then(|root| scope_identity::worktree_id_for(&root).ok())
+        .is_some_and(|id| envelope.worktree_id == envelope_identity_hash16("worktree", id.as_str()))
 }
 
 pub(super) fn hook_v2_lifecycle_range(
