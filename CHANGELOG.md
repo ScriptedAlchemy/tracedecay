@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.126](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.125...v1.0.0-beta.126) (2026-12-06)
+
+
+### Bug Fixes
+
+* **global-db:** converge prior projection renderings instead of halting ([1c41b2f](https://github.com/ScriptedAlchemy/tracedecay/commit/1c41b2f585e7796d9b25b2a47d9cb65267103f41))
+* **graph-db:** reclaim sealed generations the journal no longer names ([80db266](https://github.com/ScriptedAlchemy/tracedecay/commit/80db2667753509671e6d140421fc714dbb12d9d6))
+* **privacy:** stop treating prose keys ending in pass as credentials ([7e508ea](https://github.com/ScriptedAlchemy/tracedecay/commit/7e508eaac467938c5f0bd9eae595bf5a90c12cee))
+* reclaim unjournaled sealed generations and converge prior projection renderings ([55956ac](https://github.com/ScriptedAlchemy/tracedecay/commit/55956ac242b36f5154e7d5f84f2bc25bdadb91ba))
+
 ## [1.0.0-beta.125](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.124...v1.0.0-beta.125) (2026-12-06)
 
 
