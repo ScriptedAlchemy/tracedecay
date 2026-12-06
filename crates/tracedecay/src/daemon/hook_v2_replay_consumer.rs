@@ -158,25 +158,40 @@ impl ReplayWorktrees {
     }
 }
 
-async fn settle_obsolete_worktree_work(
+async fn pending_work_for_redrive(
     graph: &tracedecay_project::project::TraceDecay,
     host: NativeHostIdentityV1,
     now: UtcMicros,
-    pending: Vec<HookEventEnvelopeV2>,
     sweep: &mut HookReplaySweepV1,
-) -> Vec<HookEventEnvelopeV2> {
+) -> Option<Vec<HookEventEnvelopeV2>> {
+    let layout = graph.hook_store_layout();
+    let mut pending = match hook_v2_pending_work_envelopes(&layout.data_root, host, now) {
+        Ok(pending) => pending,
+        Err(error) => {
+            sweep.fail(
+                host,
+                StatusHookReplaySpoolV1::PendingWork,
+                error.to_string(),
+            );
+            return None;
+        }
+    };
+    let Some(project_id) = tracedecay_agent_hosts::hooks::hook_project_id_for_layout(layout) else {
+        return Some(pending);
+    };
+    pending.retain(|envelope| envelope.project_id == project_id);
     if pending.is_empty() {
-        return pending;
+        return Some(pending);
     }
     let Some(worktrees) = ReplayWorktrees::read(graph) else {
-        return pending;
+        return Some(pending);
     };
     let (obsolete, retained): (Vec<_>, Vec<_>) = pending
         .into_iter()
         .partition(|envelope| worktrees.cannot_run(envelope));
     if !obsolete.is_empty() {
         let count = obsolete.len();
-        let data_root = graph.hook_store_layout().data_root.clone();
+        let data_root = layout.data_root.clone();
         let settlement = tracedecay_runtime_core::native_runtime::spawn_blocking(move || {
             supersede_hook_v2_pending_work(&data_root, host, &obsolete, now)
                 .map_err(|error| error.to_string())
@@ -192,7 +207,7 @@ async fn settle_obsolete_worktree_work(
             Err(cause) => sweep.fail(host, StatusHookReplaySpoolV1::PendingWork, cause),
         }
     }
-    retained
+    Some(retained)
 }
 
 /// The cause a pending-work redrive left its producer work owed, or `None`
@@ -414,26 +429,8 @@ async fn redrive_pending_work(
     background_cpu: &Arc<tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1>,
     redrive_gate: &mut PendingWorkRedriveGate,
 ) {
-    let data_root = &graph.hook_store_layout().data_root;
-    let project_id =
-        tracedecay_agent_hosts::hooks::hook_project_id_for_layout(graph.hook_store_layout());
-    let mut pending_work = match hook_v2_pending_work_envelopes(data_root, host, now) {
-        Ok(pending_work) => pending_work,
-        Err(error) => {
-            sweep.fail(
-                host,
-                StatusHookReplaySpoolV1::PendingWork,
-                error.to_string(),
-            );
-            return;
-        }
-    };
-    pending_work
-        .retain(|envelope| project_id.is_none_or(|project_id| envelope.project_id == project_id));
-    let pending_work = if project_id.is_some() {
-        settle_obsolete_worktree_work(graph, host, now, pending_work, sweep).await
-    } else {
-        pending_work
+    let Some(pending_work) = pending_work_for_redrive(graph, host, now, sweep).await else {
+        return;
     };
     let pending_ids: BTreeSet<_> = pending_work
         .iter()
