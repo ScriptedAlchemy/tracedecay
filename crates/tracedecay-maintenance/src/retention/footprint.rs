@@ -822,18 +822,19 @@ fn entry_statement(entry: &ProfileFootprintEntryV1, evidence_key: &str) -> Strin
     }
 }
 
-/// The three largest families of a project store, so an overbound finding
-/// points at what to reclaim rather than at a fixed pair of families. A store
+/// The three largest families of a project store, named by their on-disk
+/// paths, so an overbound finding points at what to reclaim rather than at a
+/// fixed pair of families. A store
 /// with a single non-empty family gets none: it would only repeat the total.
 fn largest_store_components(kinds: StoreKindBytesV1) -> String {
     let mut components = [
-        ("sealed graph", kinds.sealed_graph),
-        ("sessions", kinds.sessions),
-        ("graph container", kinds.graph_container),
-        ("replay pool", kinds.graph_replay_pool),
-        ("code index", kinds.generation_artifacts),
-        ("text artifacts", kinds.text_artifacts),
-        ("graph database", kinds.graph_database),
+        ("tracedecay.sealed", kinds.sealed_graph),
+        ("sessions.db", kinds.sessions),
+        ("*.grafeo", kinds.graph_container),
+        ("tracedecay.graph-replay", kinds.graph_replay_pool),
+        ("code-index-v1", kinds.generation_artifacts),
+        ("code-index-v1 text artifacts", kinds.text_artifacts),
+        ("tracedecay.db", kinds.graph_database),
         ("other", kinds.other),
     ];
     components.sort_by_key(|(_, bytes)| std::cmp::Reverse(*bytes));
@@ -1300,7 +1301,7 @@ mod tests {
                 .finding()
                 .coverage()
                 .statement()
-                .contains("graph container 5.9 KB, replay pool 400 B")
+                .contains("*.grafeo 5.9 KB, tracedecay.graph-replay 400 B")
         );
     }
 
@@ -1342,8 +1343,9 @@ mod tests {
         assert_eq!(finding.finding().state(), DoctorEvidenceStateV1::Degraded);
         let statement = finding.finding().coverage().statement();
         assert!(
-            statement
-                .contains("; largest: sealed graph 8.8 KB, sessions 2.9 KB, graph container 200 B"),
+            statement.contains(
+                "; largest: tracedecay.sealed 8.8 KB, sessions.db 2.9 KB, *.grafeo 200 B"
+            ),
             "{statement}"
         );
     }

@@ -11,9 +11,9 @@ use tracedecay_private_fs::framed_log::{DirectorySyncPolicy, atomic_write};
 use super::{
     CodeGenerationRetentionErrorV1, CodeGenerationRetentionGenerationV1,
     CodeGenerationRetentionReceiptMaterialV1, CodeGenerationRetentionReceiptV1,
-    GRAPH_REPLAY_RELEASE_QUEUE_DIRECTORY, GRAPH_REPLAY_RELEASE_SCHEMA,
+    GENERATIONS_DIRECTORY, GRAPH_REPLAY_RELEASE_QUEUE_DIRECTORY, GRAPH_REPLAY_RELEASE_SCHEMA,
     MAX_CODE_GENERATION_RETENTION_BATCH_V1, MAX_TRANSACTION_BYTES, RECEIPT_SCHEMA,
-    RECEIPTS_DIRECTORY, storage, sync_directory,
+    RECEIPT_SCHEMA_FAMILY, RECEIPTS_DIRECTORY, storage, sync_directory,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -270,12 +270,17 @@ fn validate_receipt(
         .join(RECEIPTS_DIRECTORY)
         .join(format!("receipt-{}.json", release.receipt_digest));
     let bytes = read_bounded_regular_file(&receipt_path, "graph replay release receipt")?;
-    let receipt: CodeGenerationRetentionReceiptV1 =
-        serde_json::from_slice(&bytes).map_err(|error| {
-            CodeGenerationRetentionErrorV1::UnsafeState(format!(
+    let receipt: CodeGenerationRetentionReceiptV1 = match serde_json::from_slice(&bytes) {
+        Ok(receipt) => receipt,
+        Err(error) if retired_receipt_schema(&bytes) => {
+            return prove_retired_receipt_release(store_root, release, &error);
+        }
+        Err(error) => {
+            return Err(CodeGenerationRetentionErrorV1::UnsafeState(format!(
                 "graph replay release receipt is unreadable: {error}"
-            ))
-        })?;
+            )));
+        }
+    };
     let material = CodeGenerationRetentionReceiptMaterialV1 {
         schema: RECEIPT_SCHEMA,
         active_generation_id: receipt.active_generation_id.as_ref(),
@@ -296,6 +301,56 @@ fn validate_receipt(
         ));
     }
     Ok(())
+}
+
+/// Whether `bytes` is a receipt of an earlier receipt schema this binary no
+/// longer decodes. Only the `schema` field is read; nothing else in the
+/// retired shape is interpreted.
+fn retired_receipt_schema(bytes: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    struct SchemaOnly {
+        schema: String,
+    }
+    let version = |schema: &str| {
+        schema
+            .strip_prefix(RECEIPT_SCHEMA_FAMILY)
+            .and_then(|version| version.parse::<u32>().ok())
+    };
+    let Ok(probe) = serde_json::from_slice::<SchemaOnly>(bytes) else {
+        return false;
+    };
+    matches!(
+        (version(&probe.schema), version(RECEIPT_SCHEMA)),
+        (Some(retired), Some(current)) if retired < current
+    )
+}
+
+/// A receipt of a retired schema cannot be digest-checked, but the fact it
+/// attested can be re-proven from the store: the released generation's file
+/// is gone from the canonical generations root, so no code index generation
+/// can republish it. The release's own path already binds its receipt digest
+/// and generation. Without that proof the release stays refused, so a retired
+/// receipt never authorizes releasing a generation that still exists.
+fn prove_retired_receipt_release(
+    store_root: &Path,
+    release: &CodeGenerationGraphReplayReleaseV1,
+    decode_error: &serde_json::Error,
+) -> Result<(), CodeGenerationRetentionErrorV1> {
+    if super::generation_file_digest(&release.generation.generation_file).is_none() {
+        return Err(CodeGenerationRetentionErrorV1::UnsafeState(
+            "graph replay release names an invalid generation file".to_owned(),
+        ));
+    }
+    let generation_path = store_root
+        .join(GENERATIONS_DIRECTORY)
+        .join(&release.generation.generation_file);
+    match generation_path.symlink_metadata() {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(storage(error)),
+        Ok(_) => Err(CodeGenerationRetentionErrorV1::UnsafeState(format!(
+            "graph replay release receipt is unreadable ({decode_error}) and its generation still exists"
+        ))),
+    }
 }
 
 #[tracing::instrument(
