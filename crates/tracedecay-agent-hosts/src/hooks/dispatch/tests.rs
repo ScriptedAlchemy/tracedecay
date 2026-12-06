@@ -239,7 +239,7 @@ fn stop_feedback_identifies_the_current_head_after_the_old_branch_is_deleted() {
     let mut notice = sample_notice();
     notice.scope.branch_ref = "refs/heads/old".to_owned();
     notice.scope.head_commit_id = CommitId::new(old_head.clone()).unwrap();
-    let render = |notice| {
+    let render = |notice: &tracedecay_application::advisory::AdvisoryHookLookupNoticeV1| {
         render_host_delivery(None, None, Some(notice), false, Some(project.path()))
             .unwrap()
             .unwrap()
