@@ -182,7 +182,6 @@ async fn settle_obsolete_worktree_work(
                 .map_err(|error| error.to_string())
         })
         .await
-        .map_err(|error| error.to_string())
         .and_then(|result| result);
         match settlement {
             Ok(()) => tracing::debug!(
