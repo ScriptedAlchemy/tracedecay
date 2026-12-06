@@ -364,7 +364,7 @@ async fn tracedecay_status_reports_the_sealed_branch_and_keeps_diagnostics_opt_i
         detailed["git_staleness"],
         json!({ "status": "current", "watermark": project.head })
     );
-    assert_eq!(detailed["session_ingest"], empty_cursor_session_ingest());
+    assert_eq!(detailed["session_ingest"], empty_session_ingest());
     let (history_passes, codex_parked) =
         empty_host_history_progress(&detailed["session_history_catch_up"])
             .expect("historical progress reports provider pass counts");
@@ -642,7 +642,7 @@ async fn opted_in_status(project: &StatusProject) -> Value {
         let detailed =
             parse_status(&stored_body(&project.harness, &project.project_root, text).await);
         let history_progress = empty_host_history_progress(&detailed["session_history_catch_up"]);
-        if detailed["session_ingest"] == empty_cursor_session_ingest()
+        if detailed["session_ingest"] == empty_session_ingest()
             && history_progress.is_some_and(|(passes, codex_parked)| {
                 passes > codex_parked
                     && detailed["session_history_catch_up"]
@@ -657,15 +657,10 @@ async fn opted_in_status(project: &StatusProject) -> Value {
     panic!("opt-in status did not settle on the empty-host session readings: {last}");
 }
 
-/// Cursor-scoped ingest for a home with no Cursor transcripts.
-fn empty_cursor_session_ingest() -> Value {
+fn empty_session_ingest() -> Value {
     json!({
-        "observed_providers": [],
-        "provider_coverage": [{
-            "provider": "cursor",
-            "state": "complete",
-            "deferred_units": 0,
-        }],
+        "observed_providers": ["kimi", "pi"],
+        "provider_coverage": empty_host_provider_coverage(),
         "tracked_transcripts": 0,
         "pending_transcripts": 0,
         "pending_bytes": 0,
@@ -684,6 +679,17 @@ fn empty_host_history_progress(history: &Value) -> Option<(u64, u64)> {
         .find(|provider| provider["provider"] == "codex")?;
     let codex_parked = codex["units_parked"].as_u64()?;
     Some((progress["passes"].as_u64()?, codex_parked))
+}
+
+fn empty_host_provider_coverage() -> Value {
+    json!([
+        { "provider": "claude", "state": "complete", "deferred_units": 0 },
+        { "provider": "codex", "state": "complete", "deferred_units": 0 },
+        { "provider": "cursor", "state": "complete", "deferred_units": 0 },
+        { "provider": "kimi", "state": "complete", "deferred_units": 0 },
+        { "provider": "opencode", "state": "unavailable", "deferred_units": 1, "reason": "database_missing" },
+        { "provider": "pi", "state": "complete", "deferred_units": 0 },
+    ])
 }
 
 /// Historical catch-up after every empty-home sweep has reported.
@@ -717,14 +723,7 @@ fn empty_host_session_history(passes: u64, codex_parked: u64) -> Value {
         "authority": "daemon",
         "reason": "historical_provider_coverage_incomplete",
         "providers": ["kimi", "pi"],
-        "provider_coverage": [
-            { "provider": "claude", "state": "complete", "deferred_units": 0 },
-            { "provider": "codex", "state": "complete", "deferred_units": 0 },
-            { "provider": "cursor", "state": "complete", "deferred_units": 0 },
-            { "provider": "kimi", "state": "complete", "deferred_units": 0 },
-            { "provider": "opencode", "state": "unavailable", "deferred_units": 1, "reason": "database_missing" },
-            { "provider": "pi", "state": "complete", "deferred_units": 0 },
-        ],
+        "provider_coverage": empty_host_provider_coverage(),
         "unobserved_providers": ["claude", "codex", "cursor", "opencode"],
         "max_transcript_pending_bytes": 0,
         "pending_bytes": 0,
@@ -735,6 +734,7 @@ fn empty_host_session_history(passes: u64, codex_parked: u64) -> Value {
             "passes_without_progress": 0,
             "stalled_after_passes": 3,
             "last_progress_at_unix_micros": null,
+            "unit": "provider_run",
             "providers": provider_units,
         },
         "message": "Historical session recall is partially available while the daemon continues bounded background catch-up.",

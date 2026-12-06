@@ -6,6 +6,12 @@ use std::sync::Mutex;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tracedecay_contracts::retrieval::{PrContextBriefV1, PrContextSourceStateV1, PrContextViewV1};
+use tracedecay_domain::{ObservationScopeV1, ProjectId};
+use tracedecay_sessions::admission::HostAdmissionScope;
+use tracedecay_sessions::observation::ObservationCancellation;
+use tracedecay_sessions::runtime::SessionRecord;
+use tracedecay_sessions::runtime::hosts::claude::ClaudeSource;
+use tracedecay_sessions::runtime::hosts::claude_observation::ingest_source_with_observations_with_admission;
 
 use super::dispatch_test_support::*;
 use super::*;
@@ -228,54 +234,80 @@ async fn advertised_tools_resolve_one_concrete_dispatch_entry() {
 }
 
 #[tokio::test]
-async fn status_and_runtime_share_cursor_session_ingest_authority() {
+async fn status_includes_ingested_claude_transcripts_alongside_cursor() {
     let dir = TempDir::new().unwrap();
     let profile = SelectorProfile::new(dir.path());
     let project = dir.path().join("active");
+    let project_id = "project.mcp-session-ingest-authority";
     fs::create_dir_all(&project).unwrap();
     let (cg, runtime) = TraceDecay::init_test_fixture_with_registered_runtime(
         profile.data_dir(),
         &project,
-        "project.mcp-session-ingest-authority",
+        project_id,
     )
     .await
     .unwrap();
     let database = runtime
-        .registered_database(tracedecay_sessions::admission::HostAdmissionScope::Project)
+        .registered_database(HostAdmissionScope::Project)
         .unwrap();
     let cursor_path = dir.path().join("cursor.jsonl");
-    let claude_path = dir.path().join("claude.jsonl");
     fs::write(&cursor_path, b"0123456789").unwrap();
-    fs::write(&claude_path, b"01234567890123456789").unwrap();
-    for (provider, session_id, path) in [
-        ("cursor", "session.cursor", cursor_path.as_path()),
-        ("claude", "session.claude", claude_path.as_path()),
-    ] {
-        assert!(
-            database
-                .upsert_session(&tracedecay_sessions::runtime::SessionRecord {
-                    provider: provider.to_owned(),
-                    session_id: session_id.to_owned(),
-                    project_key: project.display().to_string(),
-                    project_path: project.display().to_string(),
-                    title: None,
-                    started_at: None,
-                    ended_at: None,
-                    transcript_path: Some(path.display().to_string()),
-                    metadata_json: None,
-                    parent_session_id: None,
-                    is_subagent: false,
-                    agent_id: None,
-                    parent_tool_use_id: None,
-                })
-                .await
-        );
-    }
+    assert!(
+        database
+            .upsert_session(&SessionRecord {
+                provider: "cursor".into(),
+                session_id: "session.cursor".into(),
+                project_key: project.display().to_string(),
+                project_path: project.display().to_string(),
+                title: None,
+                started_at: None,
+                ended_at: None,
+                transcript_path: Some(cursor_path.display().to_string()),
+                metadata_json: None,
+                parent_session_id: None,
+                is_subagent: false,
+                agent_id: None,
+                parent_tool_use_id: None,
+            })
+            .await
+    );
+    let home = dir.path().join("home");
+    let transcripts = home.join(".claude/projects/-status");
+    fs::create_dir_all(&transcripts).unwrap();
+    let claude_path = transcripts.join("status-claude.jsonl");
+    let record = json!({
+        "type": "user",
+        "cwd": project,
+        "sessionId": "status-claude",
+        "uuid": "status-claude-user",
+        "timestamp": "2026-01-01T00:00:00Z",
+        "message": {"role": "user", "content": "Check Claude transcript ingest status"},
+    });
+    fs::write(&claude_path, format!("{record}\n")).unwrap();
+    let ingested = ingest_source_with_observations_with_admission(
+        &ClaudeSource::with_home(&home),
+        &project,
+        ObservationScopeV1::Project {
+            project_id: ProjectId::new(project_id).unwrap(),
+        },
+        &runtime.facade(),
+        None,
+        ObservationCancellation::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ingested.transcript.messages_upserted, 1);
+    let claude_modified_unix = fs::metadata(claude_path)
+        .unwrap()
+        .modified()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
     let options = || {
         ToolCallRegistryOptions {
-            registered_project_session_db: runtime.registered_database_arc(
-                tracedecay_sessions::admission::HostAdmissionScope::Project,
-            ),
+            registered_project_session_db: runtime
+                .registered_database_arc(HostAdmissionScope::Project),
             ..Default::default()
         }
         .admit_opened_project(&cg)
@@ -286,8 +318,6 @@ async fn status_and_runtime_share_cursor_session_ingest_authority() {
         "tracedecay_status",
         json!({
             "format": "json",
-            // Compact-by-default status omits ingest unless requested; opt in so
-            // this authority check shares the same surface as tracedecay_runtime.
             "include_session_ingest": true,
             "include_branch_diagnostics": false,
             "include_storage_health": false,
@@ -311,13 +341,20 @@ async fn status_and_runtime_share_cursor_session_ingest_authority() {
     let status = tool_json(&status);
     let runtime_result = tool_json(&runtime_result);
 
+    let ingest = &status["session_ingest"];
+    assert_eq!(ingest["observed_providers"], json!(["claude", "cursor"]));
+    assert_eq!(ingest["tracked_transcripts"], 2);
+    assert_eq!(ingest["pending_bytes"], 10);
+    assert_eq!(ingest["last_ingest_unix"], claude_modified_unix);
     assert_eq!(
-        status["session_ingest"],
-        runtime_result["cursor_session_ingest"]
+        status["session_history_catch_up"]["providers"],
+        ingest["observed_providers"]
     );
-    assert_eq!(status["session_ingest"]["tracked_transcripts"], 1);
-    assert_eq!(status["session_ingest"]["pending_bytes"], 10);
-    assert_eq!(status["session_ingest"]["last_ingest_unix"], Value::Null);
+    let cursor_ingest = &runtime_result["cursor_session_ingest"];
+    assert_eq!(cursor_ingest["observed_providers"], json!(["cursor"]));
+    assert_eq!(cursor_ingest["tracked_transcripts"], 1);
+    assert_eq!(cursor_ingest["pending_bytes"], 10);
+    assert_eq!(cursor_ingest["last_ingest_unix"], Value::Null);
 
     cg.checkpoint().await.unwrap();
     cg.close();
