@@ -49,7 +49,7 @@ use super::structured::{
 
 // Retained generations must not reuse content admitted before key and BOM
 // inspection. The receipt shape and identity domain remain V1.
-pub const CODE_SOURCE_SANITIZER_VERSION_V1: &str = "privacy.code-source.v1.structured-keys.1";
+pub const CODE_SOURCE_SANITIZER_VERSION_V1: &str = "privacy.code-source.v1.structured-keys.2";
 const CODE_SOURCE_RECEIPT_DOMAIN_V1: &[u8] = b"tracedecay.privacy.code-source.receipt.v1\0";
 pub const LCM_PAYLOAD_SANITIZER_VERSION_V1: &str = "privacy.lcm-payload.v1";
 const LCM_PAYLOAD_RECEIPT_DOMAIN_V1: &[u8] = b"tracedecay.privacy.lcm-payload.receipt.v1\0";
@@ -1203,7 +1203,7 @@ pub fn lcm_payload_detector_revision() -> &'static str {
     // Advance this input when detector semantics change independently of the
     // rule documents. Key and BOM inspection must recheck payloads admitted
     // by the prior implementation without changing the receipt contract.
-    const ALGORITHM_REVISION: &[u8] = b"strict-entropy.1+structured-keys.1";
+    const ALGORITHM_REVISION: &[u8] = b"strict-entropy.1+structured-keys.2";
     static REVISION: OnceLock<String> = OnceLock::new();
     REVISION.get_or_init(|| {
         let [catalogue, supplement] = super::rules::rule_document_bytes();

@@ -32,6 +32,43 @@ mod key_redaction;
 /// floor, and containing no substring the credential patterns know.
 const PLACEHOLDER: &str = "unit-test-placeholder-value";
 
+#[test]
+fn code_source_keeps_benchmark_counters_and_digest_metadata() {
+    // A second key trips the entropy detector and exercises the parsed rewrite
+    // and its final JSON validation.
+    let raw = r#"{
+        "verificationTotals": {
+            "T3CasePasses": 3840,
+            "traceDecayHarnessAndSdkTestPasses": 960,
+            "bypassCount": 0,
+            "compass": 1
+        },
+        "identicalPathsAndSha256BetweenPhysicalLayouts": 8197,
+        "sentryAssetSha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    }"#;
+    let (bytes, _) = sanitize_code_source_bytes(raw.as_bytes(), CodeSourceShapeV1::StructuredData)
+        .expect("benchmark metadata can be indexed")
+        .into_parts();
+    let original: Value = serde_json::from_str(raw).unwrap();
+    let sanitized: Value = serde_json::from_slice(&bytes).unwrap();
+    for key in ["verificationTotals", "sentryAssetSha256"] {
+        assert_eq!(sanitized[key], original[key]);
+    }
+}
+
+#[test]
+fn credential_field_names_protect_short_values_at_word_boundaries() {
+    for key in ["password", "passwd", "apiKey", "AUTH_TOKEN", "pass"] {
+        let raw = format!(r#"{{"{key}":"x"}}"#);
+        let checked = sanitize_lcm_payload_text(&raw).expect("credential value can be redacted");
+        assert_eq!(
+            serde_json::from_str::<Value>(checked.sanitized_text()).unwrap()[key],
+            "[TraceDecay redacted: sensitive field]",
+            "{key}"
+        );
+    }
+}
+
 fn raw_sweep(text: &str) -> String {
     redact_sensitive_values(Value::String(text.to_owned()), &BTreeSet::new(), &[])
         .expect("raw sweep runs")

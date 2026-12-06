@@ -503,7 +503,7 @@ pub(super) fn is_semantically_sensitive_key(key: &NormalizedSensitiveKey) -> boo
     let suffix = separated.rsplit('_').next().unwrap_or(separated);
     matches!(
         suffix,
-        "credential" | "passphrase" | "passwd" | "password" | "secret" | "token"
+        "credential" | "pass" | "passphrase" | "passwd" | "password" | "secret" | "token"
     ) || matches!(
         separated,
         "access_key" | "api_key" | "private_key" | "secret_key"
