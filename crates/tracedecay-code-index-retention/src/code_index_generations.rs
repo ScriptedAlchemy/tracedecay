@@ -156,6 +156,9 @@ const GENERATION_SEGMENTS_DIRECTORY: &str = "code-generation-segments-v1";
 const RECEIPTS_DIRECTORY: &str = "code-generation-retention-receipts-v1";
 const QUARANTINE_DIRECTORY: &str = ".code-generation-retention-quarantine-v1";
 const STORE_LOCK_FILE: &str = ".code-generation-retention.lock";
+/// Every receipt schema is this prefix plus a version number; a lower version
+/// names a retired receipt shape.
+const RECEIPT_SCHEMA_FAMILY: &str = "tracedecay.code-generation-retention-receipt.v";
 const RECEIPT_SCHEMA: &str = "tracedecay.code-generation-retention-receipt.v2";
 const TRANSACTION_FILE: &str = ".code-generation-retention-transaction-v1.json";
 const TRANSACTION_SCHEMA: &str = "tracedecay.code-generation-retention-transaction.v1";

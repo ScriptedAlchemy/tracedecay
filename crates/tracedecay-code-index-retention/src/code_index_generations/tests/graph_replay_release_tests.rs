@@ -133,6 +133,70 @@ fn graph_release_queue_rejects_corrupt_and_oversize_evidence() {
     ));
 }
 
+/// A receipt written under a retired receipt schema (here the v1 shape that
+/// still carried `rollback_floor`) can no longer be decoded or digest-checked
+/// by this binary. Its queued release must not wedge the whole queue: the
+/// deletion the receipt attested is re-proven from the store itself, and a
+/// generation whose file still exists keeps the release refused.
+#[test]
+fn retired_receipt_schema_releases_only_provably_deleted_generations() {
+    let (store, _) = fixture_store(3);
+    let plan = prepare_next_code_generation_retention_cancellable(
+        store.path(),
+        &BTreeSet::new(),
+        &|| false,
+        None,
+    )
+    .expect("plan retention");
+    execute_code_generation_retention(
+        store.path(),
+        plan,
+        CodeGenerationRetentionModeV1::Apply,
+        UtcMicros(10),
+        None,
+    )
+    .expect("apply retention");
+    let page = code_generation_graph_replay_release_page(store.path(), None)
+        .expect("read current-schema releases");
+    assert_eq!(page.releases.len(), 2);
+    let receipt_path = store
+        .path()
+        .join(RECEIPTS_DIRECTORY)
+        .join(format!("receipt-{}.json", page.releases[0].receipt_digest));
+    let mut retired: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&receipt_path).expect("read receipt"))
+            .expect("decode receipt");
+    retired["schema"] = "tracedecay.code-generation-retention-receipt.v1".into();
+    retired["rollback_floor"] = 0.into();
+    std::fs::write(&receipt_path, serde_json::to_vec(&retired).unwrap())
+        .expect("write retired receipt");
+
+    let page = code_generation_graph_replay_release_page(store.path(), None)
+        .expect("a retired receipt must not wedge the release queue");
+    assert_eq!(page.releases.len(), 2);
+
+    // A generation file that still exists contradicts the retired receipt.
+    let generation_file = store
+        .path()
+        .join(GENERATIONS_DIRECTORY)
+        .join(&page.releases[0].generation.generation_file);
+    std::fs::write(&generation_file, b"{}").expect("restore generation file");
+    assert!(matches!(
+        code_generation_graph_replay_release_page(store.path(), None),
+        Err(CodeGenerationRetentionErrorV1::UnsafeState(_))
+    ));
+    std::fs::remove_file(&generation_file).expect("remove restored generation file");
+
+    // An unknown receipt shape is still corruption, not a retired schema.
+    retired["schema"] = "tracedecay.unrelated-receipt.v1".into();
+    std::fs::write(&receipt_path, serde_json::to_vec(&retired).unwrap())
+        .expect("write foreign receipt");
+    assert!(matches!(
+        code_generation_graph_replay_release_page(store.path(), None),
+        Err(CodeGenerationRetentionErrorV1::UnsafeState(_))
+    ));
+}
+
 #[test]
 fn identical_pool_and_staged_bytes_must_still_match_the_generation_digest() {
     let (store, generations) = fixture_store(5);
