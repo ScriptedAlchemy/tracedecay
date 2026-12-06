@@ -67,14 +67,14 @@ pub use results::{
     MessageSearchHitV1, MessageSearchResultV1, RetainedErrorV1, RetainedNextActionV1,
     RetainedOutcomeStatusV1, RetainedSurfaceResultV1, RetrievalWorkerStatusV1,
     SessionCorrelationHitV1, SessionCoverageIntervalV1, SessionCoverageReasonV1,
-    SessionCoverageRequestV1, SessionCoverageStateV1, SessionMessageV1, SessionRecordV1,
+    SessionCoverageRequestV1, SessionCoverageStateV1, SessionMessageV1,
     SessionRefreshBeginResultV1, SessionRefreshCancelResultV1, SessionRefreshFrontierResultV1,
     SessionRefreshProgressV1, SessionRefreshReceiptV1, SessionRefreshStatusResultV1,
-    SessionRefreshTerminalStateResultV1, SessionSourceCoverageV1, SessionsForResultV1,
-    TemporalCoverageOmissionV1, TemporalCoverageV1, TemporalExplanationV1, TemporalFreshnessV1,
-    TemporalMetadataV1, TemporalOmissionV1, TemporalPopulationCountV1, TemporalWatermarksV1,
-    TrustHistoryEntryV1, ValidCoverageIntervalV1, WorkflowAgentV1, WorkflowCoverageV1,
-    WorkflowQueryModeV1, WorkflowRunV1, WorkflowStatusV1, WorkflowsResultV1,
+    SessionRefreshTerminalStateResultV1, SessionSourceCoverageV1, SessionSummaryV1,
+    SessionsForResultV1, TemporalCoverageOmissionV1, TemporalCoverageV1, TemporalExplanationV1,
+    TemporalFreshnessV1, TemporalMetadataV1, TemporalOmissionV1, TemporalPopulationCountV1,
+    TemporalWatermarksV1, TrustHistoryEntryV1, ValidCoverageIntervalV1, WorkflowAgentV1,
+    WorkflowCoverageV1, WorkflowQueryModeV1, WorkflowRunV1, WorkflowStatusV1, WorkflowsResultV1,
 };
 
 use schemars::JsonSchema;

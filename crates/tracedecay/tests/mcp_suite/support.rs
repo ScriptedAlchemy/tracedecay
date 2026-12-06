@@ -820,7 +820,9 @@ pub(crate) async fn handle_tool_call(
                 Ok(response["result"].clone())
             }
         };
-        let outcome = if retained {
+        let unwrap_retained_json =
+            retained && args.get("format").and_then(Value::as_str) != Some("markdown");
+        let outcome = if unwrap_retained_json {
             handle_retained_dispatch(tool_name, args, dispatch).await
         } else {
             dispatch(tool_name.to_owned(), args)

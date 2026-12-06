@@ -1099,6 +1099,78 @@ async fn cursor_record_with_a_dispatch_is_one_searchable_message() {
     harness.shutdown().await;
 }
 
+#[cfg(feature = "test-transport")]
+#[tokio::test(flavor = "multi_thread")]
+async fn message_search_bounds_session_edit_history_in_both_formats() {
+    let dir = test_temp_dir();
+    let (cg, _env) = init_test_project(dir.path()).await;
+    let session_id = "spindle-edit-history-session";
+    let message_id = "spindle-edit-history-message";
+    let text = "spindle torque reading 17";
+    seed_temporal_lcm_tool_result_message(&cg, session_id, message_id, text, 1).await;
+    let runtime = open_active_project_session_db(&cg).await;
+    let database = runtime
+        .registered_database(HostAdmissionScope::Project)
+        .unwrap();
+    let mut session = database
+        .get_session("cursor", session_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let edited_files: Vec<_> = (0..512)
+        .map(|index| json!({"path": format!("src/spindle/edit-history-file-{index:04}.rs")}))
+        .collect();
+    session.metadata_json = Some(json!({"edited_files": edited_files}).to_string());
+    let mut message = database
+        .get_session_message("cursor", message_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let message_metadata = json!({"tool_use_id": "spindle-tool-invocation"});
+    message.metadata_json = Some(message_metadata.to_string());
+    runtime
+        .seed_session_messages_for_test(HostAdmissionScope::Project, &session, &[message])
+        .await
+        .unwrap();
+    materialize_proof_session(&cg, session_id).await;
+
+    let request = json!({"query": "spindle torque", "limit": 1, "format": "json"});
+    let payload = message_search_payload(&cg, request).await;
+    assert_eq!(payload["count"], 1);
+    let hit = &payload["results"][0];
+    assert_eq!(hit["session"]["session_id"], session_id);
+    assert!(
+        hit.to_string().len() < 4096,
+        "one hit included the session edit history"
+    );
+    assert_eq!(hit["session"]["edited_file_count"], 512);
+    assert_eq!(hit["message"]["text"], text);
+    let returned_metadata: Value =
+        serde_json::from_str(hit["message"]["metadata_json"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        returned_metadata["tool_use_id"],
+        message_metadata["tool_use_id"]
+    );
+
+    let result = handle_tool_call(
+        &cg,
+        "tracedecay_message_search",
+        json!({"query": "spindle torque", "limit": 1, "format": "markdown"}),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_ne!(result.value["isError"], true, "{}", result.value);
+    let markdown = extract_text(&result.value);
+    assert!(markdown.contains(text), "{markdown}");
+    assert!(markdown.contains("spindle-tool-invocation"), "{markdown}");
+    assert!(!markdown.contains("edit-history-file-0000"));
+    assert!(
+        markdown.len() < 4096,
+        "markdown included the session edit history"
+    );
+}
+
 /// `tracedecay_message_search` reads already-admitted messages through MCP
 /// `tools/call`. A query that names a seeded message returns that message's
 /// text, id, session, provider, and role. Those observations carry an unknown

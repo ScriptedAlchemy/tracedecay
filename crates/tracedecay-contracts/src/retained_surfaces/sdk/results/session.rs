@@ -8,7 +8,7 @@ use super::{RetainedErrorV1, RetainedOutcomeStatusV1};
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct SessionRecordV1 {
+pub struct SessionSummaryV1 {
     pub provider: String,
     pub session_id: String,
     pub project_key: String,
@@ -17,7 +17,9 @@ pub struct SessionRecordV1 {
     pub started_at: Option<i64>,
     pub ended_at: Option<i64>,
     pub transcript_path: Option<String>,
-    pub metadata_json: Option<String>,
+    /// Number of recorded edit entries, when an edit history is available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edited_file_count: Option<usize>,
     pub parent_session_id: Option<String>,
     pub is_subagent: bool,
     pub agent_id: Option<String>,
@@ -45,7 +47,7 @@ pub struct SessionMessageV1 {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct MessageSearchHitV1 {
-    pub session: SessionRecordV1,
+    pub session: SessionSummaryV1,
     pub message: SessionMessageV1,
     pub score: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
