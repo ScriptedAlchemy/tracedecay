@@ -69,6 +69,29 @@ fn credential_field_names_protect_short_values_at_word_boundaries() {
     }
 }
 
+/// `pass` names a credential only as an identifier (`pass`, `DB_PASS`,
+/// `smtpPass`). In a prose key it is the verb, and a session summary's
+/// "All tests pass:" bullet must stay searchable rather than quarantine the
+/// whole message as a credential-bearing document.
+#[test]
+fn prose_keys_ending_in_pass_are_not_credential_fields() {
+    let raw = "2. Results:\n   - All tests pass: npm test 21 pass, and test:federation \
+               passes for Node disk and HTTP.\n";
+    let checked = sanitize_lcm_payload_text(raw).expect("a prose summary is not a credential");
+    assert_eq!(checked.sanitized_text(), raw);
+    assert!(checked.findings().is_empty(), "{:?}", checked.findings());
+
+    for key in ["DB_PASS", "smtpPass", "db-pass"] {
+        let raw = format!(r#"{{"{key}":"x"}}"#);
+        let checked = sanitize_lcm_payload_text(&raw).expect("credential value can be redacted");
+        assert_eq!(
+            serde_json::from_str::<Value>(checked.sanitized_text()).unwrap()[key],
+            "[TraceDecay redacted: sensitive field]",
+            "{key}"
+        );
+    }
+}
+
 fn raw_sweep(text: &str) -> String {
     redact_sensitive_values(Value::String(text.to_owned()), &BTreeSet::new(), &[])
         .expect("raw sweep runs")

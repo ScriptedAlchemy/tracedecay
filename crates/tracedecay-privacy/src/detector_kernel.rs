@@ -17,6 +17,7 @@ pub struct NormalizedSensitiveKey {
     ascii_compact: String,
     separated: String,
     compact: String,
+    phrase: bool,
 }
 
 impl NormalizedSensitiveKey {
@@ -55,11 +56,18 @@ impl NormalizedSensitiveKey {
             ascii_compact,
             separated,
             compact,
+            phrase: key.trim().contains(char::is_whitespace),
         }
     }
 
     pub(crate) fn ascii_compact(&self) -> &str {
         &self.ascii_compact
+    }
+
+    /// Whether the key is a whitespace-separated phrase ("All tests pass")
+    /// rather than an identifier (`ALL_TESTS_PASS`). Both normalize alike.
+    pub fn is_phrase(&self) -> bool {
+        self.phrase
     }
 
     pub fn separated(&self) -> &str {
