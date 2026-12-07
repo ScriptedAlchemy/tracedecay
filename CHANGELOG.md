@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.128](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.127...v1.0.0-beta.128) (2026-12-07)
+
+
+### Bug Fixes
+
+* **release:** keep helper checkout from stamping releases dirty ([#5091](https://github.com/ScriptedAlchemy/tracedecay/issues/5091)) ([bda5830](https://github.com/ScriptedAlchemy/tracedecay/commit/bda5830c4af4c8ae83c93e76c1c3ae3ad8abe2d7))
+
 ## [1.0.0-beta.127](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.126...v1.0.0-beta.127) (2026-12-06)
 
 
