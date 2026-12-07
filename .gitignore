@@ -22,6 +22,10 @@ cache/
 !vendor/**/cache/
 generated-illustrations/
 dashboard/app-dist/
+# Release workflows check workflow-pinned packaging helpers out here, inside
+# the tag's checkout; scripts/bazel/workspace_status.sh must not stamp the
+# shipped binary `.dirty` for it.
+/.release-automation/
 *.log
 __pycache__/
 *~
