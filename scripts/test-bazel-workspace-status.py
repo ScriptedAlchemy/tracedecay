@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent / "bazel" / "workspace_status.sh"
+REPO_GITIGNORE = Path(__file__).resolve().parent.parent / ".gitignore"
 
 
 def git(root: Path, *args: str) -> str:
@@ -57,6 +58,16 @@ class WorkspaceStatusTests(unittest.TestCase):
     def test_untracked_change_reports_dirty_commit(self) -> None:
         (self.root / "untracked.txt").write_text("new\n")
         self.assertEqual(self.status(), f"STABLE_PRODUCT_GIT_SHA {self.sha}.dirty")
+
+    def test_release_helper_checkout_keeps_release_source_clean(self) -> None:
+        # Release builds check the workflow-pinned packaging helpers out into
+        # `.release-automation/` inside the tag's checkout before Bazel stamps.
+        (self.root / ".gitignore").write_text(REPO_GITIGNORE.read_text())
+        git(self.root, "add", ".gitignore")
+        git(self.root, "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "ignore")
+        sha = git(self.root, "rev-parse", "HEAD")
+        git(self.root, "clone", "--quiet", str(self.root), ".release-automation")
+        self.assertEqual(self.status(), f"STABLE_PRODUCT_GIT_SHA {sha}")
 
 
 if __name__ == "__main__":

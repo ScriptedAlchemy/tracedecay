@@ -39,7 +39,15 @@ runs:
         SOURCE_EPOCH: ${{ inputs.epoch }}
       run: |
         set -euo pipefail
-        "$BINARY" --version
+        # The tag's checkout is the release source; a `.dirty` or foreign
+        # stamp means the binary cannot be traced back to that tag.
+        expected="tracedecay ${TAG#v}+$(git rev-parse HEAD)"
+        actual="$("$BINARY" --version)"
+        if [[ "$actual" != "$expected" ]]; then
+          printf '::error::release binary reports "%s", expected "%s"\n' "$actual" "$expected"
+          git status --porcelain --untracked-files=normal
+          exit 1
+        fi
         "$BINARY" --help >/dev/null
         bundle="${ASSET_PREFIX}-${PLATFORM}.mcpb"
         python3 scripts/build-mcpb.py build \
