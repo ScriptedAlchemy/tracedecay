@@ -109,6 +109,10 @@ unauthorized external action after completing independent, authorized work.
   reason to ossify CI or test names. Otherwise pass the full path
   (`module::path::test_name`) and confirm the reported count is non-zero before
   treating a run as evidence.
+- Before pushing Rust changes, confirm `git config core.hooksPath` points to
+  `.githooks` for staged formatting. Set it up with `scripts/install-git-hooks.sh`
+  if needed. Run `bazel build //:rustfmt_check` and
+  `bazel build --config=clippy //crates/<crate>/...` for each affected crate.
 - The CLI build script is the sole dashboard embedder and stages an immutable
   bundle under its `OUT_DIR`; ordinary builds need no environment. When using
   prebuilt `dashboard/app-dist`, set `TRACEDECAY_SKIP_DASHBOARD_BUILD=1` and the
@@ -121,6 +125,19 @@ unauthorized external action after completing independent, authorized work.
   prefix, or treat a clean integration-tip lane as abandoned.
 - Never re-run tests that are known-red under another active lane; cite the
   owner instead.
+
+## Verify installed fixes
+
+- For release verification, confirm the published artifact contains the fix,
+  then run `tracedecay update`. For an unpublished fix, build the exact checkout
+  with `bazel build //crates/tracedecay-cli:tracedecay`. Confirm the CLI and
+  running daemon use the intended build before collecting results.
+- Run `tracedecay doctor --json` from an affected project's registered checkout.
+  Confirm the relevant checks ran and re-measure the reported symptom. A
+  warming daemon or deferred project discovery can omit the relevant results.
+- For maintenance that requires a mounted project, verify the normal trigger.
+  Running `tracedecay status` in the project's checkout can exercise the mounted
+  path. Record that manual trigger separately from automatic maintenance.
 
 ## Conventions
 
@@ -202,6 +219,8 @@ unauthorized external action after completing independent, authorized work.
 
 ## Shared work
 
+- Enable squash auto-merge when opening a PR, including follow-up and release
+  PRs (`gh pr merge <number> --auto --squash`). Required checks gate the merge.
 - Honor active file ownership, preserve peer edits, and stage only coherent
   owned paths. Coordinate overlap with the owner.
 - For shared host behavior, audit every supported integration. For divergent
