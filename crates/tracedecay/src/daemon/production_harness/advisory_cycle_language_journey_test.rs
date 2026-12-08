@@ -169,6 +169,64 @@ async fn first_advisory_cycle_after_a_reopen_answers_without_a_retry() {
     harness.shutdown().await;
 }
 
+/// Project open resolves the feedback scope from the checkout's HEAD. A commit
+/// made while the daemon keeps the project open must move the next cycle to
+/// that commit; before, the scope stayed on the open-time commit until the
+/// daemon restarted while code-index generations kept advancing.
+#[tokio::test(flavor = "multi_thread")]
+async fn advisory_cycle_scope_follows_a_commit_while_the_project_stays_open() {
+    let isolation = tempfile::TempDir::new().expect("production harness isolation");
+    let project = isolation.path().join("project");
+    std::fs::create_dir_all(project.join("src")).expect("project source dir");
+    std::fs::write(
+        project.join("src/lib.rs"),
+        "pub fn followed_head(value: u32) -> u32 {\n    value + 1\n}\n",
+    )
+    .expect("rust source");
+    git(&project, &["init", "--quiet", "-b", "main"]);
+    git(&project, &["add", "."]);
+    git(&project, &["commit", "--quiet", "-m", "seed followed head"]);
+    let opened_head = git(&project, &["rev-parse", "HEAD"]);
+
+    let harness = ProductionProjectCompositionHarnessV1::open(isolation.path(), [project.clone()])
+        .await
+        .expect("production composition");
+    let cycle_head = |answer: &Value| {
+        answer["outcome"]["value"]["payload"]["cycle"]["scope"]["head_commit_id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("cycle scope head: {answer}"))
+            .to_owned()
+    };
+    let (refused, answer) = settled_advisory_cycle(&harness, &project, "src/lib.rs").await;
+    assert!(!refused, "the open must mount the cycle: {answer}");
+    assert_eq!(cycle_head(&answer), opened_head, "{answer}");
+
+    // An empty commit moves HEAD without a source change, so only the
+    // checkout identity, not a new code-index generation, can move the scope.
+    git(
+        &project,
+        &["commit", "--quiet", "--allow-empty", "-m", "advance head"],
+    );
+    let committed_head = git(&project, &["rev-parse", "HEAD"]);
+    assert_ne!(committed_head, opened_head);
+    let (refused, answer) = settled_advisory_cycle(&harness, &project, "src/lib.rs").await;
+    assert!(
+        !refused,
+        "the cycle must still run after a commit: {answer}"
+    );
+    assert_eq!(
+        cycle_head(&answer),
+        committed_head,
+        "the first cycle after the commit must run at the checked-out commit: {answer}"
+    );
+    assert_eq!(
+        answer["outcome"]["value"]["payload"]["cycle"]["scope"]["branch_ref"],
+        json!("refs/heads/main"),
+        "{answer}"
+    );
+    harness.shutdown().await;
+}
+
 /// A reopened checkout whose deferred advisory mount fails terminally names
 /// that failure as soon as the mount gives up, instead of holding the request
 /// to its deadline and then answering the retryable pre-mount state.
