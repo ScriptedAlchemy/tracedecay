@@ -1031,6 +1031,209 @@ async fn proxy_uses_daemon_initialize_route_without_registry_access() {
     );
 }
 
+/// One connection of a daemon whose repository discovery for the client's
+/// initialize root is still blocked, as after a restart: a routed `initialize`
+/// is answered with the retryable deferral until `discovered` is set, an
+/// unrouted one with the static bootstrap, and a tool call reports the
+/// project it was routed to.
+#[cfg(unix)]
+async fn answer_deferred_route_proxy_request(
+    stream: tokio::net::UnixStream,
+    expected_token: &str,
+    daemon_target: &std::path::Path,
+    discovered: &std::sync::atomic::AtomicBool,
+) {
+    let (reader, mut writer) = stream.into_split();
+    let mut lines = tokio::io::BufReader::new(reader).lines();
+    let handshake = read_authenticated_handshake(&mut lines, expected_token).await;
+    let request_line = lines
+        .next_line()
+        .await
+        .expect("read request")
+        .expect("request line");
+    let request: Value = serde_json::from_str(&request_line).expect("request json");
+    let routed_initialize =
+        request["method"] == json!("initialize") && handshake.allow_initialize_root_routing;
+    let response = if routed_initialize && !discovered.load(std::sync::atomic::Ordering::SeqCst) {
+        json!({
+            "jsonrpc": "2.0",
+            "id": request["id"].clone(),
+            "error": {
+                "code": -32603,
+                "message": "repository discovery is deferred",
+                "data": {
+                    "reason_code": tracedecay_runtime_core::git_discovery::REPOSITORY_DISCOVERY_DEFERRED_REASON_CODE,
+                    "retryable": true,
+                    "kind": "project_route"
+                }
+            }
+        })
+    } else if request["method"] == json!("initialize") {
+        let mut result = json!({
+            "protocolVersion": "2025-06-18",
+            "serverInfo": {"name": "tracedecay", "version": "test"},
+            "capabilities": {"tools": {}}
+        });
+        if routed_initialize {
+            result["_meta"]["tracedecayInitializeRoute"] = json!({
+                "projectPath": daemon_target,
+                "allowInit": false,
+            });
+        }
+        json!({"jsonrpc": "2.0", "id": request["id"].clone(), "result": result})
+    } else {
+        json!({
+            "jsonrpc": "2.0",
+            "id": request["id"].clone(),
+            "result": {
+                "project": handshake.project_path.as_ref().map(|path| path.display().to_string())
+            }
+        })
+    };
+    writer
+        .write_all(
+            serde_json::to_string(&response)
+                .expect("response json")
+                .as_bytes(),
+        )
+        .await
+        .expect("write response");
+    writer.write_all(b"\n").await.expect("write newline");
+    writer.shutdown().await.expect("shutdown fake daemon");
+}
+
+/// The proxy's next answer to the host, which must arrive well inside a host's
+/// connect timeout.
+#[cfg(unix)]
+async fn next_host_response(receiver: &mut tokio::sync::mpsc::UnboundedReceiver<String>) -> Value {
+    let line = tokio::time::timeout(std::time::Duration::from_secs(2), receiver.recv())
+        .await
+        .expect("the host must be answered well inside its connect timeout")
+        .expect("proxy response");
+    serde_json::from_str::<Value>(line.trim()).expect("response json")
+}
+
+/// A restarted daemon whose repository discovery for the initialize root is
+/// still blocked must not fail the MCP host's connect.
+///
+/// RED: the proxy retried the deferred routed `initialize` for the whole
+/// project-open grace and then forwarded the error, so the host's own connect
+/// timeout fired first and it cached the server as failed for 15 minutes
+/// (`Connection failed (-32603): repository discovery ... is deferred`). The
+/// host now gets the static `initialize` at once; calls made while the route
+/// is still deferred get that typed retryable error under their own id rather
+/// than being served for the wrong project; and the first call after
+/// discovery resolves is routed to the initialize root.
+#[cfg(unix)]
+#[tokio::test]
+async fn deferred_initialize_route_never_fails_the_host_connect() {
+    let dir = TempDir::new().expect("temp dir");
+    let temp_root = dir.path().canonicalize().expect("canonical temp dir");
+    let active = temp_root.join("active");
+    let target = temp_root.join("target");
+    std::fs::create_dir_all(&active).expect("active root");
+    std::fs::create_dir_all(&target).expect("target root");
+    let socket = temp_root.join("daemon.sock");
+    let authority = seed_socket_authority(&socket);
+    let token = authority.auth_token().to_string();
+    let listener = tokio::net::UnixListener::bind(&socket).expect("daemon socket");
+    let discovered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let daemon_target = target.clone();
+    let daemon_discovered = std::sync::Arc::clone(&discovered);
+    let accept_task = tokio::spawn(async move {
+        loop {
+            let (stream, _addr) = listener.accept().await.expect("accept daemon client");
+            let daemon_target = daemon_target.clone();
+            let token = token.clone();
+            let discovered = std::sync::Arc::clone(&daemon_discovered);
+            tokio::spawn(async move {
+                answer_deferred_route_proxy_request(stream, &token, &daemon_target, &discovered)
+                    .await;
+            });
+        }
+    });
+
+    let (mut transport, sender, mut receiver) = tracedecay_mcp::transport::ChannelTransport::new();
+    let handshake = DaemonHandshake {
+        project_path: Some(active.clone()),
+        allow_initialize_root_routing: true,
+        client_identity: test_client_identity_for(temp_root.join("profile")),
+        ..test_handshake_defaults()
+    };
+    let proxy_socket = socket.clone();
+    let proxy = tokio::spawn(async move {
+        crate::daemon::core_proxy::proxy_transport_to_daemon(
+            &proxy_socket,
+            &handshake,
+            None,
+            &mut transport,
+        )
+        .await
+    });
+    let send = |value: Value| {
+        sender
+            .send(serde_json::to_string(&value).expect("request json"))
+            .expect("send host request");
+    };
+    let tool_call = |id: i64| {
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": {"name": "tracedecay_files", "arguments": {"layout": "flat"}}
+        })
+    };
+
+    send(json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "clientInfo": {"name": "claude-code", "version": "test"},
+            "roots": [{"uri": format!("file://{}", target.display()), "name": "target"}]
+        }
+    }));
+    let initialized = next_host_response(&mut receiver).await;
+    assert_eq!(initialized["id"], json!(1));
+    assert!(
+        initialized.get("error").is_none() && initialized["result"]["serverInfo"].is_object(),
+        "a deferred project route must not fail initialize: {initialized}"
+    );
+
+    send(tool_call(2));
+    let deferred = next_host_response(&mut receiver).await;
+    assert_eq!(deferred["id"], json!(2));
+    assert_eq!(
+        deferred.pointer("/error/data/reason_code"),
+        Some(&json!(
+            tracedecay_runtime_core::git_discovery::REPOSITORY_DISCOVERY_DEFERRED_REASON_CODE
+        )),
+        "a call made while the route is deferred gets the typed retryable error: {deferred}"
+    );
+    assert_eq!(
+        deferred.pointer("/error/data/retryable"),
+        Some(&json!(true))
+    );
+
+    discovered.store(true, std::sync::atomic::Ordering::SeqCst);
+    send(tool_call(3));
+    let routed = next_host_response(&mut receiver).await;
+    assert_eq!(routed["id"], json!(3));
+    assert_eq!(
+        routed["result"]["project"],
+        json!(target.display().to_string()),
+        "once discovery resolves, calls are routed to the initialize root"
+    );
+
+    drop(sender);
+    tokio::time::timeout(std::time::Duration::from_secs(2), proxy)
+        .await
+        .expect("proxy exit timed out")
+        .expect("proxy task")
+        .expect("proxy transport");
+    accept_task.abort();
+}
+
 /// A `tracedecay serve` process must not outlive the MCP client that owns it.
 ///
 /// RED (before the drain bound): the client disconnects while a request is in
