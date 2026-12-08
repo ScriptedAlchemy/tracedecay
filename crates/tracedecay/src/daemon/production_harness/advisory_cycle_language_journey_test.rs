@@ -119,6 +119,68 @@ fn typescript_only_checkout_runs_the_pull_request_advisory_cycle() {
         });
 }
 
+/// The TypeScript producer publishes compiler diagnostics for every sealed
+/// generation. A checkout without Rust sources must still read them: the
+/// compiler publication provider used to mount only beside a Rust document, so
+/// a TypeScript-only project's type errors never reached a feedback cycle.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn typescript_only_checkout_reads_its_compiler_findings_in_the_cycle() {
+    let compiler = std::path::PathBuf::from(
+        std::env::var_os("TRACEDECAY_TEST_TYPESCRIPT_COMPILER")
+            .expect("set TRACEDECAY_TEST_TYPESCRIPT_COMPILER to the installed pinned tsc"),
+    )
+    .canonicalize()
+    .expect("installed pinned tsc");
+    let isolation = tempfile::TempDir::new().expect("production harness isolation");
+    let project = isolation.path().join("project");
+    std::fs::create_dir_all(project.join("src")).expect("project source dir");
+    std::fs::create_dir_all(project.join("node_modules/.bin")).expect("compiler bin dir");
+    std::os::unix::fs::symlink(&compiler, project.join("node_modules/.bin/tsc"))
+        .expect("project compiler");
+    std::fs::write(project.join(".gitignore"), "node_modules/\n").expect("gitignore");
+    std::fs::write(
+        project.join("tsconfig.json"),
+        r#"{"compilerOptions":{"strict":true,"noEmit":true},"include":["src/**/*.ts"]}"#,
+    )
+    .expect("tsconfig");
+    std::fs::write(
+        project.join("src/index.ts"),
+        "export const count: number = \"not a number\";\n",
+    )
+    .expect("typescript source");
+    git(&project, &["init", "--quiet", "-b", "main"]);
+    git(&project, &["add", "."]);
+    git(&project, &["commit", "--quiet", "-m", "seed type error"]);
+
+    let harness = ProductionProjectCompositionHarnessV1::open(isolation.path(), [project.clone()])
+        .await
+        .expect("production composition");
+    // The producer runs after the generation seals, so the first cycles can
+    // precede its publication; the finding must arrive within the bound.
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let cycle = loop {
+        let (refused, answer) = settled_advisory_cycle(&harness, &project, "src/index.ts").await;
+        assert!(!refused, "the cycle must run over the checkout: {answer}");
+        let cycle = answer["outcome"]["value"]["payload"]["cycle"].clone();
+        if cycle["total_findings"].as_u64().unwrap_or(0) > 0 {
+            break cycle;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the published TypeScript error never reached the cycle: {answer}"
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    };
+    assert!(
+        cycle["findings"]
+            .to_string()
+            .contains("not assignable to type 'number'"),
+        "the cycle must carry the compiler's type error: {cycle}"
+    );
+    harness.shutdown().await;
+}
+
 /// A reopened project already holds a ready sealed generation, so the first
 /// advisory-cycle call after the reopen answers instead of the retryable
 /// pre-mount state a second call would get past.

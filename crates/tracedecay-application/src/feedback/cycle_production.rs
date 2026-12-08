@@ -86,10 +86,12 @@ pub struct ProductionFeedbackCycleOpenV1 {
     pub code_graph: Arc<dyn tracedecay_graph_query::CodeGraphProjectionReadPort>,
     pub project_runtime_db: RegisteredGlobalDbLeaseV1,
     pub runtime_state: Arc<dyn FeedbackRuntimeStatePort + Send + Sync>,
+    /// Any indexed document of the selected generation. Provider identities
+    /// built from it are re-keyed to each requested document, so it also
+    /// seeds the compiler publication provider: compiler publications (the
+    /// TypeScript producer and `tracedecay_diagnose` alike) are read for the
+    /// requested file whatever its language.
     pub provider_seed: ProductionFeedbackDocumentIdentityV1,
-    /// A Rust document of the same generation; `None` leaves the compiler
-    /// publication provider unmounted because nothing compiles with cargo.
-    pub compiler_seed: Option<ProductionFeedbackDocumentIdentityV1>,
     pub document_identity: Arc<dyn ProductionFeedbackDocumentIdentityPort + Send + Sync>,
     pub code_index_identity:
         Arc<dyn crate::diagnostics_publication::CodeIndexPublicationIdentityPortV1>,
@@ -455,18 +457,15 @@ pub async fn resolve_production_feedback_cycle_parts(
         policy_digest.clone(),
     )?;
     let provider_seed = input.provider_seed;
-    let mut provider_candidates = Vec::new();
-    if let Some(compiler_seed) = &input.compiler_seed {
-        provider_candidates.push(ProductionDiagnosticProviderCandidateV1::StoredPublication(
-            compiler_diagnostic_candidate(
-                &input.scope,
-                &access_configuration_digest,
-                &policy_digest,
-                evaluated_at,
-                compiler_seed,
-            )?,
-        ));
-    }
+    let mut provider_candidates = vec![ProductionDiagnosticProviderCandidateV1::StoredPublication(
+        compiler_diagnostic_candidate(
+            &input.scope,
+            &access_configuration_digest,
+            &policy_digest,
+            evaluated_at,
+            &provider_seed,
+        )?,
+    )];
     if input.mounted_providers.is_empty() {
         let (identity, admission) = unavailable_lsp_candidate(
             &input.scope,
@@ -582,9 +581,10 @@ fn compiler_diagnostic_candidate(
                 }
             })?,
             language: document.language.clone(),
-            language_descriptor_revision: LanguageDescriptorRevision::new(
-                "language.compiler.rust.v1".to_owned(),
-            )
+            language_descriptor_revision: LanguageDescriptorRevision::new(format!(
+                "language.compiler.{}.v1",
+                document.language.as_str()
+            ))
             .map_err(|_| ApplicationContractError::Inconsistent {
                 field: "compiler diagnostic language descriptor",
             })?,

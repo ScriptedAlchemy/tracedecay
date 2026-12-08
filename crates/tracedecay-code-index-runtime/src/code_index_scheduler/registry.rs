@@ -4289,31 +4289,6 @@ pub fn feedback_document_identity_from_generation(
     feedback_document_identity_for_file(&generation, file)
 }
 
-/// The first indexed document of `language` in an already-selected
-/// generation; `Ok(None)` when the generation indexes none.
-pub fn feedback_language_document_identity_from_generation(
-    generation: &LatestCodeTextGenerationV1,
-    language: &str,
-) -> Result<
-    Option<
-        tracedecay_application::feedback::cycle_production::ProductionFeedbackDocumentIdentityV1,
-    >,
-    LspRuntimeFailure,
-> {
-    generation
-        .metadata()
-        .snapshot()
-        .files
-        .iter()
-        .find(|file| {
-            file.language
-                .as_ref()
-                .is_some_and(|id| id.as_str() == language)
-        })
-        .map(|file| feedback_document_identity_for_file(generation, file))
-        .transpose()
-}
-
 fn feedback_document_identity_for_file(
     generation: &LatestCodeTextGenerationV1,
     file: &SanitizedCodeFileV1,
