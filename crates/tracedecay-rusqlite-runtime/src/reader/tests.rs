@@ -443,6 +443,38 @@ fn reserved_health_reader_reports_exact_store_size_pragmas() {
     );
 }
 
+/// The table-payload census reads every page of the store, which on a
+/// multi-gigabyte store is tens of seconds of cold I/O. It is background
+/// maintenance, so it must not occupy, or wait behind, the lane's single
+/// reserved health reader that keeps health reads answerable.
+#[test]
+fn table_size_census_runs_beside_a_held_health_reader() {
+    let store = TestStore::new();
+    let pool = ReaderPool::start(
+        store.locator(),
+        AdmissionConfigV1::default().readers,
+        CountExecutor,
+    )
+    .unwrap();
+    let health = request(&store.binding, OperationPriorityV1::Health);
+    let health_probe = Probe::for_request(&health);
+    let held_health = pool
+        .acquire(&health, &health_probe, Duration::from_millis(20))
+        .expect("hold the reserved health reader");
+
+    let table_sizes = pool
+        .read_table_sizes(Duration::from_millis(500), || None)
+        .expect("the census does not need the reserved health reader");
+    assert!(
+        table_sizes
+            .iter()
+            .any(|sample| sample.table_name == "markers")
+    );
+    drop(held_health);
+    pool.wait_until_quiescent();
+    assert_eq!(pool.snapshot().leased_general, 0);
+}
+
 #[test]
 fn a_pool_task_is_refused_snapshot_calls_instead_of_parked() {
     use crate::exact_sql::{ExactSqlError, ExactSqlStatement, ExactSqlStatementBudget};

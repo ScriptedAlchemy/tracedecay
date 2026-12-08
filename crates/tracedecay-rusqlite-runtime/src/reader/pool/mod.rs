@@ -702,6 +702,9 @@ impl<E: ReaderQueryExecutor> ReaderPool<E> {
         lease.read_store_size(max_wait)
     }
 
+    /// The census reads every page of the store, so it runs as background
+    /// work on the general lane: holding the single reserved health reader
+    /// for a multi-gigabyte walk would leave health reads unanswerable.
     pub fn read_table_sizes<F>(
         &self,
         max_wait: Duration,
@@ -711,7 +714,7 @@ impl<E: ReaderQueryExecutor> ReaderPool<E> {
         F: FnMut() -> Option<UnavailableReasonV1>,
     {
         let mut lease = self.acquire_lane(
-            LaneAdmission::interactive(ReaderLane::ReservedHealth),
+            LaneAdmission::for_priority(OperationPriorityV1::Background),
             max_wait,
             interrupted,
         )?;

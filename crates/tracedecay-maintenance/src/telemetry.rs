@@ -44,6 +44,25 @@ const TABLE_GROWTH_STATE_FILE: &str = "table-growth-v1.json";
 const MAX_TABLE_GROWTH_STATE_BYTES: usize = 16 * 1024 * 1024;
 /// How long a walk that ran out of its deadline suppresses the next one.
 const TABLE_SIZE_WALK_REPROBE_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
+/// The slowest cold page-read throughput a table census is sized for.
+///
+/// `dbstat` reads every b-tree page in page and aggregate mode alike, so the
+/// walk is a full cold read of the live store and cannot be made cheaper.
+/// Cold walks of real session stores measured 132 MB/s (1.7 GB in 13.0 s)
+/// and 143 MB/s (5.7 GB in 39.9 s); a quarter of that leaves room for a
+/// slower disk or concurrent I/O.
+const TABLE_SIZE_WALK_FLOOR_BYTES_PER_SEC: u64 = 32 * 1024 * 1024;
+/// The census runs on the background reader lane, but it still holds one
+/// read snapshot (and so delays WAL truncation) for its duration.
+const MAX_TABLE_SIZE_WALK: Duration = Duration::from_mins(10);
+
+/// How long one census of `live_bytes` may take: a cold read at the floor
+/// throughput, never less than the reader wait every other read gets.
+fn table_size_walk_bound(live_bytes: u64, reader_wait: Duration) -> Duration {
+    Duration::from_secs(live_bytes / TABLE_SIZE_WALK_FLOOR_BYTES_PER_SEC)
+        .max(reader_wait)
+        .min(MAX_TABLE_SIZE_WALK)
+}
 
 #[derive(Clone, Copy, serde::Deserialize, serde::Serialize)]
 struct TableWatermark {
@@ -228,8 +247,12 @@ impl GuardedStoreTelemetryPort {
             if over_budget.is_some_and(|walk| walk.still_applies(page_count, now_micros())) {
                 return Ok(TableSizeWalk::Skipped);
             }
+            let walk_bound = table_size_walk_bound(
+                page_count.saturating_mul(u64::from(sample.page_size_bytes)),
+                reader_wait,
+            );
             let walked = handle
-                .table_size_telemetry(reader_wait, interrupted)
+                .table_size_telemetry(walk_bound, interrupted)
                 .map(|samples| {
                     samples
                         .into_iter()
@@ -1230,7 +1253,7 @@ mod table_growth_tests {
     use super::{
         GuardedStoreTelemetryPort, OverBudgetTableSizeWalk, StoreTelemetrySamplingRegistry,
         TableGrowthStateV1, TableSizeWalk, settle_table_size_walk,
-        storage_telemetry_request_context,
+        storage_telemetry_request_context, table_size_walk_bound,
     };
 
     const GROWN_TABLE_BYTES: u64 = 80 * 1024 * 1024;
@@ -1459,6 +1482,37 @@ mod table_growth_tests {
             }
         ));
         drop(health_reader);
+    }
+
+    /// The census reads every live page, so its bound follows the store. The
+    /// fixed reader wait could never fit a real multi-gigabyte session store:
+    /// cold walks measured 13.0 s for 1.7 GB and 39.9 s for 5.7 GB, so those
+    /// stores were marked over budget, re-probed a day later, and missed again.
+    #[test]
+    fn table_size_walk_bound_covers_a_cold_read_of_the_live_store() {
+        let reader_wait = Duration::from_secs(5);
+        assert_eq!(table_size_walk_bound(0, reader_wait), reader_wait);
+        assert_eq!(
+            table_size_walk_bound(64 * 1024 * 1024, reader_wait),
+            reader_wait
+        );
+
+        let measured = [
+            (1_711_759_360_u64, Duration::from_secs_f64(12.96)),
+            (5_731_311_616_u64, Duration::from_secs_f64(39.86)),
+        ];
+        for (live_bytes, cold_walk) in measured {
+            assert!(
+                table_size_walk_bound(live_bytes, reader_wait) > cold_walk,
+                "a {live_bytes}-byte store's measured cold walk must fit its bound"
+            );
+        }
+
+        assert_eq!(
+            table_size_walk_bound(u64::MAX, reader_wait),
+            super::MAX_TABLE_SIZE_WALK,
+            "the bound stays finite for any store"
+        );
     }
 
     #[test]
