@@ -24,25 +24,13 @@ const MAX_SYNCHRONOUS_SCAN_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_SYNCHRONOUS_EXHAUSTIVE_SCAN_ENTRIES: usize = 4_096;
 const DOCTOR_TEXT_LIMIT: usize = 512;
 
-fn permits_synchronous_session_retention_backlog(database_path: &Path) -> bool {
-    ["", "-wal", "-shm"]
-        .into_iter()
-        .try_fold(0_u64, |total, suffix| {
-            let mut path = database_path.as_os_str().to_os_string();
-            path.push(suffix);
-            match std::fs::metadata(PathBuf::from(path)) {
-                Ok(metadata) => total
-                    .checked_add(metadata.len())
-                    .filter(|size| *size <= MAX_SYNCHRONOUS_SCAN_BYTES),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(total),
-                Err(_) => None,
-            }
-        })
-        .is_some()
-}
-
 /// Reads the configured session-retention backlog without acquiring a writer
 /// or turning incomplete coverage into a healthy empty result.
+///
+/// The read is an indexed lookup driven by the summarized raw rows it visits,
+/// so the store's file size is not a proxy for its cost: on real 4 GB and
+/// 5.7 GB session stores it answered in 20 ms, and a cold aggregate over every
+/// raw row of the 5.7 GB store took 6.6 s. A failed read reports `Unknown`.
 #[tracing::instrument(
     name = "maintenance.diagnostics.session_retention",
     level = "trace",
@@ -53,9 +41,6 @@ pub async fn collect_session_retention_findings(
     retention: &LcmRetentionConfig,
     observed_at_secs: i64,
 ) -> DoctorStorageFamilyReadV1 {
-    if !permits_synchronous_session_retention_backlog(sessions.db_path()) {
-        return DoctorStorageFamilyReadV1::Unknown;
-    }
     let Some(file_name) = sessions
         .db_path()
         .file_name()
@@ -380,18 +365,70 @@ mod tests {
     };
     use super::*;
 
-    #[test]
-    fn retention_backlog_budget_counts_database_wal_and_shm() {
-        let temporary = tempfile::tempdir().expect("retention backlog budget");
-        let database = temporary.path().join("sessions.db");
-        std::fs::write(&database, b"small").expect("database fixture");
-        assert!(permits_synchronous_session_retention_backlog(&database));
+    /// The backlog read is an indexed lookup over summarized raw rows, so its
+    /// cost does not follow the session store's file size. Every real session
+    /// store is gigabytes; refusing by size made this read, and with it the
+    /// whole storage doctor family, permanently `unknown`.
+    #[tokio::test]
+    async fn session_retention_backlog_reads_a_store_past_the_scan_byte_budget() {
+        use tracedecay_global_db::tests::harness::{
+            HostAdmissionScope, HostAdmissionTestRuntimeV1,
+        };
 
-        std::fs::File::create(temporary.path().join("sessions.db-wal"))
-            .expect("WAL fixture")
-            .set_len(MAX_SYNCHRONOUS_SCAN_BYTES + 1)
-            .expect("oversized WAL fixture");
-        assert!(!permits_synchronous_session_retention_backlog(&database));
+        let temporary = tempfile::tempdir().expect("session retention fixture");
+        let runtime = HostAdmissionTestRuntimeV1::profile(temporary.path().join("profile"))
+            .await
+            .expect("profile session runtime");
+        let sessions = runtime
+            .registered_database(HostAdmissionScope::Profile)
+            .expect("profile session store");
+        let rows = MAX_SYNCHRONOUS_SCAN_BYTES / (1024 * 1024) + 8;
+        sessions
+            .writer_connection()
+            .expect("session writer")
+            .execute_batch(&format!(
+                "INSERT INTO sessions(provider, session_id, project_key, project_path)
+                 VALUES ('codex', 'session-a', 'project-a', '/project-a');
+                 WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < {rows})
+                 INSERT INTO lcm_raw_messages(
+                    provider, message_id, session_id, store_id, role, ordinal, timestamp,
+                    content, content_hash, storage_kind, metadata_json
+                 )
+                 SELECT 'codex', 'message-' || x, 'session-a', x, 'assistant', x, 1,
+                        printf('%.*c', 1048576, 'x'), 'hash-' || x, 'inline', NULL
+                 FROM n;"
+            ))
+            .await
+            .expect("grow the session store past the scan budget");
+        let family_bytes: u64 = ["", "-wal", "-shm"]
+            .into_iter()
+            .filter_map(|suffix| {
+                let mut path = sessions.db_path().as_os_str().to_os_string();
+                path.push(suffix);
+                std::fs::metadata(PathBuf::from(path)).ok()
+            })
+            .map(|metadata| metadata.len())
+            .sum();
+        assert!(
+            family_bytes > MAX_SYNCHRONOUS_SCAN_BYTES,
+            "the fixture must exceed the former byte gate"
+        );
+
+        let read = collect_session_retention_findings(
+            sessions,
+            &LcmRetentionConfig {
+                enabled: true,
+                offload_after_days: Some(30),
+                drop_after_days: Some(180),
+                ..LcmRetentionConfig::default()
+            },
+            1_800_000_000,
+        )
+        .await;
+        let DoctorStorageFamilyReadV1::Observed { findings } = read else {
+            panic!("a large session store must still report its retention backlog: {read:?}");
+        };
+        assert_eq!(findings.len(), 1);
     }
 
     #[test]
