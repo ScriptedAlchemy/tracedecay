@@ -314,6 +314,7 @@ fn retire_code_generation(
             &context,
             generation,
             digest,
+            &tracedecay_graph_db::LiveCodeShardsV1::Unknown,
         )
         .unwrap()
 }

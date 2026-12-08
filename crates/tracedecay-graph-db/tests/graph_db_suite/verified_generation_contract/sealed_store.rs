@@ -1686,6 +1686,7 @@ fn retirement_deletes_the_superseded_sealed_artifact() {
                 &context,
                 &sealed_generation,
                 &sealed_digest,
+                &tracedecay_graph_db::LiveCodeShardsV1::Unknown,
             )
             .unwrap(),
         GraphReplayCollectionOutcome::Retired(_)
@@ -1778,6 +1779,7 @@ fn five_sealed_replay_generations_retire_to_the_live_head() {
                     &context,
                     &code_generation,
                     &sealed_digest,
+                    &tracedecay_graph_db::LiveCodeShardsV1::Unknown,
                 )
                 .unwrap(),
             GraphReplayCollectionOutcome::Retired(_)
@@ -1919,6 +1921,7 @@ fn retirement_waits_for_a_live_direct_sealed_reader() {
                     &context,
                     &sealed_generation,
                     &sealed_digest,
+                    &tracedecay_graph_db::LiveCodeShardsV1::Unknown,
                 )
                 .unwrap(),
             GraphReplayCollectionOutcome::Retained
@@ -1940,6 +1943,7 @@ fn retirement_waits_for_a_live_direct_sealed_reader() {
                 &context,
                 &sealed_generation,
                 &sealed_digest,
+                &tracedecay_graph_db::LiveCodeShardsV1::Unknown,
             )
             .unwrap(),
         GraphReplayCollectionOutcome::Retired(_)

@@ -292,7 +292,9 @@ impl GraphDbRegistry {
     /// Retire one replay after its sealed code generation has been deleted.
     ///
     /// A matching per-generation projection head is reclaimable because the
-    /// deleted code index generation can no longer republish it. Pending
+    /// deleted code index generation can no longer republish it; so is a
+    /// code-shard head whose shard `live_code_shards` proves no live scope
+    /// publishes into. Pending
     /// publication, dependency, live-snapshot, known-generation, direct-sealed
     /// reader, and concurrent-retirement guards still retain the native rows.
     #[tracing::instrument(name = "graph_db.replay_pool.retire", level = "trace", skip_all)]
@@ -303,6 +305,7 @@ impl GraphDbRegistry {
         context: &GraphPublicationOperationContextV1<'_>,
         generation: &tracedecay_domain::CodeGenerationId,
         sealed_state_digest: &crate::SealedGraphStateDigest,
+        live_code_shards: &super::LiveCodeShardsV1,
     ) -> Result<GraphReplayCollectionOutcome, GraphDbError> {
         check_all(&registration, context, "generation.publication")?;
         let database = self.resolve(registration.clone())?;
@@ -468,14 +471,17 @@ impl GraphDbRegistry {
         // Every verified head is serving authority. A code-shard head stays
         // authority even while its generation is deleted, because one shared
         // projection serves every generation of the scope until a successor
-        // publish supersedes it; only per-generation namespaces make a
-        // deleted generation's head disposable.
+        // publish supersedes it. Only a shard no live scope can publish into
+        // will never see that successor, so there, as in per-generation
+        // namespaces, a deleted generation's head is disposable.
         retained.extend(
             heads
                 .keys()
                 .filter(|locator| {
+                    let namespace = &locator.projection.namespace;
                     !candidate_locators.contains(*locator)
-                        || is_code_graph_shard_namespace(&locator.projection.namespace)
+                        || (is_code_graph_shard_namespace(namespace)
+                            && live_code_shards.may_publish_into(namespace))
                 })
                 .cloned(),
         );

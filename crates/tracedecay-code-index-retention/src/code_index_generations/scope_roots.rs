@@ -1455,3 +1455,110 @@ mod scope_inventory_tests {
         }
     }
 }
+
+/// The checkout a code-index scope's active generation was captured from:
+/// the repository, worktree, and reference the code graph shard it publishes
+/// into is derived from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActiveCodeScopeIdentityV1 {
+    pub repository_id: tracedecay_domain::RepositoryId,
+    pub worktree_id: tracedecay_domain::WorktreeId,
+    pub reference: Option<tracedecay_domain::RefId>,
+}
+
+/// The active generation identity of every published code-index scope of the
+/// project store at `data_root`. A scope that never published has no active
+/// generation and contributes nothing.
+///
+/// Only the sealed manifest is authenticated, against the scope's pointer;
+/// no segment is decoded. Any scope this build cannot prove (an unreadable
+/// pointer or manifest, a generation the pointer does not name, a snapshot
+/// without a worktree) fails the whole census, so a caller never mistakes an
+/// unproven scope for an absent one.
+pub fn active_code_scope_identities(
+    data_root: &Path,
+) -> Result<Vec<ActiveCodeScopeIdentityV1>, CodeGenerationRetentionErrorV1> {
+    let mut identities = Vec::new();
+    for scope_root in code_index_scope_directories(data_root)? {
+        let Some((pointer, generation_path)) = super::read_active_generation(&scope_root)? else {
+            continue;
+        };
+        let bytes = tracedecay_private_fs::framed_log::read_bounded(
+            &generation_path,
+            usize::try_from(tracedecay_code_index::production::MAX_SEALED_CODE_GENERATION_BYTES_V1)
+                .unwrap_or(usize::MAX),
+        )
+        .map_err(storage)?
+        .ok_or_else(|| {
+            CodeGenerationRetentionErrorV1::UnsafeState(format!(
+                "active code generation '{}' is missing",
+                generation_path.display()
+            ))
+        })?;
+        let metadata =
+            tracedecay_code_index::production::CodeIndexPublishedGenerationV1::partitioned_text_metadata(
+                &bytes,
+            )
+            .map_err(|error| {
+                CodeGenerationRetentionErrorV1::UnsafeState(format!(
+                    "active code generation '{}' is unreadable: {error}",
+                    generation_path.display()
+                ))
+            })?;
+        if metadata.manifest().generation_id.as_str() != pointer.generation_id {
+            return Err(CodeGenerationRetentionErrorV1::UnsafeState(
+                "active code-generation pointer does not match its sealed generation".to_owned(),
+            ));
+        }
+        let snapshot = metadata.snapshot();
+        let worktree_id = snapshot.worktree.clone().ok_or_else(|| {
+            CodeGenerationRetentionErrorV1::UnsafeState(
+                "active code generation was captured without a worktree".to_owned(),
+            )
+        })?;
+        identities.push(ActiveCodeScopeIdentityV1 {
+            repository_id: snapshot.repository.clone(),
+            worktree_id,
+            reference: snapshot.reference.clone(),
+        });
+    }
+    Ok(identities)
+}
+
+#[cfg(test)]
+mod active_scope_identity_tests {
+    use super::{
+        CodeGenerationRetentionErrorV1, active_code_scope_identities, code_index_store_root,
+    };
+
+    /// A scope that never published owns no head, so it adds nothing to the
+    /// census and proves nothing about other scopes.
+    #[test]
+    fn unpublished_scope_contributes_no_identity() {
+        let temporary = tempfile::tempdir().expect("scope fixture");
+        let data_root = temporary.path().join("store");
+        let scope = code_index_store_root(&data_root, &temporary.path().join("checkout"));
+        std::fs::create_dir_all(&scope).expect("scope directory");
+        assert_eq!(
+            active_code_scope_identities(&data_root).unwrap(),
+            Vec::new()
+        );
+    }
+
+    /// One scope whose active generation cannot be authenticated fails the
+    /// whole census: an unproven scope must never read as absent, or its
+    /// shard's head would look unreachable.
+    #[test]
+    fn unauthenticated_active_generation_fails_the_whole_census() {
+        let temporary = tempfile::tempdir().expect("scope fixture");
+        let data_root = temporary.path().join("store");
+        let unpublished = code_index_store_root(&data_root, &temporary.path().join("idle"));
+        std::fs::create_dir_all(&unpublished).expect("unpublished scope");
+        let published = code_index_store_root(&data_root, &temporary.path().join("checkout"));
+        crate::code_index_generations::fixture::write_generation_store_fixture(&published, 1);
+        assert!(matches!(
+            active_code_scope_identities(&data_root),
+            Err(CodeGenerationRetentionErrorV1::UnsafeState(_))
+        ));
+    }
+}

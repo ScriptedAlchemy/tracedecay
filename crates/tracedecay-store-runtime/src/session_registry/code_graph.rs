@@ -2639,19 +2639,11 @@ impl DaemonSessionRuntimeRegistryV1 {
                 Box::pin(self.ensure_code_graph_shard_attached(&project_shard));
             attached.await;
         }
-        let code_scope = match reference {
-            Some(ref_id) => CodeShardScopeV1::Branch {
-                worktree_id,
-                ref_id,
-            },
-            None => CodeShardScopeV1::Worktree { worktree_id },
-        };
-        let code_shard = StoreShardIdV1::code(
-            self.identity.brain_id().clone(),
-            self.identity.profile_id().clone(),
+        let code_shard = self.code_shard_id(
             project_id.clone(),
             repository_id.clone(),
-            code_scope,
+            worktree_id,
+            reference,
         );
         let retained_store: Pin<
             Box<
@@ -2989,6 +2981,59 @@ impl DaemonSessionRuntimeRegistryV1 {
         })?
     }
 
+    /// The code shard a scope's generation publishes into: one per worktree,
+    /// and per branch when the generation was captured on one. Publication and
+    /// the live-shard census both derive it here so they cannot disagree.
+    fn code_shard_id(
+        &self,
+        project_id: ProjectId,
+        repository_id: RepositoryId,
+        worktree_id: WorktreeId,
+        reference: Option<RefId>,
+    ) -> StoreShardIdV1 {
+        let code_scope = match reference {
+            Some(ref_id) => CodeShardScopeV1::Branch {
+                worktree_id,
+                ref_id,
+            },
+            None => CodeShardScopeV1::Worktree { worktree_id },
+        };
+        StoreShardIdV1::code(
+            self.identity.brain_id().clone(),
+            self.identity.profile_id().clone(),
+            project_id,
+            repository_id,
+            code_scope,
+        )
+    }
+
+    /// Which code shards a live scope can still publish into, from the active
+    /// generation identity of every code-index scope of the project. `None`
+    /// means scope liveness is unknown, which retains every code-shard head.
+    fn live_code_shards(
+        &self,
+        project_id: &ProjectId,
+        live_scopes: Option<
+            &[tracedecay_code_index_retention::code_index_generations::ActiveCodeScopeIdentityV1],
+        >,
+    ) -> std::result::Result<tracedecay_graph_db::LiveCodeShardsV1, GraphDbError> {
+        let Some(live_scopes) = live_scopes else {
+            return Ok(tracedecay_graph_db::LiveCodeShardsV1::Unknown);
+        };
+        live_scopes
+            .iter()
+            .map(|scope| {
+                tracedecay_graph_db::code_graph_shard_namespace(&self.code_shard_id(
+                    project_id.clone(),
+                    scope.repository_id.clone(),
+                    scope.worktree_id.clone(),
+                    scope.reference.clone(),
+                ))
+            })
+            .collect::<std::result::Result<_, _>>()
+            .map(tracedecay_graph_db::LiveCodeShardsV1::Known)
+    }
+
     #[tracing::instrument(
         name = "daemon.session_registry.reconcile_graph_replays",
         level = "trace",
@@ -3000,9 +3045,13 @@ impl DaemonSessionRuntimeRegistryV1 {
         project_database: &tracedecay_runtime_core::db::Database,
         generation: &CodeGenerationId,
         generation_file: &str,
+        live_scopes: Option<
+            &[tracedecay_code_index_retention::code_index_generations::ActiveCodeScopeIdentityV1],
+        >,
         cancellation: &tracedecay_runtime_core::cancellation::CancellationToken,
     ) -> std::result::Result<bool, GraphDbError> {
         let sealed_digest = sealed_digest_from_generation_file(generation_file)?;
+        let live_code_shards = self.live_code_shards(&project_id, live_scopes)?;
         let replay_root = project_database
             .database_path()
             .with_extension("graph-replay");
@@ -3133,6 +3182,7 @@ impl DaemonSessionRuntimeRegistryV1 {
                     &context,
                     &generation,
                     &sealed_digest,
+                    &live_code_shards,
                 )?;
                 match graph_replay_reconcile_disposition(outcome, &generation, &sealed_digest)? {
                     GraphReplayReconcileDisposition::Retired => {}

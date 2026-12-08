@@ -3,6 +3,7 @@ use std::path::Path;
 use crate::lease::ProjectStoreMaintenanceLeaseV1;
 use crate::telemetry::GraphStagingReleaseProgressV1;
 use tracedecay_code_index_retention::code_index_generations::{
+    ActiveCodeScopeIdentityV1, active_code_scope_identities,
     code_generation_graph_replay_release_page, complete_code_generation_graph_replay_release,
     try_acquire_code_generation_store_lock,
 };
@@ -263,6 +264,10 @@ pub async fn reconcile_graph_replay_releases(
         observations.record_graph_replay_release_served(project_root, page.continuation);
         return with_staging_release(ReconcileOutcome::Complete, staging_outcome);
     }
+    // Which code shards a live scope still publishes into decides whether a
+    // deleted generation's code-shard head may retire. An unproven census
+    // keeps every such head, exactly as before the census existed.
+    let live_scopes = live_code_scopes(&lease.store_layout().data_root, observations).await;
     let mut retained = false;
     let mut released = false;
     for release in page.releases {
@@ -276,6 +281,7 @@ pub async fn reconcile_graph_replay_releases(
                 lease.graph_db(),
                 &release.generation.generation_id,
                 &release.generation.generation_file,
+                live_scopes.as_deref(),
                 cancellation,
             )
             .await
@@ -314,6 +320,31 @@ pub async fn reconcile_graph_replay_releases(
         ReconcileOutcome::Complete
     };
     with_staging_release(page_outcome, staging_outcome)
+}
+
+/// The active generation identity of every code-index scope of the store,
+/// read on the blocking pool (it authenticates each scope's sealed manifest).
+/// `None`, logged, when any scope cannot be proven.
+async fn live_code_scopes(
+    data_root: &Path,
+    observations: &crate::telemetry::StoreTelemetrySamplingRegistry,
+) -> Option<Vec<ActiveCodeScopeIdentityV1>> {
+    let data_root = data_root.to_path_buf();
+    let census = tracedecay_runtime_core::native_runtime::spawn_blocking(move || {
+        active_code_scope_identities(&data_root)
+    })
+    .await;
+    match census {
+        Ok(Ok(scopes)) => Some(scopes),
+        failure => {
+            log_code_generation_retention_degraded_with_error(
+                observations,
+                "code_scope_liveness_unavailable",
+                &failure.map(|_| ()),
+            );
+            None
+        }
+    }
 }
 
 #[cfg(test)]

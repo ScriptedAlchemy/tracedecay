@@ -8,7 +8,7 @@
 //! through the head-retirement escape hatch.
 
 use tracedecay_graph_db::{
-    SupersededReplayRetirement, VerifiedGraphCommit, code_graph_shard_namespace,
+    LiveCodeShardsV1, SupersededReplayRetirement, VerifiedGraphCommit, code_graph_shard_namespace,
     is_code_graph_shard_namespace,
 };
 use tracedecay_store::{CodeShardScopeV1, StoreShardScopeV1};
@@ -209,6 +209,7 @@ fn second_generation_supersedes_the_head_and_the_first_retires_without_head_reti
             &fresh_context(&control, &probe),
             &alpha,
             &sealed_digest,
+            &tracedecay_graph_db::LiveCodeShardsV1::Unknown,
         ),
         Ok(GraphReplayCollectionOutcome::Retired(Box::new(
             tracedecay_graph_db::GraphGenerationReplaySource::SealedCodeGeneration(sealed_source(
@@ -294,6 +295,7 @@ fn sweep_keeps_the_shared_head_while_the_deleted_generation_still_serves() {
             &fresh_context(&control, &probe),
             &alpha,
             &sealed_digest,
+            &tracedecay_graph_db::LiveCodeShardsV1::Unknown,
         ),
         Ok(GraphReplayCollectionOutcome::Retained),
         "the still-serving shared head must survive the superseded-generation sweep",
@@ -319,6 +321,7 @@ fn sweep_keeps_the_shared_head_while_the_deleted_generation_still_serves() {
             &fresh_context(&control, &probe),
             &alpha,
             &sealed_digest,
+            &tracedecay_graph_db::LiveCodeShardsV1::Unknown,
         ),
         Ok(GraphReplayCollectionOutcome::Retained),
         "the relational head must survive with no installed lease",
@@ -367,6 +370,7 @@ fn sweep_keeps_the_shared_head_while_the_deleted_generation_still_serves() {
             &fresh_context(&control, &probe),
             &alpha,
             &sealed_digest,
+            &tracedecay_graph_db::LiveCodeShardsV1::Unknown,
         ),
         Ok(GraphReplayCollectionOutcome::Retired(Box::new(
             tracedecay_graph_db::GraphGenerationReplaySource::SealedCodeGeneration(sealed_source(
@@ -382,6 +386,100 @@ fn sweep_keeps_the_shared_head_while_the_deleted_generation_still_serves() {
         Some(&g2_head),
         "the successor head still serves after the sweep",
     );
+}
+
+/// A code-shard head outlives its deleted generation only while some live
+/// scope can still publish a successor into that shard. Once no scope's
+/// active generation maps to the shard (its worktree is gone, or it moved to
+/// another branch), nothing will ever supersede the head, so the deleted
+/// generation's release retires it and its sealed artifact like any
+/// per-generation head. A live shard, unknown liveness, or a live reader keep
+/// it serving exactly as before.
+#[test]
+fn deleted_generation_retires_the_head_of_a_shard_no_live_scope_publishes_to() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    let registered = RegisteredGraph::new_mounted(root).unwrap();
+    let mut authority = RelationalAuthority::default();
+    let identity = canonical_projection("worktree.removed");
+    let live = canonical_projection("worktree.live");
+    let sealed_digest =
+        SealedGraphStateDigest::try_from(format!("sha256:{}", "8".repeat(64))).unwrap();
+    let alpha = CodeGenerationId::new("code-generation.removed-alpha").unwrap();
+    let (g1_record, g1_commit) = publish_generation(
+        &registered,
+        root,
+        &mut authority,
+        &identity,
+        "removed-g1",
+        None,
+        '1',
+    );
+    let g1 = manifest(identity.clone(), "removed-g1", "removed-g1", vec![], vec![]);
+    bind_sealed_source(
+        &mut authority,
+        &registered.binding,
+        &g1,
+        &g1_record,
+        "publish:removed-g1",
+        None,
+        '1',
+        &alpha,
+        &sealed_digest,
+    );
+    assert_eq!(sealed_generation_count(root), 1);
+    let retire = |registered: &RegisteredGraph,
+                  authority: &mut RelationalAuthority,
+                  live_shards: &LiveCodeShardsV1| {
+        let (control, probe) = control_and_probe();
+        registered.registry.retire_one_code_generation_replay(
+            registration(registered.binding.clone(), root),
+            authority,
+            &fresh_context(&control, &probe),
+            &alpha,
+            &sealed_digest,
+            live_shards,
+        )
+    };
+
+    // A live reader keeps the head even though no live scope names it.
+    let no_live_scope = LiveCodeShardsV1::Known(BTreeSet::from([live.namespace.clone()]));
+    assert_eq!(
+        retire(&registered, &mut authority, &no_live_scope),
+        Ok(GraphReplayCollectionOutcome::Retained)
+    );
+    drop(g1_commit);
+    // Unknown liveness, and a live scope publishing to this shard, keep it.
+    assert_eq!(
+        retire(&registered, &mut authority, &LiveCodeShardsV1::Unknown),
+        Ok(GraphReplayCollectionOutcome::Retained)
+    );
+    let shard_is_live = LiveCodeShardsV1::Known(BTreeSet::from([identity.namespace.clone()]));
+    assert_eq!(
+        retire(&registered, &mut authority, &shard_is_live),
+        Ok(GraphReplayCollectionOutcome::Retained)
+    );
+    assert_eq!(authority.head_retirement_calls, 0);
+    assert_eq!(sealed_generation_count(root), 1);
+
+    // No live scope publishes to the shard: the deleted generation's head
+    // retires, and its sealed artifact leaves the disk.
+    assert_eq!(
+        retire(&registered, &mut authority, &no_live_scope),
+        Ok(GraphReplayCollectionOutcome::Retired(Box::new(
+            tracedecay_graph_db::GraphGenerationReplaySource::SealedCodeGeneration(sealed_source(
+                &alpha,
+                &sealed_digest,
+            ))
+        )))
+    );
+    assert_eq!(authority.head_retirement_calls, 1);
+    assert!(
+        !authority
+            .heads
+            .contains_key(&g1_record.publication.key.projection)
+    );
+    assert_eq!(sealed_generation_count(root), 0);
 }
 
 /// Number of sealed generation artifacts currently on disk under the store.
