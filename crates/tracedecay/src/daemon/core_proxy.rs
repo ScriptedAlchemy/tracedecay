@@ -31,7 +31,7 @@ use tracedecay_daemon_protocol::connection::{DAEMON_RESTART_GRACE, DAEMON_RESTAR
 use tracedecay_daemon_protocol::{DAEMON_TOOL_LIVENESS_POLL_INTERVAL, DAEMON_TOOL_RESPONSE_GRACE};
 use tracedecay_domain::errors::{Result, TraceDecayError};
 use tracedecay_mcp::JsonRpcRequest;
-use tracedecay_mcp::server::attach_stateless_request_context;
+use tracedecay_mcp::server::{McpMethod, attach_stateless_request_context, classify_mcp_method};
 use tracedecay_mcp::transport::StdioTransport;
 use tracedecay_mcp::transport::{McpDuplexTransport, McpTransportReader, McpTransportWriter};
 use tracedecay_mcp::{ErrorCode, JsonRpcResponse};
@@ -342,6 +342,7 @@ async fn proxy_host_input_to_daemon(
     mut repeat_reads: Option<RepeatReads>,
 ) -> Result<()> {
     let mut routed_handshake = handshake.clone();
+    let mut deferred_route: DeferredInitializeRoute = None;
     let mut pending = VecDeque::new();
     if let Some(line) = replay_line {
         pending.push_back(line);
@@ -393,12 +394,13 @@ async fn proxy_host_input_to_daemon(
             route_host_line(&request, queued, &cancellation_tx, &mut pending);
         }
         let result = {
-            let daemon_request = send_host_request(
+            let daemon_request = send_routed_host_request(
                 &mut surface,
                 &mut repeated_queries,
                 repeat_reads.as_mut(),
                 socket_path,
-                &routed_handshake,
+                &mut routed_handshake,
+                &mut deferred_route,
                 &request,
                 &mut cancellation_rx,
             );
@@ -804,12 +806,141 @@ async fn send_host_request(
     let mut responses =
         send_daemon_request_with_project_open_retry(socket_path, handshake, request, cancellation)
             .await?;
-    surface.rewrite(request.parsed.as_ref(), &mut responses);
-    surface.hydrate_called_stub(request.parsed.as_ref(), &mut responses);
-    let pointed = repeat_reads
-        .is_some_and(|repeat_reads| repeat_reads.rewrite(request.parsed.as_ref(), &mut responses));
-    repeated_queries.rewrite(request.parsed.as_ref(), &mut responses, pointed);
+    fit_host_responses(
+        surface,
+        repeated_queries,
+        repeat_reads,
+        request,
+        &mut responses,
+    );
     Ok(responses)
+}
+
+fn fit_host_responses(
+    surface: &mut ToolSurface,
+    repeated_queries: &mut RepeatedQueries,
+    repeat_reads: Option<&mut RepeatReads>,
+    request: &DaemonProxyRequest<'_>,
+    responses: &mut Vec<String>,
+) {
+    surface.rewrite(request.parsed.as_ref(), responses);
+    surface.hydrate_called_stub(request.parsed.as_ref(), responses);
+    let pointed = repeat_reads
+        .is_some_and(|repeat_reads| repeat_reads.rewrite(request.parsed.as_ref(), responses));
+    repeated_queries.rewrite(request.parsed.as_ref(), responses, pointed);
+}
+
+/// The host's `initialize` whose initialize-root route the daemon could not
+/// resolve yet, kept so the route is retried before each later project call.
+type DeferredInitializeRoute = Option<String>;
+
+/// [`send_host_request`] for a session that may route by its `initialize`
+/// roots.
+///
+/// The `initialize` answer is static, but resolving its roots runs Git
+/// discovery, which a just-restarted daemon may still be blocked on. Retrying
+/// that deferral for the project-open grace outlasts an MCP host's connect
+/// timeout, and a host that sees `initialize` fail caches the whole server as
+/// failed. So a deferred route answers the host with the unrouted static
+/// `initialize`, and each later project call first retries the route: it is
+/// served once the route resolves, and until then answered with the daemon's
+/// own typed retryable error rather than served for a project the host did
+/// not name. Bootstrap methods (`tools/list`, acknowledgements) are never held.
+#[allow(clippy::too_many_arguments)]
+async fn send_routed_host_request(
+    surface: &mut ToolSurface,
+    repeated_queries: &mut RepeatedQueries,
+    repeat_reads: Option<&mut RepeatReads>,
+    socket_path: &Path,
+    handshake: &mut DaemonHandshake,
+    deferred_route: &mut DeferredInitializeRoute,
+    request: &DaemonProxyRequest<'_>,
+    cancellation: &mut tokio::sync::watch::Receiver<Option<String>>,
+) -> Result<Vec<String>> {
+    let method = request
+        .parsed
+        .as_ref()
+        .map(|parsed| classify_mcp_method(&parsed.method));
+    if method == Some(McpMethod::Initialize) {
+        *deferred_route = None;
+        if handshake.allow_initialize_root_routing {
+            let mut responses =
+                send_daemon_request(socket_path, handshake, request, cancellation).await?;
+            if cancellation.borrow().is_none()
+                && responses_are_retryable_for_request(request, &responses)
+            {
+                *deferred_route = Some(request.raw.clone().into_owned());
+                let mut unrouted = handshake.clone();
+                unrouted.allow_initialize_root_routing = false;
+                responses = send_daemon_request_with_project_open_retry(
+                    socket_path,
+                    &unrouted,
+                    request,
+                    cancellation,
+                )
+                .await?;
+            }
+            fit_host_responses(
+                surface,
+                repeated_queries,
+                repeat_reads,
+                request,
+                &mut responses,
+            );
+            return Ok(responses);
+        }
+    } else if let Some(initialize) = deferred_route.clone()
+        && !matches!(
+            method,
+            Some(McpMethod::InitializedAck | McpMethod::TrivialAck | McpMethod::ToolsList)
+        )
+    {
+        let initialize = DaemonProxyRequest::new(&initialize);
+        let (_no_cancellation, mut route_cancellation) = tokio::sync::watch::channel(None);
+        // A transport failure here is left to the request's own send, which
+        // reports it under the request's id.
+        if let Ok(responses) =
+            send_daemon_request(socket_path, handshake, &initialize, &mut route_cancellation).await
+        {
+            if responses_are_retryable_for_request(&initialize, &responses) {
+                if let Some(deferral) = rekeyed_route_deferral(request, &responses) {
+                    return Ok(vec![deferral]);
+                }
+            } else {
+                apply_proxy_initialize_metadata(
+                    handshake,
+                    proxy_initialize_metadata_for_request(initialize.parsed.as_ref(), &responses),
+                );
+                *deferred_route = None;
+            }
+        }
+    }
+    send_host_request(
+        surface,
+        repeated_queries,
+        repeat_reads,
+        socket_path,
+        handshake,
+        request,
+        cancellation,
+    )
+    .await
+}
+
+/// The daemon's route-deferral error, answered under `request`'s own id.
+/// `None` for a notification, which has no id to answer.
+fn rekeyed_route_deferral(
+    request: &DaemonProxyRequest<'_>,
+    responses: &[String],
+) -> Option<String> {
+    let id = request.parsed.as_ref()?.id.clone()?;
+    let error = serde_json::from_str::<serde_json::Value>(responses.first()?)
+        .ok()?
+        .get("error")?
+        .clone();
+    serde_json::to_string(&serde_json::json!({"jsonrpc": "2.0", "id": id, "error": error}))
+        .ok()
+        .map(|line| format!("{line}\n"))
 }
 
 #[tracing::instrument(name = "daemon.engine.proxy.request_retry", level = "trace", skip_all)]
