@@ -135,10 +135,7 @@ struct ProjectOpenAdvisoryFeedbackCycleV1 {
     producer: Arc<ProjectOpenScoutProducerV1>,
     operation_events: tracedecay_application::operation_stream::OperationEventAuthority,
     root_uri: String,
-    feedback_scope: FeedbackScopeV1,
-    github_review_read: Option<(GitHubPullRequestIdV1, GitHubReviewReadOperationV1)>,
     ci_discovery_config: Option<ProductionCiProviderConfigV1>,
-    proximity_read: FeedbackProximityReadRuntimeV1,
     hook_config_root: std::path::PathBuf,
     hook_worktree_id: [u8; 16],
 }
@@ -148,6 +145,7 @@ struct ProjectOpenAdvisoryCycleExecutionV1 {
     outcome: AdvisoryCycleOutcome,
     configuration_digest: ManifestDigest,
     feedback_cycle: Arc<FeedbackCycleRuntime>,
+    feedback_scope: FeedbackScopeV1,
 }
 
 /// Editor and hook feedback reads retained remote evidence only; the explicit
@@ -158,11 +156,20 @@ enum AdvisoryRemoteReadMode {
     ExplicitRefresh,
 }
 
+/// Everything one feedback cycle binds to a configuration revision and to the
+/// checkout's branch and head commit. A cycle reads one pin, so its feedback
+/// request, advisory registration, remote evidence, proximity read, and hook
+/// notice all agree on the same scope.
 #[derive(Clone)]
 struct ProjectOpenFeedbackCyclePinV1 {
     revision_id: ConfigurationRevisionId,
+    feedback_scope: FeedbackScopeV1,
     runtime: Arc<FeedbackCycleRuntime>,
     registration: Arc<AdvisoryProductionStartupRegistrationV1>,
+    advisory_production: AdvisoryProductionOpenV1,
+    github: Option<GitHubReviewRuntimeOwnerConfigV1>,
+    github_review_read: Option<(GitHubPullRequestIdV1, GitHubReviewReadOperationV1)>,
+    proximity_read: FeedbackProximityReadRuntimeV1,
 }
 
 struct PublishedAdvisoryRuntimeV1 {
@@ -220,7 +227,8 @@ impl Drop for ScoutHookRegistrationV1 {
 impl ProjectOpenAdvisoryFeedbackCycleV1 {
     /// Builds the request through the input authority selected with this
     /// runtime's admitted providers. That authority resolves the requested
-    /// document against the current sealed generation on every invocation.
+    /// document against the current sealed generation on every invocation,
+    /// and the pin is first moved to the checkout's current head commit.
     async fn run_cycle(
         &self,
         request: FeedbackCycleRequest,
@@ -229,6 +237,7 @@ impl ProjectOpenAdvisoryFeedbackCycleV1 {
         expected_generation: Option<&tracedecay_domain::CodeGenerationId>,
         remote_mode: AdvisoryRemoteReadMode,
     ) -> std::result::Result<ProjectOpenAdvisoryCycleExecutionV1, LspRuntimeFailure> {
+        follow_checkout_head(&self.producer).await;
         let pin = self.producer.feedback_cycle.read().await.clone();
         let lsp_input = pin.runtime.lsp_input();
         let invocation = lsp_input(request).await?;
@@ -274,7 +283,7 @@ impl ProjectOpenAdvisoryFeedbackCycleV1 {
             .request
             .configuration_digest
             .clone();
-        let github = self.github_review_request();
+        let github = github_review_request(&pin);
         let remote = match remote_mode {
             // Editor and hook feedback never starts a provider read: a held,
             // denied or failing remote cannot consume its deadline or cancel
@@ -290,7 +299,7 @@ impl ProjectOpenAdvisoryFeedbackCycleV1 {
                         discover_production_ci_failure_request_v1(
                             &invocation.context,
                             config,
-                            &self.feedback_scope,
+                            &pin.feedback_scope,
                         )
                         .await
                     }
@@ -310,8 +319,8 @@ impl ProjectOpenAdvisoryFeedbackCycleV1 {
             .map_err(|error| {
                 tracing::warn!(
                     target: "tracedecay::feedback_advisory_cycle",
-                    project_id = self.feedback_scope.project_id.as_str(),
-                    worktree_id = self.feedback_scope.worktree_id.as_str(),
+                    project_id = pin.feedback_scope.project_id.as_str(),
+                    worktree_id = pin.feedback_scope.worktree_id.as_str(),
                     %error,
                     "advisory feedback cycle could not begin its operation event"
                 );
@@ -330,7 +339,7 @@ impl ProjectOpenAdvisoryFeedbackCycleV1 {
                     feedback: invocation.request,
                     remote,
                     proximity: Some(ProximityEvaluationRequestV1 {
-                        scope: self.feedback_scope.clone(),
+                        scope: pin.feedback_scope.clone(),
                         observed_at,
                     }),
                     validity: tracedecay_contracts::AdvisoryFindingValidityWindowV1 {
@@ -343,32 +352,23 @@ impl ProjectOpenAdvisoryFeedbackCycleV1 {
             .map_err(|error| {
                 tracing::warn!(
                     target: "tracedecay::feedback_advisory_cycle",
-                    project_id = self.feedback_scope.project_id.as_str(),
-                    worktree_id = self.feedback_scope.worktree_id.as_str(),
+                    project_id = pin.feedback_scope.project_id.as_str(),
+                    worktree_id = pin.feedback_scope.worktree_id.as_str(),
                     ?error,
                     "advisory feedback cycle execution failed"
                 );
                 LspRuntimeFailure::new(error.lsp_failure_class())
             })?;
         if outcome.publication().is_some() {
-            self.deliver_completed_publication(&pin.registration, &outcome);
+            self.deliver_completed_publication(&pin, &outcome);
         }
         Ok(ProjectOpenAdvisoryCycleExecutionV1 {
             context: invocation.context,
             outcome,
             configuration_digest,
             feedback_cycle: pin.runtime,
+            feedback_scope: pin.feedback_scope,
         })
-    }
-
-    fn github_review_request(&self) -> Option<GitHubReviewReadRequestV1> {
-        self.github_review_read
-            .clone()
-            .map(|(pull_request_id, operation)| GitHubReviewReadRequestV1 {
-                operation,
-                scope: self.feedback_scope.clone(),
-                pull_request_id,
-            })
     }
 
     /// Drives the mounted host-delivery half for one atomically recorded
@@ -378,11 +378,12 @@ impl ProjectOpenAdvisoryFeedbackCycleV1 {
     /// reported; none of them fails the already-completed cycle.
     fn deliver_completed_publication(
         &self,
-        registration: &AdvisoryProductionStartupRegistrationV1,
+        pin: &ProjectOpenFeedbackCyclePinV1,
         outcome: &AdvisoryCycleOutcome,
     ) {
-        let project_id = self.feedback_scope.project_id.as_str();
-        let worktree_id = self.feedback_scope.worktree_id.as_str();
+        let registration = &pin.registration;
+        let project_id = pin.feedback_scope.project_id.as_str();
+        let worktree_id = pin.feedback_scope.worktree_id.as_str();
         let Some((host, rollback)) = advisory_hook_notice_dispatch(
             &self.hook_config_root,
             self.hook_worktree_id,
@@ -439,6 +440,16 @@ impl ProjectOpenAdvisoryFeedbackCycleV1 {
             }
         }
     }
+}
+
+fn github_review_request(pin: &ProjectOpenFeedbackCyclePinV1) -> Option<GitHubReviewReadRequestV1> {
+    pin.github_review_read
+        .clone()
+        .map(|(pull_request_id, operation)| GitHubReviewReadRequestV1 {
+            operation,
+            scope: pin.feedback_scope.clone(),
+            pull_request_id,
+        })
 }
 
 /// Selects the daemon-published hook binding that authorizes one Hook V2
@@ -508,21 +519,15 @@ impl DaemonAdvisoryCycleInvocationPort for ProjectOpenAdvisoryFeedbackCycleV1 {
             if context.deadline().is_elapsed_at(now_micros()) {
                 return GitHubReviewRefreshOutcomeV1::Unavailable;
             }
-            if expected_head_commit_id != &self.feedback_scope.head_commit_id {
+            follow_checkout_head(&self.producer).await;
+            let pin = self.producer.feedback_cycle.read().await.clone();
+            if expected_head_commit_id != &pin.feedback_scope.head_commit_id {
                 return GitHubReviewRefreshOutcomeV1::Stale;
             }
-            let Some((pull_request_id, inline_operation)) = self.github_review_read.as_ref() else {
+            let Some((pull_request_id, inline_operation)) = pin.github_review_read.as_ref() else {
                 return GitHubReviewRefreshOutcomeV1::Unavailable;
             };
-            let github = self
-                .producer
-                .feedback_cycle
-                .read()
-                .await
-                .registration
-                .runtime()
-                .github_owner();
-            let Some(github) = github else {
+            let Some(github) = pin.registration.runtime().github_owner() else {
                 return GitHubReviewRefreshOutcomeV1::Unavailable;
             };
             // Identity is useful before the larger review collections finish.
@@ -535,7 +540,7 @@ impl DaemonAdvisoryCycleInvocationPort for ProjectOpenAdvisoryFeedbackCycleV1 {
             ] {
                 let request = GitHubReviewReadRequestV1 {
                     operation,
-                    scope: self.feedback_scope.clone(),
+                    scope: pin.feedback_scope.clone(),
                     pull_request_id: pull_request_id.clone(),
                 };
                 let outcome = github.refresh(context, &request).await;
@@ -548,7 +553,7 @@ impl DaemonAdvisoryCycleInvocationPort for ProjectOpenAdvisoryFeedbackCycleV1 {
                     context,
                     &GitHubReviewReadRequestV1 {
                         operation: *inline_operation,
-                        scope: self.feedback_scope.clone(),
+                        scope: pin.feedback_scope.clone(),
                         pull_request_id: pull_request_id.clone(),
                     },
                 )
@@ -611,14 +616,19 @@ impl DaemonAdvisoryCycleInvocationPort for ProjectOpenAdvisoryFeedbackCycleV1 {
         &self,
         request: DaemonFeedbackProximityInvocationRequest,
     ) -> DaemonFeedbackProximityInvocationFuture<'_> {
-        invoke_feedback_proximity(
-            &self.producer.graph,
-            &self.producer.scope,
-            &self.producer.project_root,
-            &self.feedback_scope,
-            &self.proximity_read,
-            request,
-        )
+        Box::pin(async move {
+            follow_checkout_head(&self.producer).await;
+            let pin = self.producer.feedback_cycle.read().await.clone();
+            invoke_feedback_proximity(
+                &self.producer.graph,
+                &self.producer.scope,
+                &self.producer.project_root,
+                &pin.feedback_scope,
+                &pin.proximity_read,
+                request,
+            )
+            .await
+        })
     }
 }
 
@@ -852,8 +862,7 @@ struct ProjectOpenScoutProducerV1 {
     feedback_refresh: tokio::sync::Mutex<()>,
     feedback_builder: tracedecay_daemon_service::FeedbackCycleRuntimeBuilderV1,
     feedback_router: Arc<tracedecay_daemon_service::SwitchableFeedbackCycleRuntimeV1>,
-    advisory_production: AdvisoryProductionOpenV1,
-    github: Option<GitHubReviewRuntimeOwnerConfigV1>,
+    hook_notices: Arc<AdvisoryHookNoticeQueueV1>,
     lsp_session_factory: Arc<DaemonLspSessionFactory>,
     database: tracedecay_runtime_core::db::Database,
     session_db: tracedecay_global_db::RegisteredGlobalDbLeaseV1,
@@ -902,6 +911,50 @@ async fn selected_feedback_generation(
         .await
 }
 
+/// The checkout's current feedback scope when it can still be served by this
+/// owner: the head moved along the branch the project opened on. A detached,
+/// unborn, or switched branch keeps the pinned scope, which hook delivery
+/// already reports as an older checkout.
+fn followable_checkout_scope(producer: &ProjectOpenScoutProducerV1) -> Option<FeedbackScopeV1> {
+    let live = resolve_project_feedback_scope_v1(&producer.project_root, &producer.scope).ok()?;
+    (producer
+        .scope
+        .reference
+        .as_ref()
+        .map(tracedecay_domain::RefId::as_str)
+        == Some(live.branch_ref.as_str()))
+    .then_some(live)
+}
+
+/// Moves the feedback pin to the checkout's current head commit before a
+/// cycle reads it. Project open resolves the scope once; without this the
+/// pin, and every hook notice it publishes, stays on that commit until the
+/// daemon restarts. A failed move keeps the previous pin and is retried by
+/// the next cycle.
+async fn follow_checkout_head(producer: &ProjectOpenScoutProducerV1) {
+    let Ok(current) = producer
+        .graph
+        .configuration_runtime()
+        .client()
+        .current()
+        .await
+    else {
+        return;
+    };
+    let current = ConfigurationCurrentStateV1 {
+        revision_id: current.revision_id().clone(),
+        snapshot: current.snapshot().clone(),
+    };
+    if let Err(error) = refresh_feedback_cycle(producer, current).await {
+        tracing::warn!(
+            target: "tracedecay::feedback_advisory_cycle",
+            project = %producer.project_root.display(),
+            reason = error.class(),
+            "feedback scope could not follow the checkout head"
+        );
+    }
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "Feedback refresh is one advisory cycle over the mounted project owners."
@@ -910,11 +963,12 @@ async fn refresh_feedback_cycle(
     producer: &ProjectOpenScoutProducerV1,
     current: ConfigurationCurrentStateV1,
 ) -> std::result::Result<(), LspRuntimeFailure> {
-    {
-        let pinned = producer.feedback_cycle.read().await;
-        if pinned.revision_id == current.revision_id {
-            return Ok(());
-        }
+    let pin_is_current = |pinned: &ProjectOpenFeedbackCyclePinV1| {
+        pinned.revision_id == current.revision_id
+            && followable_checkout_scope(producer).is_none_or(|live| live == pinned.feedback_scope)
+    };
+    if pin_is_current(&*producer.feedback_cycle.read().await) {
+        return Ok(());
     }
     let _refresh = producer.feedback_refresh.lock().await;
     let desired = producer
@@ -927,11 +981,9 @@ async fn refresh_feedback_cycle(
     if desired.revision_id() != &current.revision_id {
         return Ok(());
     }
-    {
-        let pinned = producer.feedback_cycle.read().await;
-        if pinned.revision_id == current.revision_id {
-            return Ok(());
-        }
+    let pinned = producer.feedback_cycle.read().await.clone();
+    if pin_is_current(&pinned) {
+        return Ok(());
     }
     let (indexed_generation, indexed_files) = current_indexed_files(producer)
         .await
@@ -998,6 +1050,55 @@ async fn refresh_feedback_cycle(
     .await
     .map_err(|_| LspRuntimeFailure::new("feedback-cycle-current-parts"))?;
     let feedback_scope = parts.feedback_scope.clone();
+    let scope_moved = feedback_scope != pinned.feedback_scope;
+    let (advisory_production, github, github_review_read, proximity_read) = if scope_moved {
+        let (ci_retained, ci_code_anchors) = production_ci_observation_stores(
+            &producer.database,
+            &producer.project_root,
+            &producer.code_graph,
+            &producer.code_index_schedulers,
+            &feedback_scope,
+        )
+        .ok_or_else(|| LspRuntimeFailure::new("feedback-cycle-current-ci"))?;
+        let advisory_production = AdvisoryProductionOpenV1 {
+            feedback_scope: feedback_scope.clone(),
+            ci_retained,
+            ci_code_anchors,
+            ..pinned.advisory_production.clone()
+        };
+        // The review identity is the pull request whose head is the exact
+        // commit project open discovered. Another head has no such review
+        // until discovery runs again, exactly as a fresh open would find.
+        let github = pinned
+            .github
+            .clone()
+            .filter(|github| github.identity.head_commit_id == feedback_scope.head_commit_id);
+        let github_review_read = pinned
+            .github_review_read
+            .clone()
+            .filter(|_| github.is_some());
+        let proximity_read = production_feedback_proximity_read_runtime_v1(
+            producer.session_db.clone(),
+            Arc::clone(&producer.code_graph),
+            feedback_scope.clone(),
+            producer.project_root.clone(),
+            Arc::new(producer.code_index_schedulers.clone()),
+        )
+        .ok_or_else(|| LspRuntimeFailure::new("feedback-cycle-current-proximity"))?;
+        (
+            advisory_production,
+            github,
+            github_review_read,
+            proximity_read,
+        )
+    } else {
+        (
+            pinned.advisory_production.clone(),
+            pinned.github.clone(),
+            pinned.github_review_read.clone(),
+            pinned.proximity_read.clone(),
+        )
+    };
     let (runtime, production_input) = producer
         .feedback_builder
         .build(
@@ -1007,7 +1108,7 @@ async fn refresh_feedback_cycle(
             parts,
         )
         .map_err(|_| LspRuntimeFailure::new("feedback-cycle-current-publication"))?;
-    let authorities = open_advisory_production_authorities(producer.advisory_production.clone())
+    let authorities = open_advisory_production_authorities(advisory_production.clone())
         .map_err(|_| LspRuntimeFailure::new("feedback-cycle-current-advisory"))?;
     let (providers, hook_delivery_port) = authorities.into_registrar_parts();
     let registration = Arc::new(
@@ -1016,8 +1117,8 @@ async fn refresh_feedback_cycle(
                 database: producer.database.clone(),
                 project_root: producer.project_root.clone(),
                 resolved_scope: producer.scope.clone(),
-                feedback_scope,
-                github: producer.github.clone(),
+                feedback_scope: feedback_scope.clone(),
+                github: github.clone(),
                 feedback_cycle: Arc::clone(&runtime),
             },
             providers,
@@ -1028,11 +1129,21 @@ async fn refresh_feedback_cycle(
     );
     let pin = ProjectOpenFeedbackCyclePinV1 {
         revision_id: current.revision_id,
+        feedback_scope: feedback_scope.clone(),
         runtime: Arc::clone(&runtime),
         registration,
+        advisory_production,
+        github,
+        github_review_read,
+        proximity_read,
     };
     let mut published = producer.feedback_cycle.write().await;
     producer.feedback_router.replace(production_input)?;
+    if scope_moved && !producer.hook_notices.rebind(feedback_scope) {
+        return Err(LspRuntimeFailure::new(
+            "feedback-cycle-current-hook-notices",
+        ));
+    }
     *published = pin;
     Ok(())
 }
@@ -1266,7 +1377,7 @@ async fn run_production_hook_cycle(
     };
     let Some(pin) = ContextScoutAuthorityPinV1::new(
         &execution.context,
-        cycle.feedback_scope.clone(),
+        execution.feedback_scope.clone(),
         scout_configuration,
         observed_at,
     ) else {
@@ -1575,6 +1686,8 @@ async fn run_production_intent_cycle(
         return HookOrchestrationWorkOutcomeV1::RetryableFailure;
     };
     let observed_at = now_micros();
+    follow_checkout_head(&producer).await;
+    let feedback_scope = producer.feedback_cycle.read().await.feedback_scope.clone();
     let Some(context) = daemon_owned_project_source_access_at(
         &producer.scope,
         project_root,
@@ -1583,17 +1696,14 @@ async fn run_production_intent_cycle(
     )
     .ok()
     .and_then(|access| {
-        intent_authorization_context(&access, &cycle.feedback_scope, envelope, observed_at)
+        intent_authorization_context(&access, &feedback_scope, envelope, observed_at)
     }) else {
         log_scout_intent_outcome(project_root, &request, "authority_unavailable");
         return HookOrchestrationWorkOutcomeV1::RetryableFailure;
     };
-    let Some(pin) = ContextScoutAuthorityPinV1::new(
-        &context,
-        cycle.feedback_scope.clone(),
-        scout_configuration,
-        observed_at,
-    ) else {
+    let Some(pin) =
+        ContextScoutAuthorityPinV1::new(&context, feedback_scope, scout_configuration, observed_at)
+    else {
         log_scout_intent_outcome(project_root, &request, "authority_pin_unavailable");
         return HookOrchestrationWorkOutcomeV1::RetryableFailure;
     };
@@ -2128,34 +2238,29 @@ async fn register_production_feedback_cycle(
 }
 
 /// Retained CI store and CI anchor store are built for the same feedback scope
-/// GitHub resolved; a rejected scope is typed unavailability, not a silent None.
+/// GitHub resolved; `None` is a rejected scope, which callers report as typed
+/// unavailability rather than a silent absence.
 fn production_ci_observation_stores(
-    invocation: &DaemonInvocationState,
+    database: &tracedecay_runtime_core::db::Database,
     project_root: &Path,
-    state: &ProjectOpenDependentOwnerState,
+    code_graph: &Arc<dyn tracedecay_graph_query::CodeGraphProjectionReadPort>,
+    code_index_schedulers: &tracedecay_code_index_runtime::code_index_scheduler::CodeIndexSchedulerRegistryV1,
     feedback_scope: &FeedbackScopeV1,
-) -> Result<(
+) -> Option<(
     Arc<dyn CiRetainedProviderObservationAuthorityV1>,
     Arc<dyn CiCodeAnchorStoreV1>,
 )> {
-    let ci_retained = Arc::new(
-        ProjectCiRetainedObservationStoreV1::new(state.database.clone(), feedback_scope.clone())
-            .ok_or_else(|| TraceDecayError::Config {
-                message: "project-open CI retained store rejected the feedback scope".to_owned(),
-            })?,
-    ) as _;
-    let ci_code_anchors = Arc::new(
-        ProjectCiCodeAnchorStoreV1::new_with_code_index_identity(
-            project_root.to_path_buf(),
-            feedback_scope.clone(),
-            Arc::clone(&state.code_graph),
-            Arc::new(invocation.code_index_schedulers.clone()),
-        )
-        .ok_or_else(|| TraceDecayError::Config {
-            message: "project-open CI anchor store rejected the feedback scope".to_owned(),
-        })?,
-    ) as _;
-    Ok((ci_retained, ci_code_anchors))
+    let ci_retained = Arc::new(ProjectCiRetainedObservationStoreV1::new(
+        database.clone(),
+        feedback_scope.clone(),
+    )?) as _;
+    let ci_code_anchors = Arc::new(ProjectCiCodeAnchorStoreV1::new_with_code_index_identity(
+        project_root.to_path_buf(),
+        feedback_scope.clone(),
+        Arc::clone(code_graph),
+        Arc::new(code_index_schedulers.clone()),
+    )?) as _;
+    Some((ci_retained, ci_code_anchors))
 }
 
 #[expect(
@@ -2234,8 +2339,16 @@ async fn register_production_advisory_owner(
         (github.target.pull_request_id.clone(), operation)
     });
     let ci_discovery_config = ci_config.clone();
-    let (ci_retained, ci_code_anchors) =
-        production_ci_observation_stores(invocation, project_root, state, &feedback_scope)?;
+    let (ci_retained, ci_code_anchors) = production_ci_observation_stores(
+        &state.database,
+        project_root,
+        &state.code_graph,
+        &invocation.code_index_schedulers,
+        &feedback_scope,
+    )
+    .ok_or_else(|| TraceDecayError::Config {
+        message: "project-open CI stores rejected the feedback scope".to_owned(),
+    })?;
     let hook_notices = AdvisoryHookNoticeQueueV1::new(feedback_scope.clone());
     let (hook_project_id, hook_worktree_id) =
         tracedecay_agent_hosts::hooks::hook_scope_locators(&state.scope);
@@ -2311,14 +2424,18 @@ async fn register_production_advisory_owner(
         scout_registry,
         feedback_cycle: tokio::sync::RwLock::new(ProjectOpenFeedbackCyclePinV1 {
             revision_id: current_configuration.revision_id.clone(),
+            feedback_scope: feedback_scope.clone(),
             runtime: Arc::clone(&feedback_cycle),
             registration: Arc::clone(&registration),
+            advisory_production: production,
+            github,
+            github_review_read,
+            proximity_read,
         }),
         feedback_refresh: tokio::sync::Mutex::new(()),
         feedback_builder,
         feedback_router,
-        advisory_production: production,
-        github,
+        hook_notices: Arc::clone(&hook_notices),
         lsp_session_factory,
         database: state.database.clone(),
         session_db: state.session_db.clone(),
@@ -2333,10 +2450,7 @@ async fn register_production_advisory_owner(
         producer,
         operation_events: invocation.service.operation_events(),
         root_uri: state.admitted_root_uri.clone(),
-        feedback_scope: feedback_scope.clone(),
-        github_review_read,
         ci_discovery_config,
-        proximity_read,
         hook_config_root: state.graph.hook_store_layout().data_root.clone(),
         hook_worktree_id,
     });

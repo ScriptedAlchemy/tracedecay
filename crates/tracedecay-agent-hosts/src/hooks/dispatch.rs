@@ -916,21 +916,14 @@ async fn dispatch_decoded(
                 feedback: None,
                 outcome: None,
             });
-            let claude_stop_checkout = (host == NativeHostIdentityV1::ClaudeCode
-                && matches!(
-                    envelope.event,
-                    tracedecay_hooks::HookEventV2::SessionBoundary {
-                        boundary: tracedecay_hooks::HookBoundaryV1::TurnComplete
-                            | tracedecay_hooks::HookBoundaryV1::End,
-                    }
-                ))
-            .then_some(project_root);
+            let claude_boundary_checkout =
+                claude_session_boundary_checkout(host, &envelope.event, project_root);
             let guidance = match render_host_delivery(
                 result.rendered_guidance,
                 context_scout_address.as_ref(),
                 delivered.feedback.as_ref(),
                 github_stack_signal_available,
-                claude_stop_checkout,
+                claude_boundary_checkout,
             ) {
                 Ok(guidance) => guidance,
                 Err(_) => return unavailable(),
@@ -944,12 +937,25 @@ async fn dispatch_decoded(
     }
 }
 
+/// The checkout a Claude session-boundary notice is compared against. Session
+/// start, turn completion, and session end can each carry a feedback notice,
+/// so each states whether that notice's scope is the live checkout.
+fn claude_session_boundary_checkout<'a>(
+    host: NativeHostIdentityV1,
+    event: &tracedecay_hooks::HookEventV2,
+    project_root: &'a Path,
+) -> Option<&'a Path> {
+    (host == NativeHostIdentityV1::ClaudeCode
+        && matches!(event, tracedecay_hooks::HookEventV2::SessionBoundary { .. }))
+    .then_some(project_root)
+}
+
 fn render_host_delivery(
     guidance: Option<String>,
     context_scout_address: Option<&ContextScoutAddressV1>,
     feedback_notice: Option<&tracedecay_application::advisory::AdvisoryHookLookupNoticeV1>,
     github_stack_signal_available: bool,
-    claude_stop_checkout: Option<&Path>,
+    claude_boundary_checkout: Option<&Path>,
 ) -> Result<Option<String>, serde_json::Error> {
     let scout_address = context_scout_address
         .map(serde_json::to_string)
@@ -958,7 +964,7 @@ fn render_host_delivery(
             format!("TraceDecay Context Scout address for authorized operations: {address}")
         });
     let checkout_status = feedback_notice
-        .zip(claude_stop_checkout)
+        .zip(claude_boundary_checkout)
         .and_then(|(notice, root)| {
             let head = GitRepositoryAuthority::discover(root).and_then(|repo| repo.head());
             let current = match head {

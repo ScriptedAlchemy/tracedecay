@@ -90,9 +90,10 @@ const MAX_PENDING_ADVISORY_HOOK_NOTICES_V1: usize = 32;
 /// Bounded daemon-owned handoff between asynchronous advisory publication and
 /// the next synchronous Hook V2 lookup. The queue stores only content-free
 /// publication identities and rejects scope drift instead of acknowledging a
-/// notice that no host can consume.
+/// notice that no host can consume. The owner rebinds it when the checkout's
+/// head moves, so the queue always serves the scope feedback is computed for.
 pub struct AdvisoryHookNoticeQueueV1 {
-    scope: FeedbackScopeV1,
+    scope: Mutex<FeedbackScopeV1>,
     pending: Mutex<VecDeque<AdvisoryHookLookupNoticeV1>>,
     recent_results: Mutex<VecDeque<String>>,
 }
@@ -100,7 +101,7 @@ pub struct AdvisoryHookNoticeQueueV1 {
 impl AdvisoryHookNoticeQueueV1 {
     pub fn new(scope: FeedbackScopeV1) -> Arc<Self> {
         Arc::new(Self {
-            scope,
+            scope: Mutex::new(scope),
             pending: Mutex::new(VecDeque::new()),
             recent_results: Mutex::new(VecDeque::new()),
         })
@@ -111,8 +112,23 @@ impl AdvisoryHookNoticeQueueV1 {
         Arc::new(move |notice| queue.enqueue(notice))
     }
 
+    /// Moves the queue to the checkout's current scope. Pending notices for
+    /// any other scope describe a commit that is no longer checked out, so
+    /// they are dropped rather than handed to the next hook.
+    pub fn rebind(&self, scope: FeedbackScopeV1) -> bool {
+        let (Ok(mut current), Ok(mut pending)) = (self.scope.lock(), self.pending.lock()) else {
+            return false;
+        };
+        pending.retain(|notice| notice.scope == scope);
+        *current = scope;
+        true
+    }
+
     fn enqueue(&self, notice: &AdvisoryHookLookupNoticeV1) -> HookFeedbackDeliveryOutcomeV1 {
-        if notice.validate().is_err() || self.scope != notice.scope {
+        let Ok(scope) = self.scope.lock() else {
+            return HookFeedbackDeliveryOutcomeV1::Unavailable;
+        };
+        if notice.validate().is_err() || *scope != notice.scope {
             return HookFeedbackDeliveryOutcomeV1::Unavailable;
         }
         let key = notice.result_id.as_str().to_owned();
@@ -758,6 +774,27 @@ mod tests {
             sink(&notice(scope("refs/heads/main"), "over-capacity")),
             HookFeedbackDeliveryOutcomeV1::Unavailable
         );
+    }
+
+    #[test]
+    fn rebinding_to_a_moved_head_drops_notices_for_the_superseded_commit() {
+        let opened = scope("refs/heads/main");
+        let mut moved = opened.clone();
+        moved.head_commit_id = CommitId::new("b".repeat(40)).unwrap();
+        let queue = AdvisoryHookNoticeQueueV1::new(opened.clone());
+        let sink = queue.sink();
+        let superseded = notice(opened.clone(), "superseded");
+        assert_eq!(sink(&superseded), HookFeedbackDeliveryOutcomeV1::Delivered);
+
+        assert!(queue.rebind(moved.clone()));
+        assert_eq!(queue.peek(), None);
+        assert_eq!(
+            sink(&notice(opened, "late-old-head")),
+            HookFeedbackDeliveryOutcomeV1::Unavailable
+        );
+        let current = notice(moved, "current");
+        assert_eq!(sink(&current), HookFeedbackDeliveryOutcomeV1::Delivered);
+        assert_eq!(queue.peek(), Some(current));
     }
 
     #[test]

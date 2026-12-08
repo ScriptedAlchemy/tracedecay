@@ -214,25 +214,27 @@ fn daemon_feedback_notice_survives_into_host_delivery() {
     );
 }
 
+fn run_git(root: &Path, args: &[&str]) -> String {
+    let output =
+        std::process::Command::new(tracedecay_runtime_core::git::try_git_program().unwrap())
+            .args([
+                "-c",
+                "user.name=TraceDecay",
+                "-c",
+                "user.email=test@tracedecay.dev",
+            ])
+            .args(args)
+            .current_dir(root)
+            .output()
+            .unwrap();
+    assert!(output.status.success(), "{args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
 #[test]
 fn stop_feedback_identifies_the_current_head_after_the_old_branch_is_deleted() {
     let project = tempfile::tempdir().unwrap();
-    let git = |args: &[&str]| {
-        let output =
-            std::process::Command::new(tracedecay_runtime_core::git::try_git_program().unwrap())
-                .args([
-                    "-c",
-                    "user.name=TraceDecay",
-                    "-c",
-                    "user.email=test@tracedecay.dev",
-                ])
-                .args(args)
-                .current_dir(project.path())
-                .output()
-                .unwrap();
-        assert!(output.status.success(), "{args:?}: {output:?}");
-        String::from_utf8(output.stdout).unwrap().trim().to_owned()
-    };
+    let git = |args: &[&str]| run_git(project.path(), args);
     git(&["init", "-q", "-b", "old"]);
     git(&["commit", "-q", "--allow-empty", "-m", "old head"]);
     let old_head = git(&["rev-parse", "HEAD"]);
@@ -273,6 +275,47 @@ fn stop_feedback_identifies_the_current_head_after_the_old_branch_is_deleted() {
         .unwrap(),
         notice
     );
+}
+
+#[test]
+fn session_start_feedback_reports_an_older_checkout_scope_like_stop() {
+    let project = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| run_git(project.path(), args);
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "scoped head"]);
+    let mut notice = sample_notice();
+    notice.scope.branch_ref = "refs/heads/main".to_owned();
+    notice.scope.head_commit_id = CommitId::new(git(&["rev-parse", "HEAD"])).unwrap();
+    git(&[
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "committed after the scope",
+    ]);
+    let current_head = git(&["rev-parse", "HEAD"]);
+
+    for boundary in [
+        tracedecay_hooks::HookBoundaryV1::Start,
+        tracedecay_hooks::HookBoundaryV1::TurnComplete,
+        tracedecay_hooks::HookBoundaryV1::End,
+    ] {
+        let event = tracedecay_hooks::HookEventV2::SessionBoundary { boundary };
+        let checkout = claude_session_boundary_checkout(
+            NativeHostIdentityV1::ClaudeCode,
+            &event,
+            project.path(),
+        );
+        let rendered = render_host_delivery(None, None, Some(&notice), false, checkout)
+            .unwrap()
+            .unwrap();
+        assert!(
+            rendered.contains(&format!(
+                "Current checkout is refs/heads/main at {current_head}. The feedback lookup uses an older checkout scope below."
+            )),
+            "{boundary:?}: {rendered}"
+        );
+    }
 }
 
 #[test]
