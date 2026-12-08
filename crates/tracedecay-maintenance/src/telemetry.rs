@@ -54,7 +54,7 @@ const TABLE_SIZE_WALK_REPROBE_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
 const TABLE_SIZE_WALK_FLOOR_BYTES_PER_SEC: u64 = 32 * 1024 * 1024;
 /// The census runs on the background reader lane, but it still holds one
 /// read snapshot (and so delays WAL truncation) for its duration.
-const MAX_TABLE_SIZE_WALK: Duration = Duration::from_secs(10 * 60);
+const MAX_TABLE_SIZE_WALK: Duration = Duration::from_mins(10);
 
 /// How long one census of `live_bytes` may take: a cold read at the floor
 /// throughput, never less than the reader wait every other read gets.
