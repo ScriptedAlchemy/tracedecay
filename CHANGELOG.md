@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.129](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.128...v1.0.0-beta.129) (2026-12-08)
+
+
+### Bug Fixes
+
+* **graph-db:** retire code-shard heads no live scope publishes to ([#5094](https://github.com/ScriptedAlchemy/tracedecay/issues/5094)) ([67a29d1](https://github.com/ScriptedAlchemy/tracedecay/commit/67a29d14b7ea0990e567a813f7c2bff56c2b85da))
+* **mcp:** answer initialize while the project route is deferred ([#5095](https://github.com/ScriptedAlchemy/tracedecay/issues/5095)) ([af3c048](https://github.com/ScriptedAlchemy/tracedecay/commit/af3c0487baadb13fa2953aacea494a7329fe3265))
+* **storage:** make doctor's storage family and table growth measurable ([#5096](https://github.com/ScriptedAlchemy/tracedecay/issues/5096)) ([c13f831](https://github.com/ScriptedAlchemy/tracedecay/commit/c13f8313f7bafac7eda159e0488f9462b62995fb))
+
 ## [1.0.0-beta.128](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.127...v1.0.0-beta.128) (2026-12-07)
 
 
