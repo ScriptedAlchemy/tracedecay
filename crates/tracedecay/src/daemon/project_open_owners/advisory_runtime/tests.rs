@@ -137,33 +137,118 @@ fn advisory_deadline_outside_monotonic_horizon_is_typed() {
     ));
 }
 
-#[test]
-fn stop_boundary_runs_over_the_first_analyzable_document() {
-    let file = |path: &str, language: Option<&str>| tracedecay_domain::SanitizedCodeFileV1 {
-        file_occurrence_id: tracedecay_domain::FileOccurrenceId::new("file.fixture")
-            .expect("file occurrence id"),
+fn stop_boundary_file(
+    path: &str,
+    language: Option<&str>,
+) -> tracedecay_domain::SanitizedCodeFileV1 {
+    use tracedecay_domain::test_fixtures::{id, repeated_sha256_text};
+    tracedecay_domain::SanitizedCodeFileV1 {
+        file_occurrence_id: id(&format!("file.{path}")),
         logical_path: path.to_owned(),
-        language: language
-            .map(|language| tracedecay_domain::LanguageId::new(language).expect("language id")),
-        content_digest: tracedecay_domain::ContentDigest::new(
-            tracedecay_domain::test_fixtures::repeated_sha256_text('a'),
-        )
-        .expect("content digest"),
+        language: language.map(id),
+        content_digest: id(&repeated_sha256_text('a')),
         disposition: if language.is_some() {
             tracedecay_domain::SnapshotFileDispositionV1::Present
         } else {
             tracedecay_domain::SnapshotFileDispositionV1::UnsupportedLanguage
         },
+    }
+}
+
+fn stop_boundary_diagnostic(
+    path: &str,
+    content: char,
+    severity: tracedecay_domain::DiagnosticSeverityV1,
+) -> tracedecay_domain::GenerationDiagnosticV1 {
+    use tracedecay_domain::test_fixtures::{id, repeated_sha256_text};
+    let mut diagnostic = tracedecay_domain::GenerationDiagnosticV1 {
+        diagnostic_anchor: id(&format!("anchor.{path}.{severity:?}")),
+        generation_id: id("generation.fixture"),
+        repository: id("repository.advisory-owner"),
+        worktree: Some(id("worktree.advisory-owner")),
+        reference: None,
+        source_revision: None,
+        file_occurrence_id: id(&format!("file.{path}")),
+        content_digest: id(&repeated_sha256_text(content)),
+        span: tracedecay_domain::SourceSpan {
+            start_byte: 0,
+            end_byte: 1,
+        },
+        symbol_occurrence_id: None,
+        code: "TS2322".to_owned(),
+        severity,
+        message: "type mismatch".to_owned(),
+        message_digest: id(&repeated_sha256_text('0')),
+        provenance: tracedecay_domain::DiagnosticProvenanceV1 {
+            producer_kind: tracedecay_domain::DiagnosticProducerKindV1::UpstreamCompiler,
+            producer: id("producer.tsc"),
+            analyzer_revision: id("analyzer.v1"),
+            configuration_revision: id("config.v1"),
+            sanitization_receipt: None,
+        },
+        evidence_class: tracedecay_domain::DiagnosticEvidenceClassV1::ProducerReported,
+        collected_at: UtcMicros(1_700_000_000_000_000),
+        state: tracedecay_domain::DiagnosticRecordStateV1::Current,
     };
+    diagnostic.message_digest = diagnostic.compute_message_digest().expect("message digest");
+    diagnostic
+}
+
+#[test]
+fn stop_boundary_runs_over_the_first_analyzable_document_of_a_clean_checkout() {
     let files = [
-        file("src/main.rs", Some("rust")),
-        file(".gitignore", None),
-        file("deploy.conf", None),
-        file("src/lib.rs", Some("rust")),
+        stop_boundary_file("src/main.rs", Some("rust")),
+        stop_boundary_file(".gitignore", None),
+        stop_boundary_file("deploy.conf", None),
+        stop_boundary_file("src/lib.rs", Some("rust")),
     ];
 
-    assert_eq!(stop_boundary_document(&files), Some("src/lib.rs"));
-    assert_eq!(stop_boundary_document(&files[1..3]), None);
+    assert_eq!(stop_boundary_document(&files, &[]), Some("src/lib.rs"));
+    assert_eq!(stop_boundary_document(&files[1..3], &[]), None);
+}
+
+/// Stored diagnostics are read per document, so a stop boundary pinned to the
+/// first sorted path never reported a type error in any later file.
+#[test]
+fn stop_boundary_runs_over_the_document_with_the_most_severe_diagnostic() {
+    use tracedecay_domain::DiagnosticSeverityV1::{Error, Warning};
+    let files = [
+        stop_boundary_file("index.ts", Some("typescript")),
+        stop_boundary_file("src/broken.ts", Some("typescript")),
+        stop_boundary_file("src/noisy.ts", Some("typescript")),
+        stop_boundary_file(".gitignore", None),
+    ];
+
+    assert_eq!(
+        stop_boundary_document(
+            &files,
+            &[stop_boundary_diagnostic("src/noisy.ts", 'a', Warning)]
+        ),
+        Some("src/noisy.ts")
+    );
+    assert_eq!(
+        stop_boundary_document(
+            &files,
+            &[
+                stop_boundary_diagnostic("src/noisy.ts", 'a', Warning),
+                stop_boundary_diagnostic("src/broken.ts", 'a', Warning),
+                stop_boundary_diagnostic("src/broken.ts", 'a', Error),
+            ]
+        ),
+        Some("src/broken.ts")
+    );
+    // A diagnostic for other content than the sealed file, or for a file no
+    // analyzer supports, cannot form this generation's request.
+    assert_eq!(
+        stop_boundary_document(
+            &files,
+            &[
+                stop_boundary_diagnostic("src/broken.ts", 'b', Error),
+                stop_boundary_diagnostic(".gitignore", 'a', Error),
+            ]
+        ),
+        Some("index.ts")
+    );
 }
 
 #[test]

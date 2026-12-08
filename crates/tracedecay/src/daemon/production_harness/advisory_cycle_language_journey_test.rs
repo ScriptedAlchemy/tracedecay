@@ -126,14 +126,38 @@ fn typescript_only_checkout_runs_the_pull_request_advisory_cycle() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn typescript_only_checkout_reads_its_compiler_findings_in_the_cycle() {
+    let isolation = tempfile::TempDir::new().expect("production harness isolation");
+    let project = typescript_checkout(
+        isolation.path(),
+        &[(
+            "src/index.ts",
+            "export const count: number = \"not a number\";\n",
+        )],
+    );
+    let harness = ProductionProjectCompositionHarnessV1::open(isolation.path(), [project.clone()])
+        .await
+        .expect("production composition");
+    let cycle = cycle_with_published_findings(&harness, &project, "src/index.ts").await;
+    assert!(
+        cycle["findings"]
+            .to_string()
+            .contains("not assignable to type 'number'"),
+        "the cycle must carry the compiler's type error: {cycle}"
+    );
+    harness.shutdown().await;
+}
+
+/// A committed TypeScript checkout that type-checks `src/**/*.ts` with the
+/// pinned compiler.
+#[cfg(unix)]
+fn typescript_checkout(isolation: &Path, sources: &[(&str, &str)]) -> std::path::PathBuf {
     let compiler = std::path::PathBuf::from(
         std::env::var_os("TRACEDECAY_TEST_TYPESCRIPT_COMPILER")
             .expect("set TRACEDECAY_TEST_TYPESCRIPT_COMPILER to the installed pinned tsc"),
     )
     .canonicalize()
     .expect("installed pinned tsc");
-    let isolation = tempfile::TempDir::new().expect("production harness isolation");
-    let project = isolation.path().join("project");
+    let project = isolation.join("project");
     std::fs::create_dir_all(project.join("src")).expect("project source dir");
     std::fs::create_dir_all(project.join("node_modules/.bin")).expect("compiler bin dir");
     std::os::unix::fs::symlink(&compiler, project.join("node_modules/.bin/tsc"))
@@ -144,39 +168,85 @@ async fn typescript_only_checkout_reads_its_compiler_findings_in_the_cycle() {
         r#"{"compilerOptions":{"strict":true,"noEmit":true},"include":["src/**/*.ts"]}"#,
     )
     .expect("tsconfig");
-    std::fs::write(
-        project.join("src/index.ts"),
-        "export const count: number = \"not a number\";\n",
-    )
-    .expect("typescript source");
+    for (path, source) in sources {
+        std::fs::write(project.join(path), source).expect("typescript source");
+    }
     git(&project, &["init", "--quiet", "-b", "main"]);
     git(&project, &["add", "."]);
-    git(&project, &["commit", "--quiet", "-m", "seed type error"]);
+    git(&project, &["commit", "--quiet", "-m", "seed typescript"]);
+    project
+}
 
-    let harness = ProductionProjectCompositionHarnessV1::open(isolation.path(), [project.clone()])
-        .await
-        .expect("production composition");
-    // The producer runs after the generation seals, so the first cycles can
-    // precede its publication; the finding must arrive within the bound.
+/// The explicit cycle over `document` once the compiler's publication reached
+/// it. The producer runs after the generation seals, so the first cycles can
+/// precede its publication; the finding must arrive within the bound.
+#[cfg(unix)]
+async fn cycle_with_published_findings(
+    harness: &ProductionProjectCompositionHarnessV1,
+    project: &Path,
+    document: &str,
+) -> Value {
     let deadline = Instant::now() + Duration::from_secs(90);
-    let cycle = loop {
-        let (refused, answer) = settled_advisory_cycle(&harness, &project, "src/index.ts").await;
+    loop {
+        let (refused, answer) = settled_advisory_cycle(harness, project, document).await;
         assert!(!refused, "the cycle must run over the checkout: {answer}");
         let cycle = answer["outcome"]["value"]["payload"]["cycle"].clone();
         if cycle["total_findings"].as_u64().unwrap_or(0) > 0 {
-            break cycle;
+            return cycle;
         }
         assert!(
             Instant::now() < deadline,
             "the published TypeScript error never reached the cycle: {answer}"
         );
         tokio::time::sleep(Duration::from_millis(500)).await;
-    };
+    }
+}
+
+/// A stop boundary names no document. It used to run over the first sorted
+/// source file, so a type error in any later file never reached the agent's
+/// stop notice while a clean file sorted ahead of it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_notice_reports_a_type_error_outside_the_first_sorted_file() {
+    let isolation = tempfile::TempDir::new().expect("production harness isolation");
+    let project = typescript_checkout(
+        isolation.path(),
+        &[
+            ("src/a.ts", "export const clean: number = 1;\n"),
+            (
+                "src/broken.ts",
+                "export const count: number = \"not a number\";\n",
+            ),
+        ],
+    );
+    let harness = ProductionProjectCompositionHarnessV1::open(isolation.path(), [project.clone()])
+        .await
+        .expect("production composition");
+    cycle_with_published_findings(&harness, &project, "src/broken.ts").await;
+    let (hook_project, hook_worktree) = hook_locators(&harness, &project).await;
+    while let Some(notice) =
+        tracedecay_application::advisory::peek_advisory_hook_notice(hook_project, hook_worktree)
+    {
+        assert!(
+            tracedecay_application::advisory::acknowledge_advisory_hook_notice(
+                hook_project,
+                hook_worktree,
+                &notice,
+            ),
+            "an explicit cycle's notice must drain before the stop boundary"
+        );
+    }
+
     assert!(
-        cycle["findings"]
-            .to_string()
-            .contains("not assignable to type 'number'"),
-        "the cycle must carry the compiler's type error: {cycle}"
+        hook_work_completes(&harness, &project, None).await,
+        "the stop boundary's work must complete"
+    );
+    let notice =
+        tracedecay_application::advisory::peek_advisory_hook_notice(hook_project, hook_worktree)
+            .expect("the stop boundary must leave a lookup notice");
+    assert!(
+        notice.returned_findings + notice.omitted_findings > 0,
+        "the stop notice must carry the type error in src/broken.ts: {notice:?}"
     );
     harness.shutdown().await;
 }
@@ -482,17 +552,12 @@ async fn verify_language_less_document_terminal_advisory_request() {
     harness.shutdown().await;
 }
 
-/// Admits one native hook boundary for `project` through the production hook
-/// orchestrator and reports whether its producer work reached a terminal state.
-/// The completion is what clears the durable pending-work entry; work that
-/// never completes is redriven by the replay sweep until it expires. Work that
-/// settles without a terminal drops the completion unfired, so the receiver
-/// answers either way once the work ends, however long it runs.
-async fn hook_work_completes(
+/// The hook project and worktree locators that key `project`'s hook work and
+/// its advisory notice queue.
+async fn hook_locators(
     harness: &ProductionProjectCompositionHarnessV1,
     project: &Path,
-    saved_document: Option<&str>,
-) -> bool {
+) -> ([u8; 16], [u8; 16]) {
     let project_id = tracedecay_domain::ProjectId::new(
         harness
             .project_id(project)
@@ -504,7 +569,21 @@ async fn hook_work_completes(
     let scope =
         tracedecay_code_index_runtime::resolved_scope_for_project(&canonical_project, &project_id)
             .expect("resolved scope");
-    let (hook_project, hook_worktree) = tracedecay_agent_hosts::hooks::hook_scope_locators(&scope);
+    tracedecay_agent_hosts::hooks::hook_scope_locators(&scope)
+}
+
+/// Admits one native hook boundary for `project` through the production hook
+/// orchestrator and reports whether its producer work reached a terminal state.
+/// The completion is what clears the durable pending-work entry; work that
+/// never completes is redriven by the replay sweep until it expires. Work that
+/// settles without a terminal drops the completion unfired, so the receiver
+/// answers either way once the work ends, however long it runs.
+async fn hook_work_completes(
+    harness: &ProductionProjectCompositionHarnessV1,
+    project: &Path,
+    saved_document: Option<&str>,
+) -> bool {
+    let (hook_project, hook_worktree) = hook_locators(harness, project).await;
     let host = tracedecay_domain::NativeHostIdentityV1::Codex;
     let binding = tracedecay_hooks::HookScopeBindingV1 {
         host,
