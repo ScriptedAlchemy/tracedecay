@@ -942,11 +942,6 @@ async fn refresh_feedback_cycle(
         .await
         .mounted_providers_for_files(&indexed_files)
         .await;
-    let compiler_seed =
-        tracedecay_code_index_runtime::code_index_scheduler::feedback_language_document_identity_from_generation(
-            &indexed_generation,
-            "rust",
-        )?;
     let provider_seed =
         tracedecay_code_index_runtime::code_index_scheduler::feedback_document_identity_from_generation(
             indexed_generation,
@@ -989,7 +984,6 @@ async fn refresh_feedback_cycle(
         project_runtime_db: producer.session_db.clone(),
         runtime_state,
         provider_seed,
-        compiler_seed,
         document_identity: Arc::new(document_identity),
         code_index_identity: Arc::new(producer.code_index_schedulers.clone()),
         test_attribution: Arc::new(producer.code_index_schedulers.clone()),
@@ -2066,12 +2060,6 @@ async fn register_production_feedback_cycle(
             error.class()
         ),
     };
-    let compiler_seed =
-        tracedecay_code_index_runtime::code_index_scheduler::feedback_language_document_identity_from_generation(
-            &indexed_generation,
-            "rust",
-        )
-        .map_err(provider_identity_failed)?;
     let provider_seed =
         tracedecay_code_index_runtime::code_index_scheduler::feedback_document_identity_from_generation(
             indexed_generation,
@@ -2098,7 +2086,6 @@ async fn register_production_feedback_cycle(
         project_runtime_db: state.session_db.clone(),
         runtime_state,
         provider_seed,
-        compiler_seed,
         document_identity: Arc::new(document_identity),
         code_index_identity: Arc::new(invocation.code_index_schedulers.clone()),
         test_attribution: Arc::new(invocation.code_index_schedulers.clone()),
