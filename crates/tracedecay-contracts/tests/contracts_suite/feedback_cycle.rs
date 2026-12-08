@@ -1491,8 +1491,10 @@ fn repeated_incomplete_feedback_reuses_inspectable_committed_identity() {
         RouteAuthorizationFixture::default(),
         common::operation(),
     );
+    // The re-evaluation is a new request under its own grant, as the daemon
+    // issues one per request; it must still reuse the committed record.
     let replayed = block_on(repeated_service.execute(
-        &common::context(&common::operation()),
+        &common::next_request_context(&common::operation()),
         execution_request(repeated.clone(), repeated_provider),
     ))
     .unwrap();

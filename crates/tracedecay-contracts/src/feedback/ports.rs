@@ -264,15 +264,20 @@ impl FeedbackPublicationV1 {
     /// Two incomplete evaluations can share the same committed evidence even
     /// when their cycle and result identities differ. No provider, authorization,
     /// finding, runtime or policy evidence may be dropped to make that true.
+    ///
+    /// Authorization is compared by what it admits: the authorized scope, the
+    /// actor, the grant revision, the disclosure class, and the policy
+    /// decision. The grant id and digest are not: each request mints its own
+    /// time-bounded grant, so an identical re-evaluation always carries a new
+    /// one. Reuse returns the committed record with its original receipt; the
+    /// stored identity is never rebound to the new grant.
     pub fn same_incomplete_evidence(&self, current: &Self) -> bool {
         let left = &self.result;
         let right = &current.result;
         self.dedupe_key == current.dedupe_key
             && self.runtime == current.runtime
             && self.authorized_scope == current.authorized_scope
-            && self.authority.grant_id == current.authority.grant_id
             && self.authority.grant_revision == current.authority.grant_revision
-            && self.authority.grant_digest == current.authority.grant_digest
             && self.authority.disclosure == current.authority.disclosure
             && self.authority.policy == current.authority.policy
             && self.input.request.trigger == current.input.request.trigger

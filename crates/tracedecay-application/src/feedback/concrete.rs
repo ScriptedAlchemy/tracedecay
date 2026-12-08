@@ -2680,20 +2680,32 @@ mod tests {
             FeedbackCycleDedupePort::record_publication(&store, &admitted, &repeated).await,
             FeedbackPublicationRecordState::Reused(Box::new(original.clone()))
         );
-        // The same result identity cannot acquire different grant evidence.
-        let mut rebinding_receipt = original.clone();
-        rebinding_receipt.authority.revalidated_at = UtcMicros(11);
-        rebinding_receipt.authority.grant_digest =
-            canonical_sha256(&"feedback.incomplete.different-grant").unwrap();
-        assert!(rebinding_receipt.validate().is_ok());
-        assert!(matches!(
-            store.record_publication(rebinding_receipt).await,
-            Err(FeedbackRuntimeError::Corrupt)
-        ));
+        // Each request mints its own time-bounded grant, so re-running the
+        // same evaluation arrives under a new grant id and digest. It reuses
+        // the committed record; the stored identity keeps its original grant.
+        let mut fresh_grant = original.clone();
+        fresh_grant.authority.revalidated_at = UtcMicros(11);
+        fresh_grant.authority.grant_id = id("grant.feedback-reader.next-request");
+        fresh_grant.authority.grant_digest =
+            canonical_sha256(&"feedback.incomplete.next-request-grant").unwrap();
+        assert!(fresh_grant.validate().is_ok());
+        assert_eq!(fresh_grant.result.result_id, original.result.result_id);
+        assert_eq!(
+            store.record_publication(fresh_grant).await.unwrap(),
+            FeedbackPublicationRecordState::Reused(Box::new(original.clone()))
+        );
         assert_eq!(
             store.load_publications().await.unwrap(),
             vec![original.clone()]
         );
+        // A different disclosure class is different authorization evidence.
+        let mut narrower = original.clone();
+        narrower.authority.disclosure = DisclosureClass::Metadata;
+        assert!(narrower.validate().is_ok());
+        assert!(matches!(
+            store.record_publication(narrower).await,
+            Err(FeedbackRuntimeError::Corrupt)
+        ));
 
         let mut failed = incomplete_publication(
             original.input.request.cycle_id.as_str(),
