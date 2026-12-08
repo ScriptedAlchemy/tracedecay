@@ -35,6 +35,32 @@ pub fn code_graph_shard_namespace(
     ))
 }
 
+/// Which code-graph shards a live code-index scope can still publish into.
+///
+/// A code-shard head serves its scope until a successor publish supersedes
+/// it, so deleting its generation alone never retires it. A shard no live
+/// scope's active generation maps to will never see that successor: its head
+/// is reclaimable once its own generation is deleted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LiveCodeShardsV1 {
+    /// Scope liveness could not be established; every code-shard head stays
+    /// serving authority.
+    Unknown,
+    /// The canonical namespaces of every live scope's active generation.
+    Known(std::collections::BTreeSet<GraphNamespace>),
+}
+
+impl LiveCodeShardsV1 {
+    /// Whether a live scope may still publish a successor into `namespace`.
+    #[must_use]
+    pub fn may_publish_into(&self, namespace: &GraphNamespace) -> bool {
+        match self {
+            Self::Unknown => true,
+            Self::Known(live) => live.contains(namespace),
+        }
+    }
+}
+
 /// Whether `namespace` is a canonical per-shard code-graph namespace.
 #[must_use]
 pub fn is_code_graph_shard_namespace(namespace: &GraphNamespace) -> bool {

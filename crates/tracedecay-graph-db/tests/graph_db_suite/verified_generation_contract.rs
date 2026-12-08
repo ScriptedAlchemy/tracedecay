@@ -1070,6 +1070,7 @@ fn retired_replay_survives_native_delete_failure_until_restart_cleanup_finalizes
             &context,
             &sealed_generation,
             &wrong_sealed_digest,
+            &tracedecay_graph_db::LiveCodeShardsV1::Unknown,
         ),
         Err(GraphDbError::Conflict { .. })
     ));
@@ -1088,6 +1089,7 @@ fn retired_replay_survives_native_delete_failure_until_restart_cleanup_finalizes
             &context,
             &sealed_generation,
             &sealed_digest,
+            &tracedecay_graph_db::LiveCodeShardsV1::Unknown,
         ),
         Err(GraphDbError::Cancelled)
     );
@@ -1111,6 +1113,7 @@ fn retired_replay_survives_native_delete_failure_until_restart_cleanup_finalizes
             &context,
             &sealed_generation,
             &wrong_sealed_digest,
+            &tracedecay_graph_db::LiveCodeShardsV1::Unknown,
         ),
         Err(GraphDbError::Conflict { .. })
     ));
@@ -1135,6 +1138,7 @@ fn retired_replay_survives_native_delete_failure_until_restart_cleanup_finalizes
             &context,
             &sealed_generation,
             &sealed_digest,
+            &tracedecay_graph_db::LiveCodeShardsV1::Unknown,
         ),
         Ok(GraphReplayCollectionOutcome::Absent)
     );
@@ -1326,6 +1330,7 @@ fn deleted_code_generation_head_projection_retires_and_frees_native_rows() {
             &context,
             &g1_generation,
             &wrong_digest,
+            &tracedecay_graph_db::LiveCodeShardsV1::Unknown,
         ),
         Err(GraphDbError::Conflict { .. })
     ));
@@ -1345,6 +1350,7 @@ fn deleted_code_generation_head_projection_retires_and_frees_native_rows() {
                 &context,
                 &g1_generation,
                 &g1_digest,
+                &tracedecay_graph_db::LiveCodeShardsV1::Unknown,
             )
             .unwrap(),
         GraphReplayCollectionOutcome::Retired(_)
@@ -1403,6 +1409,7 @@ fn deleted_code_generation_head_projection_retires_and_frees_native_rows() {
             &context,
             &g2_generation,
             &g2_digest,
+            &tracedecay_graph_db::LiveCodeShardsV1::Unknown,
         ),
         Ok(GraphReplayCollectionOutcome::Retained)
     );
@@ -1420,6 +1427,7 @@ fn deleted_code_generation_head_projection_retires_and_frees_native_rows() {
                 &context,
                 &g2_generation,
                 &g2_digest,
+                &tracedecay_graph_db::LiveCodeShardsV1::Unknown,
             )
             .unwrap(),
         GraphReplayCollectionOutcome::Retired(_)
@@ -1444,6 +1452,7 @@ fn deleted_code_generation_head_projection_retires_and_frees_native_rows() {
             &context,
             &g3_generation,
             &g3_digest,
+            &tracedecay_graph_db::LiveCodeShardsV1::Unknown,
         ),
         Ok(GraphReplayCollectionOutcome::Retained)
     );
@@ -1473,6 +1482,7 @@ fn deleted_code_generation_head_projection_retires_and_frees_native_rows() {
             &context,
             &g1_generation,
             &g1_digest,
+            &tracedecay_graph_db::LiveCodeShardsV1::Unknown,
         ),
         Ok(GraphReplayCollectionOutcome::Absent)
     );

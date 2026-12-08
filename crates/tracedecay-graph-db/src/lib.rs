@@ -88,7 +88,8 @@ pub(crate) use publication::{
 pub use read_meter::{GraphReadCost, GraphReadMeter};
 pub use recovery::VerifiedGraphCommit;
 pub use registry::{
-    CODE_GRAPH_SHARD_NAMESPACE_PREFIX, code_graph_shard_namespace, is_code_graph_shard_namespace,
+    CODE_GRAPH_SHARD_NAMESPACE_PREFIX, LiveCodeShardsV1, code_graph_shard_namespace,
+    is_code_graph_shard_namespace,
 };
 pub use registry::{
     GraphDbCorruptionCensusV1, GraphDbOwnerRegistrationV1, GraphDbRegistration, GraphDbRegistry,

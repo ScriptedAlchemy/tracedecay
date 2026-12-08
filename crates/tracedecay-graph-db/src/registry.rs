@@ -40,7 +40,8 @@ mod publication_support;
 #[path = "registry/support.rs"]
 mod support;
 pub use code_graph_namespace::{
-    CODE_GRAPH_SHARD_NAMESPACE_PREFIX, code_graph_shard_namespace, is_code_graph_shard_namespace,
+    CODE_GRAPH_SHARD_NAMESPACE_PREFIX, LiveCodeShardsV1, code_graph_shard_namespace,
+    is_code_graph_shard_namespace,
 };
 pub use publication::{GraphPublicationPreparationV1, ProvenGraphPublicationV1};
 
