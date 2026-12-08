@@ -89,11 +89,32 @@ pub fn scope() -> ResolvedScope {
 }
 
 pub fn context(operation: &ApplicationOperation) -> RequestContext {
+    granted_context(operation, "grant.fixture", SHA256_A, "request.fixture")
+}
+
+/// The same requester, scope, and disclosure as [`context`] under the grant a
+/// later request mints for itself: the daemon issues one time-bounded grant
+/// per request, so its id and digest differ from the first request's.
+pub fn next_request_context(operation: &ApplicationOperation) -> RequestContext {
+    granted_context(
+        operation,
+        "grant.fixture.next-request",
+        SHA256_B,
+        "request.fixture.next",
+    )
+}
+
+fn granted_context(
+    operation: &ApplicationOperation,
+    grant_id: &str,
+    grant_digest: &str,
+    request_id: &str,
+) -> RequestContext {
     let scope = scope();
     let grant = CapabilityGrantSnapshot::new(
-        id("grant.fixture"),
+        id(grant_id),
         1,
-        digest(SHA256_A),
+        digest(grant_digest),
         id::<ActorId>("actor.issuer"),
         UtcMicros(1),
         UtcMicros(1_000),
@@ -107,7 +128,7 @@ pub fn context(operation: &ApplicationOperation) -> RequestContext {
         id::<ActorId>("actor.requester"),
         scope,
         grant,
-        RequestId::new("request.fixture").unwrap(),
+        RequestId::new(request_id).unwrap(),
         Deadline::new(UtcMicros(500)).unwrap(),
         CancellationContext::active("cancel.fixture").unwrap(),
     )
