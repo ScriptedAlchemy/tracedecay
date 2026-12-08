@@ -1233,9 +1233,22 @@ async fn run_production_hook_cycle(
         log_advisory_hook_cycle_outcome(&producer.project_root, "indexed_files_unavailable", None);
         return HookOrchestrationWorkOutcomeV1::RetryableFailure;
     };
+    let boundary_diagnostics = if matches!(
+        request.hook.envelope().event,
+        tracedecay_hooks::HookEventV2::SavedEdit { .. }
+    ) {
+        Vec::new()
+    } else {
+        stop_boundary_diagnostics(
+            &producer,
+            &indexed_generation.metadata().manifest().generation_id,
+        )
+        .await
+    };
     let Some(document_uri) = hook_feedback_document_uri_or_observe(
         &producer.project_root,
         &indexed_generation.metadata().snapshot().files,
+        &boundary_diagnostics,
         &request,
         observations,
     ) else {
@@ -1871,10 +1884,12 @@ fn observe_hook_feedback_cycle_terminal(
 fn hook_feedback_document_uri_or_observe(
     project_root: &Path,
     indexed_files: &[tracedecay_domain::SanitizedCodeFileV1],
+    diagnostics: &[tracedecay_domain::GenerationDiagnosticV1],
     request: &HookOrchestrationRequestV1,
     observations: &Arc<dyn FeedbackObservationEmitterV1 + Send + Sync>,
 ) -> Option<String> {
-    let document_uri = hook_feedback_document_uri(project_root, indexed_files, request);
+    let document_uri =
+        hook_feedback_document_uri(project_root, indexed_files, diagnostics, request);
     if document_uri.is_none() {
         observe_hook_feedback_cycle_terminal(
             observations,
@@ -1892,6 +1907,7 @@ fn hook_feedback_document_uri_or_observe(
 fn hook_feedback_document_uri(
     project_root: &Path,
     indexed_files: &[tracedecay_domain::SanitizedCodeFileV1],
+    diagnostics: &[tracedecay_domain::GenerationDiagnosticV1],
     request: &HookOrchestrationRequestV1,
 ) -> Option<String> {
     let logical_path = match &request.hook.envelope().event {
@@ -1909,24 +1925,60 @@ fn hook_feedback_document_uri(
                 );
                 logical_file_id == *file_id || absolute_file_id == *file_id
             })?,
-        _ => stop_boundary_document(indexed_files)?,
+        _ => stop_boundary_document(indexed_files, diagnostics)?,
     };
     url::Url::from_file_path(project_root.join(logical_path))
         .ok()
         .map(Into::into)
 }
 
-/// A stop boundary names no document, so the cycle runs over the first sorted
-/// path an analyzer supports. A file sealed without a language, such as
-/// `.gitignore` sorting ahead of every source file, can never form a request.
-fn stop_boundary_document(
-    indexed_files: &[tracedecay_domain::SanitizedCodeFileV1],
-) -> Option<&str> {
+/// A stop boundary names no document, and stored diagnostics are read per
+/// document, so the cycle runs over the file whose current diagnostics are
+/// most severe; the first sorted path breaks ties and covers a clean checkout.
+/// A diagnostic counts only for the exact content the generation sealed. A
+/// file sealed without a language, such as `.gitignore` sorting ahead of every
+/// source file, can never form a request.
+fn stop_boundary_document<'a>(
+    indexed_files: &'a [tracedecay_domain::SanitizedCodeFileV1],
+    diagnostics: &[tracedecay_domain::GenerationDiagnosticV1],
+) -> Option<&'a str> {
+    let mut most_severe = std::collections::HashMap::new();
+    for diagnostic in diagnostics {
+        most_severe
+            .entry((&diagnostic.file_occurrence_id, &diagnostic.content_digest))
+            .and_modify(|severity: &mut tracedecay_domain::DiagnosticSeverityV1| {
+                *severity = (*severity).min(diagnostic.severity);
+            })
+            .or_insert(diagnostic.severity);
+    }
     indexed_files
         .iter()
         .filter(|file| file.language.is_some())
+        .min_by_key(|file| {
+            let severity = most_severe
+                .get(&(&file.file_occurrence_id, &file.content_digest))
+                .copied();
+            (severity.is_none(), severity, file.logical_path.as_str())
+        })
         .map(|file| file.logical_path.as_str())
-        .min()
+}
+
+/// The worktree's current diagnostics in the hook's sealed generation. A
+/// failed read leaves the stop boundary on its sorted-path document instead
+/// of failing the boundary.
+async fn stop_boundary_diagnostics(
+    producer: &ProjectOpenScoutProducerV1,
+    generation: &tracedecay_domain::CodeGenerationId,
+) -> Vec<tracedecay_domain::GenerationDiagnosticV1> {
+    let store =
+        tracedecay_application::diagnostics_store::DiagnosticsStore::new(producer.database.clone());
+    let mut diagnostics =
+        tracedecay_store::DiagnosticStore::current_diagnostics(&store, generation)
+            .await
+            .unwrap_or_default();
+    diagnostics
+        .retain(|diagnostic| diagnostic.worktree.as_ref() == Some(&producer.scope.worktree_id));
+    diagnostics
 }
 
 #[tracing::instrument(name = "daemon.project.owners.advisory", level = "trace", skip_all)]
