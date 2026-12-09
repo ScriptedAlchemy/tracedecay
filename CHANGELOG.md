@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.133](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.132...v1.0.0-beta.133) (2026-12-09)
+
+
+### Bug Fixes
+
+* **code-index:** keep path_glob from re-admitting gitignored files ([#5117](https://github.com/ScriptedAlchemy/tracedecay/issues/5117)) ([bf493b6](https://github.com/ScriptedAlchemy/tracedecay/commit/bf493b61f9c5a7dd8567754d77c433411d021db7))
+* **dead-code:** drop unresolved-call targets and JS test callbacks; name valid kinds ([#5120](https://github.com/ScriptedAlchemy/tracedecay/issues/5120)) ([3b56319](https://github.com/ScriptedAlchemy/tracedecay/commit/3b56319d97d61b4ce350122df97dc75fb786be90))
+
 ## [1.0.0-beta.132](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.131...v1.0.0-beta.132) (2026-12-08)
 
 
