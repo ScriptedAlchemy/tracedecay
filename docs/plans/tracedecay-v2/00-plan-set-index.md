@@ -225,10 +225,9 @@ records the rejected mechanism, the reason, and the retained replacement:
    authority. Actual remote/network boundaries still authenticate, native Git
    signing policy remains native Git's concern, and content digests may detect
    corruption without becoming signatures or attestations.
-5. **Work is part of the flagship product.** Brain, Explorer, Loom, Sessions,
-   Agents, Code, Knowledge, Delivery, Automations, Observatory, Costs, Settings,
-   and Work were one coherent dashboard before the 2026-12-09 removal. The
-   Plan 24 task/work graph and Plan 32 runtime are retired with that surface.
+5. **Built-in Work orchestration is removed.** The Work dashboard, Plan 24
+   task graph, and Plan 32 runtime were removed on 2026-12-09. Session history,
+   code intelligence, memory, and Git worktrees remain.
    An independent or session-derived Kanban authority remains rejected.
 6. **The Cargo shim and `cargo-slot` are rejected.** The earlier local build
    shim was removed by explicit direction and is not product, contributor, CI,

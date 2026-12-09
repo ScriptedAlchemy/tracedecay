@@ -27,15 +27,15 @@ use tracedecay_store::{
     ObservationReadOperationV1, ObservationReadResultV1, ObservationReplayRequest,
     ObservationStore, ObservationStoreError, ObservationStoreResult, OperationPriorityV1,
     ProjectReadOperationV1, ProjectReadResultV1, ProjectionCheckpoint, ProjectionPersistOutcome,
-    ProjectionRebuildOutcome, ProjectionStoreError, ProjectionStoreResult,
-    RepositoryOperationEnvelopeV1, RepositoryProvenanceAttachmentV1, RepositoryReadOperationV1,
-    RepositoryReadResultV1, RepositoryWritePayloadV1, RuntimeBatchCompatibilityV1,
-    RuntimeCancellationIdV1, RuntimeCancellationIdentityV1, RuntimeDeadlineIdV1, RuntimeDeadlineV1,
-    RuntimeInterruptionV1, RuntimeReadCoverageV1, RuntimeReadOperationV1, RuntimeReadRequestV1,
-    RuntimeReadResultV1, RuntimeRequestControlV1, RuntimeRequestProbeV1, RuntimeSubmitOutcomeV1,
-    RuntimeSubmitRequestV1, RuntimeTransactionIdV1, RuntimeTransactionScopeV1,
-    StorageRuntimeErrorV1, StoreClientIdV1, StoreIdempotencyKeyV1, StoreOperationIdV1,
-    StoreOperationMetadataV1, StoredObservation, StoredObservationRowV1,
+    ProjectionRebuildOutcome, ProjectionStoreResult, RepositoryOperationEnvelopeV1,
+    RepositoryProvenanceAttachmentV1, RepositoryReadOperationV1, RepositoryReadResultV1,
+    RepositoryWritePayloadV1, RuntimeBatchCompatibilityV1, RuntimeCancellationIdV1,
+    RuntimeCancellationIdentityV1, RuntimeDeadlineIdV1, RuntimeDeadlineV1, RuntimeInterruptionV1,
+    RuntimeReadCoverageV1, RuntimeReadOperationV1, RuntimeReadRequestV1, RuntimeReadResultV1,
+    RuntimeRequestControlV1, RuntimeRequestProbeV1, RuntimeSubmitOutcomeV1, RuntimeSubmitRequestV1,
+    RuntimeTransactionIdV1, RuntimeTransactionScopeV1, StorageRuntimeErrorV1, StoreClientIdV1,
+    StoreIdempotencyKeyV1, StoreOperationIdV1, StoreOperationMetadataV1, StoredObservation,
+    StoredObservationRowV1,
 };
 
 use tracedecay_runtime_core::db::engine::Error as EngineError;
@@ -70,11 +70,7 @@ impl GlobalDbObservationStore {
         &self,
         operation: &'static str,
     ) -> ObservationStoreResult<()> {
-        crate::schema_stages::require_no_retired_orchestration_tables(
-            &self.database.read_connection(),
-        )
-        .await
-        .map_err(|error| runtime_storage_error(operation, error))
+        require_no_retired_orchestration(&self.database, operation).await
     }
 
     /// Records a terminal refusal, the marker in
@@ -2291,6 +2287,19 @@ async fn begin_observation_read_snapshot(
         })
 }
 
+/// Refuses a write while the store still holds retired orchestration tables.
+/// The check takes its reader like every other observation read, so a
+/// saturated reader pool reports backpressure, not a failed authority write.
+async fn require_no_retired_orchestration(
+    database: &Database,
+    operation: &'static str,
+) -> ObservationStoreResult<()> {
+    let snapshot = begin_observation_read_snapshot(database, operation).await?;
+    crate::schema_stages::require_no_retired_orchestration_tables(&snapshot)
+        .await
+        .map_err(|error| runtime_storage_error(operation, error))
+}
+
 fn rejected_submit_error(
     operation: &'static str,
     rejection: impl std::fmt::Display,
@@ -2346,11 +2355,9 @@ impl ObservationProjectionStore for GlobalDbObservationStore {
         &self,
         observation_id: &CanonicalObservationIdV1,
     ) -> ProjectionStoreResult<ProjectionPersistOutcome> {
-        crate::schema_stages::require_no_retired_orchestration_tables(
-            &self.database.read_connection(),
-        )
-        .await
-        .map_err(|error| ProjectionStoreError::storage("project observation", error))?;
+        require_no_retired_orchestration(&self.database, "project observation")
+            .await
+            .map_err(projection_runtime_error)?;
         crate::project_observation(&self.database, observation_id).await
     }
 
@@ -2358,11 +2365,9 @@ impl ObservationProjectionStore for GlobalDbObservationStore {
         &self,
         max: usize,
     ) -> ProjectionStoreResult<Option<tracedecay_store::ProjectionDrainBatch>> {
-        crate::schema_stages::require_no_retired_orchestration_tables(
-            &self.database.read_connection(),
-        )
-        .await
-        .map_err(|error| ProjectionStoreError::storage("project queued observations", error))?;
+        require_no_retired_orchestration(&self.database, "project queued observations")
+            .await
+            .map_err(projection_runtime_error)?;
         crate::project_queued_observations(&self.database, max)
             .await
             .map(Some)
@@ -2390,11 +2395,9 @@ impl ObservationProjectionStore for GlobalDbObservationStore {
         &self,
         frontier_sequence: u64,
     ) -> ProjectionStoreResult<ProjectionRebuildOutcome> {
-        crate::schema_stages::require_no_retired_orchestration_tables(
-            &self.database.read_connection(),
-        )
-        .await
-        .map_err(|error| ProjectionStoreError::storage("rebuild observation projection", error))?;
+        require_no_retired_orchestration(&self.database, "rebuild observation projection")
+            .await
+            .map_err(projection_runtime_error)?;
         crate::rebuild_projection(&self.database, frontier_sequence).await
     }
 }

@@ -245,6 +245,9 @@ pub const PROFILE_RESET_COMMAND: &str = "tracedecay wipe --all --yes";
 /// The project configuration refusal eligible for a reset of retired PR settings only.
 pub const RETIRED_PR_TRACKING_CONFIGURATION_AUTHORITY: &str = "retired PR-tracking configuration";
 
+/// A registered store containing removed Work or named Workflow tables.
+pub const RETIRED_ORCHESTRATION_AUTHORITY: &str = "retired Work orchestration";
+
 /// Deletes exactly the stores the daemon reports in their typed
 /// reset-required state and nothing else; the next open recreates each one
 /// empty. Stores it cannot reset on their own name [`PROFILE_RESET_COMMAND`].

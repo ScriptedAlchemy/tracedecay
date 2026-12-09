@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock, RwLock, Weak};
 
 use crate::schema_stages::RegisteredSchemaAttachmentV1;
 use tracedecay_domain::UtcMicros;
-use tracedecay_domain::errors::TraceDecayError;
+use tracedecay_domain::errors::{RETIRED_ORCHESTRATION_AUTHORITY, TraceDecayError};
 use tracedecay_runtime_core::{
     cancellation::CancellationToken,
     db::{
@@ -81,7 +81,7 @@ impl RefusedAuthorityV1 {
         matches!(
             self,
             Self::Shape { authority, .. }
-                if *authority == crate::schema_stages::RETIRED_ORCHESTRATION_AUTHORITY
+                if *authority == RETIRED_ORCHESTRATION_AUTHORITY
         )
     }
 }

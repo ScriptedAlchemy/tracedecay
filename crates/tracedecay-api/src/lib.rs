@@ -11,8 +11,6 @@
 //!
 #![forbid(unsafe_code)]
 
-#[macro_use]
-
 pub mod assets;
 pub mod configuration;
 pub mod doctor;

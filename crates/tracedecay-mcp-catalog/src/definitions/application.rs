@@ -386,7 +386,7 @@ mod tests {
             assert!(bounded["properties"]["value"].get("$ref").is_none());
             assert!(
                 definition.input_schema["$defs"]
-                    .get("WorkTopologyPolicyV1")
+                    .get("ReviewTopologyPolicyV1")
                     .is_none(),
                 "{tool_name} must not re-advertise the typed value payloads"
             );

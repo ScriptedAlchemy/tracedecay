@@ -52,15 +52,7 @@ pub use git_topology_anchor::RegisteredGitTopologyAnchorAuthority;
 pub use managed_test_runs::{
     ManagedTestRunOutcomeV1, ManagedTestRunRecordV1, ManagedTestRunStartV1,
 };
-pub use observability_rollup::{
-    ObservabilityRollupCompactionCandidateV1, ObservabilityRollupCompactionReceiptV1,
-    ObservabilityRollupCompactionV1, ObservabilityRollupDirtyDayClaimV1,
-    ObservabilityRollupEmptyDayClaimOutcomeV1, ObservabilityRollupEmptyDayClaimV1,
-    ObservabilityRollupFragmentPageV1, ObservabilityRollupFragmentQueryV1,
-    ObservabilityRollupFragmentRecordV1, ObservabilityRollupFrontierV1,
-    ObservabilityRollupRebuildReceiptV1, ObservabilityRollupRebuildV1,
-    ObservabilityRollupRetentionReceiptV1, merge_coverage,
-};
+pub use observability_rollup::{ObservabilityRollupRetentionReceiptV1, merge_coverage};
 pub use observation_adapter::GlobalDbObservationStore;
 pub use observation_projection::{
     project_observation, project_queued_observations, rebuild_projection,

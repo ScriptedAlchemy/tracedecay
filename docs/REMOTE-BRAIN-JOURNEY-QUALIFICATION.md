@@ -7,11 +7,9 @@ what ran, what the result was, and the decision. It authorizes no remote
 deployment change and no inspection of operator data.
 
 This record is the Remote Brain half of the former
-`WORK-AND-REMOTE-JOURNEY-QUALIFICATION.md`. The Work half described the
-removed Work task/attempt orchestration and its `work_loop_journey`; that
-product surface and its journey were deleted with the Work and named Workflow
-removal, so the combined record was retired and the still-live Remote Brain
-evidence moved here unchanged in substance.
+`WORK-AND-REMOTE-JOURNEY-QUALIFICATION.md`. The other half qualified Work
+task and attempt orchestration with `work_loop_journey`. That feature and
+its journey test were removed. The Remote Brain evidence remains here.
 
 ## Evidence rules
 

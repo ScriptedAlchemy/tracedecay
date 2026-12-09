@@ -1,8 +1,8 @@
 # 11c. Work workspace design: core delivery and advanced controls
 
-**Archived 2026-12-09.** The Work workspace and its projection surfaces were
+**Archived 2026-12-09.** The Work workspace and its projection views were
 removed. This design remains historical evidence. The retained workflow
-surface is read-only transcript history. Do not use this document to restore
+view is read-only transcript history. Do not use this document to restore
 the Work dashboard, task graph, or command paths.
 
 Status: design contract for the Work workspace, allocated to the core Work delivery

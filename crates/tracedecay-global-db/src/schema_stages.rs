@@ -3,7 +3,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::{Duration, Instant};
 
-use tracedecay_domain::errors::ProjectOpenFailureKind;
+use tracedecay_domain::errors::{ProjectOpenFailureKind, RETIRED_ORCHESTRATION_AUTHORITY};
 
 use super::configuration::contracts::ConfigurationError;
 use super::schema_contract::{
@@ -71,8 +71,6 @@ pub(crate) const RETIRED_ORCHESTRATION_TABLES: &[&str] = &[
     "workflow_schema",
     "handoff_open_grants_v1",
 ];
-
-pub(crate) const RETIRED_ORCHESTRATION_AUTHORITY: &str = "retired Work orchestration";
 
 pub(crate) async fn retired_orchestration_refusal(
     conn: &impl QueryExecutor,

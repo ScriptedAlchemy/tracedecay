@@ -3,9 +3,8 @@ use crate::registered_analytics::{
 };
 use crate::tests::harness::RegisteredGlobalDbHarness;
 use crate::{
-    AnalyticsEventInsert, CoverageStateV1, ObservabilityEmissionClaimV1,
-    ObservabilityOwnerEmissionWriteOutcomeV1, ObservabilityOwnerEmissionWriteV1,
-    ObservabilityRollupRebuildV1, PreparedObservabilityEmissionV1,
+    AnalyticsEventInsert, ObservabilityEmissionClaimV1, ObservabilityOwnerEmissionWriteOutcomeV1,
+    ObservabilityOwnerEmissionWriteV1, PreparedObservabilityEmissionV1,
 };
 
 #[tokio::test]
@@ -324,7 +323,7 @@ async fn observability_outbox_replay_reuses_exact_delivery_and_settles_atomicall
         project_id: project.to_owned(),
         session_id: None,
         timestamp: 1,
-        event_kind: "work.integration.transition.observed.v1".to_owned(),
+        event_kind: "git.integration.transition.observed.v1".to_owned(),
         hook_name: None,
         tool_name: None,
         tool_category: None,
@@ -390,7 +389,7 @@ async fn observability_outbox_refuses_changed_owner_and_preserves_pending_on_fai
         project_id: project.to_owned(),
         session_id: None,
         timestamp: 1,
-        event_kind: "work.integration.transition.observed.v1".to_owned(),
+        event_kind: "git.integration.transition.observed.v1".to_owned(),
         hook_name: None,
         tool_name: None,
         tool_category: None,
@@ -595,8 +594,11 @@ async fn observability_retention_is_bounded_and_cancelled_waits_do_not_mutate() 
     );
 }
 
+/// Delivery fanout still fires the rollup dirty-day trigger, but nothing
+/// publishes rollups now, so a dirty day must not hold its detail rows past the
+/// detail horizon.
 #[tokio::test]
-async fn observability_retention_preserves_dirty_sources_until_rollup_publication() {
+async fn observability_retention_expires_detail_on_a_dirty_day_at_the_detail_horizon() {
     let harness = RegisteredGlobalDbHarness::open("observability-retention-dirty-source").await;
     let scope = "scope:retention-dirty";
     let event = |kind: &str, id: &str| AnalyticsEventInsert {
@@ -614,73 +616,57 @@ async fn observability_retention_preserves_dirty_sources_until_rollup_publicatio
         outcome: Some("succeeded".to_owned()),
         metadata_json: Some(r#"{"retention_class":"optional_local_detail30d"}"#.to_owned()),
     };
-    let source_id = harness
+    harness
         .registered
-        .append_observability_event(&event(
-            "work.execution_topology.sampled.v1",
-            "dirty:topology",
-        ))
+        .append_observability_event(&event("work.delivery_fanout.observed.v1", "dirty:fanout"))
         .await
-        .expect("append dirty topology source");
+        .expect("append delivery fanout source");
     harness
         .registered
         .append_observability_event(&event("retrieval.query.completed.v1", "dirty:unrelated"))
         .await
-        .expect("append old unrelated detail");
+        .expect("append unrelated detail");
+    let snapshot = harness.registered.read_snapshot().await.unwrap();
+    let mut rows = snapshot
+        .query(
+            "SELECT COUNT(*) FROM observability_rollup_dirty_days WHERE scope_ref = ?1",
+            [scope],
+        )
+        .await
+        .expect("count dirty days");
+    let dirty_days: i64 = rows
+        .next()
+        .await
+        .expect("read dirty-day count")
+        .expect("dirty-day count row")
+        .get(0)
+        .expect("decode dirty-day count");
+    assert_eq!(dirty_days, 1, "delivery fanout must mark its day dirty");
+    drop(rows);
+    drop(snapshot);
 
-    let protected = harness
+    let receipt = harness
         .registered
         .prune_observability_events(31 * 86_400)
         .await
-        .expect("prune around dirty source");
-    assert_eq!(protected.expired_detail, 1);
-    assert!(!protected.has_more);
+        .expect("prune detail past the horizon");
+    assert_eq!(receipt.expired_detail, 2);
+    assert!(!receipt.has_more);
     assert_eq!(
         harness
             .registered
             .count_analytics_events(Some(scope), 0)
             .await
-            .expect("count protected dirty source"),
-        1
-    );
-
-    let claim = harness
-        .registered
-        .claim_observability_rollup_dirty_day(scope, "retention:test", 30)
-        .await
-        .expect("claim protected dirty day")
-        .expect("dirty source must retain its marker");
-    assert_eq!(claim.source_watermark, source_id);
-    harness
-        .registered
-        .rebuild_observability_rollup(ObservabilityRollupRebuildV1 {
-            authorized_scope_ref: scope.to_owned(),
-            day_start_seconds: 0,
-            projector_revision: "execution-topology-projector.v1".to_owned(),
-            source_watermark: source_id,
-            coverage: CoverageStateV1::Known,
-            idempotency_key: "retention:dirty-source:1".to_owned(),
-            dirty_claim: Some(claim),
-            empty_day_claim: None,
-            fragment_json: r#"{"kind":"execution_topology_rollup_fragment"}"#.to_owned(),
-        })
-        .await
-        .expect("publish protected dirty day");
-
-    let expired = harness
-        .registered
-        .prune_observability_events(31 * 86_400)
-        .await
-        .expect("prune published source");
-    assert_eq!(expired.expired_detail, 1);
-    assert_eq!(
-        harness
-            .registered
-            .count_analytics_events(Some(scope), 0)
-            .await
-            .expect("count after rollup publication"),
+            .expect("count after detail retention"),
         0
     );
+
+    let rollup_horizon = harness
+        .registered
+        .prune_observability_events(396 * 86_400)
+        .await
+        .expect("prune past the rollup horizon");
+    assert_eq!(rollup_horizon.expired_rollups.expired_dirty_days, 1);
 }
 
 fn owner_write(
@@ -707,7 +693,7 @@ fn prepared_delivery(
             project_id: project.to_owned(),
             session_id: None,
             timestamp: 1,
-            event_kind: "work.integration.transition.observed.v1".to_owned(),
+            event_kind: "git.integration.transition.observed.v1".to_owned(),
             hook_name: None,
             tool_name: None,
             tool_category: None,

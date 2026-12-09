@@ -7,9 +7,7 @@ use super::{
 /// Expires daily rollup generations, their rebuild journal, and dirty-day
 /// markers older than the rollup horizon inside the caller's retention
 /// transaction, and moves any frontier still behind the horizon to the first
-/// retained day. Without that, a scope idle past the horizon would close each
-/// expired day as known-empty from already-pruned events. A query reaching
-/// past the horizon reports partial coverage.
+/// retained day.
 pub(crate) async fn expire_observability_rollups(
     transaction: &impl Executor,
     now_seconds: i64,
