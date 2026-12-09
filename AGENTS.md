@@ -230,6 +230,15 @@ unauthorized external action after completing independent, authorized work.
 - Preserve byte-exact identity contracts. Do not weaken assertions, raise
   timeouts, ignore tests, or mask gate failures.
 
+## Enforced rules
+
+Each rule names what enforces it. When a correction repeats a rule that
+nothing enforces, enforce it in the same change instead of adding prose.
+
+| Rule | Enforced by |
+| --- | --- |
+| Committed generated outputs (embedded host bundles, Bazel BUILD files) match a fresh build of master. | `.github/workflows/regenerate-generated-outputs.yml` opens an auto-merging regeneration PR after any push to master that leaves them stale; the Dashboard and Repository gates checks fail a PR that commits stale ones. |
+
 ## Learned Workspace Facts
 
 - Durable facts are project-wide and must survive branch or worktree deletion;
