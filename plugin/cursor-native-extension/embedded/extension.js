@@ -21667,7 +21667,7 @@ exports.y = range;
 var __rspack_unused_export;
 
 __rspack_unused_export = ({ value: true });
-exports.vr = exports.$x = exports.M9 = exports.T4 = void 0;
+exports.v = exports.$ = exports.M = exports.T = void 0;
 exports.expand = expand;
 const balanced_match_1 = __rspack_context.r("../../node_modules/.pnpm/balanced-match@4.0.4/node_modules/balanced-match/dist/commonjs/index.js");
 const escSlash = '\0SLASH' + Math.random() + '\0';
@@ -21685,7 +21685,7 @@ const openPattern = /\\{/g;
 const closePattern = /\\}/g;
 const commaPattern = /\\,/g;
 const periodPattern = /\\\./g;
-exports.T4 = 100_000;
+exports.T = 100_000;
 // `EXPANSION_MAX` caps the *number* of expansions, but not their length. An
 // input like `'{a,b}'.repeat(1500)` stays under that count - its output is
 // truncated to 100k results - while making every result ~1500 characters
@@ -21696,7 +21696,7 @@ exports.T4 = 100_000;
 // matter how many brace groups are chained. The limit sits well above any
 // realistic expansion (100k results hitting `EXPANSION_MAX` measure ~1M
 // characters) so legitimate input is unaffected.
-exports.M9 = 4_000_000;
+exports.M = 4_000_000;
 // `expand_` recurses once per level of brace *nesting* - both when expanding a
 // set's comma members and when re-wrapping a set whose body is a single part.
 // The CVE-2026-14257 fix made the *tail* iterative (recursion on `m.post`, one
@@ -21705,7 +21705,7 @@ exports.M9 = 4_000_000;
 // and crashed the process. `EXPANSION_MAX_DEPTH` bounds how deep the parser
 // will follow nesting. It sits far above any realistic pattern and well below
 // the depth at which the stack runs out.
-exports.$x = 1_000;
+exports.$ = 1_000;
 // Bash keeps a quirk where a brace group followed by a comma set still expands
 // (`{a},b}`). The parser implements it by rewriting the string and restarting
 // the scan, absorbing one `}` per pass. `n` trailing braces therefore cost `n`
@@ -21714,7 +21714,7 @@ exports.$x = 1_000;
 // 128KB of `'{a}' + '}'.repeat(n) + ',z}'` blocked the event loop for 27
 // seconds to produce two results. `EXPANSION_MAX_REWRITES` bounds how many
 // times the scan may restart. Real `{a},b}` input needs a handful.
-exports.vr = 1_000;
+exports.v = 1_000;
 function numeric(str) {
     return !isNaN(str) ? parseInt(str, 10) : str.charCodeAt(0);
 }
@@ -21779,7 +21779,7 @@ function expand(str, options = {}) {
     if (!str) {
         return [];
     }
-    const { max = exports.T4, maxLength = exports.M9, maxDepth = exports.$x, maxRewrites = exports.vr, } = options;
+    const { max = exports.T, maxLength = exports.M, maxDepth = exports.$, maxRewrites = exports.v, } = options;
     // I don't know why Bash 4.3 does this, but it does.
     // Anything starting with {} will have the first two bytes preserved
     // but *only* at the top level, so {},a}b will not expand to anything,
