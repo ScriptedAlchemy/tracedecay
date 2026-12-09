@@ -357,3 +357,98 @@ freshness: fresh
 
     fixture.harness.shutdown().await;
 }
+
+const TYPES_TS: &str = r#"export interface ApplicationFabric {
+  list(): readonly string[];
+  listHosts(): readonly string[];
+}
+
+export function unusedExport(): void {}
+
+export function listAll(fabric: any): void {
+  fabric.list();
+}
+
+export const hostCeilings = Object.keys({ cpu: 1 });
+"#;
+
+const CORE_TEST_TS: &str = r#"import { test } from "node:test";
+
+test("local resources keep object identity", async () => {});
+"#;
+
+fn names_kinds_lines(payload: &Value) -> Vec<(String, String, u64)> {
+    payload["symbols"]
+        .as_array()
+        .unwrap_or_else(|| panic!("dead_code must return symbols: {payload}"))
+        .iter()
+        .map(|symbol| {
+            (
+                symbol["name"].as_str().unwrap_or_default().to_owned(),
+                symbol["kind"].as_str().unwrap_or_default().to_owned(),
+                symbol["line"].as_u64().unwrap_or_default(),
+            )
+        })
+        .collect()
+}
+
+/// A node:test callback is a test the runner invokes, and a member an
+/// unresolved call names (`fabric.list()` on an untyped receiver) may be
+/// called, so neither is dead. A member nothing names is still reported. An
+/// unknown kind names the accepted spellings, and `const` reaches the
+/// exported constant.
+#[tokio::test]
+async fn dead_code_keeps_typescript_test_callbacks_and_unresolved_call_targets() {
+    let fixture = production_composition_fixture_with_sources(|project| {
+        fs::create_dir_all(project.join("src")).unwrap();
+        fs::create_dir_all(project.join("test")).unwrap();
+        fs::write(project.join("src/types.ts"), TYPES_TS).unwrap();
+        fs::write(project.join("test/core.test.ts"), CORE_TEST_TS).unwrap();
+    })
+    .await;
+    let server = fixture
+        .harness
+        .server(&fixture.project_root)
+        .expect("production dead-code server");
+    wait_for_current_graph(&server).await;
+
+    let payload = call_dead_code(&fixture, json!({"include_public": true, "format": "json"})).await;
+    let expected = [
+        ("listHosts", "method", 3),
+        ("unusedExport", "function", 6),
+        ("listAll", "function", 8),
+    ]
+    .map(|(name, kind, line)| (name.to_owned(), kind.to_owned(), line))
+    .to_vec();
+    assert_eq!(names_kinds_lines(&payload), expected, "{payload}");
+
+    let constants = call_dead_code(
+        &fixture,
+        json!({"include_public": true, "kinds": ["const"], "format": "json"}),
+    )
+    .await;
+    assert_eq!(
+        names_kinds_lines(&constants),
+        vec![("hostCeilings".to_owned(), "const".to_owned(), 12)],
+        "{constants}"
+    );
+
+    let refused = fixture
+        .harness
+        .call_tool(
+            &fixture.project_root,
+            "tracedecay_dead_code",
+            json!({"kinds": ["constant"], "format": "json"}),
+        )
+        .await
+        .expect("production MCP tools/call");
+    let refusal = format!("{refused:?}");
+    assert!(
+        refusal.contains("unknown node kind `constant`")
+            && refusal.contains("accepted kinds:")
+            && refusal.contains("const, static"),
+        "an unknown kind must name the accepted spellings: {refusal}"
+    );
+
+    fixture.harness.shutdown().await;
+}

@@ -701,6 +701,48 @@ impl CodeGraphInteractiveReader {
             .map(|gaps| !gaps.is_empty())
     }
 
+    /// The queried symbols that some unresolved call site names, read in one
+    /// catalog pass. Such a symbol may be called even with no incoming edge.
+    pub fn targets_with_unresolved_callers(
+        &self,
+        targets: &[SymbolOccurrenceId],
+        request_cancellation: Arc<dyn GraphCancellation>,
+    ) -> Result<BTreeSet<SymbolOccurrenceId>, CodeGraphProjectionError> {
+        let cancellation = self.read_cancellation(request_cancellation)?;
+        let catalog = self.catalog(Arc::clone(&cancellation))?;
+        let mut named = BTreeMap::<&String, bool>::new();
+        let mut reached = BTreeSet::new();
+        for target in targets {
+            catalog::check_cancelled(cancellation.as_ref())?;
+            let Some(name) = catalog
+                .symbols
+                .get(target)
+                .and_then(|symbol| symbol.metadata.as_ref())
+                .map(|metadata| &metadata.simple_name)
+            else {
+                continue;
+            };
+            let is_named = match named.get(name) {
+                Some(is_named) => *is_named,
+                None => {
+                    let is_named = catalog
+                        .unresolved_call_sources
+                        .get(name)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|source| catalog.symbols.get(source))
+                        .any(|source| source.unresolved_calls_naming(name).next().is_some());
+                    named.insert(name, is_named);
+                    is_named
+                }
+            };
+            if is_named {
+                reached.insert(target.clone());
+            }
+        }
+        Ok(reached)
+    }
+
     /// The kinds of unresolved call site that can name one of the queried
     /// methods: receiver or import calls without exact target evidence, and
     /// calls under a `use` shape the extractor could not model.
@@ -749,12 +791,8 @@ impl CodeGraphInteractiveReader {
                 }
                 for call in symbol
                     .into_iter()
-                    .flat_map(CatalogSymbol::unresolved_call_sites)
+                    .flat_map(|symbol| symbol.unresolved_calls_naming(&metadata.simple_name))
                 {
-                    if models::unresolved_callee_name(&call.reference_name) != metadata.simple_name
-                    {
-                        continue;
-                    }
                     match call.unmodeled_import {
                         Some(shape) => {
                             gaps.unmodeled_imports.insert(shape);

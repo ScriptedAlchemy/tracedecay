@@ -246,6 +246,16 @@ impl CatalogSymbol {
             .iter()
             .filter(|reference| reference.kind == RelationEdgeKindV1::Calls)
     }
+
+    /// The unbound call sites whose callee name is `name`: calls that may
+    /// reach a symbol so named although no edge records it.
+    pub(super) fn unresolved_calls_naming<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> impl Iterator<Item = &'a CodeIndexUnresolvedReferenceV1> {
+        self.unresolved_call_sites()
+            .filter(move |call| unresolved_callee_name(&call.reference_name) == name)
+    }
 }
 
 /// A map frozen from the `BTreeMap` it was built in: its entries sorted by
