@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.135](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.134...v1.0.0-beta.135) (2026-12-09)
+
+
+### Bug Fixes
+
+* **feedback:** keep finding identity stable across unchanged cycles ([#5133](https://github.com/ScriptedAlchemy/tracedecay/issues/5133)) ([7ab5ade](https://github.com/ScriptedAlchemy/tracedecay/commit/7ab5adef930106c9fdf0f08f0fd5bae9fdd2b13e))
+
 ## [1.0.0-beta.134](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.133...v1.0.0-beta.134) (2026-12-09)
 
 
