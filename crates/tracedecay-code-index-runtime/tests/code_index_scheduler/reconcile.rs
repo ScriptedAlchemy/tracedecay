@@ -4778,14 +4778,24 @@ async fn edit_during_text_projection_seals_its_successor_before_the_projection_f
         .scheduler_handle(fixture.path())
         .await
         .expect("scheduler handle");
-    let active_pointer = || {
-        scheduler
+    // The edits below publish while this test reads, and a read that races a
+    // pointer swap reports `CompareAndSwap` for its caller to retry.
+    let active_pointer = || loop {
+        let read = scheduler
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .publication
-            .read_publication_pointer()
-            .expect("read publication pointer")
-            .expect("publication pointer")
+            .read_publication_pointer();
+        match read {
+            Err(
+                tracedecay_code_index::production::CodeIndexPublicationStoreErrorV1::CompareAndSwap,
+            ) => std::thread::yield_now(),
+            read => {
+                break read
+                    .expect("read publication pointer")
+                    .expect("publication pointer");
+            }
+        }
     };
     let projecting = active_pointer().generation_id;
 
@@ -12204,20 +12214,26 @@ async fn graph_off_changed_source_advances_text_authority_without_full_decode() 
     );
 
     let publication_deadline = std::time::Instant::now() + SERVING_SEAT_FAILURE_CEILING;
+    // A read that races the publisher's pointer swap reports `CompareAndSwap`
+    // and is polled again, like a busy scheduler lock.
+    let durable_generation = |scheduler: &CodeIndexWorktreeSchedulerV1| match scheduler
+        .publication
+        .read_publication_pointer()
+    {
+        Err(
+            tracedecay_code_index::production::CodeIndexPublicationStoreErrorV1::CompareAndSwap,
+        ) => None,
+        read => read
+            .expect("read durable active pointer")
+            .map(|pointer| pointer.generation_id),
+    };
     let generation_c = loop {
         let durable = match scheduler.try_lock() {
-            Ok(scheduler) => scheduler
-                .publication
-                .read_publication_pointer()
-                .expect("read durable active pointer")
-                .map(|pointer| pointer.generation_id),
+            Ok(scheduler) => durable_generation(&scheduler),
             Err(std::sync::TryLockError::WouldBlock) => None,
-            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned
-                .into_inner()
-                .publication
-                .read_publication_pointer()
-                .expect("read durable active pointer")
-                .map(|pointer| pointer.generation_id),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                durable_generation(&poisoned.into_inner())
+            }
         };
         if let Some(durable) = durable
             && durable != generation_a.as_str()
