@@ -491,6 +491,7 @@ fn source_walk_inner(
         .as_ref()
         .is_some_and(|overrides| overrides.num_whitelists() > 0);
     let generated_dir_overrides = overrides.clone();
+    let glob_filter = overrides;
     let path_glob_scope = path_glob.and_then(PathGlobScope::from_path_glob);
     let filter_root = project_root.to_path_buf();
     let path_policy = path_policy.clone();
@@ -565,6 +566,14 @@ fn source_walk_inner(
         };
         let relative = forward_slash_path(relative);
         let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
+        // The glob only narrows the walk. As a walker override it would
+        // outrank `.gitignore` and re-admit every ignored file it matches.
+        if glob_filter
+            .as_ref()
+            .is_some_and(|glob| glob.matched(entry.path(), is_dir).is_ignore())
+        {
+            return false;
+        }
         if is_dir
             && path_glob_scope
                 .as_ref()
@@ -635,9 +644,6 @@ fn source_walk_inner(
                 .follow_links(false)
                 .hidden(false)
                 .filter_entry(move |entry| accept(entry, in_child));
-            if let Some(overrides) = &overrides {
-                builder.overrides(overrides.clone());
-            }
             submodules::CheckoutWalk::new(builder.build(), child)
         })
         .collect::<Vec<_>>();
@@ -766,6 +772,21 @@ mod tests {
         files
     }
 
+    fn globbed_files(root: &std::path::Path, glob: &str) -> Vec<PathBuf> {
+        let mut files = source_walk(
+            root,
+            Some(glob),
+            &IndexPathPolicyV1::new(vec![], vec![]).unwrap(),
+        )
+        .unwrap()
+        .map(Result::unwrap)
+        .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
+        .map(|entry| entry.path().strip_prefix(root).unwrap().to_path_buf())
+        .collect::<Vec<_>>();
+        files.sort();
+        files
+    }
+
     #[test]
     fn a_literal_file_scope_prunes_unrelated_subtrees() {
         let root = TempDir::new().unwrap();
@@ -809,26 +830,7 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, "source\n").unwrap();
         }
-        let files = |glob| {
-            let mut paths = source_walk(
-                root.path(),
-                Some(glob),
-                &IndexPathPolicyV1::new(vec![], vec![]).unwrap(),
-            )
-            .unwrap()
-            .map(Result::unwrap)
-            .filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()))
-            .map(|entry| {
-                entry
-                    .path()
-                    .strip_prefix(root.path())
-                    .unwrap()
-                    .to_path_buf()
-            })
-            .collect::<Vec<_>>();
-            paths.sort();
-            paths
-        };
+        let files = |glob| globbed_files(root.path(), glob);
         assert_eq!(files("/src/**"), vec![PathBuf::from("src/deep/keep.rs")]);
         assert_eq!(
             files("*.rs"),
@@ -839,6 +841,27 @@ mod tests {
         );
         assert_eq!(files("{src,other}/**/*.rs"), files("*.rs"));
         assert_eq!(files("!src/**"), vec![PathBuf::from("other/deep/also.rs")]);
+    }
+
+    #[test]
+    fn a_path_glob_does_not_reach_gitignored_files() {
+        let root = TempDir::new().unwrap();
+        fs::write(root.path().join(".gitignore"), "dist/\n").unwrap();
+        for path in [
+            "packages/provider/src/service.ts",
+            "packages/provider/dist/src/service.js",
+            "dist/bundle.js",
+        ] {
+            let path = root.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "source\n").unwrap();
+        }
+        let files = |glob| globbed_files(root.path(), glob);
+        let source = vec![PathBuf::from("packages/provider/src/service.ts")];
+        assert_eq!(files("{packages,scripts}/**"), source);
+        assert_eq!(files("packages/**/*.{ts,js}"), source);
+        assert_eq!(files("*.js"), Vec::<PathBuf>::new());
+        assert_eq!(files("dist/**"), Vec::<PathBuf>::new());
     }
 
     #[test]
