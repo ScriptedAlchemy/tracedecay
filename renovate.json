@@ -49,6 +49,12 @@
       "matchDatasources": ["rust-version"],
       "groupName": "rust toolchain",
       "separateMajorMinor": false
+    },
+    {
+      "description": "setup-python resolves versions from the actions/python-versions manifest, which lags its GitHub releases",
+      "matchManagers": ["github-actions"],
+      "matchDepNames": ["python"],
+      "minimumReleaseAge": "3 days"
     }
   ]
 }
