@@ -1,0 +1,128 @@
+# Two pull requests can each regenerate a committed generated file against
+# their own base and pass their own checks, while their combination leaves
+# master stale (#4625, #4670, #5115). Every later pull request then fails a
+# required gate until someone regenerates by hand. This workflow owns that
+# repair: after each push to master it rebuilds the committed generated
+# outputs and, when any differ, opens one auto-merging pull request.
+#
+# The build job runs repository code with a read-only token. Only the
+# pull-request job holds RELEASE_PLZ_TOKEN, and it runs no repository code. Its
+# push starts CI as the token owner; a GITHUB_TOKEN push would start none.
+name: Regenerate generated outputs
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Rebuild generated outputs
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26"
+
+      - uses: ./.github/actions/setup-pnpm
+
+      - uses: ./.github/actions/setup-bazel
+        with:
+          release-download-token: ${{ github.token }}
+          cache-key: ci-generated-outputs
+
+      - name: Regenerate Bazel BUILD files
+        run: bazel run //scripts:gen_builds
+
+      - name: Build TypeScript SDK for the ChatGPT extension
+        working-directory: sdks/typescript
+        run: pnpm run build
+
+      - name: Build ChatGPT extension embedded artifacts
+        working-directory: plugin/chatgpt-extension
+        run: pnpm run build
+
+      - name: Build Cursor extension embedded artifact
+        run: bazel run @nodejs//:node -- "$GITHUB_WORKSPACE/plugin/cursor-native-extension/scripts/build-extension.mjs"
+
+      - name: Record the regenerated outputs
+        id: diff
+        run: |
+          set -euo pipefail
+          git add -A
+          git diff --cached --binary > "$RUNNER_TEMP/generated-outputs.patch"
+          if [[ -s "$RUNNER_TEMP/generated-outputs.patch" ]]; then
+            git diff --cached --stat
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Committed generated outputs match master."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.diff.outputs.changed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: generated-outputs
+          path: ${{ runner.temp }}/generated-outputs.patch
+          if-no-files-found: error
+          retention-days: 1
+
+  pull-request:
+    name: Open the regeneration pull request
+    needs: build
+    if: needs.build.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          token: ${{ secrets.RELEASE_PLZ_TOKEN }}
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: generated-outputs
+          path: ${{ runner.temp }}
+
+      # A build step that wrote outside the generated outputs is a bug to
+      # surface, not something to publish under a maintainer identity.
+      - name: Commit, push, and request auto-merge
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN }}
+          BRANCH: bot/regenerate-generated-outputs
+          TITLE: "build: regenerate generated outputs on master"
+        run: |
+          set -euo pipefail
+          git apply --index "$RUNNER_TEMP/generated-outputs.patch"
+          generated='^(plugin/chatgpt-extension/embedded/|plugin/cursor-native-extension/embedded/|(.+/)?BUILD\.bazel$)'
+          while IFS= read -r path; do
+            [[ -z "$path" ]] && continue
+            if [[ ! "$path" =~ $generated ]]; then
+              echo "::error::Refusing to publish a change outside the generated outputs: $path"
+              exit 1
+            fi
+          done < <(git diff --cached --name-only)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "$TITLE" -m "Regenerated from $GITHUB_SHA by the $GITHUB_WORKFLOW workflow."
+          git push --force origin "HEAD:refs/heads/$BRANCH"
+          if [[ -z "$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --state open --json number --jq '.[].number')" ]]; then
+            gh pr create --repo "$GITHUB_REPOSITORY" --base master --head "$BRANCH" --title "$TITLE" \
+              --body "Master's committed generated outputs no longer match a fresh build of $GITHUB_SHA. This pull request carries the regenerated files; required checks gate its auto-merge."
+          fi
+          gh pr merge "$BRANCH" --repo "$GITHUB_REPOSITORY" --auto --squash

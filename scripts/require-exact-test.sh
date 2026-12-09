@@ -44,10 +44,16 @@ if [ "$status" -ne 0 ]; then
 fi
 
 summaries="$(grep -c '^test result: ' "$output" || true)"
+if [ "$summaries" -eq 0 ]; then
+    echo "require-exact-test: found no libtest summary line. Bazel prints test" \
+        "output only with --test_output=all (errors and summary hide a passing" \
+        "run's output), so pass --test_output=all." >&2
+    exit 1
+fi
 if [ "$summaries" -ne 1 ]; then
     echo "require-exact-test: expected exactly one libtest summary line," \
-        "found $summaries. Scope the command to a single test target so the" \
-        "count below is unambiguous." >&2
+        "found $summaries. Scope the command to a single test target and a" \
+        "single run (no --runs_per_test) so the count below is unambiguous." >&2
     exit 1
 fi
 
