@@ -1063,6 +1063,7 @@ async fn admit_hook_v2_envelope_with_lifecycle_inner(
         tracedecay_application::advisory::peek_advisory_hook_notice(
             envelope.project_id,
             envelope.worktree_id,
+            now,
         )
         .and_then(|notice| serde_json::to_value(notice).ok())
         .unwrap_or(Value::Null)

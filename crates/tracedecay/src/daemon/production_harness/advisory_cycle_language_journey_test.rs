@@ -224,9 +224,11 @@ async fn stop_notice_reports_a_type_error_outside_the_first_sorted_file() {
         .expect("production composition");
     cycle_with_published_findings(&harness, &project, "src/broken.ts").await;
     let (hook_project, hook_worktree) = hook_locators(&harness, &project).await;
-    while let Some(notice) =
-        tracedecay_application::advisory::peek_advisory_hook_notice(hook_project, hook_worktree)
-    {
+    while let Some(notice) = tracedecay_application::advisory::peek_advisory_hook_notice(
+        hook_project,
+        hook_worktree,
+        tracedecay_contracts::now_micros(),
+    ) {
         assert!(
             tracedecay_application::advisory::acknowledge_advisory_hook_notice(
                 hook_project,
@@ -241,12 +243,42 @@ async fn stop_notice_reports_a_type_error_outside_the_first_sorted_file() {
         hook_work_completes(&harness, &project, None).await,
         "the stop boundary's work must complete"
     );
-    let notice =
-        tracedecay_application::advisory::peek_advisory_hook_notice(hook_project, hook_worktree)
-            .expect("the stop boundary must leave a lookup notice");
+    let notice = tracedecay_application::advisory::peek_advisory_hook_notice(
+        hook_project,
+        hook_worktree,
+        tracedecay_contracts::now_micros(),
+    )
+    .expect("the stop boundary must leave a lookup notice");
     assert!(
         notice.returned_findings + notice.omitted_findings > 0,
         "the stop notice must carry the type error in src/broken.ts: {notice:?}"
+    );
+
+    // The agent's next step: the one call the notice names, with its handle
+    // copied verbatim, returns the announced findings.
+    let response = harness
+        .call_tool(
+            &project,
+            &notice.lookup.tool,
+            json!({"request_handle": notice.lookup.request_handle, "format": "json"}),
+        )
+        .await
+        .expect("feedback lookup call");
+    let (refused, answer) = tool_answer(&response);
+    assert!(!refused, "the notice's lookup was refused: {answer}");
+    let findings = answer
+        .pointer("/outcome/value/payload/findings")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("the lookup must list findings: {answer}"));
+    // The list covers every publication at the notice's head commit, so the
+    // announced result's findings are a subset of it.
+    let announced = findings
+        .iter()
+        .filter(|finding| finding["result_id"] == json!(notice.result_id.as_str()))
+        .count() as u64;
+    assert_eq!(
+        announced, notice.returned_findings,
+        "the lookup must return the findings the notice announced: {answer}"
     );
     harness.shutdown().await;
 }

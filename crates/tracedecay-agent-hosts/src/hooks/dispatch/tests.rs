@@ -145,6 +145,11 @@ fn daemon_admission_response_rejects_open_or_incoherent_actions() {
 #[test]
 fn daemon_feedback_notice_survives_into_host_delivery() {
     let notice = tracedecay_application::advisory::AdvisoryHookLookupNoticeV1 {
+        lookup: tracedecay_application::advisory::AdvisoryHookFeedbackLookupV1 {
+            tool: "tracedecay_feedback_list".to_owned(),
+            request_handle: "rh_hook-dispatch-test".to_owned(),
+            expires_at: UtcMicros(2),
+        },
         scope: FeedbackScopeV1 {
             project_id: ProjectId::new("project.hook-dispatch-test").unwrap(),
             repository_id: RepositoryId::new("repository.hook-dispatch-test").unwrap(),
@@ -203,8 +208,7 @@ fn daemon_feedback_notice_survives_into_host_delivery() {
     let rendered = render_host_delivery(None, None, Some(&notice), false, None)
         .expect("feedback notice serializes")
         .expect("feedback notice renders");
-    assert!(rendered.starts_with("TraceDecay feedback ready for authorized lookup: "));
-    let encoded = rendered.split_once(": ").unwrap().1;
+    let encoded = rendered.strip_prefix(FEEDBACK_NOTICE_PREFIX).unwrap();
     assert_eq!(
         serde_json::from_str::<tracedecay_application::advisory::AdvisoryHookLookupNoticeV1>(
             encoded
@@ -246,7 +250,7 @@ fn stop_feedback_identifies_the_current_head_after_the_old_branch_is_deleted() {
             .unwrap()
             .unwrap()
     };
-    assert!(render(&notice).starts_with("TraceDecay feedback ready for authorized lookup: "));
+    assert!(render(&notice).starts_with(FEEDBACK_NOTICE_PREFIX));
     git(&["switch", "-q", "-c", "current"]);
     git(&["commit", "-q", "--allow-empty", "-m", "new head"]);
     git(&["branch", "-d", "old"]);
@@ -266,7 +270,7 @@ fn stop_feedback_identifies_the_current_head_after_the_old_branch_is_deleted() {
     );
     let encoded = rendered
         .lines()
-        .find_map(|line| line.strip_prefix("TraceDecay feedback ready for authorized lookup: "))
+        .find_map(|line| line.strip_prefix(FEEDBACK_NOTICE_PREFIX))
         .unwrap();
     assert_eq!(
         serde_json::from_str::<tracedecay_application::advisory::AdvisoryHookLookupNoticeV1>(
@@ -395,6 +399,11 @@ impl AsyncHookFeedbackDeliveryPortV1<tracedecay_application::advisory::AdvisoryH
 
 fn sample_notice() -> tracedecay_application::advisory::AdvisoryHookLookupNoticeV1 {
     tracedecay_application::advisory::AdvisoryHookLookupNoticeV1 {
+        lookup: tracedecay_application::advisory::AdvisoryHookFeedbackLookupV1 {
+            tool: "tracedecay_feedback_list".to_owned(),
+            request_handle: "rh_hook-dispatch-test".to_owned(),
+            expires_at: UtcMicros(2),
+        },
         scope: FeedbackScopeV1 {
             project_id: ProjectId::new("project.hook-dispatch-test").unwrap(),
             repository_id: RepositoryId::new("repository.hook-dispatch-test").unwrap(),

@@ -9,11 +9,12 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use thiserror::Error;
+use tracedecay_contracts::feedback::FeedbackHandleRequestV1;
 use tracedecay_contracts::{ApplicationContractError, ResolvedScope};
 use tracedecay_domain::feedback::{
     FeedbackContentIdentityV1, FeedbackCycleId, FeedbackResultId, FeedbackScopeV1,
 };
-use tracedecay_domain::{CodeGenerationId, DomainError, ManifestDigest};
+use tracedecay_domain::{CodeGenerationId, DomainError, ManifestDigest, UtcMicros};
 use tracedecay_global_db::configuration::contracts::ports::ConfigurationControlStore;
 use tracedecay_hooks::{
     HookEventEnvelopeV2, HookFeedbackDeliveryOutcomeV1, HookFeedbackDeliveryPortV1,
@@ -21,8 +22,10 @@ use tracedecay_hooks::{
     deliver_feedback_with_rollback, envelope_identity_hash16,
 };
 use tracedecay_lsp::DaemonLspProviderBundle;
+use tracedecay_tool_catalog::ApplicationSurfaceOperation;
 
 use crate::feedback::concrete::{ConcreteFeedbackOwner, ProjectFeedbackStore};
+use crate::feedback::cycle_runtime::FeedbackCycleReadHandlesV1;
 use crate::feedback::observations::FeedbackObservationEmitterV1;
 use crate::lsp_runtime::DaemonLspSessionFactory;
 use tracedecay_contracts::feedback::observations::{
@@ -41,10 +44,12 @@ use super::runtime::{
 
 /// A content-free notification for a host to perform its usual authorized
 /// feedback lookup. Finding text, anchors, suggestions, and provider payloads
-/// remain in the shared feedback publication store.
+/// remain in the shared feedback publication store; `lookup` names the one
+/// read call that returns them.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AdvisoryHookLookupNoticeV1 {
+    pub lookup: AdvisoryHookFeedbackLookupV1,
     pub scope: FeedbackScopeV1,
     pub result_id: FeedbackResultId,
     pub cycle_id: FeedbackCycleId,
@@ -54,8 +59,47 @@ pub struct AdvisoryHookLookupNoticeV1 {
     pub omitted_findings: u64,
 }
 
+/// The read call an agent makes, verbatim, to list the announced findings: the
+/// MCP tool name and the daemon-minted `request_handle` it accepts. The handle
+/// was minted for the publication's own project scope and stops resolving at
+/// `expires_at`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdvisoryHookFeedbackLookupV1 {
+    pub tool: String,
+    pub request_handle: String,
+    pub expires_at: UtcMicros,
+}
+
+impl AdvisoryHookFeedbackLookupV1 {
+    fn list(handles: &FeedbackCycleReadHandlesV1) -> Self {
+        Self {
+            tool: ApplicationSurfaceOperation::FeedbackList
+                .mcp_tool_name()
+                .to_owned(),
+            request_handle: handles.list_handle.clone(),
+            expires_at: handles.expires_at,
+        }
+    }
+
+    fn validate(&self) -> Result<(), DomainError> {
+        if self.tool != ApplicationSurfaceOperation::FeedbackList.mcp_tool_name() {
+            return Err(DomainError::NonCanonical {
+                field: "advisory hook lookup tool",
+            });
+        }
+        FeedbackHandleRequestV1::new(self.request_handle.as_str()).map_err(|_| {
+            DomainError::NonCanonical {
+                field: "advisory hook lookup request handle",
+            }
+        })?;
+        Ok(())
+    }
+}
+
 impl AdvisoryHookLookupNoticeV1 {
     pub fn validate(&self) -> Result<(), DomainError> {
+        self.lookup.validate()?;
         self.scope.validate()?;
         self.result_id.validate()?;
         self.cycle_id.validate()?;
@@ -152,8 +196,13 @@ impl AdvisoryHookNoticeQueueV1 {
         HookFeedbackDeliveryOutcomeV1::Delivered
     }
 
-    pub fn peek(&self) -> Option<AdvisoryHookLookupNoticeV1> {
-        self.pending.lock().ok()?.front().cloned()
+    /// Returns the oldest notice whose lookup handle still resolves at
+    /// `observed_at`. Notices whose handle expired can never be read, so they
+    /// are dropped instead of announced.
+    pub fn peek(&self, observed_at: UtcMicros) -> Option<AdvisoryHookLookupNoticeV1> {
+        let mut pending = self.pending.lock().ok()?;
+        pending.retain(|notice| notice.lookup.expires_at > observed_at);
+        pending.front().cloned()
     }
 
     pub fn acknowledge(&self, notice: &AdvisoryHookLookupNoticeV1) -> bool {
@@ -221,13 +270,14 @@ pub fn unregister_advisory_hook_notice_queue(
 pub fn peek_advisory_hook_notice(
     project_id: [u8; 16],
     worktree_id: [u8; 16],
+    observed_at: UtcMicros,
 ) -> Option<AdvisoryHookLookupNoticeV1> {
     let queue = registered_hook_notice_queues()
         .lock()
         .ok()?
         .get(&(project_id, worktree_id))?
         .upgrade()?;
-    queue.peek()
+    queue.peek(observed_at)
 }
 
 pub fn acknowledge_advisory_hook_notice(
@@ -449,6 +499,11 @@ impl AdvisoryHostDeliveryRegistrationV1 {
         else {
             return Err(AdvisoryHostDeliveryErrorV1::PublicationMismatch);
         };
+        let lookup = cycle
+            .read_handles
+            .as_ref()
+            .map(AdvisoryHookFeedbackLookupV1::list)
+            .ok_or(AdvisoryHostDeliveryErrorV1::PublicationMismatch)?;
         self.source_observations.observe_source_event(
             observation_input,
             FeedbackSourceEventV1::Truncation {
@@ -467,6 +522,7 @@ impl AdvisoryHostDeliveryRegistrationV1 {
         );
 
         Ok(AdvisoryHookLookupNoticeV1 {
+            lookup,
             scope: publication.result.scope.clone(),
             result_id: publication.result.result_id.clone(),
             cycle_id: publication.result.cycle_id.clone(),
@@ -728,8 +784,16 @@ mod tests {
         }
     }
 
+    const NOW: UtcMicros = UtcMicros(1_000);
+    const HANDLE_EXPIRY: UtcMicros = UtcMicros(2_000);
+
     fn notice(scope: FeedbackScopeV1, suffix: &str) -> AdvisoryHookLookupNoticeV1 {
         AdvisoryHookLookupNoticeV1 {
+            lookup: AdvisoryHookFeedbackLookupV1 {
+                tool: "tracedecay_feedback_list".to_owned(),
+                request_handle: format!("rh_{suffix}"),
+                expires_at: HANDLE_EXPIRY,
+            },
             scope,
             result_id: FeedbackResultId::new(format!("result.{suffix}")).unwrap(),
             cycle_id: FeedbackCycleId::new(format!("cycle.{suffix}")).unwrap(),
@@ -749,10 +813,10 @@ mod tests {
 
         assert_eq!(sink(&accepted), HookFeedbackDeliveryOutcomeV1::Delivered);
         assert_eq!(sink(&accepted), HookFeedbackDeliveryOutcomeV1::Duplicate);
-        assert_eq!(queue.peek(), Some(accepted.clone()));
-        assert_eq!(queue.peek(), Some(accepted.clone()));
+        assert_eq!(queue.peek(NOW), Some(accepted.clone()));
+        assert_eq!(queue.peek(NOW), Some(accepted.clone()));
         assert!(queue.acknowledge(&accepted));
-        assert_eq!(queue.peek(), None);
+        assert_eq!(queue.peek(NOW), None);
         assert!(!queue.acknowledge(&accepted));
 
         let wrong_scope = notice(scope("refs/heads/other"), "wrong-scope");
@@ -777,6 +841,41 @@ mod tests {
     }
 
     #[test]
+    fn notices_whose_lookup_handle_expired_are_dropped_not_announced() {
+        let expected = scope("refs/heads/main");
+        let queue = AdvisoryHookNoticeQueueV1::new(expected.clone());
+        let sink = queue.sink();
+        let readable = notice(expected, "readable");
+        assert_eq!(sink(&readable), HookFeedbackDeliveryOutcomeV1::Delivered);
+
+        assert_eq!(queue.peek(NOW), Some(readable.clone()));
+        assert_eq!(queue.peek(HANDLE_EXPIRY), None);
+        assert_eq!(
+            queue.peek(NOW),
+            None,
+            "an expired notice is dropped, not held for a later hook"
+        );
+        assert!(!queue.acknowledge(&readable));
+    }
+
+    #[test]
+    fn notices_must_name_the_list_tool_and_a_valid_handle() {
+        let mut wrong_tool = notice(scope("refs/heads/main"), "wrong-tool");
+        wrong_tool.lookup.tool = "tracedecay_feedback_get".to_owned();
+        assert!(wrong_tool.validate().is_err());
+
+        let mut blank_handle = notice(scope("refs/heads/main"), "blank-handle");
+        blank_handle.lookup.request_handle = String::new();
+        assert!(blank_handle.validate().is_err());
+
+        let queue = AdvisoryHookNoticeQueueV1::new(scope("refs/heads/main"));
+        assert_eq!(
+            queue.sink()(&wrong_tool),
+            HookFeedbackDeliveryOutcomeV1::Unavailable
+        );
+    }
+
+    #[test]
     fn rebinding_to_a_moved_head_drops_notices_for_the_superseded_commit() {
         let opened = scope("refs/heads/main");
         let mut moved = opened.clone();
@@ -787,14 +886,14 @@ mod tests {
         assert_eq!(sink(&superseded), HookFeedbackDeliveryOutcomeV1::Delivered);
 
         assert!(queue.rebind(moved.clone()));
-        assert_eq!(queue.peek(), None);
+        assert_eq!(queue.peek(NOW), None);
         assert_eq!(
             sink(&notice(opened, "late-old-head")),
             HookFeedbackDeliveryOutcomeV1::Unavailable
         );
         let current = notice(moved, "current");
         assert_eq!(sink(&current), HookFeedbackDeliveryOutcomeV1::Delivered);
-        assert_eq!(queue.peek(), Some(current));
+        assert_eq!(queue.peek(NOW), Some(current));
     }
 
     #[test]
@@ -838,11 +937,11 @@ mod tests {
             HookFeedbackDeliveryOutcomeV1::Delivered
         );
         assert_eq!(
-            peek_advisory_hook_notice(project, first_worktree),
+            peek_advisory_hook_notice(project, first_worktree, NOW),
             Some(first_notice.clone())
         );
         assert_eq!(
-            peek_advisory_hook_notice(project, second_worktree),
+            peek_advisory_hook_notice(project, second_worktree, NOW),
             Some(second_notice.clone())
         );
         assert!(acknowledge_advisory_hook_notice(
@@ -850,9 +949,12 @@ mod tests {
             first_worktree,
             &first_notice
         ));
-        assert_eq!(peek_advisory_hook_notice(project, first_worktree), None);
         assert_eq!(
-            peek_advisory_hook_notice(project, second_worktree),
+            peek_advisory_hook_notice(project, first_worktree, NOW),
+            None
+        );
+        assert_eq!(
+            peek_advisory_hook_notice(project, second_worktree, NOW),
             Some(second_notice)
         );
     }
