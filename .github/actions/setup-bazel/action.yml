@@ -238,6 +238,19 @@ runs:
         args: --accept-dns=false
         ping: ubuntu-main
 
+    # On a macOS tool-cache miss the pinned Tailscale action builds from a
+    # `git clone ... tailscale` in the working directory, which is this
+    # checkout. The binaries land in the tool cache; the leftover clone would
+    # make scripts/bazel/workspace_status.sh stamp the build `.dirty`.
+    - name: Remove the Tailscale source clone from the checkout
+      if: always() && runner.os == 'macOS' && steps.tailscale.outcome != 'skipped'
+      shell: bash
+      run: |
+        # Only a nested repository is the action's clone, never tracked source.
+        if [[ -d "$GITHUB_WORKSPACE/tailscale/.git" ]]; then
+          rm -rf "$GITHUB_WORKSPACE/tailscale"
+        fi
+
     # The pinned Tailscale action explicitly reconfigures Ethernet when MagicDNS
     # is enabled on macOS, even when tailscale up receives --accept-dns=false.
     - name: Restore the hosted Mac's Ethernet resolver settings
