@@ -5,7 +5,7 @@ use tracedecay_domain::feedback::ProviderEvaluationStateV1;
 use tracedecay_domain::{
     CodeGenerationId, ComponentVersion, ContentDigest, FileOccurrenceId, GenerationDiagnosticV1,
     HostInstanceId, LanguageDescriptorRevision, LanguageId, ManifestDigest, ProviderId,
-    RetrievalAnchorId, SessionId, UtcMicros, canonical_sha256,
+    RetrievalAnchorId, SessionId, canonical_sha256,
 };
 use tracedecay_policy::analyzer::{
     AnalyzerAdmissionDispositionV1, AnalyzerAdmissionInputV1, AnalyzerAdmissionReasonV1,
@@ -116,14 +116,12 @@ impl DiagnosticProviderDescriptor {
 #[serde(deny_unknown_fields)]
 pub struct ProviderFreshness {
     pub state: FreshnessState,
-    pub observed_at: UtcMicros,
 }
 
 impl ProviderFreshness {
-    pub fn current(observed_at: UtcMicros) -> Self {
+    pub const fn current() -> Self {
         Self {
             state: FreshnessState::Current,
-            observed_at,
         }
     }
 }

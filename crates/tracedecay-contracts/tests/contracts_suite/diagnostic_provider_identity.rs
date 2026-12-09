@@ -8,7 +8,7 @@ use tracedecay_contracts::{
 use tracedecay_domain::feedback::ProviderEvaluationStateV1;
 use tracedecay_domain::{
     CodeGenerationId, ComponentVersion, ContentDigest, FileOccurrenceId, HostInstanceId,
-    LanguageDescriptorRevision, LanguageId, ProviderId, SessionId, UtcMicros,
+    LanguageDescriptorRevision, LanguageId, ProviderId, SessionId,
 };
 use tracedecay_tool_catalog::CapabilityId;
 
@@ -30,7 +30,7 @@ fn identity(source: ProviderSourceIdentity) -> DiagnosticProviderIdentity {
             ),
         },
         requested_capability: CapabilityId::new("capability.diagnostics.current").unwrap(),
-        freshness: ProviderFreshness::current(UtcMicros(2)),
+        freshness: ProviderFreshness::current(),
         coverage: ProviderCoverage::complete(1, 1),
         provenance: ProviderProvenance {
             origin: ProviderOrigin::ConfiguredAnalyzer,
