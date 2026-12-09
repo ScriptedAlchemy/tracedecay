@@ -21,7 +21,11 @@ pub struct DeadCodeSurfaceRequestV1 {
     /// Filter reported symbols to files under this directory path (e.g.
     /// 'crates/tracedecay-mcp'). Omit for the entire codebase.
     pub path: Option<String>,
-    /// Node kinds to check (default: ["function", "method"]).
+    /// Node kinds to check (default: ["function", "method"]). Use indexed
+    /// kind names such as "function", "method", "arrow_function", "class",
+    /// "interface", "struct", "enum", "trait", "const", "static",
+    /// "type_alias", or "property"; an unknown kind is rejected with the
+    /// full accepted list.
     pub kinds: Option<Vec<String>>,
     /// When true, do NOT exclude pub items. Default false.
     pub include_public: Option<bool>,

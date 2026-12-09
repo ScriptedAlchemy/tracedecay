@@ -115,8 +115,17 @@ pub async fn compute_analysis_report(
 /// A requested node kind that names no indexed kind is refused: it could
 /// never match a symbol, so filtering by it would silently answer nothing.
 fn requested_node_kind(tool_name: &str, kind: &str) -> Result<NodeKind> {
-    NodeKind::from_str(kind).ok_or_else(|| TraceDecayError::Config {
-        message: format!("invalid arguments for {tool_name}: unknown node kind `{kind}`"),
+    NodeKind::from_str(kind).ok_or_else(|| {
+        let accepted = NodeKind::ALL
+            .iter()
+            .map(|(_, wire)| *wire)
+            .collect::<Vec<_>>()
+            .join(", ");
+        TraceDecayError::Config {
+            message: format!(
+                "invalid arguments for {tool_name}: unknown node kind `{kind}`; accepted kinds: {accepted}"
+            ),
+        }
     })
 }
 
