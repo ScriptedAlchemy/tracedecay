@@ -15,7 +15,8 @@ use std::collections::{HashMap, HashSet};
 use tracedecay_code_index::graph_projection::CodeGraphSymbolSummaryV1;
 use tracedecay_code_index::lineage::LineageSymbolRecordV1;
 use tracedecay_code_index::{
-    is_test_file, is_test_gate_marker, is_test_marker, name_discovered_test,
+    is_test_file, is_test_framework_callback, is_test_gate_marker, is_test_marker,
+    name_discovered_test,
 };
 use tracedecay_domain::{CanonicalRelationEdgeV1, RelationEdgeKindV1, SymbolOccurrenceId};
 
@@ -137,10 +138,12 @@ impl TestClassification {
     }
 
     /// A test a runner invokes itself, which is live with no caller: a test
-    /// annotation's target, or a name, file, and owner satisfying that
-    /// runner's discovery rules ([`name_discovered_test`]).
+    /// annotation's target, a JavaScript/TypeScript test-framework callback
+    /// ([`is_test_framework_callback`]), or a name, file, and owner
+    /// satisfying that runner's discovery rules ([`name_discovered_test`]).
     pub(crate) fn is_test_entrypoint(&self, file: &str, record: &LineageSymbolRecordV1) -> bool {
         self.is_test_annotated(record.occurrence.as_str())
+            || is_test_framework_callback(record)
             || name_discovered_test(
                 file,
                 &record.simple_name,
@@ -467,6 +470,36 @@ mod tests {
         assert!(classification.is_test_entrypoint("pkg/client_test.go", &go_test));
         assert!(!classification.is_test_entrypoint("src/client.rs", &production));
         assert!(!classification.is_test_code("src/client.rs", &production));
+    }
+
+    #[test]
+    fn javascript_test_framework_callbacks_are_entrypoints() {
+        let node_test = record(
+            "symbol.node_test",
+            "test/core.test.ts::local resources keep object identity",
+            "function",
+            (0, 3),
+            Some(r#"test("local resources keep object identity", async () => {"#),
+        );
+        let nested_it = record(
+            "symbol.it",
+            "src/widget.spec.ts::renders",
+            "function",
+            (0, 3),
+            Some(r#"it.each([1, 2])("renders %i", (count) => {"#),
+        );
+        let ordinary = record(
+            "symbol.ordinary",
+            "test/core.test.ts::helper",
+            "function",
+            (0, 3),
+            Some("function helper() {"),
+        );
+        let classification = TestClassification::new(&[], &[]);
+
+        assert!(classification.is_test_entrypoint("test/core.test.ts", &node_test));
+        assert!(classification.is_test_entrypoint("src/widget.spec.ts", &nested_it));
+        assert!(!classification.is_test_entrypoint("test/core.test.ts", &ordinary));
     }
 
     #[test]

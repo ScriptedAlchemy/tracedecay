@@ -170,8 +170,10 @@ pub(super) const HANDWRITTEN_TOOLS: &[HandwrittenTool] = &[
     read(
         "tracedecay_dead_code",
         "Dead Code",
-        "Find symbols with no incoming edges (potentially unreachable code). \
-         Always excludes `main` and `test*` functions. By default also excludes \
+        "Find symbols with no incoming edges and no unresolved call naming them \
+         (potentially unreachable code). Always excludes `main` and tests a \
+         runner invokes: test annotations, runner-discovered test names, and \
+         `test(...)`/`it(...)`/`describe(...)` callbacks. By default also excludes \
          `pub` items (they may be referenced outside the indexed scope), pass \
          `include_public: true` to audit pub items with zero indexed callers, \
          which is what you want for workspace-internal cleanup. Pass `path` to \

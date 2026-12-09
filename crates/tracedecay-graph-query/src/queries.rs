@@ -227,6 +227,24 @@ impl<'a> GraphQueryManager<'a> {
             .map(|edge| edge.to_occurrence.clone())
             .collect::<HashSet<_>>();
         let kind_filter = kinds.iter().map(NodeKind::as_str).collect::<HashSet<_>>();
+        // A call the seal could not bind to a target (an untyped receiver, a
+        // call through an interface) may still reach a symbol it names. No
+        // incoming edge is proof of death only when no such call exists.
+        let unresolved_reached = {
+            let candidates = symbols
+                .iter()
+                .filter(|symbol| {
+                    !live_targets.contains(&symbol.occurrence)
+                        && symbol.metadata.as_ref().is_some_and(|metadata| {
+                            kind_filter.is_empty() || kind_filter.contains(metadata.kind.as_str())
+                        })
+                })
+                .map(|symbol| symbol.occurrence.clone())
+                .collect::<Vec<_>>();
+            self.reader
+                .targets_with_unresolved_callers(&candidates, Arc::clone(&self.cancellation))
+                .map_err(GraphQueryError::from)?
+        };
         let mut dead = symbols
             .into_iter()
             .filter(|symbol| {
@@ -239,6 +257,7 @@ impl<'a> GraphQueryManager<'a> {
                     && metadata.simple_name != "main"
                     && !classification.is_test_entrypoint(path, metadata)
                     && !live_targets.contains(&symbol.occurrence)
+                    && !unresolved_reached.contains(&symbol.occurrence)
             })
             .collect::<Vec<_>>();
         dead.sort_by(|left, right| {
