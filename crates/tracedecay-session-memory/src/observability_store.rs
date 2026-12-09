@@ -4,14 +4,12 @@ use std::future::Future;
 use std::pin::Pin;
 
 use tracedecay_contracts::{
-    ApplicationContractError, ExecutionTopologyRollupFragmentPageV1,
-    ExecutionTopologyRollupFragmentQueryV1, ExecutionTopologyRollupQueryPort, ObservabilityFuture,
-    ObservabilityPageV1, ObservabilityQueryPort, ObservabilityQueryV1, ObservabilityRecordPort,
+    ApplicationContractError, ObservabilityFuture, ObservabilityPageV1, ObservabilityQueryPort,
+    ObservabilityQueryV1, ObservabilityRecordPort,
 };
 use tracedecay_domain::{CoverageStateV1, ObservabilityEnvelopeV1};
 use tracedecay_global_db::{
-    AnalyticsEventInsert, AnalyticsEventQuery, ObservabilityRollupFragmentQueryV1,
-    RegisteredGlobalDb, merge_coverage,
+    AnalyticsEventInsert, AnalyticsEventQuery, RegisteredGlobalDb, merge_coverage,
 };
 
 /// Hard cap on eligible envelopes served per observability query.
@@ -311,42 +309,6 @@ impl ObservabilityQueryPort for RegisteredObservabilityPortV1<'_> {
                 ),
                 coverage,
                 next_watermark,
-            })
-        })
-    }
-}
-
-impl ExecutionTopologyRollupQueryPort for RegisteredObservabilityPortV1<'_> {
-    fn query_rollup_fragments<'a>(
-        &'a self,
-        query: ExecutionTopologyRollupFragmentQueryV1,
-    ) -> ObservabilityFuture<'a, ExecutionTopologyRollupFragmentPageV1> {
-        Box::pin(async move {
-            const MICROS_PER_SECOND: i64 = 1_000_000;
-            if query.horizon.since_micros.rem_euclid(MICROS_PER_SECOND) != 0
-                || query.horizon.until_micros.rem_euclid(MICROS_PER_SECOND) != 0
-            {
-                return Err(ApplicationContractError::InvalidRange {
-                    field: "execution_topology_rollup.horizon",
-                });
-            }
-            let page = self
-                .db
-                .query_observability_rollup_fragments(&ObservabilityRollupFragmentQueryV1 {
-                    authorized_scope_ref: query.authorized_scope_ref,
-                    since_day_start_seconds: query.horizon.since_micros / MICROS_PER_SECOND,
-                    until_day_start_seconds: query.horizon.until_micros / MICROS_PER_SECOND,
-                })
-                .await
-                .map_err(ApplicationContractError::Domain)?;
-            Ok(ExecutionTopologyRollupFragmentPageV1 {
-                horizon: query.horizon,
-                coverage: page.coverage,
-                fragment_documents: page
-                    .fragments
-                    .into_iter()
-                    .map(|fragment| fragment.fragment_json)
-                    .collect(),
             })
         })
     }

@@ -125,7 +125,6 @@ mod configuration_registrars_tests;
 mod dispatch_tests;
 mod feedback_tests;
 mod git_tests;
-mod handoff_tests;
 mod hook_orchestration_tests;
 mod invocation_observability_tests;
 mod lsp_lease_tests;
@@ -133,10 +132,6 @@ mod lsp_tests;
 mod project_admission_tests;
 mod project_lifecycle_tests;
 mod source_edit_tests;
-mod work_routing_fixtures;
-mod work_tests;
-
-pub(super) use work_tests::RegisteredWorkFixture;
 
 #[tokio::test]
 async fn independent_daemon_compositions_have_separate_managed_test_frontiers() {

@@ -1533,8 +1533,9 @@ impl ProjectOpenInputs<'_> {
                 Some(session_db.clone()),
             )
             .await?;
-        let (delivery_settlement_authority, delivery_settlement_recorder) =
-            project_delivery_settlement_ports(self.invocation, self.canonical_project_path).await?;
+        let delivery_settlement_authority =
+            project_delivery_settlement_authority(self.invocation, self.canonical_project_path)
+                .await?;
         let full_context = core
             .publish_route_ports(
                 crate::mcp::server::McpServerConstructionContext::daemon_owned(
@@ -1560,7 +1561,6 @@ impl ProjectOpenInputs<'_> {
                             self.store_administration.clone(),
                         ),
                         delivery_settlement_authority,
-                        delivery_settlement_recorder,
                     },
                 ),
                 cg,
@@ -2326,17 +2326,13 @@ fn register_route_store_telemetry(
     }
 }
 
-/// Read this project's mounted delivery settlement ports. Both are required:
-/// the full server refuses to publish without a settlement authority and a
-/// recorder, so an unmounted port fails the upgrade instead of degrading.
-async fn project_delivery_settlement_ports(
+/// Read this project's mounted delivery settlement authority. The full server
+/// refuses to publish without it.
+async fn project_delivery_settlement_authority(
     invocation: &DaemonInvocationState,
     canonical_project_path: &Path,
-) -> Result<(
-    Arc<tracedecay_application::observability::DeliverySettlementAuthorityV1>,
-    Arc<tracedecay_application::observability::BoundedDeliverySettlementRecorderV1>,
-)> {
-    let authority = invocation
+) -> Result<Arc<tracedecay_application::observability::DeliverySettlementAuthorityV1>> {
+    invocation
         .service
         .delivery_settlement_authority(Some(canonical_project_path))
         .await
@@ -2345,15 +2341,7 @@ async fn project_delivery_settlement_ports(
         })?
         .ok_or_else(|| TraceDecayError::Config {
             message: "delivery settlement authority is not mounted".to_owned(),
-        })?;
-    let recorder = invocation
-        .service
-        .delivery_settlement_recorder(Some(canonical_project_path))
-        .await
-        .ok_or_else(|| TraceDecayError::Config {
-            message: "delivery settlement recorder is not mounted".to_owned(),
-        })?;
-    Ok((authority, recorder))
+        })
 }
 
 /// Put the published core back in front of a failed full upgrade. Returns

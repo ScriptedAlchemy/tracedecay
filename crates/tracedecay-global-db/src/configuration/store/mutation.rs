@@ -24,11 +24,11 @@ use super::{
     ConfigurationRegistry, ConfigurationRevisionId, ConfigurationRevisionRecordV1,
     ConfigurationSettlementAuthorityV1, ConfigurationSnapshotV1, ConfigurationStoreError,
     ConfigurationStoreResult, ConfigurationValueV1, DirectConfigurationMutation, Executor,
-    ManifestDigest, ProtectedChange, ProtectedChangePlan, ProtectedChangeSnapshotError,
-    QueryExecutor, RedactedConfigurationChangeV1, Row, SOURCE_BINDINGS_SETTING_KEY,
-    ScopeControlOperationV1, ScopeRevalidationEvidenceV1, SettingKey, UtcMicros,
-    WORK_TOPOLOGY_POLICY_SETTING_KEY, canonical_sha256, invalid_store_data, params,
-    registry_default_candidate, unavailable_store,
+    GIT_REVIEW_POLICY_SETTING_KEY, ManifestDigest, ProtectedChange, ProtectedChangePlan,
+    ProtectedChangeSnapshotError, QueryExecutor, RedactedConfigurationChangeV1, Row,
+    SOURCE_BINDINGS_SETTING_KEY, ScopeControlOperationV1, ScopeRevalidationEvidenceV1, SettingKey,
+    UtcMicros, canonical_sha256, invalid_store_data, params, registry_default_candidate,
+    unavailable_store,
 };
 use tracedecay_rusqlite_runtime::repository::{
     CONFIGURATION_ACTIVATION_DESIRED_RECORDED, INSERT_CONFIGURATION_MUTATION_RECEIPT_SQL,
@@ -509,7 +509,7 @@ pub(super) fn validate_direct_control_mutation(
             if [
                 SOURCE_BINDINGS_SETTING_KEY,
                 ACCESS_RULES_SETTING_KEY,
-                WORK_TOPOLOGY_POLICY_SETTING_KEY,
+                GIT_REVIEW_POLICY_SETTING_KEY,
             ]
             .contains(&key.as_str())
             {
@@ -521,7 +521,7 @@ pub(super) fn validate_direct_control_mutation(
             if [
                 SOURCE_BINDINGS_SETTING_KEY,
                 ACCESS_RULES_SETTING_KEY,
-                WORK_TOPOLOGY_POLICY_SETTING_KEY,
+                GIT_REVIEW_POLICY_SETTING_KEY,
             ]
             .contains(&key.as_str())
             {

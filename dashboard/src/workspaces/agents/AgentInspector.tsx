@@ -4,18 +4,14 @@ import { EvidenceGrade } from '../../ui/EvidenceGrade.tsx';
 import { StateChip } from '../../ui/StateChip.tsx';
 import { cn } from '../../ui/cn';
 import { SessionPivots } from '../sessions/SessionPivots.tsx';
-import { formatMicrosUtc, formatStamp } from '../../ui/format.ts';
+import { formatStamp } from '../../ui/format.ts';
 import {
   incomingDelegation,
   outgoingDelegations,
   sessionHooks,
   type InspectorSubject,
-  type SubjectMode,
 } from './agentInspector.ts';
 import type { DelegationTopologyModel } from './delegationTopology.ts';
-import type { AttemptFailureReading } from './failure.ts';
-import type { AgentHandoffReading } from './handoff.ts';
-import { handoffTargetLabel, type HandoffTokenReading } from './handoffTokens.ts';
 import {
   PartialMark,
   coverageLabel,
@@ -26,17 +22,14 @@ import {
 import { subagentElapsedSeconds } from './subagentTree.ts';
 
 /**
- * The Agents inspector: one session (or one bundle) read across every
- * authority the page holds, each section labelled with the authority it comes
- * from and the grade of what it can say.
+ * The Agents inspector: one session (or one bundle) read across the
+ * authorities the page holds, each section labelled with the authority it
+ * comes from and the grade of what it can say.
  *
- * The sections are independent on purpose. The session store, the grant
- * store, the work-product graph and the analytics fold are four reads with
- * four states, and a reader looking at a session needs to see which of them
- * answered. Where an authority cannot be joined to a session at all, Work
- * handoffs are recorded against actor principals, attempts against tasks and
- * runs, the section says so as a typed gap rather than showing an empty list
- * that reads as "nothing happened".
+ * The sections are independent on purpose. The session store, the provider
+ * usage fold and the analytics diagnostics tape are separate reads with
+ * separate states, and a reader looking at a session needs to see which of
+ * them answered.
  */
 
 /** The analytics diagnostics read, reduced to what the inspector joins on. */
@@ -54,9 +47,6 @@ export function AgentInspector({
   subject,
   model,
   source,
-  tokens,
-  handoffs,
-  failures,
   diagnostics,
   onClearSelection,
   onToggleExpanded,
@@ -65,11 +55,6 @@ export function AgentInspector({
   model: DelegationTopologyModel;
   /** The subagent tree's own `source`. */
   source: string;
-  /** The token frontier for the subject's session, or `null` when this
-   * subject is only being inspected and no read was requested for it. */
-  tokens: HandoffTokenReading | null;
-  handoffs: AgentHandoffReading;
-  failures: AttemptFailureReading;
   diagnostics: DiagnosticsForInspector;
   onClearSelection: () => void;
   onToggleExpanded: (id: string) => void;
@@ -80,8 +65,8 @@ export function AgentInspector({
         <h2 className="td-title">Inspector</h2>
         <p className="text-2xs leading-relaxed text-text-muted">{subject.detail}</p>
         <p className="text-3xs leading-relaxed text-text-muted">
-          Hover or focus inspects and changes nothing. Click or Enter selects; a selection is
-          the only act that reads a session's token frontier. Escape clears inspection.
+          Hover or focus inspects and changes nothing. Click or Enter selects; Escape clears
+          inspection.
         </p>
       </div>
     );
@@ -289,67 +274,14 @@ export function AgentInspector({
 
       <ProviderUsage node={node} coverage={model.usageCoverage} />
 
-      <TokenFrontier tokens={tokens} mode={mode} />
-
-      <Section
-        legend="Work handoffs"
-        grade={<EvidenceGrade grade="UNAVAILABLE" source="WORK GRAPH" />}
-      >
-        {handoffs.state === 'pending' ? (
-          <StateChip kind="loading" detail="reading the work-product graph" />
-        ) : handoffs.state === 'refused' ? (
-          <StateChip kind={handoffs.chip} detail={handoffs.detail} />
-        ) : handoffs.state === 'absent' ? (
-          <StateChip kind="complete_zero_findings" detail="no Work graph yet" />
-        ) : (
-          <StateChip
-            kind={handoffs.handoffs.length === 0 ? 'complete_zero_findings' : 'ready'}
-            detail={`${handoffs.handoffs.length} ${handoffs.handoffs.length === 1 ? 'handoff' : 'handoffs'} on graph version ${handoffs.graphVersion}`}
-          />
-        )}
-        <p className="text-3xs leading-relaxed text-text-muted" data-agent-inspector-join="handoffs">
-          Handoffs on the graph name actor principals, not sessions, so none can be attributed
-          to this session by identity. The frontier ledger below the field lists them all.
-        </p>
-      </Section>
-
-      <Section legend="Failure context" grade={<EvidenceGrade grade="UNAVAILABLE" source="RUNTIME" />}>
-        {failures.state === 'pending' ? (
-          <StateChip kind="loading" detail="reading runtime attempts" />
-        ) : failures.state === 'refused' ? (
-          <StateChip kind={failures.chip} detail={failures.detail} />
-        ) : failures.state === 'absent' ? (
-          <StateChip kind="complete_zero_findings" detail="no Work graph yet" />
-        ) : failures.coverage === 'unavailable' ? (
-          <StateChip kind="unavailable" detail="the daemon could observe no attempt" />
-        ) : (
-          <StateChip
-            kind={
-              failures.coverage === 'partial'
-                ? 'partial'
-                : failures.failures.length === 0
-                  ? 'complete_zero_findings'
-                  : 'ready'
-            }
-            detail={`${failures.failures.length} unclean of ${failures.attempts} attempts`}
-          />
-        )}
-        <p className="text-3xs leading-relaxed text-text-muted" data-agent-inspector-join="attempts">
-          Attempts carry task and run identities, not a session id, so no failure can be pinned
-          to this session by identity.
-        </p>
-      </Section>
-
       <RecentHooks diagnostics={diagnostics} sessionId={node.session_id} />
     </div>
   );
 }
 
-/** The grant store's per-session frontier, as the page read it, or the
- * reason it did not. */
 /** Provider-reported usage for this session, split by counter. An absent
- * row reads against the tree's coverage: none recorded, possibly unread, or a
- * read that did not answer at all. */
+ * row reads against the tree's coverage: none recorded, possibly unread, or
+ * a read that did not answer at all. */
 function ProviderUsage({ node, coverage }: { node: AnalyticsSubagentNodeV1; coverage: UsageCoverage }) {
   const usage = sessionUsage(node);
   if (usage.state === 'absent') {
@@ -384,107 +316,6 @@ function ProviderUsage({ node, coverage }: { node: AnalyticsSubagentNodeV1; cove
       ) : null}
     </Section>
   );
-}
-
-function TokenFrontier({
-  tokens,
-  mode,
-}: {
-  tokens: HandoffTokenReading | null;
-  mode: SubjectMode;
-}) {
-  if (tokens === null) {
-    return (
-      <Section legend="Token frontier" grade={<EvidenceGrade grade="UNAVAILABLE" source="GRANT STORE" />}>
-        <p className="text-2xs leading-relaxed text-text-muted" data-agent-inspector-tokens="not-requested">
-          Not requested for this session. {mode === 'inspecting' ? 'Hover inspects only, ' : ''}
-          select it (click or Enter) to read which handoff tokens are outstanding, lapsed or
-          redeemed.
-        </p>
-      </Section>
-    );
-  }
-  switch (tokens.state) {
-    case 'pending':
-      return (
-        <Section legend="Token frontier">
-          <StateChip kind="loading" detail="reading the token frontier" />
-        </Section>
-      );
-    case 'unasked':
-      return (
-        <Section legend="Token frontier" grade={<EvidenceGrade grade="UNAVAILABLE" source="GRANT STORE" />}>
-          <p className="text-2xs leading-relaxed text-text-muted" data-agent-inspector-tokens="unasked">
-            {tokens.detail}
-          </p>
-        </Section>
-      );
-    case 'refused':
-      return (
-        <Section legend="Token frontier" grade={<EvidenceGrade grade="UNAVAILABLE" source="GRANT STORE" />}>
-          <div className="flex flex-col gap-1" data-agent-inspector-tokens="refused">
-            <StateChip kind={tokens.chip} detail="token frontier" />
-            <p className="text-3xs leading-relaxed text-text-muted">{tokens.detail}</p>
-          </div>
-        </Section>
-      );
-    case 'read': {
-      const total = tokens.outstanding.length + tokens.lapsed.length + tokens.redeemed.length;
-      const rows = [...tokens.outstanding, ...tokens.lapsed, ...tokens.redeemed].slice(0, 6);
-      return (
-        <Section legend="Token frontier" grade={<EvidenceGrade grade="EXACT" source="GRANT STORE" />}>
-          <div className="flex flex-col gap-1.5" data-agent-inspector-tokens={total}>
-            <Facts
-              rows={[
-                ['outstanding', tokens.outstanding.length.toLocaleString()],
-                ['lapsed', tokens.lapsed.length.toLocaleString()],
-                ['redeemed', tokens.redeemed.length.toLocaleString()],
-                ['observed', formatMicrosUtc(tokens.observedAtMicros)],
-              ]}
-            />
-            {total === 0 ? (
-              <p className="text-3xs leading-relaxed text-text-muted">
-                No token addressed to this reader in this session. The route is recipient-scoped,
-                so this is not evidence that no token exists.
-              </p>
-            ) : (
-              <ul className="flex flex-col">
-                {rows.map((token) => (
-                  <li
-                    key={token.token_digest}
-                    className="flex min-w-0 flex-col border-b border-edge-subtle py-1 last:border-b-0"
-                    data-agent-inspector-token-state={token.state}
-                  >
-                    <span className="flex items-baseline gap-2">
-                      <span className="min-w-0 flex-1 truncate text-2xs text-text-primary">
-                        {handoffTargetLabel(token)}
-                      </span>
-                      <span className="td-legend shrink-0">{token.state}</span>
-                    </span>
-                    <span className="td-value truncate text-3xs text-text-muted">
-                      issued {formatMicrosUtc(token.issued_at)} · expires {formatMicrosUtc(token.expires_at)}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
-            {total > rows.length ? (
-              <p className="text-3xs text-text-muted">
-                {total - rows.length} more in the handoff-token ledger below the field.
-              </p>
-            ) : null}
-            {tokens.truncated ? (
-              <p className="text-3xs text-state-partial">the frontier was truncated by the daemon</p>
-            ) : null}
-          </div>
-        </Section>
-      );
-    }
-    default: {
-      const unhandled: never = tokens;
-      return unhandled;
-    }
-  }
 }
 
 /** Recent hooks joined to the session by exact id, a bounded tape, not a
@@ -525,7 +356,7 @@ function RecentHooks({
         <Section legend="Recent hooks" grade={<EvidenceGrade grade="EXACT" source="OBSERVED" />}>
           <div className="flex flex-col gap-1" data-agent-inspector-hooks={joined.matched.length}>
             {joined.matched.length === 0 ? (
-              <p className="text-3xs leading-relaxed text-text-muted">
+              <p className="text-2xs leading-relaxed text-text-muted">
                 None of the {joined.served} served recent hooks names this session. The tape is
                 the latest {joined.served} only{joined.truncated ? ', from a truncated window' : ''};
                 it is not this session's history.

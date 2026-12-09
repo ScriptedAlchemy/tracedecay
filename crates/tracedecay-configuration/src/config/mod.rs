@@ -6,10 +6,9 @@
 //! spelling so call sites share one import path.
 
 pub mod analyzer;
+pub mod git_review;
 pub mod model;
 pub mod scope_control;
-pub mod topology;
-pub mod work_executable_binding;
 
 pub use tracedecay_global_db::configuration::{registry, resolver};
 

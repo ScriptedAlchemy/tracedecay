@@ -1,11 +1,9 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{UtcMicros, WorkAttemptIdentityV1};
+use crate::UtcMicros;
 
-use super::{
-    CoverageStateV1, DeliveryEventClassV1, DeliverySurfaceFamilyV1, WorkDeliveryFanoutObservedV1,
-};
+use super::{CoverageStateV1, DeliveryEventClassV1, DeliveryFanout, DeliverySurfaceFamilyV1};
 
 /// Maximum number of independently settled recipients for one owner event and
 /// surface. Fan-out beyond this bound must be split by the owner rather than
@@ -34,10 +32,6 @@ pub struct DeliverySettlementAttemptV1 {
     pub owner_event_id: String,
     pub event_class: DeliveryEventClassV1,
     pub channel: DeliveryChannelIdentityV1,
-    /// Exact optional Work source for this fan-out. A transport must supply
-    /// this only when it received the typed attempt identity from the Work
-    /// authority; owner-event text is never parsed into a Work binding.
-    pub work_attempt: Option<WorkAttemptIdentityV1>,
     /// Exact eligible-recipient denominator for this owner event and surface.
     pub eligible: u16,
     pub valid_at: UtcMicros,
@@ -106,10 +100,6 @@ pub struct DeliverySettlementCensusV1 {
     pub owner_event_id: String,
     pub event_class: DeliveryEventClassV1,
     pub surface: DeliverySurfaceFamilyV1,
-    /// The same immutable Work binding recorded for the fan-out identity.
-    /// `None` means this delivery owner did not receive a typed Work attempt,
-    /// not that no Work delivery occurred.
-    pub work_attempt: Option<WorkAttemptIdentityV1>,
     pub eligible: u16,
     pub attempted: u16,
     pub delivered: u16,
@@ -152,8 +142,8 @@ impl DeliverySettlementCensusV1 {
         Ok(())
     }
 
-    pub fn as_fanout_observation(&self) -> WorkDeliveryFanoutObservedV1 {
-        WorkDeliveryFanoutObservedV1 {
+    pub fn as_fanout_observation(&self) -> DeliveryFanout {
+        DeliveryFanout {
             event_class: self.event_class,
             surface: self.surface,
             eligible: self.eligible,

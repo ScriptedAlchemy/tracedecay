@@ -474,8 +474,6 @@ pub struct McpServer {
     operation_events: tracedecay_application::operation_stream::OperationEventAuthority,
     delivery_settlement_authority:
         Option<Arc<tracedecay_application::observability::DeliverySettlementAuthorityV1>>,
-    pub(crate) delivery_settlement_recorder:
-        Option<Arc<tracedecay_application::observability::BoundedDeliverySettlementRecorderV1>>,
     /// Daemon-owned route liveness. A failed post-open health check revokes
     /// every tool on retained transports before cache retirement can await.
     project_server_live: Option<Arc<AtomicBool>>,
@@ -508,30 +506,16 @@ impl MountedProjectApplicationRetrievalV1 {
         // *registered* under, and the two diverge on every ordinary branch
         // switch. Demanding they match made project open degrade its full
         // upgrade on any checkout serving a branch other than the registered
-        // one, which silently disabled work evidence and every automation
+        // one, which silently disabled session retrieval and every automation
         // task behind the retained runtime registration.
         if !mounted_scope.identifies_same_checkout(expected_scope) {
             return Err(TraceDecayError::Config {
-                message: "Work evidence retrieval scope does not match the mounted project session authority"
-                    .to_owned(),
+                message:
+                    "session retrieval scope does not match the mounted project session authority"
+                        .to_owned(),
             });
         }
         Ok(Arc::clone(&self.service))
-    }
-
-    fn work_evidence_retrieval(
-        &self,
-        expected_scope: &tracedecay_contracts::ResolvedScope,
-        federated_authority: Arc<
-            dyn tracedecay_application::work::WorkFederatedQueryAuthorityPortV1,
-        >,
-    ) -> Result<tracedecay_application::work::WorkTaskSessionEvidenceRetrievalV1> {
-        Ok(
-            tracedecay_application::work::WorkTaskSessionEvidenceRetrievalV1::new(
-                self.retrieval_for_scope(expected_scope)?,
-            )
-            .with_federated_authority(federated_authority),
-        )
     }
 }
 
@@ -797,7 +781,6 @@ impl McpServer {
             application_invocation_executor,
             daemon_invocation_service,
             delivery_settlement_authority,
-            delivery_settlement_recorder,
             project_server_live,
             #[cfg(any(test, feature = "test-transport"))]
             host_admission_test_runtime,
@@ -1036,7 +1019,6 @@ impl McpServer {
             daemon_invocation_service,
             operation_events,
             delivery_settlement_authority,
-            delivery_settlement_recorder,
             project_server_live,
             project_server_lifecycle: ProjectServerResponseLifecycle::default(),
             dispatch_authority: RetainedDispatchAuthority::new(dispatch_server.clone()),
@@ -1203,25 +1185,6 @@ impl McpServer {
     #[doc(hidden)]
     pub fn has_project_application_retrieval_for_test(&self) -> bool {
         self.project_application_retrieval.is_some()
-    }
-
-    #[tracing::instrument(name = "mcp.server.mount_work_evidence", level = "trace", skip_all)]
-    pub(crate) fn work_evidence_retrieval(
-        &self,
-        expected_scope: &tracedecay_contracts::ResolvedScope,
-        federated_authority: Arc<
-            dyn tracedecay_application::work::WorkFederatedQueryAuthorityPortV1,
-        >,
-    ) -> Result<tracedecay_application::work::WorkTaskSessionEvidenceRetrievalV1> {
-        match self.project_application_retrieval.as_ref() {
-            Some(mounted) => mounted.work_evidence_retrieval(expected_scope, federated_authority),
-            None => Ok(
-                tracedecay_application::work::WorkTaskSessionEvidenceRetrievalV1::new(
-                    self.project_session_retrieval_for_scope(expected_scope)?,
-                )
-                .with_federated_authority(federated_authority),
-            ),
-        }
     }
 
     pub(crate) fn project_session_application_retrieval_service(
@@ -1401,10 +1364,6 @@ fn json_rpc_request_id_string(id: &Value) -> Option<String> {
 
 #[cfg(test)]
 mod cancel_candidate_journey;
-
-#[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
-mod work_evidence_mount_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

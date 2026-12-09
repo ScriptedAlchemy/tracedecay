@@ -26,7 +26,6 @@ pub struct DashboardApplicationRouters {
     pub http: Router,
     pub configuration: Router,
     pub feedback: Router,
-    pub work: Router,
 }
 
 pub type DashboardConfigurationApplyFuture<'a> = Pin<

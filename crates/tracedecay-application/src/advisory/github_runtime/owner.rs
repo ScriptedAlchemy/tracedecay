@@ -22,8 +22,7 @@ use crate::advisory::{
     GitHubReadOnlyDescriptorSetV1, GitHubRestDescriptorV1,
 };
 use crate::observability::{
-    BoundedObservabilityProducerV1, GitHubStackCapabilityObservationResultV1,
-    GitHubStackDriftObservationResultV1, GitHubStackProbeOwnerV1, record_github_stack_capability,
+    BoundedObservabilityProducerV1, GitHubStackDriftObservationResultV1, GitHubStackProbeOwnerV1,
     record_github_stack_drifts,
 };
 use crate::observability::{
@@ -38,10 +37,10 @@ use tracedecay_global_db::RegisteredGlobalDbLeaseV1;
 use tracedecay_runtime_core::db::Database;
 use tracedecay_runtime_core::native_runtime;
 
-/// Canonical Observatory mount for the coordinator observations this owner
-/// produces. Absent when the composition root could not mount the probe
-/// owner, producer, and observation database; refresh then keeps producing
-/// product anchors without canonical capability/drift receipts.
+/// Canonical Observatory mount for the coordinator drift intervals this owner
+/// produces. Absent when the composition root could not mount the probe owner,
+/// producer, and observation database; refresh then keeps producing product
+/// anchors without canonical drift receipts.
 #[derive(Clone)]
 pub struct GitHubStackObservabilityV1 {
     pub probe_owner: GitHubStackProbeOwnerV1,
@@ -50,28 +49,14 @@ pub struct GitHubStackObservabilityV1 {
 }
 
 impl GitHubStackObservabilityV1 {
-    /// Offers one validated coordinator observation as a capability receipt
-    /// plus one receipt per exact drift interval. Telemetry refusal is
-    /// logged, never propagated to the refresh product path.
+    /// Offers one validated coordinator observation's exact drift intervals.
+    /// Telemetry refusal is logged, never propagated to the refresh product
+    /// path.
     pub fn record(
         &self,
         source_binding: &GitHubStackProviderSourceBindingV1,
         observation: &GitHubStackObservationV1,
     ) {
-        let capability = record_github_stack_capability(
-            self.observation_db.as_ref(),
-            Some(self.producer.as_ref()),
-            &self.probe_owner,
-            source_binding,
-            observation,
-        );
-        if capability != GitHubStackCapabilityObservationResultV1::Enqueued {
-            tracing::warn!(
-                event = "github_stack_capability_observation_refused",
-                outcome = ?capability,
-                "GitHub stack capability receipt did not enter the canonical producer"
-            );
-        }
         match record_github_stack_drifts(
             self.observation_db.as_ref(),
             Some(self.producer.as_ref()),
@@ -521,9 +506,9 @@ mod tests {
         GitHubReviewCurrentBranchRemapV1, GitHubReviewImmutableAnchorV1,
     };
     use tracedecay_domain::{
-        CommitId, GitHubStackCapabilityStateV1, GitTopologyAnchorTargetV1, IntervalStateV1,
-        ObservabilityPayloadV1, ProviderId, RefId, RetrievalAnchorRecord, RetrievalAnchorTarget,
-        StackDriftKindV1, UtcMicros, WorkStackDriftObservedV1, safe_work_topology_policy_v1,
+        CommitId, GitHubStackCapabilityStateV1, GitStackDrift, GitTopologyAnchorTargetV1,
+        IntervalStateV1, ObservabilityPayloadV1, ProviderId, RefId, RetrievalAnchorRecord,
+        RetrievalAnchorTarget, StackDriftKindV1, UtcMicros, safe_git_review_policy_v1,
     };
     use tracedecay_global_db::RegisteredGlobalDbOwnerV1;
     use tracedecay_global_db::tests::harness::open_registered_test_database_fixture;
@@ -1079,7 +1064,7 @@ mod tests {
     const MERGE_BASE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const ADVANCED_BASE: &str = "cccccccccccccccccccccccccccccccccccccccc";
     const FURTHER_ADVANCED_BASE: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
-    const DRIFT_EVENT_KIND: &str = "work.stack_drift.observed.v1";
+    const DRIFT_EVENT_KIND: &str = "git.stack_drift.observed.v1";
 
     /// One stack GraphQL response whose single entry is the selected pull
     /// request, so the read binds an exact provider snapshot.
@@ -1271,10 +1256,9 @@ mod tests {
                 stack_observability: Some(GitHubStackObservabilityV1 {
                     probe_owner: GitHubStackProbeOwnerV1::mount(
                         registration.scope().clone(),
-                        safe_work_topology_policy_v1(),
+                        safe_git_review_policy_v1(),
                         "ScriptedAlchemy",
                         "tracedecay",
-                        true,
                     )
                     .unwrap(),
                     producer: Arc::clone(&self.producer),
@@ -1318,7 +1302,7 @@ mod tests {
 
         /// Durable drift receipts the mounted refreshes published, read after
         /// the producer has flushed them.
-        async fn drift_receipts(&mut self) -> Vec<WorkStackDriftObservedV1> {
+        async fn drift_receipts(&mut self) -> Vec<GitStackDrift> {
             self.restart_observability().await;
             RegisteredObservabilityPortV1::new(self.project_database.as_ref())
                 .query(ObservabilityQueryV1 {
@@ -1326,7 +1310,7 @@ mod tests {
                     event_kinds: vec![DRIFT_EVENT_KIND.to_owned()],
                     horizon: ObservabilityHorizonV1 {
                         since_micros: 0,
-                        until_micros: i64::MAX,
+                        until_micros: 2_000_000_000_000_000,
                     },
                     after_watermark: None,
                     limit: 256,
@@ -1336,7 +1320,7 @@ mod tests {
                 .events
                 .into_iter()
                 .map(|envelope| match envelope.payload {
-                    ObservabilityPayloadV1::WorkStackDrift(drift) => drift,
+                    ObservabilityPayloadV1::GitStackDrift(drift) => drift,
                     other => panic!("unexpected payload {other:?}"),
                 })
                 .collect()

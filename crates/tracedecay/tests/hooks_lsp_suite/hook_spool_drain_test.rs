@@ -416,7 +416,6 @@ fn a_receipt_backlog_beyond_one_batch_drains_without_waiting_for_the_sweep() {
                         surface: DeliverySurfaceFamilyV1::Hook,
                         channel_ref: "hook:cursor_desktop:receipt-backlog".to_owned(),
                     },
-                    work_attempt: None,
                     eligible: 1,
                     valid_at: now,
                     attempted_at: now,

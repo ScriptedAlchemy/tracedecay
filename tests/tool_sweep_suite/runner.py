@@ -29,13 +29,10 @@ from journeys import (
     JourneyError,
     LCM_READ_TOOLS,
     NATIVE_LIFECYCLE_EFFECTS,
-    WORKFLOW_LIFECYCLE_EFFECTS,
     api_migration_plan_arguments,
     prepare as prepare_journey,
     prime_fact_read_lifecycle,
     prime_native_admin_lifecycle,
-    prime_work_lifecycle,
-    prime_workflow_lifecycle,
     profile_refresh_selectors,
     validate_fact_read_response,
     validate_lcm_read_response,
@@ -433,99 +430,6 @@ def _run_checked(
     return completed
 
 
-def _seed_work_executable_binding(binary: Path, root: Path, parent: Path) -> None:
-    """Pin the disposable Work provider before the sweep runtime mounts."""
-    provider_command = shutil.which("codex")
-    if provider_command is None:
-        raise SweepError("the authentic Codex Work provider is not installed")
-    provider = Path(provider_command).resolve(strict=True)
-    artifact_digest = "sha256:" + hashlib.sha256(provider.read_bytes()).hexdigest()
-    setup = McpClient(binary, root, parent / "work-provider-setup.log")
-    try:
-        setup.initialize(AUXILIARY_SURFACE_DEADLINE_MS)
-        active = _producer_call(
-            setup,
-            "tracedecay_active_project",
-            {"format": "json"},
-            AUXILIARY_SURFACE_DEADLINE_MS,
-        )
-        project_id = first_value(active, {"project_id"})
-        if not isinstance(project_id, str) or not project_id:
-            raise SweepError("Work provider setup omitted the fixture project id")
-        key = "work.executable_bindings.v1"
-        current = _producer_call(
-            setup,
-            "tracedecay_configuration_get",
-            {"key": key, "format": "json"},
-            AUXILIARY_SURFACE_DEADLINE_MS,
-        )
-        revision = first_value(current, {"revision_id"})
-        if not isinstance(revision, str) or not revision:
-            raise SweepError("Work provider setup omitted the configuration revision")
-        seeded = _producer_call(
-            setup,
-            "tracedecay_configuration_set",
-            {
-                "layer": {"kind": "project", "project_id": project_id},
-                "key": key,
-                "value": {
-                    "kind": "work_executable_bindings",
-                    "value": [
-                        {
-                            "executable": {
-                                "executable_id": "executable.tool-sweep.codex-cli.v1",
-                                "artifact_digest": artifact_digest,
-                            },
-                            "canonical_path": str(provider),
-                            "capabilities": ["codex_cli_exec_json"],
-                            "routes": [
-                                {
-                                    "route_id": "route.tool-sweep.codex-cli.v1",
-                                    "provider_capability_id": "provider.work.codex-cli",
-                                    "model_id": "gpt-5.6-sol",
-                                    "effort": "standard",
-                                    "declared_budget_ceiling": 128000,
-                                    "content_location": "local",
-                                    "correctness": "high",
-                                    "sensitive_data_fitness": "high",
-                                    "latency": "moderate",
-                                    "cost": "moderate",
-                                    "autonomy": "high",
-                                    "evidence_quality": "high",
-                                    "execution": {
-                                        "sandbox": "required",
-                                        "approval": "never",
-                                        "filesystem": "workspace_write",
-                                        "egress": "deny",
-                                        "environment_allowlist": ["CODEX_HOME", "HOME"],
-                                        "credential_references": [],
-                                        "limits": {
-                                            "max_input_tokens": 128000,
-                                            "max_output_tokens": 8192,
-                                            "max_stdout_bytes": 65536,
-                                            "max_stderr_bytes": 65536,
-                                            "max_protocol_bytes": 65536,
-                                            "max_concurrency": 1,
-                                        },
-                                        "maximum_duration_micros": 600000000,
-                                        "fallback": {"kind": "disabled"},
-                                    },
-                                }
-                            ],
-                        }
-                    ],
-                },
-                "expected_revision": revision,
-                "idempotency_key": "configuration.idempotency.tool-sweep.codex-cli.v1",
-                "format": "json",
-            },
-            AUXILIARY_SURFACE_DEADLINE_MS,
-        )
-        if not isinstance(first_value(seeded, {"result_revision_id"}), str):
-            raise SweepError("Work provider setup omitted its committed revision")
-    finally:
-        setup.close()
-
 
 def create_fixture(binary: Path, parent: Path) -> tuple[Path, dict[str, Any]]:
     """Create a disposable project whose values are produced by normal product startup."""
@@ -595,7 +499,6 @@ def create_fixture(binary: Path, parent: Path) -> tuple[Path, dict[str, Any]]:
     _run_checked(
         [str(binary), "init"], cleanup_root, "fixture cleanup tracedecay init", timeout_s=180
     )
-    _seed_work_executable_binding(binary, root, parent)
     session_id = f"tool-sweep-session-{os.getpid()}-{time.monotonic_ns()}"
     _run_checked(
         [str(binary), "hook-codex-session-start"],
@@ -700,42 +603,6 @@ def _producer_call(client: McpClient, tool: str, arguments: dict[str, Any], dead
         raise SweepError(f"{tool} producer failed: {row['problem_code'] or row['note']}")
     if duration_us(response) is None:
         raise SweepError(f"{tool} producer omitted the enabled _meta.duration_us receipt")
-    return response
-
-
-def _mounting_producer_call(
-    client: McpClient,
-    tool: str,
-    arguments: dict[str, Any],
-    deadline_ms: int,
-) -> dict[str, Any]:
-    """Wait through the daemon's typed project-runtime mounting state."""
-    ends_at = time.monotonic() + MOUNT_RETRY_BUDGET_S
-    while True:
-        response, elapsed_ms = client.call_tool(tool, arguments, deadline_ms)
-        row = response_row("tool", tool, response, elapsed_ms, deadline_ms)
-        if row["verdict"] == "PASS":
-            if duration_us(response) is None:
-                raise SweepError(
-                    f"{tool} producer omitted the enabled _meta.duration_us receipt"
-                )
-            return response
-        # Must match tracedecay_contracts::RUNTIME_MOUNTING_REASON_CODE.
-        if (
-            row["problem_code"] != "application.runtime.mounting"
-            or time.monotonic() >= ends_at
-        ):
-            raise SweepError(
-                f"{tool} producer failed: {row['problem_code'] or row['note']}"
-            )
-        time.sleep(MOUNT_RETRY_DELAY_S)
-
-
-def _probe_call(client: McpClient, tool: str, arguments: dict[str, Any], deadline_ms: int) -> dict[str, Any]:
-    """Call a typed diagnostic producer without rewriting its deliberate refusal."""
-    response, _elapsed_ms = client.call_tool(tool, arguments, deadline_ms)
-    if duration_us(response) is None:
-        raise SweepError(f"{tool} diagnostic producer omitted the enabled _meta.duration_us receipt")
     return response
 
 
@@ -1343,9 +1210,9 @@ def prime_fixture_values(
             for value in _objects(settings)
             if isinstance(value.get("key"), str) and value["key"]
         }
-        configuration_key = "work.topology_policy.v1"
+        configuration_key = "git.review_policy.v1"
         if configuration_key not in keys:
-            raise SweepError("configuration list producer omitted work.topology_policy.v1")
+            raise SweepError("configuration list producer omitted git.review_policy.v1")
         fixture["configuration_key"] = configuration_key
 
         scalar_key = "telemetry.timings.v1"
@@ -1641,15 +1508,6 @@ def prime_fixture_values(
                     "LCM expansion did not return the canonical prompt identity and content"
                 )
 
-    with prime_group("work"):
-        prime_work_lifecycle(
-            fixture,
-            lambda tool, arguments, deadline_ms: _mounting_producer_call(
-                client, tool, arguments, deadline_ms
-            ),
-            deadline,
-            effect_target,
-        )
     requires_native = (
         effect_target is None
         or effect_target in NATIVE_LIFECYCLE_EFFECTS
@@ -1674,20 +1532,6 @@ def prime_fixture_values(
         elif "tracedecay_github_stack_signal_expand" in policies:
             raise SweepError(
                 "GitHub stack signal expansion has no native integration producer"
-            )
-
-    with prime_group("workflow"):
-        if "tracedecay_workflow_validate_definition" in policies:
-            prime_workflow_lifecycle(
-                fixture,
-                lambda tool, arguments, deadline_ms: _producer_call(
-                    client, tool, arguments, deadline_ms
-                ),
-                lambda tool, arguments, deadline_ms: _probe_call(
-                    client, tool, arguments, deadline_ms
-                ),
-                deadline,
-                effect_target,
             )
 
     # Native/Scout setup can change the source snapshot. Mint navigation
@@ -1739,16 +1583,16 @@ def prime_fixture_values(
                 not isinstance(revision, str)
                 or not revision
                 or not isinstance(effective_value, dict)
-                or effective_value.get("kind") != "work_topology_policy"
+                or effective_value.get("kind") != "git_review_policy"
                 or "value" not in effective_value
             ):
                 raise SweepError(
-                    "configuration get producer omitted topology value or revision"
+                    "configuration get producer omitted git review policy value or revision"
                 )
             fixture.update(
                 {
                     "configuration_revision": revision,
-                    "configuration_topology_policy": effective_value["value"],
+                    "configuration_git_review_policy": effective_value["value"],
                 }
             )
 
@@ -2024,8 +1868,6 @@ def materialize_tool_arguments(definition: dict[str, Any], fixture: dict[str, An
         return dict(fixture["fact_read_arguments"][name])
     if name == "tracedecay_api_migration_plan":
         return api_migration_plan_arguments(fixture)
-    if isinstance(name, str) and name in fixture.get("workflow_read_arguments", {}):
-        return dict(fixture["workflow_read_arguments"][name])
     if name == "tracedecay_git_preview":
         return git_preview_arguments(fixture)
     if name == "tracedecay_branch_diff":
@@ -2048,14 +1890,14 @@ def materialize_tool_arguments(definition: dict[str, Any], fixture: dict[str, An
     if name == "tracedecay_configuration_get":
         return {"key": fixture["configuration_key"], "format": "json"}
     if name == "tracedecay_configuration_protected_preview":
-        policy = json.loads(json.dumps(fixture["configuration_topology_policy"]))
-        allowed = policy.get("review_topology", {}).get("allowed")
+        policy = json.loads(json.dumps(fixture["configuration_git_review_policy"]))
+        allowed = policy.get("allowed")
         if not isinstance(allowed, list) or len(allowed) < 2:
-            raise SweepError("topology policy has no safely removable review mode")
+            raise SweepError("git review policy has no safely removable review mode")
         allowed.pop()
         return {
             "change": {
-                "kind": "replace_work_topology_policy",
+                "kind": "replace_git_review_policy",
                 "value": policy,
             },
             "expected_revision": fixture["configuration_revision"],
@@ -2100,74 +1942,6 @@ def materialize_tool_arguments(definition: dict[str, Any], fixture: dict[str, An
         return {
             "handle": fixture["session_refresh_handle"],
             **profile_refresh_selectors(fixture),
-        }
-    if name == "tracedecay_work_topology_metrics":
-        return {
-            "horizon": {"since_micros": 0, "until_micros": int(time.time() * 1_000_000)},
-            "max_events": 100,
-        }
-    if name == "tracedecay_work_generate_proposal":
-        return dict(fixture["work_generate_arguments"])
-    if name == "tracedecay_work_attempt_status":
-        return dict(fixture["work_status_arguments"])
-    if name in {
-        "tracedecay_work_list_attempts",
-        "tracedecay_work_execution_history",
-        "tracedecay_work_hydrate_artifacts",
-        "tracedecay_work_topology",
-    }:
-        return {"page_size": 50}
-    if name == "tracedecay_work_views":
-        return {
-            "selection": fixture["work_selection"],
-            "mode": {"mode": "current"},
-            "continuation": None,
-            "observed_at": int(time.time() * 1_000_000),
-        }
-    if name == "tracedecay_work_retrieve_evidence":
-        return {
-            "selection": fixture["work_selection"],
-            "task_id": fixture["work_task_id"],
-            "verified_version": fixture["work_admitted_version"],
-            "temporal": {"kind": "current"},
-            "page_size": 50,
-            "expansion": None,
-            "continuation": None,
-            "observed_at": int(time.time() * 1_000_000),
-        }
-    if name == "tracedecay_work_compare_proposal":
-        return {
-            "selection": fixture["work_selection"],
-            "task_id": fixture["work_task_id"],
-            "old_version": fixture["work_initial_version"],
-            "new_version": fixture["work_admitted_version"],
-            "observed_at": int(time.time() * 1_000_000),
-        }
-    if name == "tracedecay_work_experience":
-        return {
-            "selection": fixture["work_selection"],
-            "task_id": fixture["work_task_id"],
-            "verified_version": fixture["work_current_version"],
-            "evidence_not_before": 0,
-            "expertise_categories": ["testing"],
-            "limit": 10,
-            "observed_at": int(time.time() * 1_000_000),
-        }
-    if name == "tracedecay_work_prepare_graph_mutation":
-        return dict(fixture["work_prepare_create_arguments"])
-    if name == "tracedecay_work_prepare_duplicate_adjudication":
-        return dict(fixture["work_duplicate_arguments"])
-    if name == "tracedecay_work_run_control":
-        return {
-            "task_id": fixture["work_task_id"],
-            "run_id": fixture["work_run_id"],
-        }
-    if name == "tracedecay_work_placement_preflight":
-        return dict(fixture["work_placement_arguments"])
-    if name == "tracedecay_work_placement_status":
-        return {
-            "task_id": fixture["work_task_id"],
-            "run_id": fixture["work_run_id"],
         }
     if name == "tracedecay_github_stack_signal_expand":
         arguments = fixture.get("github_stack_signal_arguments")
@@ -2301,8 +2075,6 @@ def _resolve_ref(schema: dict[str, Any], root: dict[str, Any]) -> dict[str, Any]
 # journey that could not be prepared reports why rather than claiming it was
 # never written.
 EFFECT_JOURNEY_PRIMING_GROUPS: dict[str, str] = {
-    "tracedecay_work_": "work",
-    "tracedecay_workflow_": "workflow",
     "tracedecay_context_scout_": "context_scout",
 }
 

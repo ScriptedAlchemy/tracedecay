@@ -321,24 +321,6 @@ if (typeof sdk.createClient !== "function" ||
   throw new Error("installed package exports are incomplete");
 }
 
-const registerDefinitionDescriptor = sdk.OPERATIONS.find(
-  (operation) => operation.operation === "workflow_register_definition",
-);
-if (!registerDefinitionDescriptor ||
-    registerDefinitionDescriptor.operationId !== "operation.workflow.register_definition" ||
-    registerDefinitionDescriptor.transport.kind !== "http" ||
-    registerDefinitionDescriptor.transport.route !== "/application/workflow/register-definition" ||
-    registerDefinitionDescriptor.transport.method !== "POST" ||
-    registerDefinitionDescriptor.effect !== "administrative" ||
-    registerDefinitionDescriptor.idempotency !== "required" ||
-    registerDefinitionDescriptor.bindingId !== "binding.http.workflow.register_definition" ||
-    registerDefinitionDescriptor.requestSchema.schemaId !== "schema.workflow.register_definition.request" ||
-    registerDefinitionDescriptor.requestSchema.revision !== 1 ||
-    registerDefinitionDescriptor.resultSchema.schemaId !== "schema.workflow.register_definition.result" ||
-    registerDefinitionDescriptor.resultSchema.revision !== 1) {
-  throw new Error("installed package workflow_register_definition descriptor identity drifted");
-}
-
 console.log(JSON.stringify({
   evidence: "package-import",
   root: typeof sdk.createClient,
@@ -350,15 +332,11 @@ const availabilityClient = sdk.createClient({
   projectId: process.env.TRACEDECAY_SDK_PROJECT_ID,
   token: process.env.TRACEDECAY_SDK_TOKEN,
 });
-if (!("workflow_list_definitions" in availabilityClient.operations) ||
-    !("workflow_get_definition" in availabilityClient.operations) ||
-    !("workflow_register_definition" in availabilityClient.operations) ||
-    !("work_views" in availabilityClient.operations) ||
+if (!("application_workflows" in availabilityClient.operations) ||
     !("application_test_results" in availabilityClient.operations) ||
-    "work_snapshot" in availabilityClient.operations ||
-    "work_delta" in availabilityClient.operations ||
-    "work_replan_dependencies" in availabilityClient.operations ||
-    "work_accept_task" in availabilityClient.operations ||
+    Object.keys(availabilityClient.operations).some(
+      (operation) => operation.startsWith("work_") || operation.startsWith("workflow_"),
+    ) ||
     "invoke" in availabilityClient ||
     "requestOperation" in availabilityClient) {
   throw new Error("only schema-authorized operations may be callable");
@@ -374,7 +352,7 @@ for (const mode of ["local", "remote"]) {
   });
   let operationId;
   try {
-    const result = await client.operations.workflow_list_definitions(
+    const result = await client.operations.application_workflows(
       {},
       { page: { size: 1 } },
     );

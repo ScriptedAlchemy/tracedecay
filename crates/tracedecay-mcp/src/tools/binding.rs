@@ -2,9 +2,7 @@
 //!
 //! This table answers both questions the dispatcher and schema layer used to
 //! answer from separate name lists: which dispatch group owns a tool,
-//! and whether it accepts a registered-project selector. Work is intentionally
-//! projected from its executable registry instead, because that registry owns
-//! its complete mounted operation set and lifecycle contracts.
+//! and whether it accepts a registered-project selector.
 //!
 //! Canonical application tools are projected from their executable registry.
 //! Their rows here carry only registered-project selector access, with `group`
@@ -17,20 +15,13 @@ use tracedecay_contracts::RetainedSurfaceOperation;
 use tracedecay_contracts::multi_root::multi_root_capability_manifest;
 use tracedecay_tool_catalog::{
     ApplicationSurfaceOperation, BindingSurface, CancellationContract, CancellationPoint,
-    EffectClass, ExecutableBindingRegistryV1, ExecutableBindingV1, McpDeadlineContractV1,
-    McpDispatchAvailability, McpDispatchCatalogV1, McpDispatchContractInputV1,
-    McpDispatchContractV1, McpDispatchUnavailableReason, McpIdempotencyContract,
-    McpInverseContract, McpInverseUnavailableReason, McpTerminalState,
+    EffectClass, ExecutableBindingV1, McpDeadlineContractV1, McpDispatchAvailability,
+    McpDispatchCatalogV1, McpDispatchContractInputV1, McpDispatchContractV1,
+    McpDispatchUnavailableReason, McpIdempotencyContract, McpInverseContract,
+    McpInverseUnavailableReason, McpTerminalState,
 };
 
-mod work;
-mod workflow;
-
 use crate::handlers::multi_root_operation_for_tool;
-use work::work_executable_binding_for_tool;
-pub use work::work_operation_for_tool;
-use workflow::workflow_executable_binding_for_tool;
-pub use workflow::workflow_operation_for_tool;
 
 /// Tools the daemon serves itself; they carry no application-catalog
 /// contract and never enter the advertised dispatch catalog.
@@ -42,8 +33,6 @@ pub enum McpToolDispatchGroup {
     ApplicationSurface,
     MultiRoot,
     Git,
-    Work,
-    Workflow,
 }
 
 /// Whether a tool's authority depends on the live checked-out branch.
@@ -75,9 +64,6 @@ pub fn tool_branch_sensitivity(tool_name: &str) -> BranchSensitivity {
             | McpToolDispatchGroup::MultiRoot
             | McpToolDispatchGroup::ApplicationSurface,
         ) => BranchSensitivity::Sensitive,
-        Some(McpToolDispatchGroup::Work | McpToolDispatchGroup::Workflow) => {
-            BranchSensitivity::Independent
-        }
         None => {
             if RetainedSurfaceOperation::from_tool_name(tool_name).is_some() {
                 BranchSensitivity::Independent
@@ -459,8 +445,6 @@ pub fn dispatch_group_for_tool(tool_name: &str) -> Option<McpToolDispatchGroup> 
     ApplicationSurfaceOperation::from_tool_name(tool_name)
         .map(|_| McpToolDispatchGroup::ApplicationSurface)
         .or_else(|| binding(tool_name).and_then(|binding| binding.group))
-        .or_else(|| work_operation_for_tool(tool_name).map(|_| McpToolDispatchGroup::Work))
-        .or_else(|| workflow_operation_for_tool(tool_name).map(|_| McpToolDispatchGroup::Workflow))
 }
 
 pub fn tool_accepts_registered_project_selector(tool_name: &str) -> bool {
@@ -512,40 +496,6 @@ pub(super) struct DispatchCatalogBinding {
     pub(super) executable_binding: Option<&'static ExecutableBindingV1>,
 }
 
-pub(super) fn project_family_dispatch(
-    group: McpToolDispatchGroup,
-    registry: &'static ExecutableBindingRegistryV1,
-    operations: impl IntoIterator<Item = (String, String)>,
-    identity: (&'static str, &'static str),
-    missing: (&'static str, &'static str),
-) -> Result<Vec<DispatchCatalogBinding>, super::dispatch::McpDispatchMetadataError> {
-    operations
-        .into_iter()
-        .map(|(name, operation_id)| {
-            let operation_id = tracedecay_tool_catalog::OperationId::new(operation_id)
-                .map_err(|_| dispatch_invalid(identity.0, identity.1))?;
-            let binding = registry
-                .get(&operation_id)
-                .and_then(|availability| availability.binding())
-                .ok_or_else(|| dispatch_invalid(missing.0, missing.1))?;
-            Ok(DispatchCatalogBinding {
-                name,
-                group: Some(group),
-                executable_binding: Some(binding),
-            })
-        })
-        .collect()
-}
-
-fn dispatch_invalid(
-    field: &'static str,
-    reason: &'static str,
-) -> super::dispatch::McpDispatchMetadataError {
-    super::dispatch::McpDispatchMetadataError::CatalogValidation(
-        tracedecay_tool_catalog::CatalogValidationError::InvalidValue { field, reason },
-    )
-}
-
 fn dispatch_catalog_bindings()
 -> Result<Vec<DispatchCatalogBinding>, super::dispatch::McpDispatchMetadataError> {
     let mut bindings = MCP_TOOL_BINDINGS
@@ -589,8 +539,6 @@ fn dispatch_catalog_bindings()
             });
         }
     }
-    bindings.extend(work::dispatch_catalog_bindings()?);
-    bindings.extend(workflow::dispatch_catalog_bindings()?);
     Ok(bindings)
 }
 
@@ -627,16 +575,6 @@ pub fn canonical_tool_dispatch_ceiling(
             capability.deadline().maximum_millis(),
         ));
     }
-    if let Some(binding) = work_executable_binding_for_tool(tool_name)? {
-        return Ok(std::time::Duration::from_millis(
-            binding.deadline().maximum_millis(),
-        ));
-    }
-    if let Some(binding) = workflow_executable_binding_for_tool(tool_name)? {
-        return Ok(std::time::Duration::from_millis(
-            binding.deadline().maximum_millis(),
-        ));
-    }
     Ok(application_capability_for_tool(tool_name)?.map_or_else(
         || super::dispatch_ceiling::tool_dispatch_ceiling(tool_name),
         |capability| std::time::Duration::from_millis(capability.deadline().maximum_millis()),
@@ -645,15 +583,14 @@ pub fn canonical_tool_dispatch_ceiling(
 
 /// Per-tool dispatch predicate answers, resolved once per process.
 ///
-/// The three predicates below run several times per dispatched request
+/// The predicates below run several times per dispatched request
 /// (connection loop, routing, dispatch controls), and each uncached
 /// evaluation linearly scans the application catalog
 /// (`application_capability_for_tool`). Their inputs, the static binding
-/// table, the application-surface catalog, and the Work/Workflow executable
-/// registries, are process-stable, so the answers are precomputed for every
-/// cataloged name. The dispatch-contract cancellation/effect metadata is not
-/// a substitute: it folds in workflow bindings and per-capability contracts
-/// that deliberately diverge from these predicates.
+/// table and application-surface catalog, are process-stable, so the answers
+/// are precomputed for every cataloged name. The dispatch-contract
+/// cancellation/effect metadata is not a substitute: it folds in per-capability
+/// contracts that deliberately diverge from these predicates.
 #[derive(Clone, Copy)]
 struct ToolDispatchPredicateFlags {
     source_edit_effect: bool,
@@ -712,24 +649,15 @@ pub fn tool_supports_live_cancellation(tool_name: &str) -> bool {
 }
 
 fn compute_tool_supports_live_cancellation(tool_name: &str) -> bool {
-    work_executable_binding_for_tool(tool_name)
+    application_capability_for_tool(tool_name)
         .ok()
         .flatten()
-        .is_some_and(|binding| {
+        .is_some_and(|capability| {
             matches!(
-                binding.cancellation(),
+                capability.cancellation(),
                 CancellationContract::Cooperative { .. }
             )
         })
-        || application_capability_for_tool(tool_name)
-            .ok()
-            .flatten()
-            .is_some_and(|capability| {
-                matches!(
-                    capability.cancellation(),
-                    CancellationContract::Cooperative { .. }
-                )
-            })
         || multi_root_operation_for_tool(tool_name).is_some()
         || compute_tool_dispatches_source_edit_effect(tool_name)
         || tool_name == "tracedecay_search"
@@ -740,20 +668,13 @@ pub fn tool_requires_canonical_effect_settlement(tool_name: &str) -> bool {
 }
 
 fn compute_tool_requires_canonical_effect_settlement(tool_name: &str) -> bool {
-    work_executable_binding_for_tool(tool_name)
+    application_capability_for_tool(tool_name)
         .ok()
         .flatten()
-        .is_some_and(|binding| {
-            binding.effect() != EffectClass::Read
-                && *binding.cancellation() == CancellationContract::NotCancellable
+        .is_some_and(|capability| {
+            capability.effect() != EffectClass::Read
+                && *capability.cancellation() == CancellationContract::NotCancellable
         })
-        || application_capability_for_tool(tool_name)
-            .ok()
-            .flatten()
-            .is_some_and(|capability| {
-                capability.effect() != EffectClass::Read
-                    && *capability.cancellation() == CancellationContract::NotCancellable
-            })
 }
 
 fn verified_effect_journey(tool_name: &str) -> bool {
@@ -791,14 +712,8 @@ fn executable_handler_is_available(
     effect: EffectClass,
     application_capability: Option<&tracedecay_tool_catalog::CapabilityManifestV1>,
 ) -> bool {
-    matches!(
-        group,
-        Some(
-            McpToolDispatchGroup::MultiRoot
-                | McpToolDispatchGroup::Work
-                | McpToolDispatchGroup::Workflow
-        )
-    ) || effect.is_read_only()
+    matches!(group, Some(McpToolDispatchGroup::MultiRoot))
+        || effect.is_read_only()
         || verified_effect_journey(tool_name)
         || matches!(group, Some(McpToolDispatchGroup::ApplicationSurface))
             && application_capability
@@ -1013,14 +928,11 @@ mod tests {
             .map(|entry| entry.name)
             .collect::<Vec<_>>();
         // One tool per binding source: a root binding, a root binding merged
-        // with its application operation, an application-only operation, and
-        // the Work and Workflow families.
+        // with its application operation, and an application-only operation.
         for tool in [
             "tracedecay_search",
             "tracedecay_callers",
             "tracedecay_code_exact_occurrence",
-            "tracedecay_work_create",
-            "tracedecay_workflow_start_run",
         ] {
             assert_eq!(
                 names.iter().filter(|name| *name == tool).count(),
@@ -1162,60 +1074,6 @@ mod tests {
         ("tracedecay_skill_list", BranchSensitivity::Independent),
         ("tracedecay_skill_view", BranchSensitivity::Independent),
         ("tracedecay_hermes_skill_bridge", BranchSensitivity::Independent),
-        // Work: product-graph / attempt lifecycle via the Work daemon owner.
-        // `handle_work` does not take `cg`; MutateGraph writes the Work
-        // product graph, not the code index.
-        ("tracedecay_work_generate_proposal", BranchSensitivity::Independent),
-        ("tracedecay_work_create", BranchSensitivity::Independent),
-        ("tracedecay_work_review_proposal", BranchSensitivity::Independent),
-        ("tracedecay_work_accept_proposal", BranchSensitivity::Independent),
-        ("tracedecay_work_admit_execution", BranchSensitivity::Independent),
-        ("tracedecay_work_start_attempt", BranchSensitivity::Independent),
-        ("tracedecay_work_synthesize", BranchSensitivity::Independent),
-        ("tracedecay_work_attempt_status", BranchSensitivity::Independent),
-        ("tracedecay_work_cancel_attempt", BranchSensitivity::Independent),
-        ("tracedecay_work_resume_attempts", BranchSensitivity::Independent),
-        ("tracedecay_work_retry_attempt", BranchSensitivity::Independent),
-        ("tracedecay_work_list_attempts", BranchSensitivity::Independent),
-        ("tracedecay_work_execution_history", BranchSensitivity::Independent),
-        ("tracedecay_work_hydrate_artifacts", BranchSensitivity::Independent),
-        ("tracedecay_work_retrieve_evidence", BranchSensitivity::Independent),
-        ("tracedecay_work_views", BranchSensitivity::Independent),
-        ("tracedecay_work_experience", BranchSensitivity::Independent),
-        ("tracedecay_work_compare_proposal", BranchSensitivity::Independent),
-        ("tracedecay_work_prepare_graph_mutation", BranchSensitivity::Independent),
-        ("tracedecay_work_mutate_graph", BranchSensitivity::Independent),
-        ("tracedecay_work_topology", BranchSensitivity::Independent),
-        ("tracedecay_work_topology_metrics", BranchSensitivity::Independent),
-        ("tracedecay_work_prepare_duplicate_adjudication", BranchSensitivity::Independent),
-        ("tracedecay_work_adjudicate_duplicate", BranchSensitivity::Independent),
-        ("tracedecay_work_adjudicate_leak", BranchSensitivity::Independent),
-        ("tracedecay_work_pause_run", BranchSensitivity::Independent),
-        ("tracedecay_work_resume_run", BranchSensitivity::Independent),
-        ("tracedecay_work_run_control", BranchSensitivity::Independent),
-        ("tracedecay_work_placement_preflight", BranchSensitivity::Independent),
-        ("tracedecay_work_admit_placement", BranchSensitivity::Independent),
-        ("tracedecay_work_placement_status", BranchSensitivity::Independent),
-        ("tracedecay_work_release_placement", BranchSensitivity::Independent),
-        ("tracedecay_work_advance_job", BranchSensitivity::Independent),
-        // Workflow: definition and run lifecycle via the Workflow daemon owner.
-        // `handle_workflow` does not take `cg`.
-        ("tracedecay_workflow_register_definition", BranchSensitivity::Independent),
-        ("tracedecay_workflow_activate_definition", BranchSensitivity::Independent),
-        ("tracedecay_workflow_retire_definition", BranchSensitivity::Independent),
-        ("tracedecay_workflow_reject_definition", BranchSensitivity::Independent),
-        ("tracedecay_workflow_validate_definition", BranchSensitivity::Independent),
-        ("tracedecay_workflow_get_definition", BranchSensitivity::Independent),
-        ("tracedecay_workflow_list_definitions", BranchSensitivity::Independent),
-        ("tracedecay_workflow_definition_history", BranchSensitivity::Independent),
-        ("tracedecay_workflow_diff_definition", BranchSensitivity::Independent),
-        ("tracedecay_workflow_handoff_issue", BranchSensitivity::Independent),
-        ("tracedecay_workflow_handoff_redeem", BranchSensitivity::Independent),
-        ("tracedecay_workflow_start_run", BranchSensitivity::Independent),
-        ("tracedecay_workflow_pause_run", BranchSensitivity::Independent),
-        ("tracedecay_workflow_resume_run", BranchSensitivity::Independent),
-        ("tracedecay_workflow_cancel_run", BranchSensitivity::Independent),
-        ("tracedecay_workflow_get_run", BranchSensitivity::Independent),
         // Retained surface: fact-store, LCM, and session memory. Dispatch
         // renders with `cg.project_root()` only.
         ("tracedecay_fact_store_curate", BranchSensitivity::Independent),

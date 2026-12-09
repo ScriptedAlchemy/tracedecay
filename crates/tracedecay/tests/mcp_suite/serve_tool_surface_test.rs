@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tracedecay_api::{WorkOperation, WorkflowOperation};
 use tracedecay_tokenizer::count_ordinary_tokens;
 
 use crate::common::{self, TestChildProcess, tracedecay_command_with_home};
@@ -342,27 +341,19 @@ async fn plain_mcp_client_calls_a_stub_and_receives_its_schema() {
     )));
 }
 
-/// Work and Workflow (handoff included) tool names from their operation
-/// tables, independent of the catalog profile filter under test.
-fn work_and_workflow_tool_names() -> BTreeSet<String> {
-    let names: BTreeSet<String> = WorkOperation::ALL
-        .into_iter()
-        .map(|operation| format!("tracedecay_work_{}", operation.operation_key()))
-        .chain(
-            WorkflowOperation::ALL
-                .into_iter()
-                .map(|operation| format!("tracedecay_workflow_{}", operation.operation_key())),
-        )
-        .collect();
-    assert!(
-        names.contains("tracedecay_workflow_handoff_issue"),
-        "handoff is a Workflow operation: {names:?}"
-    );
-    names
+fn removed_orchestration_names() -> [&'static str; 6] {
+    [
+        "tracedecay_work_create",
+        "tracedecay_work_views",
+        "tracedecay_workflow_register_definition",
+        "tracedecay_workflow_list_definitions",
+        "tracedecay_workflow_start_run",
+        "tracedecay_workflow_handoff_issue",
+    ]
 }
 
-fn is_work_or_workflow_name(name: &str) -> bool {
-    name.starts_with("tracedecay_work_") || name.starts_with("tracedecay_workflow_")
+fn is_removed_orchestration_name(name: &str) -> bool {
+    removed_orchestration_names().contains(&name)
 }
 
 /// Daemon-owned runtime state that changes on its own while a session runs:
@@ -428,13 +419,8 @@ fn profile_state(home: &Path) -> (Vec<Option<Vec<u8>>>, BTreeSet<std::path::Path
     (pinned, files)
 }
 
-/// Lists past the readiness read, calls `tool` by name, and re-lists. Returns
-/// the first list, the call answer, the `list_changed` frames seen from the
-/// call through the re-list, and the re-list.
-fn list_call_relist(
-    mut session: ServeSession,
-    tool: &str,
-) -> (Vec<Value>, Value, usize, Vec<Value>) {
+/// Lists past readiness, calls a removed tool, and returns its typed answer.
+fn list_call_answer(mut session: ServeSession, tool: &str) -> (Vec<Value>, Value) {
     let initialized = session.request(initialize());
     assert!(initialized.get("error").is_none(), "{initialized}");
     session.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
@@ -443,56 +429,16 @@ fn list_call_relist(
         .as_array()
         .expect("tools")
         .clone();
-    session.send(&tool_call(3, tool, &json!({})));
-    let mut frames = session.wait_until(|frames| {
-        frames.iter().any(|frame| frame["id"] == 3)
-            && frames.iter().any(|frame| frame["method"] == LIST_CHANGED)
-    });
-    session.send(&tools_list(4));
-    frames.extend(session.wait_until(|frames| frames.iter().any(|frame| frame["id"] == 4)));
-    let answer = frames
-        .iter()
-        .find(|frame| frame["id"] == 3)
-        .expect("call answer")
-        .clone();
-    let announced = frames
-        .iter()
-        .filter(|frame| frame["method"] == LIST_CHANGED)
-        .count();
-    let relisted = frames
-        .iter()
-        .find(|frame| frame["id"] == 4)
-        .expect("re-list")["result"]["tools"]
-        .as_array()
-        .expect("tools")
-        .clone();
+    let answer = session.request(tool_call(3, tool, &json!({})));
     drop(session.finish(SERVE_TIMEOUT));
-    (first, answer, announced, relisted)
+    (first, answer)
 }
 
-/// A call answer without the per-request identity and timing the daemon
-/// stamps on every answer.
-fn call_outcome(answer: &Value) -> Value {
-    let mut structured = answer["result"]["structuredContent"].clone();
-    if let Some(problem) = structured.get_mut("problem").and_then(Value::as_object_mut) {
-        problem.remove("request_id");
-        problem.remove("trace_id");
-    }
-    json!({
-        "error": answer["error"],
-        "is_error": answer["result"]["isError"],
-        "structured": structured,
-    })
-}
-
-/// `--catalog-profile=compact` changes what a session lists, never what it
-/// can call or what the daemon stores.
 #[tokio::test]
-async fn compact_profile_withholds_work_and_workflow_tools_without_changing_authority() {
+async fn removed_work_and_workflow_tools_are_absent_from_default_and_compact_lists() {
     let home = TempDir::new().unwrap();
     let project = init_project_with_file(home.path(), "pub fn catalog_profile_marker() {}\n").await;
     let _daemon = common::spawn_tracedecay_daemon(home.path());
-    let oracle = work_and_workflow_tool_names();
 
     let default = run_serve(
         home.path(),
@@ -501,15 +447,25 @@ async fn compact_profile_withholds_work_and_workflow_tools_without_changing_auth
         &[initialize(), tools_list(2)],
     );
     assert!(default.status.success(), "{default:?}");
-    let default_names = ServedList::from_stdout(&default.stdout, 2).names();
-    let unlisted: Vec<&String> = oracle.difference(&default_names).collect();
+    let default_tools = ServedList::from_stdout(&default.stdout, 2).tools;
+    let default_names = default_tools
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .map(str::to_owned)
+        .collect::<BTreeSet<_>>();
+    for name in removed_orchestration_names() {
+        assert!(!default_names.contains(name), "{name} must be removed");
+    }
     assert!(
-        unlisted.is_empty(),
-        "the default profile lists every Work and Workflow tool: {unlisted:?}"
+        default_names.contains("tracedecay_workflows"),
+        "retained workflow-run history must remain advertised"
+    );
+    assert!(
+        default_names.contains("tracedecay_diagnose"),
+        "retained compiler diagnostics must remain advertised"
     );
 
     let before = profile_state(home.path());
-
     for extra in [
         &[COMPACT_PROFILE][..],
         &[COMPACT_PROFILE, FULL_TOOL_LIST][..],
@@ -524,78 +480,37 @@ async fn compact_profile_withholds_work_and_workflow_tools_without_changing_auth
         let compact_names = ServedList::from_stdout(&compact.stdout, 2).names();
         let leaked: Vec<&String> = compact_names
             .iter()
-            .filter(|name| is_work_or_workflow_name(name))
+            .filter(|name| is_removed_orchestration_name(name))
             .collect();
         assert!(
             leaked.is_empty(),
-            "{extra:?} must list no Work or Workflow tool: {leaked:?}"
+            "{extra:?} must list no removed tools: {leaked:?}"
         );
         assert!(
             !compact_names.is_empty() && compact_names.is_subset(&default_names),
-            "{extra:?} lists a non-empty subset of the default list: {compact_names:?}"
-        );
-        assert!(
-            compact_names.len() < default_names.len(),
-            "{extra:?} must list fewer tools than the default"
+            "{extra:?} lists a non-empty subset of the default list"
         );
     }
 
-    let withheld = "tracedecay_work_views";
-    let read_only = tool_named(
-        &ServedList::from_stdout(&default.stdout, 2).tools,
-        withheld,
-    )["annotations"]["readOnlyHint"]
-        .clone();
-    assert_eq!(read_only, json!(true), "{withheld} must be a read");
-    let (_, default_answer, _, _) = list_call_relist(
+    let (_, answer) = list_call_answer(
         ServeSession::start(serve_command(home.path(), project.path(), &[])),
-        withheld,
+        "tracedecay_work_views",
+    );
+    assert!(
+        answer["error"].is_object() || answer["result"]["isError"] == json!(true),
+        "removed Work tool must not execute: {answer}"
     );
 
-    let (first, compact_answer, announced, relisted) = list_call_relist(
-        ServeSession::start(serve_command(
-            home.path(),
-            project.path(),
-            &[COMPACT_PROFILE],
-        )),
-        withheld,
-    );
-    assert!(
-        first.iter().all(|tool| tool["name"] != withheld),
-        "{withheld} starts withheld"
-    );
-    assert_eq!(
-        default_answer["result"]["structuredContent"]["problem"]["code"], "work.invalid_request",
-        "the empty call reaches the Work adapter: {default_answer}"
-    );
-    assert_eq!(
-        call_outcome(&compact_answer),
-        call_outcome(&default_answer),
-        "a withheld tool called by name reaches the same daemon authority"
-    );
-    assert_eq!(announced, 1, "the called tool is announced once");
-    assert!(
-        has_full_schema(tool_named(&relisted, withheld)),
-        "the re-list after list_changed carries the full schema"
-    );
-    assert!(
-        relisted
-            .iter()
-            .filter_map(|tool| tool["name"].as_str())
-            .filter(|name| is_work_or_workflow_name(name))
-            .all(|name| name == withheld),
-        "only the called tool joins the list"
-    );
     let after = profile_state(home.path());
     assert_eq!(
         after.0, before.0,
-        "selecting a catalog profile rewrote the configuration or identity"
+        "catalog profile selection rewrote identity/config"
     );
     let appeared: Vec<_> = after.1.difference(&before.1).collect();
     let vanished: Vec<_> = before.1.difference(&after.1).collect();
     assert!(
         appeared.is_empty() && vanished.is_empty(),
-        "selecting a catalog profile stores nothing: appeared {appeared:?}, vanished {vanished:?}"
+        "profile listing stores nothing"
     );
 }
 

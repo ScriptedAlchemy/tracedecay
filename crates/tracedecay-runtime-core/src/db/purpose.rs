@@ -34,29 +34,6 @@ impl Database {
         )
     }
 
-    /// Owner-bound Work persistence over this database's canonical runtime.
-    pub fn work_storage(&self) -> Result<tracedecay_rusqlite_runtime::work::WorkSqliteStorage> {
-        Ok(
-            tracedecay_rusqlite_runtime::work::WorkSqliteStorage::from_retained_exact_sql(
-                self.retained_exact_sql_for_purpose("attach Work storage")?,
-            ),
-        )
-    }
-
-    /// Owner-bound workflow source and effect journal authority.
-    pub async fn workflow_storage(
-        &self,
-    ) -> Result<tracedecay_rusqlite_runtime::workflow::WorkflowSqliteAuthority> {
-        tracedecay_rusqlite_runtime::workflow::WorkflowSqliteAuthority::from_retained_exact_sql(
-            self.retained_exact_sql_for_purpose("attach workflow storage")?,
-        )
-        .await
-        .map_err(|error| TraceDecayError::Database {
-            message: format!("failed to validate workflow storage schema: {error:?}"),
-            operation: "attach workflow storage".to_owned(),
-        })
-    }
-
     /// Owner-bound authorized scope-set persistence.
     pub fn authorized_scope_set_storage(
         &self,
@@ -66,20 +43,6 @@ impl Database {
                 self.retained_exact_sql_for_purpose("attach authorized scope-set storage")?,
             ),
         )
-    }
-
-    /// Owner-bound single-use handoff-open authority.
-    pub async fn handoff_open_storage(
-        &self,
-    ) -> Result<tracedecay_rusqlite_runtime::handoff::HandoffOpenSqliteAuthority> {
-        tracedecay_rusqlite_runtime::handoff::HandoffOpenSqliteAuthority::from_retained_exact_sql(
-            self.retained_exact_sql_for_purpose("attach handoff-open storage")?,
-        )
-        .await
-        .map_err(|error| TraceDecayError::Database {
-            message: format!("failed to validate handoff-open storage schema: {error:?}"),
-            operation: "attach handoff-open storage".to_owned(),
-        })
     }
 
     /// Owner-bound Remote Brain storage over this database's canonical runtime.

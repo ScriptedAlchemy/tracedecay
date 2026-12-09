@@ -569,6 +569,9 @@ pub fn refs_are_unattached_outside_worktree(
             "cannot prove exclusive worktree ref ownership: {error}"
         ))
     };
+    let owned_worktree = owned_worktree
+        .and_then(|path| path.canonicalize().ok())
+        .or_else(|| owned_worktree.map(Path::to_path_buf));
     if command_control.is_cancelled() {
         return Err(unavailable("request cancelled".to_owned()));
     }
@@ -621,7 +624,8 @@ pub fn refs_are_unattached_outside_worktree(
         let linked = tracedecay_runtime_core::git_open::open(git_dir)
             .map_err(|error| std::io::Error::other(error.to_string()))?;
         let attached = head_owns_ref(&linked)?;
-        if owned_worktree != Some(base) && attached {
+        let base = base.canonicalize().unwrap_or_else(|_| base.to_path_buf());
+        if owned_worktree.as_deref() != Some(base.as_path()) && attached {
             attached_elsewhere = true;
         }
         Ok(())

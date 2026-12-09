@@ -48,7 +48,6 @@ mod tests {
             ProductionMcpConnectionContext::with_activity(Arc::clone(server), None),
             false,
             initialize_response_decorator,
-            server.delivery_settlement_recorder.clone(),
         )
         .expect("RMCP adapter")
     }

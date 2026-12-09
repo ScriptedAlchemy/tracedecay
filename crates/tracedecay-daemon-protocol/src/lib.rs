@@ -2,7 +2,7 @@
 //! Daemon invocation wire contract, authenticated client, and leaf transport.
 //!
 //! This crate sits below the composition root. It owns request/response
-//! envelopes, binding resolution, cancellation/ack frames, handshake identity,
+//! envelopes, binding resolution, cancellation frames, handshake identity,
 //! and the socket transport used to carry those envelopes. Bounded frame
 //! limits, readers, and oversized-frame errors live in `tracedecay-framing`.
 //! It does not open stores, mint authority, or assemble the daemon service.
@@ -73,11 +73,11 @@ pub use application_surface::{
 pub use client::{
     AdapterInvocation, BindingResolution, BoundInvocation, CanonicalInvocation,
     CatalogBindingResolver, DAEMON_AUTHENTICATION_REJECTED, DaemonInvocationClient,
-    DaemonInvocationDelivery, DaemonInvocationError, DaemonInvocationExecutor,
-    DaemonInvocationExecutorFuture, DaemonInvocationResult, DaemonLspSessionClient, DispatchError,
-    DispatchInput, DispatchedInvocation, InvocationCancellationPolicy, InvocationControls,
-    ResolvedBinding, ScopeSelector, deadline_remaining, handshake_refusal_error,
-    map_invocation_error, refusal_behind_failed_write, resolve_dispatch, wait_for_cancellation,
+    DaemonInvocationError, DaemonInvocationExecutor, DaemonInvocationExecutorFuture,
+    DaemonLspSessionClient, DispatchError, DispatchInput, DispatchedInvocation,
+    InvocationCancellationPolicy, InvocationControls, ResolvedBinding, ScopeSelector,
+    deadline_remaining, handshake_refusal_error, map_invocation_error, refusal_behind_failed_write,
+    resolve_dispatch, wait_for_cancellation,
 };
 pub use client_identity::DaemonClientIdentity;
 pub use connection::{
@@ -93,15 +93,11 @@ pub use connection::{
 pub use contract::{
     DAEMON_INVOCATION_PROTOCOL, DAEMON_INVOCATION_REVISION, DAEMON_SHUTDOWN_METHOD,
     DaemonFeedbackResult, DaemonGitEffectResult, DaemonGitPreviewResult,
-    DaemonInvocationCancellationRequest, DaemonInvocationDeliveryAckRejectReason,
-    DaemonInvocationDeliveryAckRequest, DaemonInvocationDeliveryAckResponse,
-    DaemonInvocationDeliveryAckResponseOutcome, DaemonInvocationOperation, DaemonInvocationOutcome,
+    DaemonInvocationCancellationRequest, DaemonInvocationOperation, DaemonInvocationOutcome,
     DaemonInvocationPayload, DaemonInvocationProblem, DaemonInvocationRequest,
     DaemonInvocationResponse, DaemonInvocationStream, DaemonLspSessionAccess,
-    HandoffApplicationInvocationV1, HandoffApplicationOutcomeV1, RESET_REQUIRED_STORES_META_KEY,
-    WorkApplicationInvocationV1, WorkApplicationOutcomeV1, WorkflowApplicationInvocation,
-    WorkflowApplicationOutcome, parse_daemon_invocation_cancellation_request,
-    parse_daemon_invocation_delivery_ack_request, parse_daemon_invocation_request,
+    RESET_REQUIRED_STORES_META_KEY, parse_daemon_invocation_cancellation_request,
+    parse_daemon_invocation_request,
 };
 pub use handshake::{
     DAEMON_HANDSHAKE_REFUSAL_PROTOCOL, DaemonHandshake, DaemonHandshakeRefusal,

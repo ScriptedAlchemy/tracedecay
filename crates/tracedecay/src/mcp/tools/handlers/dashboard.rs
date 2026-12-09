@@ -256,15 +256,10 @@ impl DashboardApplicationRuntime for DashboardInvocationExecutorAdapter {
                 Arc::clone(&self.executor),
             )
             .map_err(|error| error.to_string())?;
-        let work = tracedecay_daemon_service::application_surface::dashboard_work_application_router_with_executor(
-            Arc::clone(&self.executor),
-        )
-        .map_err(|error| error.to_string())?;
         Ok(DashboardApplicationRouters {
             http,
             configuration,
             feedback,
-            work,
         })
     }
 

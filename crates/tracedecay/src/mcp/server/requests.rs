@@ -166,8 +166,6 @@ struct ApplicationSurfaceDispatch<'a> {
 /// executor before the request is admitted to its typed owner.
 fn requires_application_invocation_executor(tool_name: &str) -> bool {
     ApplicationSurfaceOperation::from_tool_name(tool_name).is_some()
-        || tracedecay_mcp::tools::binding::work_operation_for_tool(tool_name).is_some()
-        || tracedecay_mcp::tools::binding::workflow_operation_for_tool(tool_name).is_some()
         || matches!(
             tracedecay_mcp::tools::binding::dispatch_group_for_tool(tool_name),
             Some(tracedecay_mcp::tools::binding::McpToolDispatchGroup::MultiRoot)
@@ -2103,13 +2101,12 @@ mod git_read_control_tests {
                 "{tool_name} must use the mounted retained owner",
             );
         }
-        for operation in tracedecay_api::WorkflowOperation::ALL {
-            let tool_name = format!("tracedecay_workflow_{}", operation.operation_key());
-            assert!(
-                requires_application_invocation_executor(&tool_name),
-                "{tool_name} must use the mounted Workflow owner",
-            );
-        }
+        assert!(!requires_application_invocation_executor(
+            "tracedecay_work_create"
+        ));
+        assert!(!requires_application_invocation_executor(
+            "tracedecay_workflow_list_definitions"
+        ));
     }
 
     #[test]

@@ -4,9 +4,9 @@
 use thiserror::Error;
 use tracedecay_domain::configuration::{
     ACCESS_RULES_SETTING_KEY, AuthorityRef, ChangePlanId, ConfigurationRevisionId,
-    ProtectedApplyRequest, ProtectedChange, ProtectedChangePlan, RedactedConfigurationChangeV1,
-    SOURCE_BINDINGS_SETTING_KEY, ScopeSourceBinding, SettingKey, SourceBindingId, SourceKindV1,
-    WORK_TOPOLOGY_POLICY_SETTING_KEY,
+    GIT_REVIEW_POLICY_SETTING_KEY, ProtectedApplyRequest, ProtectedChange, ProtectedChangePlan,
+    RedactedConfigurationChangeV1, SOURCE_BINDINGS_SETTING_KEY, ScopeSourceBinding, SettingKey,
+    SourceBindingId, SourceKindV1,
 };
 use tracedecay_domain::{
     AccessPolicyDigest, ActorId, DomainError, LocatorDigest, ManifestDigest, ProjectId, UtcMicros,
@@ -130,7 +130,7 @@ fn protected_setting_key(change: &ProtectedChange) -> Result<SettingKey, DomainE
         ProtectedChange::UpsertAccessRule(_) | ProtectedChange::RemoveAccessRule { .. } => {
             ACCESS_RULES_SETTING_KEY
         }
-        ProtectedChange::ReplaceWorkTopologyPolicy(_) => WORK_TOPOLOGY_POLICY_SETTING_KEY,
+        ProtectedChange::ReplaceGitReviewPolicy(_) => GIT_REVIEW_POLICY_SETTING_KEY,
     };
     SettingKey::new(key)
 }

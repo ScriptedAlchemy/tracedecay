@@ -195,8 +195,6 @@ pub(crate) struct McpServerConstructionContext {
         Option<tracedecay_daemon_service::DaemonInvocationService>,
     pub(crate) delivery_settlement_authority:
         Option<Arc<tracedecay_application::observability::DeliverySettlementAuthorityV1>>,
-    pub(crate) delivery_settlement_recorder:
-        Option<Arc<tracedecay_application::observability::BoundedDeliverySettlementRecorderV1>>,
     pub(crate) project_server_live: Option<Arc<AtomicBool>>,
     #[cfg(any(test, feature = "test-transport"))]
     pub(crate) host_admission_test_runtime:
@@ -227,8 +225,6 @@ pub(crate) struct McpServerDaemonAuthority {
     pub(crate) dashboard_automation_writer: tracedecay_dashboard_api::DashboardAutomationWriter,
     pub(crate) delivery_settlement_authority:
         Arc<tracedecay_application::observability::DeliverySettlementAuthorityV1>,
-    pub(crate) delivery_settlement_recorder:
-        Arc<tracedecay_application::observability::BoundedDeliverySettlementRecorderV1>,
 }
 
 pub(crate) struct McpServerDaemonCoreAuthority {
@@ -296,7 +292,6 @@ impl McpServerConstructionContext {
             application_invocation_executor: None,
             daemon_invocation_service: None,
             delivery_settlement_authority: None,
-            delivery_settlement_recorder: None,
             project_server_live: None,
             #[cfg(any(test, feature = "test-transport"))]
             host_admission_test_runtime: None,
@@ -353,7 +348,6 @@ impl McpServerConstructionContext {
             project_routes,
             dashboard_automation_writer,
             delivery_settlement_authority,
-            delivery_settlement_recorder,
         } = authority;
         let mut server = Self::daemon_owned_core(
             cg,
@@ -379,7 +373,6 @@ impl McpServerConstructionContext {
         server.own_project_host_admission_replay = true;
         server.startup_catch_up_enabled = true;
         server.delivery_settlement_authority = Some(delivery_settlement_authority);
-        server.delivery_settlement_recorder = Some(delivery_settlement_recorder);
         server
     }
 
@@ -441,7 +434,6 @@ impl McpServerConstructionContext {
             application_invocation_executor: None,
             daemon_invocation_service: None,
             delivery_settlement_authority: None,
-            delivery_settlement_recorder: None,
             project_server_live: None,
             #[cfg(any(test, feature = "test-transport"))]
             host_admission_test_runtime: None,

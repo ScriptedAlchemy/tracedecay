@@ -1,16 +1,11 @@
 //! Codex app-server adapter used to generate auxiliary compaction summaries.
 
-use std::collections::{BTreeMap, HashSet};
-use std::ffi::OsString;
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::io::{BufReader, Write as IoWrite};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::{
-    Arc, Mutex, OnceLock,
-    atomic::{AtomicBool, Ordering},
-    mpsc,
-};
+use std::sync::{Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 #[cfg(unix)]
@@ -22,7 +17,6 @@ use tracedecay_store::cursor_dispatch::CURSOR_MODEL_KEYS;
 use crate::runtime::source::{RawJsonlFrame, RawJsonlFrameReader};
 use tracedecay_contracts::automation::AgentTaskFailureClass;
 use tracedecay_domain::errors::TraceDecayError;
-use tracedecay_domain::{WorkApprovalPolicy, WorkEgressPolicy, WorkFilesystemPolicy};
 use tracedecay_framing::{MAX_WIRE_MESSAGE_BYTES, wire_oversized_io_error};
 use tracedecay_lcm::LcmSummaryRequest;
 
@@ -69,88 +63,10 @@ fn active_codex_children() -> &'static Mutex<ActiveCodexChildren> {
     ACTIVE_CODEX_CHILDREN.get_or_init(|| Mutex::new(ActiveCodexChildren::default()))
 }
 
-/// What the protocol wait receives: a stdout frame, the end of stdout, or the
-/// caller's cancellation.
+/// What the protocol wait receives: a stdout frame or the end of stdout.
 enum SessionInput {
     Frame(std::io::Result<String>),
     StdoutClosed,
-    Cancelled,
-}
-
-#[derive(Clone, Default)]
-pub struct CodexAppServerCancellation {
-    cancelled: Arc<AtomicBool>,
-    session: Arc<Mutex<Option<CancellableSession>>>,
-}
-
-/// The live session a cancellation ends: its process group and the wake for
-/// its protocol wait.
-struct CancellableSession {
-    process_group: u32,
-    wake: mpsc::Sender<SessionInput>,
-}
-
-impl CancellableSession {
-    fn end(&self) {
-        terminate_process_tree(self.process_group);
-        // A descendant that left the killed group, or any process that
-        // inherited the pipe, can hold stdout open after the kill, so the
-        // protocol wait ends here instead of at stdout EOF.
-        let _ = self.wake.send(SessionInput::Cancelled);
-    }
-}
-
-impl CodexAppServerCancellation {
-    pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Release);
-        if let Some(session) = &*self
-            .session
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-        {
-            session.end();
-        }
-    }
-
-    pub fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::Acquire)
-    }
-
-    fn register(&self, process_group: u32, wake: mpsc::Sender<SessionInput>) {
-        let mut registered = self
-            .session
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let session = registered.insert(CancellableSession {
-            process_group,
-            wake,
-        });
-        if self.is_cancelled() {
-            session.end();
-        }
-    }
-
-    fn unregister(&self, process_group: u32) {
-        let mut registered = self
-            .session
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if registered
-            .as_ref()
-            .is_some_and(|session| session.process_group == process_group)
-        {
-            *registered = None;
-        }
-    }
-}
-
-/// The session ended because its caller cancelled it. The caller seals the
-/// cancelled outcome; this error only ends the protocol wait.
-fn cancelled_session_error() -> CodexAppServerError {
-    CodexAppServerError::new(
-        AgentTaskFailureClass::Disconnected,
-        "codex app-server session was cancelled",
-    )
 }
 
 #[cfg_attr(
@@ -212,32 +128,6 @@ pub struct CodexAppServerSummary {
     pub provider_request_id: Option<String>,
 }
 
-/// Same-process receipt for the exact app-server child launch boundary.
-///
-/// The Work runtime keeps this receipt while the blocking protocol client is
-/// active, including timeout and cancellation paths. A missing timestamp means
-/// the provider process never started.
-#[derive(Clone, Default)]
-pub struct CodexAppServerLaunchReceipt {
-    started_at: Arc<Mutex<Option<Instant>>>,
-}
-
-impl CodexAppServerLaunchReceipt {
-    pub fn started_at(&self) -> Option<Instant> {
-        *self
-            .started_at
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    fn record_started(&self, started_at: Instant) {
-        *self
-            .started_at
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(started_at);
-    }
-}
-
 impl CodexAppServerSummaryConfig {
     /// Default tuning for an executable the caller resolved through
     /// configuration (`lcm.summarizer_executables.v1`); the caller applies
@@ -269,7 +159,7 @@ pub fn run_prompt_with_codex_app_server(
     config: &CodexAppServerSummaryConfig,
     thread_source: &str,
 ) -> Result<CodexAppServerSummary> {
-    run_prompt_with_optional_execution(prompt, config, thread_source, None, None)
+    run_prompt_with_codex_app_server_inner(prompt, config, thread_source, None, config.timeout)
 }
 
 pub fn run_prompt_with_codex_app_server_response_schema(
@@ -278,80 +168,37 @@ pub fn run_prompt_with_codex_app_server_response_schema(
     thread_source: &str,
     response_schema: &Value,
 ) -> Result<CodexAppServerSummary> {
-    run_prompt_with_optional_execution(prompt, config, thread_source, Some(response_schema), None)
+    run_prompt_with_codex_app_server_inner(
+        prompt,
+        config,
+        thread_source,
+        Some(response_schema),
+        config.timeout,
+    )
 }
 
-/// Work-attempt execution bindings for one Codex app-server spawn: the
-/// cancellation registration, working tree, wall budget, admitted environment
-/// snapshot, and the launch receipt that records a successful spawn.
-pub struct CodexAppServerWorkExecution<'a> {
-    pub cancellation: &'a CodexAppServerCancellation,
-    pub cwd: &'a Path,
-    pub timeout: Duration,
-    pub admitted_environment: &'a BTreeMap<String, OsString>,
-    pub launch_receipt: &'a CodexAppServerLaunchReceipt,
-    pub approval: WorkApprovalPolicy,
-    pub filesystem: WorkFilesystemPolicy,
-    pub egress: WorkEgressPolicy,
-}
-
-/// Runs a Work attempt through Codex app-server with only the environment
-/// values captured for this spawn. The durable Work authority is the
-/// snapshot's allowlisted key set; callers resolve those keys just in time, so
-/// this function never persists plaintext credential values.
-pub fn run_work_with_codex_app_server(
-    prompt: &str,
-    config: &CodexAppServerSummaryConfig,
-    thread_source: &str,
-    execution: CodexAppServerWorkExecution<'_>,
-) -> Result<CodexAppServerSummary> {
-    run_prompt_with_optional_execution(prompt, config, thread_source, None, Some(execution))
-}
-
-fn run_prompt_with_optional_execution(
+fn run_prompt_with_codex_app_server_inner(
     prompt: &str,
     config: &CodexAppServerSummaryConfig,
     thread_source: &str,
     response_schema: Option<&Value>,
-    execution: Option<CodexAppServerWorkExecution<'_>>,
+    timeout: Duration,
 ) -> Result<CodexAppServerSummary> {
     {
         let _span = tracing::trace_span!("sessions.hosts.codex_app_server.run").entered();
         {
-            let work_policy = execution.as_ref().map(codex_work_policy).transpose()?;
             let model = configured_model(config);
             let mut command = codex_app_server_command(&config.codex_bin);
-            if let Some(execution) = &execution {
-                command.env_clear();
-                for (key, value) in execution.admitted_environment {
-                    command.env(key, value);
-                }
-            }
             command
-                // The recursion guard is an internal invariant. Set it after the
-                // admitted map so a caller cannot replace it through an allowlisted
-                // key.
+                // The recursion guard is an internal invariant. Set it after
+                // the caller environment so an ambient value cannot disable it.
                 .env(CODEX_SUMMARY_CHILD_ENV, "1")
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null());
             let child = spawn_codex_app_server(&mut command, &config.codex_bin)?;
-            if let Some(execution) = &execution {
-                execution.launch_receipt.record_started(Instant::now());
-            }
-            let process_group = child.id();
-            let mut child = ChildGuard {
-                child,
-                cancellation: execution
-                    .as_ref()
-                    .map(|execution| execution.cancellation.clone()),
-            };
+            let mut child = ChildGuard { child };
             let (line_tx, line_rx) = mpsc::channel::<SessionInput>();
-            if let Some(execution) = &execution {
-                execution
-                    .cancellation
-                    .register(process_group, line_tx.clone());
-            }
 
             let stdout = child.child.stdout.take().ok_or_else(|| {
                 CodexAppServerError::new(
@@ -364,9 +211,8 @@ fn run_prompt_with_optional_execution(
                     RawJsonlFrameReader::new(BufReader::new(stdout), MAX_WIRE_MESSAGE_BYTES);
                 loop {
                     let line = match frames.next_frame() {
-                        // The registered cancellation keeps a sender alive, so
-                        // EOF is announced rather than inferred from a
-                        // disconnected channel.
+                        // The reader owns the sender; EOF is announced rather
+                        // than inferred from a disconnected channel.
                         Ok(RawJsonlFrame::Eof) => {
                             let _ = line_tx.send(SessionInput::StdoutClosed);
                             break;
@@ -395,11 +241,7 @@ fn run_prompt_with_optional_execution(
                 thread_source,
                 model,
                 response_schema,
-                execution.as_ref().map(|execution| execution.cwd),
-                work_policy,
-                execution
-                    .as_ref()
-                    .map_or(config.timeout, |execution| execution.timeout),
+                timeout,
             );
             drop(child);
             // The outcome is already decided. A descendant that escaped the
@@ -420,8 +262,6 @@ fn run_codex_protocol(
     thread_source: &str,
     model: Option<&str>,
     response_schema: Option<&Value>,
-    cwd: Option<&Path>,
-    work_policy: Option<CodexWorkPolicy>,
     timeout: Duration,
 ) -> Result<CodexAppServerSummary> {
     {
@@ -451,8 +291,7 @@ fn run_codex_protocol(
             wait_for_response(line_rx, deadline, 0)?;
             send_json(&mut stdin, &json!({"method": "initialized", "params": {}}))?;
 
-            let thread_params =
-                build_ephemeral_thread_start_params(model, thread_source, work_policy.as_ref());
+            let thread_params = build_ephemeral_thread_start_params(model, thread_source);
             send_json(
                 &mut stdin,
                 &json!({"method": "thread/start", "id": 1, "params": thread_params}),
@@ -473,7 +312,7 @@ fn run_codex_protocol(
             })?
             .to_string();
 
-            let cwd = cwd.unwrap_or_else(|| Path::new("."));
+            let cwd = Path::new(".");
             let mut turn_params = json!({
                 "threadId": thread_id,
                 "input": [{"type": "text", "text": prompt}],
@@ -486,10 +325,6 @@ fn run_codex_protocol(
             }
             if let Some(response_schema) = response_schema {
                 turn_params["outputSchema"] = response_schema.clone();
-            }
-            if let Some(policy) = work_policy {
-                turn_params["approvalPolicy"] = json!(policy.approval);
-                turn_params["sandboxPolicy"] = policy.sandbox_policy;
             }
             send_json(
                 &mut stdin,
@@ -582,50 +417,7 @@ fn command_for_codex_bin(codex_bin: &str) -> Command {
     Command::new(codex_bin)
 }
 
-#[derive(Clone)]
-struct CodexWorkPolicy {
-    approval: &'static str,
-    sandbox: &'static str,
-    sandbox_policy: Value,
-}
-
-fn codex_work_policy(execution: &CodexAppServerWorkExecution<'_>) -> Result<CodexWorkPolicy> {
-    let approval = match execution.approval {
-        WorkApprovalPolicy::Never => "never",
-        WorkApprovalPolicy::OnRequest => "on-request",
-    };
-    if execution.egress == WorkEgressPolicy::Allowlisted {
-        return Err(CodexAppServerError::new(
-            AgentTaskFailureClass::Denied,
-            "Codex app-server cannot enforce a Work egress allowlist",
-        ));
-    }
-    let (sandbox, sandbox_policy) = match execution.filesystem {
-        WorkFilesystemPolicy::ReadOnly => (
-            "read-only",
-            json!({"type": "readOnly", "networkAccess": false}),
-        ),
-        WorkFilesystemPolicy::WorkspaceWrite => (
-            "workspace-write",
-            json!({
-                "type": "workspaceWrite",
-                "writableRoots": [execution.cwd.to_string_lossy()],
-                "networkAccess": false
-            }),
-        ),
-    };
-    Ok(CodexWorkPolicy {
-        approval,
-        sandbox,
-        sandbox_policy,
-    })
-}
-
-fn build_ephemeral_thread_start_params(
-    model: Option<&str>,
-    thread_source: &str,
-    work_policy: Option<&CodexWorkPolicy>,
-) -> Value {
+fn build_ephemeral_thread_start_params(model: Option<&str>, thread_source: &str) -> Value {
     let mut params = json!({
         "ephemeral": true,
         "threadSource": thread_source
@@ -633,16 +425,11 @@ fn build_ephemeral_thread_start_params(
     if let Some(model) = model {
         params["model"] = json!(model);
     }
-    if let Some(policy) = work_policy {
-        params["approvalPolicy"] = json!(policy.approval);
-        params["sandbox"] = json!(policy.sandbox);
-    }
     params
 }
 
 struct ChildGuard {
     child: Child,
-    cancellation: Option<CodexAppServerCancellation>,
 }
 
 impl Drop for ChildGuard {
@@ -669,9 +456,6 @@ impl Drop for ChildGuard {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .process_groups
             .remove(&process_group);
-        if let Some(cancellation) = &self.cancellation {
-            cancellation.unregister(process_group);
-        }
     }
 }
 
@@ -881,7 +665,6 @@ fn recv_line(line_rx: &mpsc::Receiver<SessionInput>, deadline: Instant) -> Resul
                 format!("codex app-server stdout failed: {err}"),
             ))
         }
-        Ok(SessionInput::Cancelled) => Err(cancelled_session_error()),
         Err(mpsc::RecvTimeoutError::Timeout) => Err(timed_out()),
         Ok(SessionInput::StdoutClosed) | Err(mpsc::RecvTimeoutError::Disconnected) => {
             Err(CodexAppServerError::new(
@@ -986,13 +769,9 @@ pub fn strip_reasoning_tags(text: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
-    #[cfg(target_os = "linux")]
-    use std::io::Read as _;
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
     use tracedecay_lcm::{LcmSummaryRequest, LcmSummarySourceMessage, LcmSummarySourceRange};
-    #[cfg(unix)]
-    use tracedecay_runtime_core::test_executable::write_executable_script;
 
     static APP_SERVER_PROCESS_TEST_LOCK: Mutex<()> = Mutex::new(());
 
@@ -1157,473 +936,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn work_app_server_child_receives_only_admitted_environment() {
-        const AMBIENT_CHILD: &str = "TRACEDECAY_TEST_WORK_APP_SERVER_ENVIRONMENT_CHILD";
-        let admitted_key = "TRACEDECAY_WORK_ADMITTED".to_owned();
-        let ambient_secret = "TRACEDECAY_WORK_SECRET".to_owned();
-        if std::env::var_os(AMBIENT_CHILD).is_none() {
-            // The ambient values are process environment; a child isolates
-            // them from concurrently running tests.
-            let status = std::process::Command::new(
-                std::env::current_exe().expect("current test executable"),
-            )
-            .args([
-                "--exact",
-                "runtime::hosts::codex_app_server::tests::work_app_server_child_receives_only_admitted_environment",
-            ])
-            .env(AMBIENT_CHILD, "1")
-            .env(&admitted_key, "ambient-replacement")
-            .env(&ambient_secret, "ambient-secret")
-            .status()
-            .expect("run ambient environment child");
-            assert!(status.success(), "the ambient environment child failed");
-            return;
-        }
-        let _process_guard = APP_SERVER_PROCESS_TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let temporary = tempfile::tempdir().expect("temporary app-server directory");
-        let marker = temporary.path().join("environment");
-        let requests = temporary.path().join("requests.jsonl");
-        let executable = temporary.path().join("fake-codex");
-        let script = format!(
-            "#!/bin/sh\nprintf '%s|%s|%s' \"${{{admitted_key}:-missing}}\" \"${{{ambient_secret}:-missing}}\" \"${{{child_marker}:-missing}}\" > {marker}\nwhile IFS= read -r line; do\n  printf '%s\\n' \"$line\" >> {requests}\n  case \"$line\" in\n    *'\"id\":0'*) printf '%s\\n' '{{\"id\":0,\"result\":{{}}}}' ;;\n    *'\"id\":1'*) printf '%s\\n' '{{\"id\":1,\"result\":{{\"thread\":{{\"id\":\"work-thread\"}}}}}}' ;;\n    *'\"id\":2'*) printf '%s\\n' '{{\"method\":\"item/completed\",\"params\":{{\"item\":{{\"content\":[{{\"type\":\"output_text\",\"text\":\"work result\"}}]}}}}}}'; printf '%s\\n' '{{\"method\":\"turn/completed\",\"params\":{{\"turn\":{{\"id\":\"work-turn\"}}}}}}'; exit 0 ;;\n  esac\ndone\n",
-            marker = marker.display(),
-            requests = requests.display(),
-            child_marker = CODEX_SUMMARY_CHILD_ENV,
-        );
-        write_executable_script(&executable, script).expect("write fake app-server");
-
-        let admitted_environment = std::collections::BTreeMap::from([
-            (
-                admitted_key.clone(),
-                std::ffi::OsString::from("admitted-value"),
-            ),
-            (
-                CODEX_SUMMARY_CHILD_ENV.to_string(),
-                std::ffi::OsString::from("caller-cannot-control-marker"),
-            ),
-        ]);
-        let config = CodexAppServerSummaryConfig {
-            codex_bin: executable.to_string_lossy().into_owned(),
-            model: None,
-            timeout: Duration::from_secs(2),
-        };
-        let launch_receipt = CodexAppServerLaunchReceipt::default();
-        let result = run_work_with_codex_app_server(
-            "Return a work result.",
-            &config,
-            "tracedecay_work_attempt",
-            CodexAppServerWorkExecution {
-                cancellation: &CodexAppServerCancellation::default(),
-                cwd: temporary.path(),
-                timeout: Duration::from_secs(2),
-                admitted_environment: &admitted_environment,
-                launch_receipt: &launch_receipt,
-                approval: WorkApprovalPolicy::Never,
-                filesystem: WorkFilesystemPolicy::WorkspaceWrite,
-                egress: WorkEgressPolicy::Deny,
-            },
-        );
-
-        let summary = result.expect("work app-server protocol should complete");
-        assert_eq!(summary.text, "work result");
-        assert_eq!(summary.provider_request_id.as_deref(), Some("work-turn"));
-        assert!(launch_receipt.started_at().is_some());
-        assert_eq!(
-            std::fs::read_to_string(&marker).expect("child environment marker"),
-            "admitted-value|missing|1"
-        );
-        let requests = std::fs::read_to_string(requests)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str::<Value>(line).unwrap())
-            .collect::<Vec<_>>();
-        let thread = requests.iter().find(|request| request["id"] == 1).unwrap();
-        assert_eq!(thread["params"]["approvalPolicy"], json!("never"));
-        assert_eq!(thread["params"]["sandbox"], json!("workspace-write"));
-        let turn = requests.iter().find(|request| request["id"] == 2).unwrap();
-        assert_eq!(turn["params"]["approvalPolicy"], json!("never"));
-        assert_eq!(
-            turn["params"]["sandboxPolicy"],
-            json!({
-                "type": "workspaceWrite",
-                "writableRoots": [temporary.path().to_string_lossy()],
-                "networkAccess": false
-            })
-        );
-    }
-
-    /// A read-only, no-egress Work attempt through `codex_bin` with an empty
-    /// admitted environment, run from `cwd`.
-    fn run_read_only_work(
-        codex_bin: &Path,
-        cwd: &Path,
-        timeout: Duration,
-        launch_receipt: &CodexAppServerLaunchReceipt,
-    ) -> Result<CodexAppServerSummary> {
-        let config = CodexAppServerSummaryConfig {
-            codex_bin: codex_bin.to_string_lossy().into_owned(),
-            model: None,
-            timeout,
-        };
-        run_work_with_codex_app_server(
-            "Return a work result.",
-            &config,
-            "tracedecay_work_attempt",
-            CodexAppServerWorkExecution {
-                cancellation: &CodexAppServerCancellation::default(),
-                cwd,
-                timeout,
-                admitted_environment: &BTreeMap::new(),
-                launch_receipt,
-                approval: WorkApprovalPolicy::Never,
-                filesystem: WorkFilesystemPolicy::ReadOnly,
-                egress: WorkEgressPolicy::Deny,
-            },
-        )
-    }
-
-    #[test]
-    fn work_app_server_spawn_failure_does_not_claim_a_launch() {
-        let _process_guard = APP_SERVER_PROCESS_TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let temporary = tempfile::tempdir().expect("temporary app-server directory");
-        let launch_receipt = CodexAppServerLaunchReceipt::default();
-        let result = run_read_only_work(
-            &temporary.path().join("missing-codex"),
-            temporary.path(),
-            Duration::from_secs(1),
-            &launch_receipt,
-        );
-
-        assert_eq!(
-            result
-                .map(|summary| summary.text)
-                .map_err(|error| error.class),
-            Err(AgentTaskFailureClass::Unavailable)
-        );
-        assert_eq!(launch_receipt.started_at(), None);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn work_app_server_cmd_launcher_completes_a_turn() {
-        // Real Windows Codex launches through a `.cmd` shim that execs its
-        // interpreter; the batch itself never parses stdin. Drive the shipped
-        // `cmd /D /C` path through that shape: the interpreter answers
-        // initialize, the `initialized` notification, thread/start, and
-        // turn/start in order, with stdin held open until turn/completed.
-        let _process_guard = APP_SERVER_PROCESS_TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let temporary = tempfile::tempdir().expect("temporary app-server directory");
-        let executable = temporary.path().join("fake-codex.cmd");
-        let helper = temporary.path().join("fake-codex-helper.py");
-        std::fs::write(
-            &helper,
-            concat!(
-                "import sys\n",
-                "for line in sys.stdin:\n",
-                "    if '\"id\":0' in line:\n",
-                "        print('{\"id\":0,\"result\":{}}', flush=True)\n",
-                "    elif '\"id\":1' in line:\n",
-                "        print('{\"id\":1,\"result\":{\"thread\":{\"id\":\"cmd-thread\"}}}', flush=True)\n",
-                "    elif '\"id\":2' in line:\n",
-                "        print('{\"method\":\"item/completed\",\"params\":{\"item\":{\"content\":[{\"type\":\"output_text\",\"text\":\"cmd lifecycle result\"}]}}}', flush=True)\n",
-                "        print('{\"method\":\"turn/completed\",\"params\":{\"turn\":{\"id\":\"cmd-turn\"}}}', flush=True)\n",
-                "        sys.exit(0)\n",
-            ),
-        )
-        .expect("write helper interpreter");
-        let script =
-            "@echo off\r\npython \"%~dp0fake-codex-helper.py\" %*\r\nexit /b %ERRORLEVEL%\r\n";
-        std::fs::write(&executable, script).expect("write fake app-server");
-
-        // The spawn clears the environment before admitting caller values, so
-        // the interpreter inside the shim resolves only through the admitted
-        // PATH, as a real deployment's node inside `codex.cmd` does.
-        let mut admitted_environment = BTreeMap::new();
-        for key in ["PATH", "PATHEXT", "SYSTEMROOT", "WINDIR"] {
-            if let Some(value) = std::env::var_os(key) {
-                admitted_environment.insert(key.to_owned(), value);
-            }
-        }
-        let config = CodexAppServerSummaryConfig {
-            codex_bin: executable.to_string_lossy().into_owned(),
-            model: None,
-            timeout: Duration::from_secs(30),
-        };
-        let launch_receipt = CodexAppServerLaunchReceipt::default();
-        let summary = run_work_with_codex_app_server(
-            "Return a work result.",
-            &config,
-            "tracedecay_work_attempt",
-            CodexAppServerWorkExecution {
-                cancellation: &CodexAppServerCancellation::default(),
-                cwd: temporary.path(),
-                timeout: Duration::from_secs(30),
-                admitted_environment: &admitted_environment,
-                launch_receipt: &launch_receipt,
-                approval: WorkApprovalPolicy::Never,
-                filesystem: WorkFilesystemPolicy::ReadOnly,
-                egress: WorkEgressPolicy::Deny,
-            },
-        );
-
-        assert_eq!(
-            summary.map(|summary| summary.text),
-            Ok("cmd lifecycle result".to_owned())
-        );
-        assert!(launch_receipt.started_at().is_some());
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn work_app_server_held_open_for_writing_is_refused_on_the_first_attempt() {
-        let _process_guard = APP_SERVER_PROCESS_TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let temporary = tempfile::tempdir().expect("temporary app-server directory");
-        let executable = temporary.path().join("fake-codex");
-        write_executable_script(&executable, "#!/bin/sh\nexit 0\n").expect("write fake app-server");
-        let _writer = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&executable)
-            .expect("hold the fake app-server open for writing");
-        let codex_bin = executable.to_string_lossy().into_owned();
-        let (mut attempts, attempt_marker) = std::io::pipe().expect("attempt pipe");
-        let mut command = codex_app_server_command(&codex_bin);
-        // Every exec attempt forks a child that writes one byte here first, so
-        // the bytes read back count the attempts the spawn made.
-        unsafe {
-            command.pre_exec(move || {
-                let _ = (&attempt_marker).write(&[1]);
-                Ok(())
-            });
-        }
-
-        let error = spawn_codex_app_server(&mut command, &codex_bin)
-            .expect_err("Linux refuses to exec a file that is open for writing");
-        drop(command);
-        let mut marks = Vec::new();
-        attempts
-            .read_to_end(&mut marks)
-            .expect("read attempt marks");
-
-        assert_eq!(
-            error,
-            CodexAppServerError {
-                class: AgentTaskFailureClass::Unavailable,
-                message: format!(
-                    "failed to start `{codex_bin}` app-server: Text file busy (os error 26)"
-                ),
-            }
-        );
-        assert_eq!(
-            marks.len(),
-            1,
-            "the refusal must come from the first exec attempt, not a retry"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn work_app_server_returns_while_an_escaped_descendant_holds_stdout() {
-        const SIGKILL: i32 = 9;
-        unsafe extern "C" {
-            fn kill(pid: i32, signal: i32) -> i32;
-        }
-        let _process_guard = APP_SERVER_PROCESS_TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let temporary = tempfile::tempdir().expect("temporary app-server directory");
-        let holder_pid = temporary.path().join("holder.pid");
-        let executable = temporary.path().join("fake-codex");
-        let script = format!(
-            "#!/bin/sh\nwhile IFS= read -r line; do\n  case \"$line\" in\n    *'\"id\":0'*) printf '%s\\n' '{{\"id\":0,\"result\":{{}}}}' ;;\n    *'\"id\":1'*) printf '%s\\n' '{{\"id\":1,\"result\":{{\"thread\":{{\"id\":\"work-thread\"}}}}}}' ;;\n    *'\"id\":2'*) python3 -c 'import os, sys, time; os.setsid(); f = open(sys.argv[1], \"w\"); f.write(str(os.getpid())); f.close(); time.sleep(60)' {holder_pid} &\n      while [ ! -s {holder_pid} ]; do sleep 0.01; done\n      printf '%s\\n' '{{\"method\":\"item/completed\",\"params\":{{\"item\":{{\"content\":[{{\"type\":\"output_text\",\"text\":\"work result\"}}]}}}}}}'; printf '%s\\n' '{{\"method\":\"turn/completed\",\"params\":{{\"turn\":{{\"id\":\"work-turn\"}}}}}}'; exit 0 ;;\n  esac\ndone\n",
-            holder_pid = holder_pid.display(),
-        );
-        write_executable_script(&executable, script).expect("write fake app-server");
-
-        let summary = run_read_only_work(
-            &executable,
-            temporary.path(),
-            Duration::from_secs(30),
-            &CodexAppServerLaunchReceipt::default(),
-        );
-        let holder: i32 = std::fs::read_to_string(&holder_pid)
-            .expect("the fake app-server started its stdout holder")
-            .trim()
-            .parse()
-            .expect("holder pid");
-        assert_eq!(
-            unsafe { kill(holder, 0) },
-            0,
-            "the turn must return while the escaped descendant still holds stdout"
-        );
-        unsafe { kill(holder, SIGKILL) };
-
-        assert_eq!(
-            summary.map(|summary| summary.text),
-            Ok("work result".to_owned())
-        );
-    }
-
-    /// Cancelling a turn ends the session at the cancel, not when stdout
-    /// closes: a descendant that left the killed group keeps stdout open, and
-    /// the session must still return, reap its leader and drop its group.
-    #[cfg(unix)]
-    #[test]
-    fn cancelling_a_work_turn_returns_while_an_escaped_descendant_holds_stdout() {
-        const SIGKILL: i32 = 9;
-        unsafe extern "C" {
-            fn kill(pid: i32, signal: i32) -> i32;
-        }
-        let _process_guard = APP_SERVER_PROCESS_TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let temporary = tempfile::tempdir().expect("temporary app-server directory");
-        let holder_pid = temporary.path().join("holder.pid");
-        let leader_pid = temporary.path().join("leader.pid");
-        let executable = temporary.path().join("fake-codex");
-        let script = format!(
-            "#!/bin/sh\nprintf '%s' $$ > {leader_pid}\nwhile IFS= read -r line; do\n  case \"$line\" in\n    *'\"id\":0'*) printf '%s\\n' '{{\"id\":0,\"result\":{{}}}}' ;;\n    *'\"id\":1'*) printf '%s\\n' '{{\"id\":1,\"result\":{{\"thread\":{{\"id\":\"work-thread\"}}}}}}' ;;\n    *'\"id\":2'*) python3 -c 'import os, sys, time; os.setsid(); f = open(sys.argv[1], \"w\"); f.write(str(os.getpid())); f.close(); time.sleep(60)' {holder_pid} &\n      sleep 120 ;;\n  esac\ndone\n",
-            holder_pid = holder_pid.display(),
-            leader_pid = leader_pid.display(),
-        );
-        write_executable_script(&executable, script).expect("write fake app-server");
-        let session_wall = Duration::from_secs(300);
-        let config = CodexAppServerSummaryConfig {
-            codex_bin: executable.to_string_lossy().into_owned(),
-            model: None,
-            timeout: session_wall,
-        };
-        let cancellation = CodexAppServerCancellation::default();
-        let session_cancellation = cancellation.clone();
-        let cwd = temporary.path().to_path_buf();
-        let (result_tx, result_rx) = mpsc::channel();
-        let session = std::thread::spawn(move || {
-            let result = run_work_with_codex_app_server(
-                "Return a work result.",
-                &config,
-                "tracedecay_work_attempt",
-                CodexAppServerWorkExecution {
-                    cancellation: &session_cancellation,
-                    cwd: &cwd,
-                    timeout: session_wall,
-                    admitted_environment: &BTreeMap::new(),
-                    launch_receipt: &CodexAppServerLaunchReceipt::default(),
-                    approval: WorkApprovalPolicy::Never,
-                    filesystem: WorkFilesystemPolicy::ReadOnly,
-                    egress: WorkEgressPolicy::Deny,
-                },
-            );
-            let _ = result_tx.send(result);
-        });
-        let started = Instant::now();
-        let holder = loop {
-            if let Some(pid) = std::fs::read_to_string(&holder_pid)
-                .ok()
-                .and_then(|pid| pid.trim().parse::<i32>().ok())
-            {
-                break pid;
-            }
-            assert!(
-                started.elapsed() < Duration::from_secs(30),
-                "the fake app-server never started its stdout holder"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        };
-        let leader: i32 = std::fs::read_to_string(&leader_pid)
-            .expect("the fake app-server recorded its pid")
-            .trim()
-            .parse()
-            .expect("leader pid");
-
-        cancellation.cancel();
-        let result = result_rx.recv_timeout(Duration::from_secs(30));
-        let holder_still_holds_stdout = unsafe { kill(holder, 0) } == 0;
-        unsafe { kill(holder, SIGKILL) };
-        let error = result
-            .expect("cancellation must end the session while stdout stays open")
-            .expect_err("a cancelled turn has no summary");
-        session.join().expect("session thread");
-
-        assert!(
-            holder_still_holds_stdout,
-            "the session must return while the escaped descendant still holds stdout"
-        );
-        assert_eq!(error, cancelled_session_error());
-        assert_ne!(
-            unsafe { kill(leader, 0) },
-            0,
-            "the cancelled leader must be killed and reaped before the session returns"
-        );
-        assert!(
-            active_codex_children()
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .process_groups
-                .is_empty(),
-            "the cancelled process group must be removed before the session returns"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn work_app_server_timeout_reaps_the_launched_child() {
-        let _process_guard = APP_SERVER_PROCESS_TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        assert!(
-            active_codex_children()
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .process_groups
-                .is_empty()
-        );
-        let temporary = tempfile::tempdir().expect("temporary app-server directory");
-        let executable = temporary.path().join("fake-codex");
-        write_executable_script(
-            &executable,
-            "#!/bin/sh\nwhile IFS= read -r line; do sleep 30; done\n",
-        )
-        .expect("write timeout fake app-server");
-
-        let launch_receipt = CodexAppServerLaunchReceipt::default();
-        let error = run_read_only_work(
-            &executable,
-            temporary.path(),
-            Duration::from_millis(50),
-            &launch_receipt,
-        )
-        .expect_err("unresponsive app-server must time out");
-
-        assert_eq!(
-            error,
-            CodexAppServerError {
-                class: AgentTaskFailureClass::Timeout,
-                message: "timed out waiting for codex app-server".to_owned(),
-            }
-        );
-        assert!(
-            launch_receipt.started_at().is_some(),
-            "the timeout path must have crossed the exact child-launch boundary"
-        );
-        assert!(
-            active_codex_children()
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .process_groups
-                .is_empty(),
-            "the launched process group must be removed before the timeout returns"
-        );
-    }
-
     fn already_exited_child_command() -> Command {
         #[cfg(windows)]
         {
@@ -1661,10 +973,7 @@ mod tests {
             "child must exit before ChildGuard::drop"
         );
         let started = Instant::now();
-        drop(ChildGuard {
-            child,
-            cancellation: None,
-        });
+        drop(ChildGuard { child });
         assert!(
             started.elapsed() < Duration::from_millis(750),
             "ChildGuard::drop must reap an already-exited child without a process-tree kill"
@@ -1701,10 +1010,7 @@ mod tests {
         let process_group = child.id();
         assert_eq!(unsafe { kill(process_group as i32, 0) }, 0);
 
-        drop(ChildGuard {
-            child,
-            cancellation: None,
-        });
+        drop(ChildGuard { child });
 
         assert_ne!(
             unsafe { kill(process_group as i32, 0) },
@@ -1745,10 +1051,7 @@ mod tests {
             ])
             .arg(&descendant_pid_path);
         let child = spawn_codex_app_server(&mut command, "sh").expect("spawn child");
-        let mut child = ChildGuard {
-            child,
-            cancellation: None,
-        };
+        let mut child = ChildGuard { child };
         let deadline = Instant::now() + Duration::from_secs(1);
         while !descendant_pid_path.is_file() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));

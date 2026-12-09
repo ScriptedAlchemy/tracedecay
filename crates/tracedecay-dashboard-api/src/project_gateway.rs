@@ -6,7 +6,6 @@ use axum::http::{Method, Request, StatusCode, Uri};
 use axum::response::{IntoResponse, Json, Response};
 use serde_json::json;
 use tower::ServiceExt;
-use tracedecay_api::{WorkOperation, WorkflowOperation};
 
 use crate::application_routes::{
     ActiveProjectApplicationRoutes, selected_project_application_runtime,
@@ -145,10 +144,6 @@ pub(super) async fn project_scoped_api_gateway(
             SelectedProjectApplicationRead::Feedback => {
                 (application.dashboard_feedback_router, "feedback/")
             }
-            SelectedProjectApplicationRead::Work => (application.dashboard_work_router, "work/"),
-            // Stripping `application/` leaves the `/workflow/{operation}`
-            // path the project's canonical application router mounts.
-            SelectedProjectApplicationRead::Workflow => (application.http_router, "application/"),
         };
         let Some(operation) = tail.strip_prefix(family) else {
             return gateway_problem(
@@ -227,17 +222,11 @@ fn is_graph_search_tail(tail: &str) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SelectedProjectApplicationRead {
     Feedback,
-    Work,
-    Workflow,
 }
 
 impl std::fmt::Display for SelectedProjectApplicationRead {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(match self {
-            Self::Feedback => "feedback",
-            Self::Work => "Work",
-            Self::Workflow => "Workflow",
-        })
+        formatter.write_str("feedback")
     }
 }
 
@@ -252,20 +241,7 @@ pub(super) fn selected_project_application_read(
         "feedback/get" | "feedback/expand" | "feedback/list" | "feedback/proximity" => {
             Some(SelectedProjectApplicationRead::Feedback)
         }
-        _ => {
-            if let Some(segment) = tail.strip_prefix("application/workflow/") {
-                return WorkflowOperation::ALL
-                    .into_iter()
-                    .filter(|operation| operation.is_read_only())
-                    .any(|operation| operation.route_segment() == segment)
-                    .then_some(SelectedProjectApplicationRead::Workflow);
-            }
-            WorkOperation::ALL
-                .into_iter()
-                .filter(|operation| operation.is_read_only())
-                .any(|operation| tail.strip_prefix("work/") == Some(operation.route_segment()))
-                .then_some(SelectedProjectApplicationRead::Work)
-        }
+        _ => None,
     }
 }
 

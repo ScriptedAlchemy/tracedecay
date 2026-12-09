@@ -7,7 +7,6 @@ import { CanonicalObservations } from './CanonicalObservations.tsx';
 import { CloneIndexStatus } from './CloneIndexStatus.tsx';
 import { CodeIndexPipeline } from './CodeIndexPipeline.tsx';
 import { DoctorInspector } from './DoctorInspector.tsx';
-import { ExecutionTopologyMetrics } from './ExecutionTopologyMetrics.tsx';
 import { HookHints } from './HookHints.tsx';
 import { PerformanceBudgets } from './PerformanceBudgets.tsx';
 import { PerformanceComparisons } from './PerformanceComparisons.tsx';
@@ -93,12 +92,6 @@ function ExactEvidenceBody({ id, reads }: { id: EvidenceSourceId; reads: Observa
           <PerformanceBudgets />
           <PerformanceComparisons />
         </>
-      );
-    case 'topology':
-      return (
-        <div className="p-3">
-          <ExecutionTopologyMetrics />
-        </div>
       );
     case 'analytics':
       return <AnalyticsControls reads={reads.accounting} />;

@@ -45,7 +45,6 @@ describe('command-palette task discovery', () => {
     expect(matches('transcripts')).toContain('sessions');
     expect(matches('source symbols')).toContain('code');
     expect(matches('  PR   REVIEWS  ')).toContain('delivery');
-    expect(matches('task board')).toContain('work');
     expect(matches('scheduled jobs')).toContain('automations');
   });
 

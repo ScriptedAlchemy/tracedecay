@@ -1738,8 +1738,7 @@ mod tests {
                     "type": "object",
                     "additionalProperties": false
                 }),
-                rust_type_path: "alloc::vec::Vec<tracedecay_domain::workflow::WorkflowDefinition>"
-                    .to_owned(),
+                rust_type_path: "alloc::vec::Vec<tracedecay_domain::ProjectId>".to_owned(),
             },
             cancellation: json!({ "mode": "not_cancellable" }),
             cancellable: false,
@@ -1757,9 +1756,9 @@ mod tests {
         assert!(generated.contains(
             "pub type Request = core::option::Option<tracedecay_contracts::multi_root::AuthorizedScopeSet>;"
         ));
-        assert!(generated.contains(
-            "pub type Result = alloc::vec::Vec<tracedecay_domain::workflow::WorkflowDefinition>;"
-        ));
+        assert!(
+            generated.contains("pub type Result = alloc::vec::Vec<tracedecay_domain::ProjectId>;")
+        );
         assert!(generated.contains("pub mod scope_set_read {\n    extern crate alloc;"));
         assert!(!generated.contains("pub mod request"));
         assert!(!generated.contains("pub mod result"));
@@ -1956,7 +1955,7 @@ mod tests {
     }
 
     #[test]
-    fn canonical_sdk_registry_covers_all_mounted_workflow_routes() {
+    fn canonical_sdk_registry_omits_orchestration_but_keeps_workflow_history() {
         let registry = canonical_application_registry().unwrap();
         let operations = canonical_operations(&registry).unwrap();
 
@@ -1971,25 +1970,14 @@ mod tests {
             .collect::<BTreeSet<_>>();
         assert_eq!(generated, registered);
 
-        let workflows = operations
+        let history = operations
             .iter()
-            .filter(|operation| operation.operation_id.starts_with("operation.workflow."))
-            .collect::<Vec<_>>();
-        let register = workflows
-            .iter()
-            .find(|operation| operation.operation_id == "operation.workflow.register_definition")
-            .expect("workflow registration operation");
-        assert_eq!(
-            http_route(register),
-            Some("/application/workflow/register-definition")
-        );
-        assert_eq!(
-            register.binding,
-            "binding.http.workflow.register_definition"
-        );
-        assert!(workflows.iter().all(|operation| {
-            http_route(operation).is_some_and(|route| route.starts_with("/application/workflow/"))
-                && operation.binding.starts_with("binding.http.workflow.")
+            .find(|operation| operation.operation_id == "operation.application.workflows")
+            .expect("session workflow history operation");
+        assert_eq!(http_route(history), Some("/application/retained/workflows"));
+        assert!(registry.iter().all(|operation| {
+            let id = operation.operation_id().as_str();
+            !id.starts_with("operation.work.") && !id.starts_with("operation.workflow.")
         }));
         assert!(
             operations

@@ -10,8 +10,8 @@ use tracedecay_sdk::client::{
     OperationRequestOptions, StreamOptions, StreamResume,
 };
 use tracedecay_sdk::operations::{
-    ApplicationFactStoreCurate, MultiRootScopeSetRead, OperationTransport, TypedOperation,
-    WorkflowActivateDefinition, WorkflowListDefinitions,
+    ApplicationConfigurationSet, ApplicationFactStoreCurate, ApplicationWorkflows,
+    MultiRootScopeSetRead, OperationTransport, TypedOperation,
 };
 use tracedecay_tool_catalog::TerminalState;
 
@@ -108,12 +108,12 @@ fn event_response(body: &str) -> String {
     )
 }
 
-fn list_definitions_success() -> serde_json::Value {
+fn workflow_history_envelope() -> serde_json::Value {
     json!({
         "kind": "success",
         "value": {
-            "binding_id": "binding.http.workflow.list_definitions",
-            "contract": {"schema_id": "schema.workflow.list_definitions.result", "schema_revision": 1},
+            "binding_id": ApplicationWorkflows::BINDING_ID,
+            "contract": {"schema_id": ApplicationWorkflows::RESULT_SCHEMA_ID, "schema_revision": 1},
             "request_id": "request.sdk",
             "scope": {},
             "outcome": {"outcome": "evidence", "value": {
@@ -125,7 +125,7 @@ fn list_definitions_success() -> serde_json::Value {
                     "effective_deadline": {"expires_at": 3}, "cancellation": null,
                     "budget": {"units_consumed": 1, "bytes_consumed": 1,
                         "elapsed_micros": 1}, "termination": "completed"},
-                "payload": {"not": "a workflow definition list"}
+                "payload": {"not": "workflow history"}
             }}
         }
     })
@@ -138,8 +138,8 @@ fn local_and_remote_clients_preserve_auth_origin_without_query_paging() {
         json!({
             "kind": "success",
             "value": {
-                "binding_id": "binding.http.workflow.list_definitions",
-                "contract": {"schema_id": "schema.workflow.list_definitions.result", "schema_revision": 1},
+                "binding_id": ApplicationWorkflows::BINDING_ID,
+                "contract": {"schema_id": ApplicationWorkflows::RESULT_SCHEMA_ID, "schema_revision": 1},
                 "request_id": "request.sdk",
                 "scope": {},
                 "outcome": {"outcome": "evidence", "value": {
@@ -151,22 +151,7 @@ fn local_and_remote_clients_preserve_auth_origin_without_query_paging() {
                         "effective_deadline": {"expires_at": 3}, "cancellation": null,
                         "budget": {"units_consumed": 1, "bytes_consumed": 1,
                             "elapsed_micros": 1}, "termination": "completed"},
-                    "payload": [{
-                        "definition_id": "workflow.sdk",
-                        "definition_version": 1,
-                        "pinned_catalog_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                        "pinned_configuration_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-                        "pinned_policy_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
-                        "project_id": "project.sdk",
-                        "steps": [{
-                            "step_id": "step.sdk",
-                            "operation": "operation.sdk",
-                            "predecessors": [],
-                            "inputs": [],
-                            "outputs": [],
-                            "fan_out": null
-                        }]
-                    }]
+                    "payload": {"status": "ok", "count": 1}
                 }}
             }
         }),
@@ -186,7 +171,7 @@ fn local_and_remote_clients_preserve_auth_origin_without_query_paging() {
 
     let request = serde_json::from_value(json!({})).unwrap();
     let local_result = local
-        .execute_with_options::<WorkflowListDefinitions>(
+        .execute_with_options::<ApplicationWorkflows>(
             &request,
             OperationRequestOptions {
                 deadline_micros: Some(1_800_000_000_000_001),
@@ -195,7 +180,7 @@ fn local_and_remote_clients_preserve_auth_origin_without_query_paging() {
         )
         .unwrap();
     let remote_result = remote
-        .execute_with_options::<WorkflowListDefinitions>(
+        .execute_with_options::<ApplicationWorkflows>(
             &request,
             OperationRequestOptions {
                 deadline_micros: Some(1_800_000_000_000_002),
@@ -209,19 +194,19 @@ fn local_and_remote_clients_preserve_auth_origin_without_query_paging() {
         3
     );
     assert_eq!(
-        serde_json::to_value(&local_result.result).unwrap()[0]["definition_id"],
-        "workflow.sdk"
+        serde_json::to_value(&local_result.result).unwrap()["count"],
+        1
     );
     assert_eq!(
-        serde_json::to_value(&remote_result.result).unwrap()[0]["definition_id"],
-        "workflow.sdk"
+        serde_json::to_value(&remote_result.result).unwrap()["count"],
+        1
     );
     let requests = server.join().unwrap();
     assert!(requests[0].contains("authorization: Bearer sdk-token"));
     assert!(requests[0].contains(&format!("origin: {base_url}")));
     assert!(requests[0].contains("x-tracedecay-deadline-micros: 1800000000000001"));
-    assert!(requests[0].contains("/application/workflow/list-definitions"));
-    assert!(!requests[0].contains("/application/workflow/list-definitions?"));
+    assert!(requests[0].contains("/application/retained/workflows"));
+    assert!(!requests[0].contains("/application/retained/workflows?"));
     assert!(requests[1].contains("origin: https://client.example"));
     assert!(requests[1].contains("x-tracedecay-deadline-micros: 1800000000000002"));
 }
@@ -254,11 +239,9 @@ fn debug_output_redacts_bearer_and_userinfo_while_the_wire_keeps_the_bearer() {
         "authorization header must be marked sensitive: {client_debug}"
     );
 
-    let request =
-        serde_json::from_value::<<WorkflowListDefinitions as TypedOperation>::Request>(json!({}))
-            .unwrap();
+    let request = <ApplicationWorkflows as TypedOperation>::Request::default();
     let error = client
-        .execute::<WorkflowListDefinitions>(&request)
+        .execute::<ApplicationWorkflows>(&request)
         .unwrap_err();
     assert!(matches!(error, ClientError::Protocol { .. }));
     assert!(!format!("{error:?}").contains(TOKEN));
@@ -335,9 +318,9 @@ fn hostile_identifiers_are_percent_encoded_into_single_path_segments() {
 
     client.cancel_operation(OPERATION_ID).unwrap();
     let request =
-        serde_json::from_value::<<WorkflowListDefinitions as TypedOperation>::Request>(json!({}))
+        serde_json::from_value::<<ApplicationWorkflows as TypedOperation>::Request>(json!({}))
             .unwrap();
-    let _ = client.execute::<WorkflowListDefinitions>(&request);
+    let _ = client.execute::<ApplicationWorkflows>(&request);
     for dot_segment in [".", ".."] {
         assert!(matches!(
             client.cancel_operation(dot_segment).unwrap_err(),
@@ -358,7 +341,7 @@ fn hostile_identifiers_are_percent_encoded_into_single_path_segments() {
     );
     assert_eq!(
         requests[1].lines().next().unwrap(),
-        "POST /prefix/projects/proj%3Fx=1%23frag%252e../application/workflow/list-definitions HTTP/1.1"
+        "POST /prefix/projects/proj%3Fx=1%23frag%252e../application/retained/workflows HTTP/1.1"
     );
 }
 
@@ -374,7 +357,7 @@ fn invalid_typed_deadline_is_rejected_before_transport() {
     let request = serde_json::from_value(json!({})).unwrap();
 
     let error = client
-        .execute_with_options::<WorkflowListDefinitions>(
+        .execute_with_options::<ApplicationWorkflows>(
             &request,
             OperationRequestOptions {
                 deadline_micros: Some(0),
@@ -468,26 +451,25 @@ fn curate_rejects_a_problem_bound_to_a_foreign_replay_handle() {
 
 #[test]
 fn typed_result_rejects_malformed_payloads() {
-    let response = json_response("200 OK", list_definitions_success());
+    let response = json_response("200 OK", workflow_history_envelope());
     let (base_url, server) = serve(vec![response]);
     let client = Client::builder(ConnectionMode::local(&base_url, "project.sdk", "sdk-token"))
         .build()
         .unwrap();
 
     let request =
-        serde_json::from_value::<<WorkflowListDefinitions as TypedOperation>::Request>(json!({}))
+        serde_json::from_value::<<ApplicationWorkflows as TypedOperation>::Request>(json!({}))
             .unwrap();
     let error = client
-        .execute::<WorkflowListDefinitions>(&request)
+        .execute::<ApplicationWorkflows>(&request)
         .unwrap_err();
 
     assert!(matches!(error, ClientError::Protocol { .. }));
     let requests = server.join().unwrap();
     assert!(
-        requests[0]
-            .contains("POST /projects/project.sdk/application/workflow/list-definitions HTTP/1.1")
+        requests[0].contains("POST /projects/project.sdk/application/retained/workflows HTTP/1.1")
     );
-    assert!(!requests[0].contains("/application/workflow/list-definitions?"));
+    assert!(!requests[0].contains("/application/retained/workflows?"));
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -544,7 +526,7 @@ fn client_denies_an_arbitrary_route_absent_from_the_canonical_sdk_registry() {
 
 #[test]
 fn typed_result_rejects_a_terminal_outside_the_operation_contract() {
-    let mut body = list_definitions_success();
+    let mut body = workflow_history_envelope();
     body["value"]["outcome"]["value"]["execution"]["termination"] = json!("effect_unknown");
     let response = json_response("200 OK", body);
     let (base_url, server) = serve(vec![response]);
@@ -552,18 +534,18 @@ fn typed_result_rejects_a_terminal_outside_the_operation_contract() {
         .build()
         .unwrap();
     let request =
-        serde_json::from_value::<<WorkflowListDefinitions as TypedOperation>::Request>(json!({}))
+        serde_json::from_value::<<ApplicationWorkflows as TypedOperation>::Request>(json!({}))
             .unwrap();
 
     let error = client
-        .execute::<WorkflowListDefinitions>(&request)
+        .execute::<ApplicationWorkflows>(&request)
         .unwrap_err();
 
     assert!(
         matches!(
             error,
             ClientError::Protocol { message, .. }
-                if message.contains("outside the operation.workflow.list_definitions contract")
+                if message.contains("outside the operation.application.workflows contract")
         ),
         "the generated operation terminal contract must reject illegal daemon outcomes"
     );
@@ -572,7 +554,7 @@ fn typed_result_rejects_a_terminal_outside_the_operation_contract() {
 
 #[test]
 fn typed_result_rejects_a_cancellation_stage_outside_the_operation_contract() {
-    let mut body = list_definitions_success();
+    let mut body = workflow_history_envelope();
     body["value"]["outcome"]["value"]["execution"]["termination"] = json!("cancelled");
     body["value"]["outcome"]["value"]["execution"]["cancellation"] = json!({
         "stage": "effect_in_flight",
@@ -584,11 +566,11 @@ fn typed_result_rejects_a_cancellation_stage_outside_the_operation_contract() {
         .build()
         .unwrap();
     let request =
-        serde_json::from_value::<<WorkflowListDefinitions as TypedOperation>::Request>(json!({}))
+        serde_json::from_value::<<ApplicationWorkflows as TypedOperation>::Request>(json!({}))
             .unwrap();
 
     let error = client
-        .execute::<WorkflowListDefinitions>(&request)
+        .execute::<ApplicationWorkflows>(&request)
         .unwrap_err();
 
     assert!(
@@ -603,21 +585,21 @@ fn typed_result_rejects_a_cancellation_stage_outside_the_operation_contract() {
 }
 
 #[test]
-fn a_timed_out_workflow_returns_its_receipt_without_a_payload() {
-    let mut body = list_definitions_success();
-    body["value"]["binding_id"] = json!(WorkflowActivateDefinition::BINDING_ID);
+fn a_timed_out_configuration_write_returns_its_receipt_without_a_payload() {
+    let mut body = workflow_history_envelope();
+    body["value"]["binding_id"] = json!(ApplicationConfigurationSet::BINDING_ID);
     body["value"]["contract"] = json!({
-        "schema_id": WorkflowActivateDefinition::RESULT_SCHEMA_ID,
-        "schema_revision": WorkflowActivateDefinition::RESULT_SCHEMA_REVISION,
+        "schema_id": ApplicationConfigurationSet::RESULT_SCHEMA_ID,
+        "schema_revision": ApplicationConfigurationSet::RESULT_SCHEMA_REVISION,
     });
     body["value"]["outcome"] = json!({
         "outcome": "effect",
         "value": {
-            "effect_id": "effect.workflow.sdk",
-            "effect_class": "administrative",
-            "idempotency_key": "workflow.idempotency.sdk",
+            "effect_id": "effect.configuration.sdk",
+            "effect_class": "configuration_write",
+            "idempotency_key": "configuration.idempotency.sdk",
             "authority": {},
-            "expected_state": "workflow.revision.sdk",
+            "expected_state": "configuration.revision.sdk",
             "reconciliation": "required",
             "receipt": {},
             "payload": null,
@@ -645,11 +627,13 @@ fn a_timed_out_workflow_returns_its_receipt_without_a_payload() {
         .build()
         .unwrap();
     let request = serde_json::from_value(json!({
-        "definition_id": "workflow.sdk", "definition_version": 1, "expected_revision": 1,
+        "layer": {"kind": "default"}, "key": "index.track_call_sites.v1",
+        "value": {"kind": "boolean", "value": true},
+        "expected_revision": "configuration.fixture", "idempotency_key": "mutation.fixture",
     }))
     .unwrap();
     let response = client
-        .execute::<WorkflowActivateDefinition>(&request)
+        .execute::<ApplicationConfigurationSet>(&request)
         .unwrap();
     assert!(response.result.is_none());
     assert_eq!(
@@ -658,7 +642,7 @@ fn a_timed_out_workflow_returns_its_receipt_without_a_payload() {
     );
     for _ in 0..2 {
         assert!(matches!(
-            client.execute::<WorkflowActivateDefinition>(&request),
+            client.execute::<ApplicationConfigurationSet>(&request),
             Err(ClientError::Protocol { .. }),
         ));
     }
@@ -667,26 +651,26 @@ fn a_timed_out_workflow_returns_its_receipt_without_a_payload() {
 
 #[test]
 fn malformed_success_and_problem_fields_are_protocol_errors() {
-    let mut missing_scope = list_definitions_success();
+    let mut missing_scope = workflow_history_envelope();
     missing_scope["value"]
         .as_object_mut()
         .unwrap()
         .remove("scope");
-    let mut bad_outcome = list_definitions_success();
+    let mut bad_outcome = workflow_history_envelope();
     bad_outcome["value"]["outcome"]["outcome"] = json!("future");
-    let mut missing_receipt = list_definitions_success();
+    let mut missing_receipt = workflow_history_envelope();
     missing_receipt["value"]["outcome"]["value"]["execution"]
         .as_object_mut()
         .unwrap()
         .remove("budget");
-    let mut bad_contract = list_definitions_success();
+    let mut bad_contract = workflow_history_envelope();
     bad_contract["value"]["contract"]["schema_revision"] = json!("1");
-    let mut missing_identity = list_definitions_success();
+    let mut missing_identity = workflow_history_envelope();
     missing_identity["value"]["request_id"] = Value::Null;
     let mut problem = json!({
         "kind": "problem",
         "value": {
-            "binding_id": "binding.http.workflow.list_definitions",
+            "binding_id": ApplicationWorkflows::BINDING_ID,
             "contract": {"schema_id": "schema.application.problem", "schema_revision": 1},
             "request_id": "request.sdk",
             "problem": {
@@ -722,11 +706,11 @@ fn malformed_success_and_problem_fields_are_protocol_errors() {
         .build()
         .unwrap();
     let request =
-        serde_json::from_value::<<WorkflowListDefinitions as TypedOperation>::Request>(json!({}))
+        serde_json::from_value::<<ApplicationWorkflows as TypedOperation>::Request>(json!({}))
             .unwrap();
     for _ in 0..6 {
         assert!(matches!(
-            client.execute::<WorkflowListDefinitions>(&request),
+            client.execute::<ApplicationWorkflows>(&request),
             Err(ClientError::Protocol { .. })
         ));
     }
@@ -1474,25 +1458,23 @@ fn http_operations_refuse_the_mcp_execution_path_with_a_typed_error() {
     .expect("client configuration");
 
     let error = client
-        .execute_mcp::<WorkflowListDefinitions>(
-            &serde_json::from_value::<<WorkflowListDefinitions as TypedOperation>::Request>(json!(
-                {}
-            ))
-            .unwrap(),
+        .execute_mcp::<ApplicationWorkflows>(
+            &serde_json::from_value::<<ApplicationWorkflows as TypedOperation>::Request>(json!({}))
+                .unwrap(),
         )
         .expect_err("HTTP-bound operations must not reach the MCP bridge");
     assert!(matches!(
         error,
         ClientError::UnsupportedTransport { operation_id, .. }
-            if operation_id == WorkflowListDefinitions::OPERATION_ID
+            if operation_id == ApplicationWorkflows::OPERATION_ID
     ));
     assert!(mcp.calls.lock().expect("test MCP calls lock").is_empty());
 }
 
-fn list_definitions_page(cursor: Value, started_at: u64, ended_at: u64) -> Value {
-    let mut success = list_definitions_success();
+fn workflow_history_page(cursor: Value, started_at: u64, ended_at: u64) -> Value {
+    let mut success = workflow_history_envelope();
     let value = &mut success["value"]["outcome"]["value"];
-    value["payload"] = json!([]);
+    value["payload"] = json!({"status": "ok", "count": 0});
     value["page"]["cursor"] = cursor;
     value["execution"]["started_at"] = json!(started_at);
     value["execution"]["ended_at"] = json!(ended_at);
@@ -1541,17 +1523,17 @@ fn problem_response(status: &str, kind: &str, retry: &str, binding_id: Option<&s
     json_response(status, json!({"kind": "problem", "value": value}))
 }
 
-fn list_definitions(
+fn read_workflow_history(
     base_url: &str,
     options: OperationRequestOptions,
 ) -> Result<
-    tracedecay_sdk::client::TypedResponse<<WorkflowListDefinitions as TypedOperation>::Result>,
+    tracedecay_sdk::client::TypedResponse<<ApplicationWorkflows as TypedOperation>::Result>,
     ClientError,
 > {
     let client = Client::builder(ConnectionMode::local(base_url, "project.sdk", "sdk-token"))
         .build()
         .unwrap();
-    client.execute_with_options::<WorkflowListDefinitions>(
+    client.execute_with_options::<ApplicationWorkflows>(
         &serde_json::from_value(json!({})).unwrap(),
         options,
     )
@@ -1561,9 +1543,9 @@ fn list_definitions(
 fn page_options_reach_the_query_and_opaque_cursors_are_admitted() {
     let (base_url, server) = serve(vec![json_response(
         "200 OK",
-        list_definitions_page(json!({"kind": "opaque", "cursor": "cursor.page-3"}), 1, 2),
+        workflow_history_page(json!({"kind": "opaque", "cursor": "cursor.page-3"}), 1, 2),
     )]);
-    let response = list_definitions(
+    let response = read_workflow_history(
         &base_url,
         OperationRequestOptions {
             page: Some(tracedecay_sdk::client::PageOptions {
@@ -1581,7 +1563,7 @@ fn page_options_reach_the_query_and_opaque_cursors_are_admitted() {
     let requests = server.join().unwrap();
     assert!(
         requests[0].starts_with(
-            "POST /projects/project.sdk/application/workflow/list-definitions?page_size=5&cursor=bc1%2Fpage-2 "
+            "POST /projects/project.sdk/application/retained/workflows?page_size=5&cursor=bc1%2Fpage-2 "
         ),
         "{}",
         requests[0]
@@ -1597,9 +1579,10 @@ fn non_canonical_page_cursors_are_protocol_failures() {
     ] {
         let (base_url, server) = serve(vec![json_response(
             "200 OK",
-            list_definitions_page(cursor.clone(), 1, 2),
+            workflow_history_page(cursor.clone(), 1, 2),
         )]);
-        let error = list_definitions(&base_url, OperationRequestOptions::default()).unwrap_err();
+        let error =
+            read_workflow_history(&base_url, OperationRequestOptions::default()).unwrap_err();
         assert!(
             matches!(error, ClientError::Protocol { .. }),
             "{cursor}: {error:?}"
@@ -1630,7 +1613,7 @@ fn page_options_outside_the_contract_are_refused_before_transport() {
     ] {
         // Port 1 refuses connections, so reaching transport would surface as
         // a transport error rather than the typed request refusal.
-        let error = list_definitions(
+        let error = read_workflow_history(
             "http://127.0.0.1:1",
             OperationRequestOptions {
                 page: Some(page.clone()),
@@ -1649,16 +1632,16 @@ fn page_options_outside_the_contract_are_refused_before_transport() {
 fn a_receipt_that_ends_before_it_starts_is_a_protocol_failure() {
     let (base_url, server) = serve(vec![json_response(
         "200 OK",
-        list_definitions_page(Value::Null, 5, 2),
+        workflow_history_page(Value::Null, 5, 2),
     )]);
-    let error = list_definitions(&base_url, OperationRequestOptions::default()).unwrap_err();
+    let error = read_workflow_history(&base_url, OperationRequestOptions::default()).unwrap_err();
     assert!(matches!(error, ClientError::Protocol { .. }), "{error:?}");
     server.join().unwrap();
 }
 
 #[test]
 fn problems_must_be_bound_to_the_invoked_operation() {
-    const BINDING: &str = "binding.http.workflow.list_definitions";
+    const BINDING: &str = ApplicationWorkflows::BINDING_ID;
     let cases = [
         (
             "409 Conflict",
@@ -1693,7 +1676,8 @@ fn problems_must_be_bound_to_the_invoked_operation() {
     ];
     for (status, kind, retry, binding, typed_problem) in cases {
         let (base_url, server) = serve(vec![problem_response(status, kind, retry, binding)]);
-        let error = list_definitions(&base_url, OperationRequestOptions::default()).unwrap_err();
+        let error =
+            read_workflow_history(&base_url, OperationRequestOptions::default()).unwrap_err();
         let is_problem = matches!(&error, ClientError::Problem(problem) if problem.kind == kind);
         assert_eq!(
             is_problem, typed_problem,
@@ -1780,7 +1764,7 @@ fn application_redirects_preserve_the_admitted_endpoint() {
             .unwrap();
         let outcome = match surface {
             "operation" => client
-                .execute::<WorkflowListDefinitions>(&serde_json::from_value(json!({})).unwrap())
+                .execute::<ApplicationWorkflows>(&serde_json::from_value(json!({})).unwrap())
                 .map(|_| ()),
             "cancel" => client.cancel_operation("request.operation").map(|_| ()),
             "stream" => client

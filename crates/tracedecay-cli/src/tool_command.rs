@@ -86,9 +86,7 @@ use tracedecay_tool_catalog::{ApplicationSurfaceOperation, BindingSurface};
 
 use crate::cli::dispatch::resolve_cli_application_surface;
 
-mod application_family;
 mod args;
-use application_family::{FamilyTool, dispatch_cli_family_tool};
 use args::{
     ParsedInvocation, canonical_tool_name, nearest_tool_name, parse_invocation,
     parse_whole_payload_invocation,
@@ -363,13 +361,12 @@ fn run_inner(
 
         let explicit_project = project.or(parsed_project);
         let deadline = tool_command_deadline()?;
-        if let Some(tool) = FamilyTool::from_tool_name(&def.name) {
+        if def.name.starts_with("tracedecay_multi_root_") {
             let project_path =
                 DaemonToolDispatch::project_scoped(profile, explicit_project, &def.name)
                     .project_path;
-            return dispatch_cli_family_tool(
+            return dispatch_cli_multi_root(
                 profile,
-                tool,
                 &def.name,
                 tool_args,
                 project_path,
@@ -661,6 +658,50 @@ async fn dispatch_cli_retained(
         &tool_args,
         operation.mcp_tool_name(),
     )
+}
+
+/// Run one daemon-owned multi-root tool through the same MCP adapter and
+/// daemon executor used by `tools/call`.
+#[tracing::instrument(name = "cli.tool.multi_root", level = "trace", skip_all)]
+async fn dispatch_cli_multi_root(
+    profile: &ProfileRoot,
+    tool_name: &str,
+    tool_args: Value,
+    project: Option<PathBuf>,
+    raw_json: bool,
+    deadline: Instant,
+) -> Result<()> {
+    let request_id = cli_request_id()?;
+    let handshake = crate::commands::client_handshake(profile, project.as_deref())?;
+    let client = invocation_client_for_current_client(profile, handshake)?;
+    let mut result = loop {
+        let (request_deadline, cancellation) = cli_request_controls(&request_id, deadline)?;
+        let result = tracedecay_mcp::handle_multi_root(
+            tool_name,
+            tool_args.clone(),
+            Some(&client),
+            Some(request_id.clone()),
+            Some(request_deadline),
+            Some(cancellation),
+        )
+        .await?;
+        let mounting = result
+            .value
+            .get("structuredContent")
+            .and_then(|value| value.get("problem"))
+            .and_then(|problem| problem.get("diagnostic"))
+            .and_then(|diagnostic| diagnostic.get("code"))
+            .and_then(Value::as_str)
+            == Some(tracedecay_contracts::RUNTIME_MOUNTING_REASON_CODE);
+        if !mounting
+            || deadline.saturating_duration_since(Instant::now()) <= OWNER_MOUNT_RESEND_DELAY
+        {
+            break result;
+        }
+        sleep_before_retry(OWNER_MOUNT_RESEND_DELAY).await?;
+    };
+    mark_semantic_tool_error(&mut result);
+    print_cli_tool_result(project.as_deref(), result, raw_json, &tool_args, tool_name)
 }
 
 /// Run one source-edit tool through the application surface and print the

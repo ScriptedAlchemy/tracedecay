@@ -330,7 +330,8 @@ struct SessionHydrationRelationAuthority<'snapshot> {
 }
 
 impl<'snapshot> SessionTemporalHydrationBackend<'snapshot> {
-    pub const fn new_registered(
+    #[cfg(test)]
+    const fn new_registered(
         read: &'snapshot DatabaseEngineReadSnapshot,
         storage_root: &'snapshot Path,
     ) -> Self {
@@ -356,7 +357,8 @@ impl<'snapshot> SessionTemporalHydrationBackend<'snapshot> {
 }
 
 impl<'snapshot> SessionTemporalHydrationAdapter<'snapshot> {
-    pub const fn for_registered_snapshot(
+    #[cfg(test)]
+    const fn for_registered_snapshot(
         read: &'snapshot DatabaseEngineReadSnapshot,
         storage_root: &'snapshot Path,
     ) -> Self {

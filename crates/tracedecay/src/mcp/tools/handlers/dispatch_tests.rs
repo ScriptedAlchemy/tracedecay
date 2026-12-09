@@ -186,17 +186,6 @@ async fn advertised_tools_resolve_one_concrete_dispatch_entry() {
                 "{} has no multi-root daemon handler entry",
                 definition.name
             ),
-            McpToolDispatchGroup::Work => assert!(
-                tracedecay_mcp::tools::binding::work_operation_for_tool(&definition.name).is_some(),
-                "{} has no canonical Work operation entry",
-                definition.name
-            ),
-            McpToolDispatchGroup::Workflow => assert!(
-                tracedecay_mcp::tools::binding::workflow_operation_for_tool(&definition.name)
-                    .is_some(),
-                "{} has no canonical Workflow operation entry",
-                definition.name
-            ),
             group @ McpToolDispatchGroup::Git => {
                 assert_eq!(
                     dispatch_group_for_tool(&definition.name),

@@ -180,7 +180,7 @@ impl DeliverySettlementAuthorityV1 {
                 valid_until: Some(census.settled_at),
                 terminal_result: Some(terminal_result),
                 coverage: census.coverage,
-                payload: ObservabilityPayloadV1::WorkDeliveryFanout(census.as_fanout_observation()),
+                payload: ObservabilityPayloadV1::DeliveryFanout(census.as_fanout_observation()),
             },
         )
         .map_err(|error| ApplicationContractError::Domain(error.to_owned()))?;

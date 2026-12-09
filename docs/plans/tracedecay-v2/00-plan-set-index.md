@@ -35,8 +35,9 @@ release assets. The TypeScript SDK is packaged and tested for npm trusted
 publishing through GitHub Actions OIDC; acceptance covers workflow, package,
 and real-daemon conformance rather than a live registry publication.
 
-Core Work and the complete callable Plan 24/32 runtime ship as one product;
-advanced workflow behavior is not deferred to a later delivery stage.
+Core Work and the named Workflow runtime were removed on 2026-12-09.
+Plans 11c, 24, and 32 are archival records. Do not restore those APIs, stores,
+or views. Retained workflow transcript history is read-only.
 Dashboard acceptance is desktop-first, not desktop-only: desktop visual
 baselines lead review while responsive, zoom, keyboard, forced-colors, and
 accessibility function remain mandatory.
@@ -226,9 +227,9 @@ records the rejected mechanism, the reason, and the retained replacement:
    corruption without becoming signatures or attestations.
 5. **Work is part of the flagship product.** Brain, Explorer, Loom, Sessions,
    Agents, Code, Knowledge, Delivery, Automations, Observatory, Costs, Settings,
-   and Work ship as one coherent dashboard. Plan 24 owns the persistent
-   task/work graph and Plan 32 owns its runtime. An independent or
-   session-derived Kanban authority remains architecturally rejected.
+   and Work were one coherent dashboard before the 2026-12-09 removal. The
+   Plan 24 task/work graph and Plan 32 runtime are retired with that surface.
+   An independent or session-derived Kanban authority remains rejected.
 6. **The Cargo shim and `cargo-slot` are rejected.** The earlier local build
    shim was removed by explicit direction and is not product, contributor, CI,
    or release architecture. Stock Cargo behavior and portable repository
@@ -298,6 +299,14 @@ records the rejected mechanism, the reason, and the retained replacement:
     machinery has no embedding dependency and is untouched; version-vector
     terms such as `VectorWatermark`, snapshot vectors, and scope digests are
     not vectors in this sense.
+12. **Core Work and named Workflow orchestration are removed (decided 2026-12-09).**
+    The Work dashboard, Work and named Workflow tools, task graph, runtime,
+    handoff APIs, and their stores are deleted, not deprecated. The retained
+    `tracedecay_workflows` query path reads transcript-derived workflow history.
+    Plans 11c, 24, and 32 are historical design evidence. Do not recreate their
+    task graph, scheduler, definition registry, fan-out, handoff, or Work
+    projection machinery. Typed reset and stale-store admission remain the
+    boundary for old databases that contain retired tables.
 
 ### Frontend rejection record
 
@@ -948,13 +957,14 @@ Unmeasured speculative optimizations and placeholder benchmarks do not ship.
 - Host feedback: [Plans 07](07-hooks-crate.md), [22](22-incremental-context-scout-and-suggestion-envelopes.md),
   [27](27-cross-host-agent-plugin-bundles.md), [35](35-daemon-lsp-gateway-and-universal-diagnostics.md),
   and [37](37-branch-aware-feedback-cycle-pr-review-and-agent-proximity.md).
-- Dashboard and Work: [Plans 11](11-dashboard-frontend.md),
+- Dashboard and retained history: [Plans 11](11-dashboard-frontend.md),
   [11c](11c-work-workspace-design.md),
   [14](14-historical-failure-regression-matrix.md),
   [24](24-canonical-task-plan-graph-and-multi-agent-executor.md),
   [26](26-observability-accounting-and-usage.md),
   [32](32-dynamic-workflow-runtime-and-sdk.md), and
   [37](37-branch-aware-feedback-cycle-pr-review-and-agent-proximity.md).
+  Plans 11c, 24, and 32 are archival under rejected decision 12.
 - Multi-root local operation: [Plans 05](05-query-crate.md), [16](16-cross-project-repository-worktree-scope.md),
   [35](35-daemon-lsp-gateway-and-universal-diagnostics.md),
   [36](36-git-aware-change-context-and-index-transactions.md), and
@@ -962,7 +972,7 @@ Unmeasured speculative optimizations and placeholder benchmarks do not ship.
 - Remote shared authority: [Plans 28](28-remote-multi-machine-shared-brain.md),
   [35](35-daemon-lsp-gateway-and-universal-diagnostics.md), and
   [37](37-branch-aware-feedback-cycle-pr-review-and-agent-proximity.md).
-- Workflow execution: [Plans 01](01-domain-crate.md), [02](02-store-crate.md),
+- Retired Workflow execution record: [Plans 01](01-domain-crate.md), [02](02-store-crate.md),
   [03](03-capture-crate.md), [04](04-projectors-crate.md),
   [05](05-query-crate.md), [06](06-policy-crate.md),
   [09](09-application-crate.md),

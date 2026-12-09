@@ -25,8 +25,9 @@ authoritative.
 Preserve `coverage`, `anchors`, watermarks, redaction, and hidden-content
 notices. Partial coverage does not prove content never existed. Git-scoped
 session relations (`tracedecay_sessions_for`) distinguish produced from observed
-commits; workflow recovery reads `wf_*` session runs through
-`tracedecay_workflows`, not the API for changing Workflow definitions and runs.
+commits; historical Claude multi-agent `wf_*` runs are read through the
+read-only `tracedecay_workflows` tool, which lists and inspects past runs and
+their agents and controls nothing.
 
 For refresh lifecycle and read-only LCM health, see
 [refresh and health](references/refresh-and-health.md). For Hermes native alias

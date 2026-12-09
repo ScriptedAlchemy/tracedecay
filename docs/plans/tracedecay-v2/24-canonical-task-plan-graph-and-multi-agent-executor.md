@@ -1,5 +1,9 @@
 # TraceDecay V2 canonical task/work graph and Kanban plan
 
+**Archived 2026-12-09.** The canonical Work graph and multi-agent executor were
+removed. This document is historical design evidence. Do not recreate the task
+graph, Work operations, projections, or acceptance machinery from it.
+
 **Status:** required product work. The approved 2026-07-28 delivery decision
 assigns the canonical graph, core Work projections, proposal review, separate
 admission/accept-reject-replan operations, and minimal real-provider

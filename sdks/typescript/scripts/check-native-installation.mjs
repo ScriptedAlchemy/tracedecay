@@ -83,7 +83,7 @@ try {
     ...(mode === "offline" ? { addon } : {}),
   });
   await assert.rejects(
-    () => client.operations.workflow_list_definitions({}),
+    () => client.operations.application_workflows({}),
     (error) => mode === "missing"
       ? error.constructor === sdk.TraceDecayTransportError
       : error instanceof sdk.TraceDecayAuthenticationError,

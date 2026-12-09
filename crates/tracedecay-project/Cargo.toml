@@ -148,7 +148,3 @@ required-features = ["test-helpers"]
 name = "session_temporal_suite"
 path = "tests/session_temporal_suite/main.rs"
 required-features = ["test-helpers"]
-
-[[test]]
-name = "workflow_handoff_test"
-required-features = ["test-helpers", "test-transport"]

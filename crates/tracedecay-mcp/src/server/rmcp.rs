@@ -121,104 +121,6 @@ impl<L> RmcpSelectedProjectResponseAuthority<L> {
 /// coupling this MCP module to daemon route types.
 pub type RmcpInitializeResponseDecorator =
     Arc<dyn Fn(&mut JsonRpcResponse) + Send + Sync + 'static>;
-
-/// Connection-local Work-delivery ledger input for the RMCP transport.
-///
-/// The RMCP request handler finishes before the transport writes its response.
-/// Keeping the pending attempt with the transport makes the write-and-flush
-/// boundary the only place allowed to offer a delivery settlement.
-#[derive(Clone)]
-pub struct RmcpWorkDeliverySettlement {
-    recorder:
-        Option<Arc<tracedecay_application::observability::BoundedDeliverySettlementRecorderV1>>,
-    connection_scope: String,
-}
-
-impl RmcpWorkDeliverySettlement {
-    pub fn new(
-        recorder: Option<
-            Arc<tracedecay_application::observability::BoundedDeliverySettlementRecorderV1>,
-        >,
-        connection_scope: String,
-    ) -> Self {
-        Self {
-            recorder,
-            connection_scope,
-        }
-    }
-
-    pub fn attempt_for_request(
-        &self,
-        request: &Value,
-    ) -> Option<tracedecay_domain::DeliverySettlementAttemptV1> {
-        self.recorder.as_ref()?;
-        (request.get("method").and_then(Value::as_str) == Some("tools/call")).then_some(())?;
-        let request_id = request.get("id")?;
-        let tool_name = request
-            .get("params")
-            .and_then(|params| params.get("name"))
-            .and_then(Value::as_str)?;
-        let operation_key = tool_name.strip_prefix("tracedecay_work_")?;
-        tracedecay_api::WorkOperation::ALL
-            .into_iter()
-            .find(|operation| operation.operation_key() == operation_key)?;
-        let identity = tracedecay_domain::canonical_sha256(&(
-            "tracedecay.mcp-work-delivery.v1",
-            &self.connection_scope,
-            tool_name,
-            request_id,
-        ))
-        .ok()?;
-        let channel = tracedecay_domain::canonical_sha256(&(
-            "tracedecay.mcp-delivery-channel.v1",
-            &self.connection_scope,
-        ))
-        .ok()?;
-        let identity = identity.as_str().trim_start_matches("sha256:");
-        let channel = channel.as_str().trim_start_matches("sha256:");
-        let observed_at = tracedecay_contracts::clock::now_micros();
-        Some(tracedecay_domain::DeliverySettlementAttemptV1 {
-            owner_event_id: format!("work:mcp-response:{identity}"),
-            event_class: tracedecay_domain::DeliveryEventClassV1::OperationTerminal,
-            channel: tracedecay_domain::DeliveryChannelIdentityV1 {
-                surface: tracedecay_domain::DeliverySurfaceFamilyV1::Mcp,
-                channel_ref: format!("mcp:connection:{channel}"),
-            },
-            work_attempt: None,
-            eligible: 1,
-            valid_at: observed_at,
-            attempted_at: observed_at,
-        })
-    }
-
-    pub fn settle(
-        &self,
-        attempt: tracedecay_domain::DeliverySettlementAttemptV1,
-        outcome: tracedecay_domain::DeliverySettlementOutcomeV1,
-        drop_reason: Option<tracedecay_domain::DeliveryDropReasonV1>,
-    ) {
-        let Some(recorder) = &self.recorder else {
-            return;
-        };
-        let settlement = tracedecay_domain::DeliverySettlementV1 {
-            settled_at: std::cmp::max(
-                attempt.attempted_at,
-                tracedecay_contracts::clock::now_micros(),
-            ),
-            attempt,
-            outcome,
-            drop_reason,
-        };
-        match recorder.try_record(settlement) {
-            Ok(tracedecay_application::observability::DeliverySettlementRecordOutcomeV1::Enqueued) => {}
-            Ok(tracedecay_application::observability::DeliverySettlementRecordOutcomeV1::DroppedAtCapacity) => {
-                tracing::warn!("RMCP Work delivery settlement was dropped at recorder capacity");
-            }
-            Err(error) => tracing::warn!(%error, "RMCP Work delivery settlement was refused"),
-        }
-    }
-}
-
 /// Race a dispatch future against the transport cancellation token.
 ///
 /// When cancel wins and `cancel_registered_request` finds a live registration,
@@ -283,7 +185,6 @@ where
     timings_enabled: bool,
     selected_project_responses:
         RmcpSelectedProjectResponseAuthority<<C::Connection as McpConnectionState>::ResponseLease>,
-    work_delivery_settlement: RmcpWorkDeliverySettlement,
     initialize_response_decorator: Option<RmcpInitializeResponseDecorator>,
     /// Resolved from the registered product runtime at construction, because
     /// `server_config` is infallible and must not fabricate one.
@@ -298,9 +199,6 @@ where
         context: Arc<C>,
         timings_enabled: bool,
         initialize_response_decorator: Option<RmcpInitializeResponseDecorator>,
-        delivery_settlement_recorder: Option<
-            Arc<tracedecay_application::observability::BoundedDeliverySettlementRecorderV1>,
-        >,
     ) -> tracedecay_domain::errors::Result<Self> {
         let connection = context.new_connection()?;
         let memory_request_scope = connection.memory_request_scope().to_owned();
@@ -310,20 +208,12 @@ where
             context,
             connection: RwLock::new(connection),
             request_admission: Semaphore::new(max_concurrent_reads),
-            work_delivery_settlement: RmcpWorkDeliverySettlement::new(
-                delivery_settlement_recorder,
-                memory_request_scope.clone(),
-            ),
             memory_request_scope,
             timings_enabled,
             selected_project_responses: RmcpSelectedProjectResponseAuthority::default(),
             initialize_response_decorator,
             build_version,
         })
-    }
-
-    pub fn work_delivery_settlement(&self) -> RmcpWorkDeliverySettlement {
-        self.work_delivery_settlement.clone()
     }
 
     pub fn selected_project_responses(

@@ -41,15 +41,12 @@ mod catalog;
 mod configuration_wire;
 mod dispatch;
 mod feedback_observation;
-mod handoff;
 mod multi_root_http;
 mod operation_events;
 mod problems;
 mod registered_http;
 mod request_control;
 pub mod retained;
-mod work;
-mod workflow;
 
 use catalog::resolve_application_binding;
 pub use catalog::{
@@ -67,14 +64,10 @@ pub use dispatch::{
     resolve_http_application_surface, resolve_http_application_surface_dispatch,
 };
 pub use feedback_observation::observe_surface_argument_rejection;
-use handoff::router_with_executor as handoff_application_router_with_executor;
 use multi_root_http::router_with_executor as multi_root_application_router_with_executor;
 use operation_events::http_operation_event_router;
 pub use problems::{map_dispatch_error, settled_tool_refusal};
-pub(crate) use registered_http::registered_executor_unavailable;
 use request_control::application_http_context;
-pub use workflow::invoke_workflow_operation;
-use workflow::router_with_executor as workflow_application_router_with_executor;
 
 pub(super) fn require_public_catalog_route(
     registry: &ExecutableBindingRegistryV1,
@@ -239,24 +232,6 @@ fn multi_root_partial_reason(omissions: &[Omission]) -> ScopePartialReasonV1 {
     }
 }
 
-fn work_application_router_with_executor(
-    executor: Arc<dyn tracedecay_daemon_protocol::DaemonInvocationExecutor>,
-) -> Result<axum::Router, ApplicationSurfaceAdapterError> {
-    work::router_with_executor(executor)
-}
-
-/// Invoke the Work owner shared by the HTTP router and the MCP adapter.
-///
-/// The caller supplies transport-normalized controls; typed Work decoding,
-/// registry binding resolution, cancellation policy, and canonical result
-/// encoding remain here so transports cannot grow their own Work dispatcher.
-pub async fn invoke_work_operation(
-    executor: &dyn tracedecay_daemon_protocol::DaemonInvocationExecutor,
-    request: tracedecay_api::WorkHttpRequest,
-) -> Result<tracedecay_api::HttpJsonEnvelope<Value>, tracedecay_api::HttpAdapterError> {
-    work::invoke_work_operation(Some(executor), request).await
-}
-
 const DASHBOARD_FEEDBACK_OPERATIONS: [ApplicationSurfaceOperation; 3] = [
     ApplicationSurfaceOperation::FeedbackGet,
     ApplicationSurfaceOperation::FeedbackExpand,
@@ -291,9 +266,6 @@ pub fn assemble_http_application_router(
 ) -> Result<axum::Router, ApplicationSurfaceAdapterError> {
     let cancellations = Arc::new(Mutex::new(BTreeMap::new()));
     let event_executor = Arc::clone(&executor);
-    let work_router = work_application_router_with_executor(Arc::clone(&executor))?;
-    let workflow_router = workflow_application_router_with_executor(Arc::clone(&executor))?;
-    let handoff_router = handoff_application_router_with_executor(Arc::clone(&executor))?;
     let multi_root_router = multi_root_application_router_with_executor(Arc::clone(&executor))?;
     Ok(
         tracedecay_api::application_router(application_invoker_for_surface(
@@ -301,9 +273,6 @@ pub fn assemble_http_application_router(
             BindingSurface::Http,
             &ApplicationSurfaceOperation::ALL,
         )?)
-        .merge(work_router)
-        .merge(workflow_router)
-        .merge(handoff_router)
         .merge(multi_root_router)
         .layer(axum::middleware::from_fn_with_state(
             Arc::clone(&cancellations),
@@ -315,28 +284,6 @@ pub fn assemble_http_application_router(
             cancellations,
             Some(event_executor),
         )),
-    )
-}
-
-/// Build the dashboard's public Work mount.
-///
-/// It is the core route subset of the application Work router: the same
-/// descriptor, the same owner, the same dispatch and problem taxonomy. The
-/// attempt-runtime routes are not registered here, so the lease protocol
-/// is unreachable from the dashboard rather than merely undocumented.
-#[tracing::instrument(
-    name = "application_surface.http.dashboard_work_router",
-    level = "trace",
-    skip_all
-)]
-pub fn dashboard_work_application_router_with_executor(
-    executor: Arc<dyn tracedecay_daemon_protocol::DaemonInvocationExecutor>,
-) -> Result<axum::Router, ApplicationSurfaceAdapterError> {
-    let cancellations = Arc::new(Mutex::new(BTreeMap::new()));
-    Ok(
-        work::dashboard_router_with_executor(executor)?.layer(
-            axum::middleware::from_fn_with_state(cancellations, application_http_context),
-        ),
     )
 }
 

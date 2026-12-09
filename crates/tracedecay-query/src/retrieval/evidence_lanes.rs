@@ -21,8 +21,6 @@ use tracedecay_temporal_query::execution::TemporalPortError;
 
 use super::ports::{RetrievalPortError, contract_error};
 
-pub use super::task_session::*;
-
 /// Process-local cooperative controls inherited from daemon admission.
 #[derive(Clone, Debug)]
 pub struct EvidenceLaneExecutionControlV1 {

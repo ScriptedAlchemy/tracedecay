@@ -25,8 +25,7 @@ mod delivery_settlement;
 mod session_relation_graph;
 pub use delivery_settlement::{
     DeliveryAttemptClaimV1, DeliverySourceReceiptReadV1, DurableDeliverySettlementReceiptV1,
-    MAX_PENDING_RECEIPTED_DELIVERIES_V1, MAX_WORK_ATTEMPT_DELIVERY_FANOUTS_V1,
-    PendingDeliverySourceReceiptV1, WorkAttemptDeliveryCensusReadV1,
+    MAX_PENDING_RECEIPTED_DELIVERIES_V1, PendingDeliverySourceReceiptV1,
 };
 
 type SessionRelationGraphStateV1 = RwLock<
@@ -72,6 +71,19 @@ impl RefusedAuthorityV1 {
             },
         }
     }
+
+    /// Whether every write in the store must remain fenced.
+    ///
+    /// Only a store that still holds retired orchestration tables is fenced
+    /// as a whole. Other refusals are scoped to their session feature, so the
+    /// authorities co-located in this shard stay writable.
+    pub(crate) fn blocks_all_writes(&self) -> bool {
+        matches!(
+            self,
+            Self::Shape { authority, .. }
+                if *authority == crate::schema_stages::RETIRED_ORCHESTRATION_AUTHORITY
+        )
+    }
 }
 
 /// What a registered store's session authorities answer right now. Every lease
@@ -80,10 +92,6 @@ impl RefusedAuthorityV1 {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum SessionAuthorityV1 {
     Serving,
-    /// Workflow tables in the published shape background convergence is
-    /// upgrading. Only workflow storage answers typed recovering; every other
-    /// authority of the store serves.
-    RecoveringWorkflow,
     Refused(RefusedAuthorityV1),
 }
 
@@ -103,17 +111,19 @@ impl SessionAuthorityStateV1 {
             .clone()
     }
 
-    fn publish(&self, authority: SessionAuthorityV1) {
-        *self
-            .0
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = authority;
-    }
-
     fn reset_required(&self) -> Option<TraceDecayError> {
         match self.current() {
             SessionAuthorityV1::Refused(refused) => Some(refused.error()),
-            SessionAuthorityV1::Serving | SessionAuthorityV1::RecoveringWorkflow => None,
+            SessionAuthorityV1::Serving => None,
+        }
+    }
+
+    fn write_admission_error(&self) -> Option<TraceDecayError> {
+        match self.current() {
+            SessionAuthorityV1::Refused(refused) if refused.blocks_all_writes() => {
+                Some(refused.error())
+            }
+            _ => None,
         }
     }
 }
@@ -163,17 +173,14 @@ impl RegisteredGlobalDbOwnerV1 {
     ///
     /// Only initialization runs the sealed registered-schema installer, so
     /// the attach boundary re-runs schema admission itself: a legacy,
-    /// version-skewed, or drifted store fails the attach with each
-    /// authority's exact typed reset identity instead of opening on schema it
-    /// cannot honor, and an admissibly-fresh existing store receives the full
-    /// install. Nothing steps an incompatible store forward in place; the
-    /// only in-place changes are the additive columns for shapes released
-    /// binaries actually shipped and, in convergence, the one published
-    /// workflow shape proven byte-exact by the schema stages.
+    /// version-skewed, drifted, or retired-orchestration store fails the
+    /// attach with the exact typed reset identity instead of opening on schema
+    /// it cannot honor, and an admissibly-fresh existing store receives the
+    /// idempotent final schema. Nothing steps an incompatible store forward
+    /// in place.
     ///
     /// Short-lived attaches have no background maintenance task, so the
-    /// published workflow upgrade and the authority-invariant convergence run
-    /// synchronously here: a store whose
+    /// authority-invariant convergence runs synchronously here: a store whose
     /// tamper-invalidation triggers deleted the trusted audit checkpoint (or
     /// whose guard triggers were altered) fails the attach instead of opening
     /// on unaudited authority rows.
@@ -190,30 +197,10 @@ impl RegisteredGlobalDbOwnerV1 {
         )
         .await?
         {
-            RegisteredSchemaAttachmentV1::Admitted(convergence) => {
-                let cancellation = CancellationToken::new();
-                let refused = if convergence.recovers_published_workflow_shape() {
-                    let recovered = super::schema_stages::recover_published_artifact_ceiling(
-                        &registered.database,
-                        &cancellation,
-                    )
+            RegisteredSchemaAttachmentV1::Admitted(_convergence) => {
+                super::schema_stages::converge_attached_registered_schema(&registered.database)
                     .await?;
-                    if recovered.is_none() {
-                        super::schema_stages::reclaim_freed_artifact_pages(
-                            &registered.database,
-                            &cancellation,
-                        )
-                        .await?;
-                    }
-                    recovered
-                } else {
-                    None
-                };
-                if refused.is_none() {
-                    super::schema_stages::converge_attached_registered_schema(&registered.database)
-                        .await?;
-                }
-                refused
+                None
             }
             RegisteredSchemaAttachmentV1::SessionsRefused(refused) => Some(refused),
         };
@@ -268,14 +255,9 @@ impl RegisteredGlobalDbOwnerV1 {
             cancellation,
         ));
         let (convergence, session_authority) = match attached.await? {
-            RegisteredSchemaAttachmentV1::Admitted(convergence) => (
-                Some(convergence),
-                if convergence.recovers_published_workflow_shape() {
-                    SessionAuthorityV1::RecoveringWorkflow
-                } else {
-                    SessionAuthorityV1::Serving
-                },
-            ),
+            RegisteredSchemaAttachmentV1::Admitted(convergence) => {
+                (Some(convergence), SessionAuthorityV1::Serving)
+            }
             RegisteredSchemaAttachmentV1::SessionsRefused(refused) => {
                 (None, SessionAuthorityV1::Refused(refused))
             }
@@ -499,52 +481,9 @@ impl RegisteredGlobalDb {
     pub async fn converge_schema(
         &self,
         convergence: super::schema_stages::RegisteredSchemaConvergence,
-        cancellation: &CancellationToken,
+        _cancellation: &CancellationToken,
     ) -> tracedecay_domain::errors::Result<()> {
-        if convergence.recovers_published_workflow_shape() {
-            Box::pin(self.recover_published_workflow_shape(cancellation)).await?;
-        }
         super::schema_stages::converge_registered_schema(self.runtime_database(), convergence).await
-    }
-
-    /// Settles the store's session authority on the background upgrade's
-    /// outcome. A failure that can clear rolls back and keeps workflow storage
-    /// recovering, and the convergence task runs this again; a store that
-    /// refuses the upgrade is held in its typed reset state like one refused at
-    /// attach. Workflow
-    /// storage serves from the commit on, so the reclaim that follows delays
-    /// nothing.
-    async fn recover_published_workflow_shape(
-        &self,
-        cancellation: &CancellationToken,
-    ) -> tracedecay_domain::errors::Result<()> {
-        let refused = match super::schema_stages::recover_published_artifact_ceiling(
-            self.runtime_database(),
-            cancellation,
-        )
-        .await
-        {
-            Ok(refused) => refused,
-            Err(error) => {
-                if let Some((_, reason)) = error.reset_required_context() {
-                    self.session_authority.publish(SessionAuthorityV1::Refused(
-                        RefusedAuthorityV1::Shape {
-                            authority: "workflow",
-                            reason: Cow::Owned(reason.to_owned()),
-                        },
-                    ));
-                }
-                return Err(error);
-            }
-        };
-        if let Some(refused) = refused {
-            self.session_authority
-                .publish(SessionAuthorityV1::Refused(refused.clone()));
-            return Err(refused.error());
-        }
-        self.session_authority.publish(SessionAuthorityV1::Serving);
-        super::schema_stages::reclaim_freed_artifact_pages(self.runtime_database(), cancellation)
-            .await
     }
 
     pub async fn release_connection_memory(&self) -> tracedecay_domain::errors::Result<()> {
@@ -601,12 +540,6 @@ impl RegisteredGlobalDb {
     #[must_use]
     pub fn reset_required(&self) -> Option<TraceDecayError> {
         self.session_authority.reset_required()
-    }
-
-    /// Whether workflow storage still waits on the background upgrade.
-    #[must_use]
-    pub fn workflow_recovery_pending(&self) -> bool {
-        self.session_authority.current() == SessionAuthorityV1::RecoveringWorkflow
     }
 
     /// Wraps an already-published guarded database for WAL maintenance tests.
@@ -737,6 +670,9 @@ impl RegisteredGlobalDb {
     pub fn writer_connection(
         &self,
     ) -> tracedecay_domain::errors::Result<RegisteredGlobalDbWriterConnection<'_>> {
+        if let Some(error) = self.session_authority.write_admission_error() {
+            return Err(error);
+        }
         if !self.database.is_writable() {
             return Err(registered_error(
                 "acquire registered global database writer",
@@ -755,6 +691,9 @@ impl RegisteredGlobalDb {
     pub async fn begin_write_transaction(
         &self,
     ) -> tracedecay_domain::errors::Result<RegisteredGlobalDbWriteTransaction<'_>> {
+        if let Some(error) = self.session_authority.write_admission_error() {
+            return Err(error);
+        }
         let authority = self.database.write_authority()?;
         authority.require_active_write_scope("begin registered global database transaction")?;
         let transaction = self
@@ -771,6 +710,9 @@ impl RegisteredGlobalDb {
         &self,
         operation: &str,
     ) -> tracedecay_domain::errors::Result<()> {
+        if let Some(error) = self.session_authority.write_admission_error() {
+            return Err(error);
+        }
         self.database
             .write_authority()?
             .require_active_write_scope(operation)
@@ -847,40 +789,12 @@ impl RegisteredGlobalDb {
         self.database.registered_verified_locator()
     }
 
-    pub fn work_storage(
-        &self,
-    ) -> tracedecay_domain::errors::Result<tracedecay_rusqlite_runtime::work::WorkSqliteStorage>
-    {
-        self.database.work_storage()
-    }
-
     pub fn authorized_scope_set_storage(
         &self,
     ) -> tracedecay_domain::errors::Result<
         tracedecay_rusqlite_runtime::repository::AuthorizedScopeSetSqliteStorage,
     > {
         self.database.authorized_scope_set_storage()
-    }
-
-    /// Attaches the workflow source and journal authority over the registered
-    /// exact-SQL handle.
-    pub async fn workflow_storage(
-        &self,
-    ) -> tracedecay_domain::errors::Result<
-        tracedecay_rusqlite_runtime::workflow::WorkflowSqliteAuthority,
-    > {
-        if self.workflow_recovery_pending() {
-            return Err(TraceDecayError::workflow_authority_recovering());
-        }
-        self.database.workflow_storage().await
-    }
-
-    pub async fn handoff_open_storage(
-        &self,
-    ) -> tracedecay_domain::errors::Result<
-        tracedecay_rusqlite_runtime::handoff::HandoffOpenSqliteAuthority,
-    > {
-        self.database.handoff_open_storage().await
     }
 
     pub fn storage_telemetry_handle(
@@ -1258,9 +1172,6 @@ fn engine_error(error: TraceDecayError) -> tracedecay_runtime_core::db::engine::
 #[cfg(test)]
 #[path = "registered/git_correlation_schema_tests.rs"]
 mod git_correlation_schema_tests;
-#[cfg(test)]
-#[path = "registered/workflow_schema_tests.rs"]
-mod workflow_schema_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1283,7 +1194,34 @@ mod tests {
     use tracedecay_sessions::runtime::SessionRegisteredDb;
     use tracedecay_store::{FactReadControl, StoreRuntimeBindingV1, VerifiedStoreLocatorV1};
 
+    use super::RefusedAuthorityV1;
     use super::RegisteredGlobalDb;
+
+    #[test]
+    fn write_fence_blocks_only_retired_orchestration_stores() {
+        let retired = RefusedAuthorityV1::Shape {
+            authority: "retired Work orchestration",
+            reason: "retired tables".into(),
+        };
+        let profile_configuration = RefusedAuthorityV1::Shape {
+            authority: "profile configuration",
+            reason: "configuration drift".into(),
+        };
+        let observations = RefusedAuthorityV1::Shape {
+            authority: "observations",
+            reason: "old observation identity".into(),
+        };
+        let lcm = RefusedAuthorityV1::Version {
+            component: "LCM",
+            found_version: Some(1),
+            required_version: 2,
+        };
+
+        assert!(retired.blocks_all_writes());
+        assert!(!profile_configuration.blocks_all_writes());
+        assert!(!observations.blocks_all_writes());
+        assert!(!lcm.blocks_all_writes());
+    }
 
     struct TestRegisteredGraphRuntime {
         binding: StoreRuntimeBindingV1,

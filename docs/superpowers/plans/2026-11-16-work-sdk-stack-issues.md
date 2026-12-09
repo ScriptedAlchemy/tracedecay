@@ -1,5 +1,9 @@
 # Work, SDK, and stack outstanding issues implementation plan
 
+**Archived 2026-12-09.** The Work, Workflow, handoff, and Work SDK lanes were
+removed. Stack scope work may remain relevant, but this plan no longer
+authorizes Work or named Workflow implementation.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Finish lane L5: one lifetime-owned stack scope state (#4436), the remaining native-host acceptance for bounded stack notifications (#4445), independent Work scopes (#4215), retirement of automatic all-PR worktree indexing (#4419), a measured niche-grammar default decision (#4229), and a Node SDK that is a thin napi-rs binding over one shared Rust client (#4226).

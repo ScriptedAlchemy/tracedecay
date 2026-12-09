@@ -140,7 +140,6 @@ async fn await_lsp_route_rejoin<Output>(
 fn lsp_project_open_wait_response(
     request_id: &str,
     outcome: ProjectOpenWaitOutcome,
-    workflow_application: bool,
     git_operation: bool,
 ) -> Option<DaemonInvocationResponse> {
     match outcome {
@@ -148,7 +147,6 @@ fn lsp_project_open_wait_response(
         ProjectOpenWaitOutcome::Failed(error) => Some(project_open_refusal_response(
             request_id.to_owned(),
             &error,
-            workflow_application,
             git_operation,
         )),
         ProjectOpenWaitOutcome::Cancelled => Some(DaemonInvocationResponse::application_problem(
@@ -299,7 +297,6 @@ async fn open_scope_set_cas_projects<'a>(
                     request_id.to_owned(),
                     &error,
                     false,
-                    false,
                 )));
             }
             Err(problem) => {
@@ -328,7 +325,7 @@ async fn open_scope_set_cas_projects<'a>(
             request_cancellation,
         )
         .await;
-        if let Some(response) = lsp_project_open_wait_response(request_id, wait, false, false) {
+        if let Some(response) = lsp_project_open_wait_response(request_id, wait, false) {
             return Err(Box::new(response));
         }
         let project_server = await_lsp_route_rejoin(
@@ -344,7 +341,6 @@ async fn open_scope_set_cas_projects<'a>(
                 return Err(Box::new(project_open_refusal_response(
                     request_id.to_owned(),
                     &error,
-                    false,
                     false,
                 )));
             }
@@ -398,7 +394,6 @@ async fn execute_invocation_with_project_owner<'a>(
         }
     };
     let git_operation = invocation_is_git_operation(request.operation());
-    let workflow_application = request.is_workflow_application();
     // A profile registry read marks the handshake's project active without
     // opening it.
     let mut project_path = match &request.payload {
@@ -420,12 +415,7 @@ async fn execute_invocation_with_project_owner<'a>(
                     crate::mcp::tools::graph_tool_error_problem(&error),
                 );
             }
-            return project_open_refusal_response(
-                request_id,
-                &error,
-                workflow_application,
-                git_operation,
-            );
+            return project_open_refusal_response(request_id, &error, git_operation);
         }
         let project_route = resolve_project_route();
         let (mut resolved_project_path, route) = match project_route {
@@ -448,12 +438,8 @@ async fn execute_invocation_with_project_owner<'a>(
                 request_cancellation,
             )
             .await;
-            if let Some(response) = lsp_project_open_wait_response(
-                &request_id,
-                wait,
-                workflow_application,
-                git_operation,
-            ) {
+            if let Some(response) = lsp_project_open_wait_response(&request_id, wait, git_operation)
+            {
                 return response;
             }
 
@@ -469,12 +455,7 @@ async fn execute_invocation_with_project_owner<'a>(
                 }
             };
             if let Err(error) = project_server {
-                return project_open_refusal_response(
-                    request_id,
-                    &error,
-                    workflow_application,
-                    git_operation,
-                );
+                return project_open_refusal_response(request_id, &error, git_operation);
             }
             let Ok((canonical_project_path, _)) = resolve_project_route() else {
                 return DaemonInvocationResponse::problem(
@@ -830,7 +811,6 @@ fn doctor_preserves_project_open_refusal(
 fn project_open_refusal_response(
     request_id: String,
     error: &tracedecay_domain::errors::TraceDecayError,
-    workflow_application: bool,
     git_operation: bool,
 ) -> DaemonInvocationResponse {
     // A completed open that is backed off is a recorded failure, not an
@@ -864,7 +844,7 @@ fn project_open_refusal_response(
             tracedecay_contracts::ApplicationProblem::invalid_request(reason_code, detail),
         );
     }
-    let problem = project_open_problem(error, workflow_application, git_operation);
+    let problem = project_open_problem(error, git_operation);
     if problem == DaemonInvocationProblem::ResetRequired
         && let Some(detail) = tracedecay_mcp::reset_required_detail(error)
     {
@@ -878,20 +858,13 @@ fn project_open_refusal_response(
 
 fn project_open_problem(
     error: &tracedecay_domain::errors::TraceDecayError,
-    workflow_application: bool,
     git_operation: bool,
 ) -> DaemonInvocationProblem {
     // A store that refuses to open until it is explicitly reset is a terminal
-    // state for *every* operation, not only the workflow application. Scoping
-    // this to `authority == "workflow"` sent every other caller down the
-    // retryable-unavailable branch below, so a project whose relational shape
-    // this binary refuses answered "the application service is unavailable,
-    // retry after 250ms", and clients dutifully retried it until their whole
-    // budget was gone, never learning that the only legal action is `reset`.
+    // state for every operation.
     if matches!(
         error,
-        tracedecay_domain::errors::TraceDecayError::ResetRequired { authority, .. }
-            if workflow_application || authority != "workflow"
+        tracedecay_domain::errors::TraceDecayError::ResetRequired { .. }
     ) {
         DaemonInvocationProblem::ResetRequired
     } else if crate::daemon::error_is_project_open_retryable(error) {
@@ -908,22 +881,22 @@ fn project_open_problem(
 }
 
 #[cfg(test)]
-mod workflow_reset_tests {
+mod project_open_reset_tests {
     use super::*;
 
     #[test]
-    fn workflow_project_open_reset_remains_a_daemon_reset_problem() {
+    fn any_project_open_reset_remains_a_daemon_reset_problem() {
         let error = tracedecay_domain::errors::TraceDecayError::reset_required(
-            "workflow",
-            "partial workflow schema",
+            "retired Work orchestration",
+            "retired orchestration tables require an explicit reset",
         );
         assert_eq!(
-            project_open_problem(&error, true, false),
+            project_open_problem(&error, false),
             DaemonInvocationProblem::ResetRequired
         );
         assert_eq!(
-            project_open_problem(&error, false, false),
-            DaemonInvocationProblem::Unavailable
+            project_open_problem(&error, true),
+            DaemonInvocationProblem::ResetRequired
         );
     }
 
@@ -933,12 +906,12 @@ mod workflow_reset_tests {
             "/tmp/surface-fixture",
         ));
         assert_eq!(
-            project_open_problem(&warming, false, true),
+            project_open_problem(&warming, true),
             DaemonInvocationProblem::Unavailable,
             "a warming open must not answer git reads as not found or unauthorized"
         );
         assert_eq!(
-            project_open_problem(&warming, false, false),
+            project_open_problem(&warming, false),
             DaemonInvocationProblem::Unavailable
         );
     }
@@ -948,8 +921,7 @@ mod workflow_reset_tests {
         let warming = crate::daemon::project_routing::project_warming_error(Path::new(
             "/tmp/surface-fixture",
         ));
-        let response =
-            project_open_refusal_response("request.warming".to_owned(), &warming, false, false);
+        let response = project_open_refusal_response("request.warming".to_owned(), &warming, false);
         let tracedecay_daemon_protocol::DaemonInvocationOutcome::ApplicationProblem { problem } =
             response.outcome
         else {
@@ -975,7 +947,7 @@ mod workflow_reset_tests {
             ),
         );
         let response =
-            project_open_refusal_response("request.backed-off".to_owned(), &error, false, false);
+            project_open_refusal_response("request.backed-off".to_owned(), &error, false);
         let wire = serde_json::to_vec(&response).expect("backoff response serializes");
         let response: DaemonInvocationResponse =
             serde_json::from_slice(&wire).expect("backoff response decodes");
@@ -1008,11 +980,11 @@ mod workflow_reset_tests {
             message: "project store rejected".to_owned(),
         };
         assert_eq!(
-            project_open_problem(&failed, false, true),
+            project_open_problem(&failed, true),
             DaemonInvocationProblem::NotFoundOrNotAuthorized
         );
         assert_eq!(
-            project_open_problem(&failed, false, false),
+            project_open_problem(&failed, false),
             DaemonInvocationProblem::Unavailable
         );
     }

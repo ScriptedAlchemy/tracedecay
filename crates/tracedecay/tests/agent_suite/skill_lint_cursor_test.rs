@@ -359,8 +359,9 @@ fn cursor_tool_references_resolve_only_existing_tools_and_families() {
     for (reference, resolves) in [
         ("tracedecay_grep", true),
         ("tracedecay_tool_search", false),
-        ("tracedecay_work_*", true),
-        ("tracedecay_workflow_*", true),
+        ("tracedecay_multi_root_*", true),
+        ("tracedecay_work_*", false),
+        ("tracedecay_workflow_*", false),
         ("tracedecay_work", false),
         ("tracedecay_missing_family_*", false),
     ] {

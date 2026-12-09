@@ -12,13 +12,11 @@
 #![forbid(unsafe_code)]
 
 #[macro_use]
-mod mounted_operation;
 
 pub mod assets;
 pub mod configuration;
 pub mod doctor;
 pub mod feedback;
-pub mod handoff;
 mod http;
 pub mod multi_root;
 mod observe;
@@ -26,8 +24,6 @@ pub mod read_model;
 pub mod remote;
 mod retained;
 mod sse;
-pub mod work;
-pub mod workflow;
 
 use serde::Serialize;
 use thiserror::Error;
@@ -40,10 +36,6 @@ use tracedecay_tool_catalog::BindingId;
 
 pub use assets::{
     StaticAssetEncoding, StaticDashboardAsset, StaticDashboardAssets, static_dashboard_router,
-};
-pub use handoff::{
-    HandoffApplicationOwner, HandoffHttpRequest, HandoffInvocationFuture, HandoffOperation,
-    handoff_application_router, handoff_invalid_request_response,
 };
 pub use http::{
     HttpApplicationControls, HttpApplicationInvocationFuture, HttpApplicationOwnerKind,
@@ -59,14 +51,6 @@ pub use multi_root::{
 };
 pub use retained::{retained_invalid_request_response, retained_route_path};
 pub use sse::sse_response;
-pub use work::{
-    WorkApplicationOwner, WorkHttpRequest, WorkInvocationFuture, WorkOperation,
-    work_application_router, work_dashboard_router, work_invalid_request,
-};
-pub use workflow::{
-    WorkflowApplicationOwner, WorkflowHttpRequest, WorkflowInvocationFuture, WorkflowOperation,
-    workflow_application_router, workflow_invalid_request,
-};
 
 /// A resolved canonical invocation result ready for HTTP presentation.
 pub struct CanonicalInvocationResult<T> {

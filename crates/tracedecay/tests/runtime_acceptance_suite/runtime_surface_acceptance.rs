@@ -1753,51 +1753,6 @@ fn patch_dashboard_json(agent: &ureq::Agent, url: &str, body: &Value) -> (u16, V
 /// session's handoff-token frontier; the daemon answers it from the grant
 /// store of the project's registered session database.
 #[tokio::test(flavor = "multi_thread")]
-async fn dashboard_handoff_token_frontier_reads_the_registered_grant_store() {
-    let _dashboard_lock = DASHBOARD_CONFIGURATION_TEST_LOCK.lock().await;
-    let fixture = runtime_fixture().await;
-    let base_url = start_daemon_hosted_dashboard(&fixture).await;
-    let agent = common::http_agent();
-    let url = format!("{base_url}/api/application/handoff/list-task");
-
-    let response = common::http_call_with_retry(&format!("POST {url}"), || {
-        agent
-            .post(&url)
-            .send_json(serde_json::json!({ "session_id": "session.agents-tokens-card" }))
-    });
-    let (status, body) = common::response_to_json(response);
-
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(body["kind"], "success", "{body}");
-    assert_eq!(body["value"]["outcome"]["outcome"], "evidence", "{body}");
-    let mut frontier = body["value"]["outcome"]["value"]["payload"].clone();
-    assert!(
-        frontier["observed_at"].as_i64().is_some_and(|at| at > 0),
-        "the frontier names the instant its states were decided at: {frontier}"
-    );
-    frontier["observed_at"] = Value::Null;
-    assert_eq!(
-        frontier,
-        serde_json::json!({
-            "observed_at": null,
-            "handoffs": [],
-            "open_count": 0,
-            "consumed_count": 0,
-            "expired_count": 0,
-            "truncated": false,
-        })
-    );
-
-    let _ = call_default_tool(
-        fixture.profile(),
-        &fixture.handshake,
-        "tracedecay_dashboard",
-        serde_json::json!({ "action": "stop", "format": "json" }),
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn project_open_application_boundary() {
     let fixture = runtime_fixture().await;
 
@@ -2460,46 +2415,6 @@ async fn git_preview_and_apply_have_real_cli_mcp_runtime_parity() {
         git_stdout(&fixture.project, &["write-tree"]),
         cancellation_tree,
         "CLI/MCP cancellation must leave native Git state unchanged"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn workflow_json_preserves_a_typed_application_problem_envelope() {
-    let environment = TempDir::new().expect("workflow CLI environment");
-    let request_path = environment.path().join("invalid-handoff.json");
-    std::fs::write(&request_path, r#"{"unexpected":true}"#)
-        .expect("write invalid typed Workflow request");
-    let output = common::tracedecay_command_with_home(environment.path())
-        .args([
-            "workflow",
-            "handoff-redeem",
-            "--request-file",
-            request_path.to_str().expect("UTF-8 request path"),
-            "--project",
-            environment.path().to_str().expect("UTF-8 project path"),
-            "--json",
-        ])
-        .output()
-        .expect("invoke Workflow CLI");
-
-    assert_eq!(
-        output.status.code(),
-        Some(1),
-        "a typed problem exits non-zero with its envelope on stdout: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stdout = String::from_utf8(output.stdout).expect("Workflow JSON stdout");
-    assert_eq!(stdout.lines().count(), 1);
-    let problem: Value = serde_json::from_str(stdout.trim_end()).expect("typed Workflow problem");
-    assert_eq!(
-        problem["contract"]["schema_id"],
-        "schema.workflow.handoff_redeem.result"
-    );
-    assert_eq!(problem["contract"]["schema_revision"], 1);
-    assert_eq!(problem["problem"]["kind"], "invalid_request");
-    assert_eq!(
-        problem["problem"]["code"], "invalid_workflow_request",
-        "Workflow --json must not flatten typed problems into Config stderr"
     );
 }
 

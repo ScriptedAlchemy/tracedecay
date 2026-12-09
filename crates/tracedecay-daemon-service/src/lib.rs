@@ -84,9 +84,8 @@ pub use callable_code_authorization::{
 pub use invocation::{
     AuthorizedDaemonLspWorkspace, DaemonConfigurationRuntimeRegistrationPauseV1,
     DaemonFeedbackPublicationTestGate, InvocationProjectRuntimeIdentityV1, LspLeaseTaskRegistry,
-    RuntimeLspSession, WorkAttemptProcessRegistryV1, canonicalize_lsp_roots,
-    execute_work_application, lsp_delivery_attempt, mounted_configuration_layers, now_millis,
-    retain_lsp_delivery_attempt,
+    RuntimeLspSession, canonicalize_lsp_roots, lsp_delivery_attempt, mounted_configuration_layers,
+    now_millis, retain_lsp_delivery_attempt,
 };
 pub use invocation::{
     BoundedHookOrchestratorV1, ConfigurationRuntimeRefreshFuture, ConfigurationRuntimeRefreshPort,
@@ -102,20 +101,18 @@ pub use invocation::{
     DaemonGraphToolOwnerRegistrationError, DaemonInvocationService, DaemonLspInvocationOwner,
     DaemonLspOwnerRegistrar, DaemonPrimitiveRuntimeRegistrar,
     DaemonPrimitiveRuntimeRegistrationError, DaemonRetainedRuntimeRegistrar,
-    DaemonSourceEditOwnerRegistrationError, DaemonWorkDeliveryDescriptorV1,
-    DaemonWorkProposalRoutingAuthorityV1, DaemonWorkRuntimeRegistrar,
-    FeedbackCycleRuntimeBuilderV1, GraphToolFuture, GraphToolInvocationV1,
-    HookOrchestrationAdmissionV1, HookOrchestrationRequestV1, HookOrchestrationSettlementV1,
-    HookOrchestrationTriggerV1, HookOrchestrationWorkOutcomeV1, LSP_WORKSPACE_CAPABILITY_ID_V1,
-    LSP_WORKSPACE_USE_CASE_ID_V1, LspDeliverySettlementAdmissionV1, MAX_COALESCED_HOOK_COMPLETIONS,
-    ProfileConfigurationAuthorityV1, ProjectGraphToolPortV1, RegisteredCallableCodeRuntime,
-    RegisteredConfigurationRuntime, RegisteredFeedbackRuntime, RegisteredGraphToolOwnerV1,
-    RegisteredRetainedRequestContextError, RegisteredRetainedRuntime, RegisteredWorkRuntime,
+    DaemonSourceEditOwnerRegistrationError, FeedbackCycleRuntimeBuilderV1, GraphToolFuture,
+    GraphToolInvocationV1, HookOrchestrationAdmissionV1, HookOrchestrationRequestV1,
+    HookOrchestrationSettlementV1, HookOrchestrationTriggerV1, HookOrchestrationWorkOutcomeV1,
+    LSP_WORKSPACE_CAPABILITY_ID_V1, LSP_WORKSPACE_USE_CASE_ID_V1, LspDeliverySettlementAdmissionV1,
+    MAX_COALESCED_HOOK_COMPLETIONS, ProfileConfigurationAuthorityV1, ProjectGraphToolPortV1,
+    RegisteredCallableCodeRuntime, RegisteredConfigurationRuntime, RegisteredFeedbackRuntime,
+    RegisteredGraphToolOwnerV1, RegisteredRetainedRequestContextError, RegisteredRetainedRuntime,
     SwitchableFeedbackCycleRuntimeV1, UnavailableFeedbackCycleRuntimeV1,
     admit_registered_hook_orchestration, advisory_cycle_invocation_result,
     callable_code_request_context, execute_profile_configuration,
     feedback_proximity_invocation_result, register_hook_orchestration_runtime,
-    settle_daemon_work_delivery, unregister_hook_orchestration_runtime,
+    unregister_hook_orchestration_runtime,
 };
 pub use mcp_project_registry::DaemonProjectRegistryReadService;
 pub use mcp_workflow_index::DaemonWorkflowIndexReadService;
@@ -145,8 +142,6 @@ pub use tracedecay_daemon_protocol::{
     DAEMON_INVOCATION_PROTOCOL, DAEMON_INVOCATION_REVISION, DaemonFeedbackResult,
     DaemonGitEffectResult, DaemonGitPreviewResult, DaemonInvocationOperation,
     DaemonInvocationOutcome, DaemonInvocationPayload, DaemonInvocationProblem,
-    DaemonInvocationRequest, DaemonInvocationResponse, DaemonLspSessionAccess,
-    HandoffApplicationInvocationV1, HandoffApplicationOutcomeV1, LspSessionAccess,
-    LspSessionCredential, LspSessionId, WorkApplicationInvocationV1, WorkApplicationOutcomeV1,
-    parse_daemon_invocation_request,
+    DaemonInvocationRequest, DaemonInvocationResponse, DaemonLspSessionAccess, LspSessionAccess,
+    LspSessionCredential, LspSessionId, parse_daemon_invocation_request,
 };

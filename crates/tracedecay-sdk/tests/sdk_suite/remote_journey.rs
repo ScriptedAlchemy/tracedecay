@@ -34,7 +34,7 @@ use tracedecay_domain::{
     SanitizationReceiptV1, SanitizerDispositionV1, SensitivityV1, SessionId,
 };
 use tracedecay_sdk::client::{Client, ClientError, ConnectionMode};
-use tracedecay_sdk::operations::{TypedOperation, WorkflowListDefinitions};
+use tracedecay_sdk::operations::{ApplicationWorkflows, TypedOperation};
 use tracedecay_sdk::remote_client::EnrolledRemoteClient;
 
 use super::production_daemon::{
@@ -141,13 +141,12 @@ impl RemoteDaemonFixture {
         ))
         .build()
         .unwrap();
-        let list = serde_json::from_value::<<WorkflowListDefinitions as TypedOperation>::Request>(
-            json!({}),
-        )
-        .unwrap();
+        let list =
+            serde_json::from_value::<<ApplicationWorkflows as TypedOperation>::Request>(json!({}))
+                .unwrap();
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
-            match client.execute::<WorkflowListDefinitions>(&list) {
+            match client.execute::<ApplicationWorkflows>(&list) {
                 Err(ClientError::Problem(problem))
                     if problem.code == tracedecay_contracts::RUNTIME_MOUNTING_REASON_CODE
                         && Instant::now() < deadline =>

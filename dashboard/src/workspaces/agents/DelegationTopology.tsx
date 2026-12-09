@@ -496,7 +496,7 @@ function MarkControl({
         )}
         style={{ ...commonStyle, color: 'var(--raw-graph-text)' }}
         aria-pressed={selected}
-        aria-label={`${mark.label}, ${mark.node.provider} session ${mark.node.session_id}, generation ${mark.generation}${linkWord}. ${selected ? 'Selected.' : 'Select to read its token frontier.'}`}
+        aria-label={`${mark.label}, ${mark.node.provider} session ${mark.node.session_id}, generation ${mark.generation}${linkWord}. ${selected ? 'Selected.' : 'Select to inspect this session.'}`}
         onMouseEnter={inspect}
         onMouseLeave={release}
         onFocus={inspect}

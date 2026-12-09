@@ -4,8 +4,7 @@
 for TraceDecay's public application API.
 
 Only the canonical executable binding registry determines which operations the
-SDK offers. The generated client includes every Work and Workflow operation
-that registry admits. It also supports cancellation and resuming streams.
+SDK offers. The client also supports cancellation and resuming streams.
 
 ## Requirements
 
@@ -77,13 +76,8 @@ const client = createClient({
   token: process.env.TRACEDECAY_APPLICATION_TOKEN!,
 });
 
-const graph = await client.operations.work_views(
-  {
-    selection: { selection: "profile_owned_no_git" },
-    mode: { mode: "current" },
-    continuation: null,
-    observed_at: 1_800_000_000_000_000,
-  },
+const history = await client.operations.application_workflows(
+  { limit: 25 },
   {
     deadlineMicros: 1_800_000_000_000_000,
   },

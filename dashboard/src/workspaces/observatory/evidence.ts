@@ -1,5 +1,5 @@
 /**
- * The Observatory's evidence model: eleven independent authorities, each
+ * The Observatory's evidence model: ten independent authorities, each
  * reduced to one typed summary the panel grid, the observation timeline, and
  * the evidence inspector all read.
  *
@@ -19,14 +19,12 @@ import type {
   DashboardDomainStateV1,
   DashboardEnvelopeV1,
   DoctorFindingsPayloadV1,
-  ExecutionTopologyMetricsV1,
   ObservatoryReadModelV1,
   StorageTelemetryPayloadV1,
 } from '../../contracts/generated.ts';
 import { assertNever } from '../../contracts/generated.ts';
 import type { EnvelopeResult } from '../../data/query/envelope.ts';
 import type { DomainStateKind } from '../../ui/StateChip.tsx';
-import type { WorkResult } from '../work/workApi.ts';
 import { adoptionCoverageBands, coverageTotals } from './adoptionCoverage.ts';
 import { analyticsModeReading } from './analyticsControls.ts';
 import { budgetCoverage, performanceBudgetBands } from './performanceBudgets.ts';
@@ -43,7 +41,6 @@ export const EVIDENCE_SOURCES = [
   'pipeline',
   'hooks',
   'budgets',
-  'topology',
   'analytics',
   'telemetry',
   'findings',
@@ -198,12 +195,6 @@ export const SOURCE_IDENTITY: Record<EvidenceSourceId, SourceIdentity> = {
     title: 'Performance budgets',
     route: '/api/observatory',
     authority: 'canonical performance budgets and the comparison disposition',
-  },
-  topology: {
-    id: 'topology',
-    title: 'Execution topology',
-    route: '/api/work/topology-metrics',
-    authority: 'Work-owned execution-topology projection, measurement cells with typed omissions',
   },
   analytics: {
     id: 'analytics',
@@ -655,84 +646,6 @@ export function findingsSummary(read: EvidenceRead<DoctorFindingsPayloadV1>): Ev
       note: payload.note,
     };
   });
-}
-
-/** The topology projection arrives through the Work command ladder, not the
- * envelope ladder, so its truth header is the model's own. */
-export function topologySummary(read: {
-  pending: boolean;
-  result: WorkResult<ExecutionTopologyMetricsV1> | undefined;
-  updatedAtMs: number;
-}): EvidenceSummary {
-  const identity = SOURCE_IDENTITY.topology;
-  const base: EvidenceSummary = {
-    ...identity,
-    state: 'unavailable',
-    stateDetail: null,
-    coverage: null,
-    observedAtMicros: null,
-    freshness: null,
-    scope: null,
-    authorization: null,
-    watermark: null,
-    affected: null,
-    note: null,
-    declaredActions: [],
-    refreshOperation: null,
-    lastReadMs: read.updatedAtMs,
-  };
-  if (read.pending) return { ...base, state: 'loading', stateDetail: 'request in flight' };
-  if (read.result === undefined) {
-    return { ...base, stateDetail: 'no response recorded' };
-  }
-  if (read.result.outcome === 'refused') {
-    return {
-      ...base,
-      state: evidenceStateOf(read.result.state),
-      stateDetail: read.result.detail,
-    };
-  }
-  const model = read.result.value;
-  const measured = model.measurements.filter((cell) => cell.value.value != null).length;
-  return {
-    ...base,
-    state: topologyGrade(model.coverage.state),
-    stateDetail: `${model.coverage.state} family coverage${model.current ? '' : ' · not current'}`,
-    coverage: {
-      completeness: measured === model.measurements.length ? 'complete' : 'partial',
-      examined: measured,
-      denominator: model.measurements.length,
-      unit: 'measurement cells',
-    },
-    observedAtMicros: model.observed_at_micros,
-    freshness: {
-      state: model.current ? 'current' : 'not current',
-      observedAtMicros: model.observed_at_micros,
-      watermark: model.watermark,
-    },
-    scope: null,
-    authorization: null,
-    watermark: model.watermark,
-    affected: `${model.measurements.length.toLocaleString()} measurement cells · ${measured} carry a figure · ${model.drill_anchors.length} drill anchors`,
-    note: `authorized scope ${model.authorized_scope_ref}`,
-  };
-}
-
-function topologyGrade(state: ExecutionTopologyMetricsV1['coverage']['state']): EvidenceState {
-  switch (state) {
-    case 'known':
-      return 'measured';
-    case 'partial':
-    case 'sampled':
-    case 'capped':
-      return 'partial';
-    case 'stale':
-      return 'stale';
-    case 'unknown':
-      return 'unavailable';
-    default:
-      return assertNever(state);
-  }
 }
 
 /** The diagnostics record-count window is a second source the adoption and

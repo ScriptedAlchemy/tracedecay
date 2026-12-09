@@ -49,8 +49,7 @@ mod json;
 mod types;
 
 pub(crate) use column::{
-    ExactSqlColumnError, integer_at, integer_column, optional_text, optional_text_at,
-    take_optional_text, take_text, text, text_at, text_column,
+    ExactSqlColumnError, integer_at, optional_text, take_optional_text, take_text, text, text_at,
 };
 pub(crate) use json::{decode as decode_json, encode as encode_json};
 pub use types::*;
@@ -108,7 +107,6 @@ pub struct ExactSqlHandle {
 /// thread.
 ///
 /// Every synchronous handle storage port in this workspace
-/// (`WorkAttemptStoragePort`, `WorkflowRunReadPort`, and their siblings)
 /// reaches the writer through these one-shot replies, so its caller must run
 /// where a thread may park: a
 /// blocking-pool thread (`native_runtime::spawn_blocking`,

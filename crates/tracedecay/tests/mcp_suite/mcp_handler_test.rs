@@ -118,7 +118,6 @@ mod move_symbol_behavior_test;
 mod move_symbol_test;
 #[cfg(feature = "test-transport")]
 mod multi_str_replace_behavior_test;
-mod mutate_graph_test;
 mod node_behavior_test;
 #[cfg(feature = "test-transport")]
 mod port_order_test;
@@ -131,8 +130,6 @@ mod project_list_test;
 mod project_search_behavior_test;
 mod rank_behavior_test;
 mod redundancy_test;
-#[cfg(all(feature = "test-transport", unix))]
-mod release_placement_test;
 mod remote_status_test;
 mod rename_preview_test;
 #[cfg(feature = "test-transport")]
@@ -173,16 +170,3 @@ mod todos_test;
 mod type_hierarchy_test;
 mod unmounted_files_test;
 mod unsafe_patterns_test;
-#[cfg(feature = "test-transport")]
-mod work_resume_attempts_test;
-#[cfg(feature = "test-transport")]
-mod work_test;
-#[cfg(feature = "test-transport")]
-mod workflow_activate_definition_test;
-#[cfg(feature = "test-transport")]
-mod workflow_get_definition_test;
-#[cfg(feature = "test-transport")]
-mod workflow_handoff_and_run_refusal_test;
-mod workflow_list_test;
-#[cfg(all(feature = "test-transport", unix))]
-mod workflow_register_definition_test;

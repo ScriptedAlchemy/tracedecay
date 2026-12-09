@@ -413,10 +413,7 @@ pub(super) async fn concrete_dispatch_group_accepts(
     match group {
         // The daemon serves the internal branch-add tool, the git group's
         // only member, before MCP dispatch.
-        McpToolDispatchGroup::ApplicationSurface
-        | McpToolDispatchGroup::Git
-        | McpToolDispatchGroup::Work
-        | McpToolDispatchGroup::Workflow => false,
+        McpToolDispatchGroup::ApplicationSurface | McpToolDispatchGroup::Git => false,
         McpToolDispatchGroup::MultiRoot => {
             owned(handle_multi_root(tool_name, invalid_args, None, None, None, None).await)
         }

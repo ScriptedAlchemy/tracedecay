@@ -64,12 +64,8 @@ use tracedecay_domain::{
 };
 
 use self::execution::{
-    AuthorizedTaskSessionExecutionRequestV1, AuthorizedTemporalExecutionRequest,
-    SessionDataFreshness, SessionTemporalExecutionError, SessionTemporalExecutionReport,
-    TaskSessionExecutionOmissionReasonV1, TaskSessionExecutionOmissionV1,
-    TaskSessionRankSelectorV1, TaskSessionReauthorizationStageV1,
-    TaskSessionSelectionCallbackErrorV1, TaskSessionTemporalExecutionOutcomeV1,
-    TaskSessionTemporalExecutionReportV1,
+    AuthorizedTemporalExecutionRequest, SessionDataFreshness, SessionTemporalExecutionError,
+    SessionTemporalExecutionReport,
 };
 use self::render::{
     CanonicalLcmSourceHydration, apply_canonical_description_content,
@@ -79,10 +75,6 @@ use tracedecay_lcm::contracts::{
     LcmContentSlice, LcmDescribeRequest, LcmDescribeResponse, LcmDescribeTarget, LcmError,
     LcmExpandRequest, LcmExpandResponse, LcmExpandTarget, LcmSourceRef,
 };
-use tracedecay_query::retrieval::evidence_lanes::{
-    CanonicalTaskSessionCandidateExportPortV1, TaskSessionLaneRequestV1,
-    TaskSessionLaneRetrieverV1, TaskSessionPlan23BindingV1,
-};
 use tracedecay_runtime_core::db::engine::Error as EngineError;
 use tracedecay_sessions::runtime::git_correlation::{
     GitCorrelationError, GitScopeFilter, open_git_evidence_view,
@@ -90,13 +82,12 @@ use tracedecay_sessions::runtime::git_correlation::{
 use tracedecay_store::{SessionMessageRecord, SessionRecord};
 use tracedecay_temporal_query::context::VersionedTokenEstimator;
 use tracedecay_temporal_query::cursor::{CursorError, StableSortKey, encode_cursor, verify_cursor};
+use tracedecay_temporal_query::execute_temporal_kernel;
 use tracedecay_temporal_query::execution::{BindingDigest, ExecutionControl};
-use tracedecay_temporal_query::hydrate_temporal_candidate_selection;
 use tracedecay_temporal_query::hydration::hydrate_selected;
 use tracedecay_temporal_query::resolution::ValidatedAuthorization;
 use tracedecay_temporal_query::snapshot::TemporalRetrievalScope;
 use tracedecay_temporal_query::snapshot::{KernelVersions, TemporalExecutionSnapshot};
-use tracedecay_temporal_query::{execute_temporal_candidate_export, execute_temporal_kernel};
 
 pub use self::cursor_keys::{
     SessionTemporalCursorKeyProvider, SessionTemporalCursorKeyProviderError,
@@ -1094,178 +1085,6 @@ impl<'db, D: SessionTemporalRegisteredDb + Sync>
     }
 }
 
-impl<D: SessionTemporalRegisteredDb + Sync> RegisteredGlobalDbSessionTemporalExecution<'_, D> {
-    pub async fn execute_task_session<E>(
-        &self,
-        request: AuthorizedTaskSessionExecutionRequestV1,
-        selector: &dyn TaskSessionRankSelectorV1,
-        estimator: &E,
-    ) -> Result<TaskSessionTemporalExecutionOutcomeV1, SessionTemporalExecutionError>
-    where
-        E: VersionedTokenEstimator + Sync,
-    {
-        let (read_snapshot, snapshot, _) = self.freeze(request.temporal()).await?;
-        let authenticator =
-            SessionTemporalCursorKeyProvider::from_registered_snapshot(&read_snapshot, &snapshot)
-                .await
-                .map_err(|error| {
-                    SessionTemporalExecutionError::storage(
-                        "resolve cursor signing authority",
-                        error,
-                    )
-                })?;
-        let storage_root = self.payload_storage_root()?;
-        let relation_authority = self.db.session_relation_store().ok();
-        let kernel_request = request.temporal().clone().into_kernel_request(snapshot);
-        let read = match &relation_authority {
-            Some((scope, store)) => SessionTemporalReadPort::new_registered_with_relations(
-                &read_snapshot,
-                scope,
-                store.clone(),
-            ),
-            None => SessionTemporalReadPort::new_registered(&read_snapshot),
-        };
-        let hydration = match &relation_authority {
-            Some((scope, store)) => {
-                SessionTemporalHydrationAdapter::for_registered_snapshot_with_relations(
-                    &read_snapshot,
-                    storage_root,
-                    scope,
-                    store.clone(),
-                )
-            }
-            None => SessionTemporalHydrationAdapter::for_registered_snapshot(
-                &read_snapshot,
-                storage_root,
-            ),
-        };
-        let export = execute_temporal_candidate_export(&kernel_request, &read, &authenticator)
-            .await
-            .map_err(map_kernel_execution_error)?;
-        let plan23 = TaskSessionPlan23BindingV1::from_export(&export)
-            .map_err(|error| task_session_callback_contract(error.to_string()))?;
-        let candidate_port = CanonicalTaskSessionCandidateExportPortV1::new(
-            &export,
-            request.retriever_revision().clone(),
-            request.score_domain().clone(),
-            request.policy_revision().clone(),
-        );
-        let lane_request = TaskSessionLaneRequestV1::new(
-            request.retrieval(),
-            request.query(),
-            request.binding(),
-            &plan23,
-            request.control(),
-        );
-        let lane_outcome = TaskSessionLaneRetrieverV1::new(&candidate_port)
-            .execute(&lane_request)
-            .map_err(|error| task_session_callback_contract(error.to_string()))?;
-
-        if let Some(omission) = task_session_reauthorize(
-            selector,
-            request.binding(),
-            TaskSessionReauthorizationStageV1::BeforeSelection,
-        )? {
-            return Ok(TaskSessionTemporalExecutionOutcomeV1::Omitted(omission));
-        }
-        let selection = match selector.select(
-            request.binding(),
-            request.retrieval(),
-            request.query(),
-            &lane_outcome,
-        ) {
-            Ok(selection) => selection,
-            Err(error) => {
-                if let Some(omission) = task_session_callback_omission(
-                    TaskSessionReauthorizationStageV1::BeforeSelection,
-                    error,
-                )? {
-                    return Ok(TaskSessionTemporalExecutionOutcomeV1::Omitted(omission));
-                }
-                return Err(task_session_callback_contract(
-                    "task/session selector returned no outcome".to_owned(),
-                ));
-            }
-        };
-        if selection.selected_anchors().len()
-            > request.retrieval().budget.max_hydrated_results as usize
-        {
-            return Err(SessionTemporalExecutionError::BudgetExhausted {
-                stage: SessionRetrievalBudgetStageV1::RequestHydrationLimit,
-                accounting: Some(SessionRetrievalBudgetAccountingV1 {
-                    limit: u64::from(request.retrieval().budget.max_hydrated_results),
-                    observed: SessionRetrievalBudgetObservationV1::Requested {
-                        units: selection.selected_anchors().len() as u64,
-                    },
-                }),
-            });
-        }
-        if let Some(omission) = task_session_reauthorize(
-            selector,
-            request.binding(),
-            TaskSessionReauthorizationStageV1::BeforeHydration,
-        )? {
-            return Ok(TaskSessionTemporalExecutionOutcomeV1::Omitted(omission));
-        }
-        let result = hydrate_temporal_candidate_selection(
-            &kernel_request,
-            export,
-            selection.selected_anchors(),
-            &hydration,
-            estimator,
-        )
-        .await
-        .map_err(map_kernel_execution_error)?;
-        let source_coverage = result.snapshot.source_coverage().map_err(|error| {
-            SessionTemporalExecutionError::storage("derive source coverage receipt", error)
-        })?;
-        Ok(TaskSessionTemporalExecutionOutcomeV1::Complete(Box::new(
-            TaskSessionTemporalExecutionReportV1 {
-                binding: request.binding().clone(),
-                selection,
-                temporal: SessionTemporalExecutionReport::from_source_coverage(
-                    result,
-                    source_coverage,
-                ),
-            },
-        )))
-    }
-}
-
-fn task_session_reauthorize(
-    selector: &dyn TaskSessionRankSelectorV1,
-    binding: &tracedecay_query::retrieval::evidence_lanes::TaskSessionBindingV1,
-    stage: TaskSessionReauthorizationStageV1,
-) -> Result<Option<TaskSessionExecutionOmissionV1>, SessionTemporalExecutionError> {
-    match selector.reauthorize(binding, stage) {
-        Ok(()) => Ok(None),
-        Err(error) => task_session_callback_omission(stage, error),
-    }
-}
-
-fn task_session_callback_omission(
-    stage: TaskSessionReauthorizationStageV1,
-    error: TaskSessionSelectionCallbackErrorV1,
-) -> Result<Option<TaskSessionExecutionOmissionV1>, SessionTemporalExecutionError> {
-    let reason = match error {
-        TaskSessionSelectionCallbackErrorV1::Denied => TaskSessionExecutionOmissionReasonV1::Denied,
-        TaskSessionSelectionCallbackErrorV1::Stale => TaskSessionExecutionOmissionReasonV1::Stale,
-        TaskSessionSelectionCallbackErrorV1::Unavailable => {
-            TaskSessionExecutionOmissionReasonV1::Unavailable
-        }
-        TaskSessionSelectionCallbackErrorV1::Invalid(detail) => {
-            return Err(task_session_callback_contract(detail));
-        }
-    };
-    Ok(Some(TaskSessionExecutionOmissionV1 { stage, reason }))
-}
-
-fn task_session_callback_contract(detail: String) -> SessionTemporalExecutionError {
-    SessionTemporalExecutionError::Kernel(
-        tracedecay_temporal_query::TemporalKernelError::CandidateExportContract(detail),
-    )
-}
-
 fn map_kernel_execution_error(
     error: tracedecay_temporal_query::TemporalKernelError,
 ) -> SessionTemporalExecutionError {
@@ -1503,47 +1322,5 @@ mod cursor_access_tests {
             map_lcm_cursor_error(CursorError::KeyUnavailable),
             SessionTemporalExecutionError::Unavailable
         ));
-    }
-
-    #[test]
-    fn rank_final_revocation_is_a_typed_hydration_omission() {
-        let omission = task_session_callback_omission(
-            TaskSessionReauthorizationStageV1::BeforeHydration,
-            TaskSessionSelectionCallbackErrorV1::Denied,
-        )
-        .expect("typed callback outcome")
-        .expect("revocation omission");
-        assert_eq!(
-            omission,
-            TaskSessionExecutionOmissionV1 {
-                stage: TaskSessionReauthorizationStageV1::BeforeHydration,
-                reason: TaskSessionExecutionOmissionReasonV1::Denied,
-            },
-        );
-
-        let unavailable = task_session_callback_omission(
-            TaskSessionReauthorizationStageV1::BeforeHydration,
-            TaskSessionSelectionCallbackErrorV1::Unavailable,
-        )
-        .expect("typed callback outcome")
-        .expect("unavailable omission");
-        assert_eq!(
-            unavailable.reason,
-            TaskSessionExecutionOmissionReasonV1::Unavailable,
-        );
-
-        let stale = task_session_callback_omission(
-            TaskSessionReauthorizationStageV1::BeforeSelection,
-            TaskSessionSelectionCallbackErrorV1::Stale,
-        )
-        .expect("typed callback outcome")
-        .expect("stale graph omission");
-        assert_eq!(
-            stale,
-            TaskSessionExecutionOmissionV1 {
-                stage: TaskSessionReauthorizationStageV1::BeforeSelection,
-                reason: TaskSessionExecutionOmissionReasonV1::Stale,
-            },
-        );
     }
 }

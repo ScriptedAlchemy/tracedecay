@@ -50,12 +50,9 @@ use std::sync::Arc;
 #[cfg(test)]
 use std::sync::atomic::AtomicUsize;
 use tokio::time::Duration;
+use tracedecay_daemon_service::DaemonLspSessionAccess;
 use tracedecay_daemon_service::ProfileHostAdmissionBootstrapStatus;
 use tracedecay_daemon_service::shutdown::{DaemonActivity, DaemonLifecycle};
-use tracedecay_daemon_service::{
-    DaemonInvocationService, DaemonLspSessionAccess, DaemonWorkDeliveryDescriptorV1, Lease,
-    settle_daemon_work_delivery,
-};
 use tracedecay_domain::errors::{Result, TraceDecayError};
 use tracedecay_mcp::BrokerSelectedResponseLease;
 use tracedecay_mcp::server::{
@@ -216,16 +213,13 @@ fn serve_routed_rmcp_connection_inner(
         for line in pending_lines {
             transport.push_replay(line)?;
         }
-        let delivery_settlement_recorder = server.delivery_settlement_recorder.clone();
         let adapter = RmcpConnectionAdapter::new(
             ProductionMcpConnectionContext::with_activity(server, activity),
             timings_enabled,
             initialize_response_decorator,
-            delivery_settlement_recorder,
         )?;
-        let transport = transport
-            .with_rmcp_selected_project_responses(adapter.selected_project_responses())
-            .with_rmcp_work_delivery_settlement(adapter.work_delivery_settlement());
+        let transport =
+            transport.with_rmcp_selected_project_responses(adapter.selected_project_responses());
         adapter
             .serve(transport, lifecycle.wait_for_draining())
             .await
@@ -615,55 +609,6 @@ const PROJECT_OWNER_HALF_CLOSE_GRACE: Duration = Duration::from_millis(750);
 /// lifecycle activity permit and its admission slot for the life of the daemon.
 const PROFILE_IDENTITY_BIND_DEADLINE: Duration = Duration::from_secs(10);
 
-enum DaemonDeliveryAckWait {
-    Line(Option<String>),
-    Deadline,
-    Cancelled,
-    Draining,
-}
-
-fn classify_daemon_delivery_ack_wait(
-    wait: DaemonDeliveryAckWait,
-) -> std::result::Result<Option<String>, tracedecay_domain::DeliveryDropReasonV1> {
-    match wait {
-        DaemonDeliveryAckWait::Line(line) => Ok(line),
-        DaemonDeliveryAckWait::Deadline => Err(tracedecay_domain::DeliveryDropReasonV1::Deadline),
-        DaemonDeliveryAckWait::Cancelled => Err(tracedecay_domain::DeliveryDropReasonV1::Cancelled),
-        DaemonDeliveryAckWait::Draining => {
-            Err(tracedecay_domain::DeliveryDropReasonV1::Disconnected)
-        }
-    }
-}
-
-async fn await_daemon_delivery_ack<F>(
-    transport: &mut (impl McpTransport + Send),
-    timeout: Duration,
-    cancellation: Option<tracedecay_runtime_core::cancellation::CancellationToken>,
-    draining: F,
-) -> Result<DaemonDeliveryAckWait>
-where
-    F: std::future::Future<Output = ()>,
-{
-    let cancellation_wait = async move {
-        if let Some(cancellation) = cancellation {
-            cancellation.cancelled().await;
-        } else {
-            std::future::pending::<()>().await;
-        }
-    };
-    tokio::pin!(cancellation_wait);
-    tokio::pin!(draining);
-    tokio::select! {
-        result = read_line_handling_wire_oversized(transport) =>
-            result.map(DaemonDeliveryAckWait::Line),
-        () = &mut draining => Ok(DaemonDeliveryAckWait::Draining),
-        // A timer that cannot start fails closed, as an elapsed deadline.
-        _ = native_runtime::sleep_until(std::time::Instant::now() + timeout) =>
-            Ok(DaemonDeliveryAckWait::Deadline),
-        () = &mut cancellation_wait => Ok(DaemonDeliveryAckWait::Cancelled),
-    }
-}
-
 #[tracing::instrument(
     name = "daemon.engine.transport.await_owner",
     level = "trace",
@@ -790,25 +735,16 @@ async fn serve_broker_socket_client(
     serve_broker_socket_client_inner(stream, engine, auth_token, admission_class).await
 }
 
-/// Drive one retained daemon-invocation connection: write each response,
-/// settle its delivery ACK, and keep reading until the peer or the daemon
-/// stops the connection.
+/// Drive one retained daemon-invocation connection: write each response and
+/// keep reading until the peer or the daemon stops the connection.
 ///
 /// Unix and portable brokers differ only in how a request becomes a response.
-/// The ACK state machine is one path so a dropped write, a missed deadline,
-/// and a mismatched ACK id settle the same attempts on both.
-#[expect(
-    clippy::too_many_lines,
-    reason = "Delivery ACK settlement is one state machine shared by the Unix and portable brokers."
-)]
 async fn drive_retained_invocation_responses<'a>(
     mut invocation: std::result::Result<
         tracedecay_daemon_protocol::DaemonInvocationRequest,
         tracedecay_daemon_protocol::DaemonInvocationResponse,
     >,
     transport: &mut BrokerStreamTransport,
-    service: &DaemonInvocationService,
-    handshake: &tracedecay_daemon_protocol::DaemonHandshake,
     lifecycle: &DaemonLifecycle,
     owned_lsp_sessions: &mut HashMap<String, DaemonLspSessionAccess>,
     mut execute: impl FnMut(
@@ -821,21 +757,7 @@ async fn drive_retained_invocation_responses<'a>(
         >,
     >,
 ) -> Result<()> {
-    let mut pending_line = None;
     loop {
-        let delivery = invocation
-            .as_ref()
-            .ok()
-            .and_then(|request| DaemonWorkDeliveryDescriptorV1::from_request(request, handshake));
-        let request_id = invocation
-            .as_ref()
-            .ok()
-            .map(|request| request.request_id.clone());
-        let ack_deadline = invocation
-            .as_ref()
-            .ok()
-            .and_then(|request| request.delivery_ack_deadline())
-            .cloned();
         let session_transition = invocation
             .as_ref()
             .ok()
@@ -845,151 +767,10 @@ async fn drive_retained_invocation_responses<'a>(
             Err(response) => response,
         };
         update_connection_lsp_sessions(owned_lsp_sessions, session_transition.as_ref(), &response);
-        let delivery = delivery.filter(|delivery| delivery.is_successful_delivery(&response));
-        // Resolve fan-out bindings before the socket response crosses
-        // the wire. The same immutable attempts are used for a
-        // Delivered or Dropped ACK; no mutable Work lookup occurs at
-        // terminal-ACK time.
-        let delivery_attempts = if let Some(delivery) = delivery {
-            Some(
-                delivery
-                    .attempts(service, handshake.project_path.as_deref(), &response)
-                    .await,
-            )
-        } else {
-            None
-        };
-        let write_result = write_daemon_response(transport, &response).await;
-        if let Err(error) = write_result {
-            let recorder = service
-                .delivery_settlement_recorder(handshake.project_path.as_deref())
-                .await;
-            let _ = settle_daemon_work_delivery(
-                delivery_attempts.as_deref(),
-                recorder.as_ref(),
-                tracedecay_domain::DeliverySettlementOutcomeV1::Dropped,
-                Some(tracedecay_domain::DeliveryDropReasonV1::Disconnected),
-            );
-            return Err(error);
-        }
-        if delivery_attempts.is_some() {
-            let recorder = service
-                .delivery_settlement_recorder(handshake.project_path.as_deref())
-                .await;
-            let ack_timeout = ack_deadline
-                .as_ref()
-                .and_then(tracedecay_daemon_protocol::deadline_remaining);
-            let Some(ack_timeout) = ack_timeout else {
-                let _ = settle_daemon_work_delivery(
-                    delivery_attempts.as_deref(),
-                    recorder.as_ref(),
-                    tracedecay_domain::DeliverySettlementOutcomeV1::Dropped,
-                    Some(tracedecay_domain::DeliveryDropReasonV1::Deadline),
-                );
-                return Ok(());
-            };
-            let delivery_cancellation = request_id
-                .as_deref()
-                .and_then(|request_id| service.request_cancellations().register(request_id));
-            let cancellation = delivery_cancellation.as_ref().map(Lease::token);
-            let ack_line = match await_daemon_delivery_ack(
-                transport,
-                ack_timeout,
-                cancellation,
-                lifecycle.wait_for_draining(),
-            )
-            .await
-            {
-                Ok(wait) => match classify_daemon_delivery_ack_wait(wait) {
-                    Ok(line) => line,
-                    Err(reason) => {
-                        let _ = settle_daemon_work_delivery(
-                            delivery_attempts.as_deref(),
-                            recorder.as_ref(),
-                            tracedecay_domain::DeliverySettlementOutcomeV1::Dropped,
-                            Some(reason),
-                        );
-                        return Ok(());
-                    }
-                },
-                Err(error) => {
-                    let _ = settle_daemon_work_delivery(
-                        delivery_attempts.as_deref(),
-                        recorder.as_ref(),
-                        tracedecay_domain::DeliverySettlementOutcomeV1::Dropped,
-                        Some(tracedecay_domain::DeliveryDropReasonV1::Disconnected),
-                    );
-                    return Err(error);
-                }
-            };
-            match ack_line {
-                Some(line) => {
-                    let ack =
-                        tracedecay_daemon_protocol::parse_daemon_invocation_delivery_ack_request(
-                            &line,
-                        );
-                    if let Some(ack) = ack.filter(|ack| {
-                        request_id
-                            .as_deref()
-                            .is_some_and(|request_id| ack.target_request_id() == request_id)
-                    }) {
-                        let target_request_id = ack.target_request_id().to_owned();
-                        let (outcome, drop_reason) = ack.outcome();
-                        let settlement_result = settle_daemon_work_delivery(
-                            delivery_attempts.as_deref(),
-                            recorder.as_ref(),
-                            outcome,
-                            drop_reason,
-                        );
-                        let ack_response = match &settlement_result {
-                            Ok(()) => {
-                                tracedecay_daemon_protocol::DaemonInvocationDeliveryAckResponse::accepted(
-                                    target_request_id.clone(),
-                                )
-                            }
-                            Err(reason) => {
-                                tracedecay_daemon_protocol::DaemonInvocationDeliveryAckResponse::rejected(
-                                    target_request_id.clone(),
-                                    *reason,
-                                )
-                            }
-                        };
-                        write_daemon_response(transport, &ack_response).await?;
-                        if let Err(reason) = settlement_result {
-                            return Err(TraceDecayError::Config {
-                                message: format!(
-                                    "daemon could not durably record Work delivery ACK: {reason:?}"
-                                ),
-                            });
-                        }
-                    } else {
-                        let _ = settle_daemon_work_delivery(
-                            delivery_attempts.as_deref(),
-                            recorder.as_ref(),
-                            tracedecay_domain::DeliverySettlementOutcomeV1::Dropped,
-                            Some(tracedecay_domain::DeliveryDropReasonV1::Invalid),
-                        );
-                        pending_line = Some(line);
-                    }
-                }
-                None => {
-                    let _ = settle_daemon_work_delivery(
-                        delivery_attempts.as_deref(),
-                        recorder.as_ref(),
-                        tracedecay_domain::DeliverySettlementOutcomeV1::Dropped,
-                        Some(tracedecay_domain::DeliveryDropReasonV1::Disconnected),
-                    );
-                    return Ok(());
-                }
-            }
-        }
-        let next_line = if let Some(line) = pending_line.take() {
-            Some(line)
-        } else {
-            tokio::select! {
-                result = read_line_handling_wire_oversized(transport) => result?,
-                () = lifecycle.wait_for_draining() => return Ok(()),
-            }
+        write_daemon_response(transport, &response).await?;
+        let next_line = tokio::select! {
+            result = read_line_handling_wire_oversized(transport) => result?,
+            () = lifecycle.wait_for_draining() => return Ok(()),
         };
         let Some(next_line) = next_line else {
             return Ok(());
@@ -1016,7 +797,6 @@ async fn serve_retained_invocation_connection(
     handshake: tracedecay_daemon_protocol::DaemonHandshake,
 ) -> Result<()> {
     let mut owned_lsp_sessions = HashMap::new();
-    let service = engine.invocation.service.clone();
     let lifecycle = engine.lifecycle.clone();
     // Keep the retained invocation loop out of the broker connection
     // future's inline state. With instrumentation the surrounding
@@ -1026,8 +806,6 @@ async fn serve_retained_invocation_connection(
     let result = boxed_broker_connection_phase(drive_retained_invocation_responses(
         invocation,
         &mut transport,
-        &service,
-        &handshake,
         &lifecycle,
         &mut owned_lsp_sessions,
         |request| Box::pin(execute_daemon_invocation(&engine, &handshake, request)),
@@ -2134,12 +1912,9 @@ impl PortableBrokerDispatch<'_> {
             tracedecay_daemon_protocol::parse_daemon_invocation_request(first_request.raw())
         {
             let mut owned_lsp_sessions = HashMap::new();
-            let service = self.invocation.service.clone();
             let result = Box::pin(drive_retained_invocation_responses(
                 invocation_request,
                 transport,
-                &service,
-                handshake,
                 self.lifecycle,
                 &mut owned_lsp_sessions,
                 |request| {
@@ -2383,12 +2158,10 @@ pub(super) async fn serve_windows_broker_client_with_class_and_invocation(
 mod broker_dispatch_admission_tests {
     use std::collections::HashMap;
     use std::io::{BufRead, BufReader};
-    use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
     use tracedecay_daemon_protocol::{
-        BrokerStream, DaemonClientIdentity, DaemonHandshake, DaemonInvocationProblem,
-        DaemonInvocationRequest, DaemonInvocationResponse, MovedStoreAdoption,
+        BrokerStream, DaemonInvocationProblem, DaemonInvocationRequest, DaemonInvocationResponse,
     };
     use tracedecay_daemon_service::shutdown::DaemonLifecycle;
     use tracedecay_mcp::BrokerStreamTransport;
@@ -2399,29 +2172,8 @@ mod broker_dispatch_admission_tests {
         DaemonClientAdmission, DaemonClientAdmissionOutcome, park_admission,
         with_connection_admission,
     };
-    use crate::daemon::invocation_state::DaemonInvocationState;
 
     const REQUEST_ID: &str = "request.parked-dispatch";
-
-    fn handshake() -> DaemonHandshake {
-        let profile_root = PathBuf::from("/profiles/parked-dispatch");
-        DaemonHandshake {
-            project_path: None,
-            scope_prefix: None,
-            timings: false,
-            allow_init: false,
-            allow_initialize_root_routing: false,
-            client_identity: DaemonClientIdentity {
-                global_db_path: profile_root.join("global.db"),
-                profile_root,
-            },
-            client_version: String::new(),
-            client_instance_id: "client.parked-dispatch".to_owned(),
-            tool_list_changed_capable: false,
-            catalog_version: String::new(),
-            moved_store_adoption: MovedStoreAdoption::Never,
-        }
-    }
 
     fn request() -> DaemonInvocationRequest {
         let now = tracedecay_contracts::now_micros();
@@ -2454,14 +2206,11 @@ mod broker_dispatch_admission_tests {
         })
         .expect("process runtime");
         let (barrier, lifted) = tokio::sync::watch::channel(false);
-        let invocation = DaemonInvocationState::default();
         let connection = NativeTask::spawn(with_connection_admission(permit, async move {
             let mut transport = BrokerStreamTransport::new(daemon_end);
             drive_retained_invocation_responses(
                 Ok(request()),
                 &mut transport,
-                &invocation.service,
-                &handshake(),
                 &DaemonLifecycle::default(),
                 &mut HashMap::new(),
                 |request| {
@@ -2517,49 +2266,6 @@ mod broker_dispatch_admission_tests {
             admission.available_general_permits(),
             1,
             "the connection returns its slot when it ends"
-        );
-    }
-}
-
-#[cfg(test)]
-mod delivery_ack_tests {
-    use super::{
-        DaemonDeliveryAckWait, await_daemon_delivery_ack, classify_daemon_delivery_ack_wait,
-    };
-    use std::time::Duration;
-    use tracedecay_mcp::transport::ChannelTransport;
-    use tracedecay_runtime_core::native_runtime;
-
-    /// Runs outside any Tokio runtime: the deadline must be a native timer.
-    #[test]
-    fn delivery_ack_wait_uses_the_exact_deadline_budget() {
-        const BUDGET: Duration = Duration::from_millis(100);
-        let (mut transport, _input, _output) = ChannelTransport::new();
-        let started = std::time::Instant::now();
-        let wait = native_runtime::block_on(native_runtime::timeout(
-            Duration::from_secs(10),
-            await_daemon_delivery_ack(&mut transport, BUDGET, None, std::future::pending::<()>()),
-        ))
-        .expect("native runtime runs the ack wait")
-        .expect("the ack wait ends at its deadline");
-        let waited = started.elapsed();
-
-        assert!(matches!(wait, Ok(DaemonDeliveryAckWait::Deadline)));
-        assert!(
-            waited >= BUDGET,
-            "the ack wait must spend its whole budget, waited {waited:?}"
-        );
-    }
-
-    #[test]
-    fn withheld_ack_terminalizes_as_deadline_drop() {
-        assert_eq!(
-            classify_daemon_delivery_ack_wait(DaemonDeliveryAckWait::Deadline),
-            Err(tracedecay_domain::DeliveryDropReasonV1::Deadline)
-        );
-        assert_eq!(
-            classify_daemon_delivery_ack_wait(DaemonDeliveryAckWait::Cancelled),
-            Err(tracedecay_domain::DeliveryDropReasonV1::Cancelled)
         );
     }
 }

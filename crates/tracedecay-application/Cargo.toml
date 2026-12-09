@@ -81,8 +81,3 @@ tracedecay-graph-db = { path = "../tracedecay-graph-db", features = ["test-helpe
 tracedecay-runtime-core = { path = "../tracedecay-runtime-core", features = ["test-helpers"] }
 tracedecay-sessions = { path = "../tracedecay-sessions", features = ["test-helpers"] }
 
-# not write a report; feature on must record exact journey labels.
-[[bench]]
-name = "work_rollup"
-harness = false
-

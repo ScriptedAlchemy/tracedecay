@@ -306,41 +306,6 @@ mod tests {
     }
 
     #[test]
-    fn executable_binding_transition_requires_daemon_restart() {
-        use tracedecay_domain::WorkExecutableReference;
-        use tracedecay_domain::configuration::{
-            WORK_EXECUTABLE_BINDINGS_SETTING_KEY, WorkExecutableBindingV1,
-            WorkExecutableCapabilityV1,
-        };
-
-        let registry = ConfigurationRegistry::core().unwrap();
-        let observed =
-            tracedecay_global_db::configuration::resolver::resolve_configuration(&registry, &[])
-                .unwrap()
-                .snapshot;
-        let executable = WorkExecutableReference::new(
-            "provider.configuration.restart.fixture".to_owned(),
-            digest('e'),
-        )
-        .unwrap();
-        let binding = WorkExecutableBindingV1::new(
-            executable,
-            std::env::temp_dir().join("provider-configuration-restart-fixture"),
-            vec![WorkExecutableCapabilityV1::CodexCliExecJson],
-            Vec::new(),
-        )
-        .unwrap();
-        let desired = resolved_snapshot(
-            WORK_EXECUTABLE_BINDINGS_SETTING_KEY,
-            tracedecay_domain::configuration::ConfigurationValueV1::WorkExecutableBindings(vec![
-                binding,
-            ]),
-        );
-
-        assert!(requires_daemon_restart(&observed, &desired).unwrap());
-    }
-
-    #[test]
     fn live_setting_transition_does_not_require_daemon_restart() {
         use tracedecay_domain::configuration::{
             ConfigurationValueV1, TELEMETRY_TIMINGS_SETTING_KEY,
@@ -356,77 +321,6 @@ mod tests {
         );
 
         assert!(!requires_daemon_restart(&observed, &desired).unwrap());
-    }
-
-    #[test]
-    fn reverted_restart_setting_can_settle_current_without_restart() {
-        use tracedecay_domain::configuration::{
-            ConfigurationValueV1, WORK_EXECUTABLE_BINDINGS_SETTING_KEY,
-        };
-
-        let registry = ConfigurationRegistry::core().unwrap();
-        let observed =
-            tracedecay_global_db::configuration::resolver::resolve_configuration(&registry, &[])
-                .unwrap()
-                .snapshot;
-        let reverted = resolved_snapshot(
-            WORK_EXECUTABLE_BINDINGS_SETTING_KEY,
-            ConfigurationValueV1::WorkExecutableBindings(Vec::new()),
-        );
-
-        assert_ne!(observed.snapshot_id, reverted.snapshot_id);
-        assert!(!requires_daemon_restart(&observed, &reverted).unwrap());
-    }
-
-    #[test]
-    fn live_change_does_not_erase_pending_restart_against_durable_observation() {
-        use tracedecay_domain::WorkExecutableReference;
-        use tracedecay_domain::configuration::{
-            ConfigurationValueV1, TELEMETRY_TIMINGS_SETTING_KEY,
-            WORK_EXECUTABLE_BINDINGS_SETTING_KEY, WorkExecutableBindingV1,
-            WorkExecutableCapabilityV1,
-        };
-
-        let registry = ConfigurationRegistry::core().unwrap();
-        let observed =
-            tracedecay_global_db::configuration::resolver::resolve_configuration(&registry, &[])
-                .unwrap()
-                .snapshot;
-        let binding = WorkExecutableBindingV1::new(
-            WorkExecutableReference::new(
-                "provider.configuration.mixed.fixture".to_owned(),
-                digest('f'),
-            )
-            .unwrap(),
-            std::env::temp_dir().join("provider-configuration-mixed-fixture"),
-            vec![WorkExecutableCapabilityV1::CodexCliExecJson],
-            Vec::new(),
-        )
-        .unwrap();
-        let pending = resolved_snapshot_entries(vec![
-            (
-                WORK_EXECUTABLE_BINDINGS_SETTING_KEY,
-                ConfigurationValueV1::WorkExecutableBindings(vec![binding.clone()]),
-            ),
-            (
-                TELEMETRY_TIMINGS_SETTING_KEY,
-                ConfigurationValueV1::Boolean(true),
-            ),
-        ]);
-        let advanced = resolved_snapshot_entries(vec![
-            (
-                WORK_EXECUTABLE_BINDINGS_SETTING_KEY,
-                ConfigurationValueV1::WorkExecutableBindings(vec![binding]),
-            ),
-            (
-                TELEMETRY_TIMINGS_SETTING_KEY,
-                ConfigurationValueV1::Boolean(false),
-            ),
-        ]);
-
-        assert!(requires_daemon_restart(&observed, &pending).unwrap());
-        assert!(requires_daemon_restart(&observed, &advanced).unwrap());
-        assert!(!requires_daemon_restart(&pending, &advanced).unwrap());
     }
 
     use tracedecay_domain::test_fixtures::digest;

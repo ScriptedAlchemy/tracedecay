@@ -3,8 +3,7 @@
 //! Both modules were standalone integration-test binaries gated on the same
 //! `test-transport` feature, and each one linked the complete CLI dependency
 //! closure. Compiled as modules of one binary, each test keeps its old binary
-//! name as its module prefix. `work_loop_journey` stays its own binary because
-//! it mutates process environment variables in-process.
+//! name as its module prefix.
 
 mod host_lifecycle_cli_acceptance;
 #[path = "../../../../tests/support/isolated_profile.rs"]

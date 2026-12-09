@@ -7,8 +7,8 @@
 use serde::Serialize;
 use tracedecay_domain::configuration::{
     ACCESS_RULES_SETTING_KEY, AuthorityRef, ConfigurationSnapshotV1, ConfigurationValueV1,
-    ProtectedRefDispositionV1, ProtectedRefSelectorV1, RuleEffect, SOURCE_BINDINGS_SETTING_KEY,
-    SettingKey, SourceKindV1, WORK_TOPOLOGY_POLICY_SETTING_KEY, WorktreePlacementModeV1,
+    GIT_REVIEW_POLICY_SETTING_KEY, RuleEffect, SOURCE_BINDINGS_SETTING_KEY, SettingKey,
+    SourceKindV1,
 };
 use tracedecay_domain::{CapabilityId, ConfigurationRevisionId, DomainError, canonical_sha256};
 
@@ -25,26 +25,9 @@ const ACCESS_RULES_PROJECTION_SQL: &str = "INSERT INTO configuration_access_rule
     capability_encoding, effect, expires_at
  ) VALUES (?1, ?2, 'scope_access_subject_v1', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)";
 
-const TOPOLOGY_POLICY_PROJECTION_SQL: &str = "INSERT INTO configuration_topology_policies (
-    revision_id, schema_version, topology_policy_digest, placement_kind,
-    default_cross_merge_mode, allow_cross_repository, cleanliness_kind,
-    review_kind, require_fresh_preflight, maximum_preflight_age_seconds,
-    history_rewrite_kind, escalation_kind, automatic_gc_kind, notification_level,
-    sealed_policy_value
- ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)";
-
-const TOPOLOGY_ROOT_PROJECTION_SQL: &str = "INSERT INTO configuration_topology_roots (
-    revision_id, root_ordinal, root_id, locator_digest,
-    repository_scope_digest, maximum_active_worktrees
- ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
-
-const PROTECTED_REF_PROJECTION_SQL: &str = "INSERT INTO configuration_topology_protected_refs (
-    revision_id, rule_ordinal, selector_kind, selector_digest, disposition
- ) VALUES (?1, ?2, ?3, ?4, ?5)";
-
-fn integer(value: impl Into<i64>) -> ExactSqlValue {
-    ExactSqlValue::Integer(value.into())
-}
+const GIT_REVIEW_POLICY_PROJECTION_SQL: &str = "INSERT INTO configuration_git_review_policies (
+    revision_id, allowed_topologies_json, github_stacked_prs_kind, sealed_policy_value
+ ) VALUES (?1, ?2, ?3, ?4)";
 
 fn statement(sql: &str, params: Vec<ExactSqlValue>) -> ExactSqlStatement {
     ExactSqlStatement {
@@ -198,97 +181,25 @@ pub fn configuration_projection_statements(
         }
     }
 
-    let topology_key = SettingKey::new(WORK_TOPOLOGY_POLICY_SETTING_KEY)?;
-    if let Some(ConfigurationValueV1::WorkTopologyPolicy(policy)) =
-        snapshot.effective_values.get(&topology_key)
+    let git_review_key = SettingKey::new(GIT_REVIEW_POLICY_SETTING_KEY)?;
+    if let Some(ConfigurationValueV1::GitReviewPolicy(policy)) =
+        snapshot.effective_values.get(&git_review_key)
     {
         policy.validate()?;
-        let policy_digest = policy.compute_digest()?;
-        let placement_kind = match &policy.placement {
-            WorktreePlacementModeV1::ExistingWorktreeOnly => "existing_worktree_only",
-            WorktreePlacementModeV1::SiblingOfPrimaryCheckout => "sibling_of_primary_checkout",
-            WorktreePlacementModeV1::RepositoryLocalRoot => "repository_local_root",
-            WorktreePlacementModeV1::ConfiguredRoot(_) => "configured_root",
-        };
+        let allowed_topologies = projection_encoding(&policy.allowed)?;
+        let github_stacked_prs_kind = projection_encoding(&policy.github_stacked_prs)?;
         let sealed_policy = serde_json::to_vec(policy).map_err(|error| {
-            DomainError::CanonicalSerialization(format!("encode sealed topology policy: {error}"))
+            DomainError::CanonicalSerialization(format!("encode Git review policy: {error}"))
         })?;
         statements.push(statement(
-            TOPOLOGY_POLICY_PROJECTION_SQL,
+            GIT_REVIEW_POLICY_PROJECTION_SQL,
             vec![
                 text(revision_id.as_str()),
-                integer(i64::from(policy.schema_version)),
-                text(policy_digest.0.as_str()),
-                text(placement_kind),
-                text(projection_encoding(&policy.cross_merge.default_mode)?),
-                integer(i64::from(u8::from(
-                    policy.cross_merge.allow_cross_repository,
-                ))),
-                text(projection_encoding(&policy.gates.cleanliness)?),
-                text(projection_encoding(&policy.review_topology)?),
-                integer(i64::from(u8::from(policy.gates.require_fresh_preflight))),
-                integer(i64::from(policy.gates.maximum_preflight_age_seconds.get())),
-                text(projection_encoding(&policy.history_rewrite)?),
-                text(projection_encoding(&policy.escalation)?),
-                text(projection_encoding(&policy.retention.automatic_gc)?),
-                text(projection_encoding(&policy.notifications)?),
+                text(allowed_topologies),
+                text(github_stacked_prs_kind),
                 ExactSqlValue::Blob(sealed_policy),
             ],
         ));
-
-        for (root_ordinal, root) in policy.roots.iter().enumerate() {
-            let repository_scope_digest = canonical_sha256(&(
-                "tracedecay.configuration.topology-root-repository-scope.v1",
-                &root.repository_scope,
-            ))?;
-            statements.push(statement(
-                TOPOLOGY_ROOT_PROJECTION_SQL,
-                vec![
-                    text(revision_id.as_str()),
-                    integer(i64::try_from(root_ordinal).map_err(|_| {
-                        DomainError::InvalidRange {
-                            field: "topology root ordinal",
-                        }
-                    })?),
-                    text(root.root_id.as_str()),
-                    text(root.locator.locator_digest.as_str()),
-                    text(repository_scope_digest.as_str()),
-                    integer(i64::from(root.maximum_active_worktrees.get())),
-                ],
-            ));
-        }
-
-        for (rule_ordinal, rule) in policy.protected_refs.iter().enumerate() {
-            let selector_kind = match &rule.selector {
-                ProtectedRefSelectorV1::NativeDefaultBranch => "native_default_branch",
-                ProtectedRefSelectorV1::Exact(_) => "exact",
-                ProtectedRefSelectorV1::Prefix(_) => "prefix",
-            };
-            let selector_digest = canonical_sha256(&(
-                "tracedecay.configuration.protected-ref-selector.v1",
-                &rule.selector,
-            ))?;
-            let disposition = match rule.disposition {
-                ProtectedRefDispositionV1::Reject => "reject",
-                ProtectedRefDispositionV1::RequireHumanApprovalAndIndependentReview => {
-                    "require_human_approval_and_independent_review"
-                }
-            };
-            statements.push(statement(
-                PROTECTED_REF_PROJECTION_SQL,
-                vec![
-                    text(revision_id.as_str()),
-                    integer(i64::try_from(rule_ordinal).map_err(|_| {
-                        DomainError::InvalidRange {
-                            field: "protected ref ordinal",
-                        }
-                    })?),
-                    text(selector_kind),
-                    text(selector_digest.as_str()),
-                    text(disposition),
-                ],
-            ));
-        }
     }
     Ok(statements)
 }

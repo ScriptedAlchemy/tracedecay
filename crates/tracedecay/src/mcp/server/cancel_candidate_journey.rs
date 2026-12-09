@@ -360,7 +360,6 @@ async fn drive_rmcp(
         super::connection::ProductionMcpConnectionContext::with_activity(Arc::clone(server), None),
         false,
         None,
-        server.delivery_settlement_recorder.clone(),
     )
     .expect("RMCP adapter");
     let (listener, bound) = tracedecay_daemon_protocol::BrokerListener::bind(

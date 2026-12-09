@@ -45,23 +45,6 @@ const handlers = [
   http.post('*/api/application/retained/fact_store_curate', ({ request }) => {
     return fixtureResponse(request);
   }),
-  // The Work routes are the one family the dashboard reads with POST. They are
-  // nested onto the application router, whose reads take a request body. Scoped
-  // to `/api/work/*` rather than to `/api/*` on purpose: a POST catch-all would
-  // turn every unmodelled command in every other workspace's MSW test from a
-  // loud unhandled-request error into a silent empty body.
-  http.post('*/api/work/*', ({ request }) => {
-    return fixtureResponse(request);
-  }),
-  // The Workflow reads share the Work family's POST-read application wrapper.
-  http.post('*/api/application/workflow/*', ({ request }) => {
-    return fixtureResponse(request);
-  }),
-  // The Agents token frontier is the same POST-read wrapper, scoped to the
-  // one mounted list route so an unmodelled handoff command still fails loudly.
-  http.post('*/api/application/handoff/list-task', ({ request }) => {
-    return fixtureResponse(request);
-  }),
 ];
 
 /* ==========================================================================

@@ -11,11 +11,11 @@ use tracedecay_contracts::{
 use tracedecay_domain::configuration::GitHubStackedPullRequestPolicyV1;
 use tracedecay_domain::{
     ActorId, AnchorOwnerBindingV1, CommitId, GitHubStackCapabilitySnapshotV1,
-    GitHubStackCapabilityStateV1, GitHubStackLayerSnapshotV1, GitHubStackSnapshotV1,
+    GitHubStackCapabilityStateV1, GitHubStackLayerSnapshotV1, GitHubStackSnapshotV1, GitStackDrift,
     GitTopologyAnchorTargetV1, ManifestDigest, ObservationScopeV1, PrivacyDomainBoundLocatorDigest,
     ProjectionGenerationId, ProviderId, PullRequestSnapshotAnchorRefV1, RefId, RepositoryId,
     RetrievalAnchorId, StackDriftKindV1, StackSignalId, StackSignalKindV1, UtcMicros,
-    WorkStackDriftObservedV1, canonical_sha256, derive_git_topology_anchor_id,
+    canonical_sha256, derive_git_topology_anchor_id,
 };
 use tracedecay_runtime_core::native_runtime;
 
@@ -163,7 +163,7 @@ pub struct GitHubStackObservationV1 {
 pub struct GitHubStackDriftObservationV1 {
     pub trace_id: ManifestDigest,
     pub observed_at: UtcMicros,
-    pub drift: WorkStackDriftObservedV1,
+    pub drift: GitStackDrift,
 }
 
 impl GitHubStackDriftObservationV1 {
@@ -181,7 +181,7 @@ impl GitHubStackDriftObservationV1 {
     pub fn from_persisted(
         scope_digest: &ManifestDigest,
         observed_at: UtcMicros,
-        drift: WorkStackDriftObservedV1,
+        drift: GitStackDrift,
     ) -> Result<Self, GitHubStackCoordinatorErrorV1> {
         let value = Self {
             trace_id: transition::drift_trace_id(

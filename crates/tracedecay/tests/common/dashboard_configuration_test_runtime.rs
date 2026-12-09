@@ -67,7 +67,6 @@ impl DashboardApplicationRuntime for DashboardConfigurationRuntimeForTestV1 {
             http,
             configuration: Router::new(),
             feedback: Router::new(),
-            work: Router::new(),
         })
     }
 

@@ -17,7 +17,7 @@ use crate::queries::{PrimeStep, QueryContext, ToolGroup, five};
 use super::eq;
 
 const SCALAR_KEY: &str = "telemetry.timings.v1";
-const TOPOLOGY_KEY: &str = "work.topology_policy.v1";
+const REVIEW_POLICY_KEY: &str = "git.review_policy.v1";
 
 pub(crate) fn configuration_effect_key(tool: &str) -> Option<&'static str> {
     match tool {
@@ -27,7 +27,7 @@ pub(crate) fn configuration_effect_key(tool: &str) -> Option<&'static str> {
         "tracedecay_configuration_protected_preview"
         | "tracedecay_configuration_protected_apply"
         | "tracedecay_configuration_rollback_preview"
-        | "tracedecay_configuration_rollback_apply" => Some(TOPOLOGY_KEY),
+        | "tracedecay_configuration_rollback_apply" => Some(REVIEW_POLICY_KEY),
         _ => None,
     }
 }
@@ -51,7 +51,7 @@ fn configuration_value(value: &Value) -> Result<ConfigurationValueV1, String> {
 
 fn prepared_topology(prepared: &HashMap<String, Value>) -> Result<ConfigurationValueV1, String> {
     configuration_value(
-        &json!({"kind":"work_topology_policy", "value":token(prepared, "changed_policy")?}),
+        &json!({"kind":"git_review_policy", "value":token(prepared, "changed_policy")?}),
     )
 }
 
@@ -236,7 +236,7 @@ fn verify_configuration_preview(
         || value["preview_id"].as_str() != Some(plan.plan_id.as_str())
         || value["preview_digest"].as_str() != Some(digest.as_str())
         || plan.redacted_changes.len() != 1
-        || plan.redacted_changes[0].setting_key.as_str() != TOPOLOGY_KEY
+        || plan.redacted_changes[0].setting_key.as_str() != REVIEW_POLICY_KEY
         || plan.redacted_changes[0].before_digest == plan.redacted_changes[0].after_digest
         || followup.revision_id != plan.base_revision_id
         || followup.effective_value != before
@@ -290,7 +290,7 @@ fn changed_policy_step() -> PrimeStep {
     PrimeStep {
         inject: Vec::new(),
         tool: "tracedecay_configuration_get",
-        args: json!({"key": TOPOLOGY_KEY, "format": "json"}),
+        args: json!({"key": REVIEW_POLICY_KEY, "format": "json"}),
         capture: &[
             ("digpath:payload:revision_id", "revision"),
             ("dig:effective_value", "before_topology"),
@@ -372,7 +372,7 @@ pub(crate) fn groups(ctx: &QueryContext, out: &mut Vec<ToolGroup>) {
                 "tracedecay_configuration_protected_preview",
                 "protected_preview",
                 json!({
-                    "change": {"kind": "replace_work_topology_policy", "value": "{{changed_policy}}"},
+                    "change": {"kind": "replace_git_review_policy", "value": "{{changed_policy}}"},
                     "expected_revision": "{{revision}}",
                 }),
                 |_ctx, _iter| vec![changed_policy_step()],
@@ -397,7 +397,7 @@ pub(crate) fn groups(ctx: &QueryContext, out: &mut Vec<ToolGroup>) {
     inject: Vec::new(),
                         tool: "tracedecay_configuration_protected_preview",
                         args: json!({
-                            "change": {"kind": "replace_work_topology_policy", "value": "{{changed_policy}}"},
+                            "change": {"kind": "replace_git_review_policy", "value": "{{changed_policy}}"},
                             "expected_revision": "{{revision}}",
                             "format": "json",
                         }),
@@ -432,7 +432,7 @@ pub(crate) fn groups(ctx: &QueryContext, out: &mut Vec<ToolGroup>) {
     inject: Vec::new(),
                             tool: "tracedecay_configuration_protected_preview",
                             args: json!({
-                                "change": {"kind": "replace_work_topology_policy", "value": "{{changed_policy}}"},
+                                "change": {"kind": "replace_git_review_policy", "value": "{{changed_policy}}"},
                                 "expected_revision": "{{revision}}",
                                 "format": "json",
                             }),
@@ -479,7 +479,7 @@ pub(crate) fn groups(ctx: &QueryContext, out: &mut Vec<ToolGroup>) {
     inject: Vec::new(),
                             tool: "tracedecay_configuration_protected_preview",
                             args: json!({
-                                "change": {"kind": "replace_work_topology_policy", "value": "{{changed_policy}}"},
+                                "change": {"kind": "replace_git_review_policy", "value": "{{changed_policy}}"},
                                 "expected_revision": "{{revision}}",
                                 "format": "json",
                             }),

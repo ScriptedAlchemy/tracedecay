@@ -249,28 +249,6 @@ per-call review, add the snippet below to `~/.cursor/permissions.json`
     "tracedecay:tracedecay_type_hierarchy",
     "tracedecay:tracedecay_unmounted_files",
     "tracedecay:tracedecay_unsafe_patterns",
-    "tracedecay:tracedecay_work_attempt_status",
-    "tracedecay:tracedecay_work_compare_proposal",
-    "tracedecay:tracedecay_work_execution_history",
-    "tracedecay:tracedecay_work_experience",
-    "tracedecay:tracedecay_work_generate_proposal",
-    "tracedecay:tracedecay_work_hydrate_artifacts",
-    "tracedecay:tracedecay_work_list_attempts",
-    "tracedecay:tracedecay_work_placement_preflight",
-    "tracedecay:tracedecay_work_placement_status",
-    "tracedecay:tracedecay_work_prepare_duplicate_adjudication",
-    "tracedecay:tracedecay_work_prepare_graph_mutation",
-    "tracedecay:tracedecay_work_retrieve_evidence",
-    "tracedecay:tracedecay_work_run_control",
-    "tracedecay:tracedecay_work_topology",
-    "tracedecay:tracedecay_work_topology_metrics",
-    "tracedecay:tracedecay_work_views",
-    "tracedecay:tracedecay_workflow_definition_history",
-    "tracedecay:tracedecay_workflow_diff_definition",
-    "tracedecay:tracedecay_workflow_get_definition",
-    "tracedecay:tracedecay_workflow_get_run",
-    "tracedecay:tracedecay_workflow_list_definitions",
-    "tracedecay:tracedecay_workflow_validate_definition",
     "tracedecay:tracedecay_workflows",
     "tracedecay:tracedecay_worktree_cleanup_confirm",
     "tracedecay:tracedecay_worktree_cleanup_inspect",
@@ -284,10 +262,10 @@ Notes:
 
 - The list contains exactly the tools that declare `readOnlyHint: true`. Edit
   tools (`str_replace`, `replace_symbol`, ...), the test runner, session
-  baseline, memory writes, LCM lifecycle tools, and mutating Work transitions
-  are not listed, so they still go through review. The listed Work reads
-  include execution `topology`. Use them to inspect Work before choosing a
-  mutation.
+  baseline, memory writes, and LCM lifecycle tools are not listed, so they
+  still go through review. `tracedecay_workflows` is the read-only history
+  view of past Claude multi-agent `wf_*` runs; it does not start or control
+  orchestration.
 - One borderline entry: `tracedecay_dashboard` starts a localhost server. It
   is non-destructive, but remove that line if you want a prompt first.
   `tracedecay_diagnostics` is a read; the daemon runs a TypeScript project's

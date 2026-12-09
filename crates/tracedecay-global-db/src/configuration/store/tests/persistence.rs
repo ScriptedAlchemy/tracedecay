@@ -574,17 +574,10 @@ async fn revision_three_store() -> (tempfile::TempDir, TestConnection) {
     (directory, connection)
 }
 
-/// The registry-revision-4 cutover retired `query.default_collection.v1`
-/// without a data migration: the configuration store's durable contract is
-/// exact-final-shape fail-closed, so a store still carrying the retired entry
-/// surfaces the typed reset state instead of being interpreted or repaired.
 #[tokio::test]
 async fn store_carrying_the_retired_default_collection_entry_fails_closed_typed() {
     let (_directory, connection) = revision_three_store().await;
 
-    // The SQL shape is unchanged between registry revisions 3 and 4, so
-    // schema admission still passes; the reset must come from the retired
-    // entry itself, not from a DDL mismatch.
     assert!(
         crate::configuration::schema::fresh_configuration_store_evidence(&*connection)
             .await
@@ -592,9 +585,16 @@ async fn store_carrying_the_retired_default_collection_entry_fails_closed_typed(
             .is_none(),
         "a populated revision-3 store must not present as fresh"
     );
-    crate::configuration::schema::admit_configuration_schema(&*connection, None)
+    let schema_error = crate::configuration::schema::admit_configuration_schema(&*connection, None)
         .await
-        .unwrap();
+        .expect_err("the revision-3 configuration shape is not the current exact shape");
+    assert!(
+        matches!(
+            schema_error,
+            crate::configuration::ConfigurationSchemaError::ResetRequired { .. }
+        ),
+        "old configuration schema must produce a typed reset refusal: {schema_error:?}"
+    );
 
     let current_revision_id = current_revision_id_from_executor(&connection)
         .await

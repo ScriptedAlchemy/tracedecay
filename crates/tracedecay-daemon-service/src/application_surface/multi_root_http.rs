@@ -3,10 +3,10 @@
 //! The API crate owns route decoding. This owner performs no scope discovery of
 //! its own: it forwards the typed request to the authenticated daemon
 //! invocation owner and lets the shared registered-HTTP path project the
-//! application envelope and the problem taxonomy, exactly as Work, Workflow and
-//! Handoff do. The catalog is the single statement of which routes exist, so
-//! the mount refuses to come up unless the catalog advertises every multi-root
-//! operation at the path this build answers on.
+//! application envelope and the problem taxonomy. The catalog is the single
+//! statement of which routes exist, so the mount refuses to come up unless the
+//! catalog advertises every multi-root operation at the path this build
+//! answers on.
 
 use std::sync::Arc;
 

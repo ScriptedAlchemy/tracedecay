@@ -3,24 +3,6 @@ import { describe, expect, it } from "vitest";
 import type { SseEventEnvelope } from "./types.ts";
 import { invalidationKeysForBatch, targetedInvalidationKeys } from "./useEvents.tsx";
 
-const WORK_READ_PARTS = [
-  "snapshot",
-  "delta",
-  "list-attempts",
-  "topology",
-  "topology-metrics",
-  "views",
-  "retrieve-evidence",
-  "attempt-status",
-  "hydrate-artifacts",
-  "run-control",
-  "placement-status",
-] as const;
-
-function workKeys(scope: string): ReadonlyArray<ReadonlyArray<string>> {
-  return WORK_READ_PARTS.map((part) => ["work", part, scope]);
-}
-
 function event(
   family: string,
   projectId?: string,
@@ -133,63 +115,21 @@ describe("SSE query invalidation", () => {
     expect(targetedInvalidationKeys(batch)).toEqual([["projects"]]);
   });
 
-  /**
-   * Every Work read part, including those beyond the projection pair. The
-   * attempt list and canonical topology page are scoped like the snapshot they
-   * are drawn beside, so either surviving a project switch would put one
-   * project's execution structure under another project's snapshot. Adding a
-   * read part to `workScopeInvalidationKeys` is expected to widen these lists.
-   * A part missing from them is a stale read, not a saved refetch.
-   */
-  it("targets exact Work keys and the default alias for active-project activity", () => {
-    expect(
-      targetedInvalidationKeys(
-        {
-          events: [event("task_activity", "project.alpha")],
-          refetch: false,
-          stale: false,
-        },
-        "project.alpha",
-      ),
-    ).toEqual([...workKeys("project:project.alpha"), ...workKeys("all")]);
-  });
-
-  it("targets a selected project without refreshing the active-project alias", () => {
-    expect(
-      targetedInvalidationKeys(
-        {
-          events: [event("task_activity", "project.beta")],
-          refetch: false,
-          stale: false,
-        },
-        "project.alpha",
-      ),
-    ).toEqual(workKeys("project:project.beta"));
-  });
-
-  it("keeps unrelated project invalidations project-exact", () => {
-    expect(
-      targetedInvalidationKeys(
-        {
-          events: [
-            event("task_activity", "project.alpha"),
-            event("task_activity", "project.beta"),
-            event("task_activity", "project.alpha"),
-            event("heartbeat", "project.gamma"),
-          ],
-          refetch: false,
-          stale: false,
-        },
-        "project.gamma",
-      ),
-    ).toEqual([...workKeys("project:project.alpha"), ...workKeys("project:project.beta")]);
-  });
-
-  it("does not invent a Work target for task activity without a project", () => {
+  it("ignores the removed Work task-activity family for query invalidation", () => {
     expect(
       targetedInvalidationKeys(
         {
           events: [event("task_activity")],
+          refetch: false,
+          stale: false,
+        },
+        "project.alpha",
+      ),
+    ).toEqual([]);
+    expect(
+      targetedInvalidationKeys(
+        {
+          events: [event("task_activity", "project.alpha")],
           refetch: false,
           stale: false,
         },

@@ -255,27 +255,20 @@ describe("dashboard SSE wire bridge", () => {
         "project.alpha",
         { files: 7 },
       ),
-      // Work task mutations. Listed last because it is the newest family, and
-      // the one whose subscription this asserts: drop it from the opt-in names
-      // and the frame below is silently discarded rather than failing loudly.
-      activity("task_activity", "task_activity:project.alpha", "task_activity", "project.alpha", {
-        tasks: 3,
-      }),
     ];
     for (const { eventName, frame } of frames) source.emit(eventName, frame);
 
     // Each named event must be subscribed, or the burst never reaches the UI.
-    expect(connection.activityRevision()).toBe(5);
+    expect(connection.activityRevision()).toBe(4);
     expect(connection.activity()).toMatchObject([
       { projectId: "project.alpha", family: "hook_activity" },
       { projectId: "project.beta", family: "tool_call_activity" },
       { projectId: "project.gamma", family: "session_ingest_activity" },
       { projectId: "project.alpha", family: "code_index_activity" },
-      { projectId: "project.alpha", family: "task_activity" },
     ]);
     // Per-project streams keep their own revision sequence, so two projects
     // both at revision 1 are two accepted events, not a duplicate.
-    expect(connection.reducer.takeBatch().events).toHaveLength(5);
+    expect(connection.reducer.takeBatch().events).toHaveLength(4);
     connection.close();
   });
 
@@ -302,7 +295,7 @@ describe("dashboard SSE wire bridge", () => {
     const connection = connectEvents("/api/events");
     const source = FakeEventSource.instances[0]!;
 
-    source.emit("task_activity", {
+    source.emit("code_index_activity", {
       stream: "dashboard_activity",
       run_id: "registered-observability-v1",
       event_revision: 4711,
@@ -315,13 +308,13 @@ describe("dashboard SSE wire bridge", () => {
       },
       observation_time_micros: 1700000000000000,
       source_watermark: { source: "dashboard_activity_lane", watermark: "4711" },
-      kind: { family: "task_activity", count: 3, tasks: 5, detail: null },
+      kind: { family: "code_index_activity", count: 3, files: 5, detail: null },
     });
 
     expect(
       connection.activity(),
       "the activity lane's own run id must decode, or every live family is dropped",
-    ).toMatchObject([{ projectId: "project.alpha", family: "task_activity" }]);
+    ).toMatchObject([{ projectId: "project.alpha", family: "code_index_activity" }]);
     expect(connection.reducer.takeBatch().events).toHaveLength(1);
     connection.close();
   });

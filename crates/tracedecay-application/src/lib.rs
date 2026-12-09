@@ -83,7 +83,6 @@ pub mod settings_control;
 pub mod source_authorization;
 pub mod stack_coordinator;
 pub mod tracedecay;
-pub mod work;
 
 pub use lsp_support::analyzer_runtime_config_error;
 pub use source_authorization::{

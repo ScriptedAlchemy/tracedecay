@@ -138,15 +138,9 @@ describe('AgentsPage read coverage', () => {
     expect(screen.getByText(/sessions per managed subagent · source: sessions/i)).toBeTruthy();
   });
 
-  /**
-   * The three measures beside the delegation rollup. The stub
-   * `fetch` below answers `/api/work/views` with a dashboard envelope rather
-   * than the application envelope that route carries, so the graph
-   * read is refused as a shape this build cannot decode, which is exactly the
-   * case the two graph-fed surfaces must render as a refusal rather than as a
-   * frontier of nothing and a failure count of zero.
-   */
-  it('carries handoff, tool-activity and failure-context surfaces beside the rollup', async () => {
+  /** The exact ledgers beside the delegation rollup: tool activity from the
+   * diagnostics fold and the outcome/tape failure context from the same read. */
+  it('carries tool-activity and failure-context surfaces beside the rollup', async () => {
     stubAnalytics({
       usage: usageSummary({
         source: 'analytics_events',
@@ -205,7 +199,6 @@ describe('AgentsPage read coverage', () => {
     });
     renderAgents();
 
-    expect(await screen.findByText('Handoff frontier')).toBeTruthy();
     // Tool activity lives on the demoted telemetry register, which renders
     // once its own usage read lands, awaited rather than assumed.
     expect(await screen.findByText('Tool activity')).toBeTruthy();
@@ -226,13 +219,6 @@ describe('AgentsPage read coverage', () => {
     expect(costs[0]?.getAttribute('title')).toBe(
       '21 sealed-store and 2 staging-store point reads, 1 adjacency queries returning 107 rows, 40960 bytes hydrated, 12345 µs wall',
     );
-
-    // Both graph-fed surfaces refuse rather than report a zero.
-    expect(document.querySelector('[data-agent-handoffs="refused"]')).toBeTruthy();
-    expect(document.querySelector('[data-agent-attempt-failures="refused"]')).toBeTruthy();
-    expect(screen.getByText(/there is no frontier to be empty/)).toBeTruthy();
-    expect(screen.getByText(/there is nothing to report as zero/)).toBeTruthy();
-    expect(screen.queryByText(/no handoff on graph version/)).toBeNull();
   });
 
   it('keeps an unavailable delegation tree distinct from an empty one and from a truncated one', async () => {
@@ -252,8 +238,6 @@ describe('AgentsPage read coverage', () => {
     expect(screen.getAllByText(/the session store could not be opened/).length).toBeGreaterThanOrEqual(2);
     expect(document.querySelector('[data-delegation-topology]')).toBeNull();
     expect(authorityState('hierarchy')).toBe('unavailable');
-    // Nothing is selected and no session is named, so no frontier was asked for.
-    expect(authorityState('tokens')).toBe('unknown');
     expect(document.querySelector('[data-agent-inspector]')?.getAttribute('data-agent-inspector')).toBe('none');
     expect(screen.queryByText(/empty store/i)).toBeNull();
     unavailable.unmount();

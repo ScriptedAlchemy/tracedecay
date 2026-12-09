@@ -172,7 +172,7 @@ async fn broker_pair() -> (BrokerStreamTransport, ClientStream) {
 /// per-connection admission scope.
 async fn open_session(context: &Arc<TestContext>) -> TestSession {
     let adapter =
-        RmcpConnectionAdapter::new(Arc::clone(context), false, None, None).expect("RMCP adapter");
+        RmcpConnectionAdapter::new(Arc::clone(context), false, None).expect("RMCP adapter");
     let (transport, client) = broker_pair().await;
     let (shutdown, draining) = tokio::sync::oneshot::channel::<()>();
     let serving = tokio::spawn(CONNECTION_SCOPE.scope("connection-scope", async move {
@@ -195,7 +195,7 @@ async fn open_session(context: &Arc<TestContext>) -> TestSession {
 async fn rmcp_client_handshake_typed_list_and_cancellation_share_the_dispatch_context() {
     let context = new_context();
     let adapter =
-        RmcpConnectionAdapter::new(Arc::clone(&context), false, None, None).expect("RMCP adapter");
+        RmcpConnectionAdapter::new(Arc::clone(&context), false, None).expect("RMCP adapter");
     let (transport, client_io) = broker_pair().await;
     let serving = tokio::spawn(async move {
         adapter
@@ -268,8 +268,8 @@ async fn rmcp_3_5_clients_open_a_session_on_either_lifecycle() {
             ProtocolVersion::V_2026_07_28,
         ),
     ] {
-        let adapter = RmcpConnectionAdapter::new(Arc::clone(&context), false, None, None)
-            .expect("RMCP adapter");
+        let adapter =
+            RmcpConnectionAdapter::new(Arc::clone(&context), false, None).expect("RMCP adapter");
         let (transport, client_io) = broker_pair().await;
         let serving = tokio::spawn(async move {
             adapter

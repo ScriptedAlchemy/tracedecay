@@ -2,8 +2,7 @@ use super::problems::registered_adapter_unavailable;
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use tracedecay_api::{
-    CanonicalInvocationResult, HandoffOperation, HttpAdapterError, HttpApplicationControls,
-    HttpJsonEnvelope, WorkOperation, WorkflowOperation,
+    CanonicalInvocationResult, HttpAdapterError, HttpApplicationControls, HttpJsonEnvelope,
 };
 use tracedecay_contracts::{
     ApplicationEnvelope, ApplicationProblem, ApplicationProblemEnvelope, ProblemOwningLayer,
@@ -29,7 +28,7 @@ pub(crate) trait RegisteredHttpOperation: Copy {
         self,
     ) -> Result<
         std::borrow::Cow<'static, tracedecay_tool_catalog::ExecutableBindingRegistryV1>,
-        tracedecay_daemon_protocol::ApplicationSurfaceAdapterError,
+        ApplicationSurfaceAdapterError,
     >;
 }
 
@@ -108,164 +107,6 @@ where
 #[cfg(test)]
 #[path = "retained_http_identity_tests.rs"]
 mod tests;
-
-/// Dispatch one registered operation and encode its canonical result.
-///
-/// Core and attempt operations differ only in which daemon payload carries them
-/// and which outcome they answer with, so both arrive here: one binding lookup,
-/// one cancellation policy, one problem taxonomy.
-impl RegisteredHttpOperation for WorkOperation {
-    fn operation_id(self) -> String {
-        WorkOperation::operation_id_str(self).to_owned()
-    }
-
-    fn problem_family(self) -> &'static str {
-        "work"
-    }
-
-    fn display_family(self) -> &'static str {
-        "Work"
-    }
-
-    fn registry(
-        self,
-    ) -> Result<
-        std::borrow::Cow<'static, tracedecay_tool_catalog::ExecutableBindingRegistryV1>,
-        ApplicationSurfaceAdapterError,
-    > {
-        tracedecay_contracts::work_executable_binding_registry()
-            .map(std::borrow::Cow::Borrowed)
-            .map_err(ApplicationSurfaceAdapterError::CatalogValidation)
-    }
-}
-
-impl RegisteredHttpOperation for WorkflowOperation {
-    fn operation_id(self) -> String {
-        WorkflowOperation::operation_id_str(self).to_owned()
-    }
-
-    fn problem_family(self) -> &'static str {
-        "workflow"
-    }
-
-    fn display_family(self) -> &'static str {
-        "Workflow"
-    }
-
-    fn registry(
-        self,
-    ) -> Result<
-        std::borrow::Cow<'static, tracedecay_tool_catalog::ExecutableBindingRegistryV1>,
-        ApplicationSurfaceAdapterError,
-    > {
-        tracedecay_contracts::workflow_executable_binding_registry()
-            .map(std::borrow::Cow::Borrowed)
-            .map_err(ApplicationSurfaceAdapterError::CatalogValidation)
-    }
-}
-
-impl RegisteredHttpOperation for HandoffOperation {
-    fn operation_id(self) -> String {
-        HandoffOperation::operation_id_str(self).to_owned()
-    }
-
-    fn problem_family(self) -> &'static str {
-        "handoff"
-    }
-
-    fn display_family(self) -> &'static str {
-        "handoff-open"
-    }
-
-    fn registry(
-        self,
-    ) -> Result<
-        std::borrow::Cow<'static, tracedecay_tool_catalog::ExecutableBindingRegistryV1>,
-        ApplicationSurfaceAdapterError,
-    > {
-        tracedecay_contracts::handoff_executable_binding_registry()
-            .map(std::borrow::Cow::Owned)
-            .map_err(ApplicationSurfaceAdapterError::CatalogValidation)
-    }
-}
-
-/// Return the same typed result-contract envelope used after daemon dispatch
-/// when a caller has no authenticated daemon executor to invoke.
-///
-/// MCP can be constructed before the daemon route is attached. That state is
-/// still an application failure of the named family, not an MCP tool-resolution
-/// failure, so the response must retain the operation's registered result
-/// schema and canonical runtime problem taxonomy.
-pub(crate) fn registered_executor_unavailable<O>(
-    operation: O,
-    request_id: RequestId,
-) -> Result<HttpJsonEnvelope<serde_json::Value>, HttpAdapterError>
-where
-    O: RegisteredHttpOperation,
-{
-    let problem_code = |suffix: &str| format!("{}.{}", operation.problem_family(), suffix);
-    let family = operation.display_family();
-    let registry = match operation.registry() {
-        Ok(registry) => registry,
-        Err(_) => {
-            return registered_adapter_unavailable(
-                request_id,
-                &problem_code("catalog_unavailable"),
-                &format!("The {family} capability catalog is unavailable"),
-            );
-        }
-    };
-    let operation_id = match tracedecay_tool_catalog::OperationId::new(operation.operation_id()) {
-        Ok(operation_id) => operation_id,
-        Err(_) => {
-            return registered_adapter_unavailable(
-                request_id,
-                &problem_code("operation_identity_unavailable"),
-                &format!("The {family} operation identity is unavailable"),
-            );
-        }
-    };
-    let Some(binding) = registry
-        .get(&operation_id)
-        .and_then(|availability| availability.binding())
-    else {
-        return registered_adapter_unavailable(
-            request_id,
-            &problem_code("binding_unavailable"),
-            &format!("The {family} operation is not advertised by this build"),
-        );
-    };
-    let Some((binding_id, _)) = binding.public_route() else {
-        return registered_adapter_unavailable(
-            request_id,
-            &problem_code("route_unavailable"),
-            &format!("The {family} operation binding carries no public route"),
-        );
-    };
-    let result_contract = match ResultContractRef::new(
-        binding.result_schema().schema_ref().schema_id().clone(),
-        binding.result_schema().schema_ref().revision(),
-    ) {
-        Ok(contract) => contract,
-        Err(_) => {
-            return registered_adapter_unavailable(
-                request_id,
-                &problem_code("result_contract_unavailable"),
-                &format!("The {family} operation result contract is unavailable"),
-            );
-        }
-    };
-    let problem = ApplicationProblemEnvelope::new(
-        result_contract,
-        request_id,
-        ApplicationProblem::unavailable(SafeDiagnostic {
-            code: problem_code("transport_unavailable"),
-            message: format!("The {family} application transport is unavailable"),
-        }),
-    )?
-    .with_owning_layer(ProblemOwningLayer::Runtime);
-    Ok(CanonicalInvocationResult::new(binding_id.clone(), Err(problem)).into_http_json())
-}
 
 #[tracing::instrument(
     name = "application_surface.registered.invoke",

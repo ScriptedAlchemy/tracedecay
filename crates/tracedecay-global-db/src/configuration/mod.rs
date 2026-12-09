@@ -11,8 +11,7 @@ mod schema_admission_tests;
 
 pub use schema::{
     CONFIGURATION_FORMAT_REVISION, ConfigurationSchemaError, FreshConfigurationStoreEvidence,
-    TOPOLOGY_POLICY_SCHEMA_VERSION, admit_configuration_schema, ensure_configuration_schema,
-    fresh_configuration_store_evidence,
+    admit_configuration_schema, ensure_configuration_schema, fresh_configuration_store_evidence,
 };
 pub use store::{
     GlobalDbConfigurationControlStore, OwnedGlobalDbConfigurationControlStore,

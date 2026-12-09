@@ -1,7 +1,8 @@
 # Dashboard
 
 The embedded dashboard is the daemon's graphical client for code intelligence,
-project memory, lossless context, work, configuration, diagnostics, and usage.
+project memory, lossless context, session history, configuration, diagnostics,
+and usage.
 Start it from an enrolled repo, or pass `--path`:
 
 ```bash
@@ -27,9 +28,8 @@ distinct UI states, never a blank successful panel.
 
 Structure views present Grafeo-backed graph and vector results supplied by the
 daemon. Conversation and memory views hydrate authorized content from its owning
-authority. Work controls separate proposal, authorization, execution, and
-repository effects. Diagnostics are read-only; maintenance actions are explicit
-daemon operations with authorization and receipts.
+authority. Diagnostics are read-only; maintenance actions are explicit daemon
+operations with authorization and receipts.
 
 The dashboard binds to loopback and is intended for the local operator. It
 supports keyboard navigation, screen readers, responsive layouts, reduced

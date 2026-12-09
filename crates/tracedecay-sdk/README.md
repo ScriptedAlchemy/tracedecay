@@ -1,6 +1,6 @@
 # TraceDecay Rust SDK
 
-Blocking local and remote clients for typed Work and Workflow operations,
+Local and remote clients for typed TraceDecay application operations,
 cancellation, paging, and resumable SSE streams.
 
 ## Prerequisites
@@ -24,7 +24,7 @@ Error: project route error (code_index_scheduler_unavailable): project initializ
 ```rust
 use serde_json::json;
 use tracedecay_sdk::client::{Client, ConnectionMode, OperationRequestOptions};
-use tracedecay_sdk::operations::{TypedOperation, WorkSnapshot};
+use tracedecay_sdk::operations::{ApplicationWorkflows, TypedOperation};
 
 let client = Client::builder(ConnectionMode::local(
     "http://127.0.0.1:4317",
@@ -32,9 +32,9 @@ let client = Client::builder(ConnectionMode::local(
     "daemon-token",
 ))
 .build()?;
-let request: <WorkSnapshot as TypedOperation>::Request =
-    serde_json::from_value(json!({"page_size": 25}))?;
-let snapshot = client.execute_with_options::<WorkSnapshot>(
+let request: <ApplicationWorkflows as TypedOperation>::Request =
+    serde_json::from_value(json!({"limit": 25}))?;
+let history = client.execute_with_options::<ApplicationWorkflows>(
     &request,
     OperationRequestOptions {
         deadline_micros: Some(1_800_000_000_000_000),

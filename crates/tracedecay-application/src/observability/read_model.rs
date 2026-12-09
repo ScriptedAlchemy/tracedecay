@@ -5,9 +5,7 @@
 //! source has not been observed, which lets transports distinguish unknown
 //! evidence from an unmounted contract.
 
-mod product_views;
 mod rejected_arguments;
-mod workflow_views;
 
 use tracedecay_contracts::{
     AnalyticsModeReadModelV1, ComparisonDispositionV1, MetricCoverageV1, MetricSourceV1,
@@ -18,12 +16,10 @@ use tracedecay_domain::{
 };
 
 use super::{MeasurementDescriptor, MeasurementProvenance, MeasurementSpec, measurement};
-use product_views::product_view_metrics;
 pub(crate) use rejected_arguments::{
     project_rejected_arguments, project_rejected_arguments_from_feedback,
     unavailable_rejected_arguments,
 };
-use workflow_views::workflow_metrics;
 
 const ADOPTION_DESCRIPTOR: &str = "adoption-outcomes.v1";
 const RETRIEVAL_DESCRIPTOR: &str = "retrieval-quality.v1";
@@ -226,20 +222,6 @@ fn required_metrics(
         source_unknown,
     ));
     metrics.extend(comparison_metrics(horizon, watermark));
-    metrics.extend(product_view_metrics(
-        events,
-        horizon,
-        watermark,
-        source_complete,
-        source_unknown,
-    ));
-    metrics.extend(workflow_metrics(
-        events,
-        horizon,
-        watermark,
-        source_complete,
-        source_unknown,
-    ));
     metrics
 }
 

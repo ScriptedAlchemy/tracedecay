@@ -7,16 +7,13 @@ import type {
   CodeIndexWorktreeFreshnessV1,
   DoctorEvidenceStateV1,
   DoctorFindingsPayloadV1,
-  ExecutionTopologyMetricsV1,
   ObservatoryReadModelV1,
   StorageTelemetryPayloadV1,
 } from '../../contracts/generated.ts';
 import { envelopePayload } from '../../data/query/useEnvelope.ts';
 import { cn } from '../../ui/cn.ts';
 import { MeterRow } from '../../ui/instrument.tsx';
-import { humanizeMetric } from '../../ui/metricModel.ts';
 import type { DomainStateKind } from '../../ui/StateChip.tsx';
-import type { WorkResult } from '../work/workApi.ts';
 import { adoptionCoverageBands, coverageAnchors } from './adoptionCoverage.ts';
 import {
   analyticsModeReading,
@@ -582,50 +579,6 @@ export function HooksBody({
           </dd>
         </dl>
       )}
-    </>
-  );
-}
-
-// Execution topology
-
-export function TopologyBody({
-  summary,
-  topology,
-}: {
-  summary: EvidenceSummary;
-  topology: { result: WorkResult<ExecutionTopologyMetricsV1> | undefined };
-}) {
-  const result = topology.result;
-  if (result?.outcome !== 'value') return <BlockedBody summary={summary} />;
-  const model = result.value;
-  const groups = new Map<string, { measured: number; total: number }>();
-  for (const cell of model.measurements) {
-    const group = groups.get(cell.value.metric) ?? { measured: 0, total: 0 };
-    group.total += 1;
-    if (cell.value.value != null) group.measured += 1;
-    groups.set(cell.value.metric, group);
-  }
-  return (
-    <>
-      <Rows label="Execution-topology metric families">
-        {[...groups.entries()].slice(0, 6).map(([metric, group]) => (
-          <Row
-            key={metric}
-            label={humanizeMetric(metric)}
-            value={`${group.measured} / ${group.total}`}
-            fraction={group.total > 0 ? group.measured / group.total : null}
-            attrs={{ 'data-topology-metric': metric }}
-          />
-        ))}
-      </Rows>
-      {groups.size === 0 ? (
-        <p className="text-body text-text-muted">the projection returned no measurement cells</p>
-      ) : null}
-      <p className="mt-2 text-sm text-text-muted">
-        {model.coverage.state} family coverage · {model.coverage.observed.toLocaleString()} observed ·{' '}
-        {model.coverage.censored.toLocaleString()} censored · no node topology is published, so
-        none is drawn
-      </p>
     </>
   );
 }

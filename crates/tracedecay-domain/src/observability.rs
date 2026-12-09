@@ -4,17 +4,16 @@ mod activity;
 #[cfg(test)]
 mod activity_tests;
 mod delivery;
-mod execution;
+mod git;
 mod mcp_dispatch;
 mod payload;
 mod product_views;
 mod retrieval;
 mod runtime;
-mod workflow;
 
 pub use activity::ActivityObservedV1;
 pub use delivery::*;
-pub use execution::*;
+pub use git::*;
 pub use mcp_dispatch::{
     McpDispatchCancellationV1, McpDispatchDeadlineV1, McpDispatchObservedV1, McpDispatchTerminalV1,
 };
@@ -30,9 +29,6 @@ pub use product_views::{
 };
 pub use retrieval::*;
 pub use runtime::*;
-pub use workflow::{
-    WorkflowLifecycleObservedV1, WorkflowOutcomeObservedV1, WorkflowResourceObservedV1,
-};
 
 use std::collections::BTreeMap;
 

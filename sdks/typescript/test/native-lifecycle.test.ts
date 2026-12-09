@@ -26,7 +26,7 @@ function item(sequence: number): string {
 }
 
 const listDefinitions = (client: TraceDecayClient, signal?: AbortSignal) =>
-  client.operations.workflow_list_definitions({}, signal === undefined ? {} : { signal });
+  client.operations.application_workflows({}, signal === undefined ? {} : { signal });
 
 /** Counts event-loop turns while `work` is pending. */
 async function loopTurnsDuring(work: Promise<unknown>): Promise<number> {
@@ -79,7 +79,15 @@ describe("native lifecycle ownership", () => {
       expect(failure).toBeInstanceOf(TraceDecayMalformedResponseError);
       expect(failure).toMatchObject({ status: 308 });
       expect(daemon.requests).toHaveLength(1);
-      expect(daemon.requests[0]!.body).toBe("{}");
+      expect(JSON.parse(daemon.requests[0]!.body)).toEqual({
+        agent_label: null,
+        branch: null,
+        commit: null,
+        limit: null,
+        run_id: null,
+        session_id: null,
+        worktree: null,
+      });
     });
   });
   it("keeps the event loop running while a request waits on the network", async () => {
@@ -244,7 +252,7 @@ describe("native lifecycle ownership", () => {
           baseUrl: ${JSON.stringify(daemon.baseUrl)}, projectId: "project.sdk", token: "t",
         }));
         (async () => {
-          const call = client.prepareOperation("operation.workflow.list_definitions", "{}", "{}");
+          const call = client.prepareOperation("operation.application.workflows", "{}", "{}");
           const pending = call.run().catch((error) => JSON.parse(error.message).kind);
           process.once("message", () => {
             call.interrupt();
@@ -290,15 +298,15 @@ describe("native lifecycle ownership", () => {
     const { createClient } = await import("../src/client");
     const { addonPath } = await import("./support/daemon");
     const client = createClient({ baseUrl, projectId: "project.sdk", token: "t", addon: addonPath() });
-    await expect(client.operations.workflow_list_definitions({})).rejects.toBeInstanceOf(TraceDecayDisconnectedError);
+    await expect(client.operations.application_workflows({})).rejects.toBeInstanceOf(TraceDecayDisconnectedError);
   });
 
   it("refuses invalid options and stream cursors before transport", async () => {
     await withDaemon([], async (daemon) => {
       const client = daemon.client();
-      await expect(client.operations.workflow_list_definitions({}, { deadlineMicros: 0 }))
+      await expect(client.operations.application_workflows({}, { deadlineMicros: 0 }))
         .rejects.toBeInstanceOf(TraceDecayProtocolError);
-      await expect(client.operations.workflow_list_definitions({}, { page: { size: 1_001 } }))
+      await expect(client.operations.application_workflows({}, { page: { size: 1_001 } }))
         .rejects.toBeInstanceOf(TraceDecayProtocolError);
       await expect(client.operations.application_fact_store_curate({}))
         .rejects.toBeInstanceOf(TraceDecayProtocolError);
@@ -318,9 +326,9 @@ describe("native lifecycle ownership", () => {
     async (value) => {
       await withDaemon([], async (daemon) => {
         const client = daemon.client();
-        await expect(client.operations.workflow_list_definitions({}, { deadlineMicros: value }))
+        await expect(client.operations.application_workflows({}, { deadlineMicros: value }))
           .rejects.toBeInstanceOf(TraceDecayProtocolError);
-        await expect(client.operations.workflow_list_definitions({}, { page: { size: value } }))
+        await expect(client.operations.application_workflows({}, { page: { size: value } }))
           .rejects.toBeInstanceOf(TraceDecayProtocolError);
         await expect(client.streamOperation("request.operation", { maxReconnects: value }).next())
           .rejects.toBeInstanceOf(TraceDecayProtocolError);
@@ -337,6 +345,6 @@ describe("native binding resolution", () => {
       baseUrl: "http://127.0.0.1:1", projectId: "project.sdk", token: "t",
       addon: "/nonexistent/tracedecay_sdk_node.node",
     });
-    await expect(client.operations.workflow_list_definitions({})).rejects.toBeInstanceOf(TransportError);
+    await expect(client.operations.application_workflows({})).rejects.toBeInstanceOf(TransportError);
   });
 });

@@ -5,23 +5,15 @@ use std::future::Future;
 use std::pin::Pin;
 
 use sha2::{Digest, Sha256};
-use tracedecay_application::work::{
-    WorkTaskSessionAdmittedRetrievalFutureV1, WorkTaskSessionAdmittedRetrievalPortV1,
-};
 use tracedecay_contracts::{CancellationSignal, RequestContext, ResolvedScope};
-use tracedecay_domain::{
-    ComponentRevision, EphemeralSanitizedQueryViewV1, RetrievalRequest, ScoreDomainId,
-};
-use tracedecay_query::retrieval::evidence_lanes::TaskSessionBindingV1;
 use tracedecay_runtime_core::cancellation::CancellationToken;
 use tracedecay_session_memory::context::{
     CapabilityDigest, ConfigurationDigest, PolicyDigest, RequestBudgets, ResolvedSessionIdentity,
 };
 use tracedecay_session_memory::session::{
     SessionDataFreshness, SessionRequestBinding, SessionRetrievalConfiguration,
-    SessionTemporalQuery, TaskSessionRetrievalOutcomeV1,
+    SessionTemporalQuery,
 };
-use tracedecay_session_temporal_store::execution::TaskSessionRankSelectorV1;
 use tracedecay_sessions::serving::{
     RefreshWorkerMissing, SessionProjectionServingState, SessionProjectionServingStatus,
     SessionProjectionServingStatusPort,
@@ -105,9 +97,6 @@ pub type LcmSessionRawStatsFutureV1<'a> = Pin<
     >,
 >;
 
-pub(crate) type TaskSessionApplicationRetrievalFutureV1<'a> =
-    Pin<Box<dyn Future<Output = TaskSessionRetrievalOutcomeV1> + Send + 'a>>;
-
 /// Application-level retrieval over one already-mounted session root.
 ///
 /// The caller has already crossed its application admission boundary. This
@@ -119,22 +108,6 @@ pub trait SessionApplicationRetrievalPortV1: Send + Sync {
         context: &'a RequestContext,
         query: SessionTemporalQuery,
     ) -> SessionApplicationRetrievalFutureV1<'a>;
-
-    #[allow(clippy::too_many_arguments)]
-    fn retrieve_task_session_admitted<'a>(
-        &'a self,
-        _context: &'a RequestContext,
-        _temporal_query: SessionTemporalQuery,
-        _task_binding: TaskSessionBindingV1,
-        _retrieval_request: RetrievalRequest,
-        _query: EphemeralSanitizedQueryViewV1,
-        _retriever_revision: ComponentRevision,
-        _score_domain: ScoreDomainId,
-        _policy_revision: ComponentRevision,
-        _selector: &'a dyn TaskSessionRankSelectorV1,
-    ) -> TaskSessionApplicationRetrievalFutureV1<'a> {
-        Box::pin(async { TaskSessionRetrievalOutcomeV1::Unavailable })
-    }
 
     fn retrieve_admitted_with_cancellation<'a>(
         &'a self,
@@ -318,63 +291,6 @@ impl SessionApplicationRetrievalPortV1 for DaemonSessionRetrievalService {
         })
     }
 
-    fn retrieve_task_session_admitted<'a>(
-        &'a self,
-        context: &'a RequestContext,
-        temporal_query: SessionTemporalQuery,
-        task_binding: TaskSessionBindingV1,
-        retrieval_request: RetrievalRequest,
-        query: EphemeralSanitizedQueryViewV1,
-        retriever_revision: ComponentRevision,
-        score_domain: ScoreDomainId,
-        policy_revision: ComponentRevision,
-        selector: &'a dyn TaskSessionRankSelectorV1,
-    ) -> TaskSessionApplicationRetrievalFutureV1<'a> {
-        Box::pin(async move {
-            if requires_refresh_worker(temporal_query.freshness_policy())
-                && self.refresh_not_current().is_some()
-            {
-                return TaskSessionRetrievalOutcomeV1::Unavailable;
-            }
-            let binding = match admitted_session_binding(&self.root, self.configuration, context) {
-                Ok(binding) => binding,
-                Err(outcome) => return task_session_binding_outcome(*outcome),
-            };
-            let authorizer = super::DaemonSessionRetrievalAuthorizer {
-                actor: context.actor().clone(),
-                identity: self.root.identity.clone(),
-                session_id: temporal_query.session_id().clone(),
-                retrieval_scope: temporal_query.retrieval_scope().clone(),
-                temporal_mode: temporal_query.temporal_mode(),
-                grain: temporal_query.grain(),
-                provider: temporal_query.provider().map(str::to_owned),
-                grant_id: "grant.application.work-task-session-retrieval",
-            };
-            let Ok(execution) = self.registered_execution() else {
-                return TaskSessionRetrievalOutcomeV1::Unavailable;
-            };
-            tracedecay_session_memory::session::SessionRetrievalService::new(
-                authorizer,
-                execution,
-                super::MessageSearchWordEstimator,
-                self.configuration,
-            )
-            .execute_task_session(
-                context,
-                &binding,
-                temporal_query,
-                task_binding,
-                retrieval_request,
-                query,
-                retriever_revision,
-                score_domain,
-                policy_revision,
-                selector,
-            )
-            .await
-        })
-    }
-
     fn describe_lcm_admitted<'a>(
         &'a self,
         context: &'a RequestContext,
@@ -479,105 +395,15 @@ impl SessionApplicationRetrievalPortV1 for DaemonSessionRetrievalService {
     }
 }
 
-fn task_session_binding_outcome(
-    outcome: SessionRetrievalServiceOutcome,
-) -> TaskSessionRetrievalOutcomeV1 {
-    match outcome {
-        SessionRetrievalServiceOutcome::WrongScope => TaskSessionRetrievalOutcomeV1::WrongScope,
-        SessionRetrievalServiceOutcome::Denied => TaskSessionRetrievalOutcomeV1::Denied,
-        SessionRetrievalServiceOutcome::ResetRequired { .. } => {
-            TaskSessionRetrievalOutcomeV1::ResetRequired
-        }
-        SessionRetrievalServiceOutcome::TimedOut => TaskSessionRetrievalOutcomeV1::TimedOut,
-        SessionRetrievalServiceOutcome::CursorStale => TaskSessionRetrievalOutcomeV1::CursorStale,
-        SessionRetrievalServiceOutcome::CursorRefused(mismatch) => {
-            TaskSessionRetrievalOutcomeV1::CursorRefused(mismatch)
-        }
-        SessionRetrievalServiceOutcome::Cancelled => TaskSessionRetrievalOutcomeV1::Cancelled,
-        SessionRetrievalServiceOutcome::BudgetExhausted { stage, .. } => {
-            TaskSessionRetrievalOutcomeV1::BudgetExhausted { stage }
-        }
-        SessionRetrievalServiceOutcome::CursorManifestLimitExceeded {
-            kind,
-            observed,
-            maximum,
-        } => TaskSessionRetrievalOutcomeV1::CursorManifestLimitExceeded {
-            kind,
-            observed,
-            maximum,
-        },
-        _ => TaskSessionRetrievalOutcomeV1::Unavailable,
-    }
+const fn temporal_store_unavailable_value() -> SessionRetrievalUnavailable {
+    SessionRetrievalUnavailable::without_worker(
+        SessionRetrievalUnavailableReason::TemporalStoreUnavailable,
+    )
 }
 
-fn describe_binding_outcome(outcome: SessionRetrievalServiceOutcome) -> LcmDescribeServiceOutcome {
-    match outcome {
-        SessionRetrievalServiceOutcome::WrongScope => LcmDescribeServiceOutcome::WrongScope,
-        SessionRetrievalServiceOutcome::TimedOut => LcmDescribeServiceOutcome::TimedOut,
-        SessionRetrievalServiceOutcome::Cancelled => LcmDescribeServiceOutcome::Cancelled,
-        SessionRetrievalServiceOutcome::Denied => LcmDescribeServiceOutcome::Denied,
-        SessionRetrievalServiceOutcome::ResetRequired { store_scope } => {
-            LcmDescribeServiceOutcome::ResetRequired { store_scope }
-        }
-        SessionRetrievalServiceOutcome::CursorStale => LcmDescribeServiceOutcome::CursorStale,
-        SessionRetrievalServiceOutcome::CursorRefused(mismatch) => {
-            LcmDescribeServiceOutcome::CursorRefused(mismatch)
-        }
-        SessionRetrievalServiceOutcome::BudgetExhausted { stage, accounting } => {
-            LcmDescribeServiceOutcome::BudgetExhausted { stage, accounting }
-        }
-        SessionRetrievalServiceOutcome::CursorManifestLimitExceeded {
-            kind,
-            observed,
-            maximum,
-        } => LcmDescribeServiceOutcome::CursorManifestLimitExceeded {
-            kind,
-            observed,
-            maximum,
-        },
-        SessionRetrievalServiceOutcome::Unavailable(unavailable) => {
-            LcmDescribeServiceOutcome::Unavailable(unavailable)
-        }
-        _ => LcmDescribeServiceOutcome::Unavailable(temporal_store_unavailable_value()),
-    }
-}
-
-fn expand_binding_outcome(outcome: SessionRetrievalServiceOutcome) -> LcmExpandServiceOutcome {
-    match outcome {
-        SessionRetrievalServiceOutcome::WrongScope => LcmExpandServiceOutcome::WrongScope,
-        SessionRetrievalServiceOutcome::TimedOut => LcmExpandServiceOutcome::TimedOut,
-        SessionRetrievalServiceOutcome::Cancelled => LcmExpandServiceOutcome::Cancelled,
-        SessionRetrievalServiceOutcome::Denied => LcmExpandServiceOutcome::Denied,
-        SessionRetrievalServiceOutcome::ResetRequired { store_scope } => {
-            LcmExpandServiceOutcome::ResetRequired { store_scope }
-        }
-        SessionRetrievalServiceOutcome::CursorStale => LcmExpandServiceOutcome::CursorStale,
-        SessionRetrievalServiceOutcome::CursorRefused(mismatch) => {
-            LcmExpandServiceOutcome::CursorRefused(mismatch)
-        }
-        SessionRetrievalServiceOutcome::BudgetExhausted { stage, accounting } => {
-            LcmExpandServiceOutcome::BudgetExhausted { stage, accounting }
-        }
-        SessionRetrievalServiceOutcome::CursorManifestLimitExceeded {
-            kind,
-            observed,
-            maximum,
-        } => LcmExpandServiceOutcome::CursorManifestLimitExceeded {
-            kind,
-            observed,
-            maximum,
-        },
-        SessionRetrievalServiceOutcome::Unavailable(unavailable) => {
-            LcmExpandServiceOutcome::Unavailable(unavailable)
-        }
-        _ => LcmExpandServiceOutcome::Unavailable(temporal_store_unavailable_value()),
-    }
-}
-
-/// Admission decision counters over the one binding choke point every
-/// admitted retrieval, task-session, describe, and expand request crosses.
-/// The builder refuses with exactly two typed outcomes, so the reason set
-/// stays static and bounded.
+/// Admission decision counters over the session-retrieval binding
+/// choke point. The builder refuses with typed outcomes so the reason set stays
+/// static and bounded.
 fn admitted_session_binding(
     root: &DaemonSessionRetrievalRoot,
     retrieval_configuration: SessionRetrievalConfiguration,
@@ -592,10 +418,9 @@ fn admitted_session_binding(
     build_admitted_session_binding(root, retrieval_configuration, context, budgets)
 }
 
-/// As [`admitted_session_binding`], but carrying the canonical daemon LCM
-/// budgets. LCM describe and expand verify content hashes over whole payloads
-/// before slicing, so their read budget is the LCM authority's, the response
-/// stays bounded by the query's context budget and the MCP response cap.
+/// LCM describe and expand verify content hashes over whole payloads before
+/// slicing, so they use the canonical LCM budgets rather than the smaller
+/// application-retrieval response budget.
 fn admitted_lcm_session_binding(
     root: &DaemonSessionRetrievalRoot,
     retrieval_configuration: SessionRetrievalConfiguration,
@@ -690,65 +515,67 @@ fn temporal_store_unavailable() -> SessionRetrievalServiceOutcome {
     SessionRetrievalServiceOutcome::Unavailable(temporal_store_unavailable_value())
 }
 
-const fn temporal_store_unavailable_value() -> SessionRetrievalUnavailable {
-    SessionRetrievalUnavailable::without_worker(
-        SessionRetrievalUnavailableReason::TemporalStoreUnavailable,
-    )
-}
-
-impl WorkTaskSessionAdmittedRetrievalPortV1 for DaemonSessionRetrievalService {
-    fn retrieve_task_session_admitted<'a>(
-        &'a self,
-        context: &'a RequestContext,
-        temporal_query: SessionTemporalQuery,
-        task_binding: TaskSessionBindingV1,
-        retrieval_request: RetrievalRequest,
-        query: EphemeralSanitizedQueryViewV1,
-        retriever_revision: ComponentRevision,
-        score_domain: ScoreDomainId,
-        policy_revision: ComponentRevision,
-        selector: &'a dyn TaskSessionRankSelectorV1,
-    ) -> WorkTaskSessionAdmittedRetrievalFutureV1<'a> {
-        SessionApplicationRetrievalPortV1::retrieve_task_session_admitted(
-            self,
-            context,
-            temporal_query,
-            task_binding,
-            retrieval_request,
-            query,
-            retriever_revision,
-            score_domain,
-            policy_revision,
-            selector,
-        )
+fn describe_binding_outcome(outcome: SessionRetrievalServiceOutcome) -> LcmDescribeServiceOutcome {
+    match outcome {
+        SessionRetrievalServiceOutcome::WrongScope => LcmDescribeServiceOutcome::WrongScope,
+        SessionRetrievalServiceOutcome::TimedOut => LcmDescribeServiceOutcome::TimedOut,
+        SessionRetrievalServiceOutcome::Cancelled => LcmDescribeServiceOutcome::Cancelled,
+        SessionRetrievalServiceOutcome::Denied => LcmDescribeServiceOutcome::Denied,
+        SessionRetrievalServiceOutcome::ResetRequired { store_scope } => {
+            LcmDescribeServiceOutcome::ResetRequired { store_scope }
+        }
+        SessionRetrievalServiceOutcome::CursorStale => LcmDescribeServiceOutcome::CursorStale,
+        SessionRetrievalServiceOutcome::CursorRefused(mismatch) => {
+            LcmDescribeServiceOutcome::CursorRefused(mismatch)
+        }
+        SessionRetrievalServiceOutcome::BudgetExhausted { stage, accounting } => {
+            LcmDescribeServiceOutcome::BudgetExhausted { stage, accounting }
+        }
+        SessionRetrievalServiceOutcome::CursorManifestLimitExceeded {
+            kind,
+            observed,
+            maximum,
+        } => LcmDescribeServiceOutcome::CursorManifestLimitExceeded {
+            kind,
+            observed,
+            maximum,
+        },
+        SessionRetrievalServiceOutcome::Unavailable(unavailable) => {
+            LcmDescribeServiceOutcome::Unavailable(unavailable)
+        }
+        _ => LcmDescribeServiceOutcome::Unavailable(temporal_store_unavailable_value()),
     }
 }
 
-impl WorkTaskSessionAdmittedRetrievalPortV1 for dyn SessionApplicationRetrievalPortV1 {
-    fn retrieve_task_session_admitted<'a>(
-        &'a self,
-        context: &'a RequestContext,
-        temporal_query: SessionTemporalQuery,
-        task_binding: TaskSessionBindingV1,
-        retrieval_request: RetrievalRequest,
-        query: EphemeralSanitizedQueryViewV1,
-        retriever_revision: ComponentRevision,
-        score_domain: ScoreDomainId,
-        policy_revision: ComponentRevision,
-        selector: &'a dyn TaskSessionRankSelectorV1,
-    ) -> WorkTaskSessionAdmittedRetrievalFutureV1<'a> {
-        SessionApplicationRetrievalPortV1::retrieve_task_session_admitted(
-            self,
-            context,
-            temporal_query,
-            task_binding,
-            retrieval_request,
-            query,
-            retriever_revision,
-            score_domain,
-            policy_revision,
-            selector,
-        )
+fn expand_binding_outcome(outcome: SessionRetrievalServiceOutcome) -> LcmExpandServiceOutcome {
+    match outcome {
+        SessionRetrievalServiceOutcome::WrongScope => LcmExpandServiceOutcome::WrongScope,
+        SessionRetrievalServiceOutcome::TimedOut => LcmExpandServiceOutcome::TimedOut,
+        SessionRetrievalServiceOutcome::Cancelled => LcmExpandServiceOutcome::Cancelled,
+        SessionRetrievalServiceOutcome::Denied => LcmExpandServiceOutcome::Denied,
+        SessionRetrievalServiceOutcome::ResetRequired { store_scope } => {
+            LcmExpandServiceOutcome::ResetRequired { store_scope }
+        }
+        SessionRetrievalServiceOutcome::CursorStale => LcmExpandServiceOutcome::CursorStale,
+        SessionRetrievalServiceOutcome::CursorRefused(mismatch) => {
+            LcmExpandServiceOutcome::CursorRefused(mismatch)
+        }
+        SessionRetrievalServiceOutcome::BudgetExhausted { stage, accounting } => {
+            LcmExpandServiceOutcome::BudgetExhausted { stage, accounting }
+        }
+        SessionRetrievalServiceOutcome::CursorManifestLimitExceeded {
+            kind,
+            observed,
+            maximum,
+        } => LcmExpandServiceOutcome::CursorManifestLimitExceeded {
+            kind,
+            observed,
+            maximum,
+        },
+        SessionRetrievalServiceOutcome::Unavailable(unavailable) => {
+            LcmExpandServiceOutcome::Unavailable(unavailable)
+        }
+        _ => LcmExpandServiceOutcome::Unavailable(temporal_store_unavailable_value()),
     }
 }
 
@@ -772,24 +599,6 @@ mod tests {
     use tracedecay_tool_catalog::{CapabilityId, UseCaseId};
 
     use super::*;
-
-    #[test]
-    fn task_session_binding_preserves_cursor_manifest_refusal_details() {
-        assert!(matches!(
-            task_session_binding_outcome(
-                SessionRetrievalServiceOutcome::CursorManifestLimitExceeded {
-                    kind: tracedecay_domain::CursorManifestLimitKindV1::Participants,
-                    observed: 257,
-                    maximum: 256,
-                }
-            ),
-            TaskSessionRetrievalOutcomeV1::CursorManifestLimitExceeded {
-                kind: tracedecay_domain::CursorManifestLimitKindV1::Participants,
-                observed: 257,
-                maximum: 256,
-            }
-        ));
-    }
 
     #[test]
     fn admitted_binding_preserves_outer_grant_scope_and_cancellation_identity() {

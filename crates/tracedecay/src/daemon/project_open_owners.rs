@@ -11,7 +11,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tracedecay_application::advisory::github_runtime::github_repository_from_remote_v1;
-use tracedecay_application::project_open_authorization::project_open_work_grant;
 use tracedecay_contracts::{
     ApplicationContractError, ResolvedScope, TemporalRetrievalPort, now_micros,
 };
@@ -30,8 +29,8 @@ use tracedecay_application::stack_coordinator::{GitHubStackScopeV1, github_stack
 use tracedecay_code_index_runtime::git_transactions::DaemonGitIndexTransactionServiceRegistry;
 use tracedecay_daemon_service::{
     DaemonCallableCodeAuthorizationSource, DaemonContextScoutRuntimeRegistrationError,
-    DaemonFeedbackRuntimeRegistrationError, DaemonWorkProposalRoutingAuthorityV1,
-    daemon_owned_project_source_access_at, project_open_source_access_authority,
+    DaemonFeedbackRuntimeRegistrationError, daemon_owned_project_source_access_at,
+    project_open_source_access_authority,
     project_owner_registration::{
         ProjectSourceEditAuthorizationV1, ProjectSourceEditOwnerV1, SourceEditMutationGate,
         production_lsp_registration, project_open_lsp_scope_grant,
@@ -189,7 +188,7 @@ async fn register_project_code_read_owners(
 ) -> Result<(String, Option<TypeScriptProducerStateV1>)> {
     // Primitive reads are part of the admitted core route. Publish their
     // runtime and callable-code authorization before the slower mutation,
-    // delivery, native-integration, and Work owners finish mounting.
+    // delivery, and native-integration owners finish mounting.
     match tracing::Instrument::instrument(
         invocation.feedback_runtime_registrar().open_and_register(
             graph.db().clone(),
@@ -544,17 +543,14 @@ pub(super) async fn register_project_open_production_owners(
     } else {
         None
     };
-    let work_grant = project_open_work_grant(&access, now_micros()).map_err(|error| {
-        TraceDecayError::Config {
-            message: format!("project-open Work grant is invalid: {error}"),
-        }
-    })?;
-    let work_topology_policy =
-        tracedecay_configuration::config::topology::resolved_work_topology_policy(
+    // The Git review policy is the single topology authority for the GitHub
+    // stack path.
+    let git_review_policy =
+        tracedecay_configuration::config::git_review::resolved_git_review_policy(
             configuration.snapshot(),
         )
         .map_err(|error| TraceDecayError::Config {
-            message: format!("project-open work topology policy is unavailable: {error}"),
+            message: format!("project-open Git review policy is unavailable: {error}"),
         })?
         .clone();
     // Project-open has no authenticated GitHub response or persisted source
@@ -576,7 +572,7 @@ pub(super) async fn register_project_open_production_owners(
         let stack_scope = stack_coordinator
             .register_scope(
                 &scope,
-                work_topology_policy.review_topology.github_stacked_prs,
+                git_review_policy.github_stacked_prs,
                 circuit_policy,
             )
             .map_err(|error| TraceDecayError::Config {
@@ -604,70 +600,6 @@ pub(super) async fn register_project_open_production_owners(
                 &stack_runtime,
             );
         }
-    }
-    if let Some(work_grant) = work_grant {
-        let work_authority = tracedecay_domain::WorkAuthority::new(
-            scope.project_id.clone(),
-            scope.repository_id.clone(),
-            scope.worktree_id.clone(),
-            requester.clone(),
-            work_grant.digest.clone(),
-        )
-        .map_err(|error| TraceDecayError::Config {
-            message: format!("project-open Work authority is invalid: {error}"),
-        })?;
-        let work_proposal_routing = DaemonWorkProposalRoutingAuthorityV1::mount(
-            scope.clone(),
-            &configuration,
-            &access.configuration_digest,
-            &work_grant,
-        )
-        .map_err(|error| TraceDecayError::Config {
-            message: format!("project-open Work proposal routing is unavailable: {error}"),
-        })?;
-        let work_evidence_retrieval =
-            server.work_evidence_retrieval(&scope, invocation.work_federated_query_authority())?;
-        tracing::Instrument::instrument(async {
-            invocation
-                .work_runtime_registrar()
-                .register(
-                    project_root.to_path_buf(),
-                    session_db.clone(),
-                    work_authority.clone(),
-                    requester.clone(),
-                    work_grant.clone(),
-                    configuration_policy_digest.clone(),
-                    access.configuration_digest.clone(),
-                    work_topology_policy,
-                    work_proposal_routing,
-                    work_evidence_retrieval,
-                )
-                .await
-                .map_err(|error| TraceDecayError::Config {
-                    message: format!(
-                        "project-open Workflow authority registration failed: {error}"
-                    ),
-                })?;
-            if !invocation
-                .work_runtime_registrar()
-                .authority_matches(
-                    project_root,
-                    &work_authority,
-                    &requester,
-                    &work_grant,
-                    &configuration_policy_digest,
-                    &access.configuration_digest,
-                )
-                .await
-            {
-                return Err(TraceDecayError::Config {
-                    message: "project-open Workflow authority registration did not match the admitted project"
-                        .to_owned(),
-                });
-            }
-            Ok::<_, TraceDecayError>(())
-            }, tracing::trace_span!("daemon.project.open.owners.work"))
-        .await?;
     }
     owner_phase("configuration_runtime_registered");
     let mut mounted_providers = Vec::new();

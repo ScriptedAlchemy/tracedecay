@@ -148,7 +148,7 @@ function markAccessibleName(mark: TopologyMark, selected: boolean): string {
       : mark.node.link === 'cycle'
         ? ', on a parent cycle'
         : '';
-  return `${mark.label}, ${mark.node.provider} session ${mark.node.session_id}, generation ${mark.generation}${linkWord}. ${selected ? 'Selected.' : 'Select to read its token frontier.'}`;
+  return `${mark.label}, ${mark.node.provider} session ${mark.node.session_id}, generation ${mark.generation}${linkWord}. ${selected ? 'Selected.' : 'Select to inspect this session.'}`;
 }
 
 /** The pointer and keyboard wiring every renderer's mark control shares:

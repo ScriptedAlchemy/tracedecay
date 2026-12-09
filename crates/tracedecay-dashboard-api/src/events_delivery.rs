@@ -494,7 +494,6 @@ fn pending_delivery(
             surface: DeliverySurfaceFamilyV1::Dashboard,
             channel_ref: connection_ref.to_owned(),
         },
-        work_attempt: None,
         eligible: 1,
         valid_at,
         attempted_at,

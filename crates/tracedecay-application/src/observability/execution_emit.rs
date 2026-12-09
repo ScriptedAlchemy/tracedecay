@@ -10,19 +10,19 @@ use tracedecay_contracts::{
     NativeIntegrationReceiptProjectionV1, NativeIntegrationSurfaceResultV1,
 };
 use tracedecay_domain::{
-    CoverageStateV1, IntegrationOperationKindV1, IntegrationOwnerReceiptV1, IntegrationPhaseV1,
-    IntegrationResultV1, IntegrationScopeClassV1, MechanicalIntegrationModeV1,
-    NativeIntegrationPreviewDispositionV1, NativeIntegrationPreviewV1,
+    CoverageStateV1, GitIntegrationTransition, IntegrationOperationKindV1,
+    IntegrationOwnerReceiptV1, IntegrationPhaseV1, IntegrationResultV1, IntegrationScopeClassV1,
+    MechanicalIntegrationModeV1, NativeIntegrationPreviewDispositionV1, NativeIntegrationPreviewV1,
     NativeIntegrationTerminalOutcomeV1, NativeIntegrationUnavailabilityV1, ObservabilityEnvelopeV1,
     ObservabilityPayloadV1, ObservabilityRetentionClassV1, ObservabilityTerminalResultV1,
-    UtcMicros, WorkIntegrationTransitionObservedV1, canonical_sha256,
+    UtcMicros, canonical_sha256,
 };
 
 use super::{
     BoundedObservabilityProducerV1, ObservabilityEmissionOutcomeV1, ObservabilityProducerIdentityV1,
 };
 
-const EVENT_KIND: &str = "work.integration.transition.observed.v1";
+const EVENT_KIND: &str = "git.integration_transition.observed.v1";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExecutionTopologyObservationUnavailableV1 {
@@ -148,7 +148,7 @@ fn native_integration_envelopes(
             let dependency_commits = u16::try_from(preview.ordered_commit_count)
                 .map_err(|_| "native_integration_dependency_count")?;
             let coverage = preview_coverage(&preview.disposition);
-            let observation = WorkIntegrationTransitionObservedV1 {
+            let observation = GitIntegrationTransition {
                 phase: IntegrationPhaseV1::DryRunTerminal,
                 result,
                 operation,
@@ -221,7 +221,7 @@ fn receipt_envelopes(
             CoverageStateV1::Partial,
         ),
     };
-    let apply = WorkIntegrationTransitionObservedV1 {
+    let apply = GitIntegrationTransition {
         phase: IntegrationPhaseV1::ApplyTerminal,
         result,
         operation,
@@ -245,7 +245,7 @@ fn receipt_envelopes(
         apply,
     )?];
     if receipt.terminal_outcome == NativeIntegrationTerminalOutcomeV1::Committed {
-        let integrated = WorkIntegrationTransitionObservedV1 {
+        let integrated = GitIntegrationTransition {
             phase: IntegrationPhaseV1::NativeIntegratedObserved,
             result: IntegrationResultV1::Succeeded,
             operation,
@@ -403,10 +403,10 @@ fn transition_envelope(
     operation: &str,
     occurred_at: UtcMicros,
     terminal_result: Option<ObservabilityTerminalResultV1>,
-    observation: WorkIntegrationTransitionObservedV1,
+    observation: GitIntegrationTransition,
 ) -> Result<ObservabilityEnvelopeV1, &'static str> {
     let coverage = observation.coverage;
-    let payload = ObservabilityPayloadV1::WorkIntegrationTransition(observation);
+    let payload = ObservabilityPayloadV1::GitIntegrationTransition(observation);
     execution_owner_fact_envelope(
         identity,
         scope_ref,
@@ -602,7 +602,7 @@ mod tests {
         .expect("preview observation");
         assert_eq!(envelopes.len(), 1);
         let envelope = &envelopes[0];
-        let ObservabilityPayloadV1::WorkIntegrationTransition(payload) = &envelope.payload else {
+        let ObservabilityPayloadV1::GitIntegrationTransition(payload) = &envelope.payload else {
             panic!("wrong payload family");
         };
         assert_eq!(payload.phase, IntegrationPhaseV1::DryRunTerminal);
@@ -634,7 +634,7 @@ mod tests {
         let phases = envelopes
             .iter()
             .map(|envelope| match &envelope.payload {
-                ObservabilityPayloadV1::WorkIntegrationTransition(payload) => payload.phase,
+                ObservabilityPayloadV1::GitIntegrationTransition(payload) => payload.phase,
                 _ => panic!("wrong payload family"),
             })
             .collect::<Vec<_>>();
@@ -689,7 +689,7 @@ mod tests {
         .expect("the same preview under its owner operation")
         .into_iter()
         .map(|envelope| match envelope.payload {
-            ObservabilityPayloadV1::WorkIntegrationTransition(payload) => payload.phase,
+            ObservabilityPayloadV1::GitIntegrationTransition(payload) => payload.phase,
             _ => panic!("wrong payload family"),
         })
         .collect::<Vec<_>>();
@@ -715,77 +715,5 @@ mod tests {
         )
         .expect("replay emission");
         assert_eq!(first, replay, "owner receipt time is canonical");
-    }
-
-    #[test]
-    fn corrected_owner_fact_keeps_trace_and_advances_event_identity() {
-        let open = ObservabilityPayloadV1::WorkBlockedInterval(
-            tracedecay_domain::WorkBlockedIntervalObservedV1 {
-                cause: tracedecay_domain::BlockedCauseV1::NeedsInput,
-                interval_revision: 1,
-                valid_from_micros: 10,
-                valid_until_micros: None,
-                coverage: CoverageStateV1::Known,
-            },
-        );
-        let closed = ObservabilityPayloadV1::WorkBlockedInterval(
-            tracedecay_domain::WorkBlockedIntervalObservedV1 {
-                cause: tracedecay_domain::BlockedCauseV1::NeedsInput,
-                interval_revision: 2,
-                valid_from_micros: 10,
-                valid_until_micros: Some(20),
-                coverage: CoverageStateV1::Known,
-            },
-        );
-        let open = execution_owner_fact_envelope(
-            &identity("project.scope"),
-            "project.scope",
-            ExecutionOwnerFactInputV1 {
-                owner_transition_ref: "blocked-interval:fixture",
-                operation: "pause_work_run",
-                event_time: UtcMicros(10),
-                valid_from: Some(UtcMicros(10)),
-                valid_until: None,
-                terminal_result: None,
-                coverage: CoverageStateV1::Known,
-                payload: open,
-            },
-        )
-        .expect("open interval");
-        let replay = execution_owner_fact_envelope(
-            &identity("project.scope"),
-            "project.scope",
-            ExecutionOwnerFactInputV1 {
-                owner_transition_ref: "blocked-interval:fixture",
-                operation: "pause_work_run",
-                event_time: UtcMicros(10),
-                valid_from: Some(UtcMicros(10)),
-                valid_until: None,
-                terminal_result: None,
-                coverage: CoverageStateV1::Known,
-                payload: open.payload.clone(),
-            },
-        )
-        .expect("open replay");
-        let closed = execution_owner_fact_envelope(
-            &identity("project.scope"),
-            "project.scope",
-            ExecutionOwnerFactInputV1 {
-                owner_transition_ref: "blocked-interval:fixture",
-                operation: "pause_work_run",
-                event_time: UtcMicros(20),
-                valid_from: Some(UtcMicros(10)),
-                valid_until: Some(UtcMicros(20)),
-                terminal_result: None,
-                coverage: CoverageStateV1::Known,
-                payload: closed,
-            },
-        )
-        .expect("closed interval");
-
-        assert_eq!(open, replay, "exact owner replay must be byte-identical");
-        assert_eq!(open.trace_id, closed.trace_id);
-        assert_ne!(open.event_id, closed.event_id);
-        assert_ne!(open.idempotency_key, closed.idempotency_key);
     }
 }

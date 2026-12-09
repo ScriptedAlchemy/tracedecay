@@ -1211,7 +1211,6 @@ async fn run_authenticated_multi_root_journey() {
 
     // Every operation family fans out over the authorized scope set.
     for (index, operation) in [
-        MultiRootOperationV1::Work { request: json!({}) },
         MultiRootOperationV1::Git { request: json!({}) },
         MultiRootOperationV1::Feedback { request: json!({}) },
         MultiRootOperationV1::Impact { request: json!({}) },

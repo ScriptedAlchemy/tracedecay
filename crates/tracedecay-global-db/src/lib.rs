@@ -142,11 +142,10 @@ pub use project_registry::{
 };
 pub use registered::{
     DeliveryAttemptClaimV1, DeliverySourceReceiptReadV1, DurableDeliverySettlementReceiptV1,
-    MAX_PENDING_RECEIPTED_DELIVERIES_V1, MAX_WORK_ATTEMPT_DELIVERY_FANOUTS_V1,
-    PendingDeliverySourceReceiptV1, RegisteredGlobalDb, RegisteredGlobalDbLeaseV1,
-    RegisteredGlobalDbOwnerV1, RegisteredGlobalDbWeakLeaseIssuerV1,
+    MAX_PENDING_RECEIPTED_DELIVERIES_V1, PendingDeliverySourceReceiptV1, RegisteredGlobalDb,
+    RegisteredGlobalDbLeaseV1, RegisteredGlobalDbOwnerV1, RegisteredGlobalDbWeakLeaseIssuerV1,
     RegisteredGlobalDbWriteTransaction, RegisteredGlobalDbWriteTx,
-    RegisteredGlobalDbWriterConnection, WorkAttemptDeliveryCensusReadV1,
+    RegisteredGlobalDbWriterConnection,
 };
 pub use registered_analytics::ObservabilityRetentionReceiptV1;
 pub use registered_lcm_privacy::{LcmPrivacyRescanOutcomeV1, LcmPrivacyRescanReceiptV1};

@@ -3,8 +3,8 @@
 use tracedecay_domain::configuration::{
     ACCESS_RULES_SETTING_KEY, ChangePlanId, ConfigurationMutationEffectV1,
     ConfigurationMutationOperationV1, ConfigurationMutationSinkV1, ConfigurationRevisionId,
-    ProtectedApplyRequest, ProtectedChange, ProtectedChangePlan, RollbackModeV1,
-    SOURCE_BINDINGS_SETTING_KEY, SettingKey, WORK_TOPOLOGY_POLICY_SETTING_KEY,
+    GIT_REVIEW_POLICY_SETTING_KEY, ProtectedApplyRequest, ProtectedChange, ProtectedChangePlan,
+    RollbackModeV1, SOURCE_BINDINGS_SETTING_KEY, SettingKey,
 };
 use tracedecay_domain::{UtcMicros, canonical_sha256};
 
@@ -547,7 +547,7 @@ fn reject_protected_key(key: &SettingKey) -> Result<(), ConfigurationError> {
     if [
         SOURCE_BINDINGS_SETTING_KEY,
         ACCESS_RULES_SETTING_KEY,
-        WORK_TOPOLOGY_POLICY_SETTING_KEY,
+        GIT_REVIEW_POLICY_SETTING_KEY,
     ]
     .contains(&key.as_str())
     {

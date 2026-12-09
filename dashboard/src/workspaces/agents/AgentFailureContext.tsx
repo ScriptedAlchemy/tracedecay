@@ -1,38 +1,25 @@
-import { StateChip } from '../../ui/StateChip.tsx';
 import { MeterRow } from '../../ui/instrument.tsx';
-import { cn } from '../../ui/cn';
 import { formatMoment } from '../loom/tracks.ts';
 import type { CountRow } from './activity.ts';
-import { failedEvents, readOutcomes, type AttemptFailureReading } from './failure.ts';
+import { failedEvents, readOutcomes } from './failure.ts';
 
 /**
- * Failure context: what went wrong, on both authorities that record it.
+ * Failure context from the analytics diagnostics fold.
  *
- * The analytics fold accounts for how the window's events came out, and carries
- * a short tape of the latest ones. The work-product graph's runtime projection
- * accounts for attempts, the executions the daemon could observe, and the
- * state each is in.
+ * The fold accounts for how the window's events came out (`by_outcome`) and
+ * carries a short tape of the latest events with their own outcomes
+ * (`recent_events`).
  *
- * Three separations this surface exists to hold:
- *
- *   - A read that did not land is not a failure count of zero. The attempt
- *     panel keeps the daemon's refusal and prints no count at all.
- *   - Runtime coverage of `unavailable` is not zero failures. The daemon
- *     observing no attempt says nothing whatever about how attempts came out,
- *     and drawing a zero there would be the page answering a question the
- *     daemon declined.
- *   - An outcome word this build does not recognize is not a success. It is
- *     listed as unclassified, so a failure mode the daemon starts reporting
- *     under a new name shows up as an unread word rather than as a clean run.
+ * An outcome word this build does not recognize is not a success. It is
+ * listed as unclassified, so a failure mode the daemon starts reporting under
+ * a new name shows up as an unread word rather than as a clean run.
  */
 export function AgentFailureContext({
   outcomes,
   recentEvents,
-  attempts,
 }: {
   outcomes: readonly CountRow[];
   recentEvents: readonly CountRow[];
-  attempts: AttemptFailureReading;
 }) {
   const outcome = readOutcomes(outcomes);
   const tape = failedEvents(recentEvents);
@@ -138,150 +125,6 @@ export function AgentFailureContext({
           </>
         )}
       </section>
-
-      <AttemptFailures reading={attempts} />
     </div>
-  );
-}
-
-/**
- * Attempts, from the runtime projection on the work-product graph read.
- *
- * The coverage reading is checked before any count is printed, because the
- * counts mean nothing without it. `unavailable` means the daemon observed no attempt at all, which is
- * a statement about the observation and not about the attempts.
- */
-function AttemptFailures({ reading }: { reading: AttemptFailureReading }) {
-  if (reading.state === 'pending') {
-    return (
-      <section aria-label="Attempt failures" className="flex min-w-0 flex-col gap-1.5">
-        <h3 className="td-legend text-text-secondary">Attempts</h3>
-        <StateChip kind="loading" detail="reading the runtime projection" />
-      </section>
-    );
-  }
-  if (reading.state === 'refused') {
-    return (
-      <section
-        aria-label="Attempt failures"
-        className="flex min-w-0 flex-col gap-1.5"
-        data-agent-attempt-failures="refused"
-      >
-        <h3 className="td-legend text-text-secondary">Attempts</h3>
-        <StateChip kind={reading.chip} detail="attempt failures" />
-        <p className="text-3xs leading-snug text-text-muted">{reading.detail}</p>
-        <p className="text-3xs leading-snug text-text-muted">
-          No attempt count is shown: the runtime projection was not read, so there is nothing to
-          report as zero.
-        </p>
-      </section>
-    );
-  }
-  if (reading.state === 'absent') {
-    return (
-      <section
-        aria-label="Attempt failures"
-        className="flex min-w-0 flex-col gap-1.5"
-        data-agent-attempt-failures="absent"
-      >
-        <h3 className="td-legend text-text-secondary">Attempts</h3>
-        <StateChip kind="complete_zero_findings" detail="no Work graph yet" />
-        <p className="text-3xs leading-snug text-text-muted">
-          No task has been created, so no attempt has run. Create a task on the Work page to
-          start the graph.
-        </p>
-      </section>
-    );
-  }
-  if (reading.coverage === 'unavailable') {
-    return (
-      <section
-        aria-label="Attempt failures"
-        className="flex min-w-0 flex-col gap-1.5"
-        data-agent-attempt-failures="unavailable"
-      >
-        <h3 className="td-legend text-text-secondary">Attempts</h3>
-        <StateChip kind="unavailable" detail="runtime projection observed no attempt" />
-        <p className="text-3xs leading-snug text-text-muted">
-          The graph answered at version {reading.graphVersion} and its runtime projection
-          reports coverage <span className="td-value">unavailable</span>, the daemon could
-          observe no attempt. That is the daemon declining to say how attempts came out, so no
-          failure count is drawn from it.
-        </p>
-      </section>
-    );
-  }
-
-  const { failures, byState, attempts, coverage, unobserved, graphVersion } = reading;
-  return (
-    <section
-      aria-label="Attempt failures"
-      className="flex min-w-0 flex-col gap-1.5"
-      data-agent-attempt-failures={failures.length}
-    >
-      <h3 className="td-legend text-text-secondary">Attempts</h3>
-      <p className="text-xs leading-relaxed text-text-primary">
-        <span className="td-value">{failures.length}</span> of{' '}
-        <span className="td-value">{attempts}</span> observed{' '}
-        {attempts === 1 ? 'attempt' : 'attempts'} on graph version {graphVersion}{' '}
-        {failures.length === 1 ? 'is' : 'are'} in a state this build reads as not having come
-        out clean.
-      </p>
-      {coverage === 'partial' ? (
-        <p
-          className="text-2xs leading-relaxed text-state-partial"
-          data-agent-attempt-coverage="partial"
-        >
-          Coverage is partial: {unobserved} further{' '}
-          {unobserved === 1 ? 'attempt was' : 'attempts were'} named by the daemon as
-          unobservable and {unobserved === 1 ? 'is' : 'are'} absent from the count above, which
-          is therefore a floor.
-        </p>
-      ) : null}
-      {byState.map((row) => (
-        <MeterRow
-          key={row.label}
-          label={row.label.replace(/_/g, ' ')}
-          fraction={attempts > 0 ? row.count / attempts : null}
-          value={row.count.toLocaleString()}
-        />
-      ))}
-      {failures.length === 0 ? (
-        <p className="text-2xs leading-relaxed text-text-muted">
-          Every observed attempt on this version is running, leased or succeeded. With{' '}
-          {coverage === 'complete' ? 'complete' : 'partial'} coverage this is a measurement of
-          the attempts the daemon could see.
-        </p>
-      ) : (
-        <ul className="flex min-w-0 flex-col">
-          {failures.map((failure) => (
-            <li
-              key={failure.attemptId}
-              className="flex items-baseline gap-2 border-b border-edge-subtle py-1 text-2xs last:border-b-0"
-              data-agent-attempt-state={failure.state}
-            >
-              <span className="min-w-0 flex-1 truncate font-mono text-text-secondary">
-                {failure.taskId} · {failure.runId}
-              </span>
-              <span
-                className={cn(
-                  'td-legend shrink-0',
-                  failure.state === 'failed' || failure.state === 'timed_out'
-                    ? 'text-text-primary'
-                    : 'text-text-muted',
-                )}
-              >
-                {failure.state.replace(/_/g, ' ')}
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
-      <p className="text-3xs leading-relaxed text-text-muted">
-        The runtime projection carries an attempt identity and a state and nothing else, no
-        message, no exit code, no instant, so this names which attempts did not come out clean
-        and cannot say why.
-      </p>
-    </section>
   );
 }

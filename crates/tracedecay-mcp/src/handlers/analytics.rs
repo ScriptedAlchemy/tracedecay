@@ -66,7 +66,6 @@ const TIERS: &[&str] = &[
     "memory",
     "edit",
     "admin",
-    "work",
 ];
 
 fn config_error(message: impl std::fmt::Display) -> TraceDecayError {
@@ -101,7 +100,6 @@ fn tool_tier(tool_name: &str) -> &'static str {
         Some(ToolCategory::Memory) => "memory",
         Some(ToolCategory::Edit) => "edit",
         Some(ToolCategory::Operations) => "admin",
-        Some(ToolCategory::Work) => "work",
         None => "other",
     }
 }

@@ -22,7 +22,7 @@ use tracedecay_contracts::retained_surfaces::{
 use tracedecay_contracts::retrieval::RuntimeDoctorReportV1;
 use tracedecay_contracts::{
     ApplicationProblem, ApplicationProblemKind, CancellationContext, Deadline, ProblemTerminality,
-    RetryDirective, WorkGraphReadRequestV1, WorkProductSelectionScopeV1,
+    RetryDirective,
 };
 use tracedecay_domain::{ActorId, ProjectId, RepositoryId, UtcMicros, WorktreeId};
 use tracedecay_tool_catalog::ApplicationSurfaceOperation;
@@ -42,7 +42,6 @@ use tracedecay_contracts::{
     ResolvedScope,
 };
 use tracedecay_contracts::{ConfigurationListRequestV1, ConfigurationWireRequestV1};
-use tracedecay_daemon_protocol::WorkApplicationInvocationV1;
 use tracedecay_daemon_service::{
     DaemonInvocationProblem, ProjectRuntimePublicationStateV1, RegisteredRetainedRuntime,
 };
@@ -1001,51 +1000,6 @@ fn assert_primitive_routes_mounted<'a>(
     })
 }
 
-fn assert_work_routes_mounted<'a>(
-    engine: &'a DaemonEngine,
-    handshake: &'a DaemonHandshake,
-    observed_at: UtcMicros,
-    deadline: Deadline,
-    cancellation: CancellationContext,
-) -> Pin<Box<dyn Future<Output = ()> + 'a>> {
-    Box::pin(async move {
-        let work = execute_daemon_invocation(
-            engine,
-            handshake,
-            DaemonInvocationRequest::work_application(
-                "request.project-open.work",
-                WorkApplicationInvocationV1::Views(WorkGraphReadRequestV1::current(
-                    WorkProductSelectionScopeV1::ProfileOwnedNoGit,
-                    observed_at,
-                )),
-                observed_at,
-                deadline,
-                cancellation,
-            ),
-        )
-        .await;
-        // A freshly opened project has published no Work graph version, and a
-        // verified version identity requires a real event sequence, so there
-        // is no representable empty current graph to answer with: the mounted
-        // owner answers the authorized absence as a concealed
-        // not-found-or-not-authorized. That still proves routing, an
-        // unmounted owner never reaches the Work application and answers
-        // `Problem::Unavailable` instead, exactly as the unregistered-project
-        // test below asserts.
-        let routed_to_mounted_owner = match &work.outcome {
-            DaemonInvocationOutcome::WorkApplication { .. } => true,
-            DaemonInvocationOutcome::ApplicationProblem { problem } => {
-                problem.kind() == ApplicationProblemKind::NotFoundOrNotAuthorized
-            }
-            _ => false,
-        };
-        assert!(
-            routed_to_mounted_owner,
-            "project-open must route Work through the mounted daemon owner: {work:?}"
-        );
-    })
-}
-
 fn assert_feedback_conceals_unknown_handle<'a>(
     engine: &'a DaemonEngine,
     handshake: &'a DaemonHandshake,
@@ -1093,14 +1047,6 @@ async fn assert_mounted_invocations(engine: &DaemonEngine, handshake: &DaemonHan
     )
     .await;
     assert_primitive_routes_mounted(
-        engine,
-        handshake,
-        observed_at,
-        deadline.clone(),
-        cancellation.clone(),
-    )
-    .await;
-    assert_work_routes_mounted(
         engine,
         handshake,
         observed_at,

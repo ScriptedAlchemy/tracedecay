@@ -16,7 +16,7 @@ use tracedecay_framing::{BoundedLineReader, is_wire_oversized_io_error};
 use tracedecay_runtime_core::cancellation::CancellationToken;
 
 use crate::lifecycle::ProjectServerResponseLifecycle;
-use crate::server::{RmcpSelectedProjectResponseAuthority, RmcpWorkDeliverySettlement};
+use crate::server::RmcpSelectedProjectResponseAuthority;
 use tracedecay_domain::errors::TraceDecayError;
 
 use crate::{ErrorCode, JsonRpcDecodeError, JsonRpcResponse, McpTransport};
@@ -37,21 +37,6 @@ pub trait BrokerSelectedResponseAuthority: Send + Sync {
         &self,
         id: Option<&serde_json::Value>,
     ) -> std::io::Result<Option<Box<dyn BrokerSelectedResponseLease>>>;
-}
-
-/// Work-delivery ledger settled only after the response write is known.
-pub trait BrokerWorkDeliverySettlement: Send + Sync {
-    fn attempt_for_request(
-        &self,
-        request: &serde_json::Value,
-    ) -> Option<tracedecay_domain::DeliverySettlementAttemptV1>;
-
-    fn settle(
-        &self,
-        attempt: tracedecay_domain::DeliverySettlementAttemptV1,
-        outcome: tracedecay_domain::DeliverySettlementOutcomeV1,
-        drop_reason: Option<tracedecay_domain::DeliveryDropReasonV1>,
-    );
 }
 
 impl BrokerResponseLifecycle for ProjectServerResponseLifecycle {
@@ -77,24 +62,6 @@ fn selected_response_io_error(error: TraceDecayError) -> std::io::Error {
     std::io::Error::other(error)
 }
 
-impl BrokerWorkDeliverySettlement for RmcpWorkDeliverySettlement {
-    fn attempt_for_request(
-        &self,
-        request: &serde_json::Value,
-    ) -> Option<tracedecay_domain::DeliverySettlementAttemptV1> {
-        RmcpWorkDeliverySettlement::attempt_for_request(self, request)
-    }
-
-    fn settle(
-        &self,
-        attempt: tracedecay_domain::DeliverySettlementAttemptV1,
-        outcome: tracedecay_domain::DeliverySettlementOutcomeV1,
-        drop_reason: Option<tracedecay_domain::DeliveryDropReasonV1>,
-    ) {
-        RmcpWorkDeliverySettlement::settle(self, attempt, outcome, drop_reason);
-    }
-}
-
 pub struct BrokerStreamTransport {
     // Every daemon read of this transport races something else in a
     // `tokio::select!`, draining, an owner open, a completed handler. The
@@ -107,7 +74,6 @@ pub struct BrokerStreamTransport {
     replay: VecDeque<String>,
     response_lifecycle: Option<Arc<dyn BrokerResponseLifecycle>>,
     selected_project_responses: Option<Arc<dyn BrokerSelectedResponseAuthority>>,
-    work_delivery_settlement: Option<Arc<dyn BrokerWorkDeliverySettlement>>,
 }
 
 type ActiveRmcpRequests = Arc<ActiveRmcpRequestRegistry>;
@@ -120,7 +86,6 @@ struct ActiveRmcpRequestRegistry {
 }
 
 struct ActiveRmcpRequest {
-    delivery_attempt: Option<tracedecay_domain::DeliverySettlementAttemptV1>,
     cancelled: bool,
 }
 
@@ -130,7 +95,6 @@ pub(crate) struct BrokerResponseWriter {
     active_requests: ActiveRmcpRequests,
     response_lifecycle: Option<Arc<dyn BrokerResponseLifecycle>>,
     selected_project_responses: Option<Arc<dyn BrokerSelectedResponseAuthority>>,
-    work_delivery_settlement: Option<Arc<dyn BrokerWorkDeliverySettlement>>,
 }
 
 enum RmcpResponseWrite {
@@ -165,7 +129,6 @@ impl BrokerStreamTransport {
             replay: VecDeque::new(),
             response_lifecycle: None,
             selected_project_responses: None,
-            work_delivery_settlement: None,
         }
     }
 
@@ -175,7 +138,6 @@ impl BrokerStreamTransport {
             active_requests: Arc::clone(&self.active_requests),
             response_lifecycle: self.response_lifecycle.clone(),
             selected_project_responses: self.selected_project_responses.clone(),
-            work_delivery_settlement: self.work_delivery_settlement.clone(),
         }
     }
 
@@ -191,15 +153,6 @@ impl BrokerStreamTransport {
         T: BrokerResponseLifecycle + 'static,
     {
         self.response_lifecycle = Some(Arc::new(lifecycle));
-        self
-    }
-
-    #[must_use]
-    pub fn with_rmcp_work_delivery_settlement<T>(mut self, settlement: T) -> Self
-    where
-        T: BrokerWorkDeliverySettlement + 'static,
-    {
-        self.work_delivery_settlement = Some(Arc::new(settlement));
         self
     }
 
@@ -266,7 +219,6 @@ impl BrokerStreamTransport {
     ) -> std::io::Result<RmcpResponseWrite> {
         let Some(request_key) = request_key else {
             return Ok(RmcpResponseWrite::Write(ActiveRmcpRequest {
-                delivery_attempt: None,
                 cancelled: false,
             }));
         };
@@ -281,17 +233,6 @@ impl BrokerStreamTransport {
                 Ok(RmcpResponseWrite::Write(request))
             }
             None => Ok(RmcpResponseWrite::Suppressed),
-        }
-    }
-
-    fn settle_work_delivery(
-        settlement: Option<&dyn BrokerWorkDeliverySettlement>,
-        delivery_attempt: Option<tracedecay_domain::DeliverySettlementAttemptV1>,
-        outcome: tracedecay_domain::DeliverySettlementOutcomeV1,
-        drop_reason: Option<tracedecay_domain::DeliveryDropReasonV1>,
-    ) {
-        if let (Some(settlement), Some(attempt)) = (settlement, delivery_attempt) {
-            settlement.settle(attempt, outcome, drop_reason);
         }
     }
 
@@ -321,17 +262,7 @@ impl BrokerStreamTransport {
             return;
         };
         if let Ok(mut active) = self.active_requests.requests.lock() {
-            let delivery_attempt = self
-                .work_delivery_settlement
-                .as_deref()
-                .and_then(|settlement| settlement.attempt_for_request(value));
-            active.insert(
-                request_key,
-                ActiveRmcpRequest {
-                    delivery_attempt,
-                    cancelled: false,
-                },
-            );
+            active.insert(request_key, ActiveRmcpRequest { cancelled: false });
         }
     }
 
@@ -396,7 +327,6 @@ impl BrokerResponseWriter {
         let active_requests = Arc::clone(&self.active_requests);
         let response_lifecycle = self.response_lifecycle.clone();
         let selected_project_responses = self.selected_project_responses.clone();
-        let work_delivery_settlement = self.work_delivery_settlement.clone();
         tracing::Instrument::instrument(
             async move {
                 let response_id = BrokerStreamTransport::outbound_response_id(&item);
@@ -470,47 +400,14 @@ impl BrokerResponseWriter {
                         }
                     }
                 };
-                if let Some(attempt) = request.delivery_attempt {
-                    match &write_result {
-                        Ok(()) if request.cancelled => BrokerStreamTransport::settle_work_delivery(
-                            work_delivery_settlement.as_deref(),
-                            Some(attempt),
-                            tracedecay_domain::DeliverySettlementOutcomeV1::Dropped,
-                            Some(tracedecay_domain::DeliveryDropReasonV1::Cancelled),
-                        ),
-                        Ok(()) => BrokerStreamTransport::settle_work_delivery(
-                            work_delivery_settlement.as_deref(),
-                            Some(attempt),
-                            tracedecay_domain::DeliverySettlementOutcomeV1::Delivered,
-                            None,
-                        ),
-                        Err(RmcpResponseWriteFailure::Cancelled) => {
-                            BrokerStreamTransport::settle_work_delivery(
-                                work_delivery_settlement.as_deref(),
-                                Some(attempt),
-                                tracedecay_domain::DeliverySettlementOutcomeV1::Dropped,
-                                Some(tracedecay_domain::DeliveryDropReasonV1::Cancelled),
-                            );
-                        }
-                        Err(RmcpResponseWriteFailure::Transport(_)) => {
-                            BrokerStreamTransport::settle_work_delivery(
-                                work_delivery_settlement.as_deref(),
-                                Some(attempt),
-                                tracedecay_domain::DeliverySettlementOutcomeV1::Dropped,
-                                Some(tracedecay_domain::DeliveryDropReasonV1::Disconnected),
-                            );
-                        }
-                    }
-                }
                 match write_result {
                     // The client closed before its response, as a hook does
                     // when it abandons the call at its own deadline and spools
-                    // the event for replay. A work delivery riding on the
-                    // response is settled above as `Disconnected`; nothing is
-                    // left to deliver and the daemon did not fail, so the
-                    // serve loop must not report a transport error. A request
-                    // or notification the daemon initiates still fails, so its
-                    // sender never believes a vanished peer received it.
+                    // the event for replay. Nothing is left to deliver and the
+                    // daemon did not fail, so the serve loop must not report a
+                    // transport error. A request or notification the daemon
+                    // initiates still fails, so its sender never believes a
+                    // vanished peer received it.
                     Err(RmcpResponseWriteFailure::Transport(error))
                         if is_response
                             && matches!(
@@ -683,13 +580,11 @@ mod tests {
     #[test]
     fn eof_wait_wakes_when_the_last_accepted_request_settles() {
         let active: ActiveRmcpRequests = Arc::default();
-        active.requests.lock().unwrap().insert(
-            "1".to_owned(),
-            ActiveRmcpRequest {
-                delivery_attempt: None,
-                cancelled: false,
-            },
-        );
+        active
+            .requests
+            .lock()
+            .unwrap()
+            .insert("1".to_owned(), ActiveRmcpRequest { cancelled: false });
         let woke = native_runtime::block_on(wakes_after(
             BrokerStreamTransport::wait_for_accepted_requests_settled(Arc::clone(&active)),
             || {

@@ -5,17 +5,6 @@ use std::time::{Duration, Instant};
 
 use tracedecay_domain::errors::ProjectOpenFailureKind;
 
-mod workflow_artifact_ceiling_upgrade;
-#[cfg(test)]
-pub(crate) use workflow_artifact_ceiling_upgrade::upgrade_published_artifact_ceiling;
-use workflow_artifact_ceiling_upgrade::{
-    PublishedArtifactCeilingShape, classify_published_artifact_ceiling,
-    rehearse_published_artifact_ceiling_upgrade,
-};
-pub(crate) use workflow_artifact_ceiling_upgrade::{
-    reclaim_freed_artifact_pages, recover_published_artifact_ceiling,
-};
-
 use super::configuration::contracts::ConfigurationError;
 use super::schema_contract::{
     authority_invariant_triggers_intact, ensure_authority_audit_checkpoint_schema,
@@ -41,20 +30,100 @@ use tracedecay_runtime_core::{
         RegisteredSchemaInstallationTransactionV1, RegisteredSchemaInstallationV1,
     },
 };
-use tracedecay_rusqlite_runtime::handoff::HANDOFF_OPEN_SCHEMA_V1;
 use tracedecay_rusqlite_runtime::repository::AUTHORIZED_SCOPE_SET_SCHEMA_V1;
 use tracedecay_rusqlite_runtime::runtime_ledger::RUNTIME_LEDGER_SCHEMA;
-use tracedecay_rusqlite_runtime::work::{
-    WORK_PRODUCT_SCHEMA_V1 as WORK_PRODUCT_GRAPH_JOURNAL_SCHEMA_V1, WORK_SCHEMA_V1,
-};
-use tracedecay_rusqlite_runtime::workflow::{
-    WORKFLOW_SCHEMA_DEFINITION_DIGEST_V1, WORKFLOW_SCHEMA_IDENTITY_V1, WORKFLOW_SCHEMA_VERSION_V1,
-    WORKFLOW_TABLE_CONTRACTS_V1, WorkflowTableContractV1,
-};
 use tracedecay_sessions::runtime::git_correlation::{
     GIT_CORRELATION_SCHEMA_VERSION, recorded_git_correlation_schema_version,
 };
 use tracedecay_store::StoreShardScopeV1;
+
+#[cfg(test)]
+#[path = "schema_stages/retired_orchestration_admission_tests.rs"]
+mod retired_orchestration_admission_tests;
+
+/// Exact tables of the retired orchestration products, recognized only to
+/// produce the typed reset refusal. Other `work*` or `workflow*` tables are
+/// ordinary data.
+pub(crate) const RETIRED_ORCHESTRATION_TABLES: &[&str] = &[
+    "work_attempt_effect_holders_v1",
+    "work_attempt_fences_v1",
+    "work_attempts_v1",
+    "work_blocked_interval_observation_cursors_v1",
+    "work_blocked_intervals_v1",
+    "work_duplicate_adjudications_v1",
+    "work_leak_adjudications_v1",
+    "work_placements_v1",
+    "work_product_events_v1",
+    "work_product_graph_checkpoint_chunks_v1",
+    "work_product_graph_checkpoints_v1",
+    "work_product_graph_versions_v1",
+    "work_product_journal_invalidations_v1",
+    "work_retry_receipts_v1",
+    "work_run_controls_v1",
+    "workflow_artifact_payloads",
+    "workflow_fan_out_census_journal",
+    "workflow_definition_source_journal",
+    "workflow_definition_disposition",
+    "workflow_definition_transition_journal",
+    "workflow_effect_journal",
+    "workflow_handoffs",
+    "workflow_run_journal",
+    "workflow_schema",
+    "handoff_open_grants_v1",
+];
+
+pub(crate) const RETIRED_ORCHESTRATION_AUTHORITY: &str = "retired Work orchestration";
+
+pub(crate) async fn retired_orchestration_refusal(
+    conn: &impl QueryExecutor,
+) -> tracedecay_domain::errors::Result<Option<RefusedAuthorityV1>> {
+    let table_list = RETIRED_ORCHESTRATION_TABLES
+        .iter()
+        .map(|table| format!("'{}'", table.replace('\'', "''")))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "SELECT name FROM sqlite_master
+         WHERE type = 'table' AND name IN ({table_list})
+         ORDER BY name"
+    );
+    let mut rows = conn.query(&sql, ()).await.map_err(|error| {
+        global_db_operation_error("inspect retired orchestration schema", error)
+    })?;
+    let mut found = Vec::new();
+    while let Some(row) = rows
+        .next()
+        .await
+        .map_err(|error| global_db_operation_error("read retired orchestration schema", error))?
+    {
+        found.push(row.get::<String>(0).map_err(|error| {
+            global_db_operation_error("decode retired orchestration table", error)
+        })?);
+    }
+    if found.is_empty() {
+        return Ok(None);
+    }
+    found.truncate(8);
+    Ok(Some(RefusedAuthorityV1::Shape {
+        authority: RETIRED_ORCHESTRATION_AUTHORITY,
+        reason: Cow::Owned(format!(
+            "the removed Work and named Workflow persistence is present ({}) and is not migrated or deleted automatically; use TraceDecay doctor or the explicit store reset guidance to choose the exact reset path for this store",
+            found.join(", ")
+        )),
+    }))
+}
+
+/// Returns the typed reset error when a connection still carries one of the
+/// retired orchestration catalogs. Write adapters that retain a lower-level
+/// database handle use this as a final store-wide admission boundary.
+pub(crate) async fn require_no_retired_orchestration_tables(
+    conn: &impl QueryExecutor,
+) -> tracedecay_domain::errors::Result<()> {
+    match retired_orchestration_refusal(conn).await? {
+        Some(refused) => Err(refused.error()),
+        None => Ok(()),
+    }
+}
 
 const REGISTRY_SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS projects (
@@ -285,15 +354,6 @@ const DELIVERY_SETTLEMENT_SCHEMA: &str = "
         )),
         eligible INTEGER NOT NULL CHECK(eligible BETWEEN 1 AND 64),
         valid_at_micros INTEGER NOT NULL CHECK(valid_at_micros > 0),
-        -- Canonical optional source binding for Work-attempt delivery. The
-        -- JSON is the authority; the digest is only a bounded exact lookup
-        -- key and is revalidated before use.
-        work_attempt_json TEXT CHECK(work_attempt_json IS NULL OR json_valid(work_attempt_json)),
-        work_attempt_digest TEXT,
-        CHECK(
-            (work_attempt_json IS NULL AND work_attempt_digest IS NULL)
-            OR (work_attempt_json IS NOT NULL AND work_attempt_digest IS NOT NULL)
-        ),
         PRIMARY KEY(project_id, owner_event_id, surface)
     ) STRICT;
     CREATE TABLE IF NOT EXISTS delivery_settlements (
@@ -331,9 +391,6 @@ const DELIVERY_SETTLEMENT_SCHEMA: &str = "
             project_id, surface, attempted_at_micros, channel_ref
         )
         WHERE outcome IS NULL;
-    CREATE INDEX IF NOT EXISTS idx_delivery_fanout_work_attempt
-        ON delivery_fanout_events(project_id, work_attempt_digest)
-        WHERE work_attempt_digest IS NOT NULL;
     CREATE TABLE IF NOT EXISTS delivery_source_receipts (
         project_id TEXT NOT NULL,
         receipt_ref TEXT NOT NULL,
@@ -399,17 +456,9 @@ pub async fn ensure_registered_schema(
 pub struct RegisteredSchemaConvergence {
     force_exhaustive: bool,
     is_fresh: bool,
-    recovers_published_workflow_shape: bool,
 }
 
-impl RegisteredSchemaConvergence {
-    /// Whether this store's workflow tables still carry the one published
-    /// shape, which convergence upgrades before anything else.
-    #[must_use]
-    pub fn recovers_published_workflow_shape(self) -> bool {
-        self.recovers_published_workflow_shape
-    }
-}
+impl RegisteredSchemaConvergence {}
 
 /// Typed schema states an admissible store was classified into, carried from
 /// the read-only classification pass to the installation stages that consume
@@ -417,27 +466,6 @@ impl RegisteredSchemaConvergence {
 struct RegisteredSchemaAdmissionClassification {
     configuration_fresh: Option<configuration::FreshConfigurationStoreEvidence>,
     temporal_admission: session_temporal_schema::SessionTemporalSchemaAdmission,
-    session_features: SessionFeatureSchema,
-}
-
-/// Whether admission gates, installs, and converges the version-gated
-/// session-feature schemas (LCM, git correlation, workflows) of a store.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SessionFeatureSchema {
-    Hosted {
-        workflow: WorkflowSchemaAdmission,
-    },
-    /// An existing profile authority: these schemas are left exactly as
-    /// found and never read.
-    NotHosted,
-}
-
-impl SessionFeatureSchema {
-    fn upgrades_published_workflow_shape(self) -> bool {
-        self == Self::Hosted {
-            workflow: WorkflowSchemaAdmission::UpgradePublishedArtifactCeiling,
-        }
-    }
 }
 
 /// The profile authority (`global.db`) holds the project registry, usage
@@ -498,6 +526,8 @@ macro_rules! impl_registered_schema_admission_classify {
             > {
                 Box::pin(async move {
                     let hosts_session_features = hosts_session_features(scope);
+                    let refused_retired_orchestration =
+                        Box::pin(retired_orchestration_refusal(self)).await?;
                     // The LCM authority classifies profile content first. Whenever a later
                     // authority also fails, the earliest session refusal is the store's hard
                     // verdict: a legacy or version-skewed session store surfaces its own
@@ -562,27 +592,8 @@ macro_rules! impl_registered_schema_admission_classify {
                         .map_err(surface(refused_lcm.clone()))?;
                     let refused = refused_lcm
                         .clone()
-                        .or(temporal_admission.as_ref().err().cloned());
-                    let session_features =
-                        if hosts_session_features || configuration_fresh.is_some() {
-                            let workflow: Pin<
-                                Box<
-                                    dyn Future<
-                                            Output = tracedecay_domain::errors::Result<
-                                                Result<WorkflowSchemaAdmission, RefusedAuthorityV1>,
-                                            >,
-                                        > + Send
-                                        + '_,
-                                >,
-                            > = Box::pin(inspect_workflow_schema_for_admission(self));
-                            workflow
-                                .await
-                                .map_err(surface(refused.clone()))?
-                                .map(|workflow| SessionFeatureSchema::Hosted { workflow })
-                        } else {
-                            Ok(SessionFeatureSchema::NotHosted)
-                        };
-                    let refused = refused.or(session_features.as_ref().err().cloned());
+                        .or(temporal_admission.as_ref().err().cloned())
+                        .or(refused_retired_orchestration);
                     let refused_git_correlation = if hosts_session_features {
                         let refused_git: Pin<
                             Box<
@@ -634,19 +645,14 @@ macro_rules! impl_registered_schema_admission_classify {
                             ));
                         }
                     }
-                    Ok(match (refused, temporal_admission, session_features) {
-                        (None, Ok(temporal_admission), Ok(session_features)) => {
-                            RegisteredSchemaAdmission::Admissible(
-                                RegisteredSchemaAdmissionClassification {
-                                    configuration_fresh,
-                                    temporal_admission,
-                                    session_features,
-                                },
-                            )
-                        }
-                        (Some(refused), _, _)
-                        | (None, Err(refused), _)
-                        | (None, _, Err(refused)) => {
+                    Ok(match (refused, temporal_admission) {
+                        (None, Ok(temporal_admission)) => RegisteredSchemaAdmission::Admissible(
+                            RegisteredSchemaAdmissionClassification {
+                                configuration_fresh,
+                                temporal_admission,
+                            },
+                        ),
+                        (Some(refused), _) | (None, Err(refused)) => {
                             RegisteredSchemaAdmission::SessionAuthorityRefused(refused)
                         }
                     })
@@ -784,7 +790,6 @@ pub async fn ensure_registered_schema_for_admission(
     let RegisteredSchemaAdmissionClassification {
         configuration_fresh,
         temporal_admission,
-        session_features,
     } = match classify_registered_schema_admission(
         installation,
         &installation.binding().shard_id.scope,
@@ -797,6 +802,8 @@ pub async fn ensure_registered_schema_for_admission(
         }
     };
     let is_fresh = configuration_fresh.is_some();
+    let install_session_features = hosts_session_features(&installation.binding().shard_id.scope)
+        || configuration_fresh.is_some();
     validate_existing_observation_for_admission(installation, is_fresh).await?;
     let triggers_intact: Pin<
         Box<dyn Future<Output = tracedecay_domain::errors::Result<bool>> + Send + '_>,
@@ -827,7 +834,7 @@ pub async fn ensure_registered_schema_for_admission(
         },
         configuration_fresh.as_ref(),
         temporal_admission,
-        session_features,
+        install_session_features,
         force_exhaustive,
         "commit registered global schema",
         "roll back registered global schema",
@@ -856,7 +863,7 @@ pub async fn ensure_registered_schema_for_admission(
     // independently durable outside the shared schema transaction so a
     // real-scale index build gets the long lease without holding every other
     // installation stage open.
-    if session_features != SessionFeatureSchema::NotHosted {
+    if install_session_features {
         for sql in tracedecay_lcm::schema::LCM_STATUS_PERFORMANCE_INDEX_SQL {
             let built: Pin<Box<dyn Future<Output = engine::Result<()>> + Send + '_>> =
                 Box::pin(installation.execute_authority_revalidated_batch(sql));
@@ -871,15 +878,12 @@ pub async fn ensure_registered_schema_for_admission(
     Ok(RegisteredSchemaConvergence {
         force_exhaustive,
         is_fresh,
-        recovers_published_workflow_shape: session_features.upgrades_published_workflow_shape(),
     })
 }
 
 /// Installs (or idempotently re-ensures) every registered schema stage inside
 /// the caller's admission transaction. Callers classify admission first, so
-/// this stage runs only for stores classified fresh, exactly current, or
-/// exactly the one published workflow shape convergence upgrades afterwards,
-/// whose artifact table no stage here touches.
+/// this stage runs only for stores classified fresh or exactly current.
 ///
 /// Heap boundary: see [`RegisteredSchemaAdmissionClassify`].
 #[tracing::instrument(name = "global_db.schema.persist.install", level = "trace", skip_all)]
@@ -887,14 +891,14 @@ async fn install_registered_schema_stages(
     transaction: &(impl Executor + Sync),
     configuration_fresh: Option<&configuration::FreshConfigurationStoreEvidence>,
     temporal_admission: session_temporal_schema::SessionTemporalSchemaAdmission,
-    session_features: SessionFeatureSchema,
+    install_session_features: bool,
     force_exhaustive: bool,
 ) -> tracedecay_domain::errors::Result<Option<RefusedAuthorityV1>> {
     Box::pin(install_registered_schema_stage_sequence(
         transaction,
         configuration_fresh,
         temporal_admission,
-        session_features,
+        install_session_features,
         force_exhaustive,
     ))
     .await
@@ -904,7 +908,7 @@ async fn install_and_commit_registered_schema<T>(
     install: CancellableSchemaTransaction<'_, T>,
     configuration_fresh: Option<&configuration::FreshConfigurationStoreEvidence>,
     temporal_admission: session_temporal_schema::SessionTemporalSchemaAdmission,
-    session_features: SessionFeatureSchema,
+    install_session_features: bool,
     force_exhaustive: bool,
     commit_operation: &'static str,
     rollback_operation: &'static str,
@@ -916,7 +920,7 @@ where
         &install,
         configuration_fresh,
         temporal_admission,
-        session_features,
+        install_session_features,
         force_exhaustive,
     )
     .await
@@ -1063,7 +1067,7 @@ async fn install_registered_schema_stage_sequence(
     transaction: &(impl Executor + Sync),
     configuration_fresh: Option<&configuration::FreshConfigurationStoreEvidence>,
     temporal_admission: session_temporal_schema::SessionTemporalSchemaAdmission,
-    session_features: SessionFeatureSchema,
+    install_session_features: bool,
     force_exhaustive: bool,
 ) -> tracedecay_domain::errors::Result<Option<RefusedAuthorityV1>> {
     let is_fresh = configuration_fresh.is_some();
@@ -1140,45 +1144,12 @@ async fn install_registered_schema_stage_sequence(
         .map_err(|error| {
             global_db_operation_error("initialize observability rollup schema", error)
         })?;
-    if session_features
-        == (SessionFeatureSchema::Hosted {
-            workflow: WorkflowSchemaAdmission::Create,
-        })
-    {
-        for table in WORKFLOW_TABLE_CONTRACTS_V1 {
-            transaction
-                .execute_batch(table.sql)
-                .await
-                .map_err(|error| global_db_operation_error("initialize workflow schema", error))?;
-        }
-        transaction
-            .execute_batch(WORKFLOW_SCHEMA_IDENTITY_V1)
-            .await
-            .map_err(|error| global_db_operation_error("initialize workflow schema", error))?;
-    }
-    transaction
-        .execute_batch(WORK_SCHEMA_V1)
-        .await
-        .map_err(|error| global_db_operation_error("initialize Work runtime schema", error))?;
-    replace_empty_work_product_journal_predating_selection_lines(transaction).await?;
-    transaction
-        .execute_batch(WORK_PRODUCT_GRAPH_JOURNAL_SCHEMA_V1)
-        .await
-        .map_err(|error| {
-            global_db_operation_error("initialize Work product graph journal", error)
-        })?;
     transaction
         .execute_batch(AUTHORIZED_SCOPE_SET_SCHEMA_V1)
         .await
         .map_err(|error| {
             global_db_operation_error("initialize authorized scope-set schema", error)
         })?;
-    // The daemon's handoff runtime attaches its grant store to the same
-    // registered database as the Work runtime.
-    transaction
-        .execute_batch(HANDOFF_OPEN_SCHEMA_V1)
-        .await
-        .map_err(|error| global_db_operation_error("initialize handoff-open schema", error))?;
 
     ensure_authority_audit_checkpoint_schema(transaction).await?;
     match temporal_admission {
@@ -1213,7 +1184,7 @@ async fn install_registered_schema_stage_sequence(
     // Projection raw-twin triggers sit on `lcm_raw_messages`. The table has to
     // exist before those triggers are created, including on a fresh store
     // whose authority triggers are installed in this same transaction.
-    if session_features != SessionFeatureSchema::NotHosted {
+    if install_session_features {
         tracedecay_lcm::schema::ensure_lcm_schema_in_transaction(transaction)
             .await
             .map_err(|error| match error {
@@ -1246,7 +1217,7 @@ async fn install_registered_schema_stage_sequence(
             ));
         }
     }
-    if session_features != SessionFeatureSchema::NotHosted {
+    if install_session_features {
         tracedecay_sessions::runtime::git_correlation::ensure_git_correlation_receipt_schema_in_transaction(
             transaction,
         )
@@ -1350,7 +1321,6 @@ pub async fn converge_attached_registered_schema(
         RegisteredSchemaConvergence {
             force_exhaustive,
             is_fresh: false,
-            recovers_published_workflow_shape: false,
         },
     )
     .await
@@ -1362,16 +1332,17 @@ pub async fn converge_attached_registered_schema(
 /// an existing store publishes the runtime directly, so the attach boundary
 /// re-runs the same admission. The read-only classification surfaces each
 /// authority's exact typed reset identity (LCM `ProfileResetRequired`,
-/// temporal / workflow / configuration / remote-deletion resets) while a
-/// refused store stays untouched for the operator's explicit reset decision.
+/// temporal, retired orchestration, configuration, and remote-deletion
+/// resets) while a refused store stays untouched for the operator's explicit
+/// reset decision.
 /// An admissible store then re-ensures every admission-critical idempotent
 /// schema stage. An admissibly-fresh store, an existing database file with no
 /// schema objects, receives the same admission-critical install as
-/// initialization. The returned convergence plan carries the LCM status-index
-/// work and any published workflow upgrade for lifecycle-owned daemon
-/// maintenance; short-lived callers run that same work synchronously.
-/// A store whose profile configuration, LCM, workflow, or git correlation shape
-/// this binary refuses is admitted untouched for its other authorities; one
+/// initialization. The returned convergence plan carries historical authority
+/// convergence for lifecycle-owned daemon maintenance; short-lived callers run
+/// that same work synchronously.
+/// A store whose profile configuration, LCM, retired orchestration, or git
+/// correlation shape this binary refuses is admitted untouched for its other authorities; one
 /// whose observation rows it refuses is installed without them. Either returns
 /// the refused authority instead of a plan.
 ///
@@ -1395,13 +1366,15 @@ pub(crate) async fn ensure_attached_registered_schema(
     let RegisteredSchemaAdmissionClassification {
         configuration_fresh,
         temporal_admission,
-        session_features,
     } = match classified.await? {
         RegisteredSchemaAdmission::Admissible(classification) => classification,
         RegisteredSchemaAdmission::SessionAuthorityRefused(refused) => {
             return Ok(RegisteredSchemaAttachmentV1::SessionsRefused(refused));
         }
     };
+    let install_session_features =
+        hosts_session_features(&database.registered_binding().shard_id.scope)
+            || configuration_fresh.is_some();
     if let Some(refused) = Box::pin(profile_configuration_refusal(
         database,
         configuration_fresh.is_some(),
@@ -1431,27 +1404,12 @@ pub(crate) async fn ensure_attached_registered_schema(
         },
         configuration_fresh.as_ref(),
         temporal_admission,
-        session_features,
+        install_session_features,
         force_exhaustive,
         "commit attached registered global schema",
         "roll back attached registered global schema",
     ));
-    let mut refused_authority = committed.await?;
-    let recovers_published_workflow_shape = session_features.upgrades_published_workflow_shape();
-    // The verdict that no read-only query predicts belongs to admission, so a
-    // schema that refuses the move is refused here instead of after a store has
-    // been served as recovering. The later steps cannot refuse what
-    // classification proved, and they run in background convergence.
-    if recovers_published_workflow_shape && refused_authority.is_none() {
-        schema_install_checkpoint(cancellation, OPERATION)?;
-        let rehearsal = database.begin_bulk_write_transaction(OPERATION).await?;
-        let rehearsed = rehearse_published_artifact_ceiling_upgrade(&rehearsal).await;
-        rehearsal
-            .rollback()
-            .await
-            .map_err(|error| global_db_operation_error(OPERATION, error))?;
-        refused_authority = rehearsed?;
-    }
+    let refused_authority = committed.await?;
     // Mirror initialization's independently durable index builds: each
     // historical-data index commits on its own so an interrupted later build
     // never rolls back an earlier completed one.
@@ -1481,7 +1439,6 @@ pub(crate) async fn ensure_attached_registered_schema(
         None => RegisteredSchemaAttachmentV1::Admitted(RegisteredSchemaConvergence {
             force_exhaustive,
             is_fresh: configuration_fresh.is_some(),
-            recovers_published_workflow_shape,
         }),
     })
 }
@@ -1492,10 +1449,7 @@ pub(crate) async fn ensure_attached_registered_schema(
 /// store keeps exactly its prior schema. The post-commit index builds and the
 /// composed authority-schema validation are left to the store's own attach:
 /// an older admissible store would otherwise build its historical indexes
-/// only to discard them. The published workflow upgrade is left to convergence
-/// for the same reason: classification proved its rows and dependents without
-/// a write, and only its catalog-only rename runs here, so a census never
-/// copies a payload.
+/// only to discard them.
 #[tracing::instrument(name = "global_db.schema.persist.census", level = "trace", skip_all)]
 pub(crate) async fn attached_registered_schema_reset_refusal(
     database: &Database,
@@ -1512,7 +1466,6 @@ pub(crate) async fn attached_registered_schema_reset_refusal(
     let RegisteredSchemaAdmissionClassification {
         configuration_fresh,
         temporal_admission,
-        session_features,
     } = match classify_registered_schema_admission(
         &read_connection,
         &database.registered_binding().shard_id.scope,
@@ -1543,7 +1496,9 @@ pub(crate) async fn attached_registered_schema_reset_refusal(
         Box<dyn Future<Output = tracedecay_domain::errors::Result<bool>> + Send + '_>,
     > = Box::pin(authority_invariant_triggers_intact(&read_connection));
     let force_exhaustive = !triggers_intact.await?;
-    let upgrades_workflow = session_features.upgrades_published_workflow_shape();
+    let install_session_features =
+        hosts_session_features(&database.registered_binding().shard_id.scope)
+            || configuration_fresh.is_some();
     let transaction = database.begin_bulk_write_transaction(OPERATION).await?;
     let staged: Pin<
         Box<
@@ -1555,15 +1510,10 @@ pub(crate) async fn attached_registered_schema_reset_refusal(
         &transaction,
         configuration_fresh.as_ref(),
         temporal_admission,
-        session_features,
+        install_session_features,
         force_exhaustive,
     ));
-    let admission = match staged.await {
-        Ok(None) if upgrades_workflow => {
-            rehearse_published_artifact_ceiling_upgrade(&transaction).await
-        }
-        staged => staged,
-    };
+    let admission = staged.await;
     transaction
         .rollback()
         .await
@@ -1614,519 +1564,6 @@ pub(crate) enum RegisteredSchemaAttachmentV1 {
     /// feature until it is reset. It is never converged: its reset deletes
     /// it.
     SessionsRefused(RefusedAuthorityV1),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WorkflowSchemaAdmission {
-    Create,
-    Complete,
-    /// The one published shape convergence steps forward, in one transaction
-    /// of its own. See [`workflow_artifact_ceiling_upgrade`].
-    UpgradePublishedArtifactCeiling,
-}
-
-async fn inspect_workflow_schema_for_admission(
-    conn: &impl QueryExecutor,
-) -> tracedecay_domain::errors::Result<Result<WorkflowSchemaAdmission, RefusedAuthorityV1>> {
-    let mut rows = conn
-        .query(
-            "SELECT type, name, sql FROM sqlite_master
-             WHERE name NOT LIKE 'sqlite_%'
-               AND name NOT LIKE 'td_runtime_%'
-             ORDER BY type, name",
-            (),
-        )
-        .await
-        .map_err(|error| global_db_operation_error("inspect workflow schema tables", error))?;
-    let mut tables = Vec::new();
-    while let Some(row) = rows
-        .next()
-        .await
-        .map_err(|error| global_db_operation_error("read workflow schema tables", error))?
-    {
-        tables.push((
-            row.get::<String>(0).map_err(|error| {
-                global_db_operation_error("decode workflow schema object type", error)
-            })?,
-            row.get::<String>(1).map_err(|error| {
-                global_db_operation_error("decode workflow schema object name", error)
-            })?,
-            row.get::<Option<String>>(2).map_err(|error| {
-                global_db_operation_error("decode workflow schema object SQL", error)
-            })?,
-        ));
-    }
-    if tables.is_empty() {
-        return Ok(Ok(WorkflowSchemaAdmission::Create));
-    }
-
-    let actual_workflow_tables = tables
-        .iter()
-        .filter(|(object_type, name, _)| {
-            object_type == "table"
-                && WORKFLOW_TABLE_CONTRACTS_V1
-                    .iter()
-                    .any(|contract| contract.name == name.as_str())
-        })
-        .map(|(_, name, sql)| (name.as_str(), sql.as_deref()))
-        .collect::<Vec<_>>();
-    let expected_workflow_tables = WORKFLOW_TABLE_CONTRACTS_V1
-        .iter()
-        .map(|contract| (contract.name, Some(contract.sql)))
-        .collect::<Vec<_>>();
-    if actual_workflow_tables != expected_workflow_tables {
-        match classify_published_artifact_ceiling(conn, &actual_workflow_tables).await? {
-            PublishedArtifactCeilingShape::Upgradable => {
-                return Ok(Ok(WorkflowSchemaAdmission::UpgradePublishedArtifactCeiling));
-            }
-            PublishedArtifactCeilingShape::Refused(reason) => {
-                return Ok(Err(workflow_schema_refusal(reason)));
-            }
-            PublishedArtifactCeilingShape::Other => {}
-        }
-        let identity = if actual_workflow_tables
-            .iter()
-            .any(|(name, _)| *name == "workflow_schema")
-        {
-            Some(recorded_workflow_identity(conn).await?)
-        } else {
-            None
-        };
-        return Ok(Err(workflow_schema_refusal(workflow_table_drift_reason(
-            &actual_workflow_tables,
-            identity,
-        ))));
-    }
-
-    let mut schema = conn
-        .query(
-            "SELECT singleton, schema_version, definition_digest FROM workflow_schema
-             ORDER BY singleton",
-            (),
-        )
-        .await
-        .map_err(|error| global_db_operation_error("inspect workflow schema identity", error))?;
-    let Some(identity) = schema
-        .next()
-        .await
-        .map_err(|error| global_db_operation_error("read workflow schema identity", error))?
-    else {
-        return Ok(Err(workflow_schema_refusal(
-            "workflow schema identity is missing",
-        )));
-    };
-    let singleton = identity
-        .get::<i64>(0)
-        .map_err(|error| global_db_operation_error("decode workflow schema singleton", error))?;
-    let schema_version = identity
-        .get::<i64>(1)
-        .map_err(|error| global_db_operation_error("decode workflow schema version", error))?;
-    let definition_digest = identity
-        .get::<String>(2)
-        .map_err(|error| global_db_operation_error("decode workflow schema digest", error))?;
-    let extra_identity = schema
-        .next()
-        .await
-        .map_err(|error| global_db_operation_error("read workflow schema identity", error))?
-        .is_some();
-    if singleton != 1
-        || schema_version != WORKFLOW_SCHEMA_VERSION_V1
-        || definition_digest != WORKFLOW_SCHEMA_DEFINITION_DIGEST_V1
-        || extra_identity
-    {
-        return Ok(Err(workflow_schema_refusal(
-            workflow_identity_drift_reason(
-                singleton,
-                schema_version,
-                &definition_digest,
-                extra_identity,
-            ),
-        )));
-    }
-
-    for table in WORKFLOW_TABLE_CONTRACTS_V1 {
-        let mut columns = conn
-            .query(&format!("PRAGMA table_info({})", table.name), ())
-            .await
-            .map_err(|error| global_db_operation_error("inspect workflow table columns", error))?;
-        let mut actual_columns = Vec::new();
-        while let Some(row) = columns
-            .next()
-            .await
-            .map_err(|error| global_db_operation_error("read workflow table columns", error))?
-        {
-            actual_columns.push((
-                row.get::<String>(1).map_err(|error| {
-                    global_db_operation_error("decode workflow column name", error)
-                })?,
-                row.get::<String>(2).map_err(|error| {
-                    global_db_operation_error("decode workflow column type", error)
-                })?,
-                row.get::<i64>(3).map_err(|error| {
-                    global_db_operation_error("decode workflow column nullability", error)
-                })?,
-                row.get::<i64>(5).map_err(|error| {
-                    global_db_operation_error("decode workflow column key", error)
-                })?,
-            ));
-        }
-        let exact = actual_columns.len() == table.columns.len()
-            && actual_columns
-                .iter()
-                .zip(table.columns)
-                .all(|(actual, expected)| {
-                    actual.0 == expected.name
-                        && actual.1 == expected.sql_type
-                        && actual.2 == expected.not_null
-                        && actual.3 == expected.primary_key
-                });
-        if !exact {
-            return Ok(Err(workflow_schema_refusal(workflow_column_drift_reason(
-                table,
-                &actual_columns,
-            ))));
-        }
-    }
-
-    Ok(Ok(WorkflowSchemaAdmission::Complete))
-}
-
-/// The Work product journal tables, in drop order: the chunks before their
-/// checkpoint headers, the derived tables before the journal they cache.
-const WORK_PRODUCT_JOURNAL_TABLES: [&str; 5] = [
-    "work_product_graph_checkpoint_chunks_v1",
-    "work_product_graph_checkpoints_v1",
-    "work_product_journal_invalidations_v1",
-    "work_product_graph_versions_v1",
-    "work_product_events_v1",
-];
-
-/// The tables whose shape gained the scope-set `selection_key`.
-const WORK_PRODUCT_SELECTION_KEYED_TABLES: [&str; 4] = [
-    "work_product_events_v1",
-    "work_product_graph_versions_v1",
-    "work_product_graph_checkpoints_v1",
-    "work_product_graph_checkpoint_chunks_v1",
-];
-
-/// The Work product journal keys every version line by the scope set an event
-/// was admitted under. An earlier release installed the journal without that
-/// key into EVERY registered store, the profile authority included, although
-/// only a project's session store ever hosts Work. `CREATE TABLE IF NOT
-/// EXISTS` would leave such a table untouched, so its earlier shape is settled
-/// here, before the current shape is installed.
-///
-/// An earlier journal that holds no row at all records no Work: there is
-/// nothing to read under a key it never had and nothing a reset would recover,
-/// so its tables are replaced by the current shape and the rest of the store
-/// keeps serving. Refusing it would reset a whole profile authority, its
-/// project registry included, for tables that were never written. An earlier
-/// journal that holds any row is the typed reset, left exactly as found:
-/// those events were never admitted under a scope set and no shim converts
-/// them.
-async fn replace_empty_work_product_journal_predating_selection_lines(
-    conn: &impl Executor,
-) -> tracedecay_domain::errors::Result<()> {
-    const AUTHORITY: &str = "work_product_graph_journal";
-    let mut predates_selection_lines = false;
-    for table in WORK_PRODUCT_SELECTION_KEYED_TABLES {
-        let mut columns = conn
-            .query(
-                &format!("SELECT name FROM pragma_table_info('{table}')"),
-                (),
-            )
-            .await
-            .map_err(|error| {
-                global_db_operation_error("inspect Work product journal shape", error)
-            })?;
-        let mut has_selection_key = false;
-        let mut column_count = 0_usize;
-        while let Some(row) = columns
-            .next()
-            .await
-            .map_err(|error| global_db_operation_error("read Work product journal shape", error))?
-        {
-            column_count += 1;
-            let column = row.get::<String>(0).map_err(|error| {
-                global_db_operation_error("decode Work product journal column", error)
-            })?;
-            has_selection_key |= column == "selection_key";
-        }
-        // An absent table is a store this install creates fresh.
-        predates_selection_lines |= column_count > 0 && !has_selection_key;
-    }
-    if !predates_selection_lines {
-        return Ok(());
-    }
-    for table in WORK_PRODUCT_JOURNAL_TABLES {
-        let mut rows = conn
-            .query(
-                &format!(
-                    "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = '{table}'
-                     AND EXISTS (SELECT 1 FROM {table})"
-                ),
-                (),
-            )
-            .await
-            .map_err(|error| {
-                global_db_operation_error("inspect Work product journal rows", error)
-            })?;
-        if rows
-            .next()
-            .await
-            .map_err(|error| global_db_operation_error("read Work product journal rows", error))?
-            .is_some()
-        {
-            return Err(tracedecay_domain::errors::TraceDecayError::reset_required(
-                AUTHORITY,
-                "the Work product journal predates per-selection version lines and holds Work \
-                 that cannot be read; reset this store so Work events are journaled under their \
-                 authorized scope sets",
-            ));
-        }
-    }
-    // Dropping a table drops its triggers, so the current shape installs whole.
-    for table in WORK_PRODUCT_JOURNAL_TABLES {
-        conn.execute_batch(&format!("DROP TABLE IF EXISTS {table}"))
-            .await
-            .map_err(|error| {
-                global_db_operation_error("replace empty earlier Work product journal", error)
-            })?;
-    }
-    Ok(())
-}
-
-fn workflow_schema_refusal(reason: impl Into<Cow<'static, str>>) -> RefusedAuthorityV1 {
-    RefusedAuthorityV1::Shape {
-        authority: "workflow",
-        reason: reason.into(),
-    }
-}
-
-/// Most object names one workflow refusal lists. The contract has a fixed,
-/// small table set, so the cap only bounds the message if that set grows.
-const WORKFLOW_REFUSAL_NAME_LIMIT: usize = 8;
-
-fn bounded_name_list(names: &[&str]) -> String {
-    let shown = names
-        .iter()
-        .take(WORKFLOW_REFUSAL_NAME_LIMIT)
-        .map(|name| format!("`{name}`"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    match names.len().checked_sub(WORKFLOW_REFUSAL_NAME_LIMIT) {
-        Some(rest) if rest > 0 => format!("{shown} and {rest} more"),
-        _ => shown,
-    }
-}
-
-/// A digest echoes only in the exact form this binary writes; any other
-/// stored text is reported as unrecognized rather than copied out.
-fn workflow_digest_label(digest: &str) -> String {
-    let hex = digest.strip_prefix("sha256:");
-    if hex.is_some_and(|hex| {
-        hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    }) {
-        digest.to_owned()
-    } else {
-        "an unrecognized digest".to_owned()
-    }
-}
-
-fn required_workflow_identity() -> String {
-    format!(
-        "this binary requires version {WORKFLOW_SCHEMA_VERSION_V1} with digest \
-         {WORKFLOW_SCHEMA_DEFINITION_DIGEST_V1}"
-    )
-}
-
-/// The identity a store with drifted workflow tables records, read only to
-/// make the refusal actionable: comparing it with the required digest tells
-/// a store written by another release from a damaged one.
-///
-/// A drifted `workflow_schema` may not even answer this query, which is more
-/// drift to report. A database that cannot be read right now says nothing about
-/// the store, so that stays a typed failure rather than a reset reason.
-async fn recorded_workflow_identity(
-    conn: &impl QueryExecutor,
-) -> tracedecay_domain::errors::Result<String> {
-    match read_recorded_workflow_identity(conn).await {
-        Ok(Some(identity)) if identity.extra => Ok(format!(
-            "the store records several identity rows, the first version {} with {}",
-            identity.version,
-            workflow_digest_label(&identity.digest)
-        )),
-        Ok(Some(identity)) => Ok(format!(
-            "the store records version {} with {}",
-            identity.version,
-            workflow_digest_label(&identity.digest)
-        )),
-        Ok(None) => Ok("the store records no workflow identity".to_owned()),
-        Err(error) if error.is_transient_read_failure() => Err(global_db_operation_error(
-            "read recorded workflow identity",
-            error,
-        )),
-        Err(_) => Ok("the store's recorded workflow identity is unreadable".to_owned()),
-    }
-}
-
-struct RecordedWorkflowIdentity {
-    singleton: i64,
-    version: i64,
-    digest: String,
-    extra: bool,
-}
-
-async fn read_recorded_workflow_identity(
-    conn: &impl QueryExecutor,
-) -> engine::Result<Option<RecordedWorkflowIdentity>> {
-    let mut rows = conn
-        .query(
-            "SELECT singleton, schema_version, definition_digest FROM workflow_schema
-             ORDER BY singleton LIMIT 2",
-            (),
-        )
-        .await?;
-    let Some(first) = rows.next().await? else {
-        return Ok(None);
-    };
-    let singleton = first.get::<i64>(0)?;
-    let version = first.get::<i64>(1)?;
-    let digest = first.get::<String>(2)?;
-    let extra = rows.next().await?.is_some();
-    Ok(Some(RecordedWorkflowIdentity {
-        singleton,
-        version,
-        digest,
-        extra,
-    }))
-}
-
-fn workflow_table_drift_reason(
-    actual: &[(&str, Option<&str>)],
-    identity: Option<String>,
-) -> String {
-    let missing = WORKFLOW_TABLE_CONTRACTS_V1
-        .iter()
-        .filter(|contract| !actual.iter().any(|(name, _)| *name == contract.name))
-        .map(|contract| contract.name)
-        .collect::<Vec<_>>();
-    let altered = WORKFLOW_TABLE_CONTRACTS_V1
-        .iter()
-        .filter(|contract| {
-            actual
-                .iter()
-                .any(|(name, sql)| *name == contract.name && *sql != Some(contract.sql))
-        })
-        .map(|contract| contract.name)
-        .collect::<Vec<_>>();
-    if actual.is_empty() {
-        return format!(
-            "workflow tables are absent from a store that holds other tables: all {} \
-             contract tables ({}) are missing",
-            missing.len(),
-            bounded_name_list(&missing),
-        );
-    }
-    let mut parts = Vec::new();
-    if !missing.is_empty() {
-        parts.push(format!(
-            "missing {} ({})",
-            missing.len(),
-            bounded_name_list(&missing)
-        ));
-    }
-    if !altered.is_empty() {
-        parts.push(format!(
-            "definition differs from the final contract for {} ({})",
-            altered.len(),
-            bounded_name_list(&altered)
-        ));
-    }
-    if parts.is_empty() {
-        parts.push("table set differs from the final contract".to_owned());
-    }
-    let mut reason = format!("workflow tables are not exact: {}", parts.join("; "));
-    if let Some(identity) = identity {
-        reason.push_str(&format!("; {identity}; {}", required_workflow_identity()));
-    }
-    reason
-}
-
-fn workflow_identity_drift_reason(
-    singleton: i64,
-    schema_version: i64,
-    definition_digest: &str,
-    extra_identity: bool,
-) -> String {
-    let mut parts = Vec::new();
-    if singleton != 1 {
-        parts.push(format!("identity row key is {singleton}, not 1"));
-    }
-    if schema_version != WORKFLOW_SCHEMA_VERSION_V1 {
-        parts.push(format!(
-            "version is {schema_version}, not {WORKFLOW_SCHEMA_VERSION_V1}"
-        ));
-    }
-    if definition_digest != WORKFLOW_SCHEMA_DEFINITION_DIGEST_V1 {
-        parts.push(format!(
-            "digest is {}, not {WORKFLOW_SCHEMA_DEFINITION_DIGEST_V1}",
-            workflow_digest_label(definition_digest)
-        ));
-    }
-    if extra_identity {
-        parts.push("more than one identity row is recorded".to_owned());
-    }
-    format!(
-        "workflow schema identity does not match the final contract: {}",
-        parts.join("; ")
-    )
-}
-
-fn workflow_column_drift_reason(
-    table: &WorkflowTableContractV1,
-    actual: &[(String, String, i64, i64)],
-) -> String {
-    let detail = if actual.len() != table.columns.len() {
-        format!(
-            "{} columns are stored, {} are required",
-            actual.len(),
-            table.columns.len()
-        )
-    } else {
-        actual
-            .iter()
-            .zip(table.columns)
-            .enumerate()
-            .find_map(|(index, (actual, expected))| {
-                let mut differs = Vec::new();
-                if actual.0 != expected.name {
-                    differs.push("name");
-                }
-                if actual.1 != expected.sql_type {
-                    differs.push("type");
-                }
-                if actual.2 != expected.not_null {
-                    differs.push("not-null flag");
-                }
-                if actual.3 != expected.primary_key {
-                    differs.push("primary-key position");
-                }
-                (!differs.is_empty()).then(|| {
-                    format!(
-                        "column {} (required `{}`) differs in {}",
-                        index + 1,
-                        expected.name,
-                        differs.join(", ")
-                    )
-                })
-            })
-            .unwrap_or_else(|| "column set differs".to_owned())
-    };
-    format!(
-        "workflow table columns do not match the final contract: `{}`: {detail}",
-        table.name
-    )
 }
 
 /// Wall-clock budget for one diagnostic run of the exhaustive authority audit.
@@ -2233,17 +1670,11 @@ pub async fn audit_observation_authority(
 mod tests {
     use tempfile::TempDir;
     use tracedecay_lcm::LCM_SCHEMA_VERSION;
-    use tracedecay_rusqlite_runtime::workflow::{
-        WORKFLOW_SCHEMA_DEFINITION_DIGEST_V1, WORKFLOW_TABLE_CONTRACTS_V1,
-    };
     use tracedecay_sessions::runtime::git_correlation::GIT_CORRELATION_SCHEMA_VERSION;
 
-    use super::WORKFLOW_REFUSAL_NAME_LIMIT;
     use crate::tests::harness::open_registered_test_database_fixture;
     use tracedecay_runtime_core::db::TestDatabaseRuntimeScope;
-    use tracedecay_runtime_core::db::engine::{
-        IntoParams, QueryExecutor, Rows, TestConnection, params,
-    };
+    use tracedecay_runtime_core::db::engine::{QueryExecutor, TestConnection, params};
 
     async fn install_registered_schema(database_path: &std::path::Path) {
         drop(
@@ -2270,181 +1701,11 @@ mod tests {
         }
     }
 
-    /// The Work product journal tables a released binary installed into every
-    /// registered store, before version lines were keyed by scope set.
-    const WORK_PRODUCT_JOURNAL_BEFORE_SELECTION_LINES: &str = "
-        DROP TABLE work_product_events_v1;
-        DROP TABLE work_product_graph_versions_v1;
-        DROP TABLE work_product_graph_checkpoints_v1;
-        DROP TABLE work_product_graph_checkpoint_chunks_v1;
-        DROP TABLE work_product_journal_invalidations_v1;
-        CREATE TABLE work_product_events_v1 (
-            owner_brain_id TEXT NOT NULL,
-            owner_profile_id TEXT NOT NULL,
-            sequence INTEGER NOT NULL CHECK (sequence > 0),
-            event_id TEXT NOT NULL,
-            command_id TEXT NOT NULL,
-            canonical_input_digest TEXT NOT NULL,
-            expected_graph_version INTEGER
-                CHECK (expected_graph_version IS NULL OR expected_graph_version > 0),
-            result_graph_version INTEGER NOT NULL CHECK (result_graph_version > 0),
-            occurred_at INTEGER NOT NULL,
-            event_payload TEXT NOT NULL,
-            PRIMARY KEY (owner_brain_id, owner_profile_id, sequence),
-            UNIQUE (owner_brain_id, owner_profile_id, event_id),
-            UNIQUE (owner_brain_id, owner_profile_id, command_id),
-            UNIQUE (owner_brain_id, owner_profile_id, result_graph_version)
-        ) STRICT;
-        CREATE TABLE work_product_graph_versions_v1 (
-            owner_brain_id TEXT NOT NULL,
-            owner_profile_id TEXT NOT NULL,
-            graph_version INTEGER NOT NULL CHECK (graph_version > 0),
-            event_sequence INTEGER NOT NULL CHECK (event_sequence > 0),
-            valid_at INTEGER NOT NULL,
-            observed_at INTEGER NOT NULL CHECK (observed_at >= valid_at),
-            source_watermark TEXT NOT NULL,
-            recovered_graph_digest TEXT NOT NULL,
-            PRIMARY KEY (owner_brain_id, owner_profile_id, graph_version),
-            UNIQUE (owner_brain_id, owner_profile_id, event_sequence)
-        ) STRICT;
-        CREATE TABLE work_product_graph_checkpoints_v1 (
-            owner_brain_id TEXT NOT NULL,
-            owner_profile_id TEXT NOT NULL,
-            event_sequence INTEGER NOT NULL CHECK (event_sequence > 0),
-            graph_version INTEGER NOT NULL CHECK (graph_version > 0),
-            recovered_graph_digest TEXT NOT NULL,
-            payload_bytes INTEGER NOT NULL CHECK (payload_bytes > 0),
-            chunk_count INTEGER NOT NULL CHECK (chunk_count > 0),
-            PRIMARY KEY (owner_brain_id, owner_profile_id, event_sequence)
-        ) STRICT;
-        CREATE TABLE work_product_graph_checkpoint_chunks_v1 (
-            owner_brain_id TEXT NOT NULL,
-            owner_profile_id TEXT NOT NULL,
-            event_sequence INTEGER NOT NULL CHECK (event_sequence > 0),
-            chunk_index INTEGER NOT NULL CHECK (chunk_index >= 0),
-            chunk_payload BLOB NOT NULL CHECK (length(chunk_payload) BETWEEN 1 AND 1048576),
-            PRIMARY KEY (owner_brain_id, owner_profile_id, event_sequence, chunk_index)
-        ) STRICT;
-        CREATE TABLE work_product_journal_invalidations_v1 (
-            owner_brain_id TEXT NOT NULL,
-            owner_profile_id TEXT NOT NULL,
-            from_sequence INTEGER NOT NULL CHECK (from_sequence > 0),
-            PRIMARY KEY (owner_brain_id, owner_profile_id)
-        ) STRICT;";
-
-    fn work_product_journal_columns(path: &std::path::Path) -> Vec<String> {
-        let connection = rusqlite::Connection::open(path).unwrap();
-        let mut statement = connection
-            .prepare("SELECT name FROM pragma_table_info('work_product_events_v1')")
-            .unwrap();
-        statement
-            .query_map([], |row| row.get(0))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap()
-    }
-
-    /// Every registered store received the Work product tables, including the
-    /// profile authority, which never hosts Work. An upgrade that finds those
-    /// tables in their earlier shape but holding no Work at all has nothing to
-    /// read and nothing to lose, so it must not cost the operator their
-    /// project registry: the empty tables are replaced by the current shape
-    /// and every other record of the store keeps serving.
-    #[tokio::test]
-    async fn an_empty_work_product_journal_predating_selection_lines_keeps_the_profile() {
-        let directory = TempDir::new().unwrap();
-        let project_root = directory.path().join("project");
-        std::fs::create_dir_all(&project_root).unwrap();
-        let path = directory.path().join("global.db");
-        let (lease, owner) =
-            open_registered_test_database_fixture(&path, TestDatabaseRuntimeScope::Profile)
-                .await
-                .unwrap();
-        lease
-            .upsert_code_project(
-                "project.registered",
-                &project_root,
-                None,
-                None,
-                Some("main"),
-            )
-            .await
-            .unwrap();
-        drop((lease, owner));
-        rusqlite::Connection::open(&path)
-            .unwrap()
-            .execute_batch(WORK_PRODUCT_JOURNAL_BEFORE_SELECTION_LINES)
-            .unwrap();
-        assert!(!work_product_journal_columns(&path).contains(&"selection_key".to_owned()));
-
-        let (lease, owner) =
-            open_registered_test_database_fixture(&path, TestDatabaseRuntimeScope::Profile)
-                .await
-                .unwrap_or_else(|error| {
-                    panic!("an empty earlier Work journal must not refuse the profile: {error}")
-                });
-        assert!(owner.reset_required().is_none());
-        let projects: Vec<String> = lease
-            .list_code_projects(10)
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|project| project.project_id)
-            .collect();
-        drop((lease, owner));
-        assert_eq!(projects, vec!["project.registered".to_owned()]);
-        assert!(
-            work_product_journal_columns(&path).contains(&"selection_key".to_owned()),
-            "the empty earlier journal must be replaced by the current shape"
-        );
-    }
-
-    /// A store whose earlier-shape Work product journal holds Work cannot be
-    /// read under scope-set version lines and is never converted: it is the
-    /// typed reset, and the refused rows stay exactly as found.
-    #[tokio::test]
-    async fn a_populated_work_product_journal_predating_selection_lines_is_a_reset() {
-        let directory = TempDir::new().unwrap();
-        let path = directory.path().join("user-sessions.db");
-        install_registered_schema(&path).await;
-        let connection = rusqlite::Connection::open(&path).unwrap();
-        connection
-            .execute_batch(WORK_PRODUCT_JOURNAL_BEFORE_SELECTION_LINES)
-            .unwrap();
-        connection
-            .execute_batch(
-                "INSERT INTO work_product_events_v1 VALUES (
-                    'brain.earlier', 'profile.earlier', 1, 'event.earlier', 'command.earlier',
-                    'sha256:earlier', NULL, 1, 10, '{}'
-                 );",
-            )
-            .unwrap();
-        drop(connection);
-
-        let error = registered_admission_error(&path).await;
-        let (authority, reason) = error.reset_required_context().unwrap_or_else(|| {
-            panic!("a populated earlier journal must be a typed reset: {error}")
-        });
-        assert_eq!(authority, "work_product_graph_journal");
-        assert!(
-            reason.contains("predates per-selection version lines"),
-            "{reason}"
-        );
-        let retained: i64 = rusqlite::Connection::open(&path)
-            .unwrap()
-            .query_row("SELECT COUNT(*) FROM work_product_events_v1", [], |row| {
-                row.get(0)
-            })
-            .unwrap();
-        assert_eq!(retained, 1, "a refused journal is left exactly as found");
-        assert!(!work_product_journal_columns(&path).contains(&"selection_key".to_owned()));
-    }
-
     /// Every registered store a released binary wrote carries the same
     /// session-feature markers, `global.db` included. A session store with an
-    /// older LCM, git correlation, or workflow schema is refused for its
-    /// sessions, while the profile authority, which holds no session rows,
-    /// keeps serving its registry and leaves those markers exactly as found.
+    /// older LCM or git correlation schema is refused for its sessions, while
+    /// the profile authority, which holds no session rows, keeps serving its
+    /// registry and leaves those markers exactly as found.
     #[tokio::test]
     async fn released_session_feature_markers_refuse_session_stores_but_not_the_profile_authority()
     {
@@ -2453,9 +1714,7 @@ mod tests {
         let age_session_features = format!(
             "UPDATE tracedecay_schema_version SET version = {PREVIOUS_LCM} WHERE component = 'lcm';
              UPDATE tracedecay_schema_version SET version = {PREVIOUS_GIT_CORRELATION}
-             WHERE component = 'git_correlation';
-             UPDATE workflow_schema SET definition_digest =
-                'sha256:0000000000000000000000000000000000000000000000000000000000000000';"
+             WHERE component = 'git_correlation';"
         );
         let directory = TempDir::new().unwrap();
         let project_root = directory.path().join("project");
@@ -2507,26 +1766,21 @@ mod tests {
                 .map(|project| project.project_id)
                 .collect();
             drop((lease, owner));
-            let markers: (i64, i64, String) = rusqlite::Connection::open(&path)
+            let markers: (i64, i64) = rusqlite::Connection::open(&path)
                 .unwrap()
                 .query_row(
                     "SELECT
                         (SELECT version FROM tracedecay_schema_version WHERE component = 'lcm'),
                         (SELECT version FROM tracedecay_schema_version
-                         WHERE component = 'git_correlation'),
-                        (SELECT definition_digest FROM workflow_schema)",
+                         WHERE component = 'git_correlation')",
                     [],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .unwrap();
             verdicts.push((file, refusal, projects, markers));
         }
 
-        let aged_markers = (
-            PREVIOUS_LCM,
-            PREVIOUS_GIT_CORRELATION,
-            "sha256:0000000000000000000000000000000000000000000000000000000000000000".to_owned(),
-        );
+        let aged_markers = (PREVIOUS_LCM, PREVIOUS_GIT_CORRELATION);
         assert_eq!(
             verdicts,
             vec![
@@ -2534,7 +1788,7 @@ mod tests {
                     "global.db",
                     None,
                     vec!["project.registered".to_owned()],
-                    aged_markers.clone(),
+                    aged_markers,
                 ),
                 (
                     "user-sessions.db",
@@ -2994,265 +2248,6 @@ mod tests {
             rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(),
             2,
             "admission must restore every dropped guard trigger"
-        );
-    }
-
-    /// A digest the workflow schema carried in a published release.
-    const BETA_92_WORKFLOW_DIGEST: &str =
-        "sha256:a292df6bc47e763f0d20bdb44a4032c0b1d7ac8e4cb83173b66ae7d1ff0d03be";
-
-    /// A ceiling no release ever shipped, under the published identity.
-    const FOREIGN_ARTIFACT_PAYLOADS_SQL: &str = "CREATE TABLE workflow_artifact_payloads (
-    payload_digest TEXT NOT NULL PRIMARY KEY,
-    byte_length INTEGER NOT NULL CHECK (
-        byte_length = length(payload) AND byte_length <= 8388608
-    ),
-    payload BLOB NOT NULL
-) STRICT";
-
-    /// Admit a fresh session store, run `shape` against it, and return the
-    /// workflow refusal the next admission reports.
-    async fn workflow_refusal_after(shape: &str) -> (std::path::PathBuf, TempDir, String) {
-        let directory = TempDir::new().unwrap();
-        let database_path = directory.path().join("sessions.db");
-        install_registered_schema(&database_path).await;
-        rusqlite::Connection::open(&database_path)
-            .unwrap()
-            .execute_batch(shape)
-            .expect("shape the stored workflow schema");
-        let (lease, owner) = open_registered_test_database_fixture(
-            &database_path,
-            TestDatabaseRuntimeScope::ProfileSessions,
-        )
-        .await
-        .expect("a refused workflow schema must not stop the store's other authorities");
-        let refusal = owner
-            .reset_required()
-            .expect("drifted workflow schema must refuse session features");
-        drop((lease, owner));
-        let Some(("workflow", reason)) = refusal.reset_required_context() else {
-            panic!("workflow drift refused with the wrong typed state: {refusal}");
-        };
-        let reason = reason.to_owned();
-        (database_path, directory, reason)
-    }
-
-    /// A payload table that resembles the published one but is not it stays
-    /// refused, and the refusal names the drifted table and both identities so
-    /// an operator can tell it from damage.
-    #[tokio::test]
-    async fn altered_artifact_table_refusal_names_the_table_and_both_identities() {
-        let shape = format!(
-            "DROP TABLE workflow_artifact_payloads;
-             {FOREIGN_ARTIFACT_PAYLOADS_SQL};
-             UPDATE workflow_schema SET definition_digest = '{BETA_92_WORKFLOW_DIGEST}';"
-        );
-        let (database_path, _directory, reason) = workflow_refusal_after(&shape).await;
-
-        assert!(
-            reason.contains(
-                "definition differs from the final contract for 1 (`workflow_artifact_payloads`)"
-            ),
-            "{reason}"
-        );
-        assert!(!reason.contains("missing"), "{reason}");
-        assert!(
-            reason.contains(&format!(
-                "the store records version 1 with {BETA_92_WORKFLOW_DIGEST}"
-            )),
-            "{reason}"
-        );
-        assert!(
-            reason.contains(&format!(
-                "this binary requires version 1 with digest {WORKFLOW_SCHEMA_DEFINITION_DIGEST_V1}"
-            )),
-            "{reason}"
-        );
-        assert!(
-            !reason.contains("CREATE TABLE") && !reason.contains("8388608"),
-            "stored schema SQL must not leak into the refusal: {reason}"
-        );
-        // Admission stays read-only: the refused table is left as found.
-        let stored: String = rusqlite::Connection::open(&database_path)
-            .unwrap()
-            .query_row(
-                "SELECT sql FROM sqlite_master WHERE name = 'workflow_artifact_payloads'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(stored, FOREIGN_ARTIFACT_PAYLOADS_SQL);
-    }
-
-    /// `workflow_schema` that cannot answer the identity query is one more
-    /// drifted object to report, not a reason to fail the open.
-    #[tokio::test]
-    async fn undecodable_recorded_identity_is_reported_as_unreadable() {
-        let (_database_path, _directory, reason) = workflow_refusal_after(
-            "DROP TABLE workflow_schema;
-             CREATE TABLE workflow_schema (singleton INTEGER PRIMARY KEY);",
-        )
-        .await;
-        assert!(
-            reason.contains("the store's recorded workflow identity is unreadable"),
-            "{reason}"
-        );
-    }
-
-    struct BusyConnection;
-
-    impl QueryExecutor for BusyConnection {
-        async fn query<P>(
-            &self,
-            _sql: &str,
-            _params: P,
-        ) -> tracedecay_runtime_core::db::engine::Result<Rows>
-        where
-            P: IntoParams,
-        {
-            Err(tracedecay_runtime_core::db::engine::Error::Busy)
-        }
-    }
-
-    /// A held database says nothing about the store, so it must not turn into
-    /// reset wording.
-    #[tokio::test]
-    async fn busy_identity_read_stays_a_typed_failure_instead_of_a_reset_reason() {
-        let error = super::recorded_workflow_identity(&BusyConnection)
-            .await
-            .expect_err("a held database is not an unreadable identity");
-        assert!(!error.is_store_reset_required(), "{error}");
-        assert!(
-            error
-                .to_string()
-                .contains("read recorded workflow identity"),
-            "{error}"
-        );
-    }
-
-    #[tokio::test]
-    async fn missing_workflow_table_is_named_without_blaming_present_tables() {
-        let (_database_path, _directory, reason) =
-            workflow_refusal_after("DROP TABLE workflow_handoffs;").await;
-
-        assert!(
-            reason.contains("workflow tables are not exact: missing 1 (`workflow_handoffs`)"),
-            "{reason}"
-        );
-        assert!(!reason.contains("definition differs"), "{reason}");
-        assert!(
-            reason.contains(&format!(
-                "the store records version 1 with {WORKFLOW_SCHEMA_DEFINITION_DIGEST_V1}"
-            )),
-            "{reason}"
-        );
-    }
-
-    #[tokio::test]
-    async fn store_without_any_workflow_table_reports_them_absent() {
-        let drops = WORKFLOW_TABLE_CONTRACTS_V1
-            .iter()
-            .map(|table| format!("DROP TABLE {};", table.name))
-            .collect::<String>();
-        let (_database_path, _directory, reason) = workflow_refusal_after(&drops).await;
-
-        assert!(
-            reason.contains("workflow tables are absent from a store that holds other tables"),
-            "{reason}"
-        );
-        assert!(
-            reason.contains(&format!(
-                "all {} contract tables",
-                WORKFLOW_TABLE_CONTRACTS_V1.len()
-            )),
-            "{reason}"
-        );
-        assert!(!reason.contains("the store records"), "{reason}");
-    }
-
-    #[tokio::test]
-    async fn workflow_identity_refusal_names_the_differing_fields_and_hides_foreign_text() {
-        // The stored table pins `schema_version = 1`, so a digest is the one
-        // identity field a store can disagree on while its tables stay exact.
-        let (_database_path, _directory, reason) = workflow_refusal_after(
-            "UPDATE workflow_schema SET definition_digest = 'operator secret token';",
-        )
-        .await;
-
-        assert!(
-            reason.contains("workflow schema identity does not match the final contract"),
-            "{reason}"
-        );
-        assert!(!reason.contains("version is"), "{reason}");
-        assert!(
-            reason.contains(&format!(
-                "digest is an unrecognized digest, not {WORKFLOW_SCHEMA_DEFINITION_DIGEST_V1}"
-            )),
-            "{reason}"
-        );
-        assert!(!reason.contains("operator secret token"), "{reason}");
-    }
-
-    #[test]
-    fn workflow_identity_refusal_reports_every_differing_field() {
-        let reason = super::workflow_identity_drift_reason(2, 3, BETA_92_WORKFLOW_DIGEST, true);
-        assert!(reason.contains("identity row key is 2, not 1"), "{reason}");
-        assert!(reason.contains("version is 3, not 1"), "{reason}");
-        assert!(
-            reason.contains(&format!(
-                "digest is {BETA_92_WORKFLOW_DIGEST}, not {WORKFLOW_SCHEMA_DEFINITION_DIGEST_V1}"
-            )),
-            "{reason}"
-        );
-        assert!(reason.contains("more than one identity row"), "{reason}");
-    }
-
-    #[test]
-    fn workflow_table_refusal_lists_a_bounded_number_of_names() {
-        let names = (0..WORKFLOW_REFUSAL_NAME_LIMIT + 3)
-            .map(|index| format!("t{index}"))
-            .collect::<Vec<_>>();
-        let names = names.iter().map(String::as_str).collect::<Vec<_>>();
-        let listed = super::bounded_name_list(&names);
-        assert!(listed.starts_with("`t0`, `t1`"), "{listed}");
-        assert!(listed.ends_with("and 3 more"), "{listed}");
-        assert_eq!(listed.matches('`').count(), WORKFLOW_REFUSAL_NAME_LIMIT * 2);
-    }
-
-    #[test]
-    fn workflow_column_refusal_names_the_required_column_and_attributes() {
-        let table = WORKFLOW_TABLE_CONTRACTS_V1
-            .iter()
-            .find(|table| table.name == "workflow_artifact_payloads")
-            .unwrap();
-        let mut columns = table
-            .columns
-            .iter()
-            .map(|column| {
-                (
-                    column.name.to_owned(),
-                    column.sql_type.to_owned(),
-                    column.not_null,
-                    column.primary_key,
-                )
-            })
-            .collect::<Vec<_>>();
-        columns[1].1 = "secret-type-text".to_owned();
-        columns[1].2 = 1 - columns[1].2;
-        let reason = super::workflow_column_drift_reason(table, &columns);
-        assert!(
-            reason.contains(
-                "`workflow_artifact_payloads`: column 2 (required `byte_length`) differs in type, not-null flag"
-            ),
-            "{reason}"
-        );
-        assert!(!reason.contains("secret-type-text"), "{reason}");
-
-        columns.pop();
-        let reason = super::workflow_column_drift_reason(table, &columns);
-        assert!(
-            reason.contains("2 columns are stored, 3 are required"),
-            "{reason}"
         );
     }
 }

@@ -42,13 +42,64 @@ use tracedecay_session_temporal_store::{
     RegisteredGlobalDbSessionTemporalExecution, SessionTemporalRegisteredDb,
 };
 
-mod task_session;
-pub use task_session::TaskSessionRetrievalOutcomeV1;
-
 /// The operation of retrievals that never hand a caller a continuation
-/// (automation context, Work evidence); user-facing operations name
+/// (automation context, internal context assembly); user-facing operations name
 /// themselves with [`SessionTemporalQuery::with_cursor_request`].
 const INTERNAL_SESSION_RETRIEVAL_OPERATION: &str = "session_retrieval";
+
+/// One admitted temporal execution: the sealed request the kernel runs and
+/// the cooperative cancellation control bound to the caller's deadline.
+pub(crate) struct AdmittedSessionTemporalExecution {
+    pub(crate) execution: AuthorizedTemporalExecutionRequest,
+    pub(crate) cancellation_control: ExecutionControl,
+}
+
+/// Typed admission refusal shared by every session retrieval entry point.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum SessionExecutionAdmissionFailure {
+    WrongScope,
+    Denied,
+    Unavailable,
+    BudgetExhausted {
+        stage: SessionRetrievalBudgetStageV1,
+    },
+    TimedOut,
+    Cancelled,
+}
+
+impl SessionExecutionAdmissionFailure {
+    pub(crate) fn into_outcome<T>(self) -> SessionRetrievalOutcome<T> {
+        match self {
+            Self::WrongScope => SessionRetrievalOutcome::WrongScope,
+            Self::Denied => SessionRetrievalOutcome::Denied,
+            Self::Unavailable => SessionRetrievalOutcome::Unavailable(
+                SessionRetrievalUnavailableCause::AuthorityAbsent,
+            ),
+            Self::BudgetExhausted { stage } => budget_exhausted(stage, None),
+            Self::TimedOut => SessionRetrievalOutcome::TimedOut,
+            Self::Cancelled => SessionRetrievalOutcome::Cancelled,
+        }
+    }
+}
+
+fn map_authorization_failure(error: SessionAuthorizationError) -> SessionExecutionAdmissionFailure {
+    match error {
+        SessionAuthorizationError::WrongScope
+        | SessionAuthorizationError::WrongTarget
+        | SessionAuthorizationError::WrongAccess
+        | SessionAuthorizationError::UnresolvedGitRoute
+        | SessionAuthorizationError::UnresolvedApplicationScope => {
+            SessionExecutionAdmissionFailure::WrongScope
+        }
+        SessionAuthorizationError::WrongContext | SessionAuthorizationError::Denied => {
+            SessionExecutionAdmissionFailure::Denied
+        }
+        SessionAuthorizationError::Unavailable
+        | SessionAuthorizationError::InvalidGrantId
+        | SessionAuthorizationError::InvalidProviderScope
+        | SessionAuthorizationError::ZeroRevision => SessionExecutionAdmissionFailure::Unavailable,
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionRetrievalConfiguration {
@@ -360,6 +411,124 @@ where
     D: SessionTemporalRegisteredDb + Sync,
     E: VersionedTokenEstimator + Sync,
 {
+    /// Authorizes one temporal retrieval and seals the exact snapshot, cursor
+    /// binding, budgets, and cancellation control the kernel executes.
+    #[tracing::instrument(name = "usecases.session.admit", level = "trace", skip_all)]
+    pub(crate) fn admit_execution(
+        &self,
+        context: &RequestContext,
+        binding: &SessionRequestBinding,
+        query: &SessionTemporalQuery,
+    ) -> Result<AdmittedSessionTemporalExecution, SessionExecutionAdmissionFailure> {
+        match application_request_interruption(context, binding.cancellation()) {
+            Some(crate::context::RequestInterruption::Cancelled) => {
+                return Err(SessionExecutionAdmissionFailure::Cancelled);
+            }
+            Some(crate::context::RequestInterruption::DeadlineExceeded) => {
+                return Err(SessionExecutionAdmissionFailure::TimedOut);
+            }
+            None => {}
+        }
+        let authorization = SessionScopeAuthorizationRequest::new(
+            context.actor().clone(),
+            binding.identity().clone(),
+            query.session_id.clone(),
+            query.provider.clone(),
+            query.temporal_mode,
+            query.grain,
+            SessionAccess::Hydrate,
+        )
+        .map(|request| request.with_retrieval_scope(query.retrieval_scope.clone()))
+        .map_err(|_| SessionExecutionAdmissionFailure::Unavailable)?;
+        let grant = self
+            .authorizer
+            .authorize(context, binding, &authorization)
+            .map_err(map_authorization_failure)?;
+        grant
+            .validate(context, binding, &authorization)
+            .map_err(map_authorization_failure)?;
+        if let Some(stage) = request_budget_refusal(binding, query) {
+            return Err(SessionExecutionAdmissionFailure::BudgetExhausted { stage });
+        }
+        if self.estimator.version() != query.context_budget.estimator_version {
+            return Err(SessionExecutionAdmissionFailure::BudgetExhausted {
+                stage: SessionRetrievalBudgetStageV1::EstimatorVersionMismatch,
+            });
+        }
+        match application_request_interruption(context, binding.cancellation()) {
+            Some(crate::context::RequestInterruption::Cancelled) => {
+                return Err(SessionExecutionAdmissionFailure::Cancelled);
+            }
+            Some(crate::context::RequestInterruption::DeadlineExceeded) => {
+                return Err(SessionExecutionAdmissionFailure::TimedOut);
+            }
+            None => {}
+        }
+
+        let root_digest = digest_root(grant.scope().authorized_root().identity());
+        let grant_digest = digest_grant(&grant);
+        let access_digest = digest_policy(grant.policy_digest());
+        let filter_digest = digest_filters(query);
+        let request_digest = digest_request(
+            context,
+            binding,
+            query,
+            &grant,
+            self.configuration,
+            &root_digest,
+            &grant_digest,
+        );
+        let control = ExecutionControl::new(Some(execution_deadline(context))).with_work_limit(
+            usize::try_from(binding.budgets().max_work_units()).unwrap_or(usize::MAX),
+        );
+        let cancellation_control = control.clone();
+        if binding.cancellation().is_cancelled() || context.cancellation().is_cancelled() {
+            control.cancel();
+        }
+        let snapshot_request = tracedecay_temporal_query::snapshot::TemporalSnapshotRequest::new(
+            query.session_id.clone(),
+            root_digest,
+            request_digest,
+            access_digest,
+            query.temporal_mode,
+            query.grain,
+        )
+        .and_then(|request| request.with_filter_digest(filter_digest))
+        .and_then(|request| request.with_semantic_filter(query.semantic_filter.clone()))
+        .and_then(|request| {
+            temporal_authorized_root(grant.scope().authorized_root().identity())
+                .and_then(|root| request.with_authorized_root(root))
+        })
+        .map(|request| {
+            request.with_retrieval_scope(temporal_retrieval_scope(&query.retrieval_scope))
+        })
+        .and_then(|request| request.with_provider_scope(query.provider.clone()))
+        .map_err(|_| SessionExecutionAdmissionFailure::Unavailable)?
+        .with_limits(query.execution_limits)
+        .with_execution_control(control);
+        let execution = AuthorizedTemporalExecutionRequest::new(
+            snapshot_request,
+            session_cursor_binding(query)
+                .map_err(|_| SessionExecutionAdmissionFailure::Unavailable)?,
+            query.query.clone(),
+            query.cursor.clone(),
+            query.limit,
+            query.diversity,
+            query.context_budget.clone(),
+            self.configuration.schema_version,
+            self.configuration.ranking_version,
+            sha256_binding(binding.configuration_digest().as_bytes()),
+        );
+        let execution = match query.direct_anchor.clone() {
+            Some(anchor_id) => execution.with_direct_anchor(anchor_id),
+            None => execution,
+        };
+        Ok(AdmittedSessionTemporalExecution {
+            execution,
+            cancellation_control,
+        })
+    }
+
     #[tracing::instrument(name = "usecases.session.retrieve", level = "trace", skip_all)]
     pub async fn retrieve(
         &self,

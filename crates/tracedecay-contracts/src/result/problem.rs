@@ -635,12 +635,6 @@ impl ApplicationProblem {
                 legal_actions: vec![LegalAction::Refresh],
                 detail: Some(Box::new(detail)),
             },
-            ApplicationProblemDetailV1::WorkflowPlacementDigestStale { .. } => Self::Conflict {
-                diagnostic,
-                retry: RetryDirective::AfterRevalidate,
-                legal_actions: vec![LegalAction::Refresh],
-                detail: Some(Box::new(detail)),
-            },
             ApplicationProblemDetailV1::LockDeadline { .. } => Self::Saturated {
                 diagnostic,
                 retry: RetryDirective::AfterDelay,

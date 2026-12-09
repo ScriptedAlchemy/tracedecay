@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::CoverageStateV1;
-use super::execution::{validate_local_ref, validate_revision};
+use super::git::{validate_local_ref, validate_revision};
 
 macro_rules! closed_enum {
     ($name:ident { $($variant:ident),+ $(,)? }) => {

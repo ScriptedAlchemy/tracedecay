@@ -12,32 +12,8 @@ use tracedecay_contracts::retained_surfaces::{
 };
 use tracedecay_contracts::retrieval::{AnalyticsHintsPayloadV1, SimilarResultV1};
 use tracedecay_contracts::{
-    AcceptWorkProposalRequestV1, AdjudicateWorkLeakCommandV1, AdmitWorkExecutionRequestV1,
-    AdmitWorkPlacementCommand, AdmitWorkSynthesisCommand, AdmittedWorkExecutionV1,
-    AuthorizedScopeSet, CancelWorkAttemptCommand, CostsReadModelV1, CreateWorkTaskRequestV1,
-    ExecutionTopologyMetricsRequestV1, ExecutionTopologyMetricsV1, ExecutionTopologyViewV1,
-    GenerateProposalRequest, GeneratedWorkProposal, ListTaskHandoffsRequestV1,
-    ListTaskHandoffsResultV1, MultiRootExecuteRequestV1, MultiRootScopeSetCasRequestV1,
+    AuthorizedScopeSet, CostsReadModelV1, MultiRootExecuteRequestV1, MultiRootScopeSetCasRequestV1,
     MultiRootScopeSetCasResultV1, MultiRootScopeSetReadRequestV1, ObservatoryReadModelV1,
-    PauseWorkRunCommand, PrepareWorkDuplicateAdjudicationRequestV1,
-    PrepareWorkProductMutationRequestV1, ReleaseWorkPlacementCommand, ResumeWorkAttemptsCommand,
-    ResumeWorkRunCommand, RetryWorkAttemptCommandV1, ReviewWorkProposalRequestV1,
-    StartWorkAttemptCommand, WorkArtifactHydrationRequestV1, WorkArtifactHydrationV1,
-    WorkAttemptListRequestV1, WorkAttemptListV1, WorkAttemptRecoveryReportV1,
-    WorkAttemptStatusRequestV1, WorkDuplicateAdjudicationAppendOutcomeV1, WorkEvidenceRetrievalV1,
-    WorkEvidenceRetrieveRequestV1, WorkExecutionHistoryV1, WorkExperienceRequestV1,
-    WorkExperienceV1, WorkGraphReadRequestV1, WorkGraphReadV1, WorkLeakAdjudicationOutcomeV1,
-    WorkPlacementPreflightRequestV1, WorkPlacementReadingV1, WorkPlacementStatusRequestV1,
-    WorkProductMutationReceiptV1, WorkProductMutationRequestV1, WorkProposalComparisonRequestV1,
-    WorkProposalComparisonV1, WorkRetryAttemptOutcomeV1, WorkRunControlReadingV1,
-    WorkRunControlRequestV1, WorkSynthesisAttemptV1, WorkTopologyViewRequestV1,
-    WorkflowDefinitionActivateRequest, WorkflowDefinitionDisposition, WorkflowDefinitionGetRequest,
-    WorkflowDefinitionHistoryRequest, WorkflowDefinitionListRequest,
-    WorkflowDefinitionRejectRequest, WorkflowDefinitionRetireRequest, WorkflowRunGetRequest,
-};
-use tracedecay_domain::{
-    WorkAttemptV1, WorkDuplicateAdjudicationCommandV1, WorkPlacementPreflightV1, WorkPlacementV1,
-    WorkRunControlV1, WorkflowDefinition, WorkflowRunProjection,
 };
 
 use super::analytics_api::{
@@ -84,7 +60,6 @@ use super::settings_api::{
     SettingsPayloadV1, UserSettingsPatch,
 };
 use super::storage_telemetry_api::StorageTelemetryPayloadV1;
-use super::work_api::registered_route_contracts as registered_work_route_contracts;
 use crate::application::feedback::observations::FeedbackObservationReadModelV1;
 use tracedecay_api::configuration::DashboardConfigurationRefusalV1;
 use tracedecay_contracts::code_index_freshness::CodeIndexFreshnessPayloadV1;
@@ -120,12 +95,6 @@ struct DashboardContractCatalogV1 {
     analytics_usage: DashboardEnvelopeV1<Option<AnalyticsUsageSummaryV1>>,
     analytics_agents: DashboardEnvelopeV1<Option<AnalyticsAgentsPayloadV1>>,
     analytics_subagent_tree: DashboardEnvelopeV1<Option<AnalyticsSubagentTreePayloadV1>>,
-    /// The handoff-token frontier. Contracted here because the Agents surface
-    /// reads it directly off the mounted application route; the two `open_*`
-    /// operations stay uncontracted for the dashboard because it never redeems
-    /// a bearer and must not grow a client that could.
-    handoff_list_task_handoffs_request: ListTaskHandoffsRequestV1,
-    handoff_list_task_handoffs: ListTaskHandoffsResultV1,
     analytics_hints: DashboardEnvelopeV1<Option<AnalyticsHintsPayloadV1>>,
     analytics_underused: DashboardEnvelopeV1<Option<AnalyticsUnderusedPayloadV1>>,
     analytics_diagnostics: DashboardEnvelopeV1<Option<AnalyticsDiagnosticsPayloadV1>>,
@@ -155,73 +124,6 @@ struct DashboardContractCatalogV1 {
     graph_fact_matches: StructureReadV1<FactMatchesMeasurementV1>,
     graph_test_map: StructureReadV1<TestMapMeasurementV1>,
     graph_node_sessions: StructureReadV1<NodeSessionsMeasurementV1>,
-    work_generate_proposal_request: GenerateProposalRequest,
-    work_generated_proposal: GeneratedWorkProposal,
-    work_create_task_request: CreateWorkTaskRequestV1,
-    work_review_proposal_request: ReviewWorkProposalRequestV1,
-    work_accept_proposal_request: AcceptWorkProposalRequestV1,
-    work_admit_execution_request: AdmitWorkExecutionRequestV1,
-    work_admitted_execution: AdmittedWorkExecutionV1,
-    work_start_attempt_command: StartWorkAttemptCommand,
-    work_admit_synthesis_command: AdmitWorkSynthesisCommand,
-    work_synthesis_attempt: WorkSynthesisAttemptV1,
-    work_attempt_status_request: WorkAttemptStatusRequestV1,
-    work_cancel_attempt_command: CancelWorkAttemptCommand,
-    work_resume_attempts_command: ResumeWorkAttemptsCommand,
-    work_retry_attempt_command: RetryWorkAttemptCommandV1,
-    work_retry_attempt_outcome: WorkRetryAttemptOutcomeV1,
-    work_attempt: WorkAttemptV1,
-    work_attempt_recovery_report: WorkAttemptRecoveryReportV1,
-    work_attempt_list_request: WorkAttemptListRequestV1,
-    work_attempt_list: WorkAttemptListV1,
-    work_execution_history: WorkExecutionHistoryV1,
-    work_evidence_retrieve_request: WorkEvidenceRetrieveRequestV1,
-    work_evidence_retrieval: WorkEvidenceRetrievalV1,
-    work_graph_read_request: WorkGraphReadRequestV1,
-    work_graph_read: WorkGraphReadV1,
-    work_experience_request: WorkExperienceRequestV1,
-    work_experience: WorkExperienceV1,
-    work_proposal_comparison_request: WorkProposalComparisonRequestV1,
-    work_proposal_comparison: WorkProposalComparisonV1,
-    work_prepare_product_mutation_request: PrepareWorkProductMutationRequestV1,
-    work_product_mutation_request: WorkProductMutationRequestV1,
-    work_product_mutation_receipt: WorkProductMutationReceiptV1,
-    work_artifact_hydration_request: WorkArtifactHydrationRequestV1,
-    work_artifact_hydration: WorkArtifactHydrationV1,
-    work_pause_run_command: PauseWorkRunCommand,
-    work_resume_run_command: ResumeWorkRunCommand,
-    work_run_control: WorkRunControlV1,
-    work_run_control_request: WorkRunControlRequestV1,
-    work_run_control_reading: WorkRunControlReadingV1,
-    work_placement_preflight_request: WorkPlacementPreflightRequestV1,
-    work_placement_preflight: WorkPlacementPreflightV1,
-    work_admit_placement_command: AdmitWorkPlacementCommand,
-    work_release_placement_command: ReleaseWorkPlacementCommand,
-    work_placement: WorkPlacementV1,
-    work_placement_status_request: WorkPlacementStatusRequestV1,
-    work_placement_reading: WorkPlacementReadingV1,
-    work_topology_view_request: WorkTopologyViewRequestV1,
-    work_topology_view: ExecutionTopologyViewV1,
-    work_topology_metrics_request: ExecutionTopologyMetricsRequestV1,
-    work_topology_metrics: ExecutionTopologyMetricsV1,
-    work_prepare_duplicate_adjudication_request: PrepareWorkDuplicateAdjudicationRequestV1,
-    work_duplicate_adjudication_command: WorkDuplicateAdjudicationCommandV1,
-    work_duplicate_adjudication_result: WorkDuplicateAdjudicationAppendOutcomeV1,
-    work_leak_adjudication_command: AdjudicateWorkLeakCommandV1,
-    work_leak_adjudication_result: WorkLeakAdjudicationOutcomeV1,
-    /// The workflow definition/run slice the Workflows workspace consumes.
-    /// Handoffs and run control stay uncontracted: the browser never holds a
-    /// bearer or mints fences, command ids, or provider admissions.
-    workflow_definition: WorkflowDefinition,
-    workflow_definition_list_request: WorkflowDefinitionListRequest,
-    workflow_definition_get_request: WorkflowDefinitionGetRequest,
-    workflow_definition_history_request: WorkflowDefinitionHistoryRequest,
-    workflow_definition_activate_request: WorkflowDefinitionActivateRequest,
-    workflow_definition_retire_request: WorkflowDefinitionRetireRequest,
-    workflow_definition_reject_request: WorkflowDefinitionRejectRequest,
-    workflow_definition_disposition: WorkflowDefinitionDisposition,
-    workflow_run_get_request: WorkflowRunGetRequest,
-    workflow_run_projection: WorkflowRunProjection,
     multi_root_capability: MultiRootCapabilityV1,
     multi_root_scope_set_read_request: MultiRootScopeSetReadRequestV1,
     multi_root_scope_set: Option<AuthorizedScopeSet>,
@@ -255,7 +157,6 @@ pub fn render_dashboard_contract_schema() -> Result<String, serde_json::Error> {
         serde_json::to_value(generator.into_root_schema_for::<DashboardContractCatalogV1>())?;
     schema["schemaRevision"] = serde_json::json!(DASHBOARD_SCHEMA_REVISION_V1);
     assert_registered_route_responses_are_contracted(&schema);
-    assert_registered_work_route_payloads_are_contracted(&schema);
     serde_json::to_string_pretty(&schema).map(|rendered| format!("{rendered}\n"))
 }
 
@@ -271,25 +172,6 @@ fn assert_registered_route_responses_are_contracted(schema: &serde_json::Value) 
             route.method,
             route.path,
         );
-    }
-}
-
-fn assert_registered_work_route_payloads_are_contracted(schema: &serde_json::Value) {
-    let Some(definitions) = schema["$defs"].as_object() else {
-        panic!("dashboard contracts must expose schema definitions");
-    };
-    for route in registered_work_route_contracts() {
-        for (direction, schema_name) in [
-            ("request", (route.request_schema_name)()),
-            ("response", (route.response_schema_name)()),
-        ] {
-            assert!(
-                definitions.contains_key(schema_name.as_ref()),
-                "{} {} {direction} {schema_name} is registered but absent from the dashboard contract catalog",
-                route.method,
-                route.path,
-            );
-        }
     }
 }
 
@@ -361,210 +243,6 @@ mod tests {
         assert!(definitions.contains_key("AutomationRunResultV1"));
         assert!(definitions.contains_key("FactStoreCurateResultV1"));
         assert!(definitions.contains_key("AutomationRunProblemV1"));
-    }
-
-    #[test]
-    fn canonical_work_contracts_are_registered() {
-        let schema: serde_json::Value = serde_json::from_str(
-            &render_dashboard_contract_schema().expect("render validated dashboard contracts"),
-        )
-        .expect("parse dashboard contract schema");
-        let definitions = schema["$defs"]
-            .as_object()
-            .expect("dashboard contracts expose schema definitions");
-
-        for (field, contract) in [
-            ("work_generate_proposal_request", "GenerateProposalRequest"),
-            ("work_generated_proposal", "GeneratedWorkProposal"),
-            ("work_create_task_request", "CreateWorkTaskRequestV1"),
-            (
-                "work_review_proposal_request",
-                "ReviewWorkProposalRequestV1",
-            ),
-            (
-                "work_accept_proposal_request",
-                "AcceptWorkProposalRequestV1",
-            ),
-            (
-                "work_admit_execution_request",
-                "AdmitWorkExecutionRequestV1",
-            ),
-            ("work_admitted_execution", "AdmittedWorkExecutionV1"),
-            ("work_start_attempt_command", "StartWorkAttemptCommand"),
-            ("work_admit_synthesis_command", "AdmitWorkSynthesisCommand"),
-            ("work_synthesis_attempt", "WorkSynthesisAttemptV1"),
-            ("work_attempt_status_request", "WorkAttemptStatusRequestV1"),
-            ("work_cancel_attempt_command", "CancelWorkAttemptCommand"),
-            ("work_resume_attempts_command", "ResumeWorkAttemptsCommand"),
-            ("work_retry_attempt_command", "RetryWorkAttemptCommandV1"),
-            ("work_retry_attempt_outcome", "WorkRetryAttemptOutcomeV1"),
-            ("work_attempt", "WorkAttemptV1"),
-            (
-                "work_attempt_recovery_report",
-                "WorkAttemptRecoveryReportV1",
-            ),
-            ("work_attempt_list_request", "WorkAttemptListRequestV1"),
-            ("work_attempt_list", "WorkAttemptListV1"),
-            ("work_execution_history", "WorkExecutionHistoryV1"),
-            (
-                "work_evidence_retrieve_request",
-                "WorkEvidenceRetrieveRequestV1",
-            ),
-            ("work_evidence_retrieval", "WorkEvidenceRetrievalV1"),
-            ("work_graph_read_request", "WorkGraphReadRequestV1"),
-            ("work_graph_read", "WorkGraphReadV1"),
-            ("work_experience_request", "WorkExperienceRequestV1"),
-            ("work_experience", "WorkExperienceV1"),
-            (
-                "work_proposal_comparison_request",
-                "WorkProposalComparisonRequestV1",
-            ),
-            ("work_proposal_comparison", "WorkProposalComparisonV1"),
-            (
-                "work_prepare_product_mutation_request",
-                "PrepareWorkProductMutationRequestV1",
-            ),
-            (
-                "work_product_mutation_request",
-                "WorkProductMutationRequestV1",
-            ),
-            (
-                "work_product_mutation_receipt",
-                "WorkProductMutationReceiptV1",
-            ),
-            (
-                "work_artifact_hydration_request",
-                "WorkArtifactHydrationRequestV1",
-            ),
-            ("work_artifact_hydration", "WorkArtifactHydrationV1"),
-            ("work_pause_run_command", "PauseWorkRunCommand"),
-            ("work_resume_run_command", "ResumeWorkRunCommand"),
-            ("work_run_control", "WorkRunControlV1"),
-            ("work_run_control_request", "WorkRunControlRequestV1"),
-            ("work_run_control_reading", "WorkRunControlReadingV1"),
-            (
-                "work_placement_preflight_request",
-                "WorkPlacementPreflightRequestV1",
-            ),
-            ("work_placement_preflight", "WorkPlacementPreflightV1"),
-            ("work_admit_placement_command", "AdmitWorkPlacementCommand"),
-            (
-                "work_release_placement_command",
-                "ReleaseWorkPlacementCommand",
-            ),
-            ("work_placement", "WorkPlacementV1"),
-            (
-                "work_placement_status_request",
-                "WorkPlacementStatusRequestV1",
-            ),
-            ("work_placement_reading", "WorkPlacementReadingV1"),
-            ("work_topology_view_request", "WorkTopologyViewRequestV1"),
-            ("work_topology_view", "ExecutionTopologyViewV1"),
-            (
-                "work_topology_metrics_request",
-                "ExecutionTopologyMetricsRequestV1",
-            ),
-            ("work_topology_metrics", "ExecutionTopologyMetricsV1"),
-            (
-                "work_prepare_duplicate_adjudication_request",
-                "PrepareWorkDuplicateAdjudicationRequestV1",
-            ),
-            (
-                "work_duplicate_adjudication_command",
-                "WorkDuplicateAdjudicationCommandV1",
-            ),
-            (
-                "work_duplicate_adjudication_result",
-                "WorkDuplicateAdjudicationAppendOutcomeV1",
-            ),
-            (
-                "work_leak_adjudication_command",
-                "AdjudicateWorkLeakCommandV1",
-            ),
-            (
-                "work_leak_adjudication_result",
-                "WorkLeakAdjudicationOutcomeV1",
-            ),
-        ] {
-            assert!(
-                definitions.contains_key(contract),
-                "canonical Work contract {contract} is absent from the dashboard catalog"
-            );
-            assert_eq!(
-                schema["properties"][field]["$ref"],
-                format!("#/$defs/{contract}"),
-                "dashboard catalog field {field} must directly register {contract}"
-            );
-        }
-    }
-
-    #[test]
-    fn canonical_workflow_contracts_are_registered() {
-        let schema: serde_json::Value = serde_json::from_str(
-            &render_dashboard_contract_schema().expect("render validated dashboard contracts"),
-        )
-        .expect("parse dashboard contract schema");
-        let definitions = schema["$defs"]
-            .as_object()
-            .expect("dashboard contracts expose schema definitions");
-
-        for (field, contract) in [
-            ("workflow_definition", "WorkflowDefinition"),
-            (
-                "workflow_definition_list_request",
-                "WorkflowDefinitionListRequest",
-            ),
-            (
-                "workflow_definition_get_request",
-                "WorkflowDefinitionGetRequest",
-            ),
-            (
-                "workflow_definition_history_request",
-                "WorkflowDefinitionHistoryRequest",
-            ),
-            (
-                "workflow_definition_activate_request",
-                "WorkflowDefinitionActivateRequest",
-            ),
-            (
-                "workflow_definition_retire_request",
-                "WorkflowDefinitionRetireRequest",
-            ),
-            (
-                "workflow_definition_reject_request",
-                "WorkflowDefinitionRejectRequest",
-            ),
-            (
-                "workflow_definition_disposition",
-                "WorkflowDefinitionDisposition",
-            ),
-            ("workflow_run_get_request", "WorkflowRunGetRequest"),
-            ("workflow_run_projection", "WorkflowRunProjection"),
-        ] {
-            assert!(
-                definitions.contains_key(contract),
-                "canonical Workflow contract {contract} is absent from the dashboard catalog"
-            );
-            assert_eq!(
-                schema["properties"][field]["$ref"],
-                format!("#/$defs/{contract}"),
-                "dashboard catalog field {field} must directly register {contract}"
-            );
-        }
-
-        for excluded in [
-            "TaskHandoffIssueRequest",
-            "TaskHandoffRedeemRequest",
-            "WorkflowRunStartRequest",
-            "WorkflowRunPauseRequest",
-            "WorkflowRunResumeRequest",
-            "WorkflowRunCancelRequest",
-        ] {
-            assert!(
-                !definitions.contains_key(excluded),
-                "{excluded} must not be published to the dashboard contract catalog"
-            );
-        }
     }
 
     #[test]

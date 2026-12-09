@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use tracedecay_application::{
@@ -16,20 +15,15 @@ use tracedecay_application::{
     },
 };
 use tracedecay_contracts::{
-    CancellationContext, CapabilityGrantId, CapabilityGrantSnapshot, Deadline, DisclosureClass,
-    ExecutionDurationBucketV1, ExecutionIntervalStateV1, ExecutionStackDriftKindV1,
-    ExecutionTopologyDimensionV1, ExecutionTopologyMetricsRequestV1, ObservabilityHorizonV1,
-    ObservabilityQueryPort, ObservabilityQueryV1, RequestContext, RequestId, ResolvedScope,
-    execution_topology_rollup_metrics,
+    ObservabilityHorizonV1, ObservabilityQueryPort, ObservabilityQueryV1, ResolvedScope,
 };
 use tracedecay_domain::{
-    ActorId, AnchorOwnerBindingV1, CoverageStateV1, DurationBucketV1, IntervalStateV1,
-    ManifestDigest, PrivacyDomainId, ProjectId, ProviderId, RefId, RepositoryId, RetrievalAnchorId,
-    StackDriftKindV1, UserProfileId, UtcMicros, WorkStackDriftObservedV1, WorktreeId,
-    configuration::GitHubStackedPullRequestPolicyV1, safe_work_topology_policy_v1,
+    AnchorOwnerBindingV1, CoverageStateV1, DurationBucketV1, GitStackDrift, IntervalStateV1,
+    PrivacyDomainId, ProjectId, ProviderId, RefId, RepositoryId, RetrievalAnchorId,
+    StackDriftKindV1, UserProfileId, UtcMicros, WorktreeId,
+    configuration::GitHubStackedPullRequestPolicyV1, safe_git_review_policy_v1,
 };
 use tracedecay_global_db::tests::harness::RegisteredGlobalDbTestRuntime;
-use tracedecay_tool_catalog::{CapabilityId, UseCaseId};
 
 use super::github_stack_coordinator::enabled_snapshot;
 
@@ -91,33 +85,6 @@ fn producer_identity(project_id: &ProjectId) -> ObservabilityProducerIdentityV1 
     }
 }
 
-fn read_context(scope: ResolvedScope) -> RequestContext {
-    let grant = CapabilityGrantSnapshot::new(
-        CapabilityGrantId::new("grant.github-stack-drift").expect("grant"),
-        1,
-        ManifestDigest::new(format!("sha256:{}", "a".repeat(64))).expect("grant digest"),
-        ActorId::new("actor.github-stack-drift.issuer").expect("issuer"),
-        UtcMicros(1),
-        UtcMicros(i64::MAX),
-        scope.clone(),
-        BTreeSet::from(
-            [CapabilityId::new("capability.work.topology_metrics").expect("capability")],
-        ),
-        BTreeSet::from([UseCaseId::new("use-case.work.topology_metrics").expect("use case")]),
-        DisclosureClass::Sensitive,
-    )
-    .expect("grant snapshot");
-    RequestContext::new(
-        ActorId::new("actor.github-stack-drift.reader").expect("reader"),
-        scope,
-        grant,
-        RequestId::new("request.github-stack-drift.read").expect("request id"),
-        Deadline::new(UtcMicros(i64::MAX)).expect("deadline"),
-        CancellationContext::active("cancel.github-stack-drift.read").expect("cancellation"),
-    )
-    .expect("request context")
-}
-
 fn drift(
     scope: &ResolvedScope,
     first_observed_micros: i64,
@@ -143,7 +110,7 @@ fn drift_kind(
     GitHubStackDriftObservationV1::from_persisted(
         &scope.scope_digest,
         UtcMicros(observed_at),
-        WorkStackDriftObservedV1 {
+        GitStackDrift {
             kind,
             state,
             first_observed_micros,
@@ -183,10 +150,9 @@ async fn review_owner_observability_lane_records_capability_and_drift_receipts()
     let lane = GitHubStackObservabilityV1 {
         probe_owner: GitHubStackProbeOwnerV1::mount(
             scope.clone(),
-            safe_work_topology_policy_v1(),
+            safe_git_review_policy_v1(),
             "octo-org",
             "stack-repository",
-            true,
         )
         .expect("stack probe owner"),
         producer: Arc::clone(&producer),
@@ -229,17 +195,8 @@ async fn review_owner_observability_lane_records_capability_and_drift_receipts()
         after_watermark: None,
         limit: 16,
     };
-    let capability_page = port
-        .query(query("work.github_stack_capability.observed.v1"))
-        .await
-        .expect("capability receipts");
-    assert_eq!(
-        capability_page.events.len(),
-        1,
-        "one coordinator observation produces exactly one capability receipt"
-    );
     let drift_page = port
-        .query(query("work.stack_drift.observed.v1"))
+        .query(query("git.stack_drift.observed.v1"))
         .await
         .expect("drift receipts");
     assert_eq!(
@@ -270,10 +227,9 @@ async fn coordinator_drift_is_durable_closed_monotone_and_scope_denial_writes_no
     .expect("producer");
     let owner = GitHubStackProbeOwnerV1::mount(
         scope.clone(),
-        safe_work_topology_policy_v1(),
+        safe_git_review_policy_v1(),
         "octo-org",
         "stack-repository",
-        true,
     )
     .expect("stack probe owner");
     let coordinator = DaemonGitHubStackCoordinatorV1::default();
@@ -347,7 +303,7 @@ async fn coordinator_drift_is_durable_closed_monotone_and_scope_denial_writes_no
             &denied,
         ),
         GitHubStackDriftObservationResultV1::Unavailable {
-            event_kind: "work.stack_drift.observed.v1",
+            event_kind: "git.stack_drift.observed.v1",
             reason: GitHubStackDriftObservationUnavailableV1::CoordinatorScopeMismatch,
         }
     );
@@ -358,7 +314,7 @@ async fn coordinator_drift_is_durable_closed_monotone_and_scope_denial_writes_no
     let page = port
         .query(ObservabilityQueryV1 {
             authorized_scope_ref: scope.project_id.as_str().to_owned(),
-            event_kinds: vec!["work.stack_drift.observed.v1".to_owned()],
+            event_kinds: vec!["git.stack_drift.observed.v1".to_owned()],
             horizon: ObservabilityHorizonV1 {
                 since_micros: 0,
                 until_micros: 10_000,
@@ -373,36 +329,6 @@ async fn coordinator_drift_is_durable_closed_monotone_and_scope_denial_writes_no
         16,
         "denied observations never enter the outbox"
     );
-
-    let model = execution_topology_rollup_metrics(
-        &port,
-        &port,
-        &read_context(scope.clone()),
-        &ExecutionTopologyMetricsRequestV1 {
-            horizon: ObservabilityHorizonV1 {
-                since_micros: 0,
-                until_micros: 10_000,
-            },
-            max_events: 64,
-        },
-    )
-    .await
-    .expect("authorized topology rollup read");
-    let expected_dimensions = vec![
-        ExecutionTopologyDimensionV1::StackDriftKind(ExecutionStackDriftKindV1::BaseAdvanced),
-        ExecutionTopologyDimensionV1::IntervalState(ExecutionIntervalStateV1::Closed),
-        ExecutionTopologyDimensionV1::DurationBucket(ExecutionDurationBucketV1::Under1m),
-    ];
-    let cell = model
-        .measurements
-        .iter()
-        .find(|measurement| {
-            measurement.value.metric == "work_stale_stack_age_seconds"
-                && measurement.dimensions == expected_dimensions
-        })
-        .expect("durable closed stack-drift rollup cell");
-    assert_eq!(cell.value.value, Some(5.0));
-    assert_eq!(cell.value.denominator, "observed_stack_drifts");
 }
 
 /// A restarted daemon rebuilds this scope's open drift intervals from the
@@ -437,18 +363,16 @@ async fn restart_restores_only_this_scope_open_drift_and_closes_its_original_tra
     .expect("producer");
     let probe_owner = GitHubStackProbeOwnerV1::mount(
         scope.clone(),
-        safe_work_topology_policy_v1(),
+        safe_git_review_policy_v1(),
         "octo-org",
         "stack-repository",
-        true,
     )
     .expect("stack probe owner");
     let other_owner = GitHubStackProbeOwnerV1::mount(
         other.clone(),
-        safe_work_topology_policy_v1(),
+        safe_git_review_policy_v1(),
         "octo-org",
         "stack-repository",
-        true,
     )
     .expect("other stack probe owner");
     let before = DaemonGitHubStackCoordinatorV1::default();

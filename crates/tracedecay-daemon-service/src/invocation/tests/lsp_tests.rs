@@ -673,8 +673,7 @@ async fn assert_lsp_delivery_observation(
     let [event] = page.events.as_slice() else {
         panic!("one terminal LSP delivery observation is required");
     };
-    let tracedecay_domain::ObservabilityPayloadV1::WorkDeliveryFanout(fanout) = &event.payload
-    else {
+    let tracedecay_domain::ObservabilityPayloadV1::DeliveryFanout(fanout) = &event.payload else {
         panic!("expected LSP delivery fanout observation");
     };
     assert_eq!(fanout.delivered, delivered);

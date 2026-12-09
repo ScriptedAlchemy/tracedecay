@@ -2250,8 +2250,8 @@ mod tests {
         for (filename, malformed_schema, expected_authority) in [
             (
                 tracedecay_runtime_core::storage::USER_SESSIONS_DB_FILENAME,
-                "DROP TABLE workflow_effect_journal; CREATE TABLE workflow_effect_journal (broken TEXT);",
-                "workflow",
+                "CREATE TABLE workflow_effect_journal (retired TEXT);",
+                "retired Work orchestration",
             ),
             (
                 tracedecay_runtime_core::storage::USER_SESSIONS_DB_FILENAME,

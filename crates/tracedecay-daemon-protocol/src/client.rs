@@ -568,46 +568,6 @@ async fn daemon_generation_changed(
         .is_err()
 }
 
-/// Response plus same-connection delivery settlement authority when required.
-pub struct DaemonInvocationResult {
-    response: crate::contract::DaemonInvocationResponse,
-    delivery: Option<DaemonInvocationDelivery>,
-}
-
-impl DaemonInvocationResult {
-    /// Consume the response and acknowledge any Work output received
-    /// here. Renderers that settle a later delivery boundary use `into_parts`.
-    pub async fn into_response(
-        self,
-    ) -> tracedecay_domain::errors::Result<crate::contract::DaemonInvocationResponse> {
-        if let Some(delivery) = self.delivery {
-            delivery
-                .acknowledge(
-                    tracedecay_domain::DeliverySettlementOutcomeV1::Delivered,
-                    None,
-                )
-                .await?;
-        }
-        Ok(self.response)
-    }
-
-    pub fn into_parts(
-        self,
-    ) -> (
-        crate::contract::DaemonInvocationResponse,
-        Option<DaemonInvocationDelivery>,
-    ) {
-        (self.response, self.delivery)
-    }
-}
-
-/// A Work delivery acknowledgement pinned to its response connection.
-pub struct DaemonInvocationDelivery {
-    lease: InvocationConnectionLease,
-    target_request_id: String,
-    connection: crate::connection::DaemonConnection,
-}
-
 impl DaemonInvocationClient {
     pub fn new(
         connection: crate::connection::DaemonConnection,
@@ -776,45 +736,19 @@ impl DaemonInvocationClient {
     ///
     /// FIFO ordering is preserved on each checked-out connection. Concurrent
     /// requests on different leases have no cross-connection ordering.
+    #[tracing::instrument(name = "daemon.invocation.client", level = "trace", skip_all)]
     pub async fn invoke(
         &self,
         request: crate::contract::DaemonInvocationRequest,
     ) -> tracedecay_domain::errors::Result<crate::contract::DaemonInvocationResponse> {
-        self.invoke_with_delivery(request)
-            .await?
-            .into_response()
-            .await
-    }
-
-    #[tracing::instrument(name = "daemon.invocation.client", level = "trace", skip_all)]
-    pub async fn invoke_with_delivery(
-        &self,
-        request: crate::contract::DaemonInvocationRequest,
-    ) -> tracedecay_domain::errors::Result<DaemonInvocationResult> {
-        let request_id = request.request_id.clone();
-        let delivery_ack_required = request.delivery_ack_deadline().is_some();
         let (mut lease, _in_flight) = self.checkout_connection().await.map_err(|error| {
             with_daemon_version_skew_context(error, &self.connection, &self.handshake)
         })?;
         let result = self.invoke_on_connection(&mut lease, request).await;
         match result {
             Ok(response) => {
-                let delivery = if delivery_ack_required
-                    && matches!(
-                        &response.outcome,
-                        crate::contract::DaemonInvocationOutcome::WorkApplication { outcome, .. }
-                            if outcome.requires_delivery_ack()
-                    ) {
-                    Some(DaemonInvocationDelivery {
-                        lease,
-                        target_request_id: request_id,
-                        connection: self.connection.clone(),
-                    })
-                } else {
-                    lease.release_after_response(&response);
-                    None
-                };
-                Ok(DaemonInvocationResult { response, delivery })
+                lease.release_after_response(&response);
+                Ok(response)
             }
             Err(error) => Err(with_daemon_version_skew_context(
                 error,
@@ -822,77 +756,6 @@ impl DaemonInvocationClient {
                 &self.handshake,
             )),
         }
-    }
-
-    async fn acknowledge_work_delivery_on_connection(
-        connection: &mut DaemonInvocationConnection,
-        daemon_connection: &crate::connection::DaemonConnection,
-        target_request_id: &str,
-        outcome: tracedecay_domain::DeliverySettlementOutcomeV1,
-        reason: Option<tracedecay_domain::DeliveryDropReasonV1>,
-    ) -> tracedecay_domain::errors::Result<()> {
-        let request = match (outcome, reason) {
-            (tracedecay_domain::DeliverySettlementOutcomeV1::Delivered, None) => {
-                crate::contract::DaemonInvocationDeliveryAckRequest::delivered(target_request_id)
-            }
-            (tracedecay_domain::DeliverySettlementOutcomeV1::Dropped, Some(reason)) => {
-                crate::contract::DaemonInvocationDeliveryAckRequest::dropped(
-                    target_request_id,
-                    reason,
-                )
-            }
-            (
-                tracedecay_domain::DeliverySettlementOutcomeV1::Delivered
-                | tracedecay_domain::DeliverySettlementOutcomeV1::Deduplicated
-                | tracedecay_domain::DeliverySettlementOutcomeV1::Dropped,
-                _,
-            ) => {
-                return Err(tracedecay_domain::errors::TraceDecayError::Config {
-                    message: "invalid Work delivery acknowledgement outcome".to_owned(),
-                });
-            }
-        };
-        let request_id = target_request_id.to_owned();
-        connection
-            .writer
-            .write_all(serde_json::to_string(&request)?.as_bytes())
-            .await?;
-        connection.writer.write_all(b"\n").await?;
-        connection.writer.flush().await?;
-
-        let Some(line) = crate::connection::next_daemon_response_line(
-            &mut connection.reader,
-            daemon_connection,
-            "invocation_delivery_ack",
-            crate::connection::DAEMON_TOOL_LIVENESS_POLL_INTERVAL,
-        )
-        .await?
-        else {
-            return Err(tracedecay_domain::errors::TraceDecayError::Config {
-                message:
-                    "daemon closed the invocation connection before acknowledging Work delivery"
-                        .to_owned(),
-            });
-        };
-        let response: crate::contract::DaemonInvocationDeliveryAckResponse =
-            serde_json::from_str(&line).map_err(|_| {
-                tracedecay_domain::errors::TraceDecayError::Config {
-                    message: "daemon returned an invalid Work delivery acknowledgement response"
-                        .to_owned(),
-                }
-            })?;
-        if !response.matches_request(&request_id) {
-            return Err(tracedecay_domain::errors::TraceDecayError::Config {
-                message: "daemon Work delivery acknowledgement did not match the request"
-                    .to_owned(),
-            });
-        }
-        if let Some(reason) = response.rejection_reason() {
-            return Err(tracedecay_domain::errors::TraceDecayError::Config {
-                message: format!("daemon rejected the Work delivery acknowledgement: {reason:?}"),
-            });
-        }
-        Ok(())
     }
 
     pub async fn observe_feedback(
@@ -942,36 +805,6 @@ impl DaemonInvocationClient {
         writer.write_all(b"\n").await?;
         writer.flush().await?;
         Ok(())
-    }
-}
-
-impl DaemonInvocationDelivery {
-    pub async fn acknowledge(
-        mut self,
-        outcome: tracedecay_domain::DeliverySettlementOutcomeV1,
-        reason: Option<tracedecay_domain::DeliveryDropReasonV1>,
-    ) -> tracedecay_domain::errors::Result<()> {
-        let target_request_id = self.target_request_id.clone();
-        let daemon_connection = self.connection.clone();
-        let result = DaemonInvocationClient::acknowledge_work_delivery_on_connection(
-            self.lease.connection_mut()?,
-            &daemon_connection,
-            &target_request_id,
-            outcome,
-            reason,
-        )
-        .await;
-        match &result {
-            Ok(()) => self.lease.release_to_pool(),
-            Err(error) => {
-                if daemon_generation_changed(&daemon_connection, error, "invocation_delivery_ack")
-                    .await
-                {
-                    self.lease.invalidate_pool();
-                }
-            }
-        }
-        result
     }
 }
 

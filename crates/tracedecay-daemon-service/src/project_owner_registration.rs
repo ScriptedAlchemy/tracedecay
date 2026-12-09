@@ -78,9 +78,6 @@ pub fn project_owner_capabilities() -> Result<BTreeSet<CapabilityId>, Applicatio
             .capability_id()
             .clone(),
     );
-    capabilities.extend(
-        tracedecay_application::project_open_authorization::project_open_work_capabilities()?,
-    );
     for operation in tracedecay_contracts::RetainedSurfaceOperation::CALLABLE {
         let operation = tracedecay_contracts::retained_surface_application_operation(operation)?;
         capabilities.insert(operation.capability_id().clone());

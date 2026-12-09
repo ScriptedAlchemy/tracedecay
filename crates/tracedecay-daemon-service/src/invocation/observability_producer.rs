@@ -225,34 +225,4 @@ impl DaemonInvocationService {
             })
             .await
     }
-
-    /// Resolve the durable workflow owner for an exact Work attempt without
-    /// widening response-path reads to every run. The production `SQLite` port
-    /// answers this through the run journal primary key.
-    pub async fn work_fan_out_binding(
-        &self,
-        project_root: Option<&Path>,
-        identity: &tracedecay_domain::WorkAttemptIdentityV1,
-    ) -> Option<tracedecay_contracts::WorkflowFanOutAttemptBindingV1> {
-        let runtime = self
-            .project_runtimes
-            .get::<RegisteredWorkRuntime>(project_root?)
-            .await?;
-        let identity = identity.clone();
-        tracedecay_application::work::RegisteredWorkflowApplicationServicesV1::attach(
-            &runtime.database,
-        )
-        .await
-        .ok()?
-        .read(move |workflow| {
-            Ok(tracedecay_contracts::WorkflowRunReadPort::fan_out_binding(
-                workflow.effects(),
-                &identity,
-            ))
-        })
-        .await
-        .ok()?
-        .ok()
-        .flatten()
-    }
 }

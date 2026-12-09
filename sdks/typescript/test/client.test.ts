@@ -68,7 +68,7 @@ function detailedProblemEnvelope(detailKind: string, detail?: unknown) {
   const canonical = CANONICAL_DETAILED_PROBLEMS.find((problem) => problem.detail.kind === detailKind);
   if (canonical === undefined) throw new Error(`no canonical problem for detail ${detailKind}`);
   return problemEnvelope(canonical.kind, canonical.code, {
-    bindingId: "binding.http.workflow.list_definitions",
+    bindingId: "binding.http.workflows.v1",
     retry: canonical.retry,
     retryable: canonical.retry !== "never",
     legalActions: canonical.legal_actions,
@@ -124,9 +124,9 @@ function successEnvelope(payload: unknown, cursor: unknown = null) {
   return {
     kind: "success",
     value: {
-      binding_id: "binding.http.workflow.list_definitions",
+      binding_id: "binding.http.workflows.v1",
       contract: {
-        schema_id: "schema.workflow.list_definitions.result",
+        schema_id: "schema.application.retained.workflows.result",
         schema_revision: 1,
       },
       request_id: "request.http.1",
@@ -334,7 +334,7 @@ function requestThroughTransport(
   client: ReturnType<typeof createClient>,
   options: OperationRequestOptions = {},
 ): Promise<HttpSuccessEnvelope<unknown>> {
-  return client.operations.workflow_list_definitions({}, options);
+  return client.operations.application_workflows({}, options);
 }
 
 async function readBody(request: IncomingMessage): Promise<string> {
@@ -1056,7 +1056,7 @@ describe("TraceDecayClient generated operation bindings", () => {
 
   it("preserves remote base paths and origin policy", async () => {
     await withServer(
-      [(_request, response) => json(response, 200, successEnvelope({ status: "ok" }))],
+      [(_request, response) => json(response, 200, successEnvelope({ status: "invented" }))],
       async (baseUrl, requests) => {
         const client = createClient({
           baseUrl: `${baseUrl}/api/v1/`,
@@ -1064,12 +1064,11 @@ describe("TraceDecayClient generated operation bindings", () => {
           token: "sdk-secret",
           origin: "https://consumer.example",
         });
-        // The payload is not a workflow definition list.
         await expect(
-          client.operations.workflow_list_definitions({}, { deadlineMicros: 1_800_000_000_000_003 }),
+          client.operations.application_workflows({}, { deadlineMicros: 1_800_000_000_000_003 }),
         ).rejects.toBeInstanceOf(TraceDecayMalformedResponseError);
         expect(requests[0]?.url).toBe(
-          "/api/v1/projects/project.sdk/application/workflow/list-definitions",
+          "/api/v1/projects/project.sdk/application/retained/workflows",
         );
         expect(requests[0]?.headers.origin).toBe("https://consumer.example");
         expect(requests[0]?.headers.authorization).toBe("Bearer sdk-secret");
@@ -1197,58 +1196,17 @@ describe("TraceDecayClient generated operation bindings", () => {
     );
   });
 
-  it("fails closed on malformed typed Workflow requests before transport", async () => {
+  it("fails closed on malformed typed history requests before transport", async () => {
     await withServer([], async (baseUrl, requests) => {
       const client = createClient({ baseUrl, projectId: "project.sdk", token: "sdk-secret" });
       await expect(
-        client.operations.workflow_get_definition(
+        client.operations.application_workflows(
           // @ts-expect-error Deliberately malformed at the package boundary.
-          { definition_id: "workflow.sdk", definition_version: "1" },
+          { limit: "1" },
         ),
       ).rejects.toBeInstanceOf(TraceDecayProtocolError);
       expect(requests).toHaveLength(0);
     });
-  });
-
-  it("posts a workflow definition to the register-definition route", async () => {
-    let method = "";
-    let url = "";
-    let body = "";
-    const definition = {
-      definition_id: "workflow.sdk",
-      definition_version: 1,
-      project_id: "project.sdk",
-      pinned_catalog_digest: `sha256:${"a".repeat(64)}`,
-      pinned_configuration_digest: `sha256:${"a".repeat(64)}`,
-      pinned_policy_digest: `sha256:${"a".repeat(64)}`,
-      steps: [
-        {
-          step_id: "publish",
-          operation: "operation.work.publish",
-          predecessors: [],
-          inputs: [],
-          outputs: ["artifact"],
-          fan_out: null,
-        },
-      ],
-    };
-    await withServer(
-      [(request, response, received) => {
-        method = request.method ?? "";
-        url = request.url ?? "";
-        body = received;
-        json(response, 200, {});
-      }],
-      async (baseUrl) => {
-        const client = createClient({ baseUrl, projectId: "project.sdk", token: "sdk-secret" });
-        await expect(
-          client.operations.workflow_register_definition({ definition }),
-        ).rejects.toBeInstanceOf(TraceDecayMalformedResponseError);
-      },
-    );
-    expect(method).toBe("POST");
-    expect(url).toBe("/projects/project.sdk/application/workflow/register-definition");
-    expect(JSON.parse(body)).toEqual({ definition });
   });
 
   it("rejects an operation-illegal terminal before decoding its payload", () => {
@@ -1289,24 +1247,24 @@ describe("TraceDecayClient generated operation bindings", () => {
 
   it("accepts the deadline observation of a non-cancellable effect over HTTP", async () => {
     const descriptor = OPERATIONS.find(
-      (operation) => operation.operation === "workflow_activate_definition",
+      (operation) => operation.operation === "application_configuration_set",
     );
     expect(descriptor?.cancellation).toEqual({ mode: "not_cancellable" });
     const response = successEnvelope({});
-    response.value.binding_id = "binding.http.workflow.activate_definition";
+    response.value.binding_id = "binding.http.configuration_set.v1";
     response.value.contract = {
-      schema_id: "schema.workflow.activate_definition.result",
+      schema_id: "schema.application.configuration.configuration_set.result",
       schema_revision: 1,
     };
     const effect = (termination: string) =>
       ({
         outcome: "effect",
         value: {
-          effect_id: "effect.workflow.sdk",
-          effect_class: "administrative",
-          idempotency_key: "workflow.idempotency.sdk",
+          effect_id: "effect.configuration.sdk",
+          effect_class: "configuration_write",
+          idempotency_key: "configuration.idempotency.sdk",
           authority: {},
-          expected_state: "workflow.revision.sdk",
+          expected_state: "configuration.revision.sdk",
           reconciliation: "required",
           receipt: {},
           payload: null,
@@ -1336,11 +1294,17 @@ describe("TraceDecayClient generated operation bindings", () => {
       }),
       async (baseUrl, requests) => {
         const client = createClient({ baseUrl, projectId: "project.sdk", token: "sdk-secret" });
-        const request = { definition_id: "workflow.sdk", definition_version: 1, expected_revision: 1 };
-        const result = await client.operations.workflow_activate_definition(request);
+        const request = {
+          layer: { kind: "default" },
+          key: "index.track_call_sites.v1",
+          value: { kind: "boolean", value: true },
+          expected_revision: "configuration.fixture",
+          idempotency_key: "mutation.fixture",
+        } as const;
+        const result = await client.operations.application_configuration_set(request);
         expect(result.outcome.value.execution.termination).toBe("timed_out");
         expect(result.outcome.value.payload).toBeNull();
-        await expect(client.operations.workflow_activate_definition(request))
+        await expect(client.operations.application_configuration_set(request))
           .rejects.toBeInstanceOf(TraceDecayMalformedResponseError);
         expect(requests).toHaveLength(2);
       },
@@ -1386,9 +1350,8 @@ describe("native numeric representation", () => {
   it("refuses unsafe typed request integers before contacting the daemon", async () => {
     await withServer([], async (baseUrl, requests) => {
       const client = createClient({ baseUrl, projectId: "project.sdk", token: "sdk-secret" });
-      await expect(client.operations.workflow_activate_definition({
-        definition_id: "workflow.sdk", definition_version: Number.MAX_SAFE_INTEGER + 1,
-        expected_revision: 1,
+      await expect(client.operations.application_workflows({
+        limit: Number.MAX_SAFE_INTEGER + 1,
       })).rejects.toBeInstanceOf(TraceDecayProtocolError);
       expect(requests).toHaveLength(0);
     });
@@ -1406,9 +1369,9 @@ describe("native numeric representation", () => {
   it("refuses unsafe response integers in results, receipts, extensions and problems", async () => {
     const unsafe = Number.MAX_SAFE_INTEGER + 1;
     const result = grepEnvelope(unsafe, 1.5);
-    const receipt = successEnvelope([]);
+    const receipt = successEnvelope({ status: "ok" });
     receipt.value.outcome.value.execution.budget.units_consumed = unsafe;
-    const extension = successEnvelope([]);
+    const extension = successEnvelope({ status: "ok" });
     (extension.value as Record<string, unknown>).future_counter = unsafe;
     // Send the exact odd integer that JSON.parse would silently round down.
     const wire = (body: unknown) => JSON.stringify(body).replaceAll(String(unsafe), "9007199254740993");
@@ -1424,10 +1387,10 @@ describe("native numeric representation", () => {
       await expect(client.operations.application_lcm_grep({ query: "needle" }))
         .rejects.toBeInstanceOf(TraceDecayMalformedResponseError);
       for (let index = 0; index < 2; index += 1) {
-        await expect(client.operations.workflow_list_definitions({}))
+        await expect(client.operations.application_workflows({}))
           .rejects.toBeInstanceOf(TraceDecayMalformedResponseError);
       }
-      await expect(client.operations.workflow_list_definitions({})).rejects.toMatchObject({
+      await expect(client.operations.application_workflows({})).rejects.toMatchObject({
         name: "TraceDecayMalformedResponseError", status: 503,
       });
       expect(requests).toHaveLength(4);
@@ -1439,7 +1402,7 @@ describe("TraceDecayClient transport envelopes", () => {
   it("requires concealed problems to omit identity and ordinary problems to bind it", async () => {
     const concealed = problemEnvelope("not_found_or_not_authorized", "concealed");
     const disclosed = problemEnvelope("not_found_or_not_authorized", "concealed", {
-      bindingId: "binding.http.workflow.list_definitions",
+      bindingId: "binding.http.workflows.v1",
     });
     const wrongBinding = problemEnvelope("not_found_or_not_authorized", "concealed", {
       bindingId: "binding.http.different.v1",
@@ -1472,7 +1435,7 @@ describe("TraceDecayClient transport envelopes", () => {
   });
 
   it("classifies admitted terminal problems and requires committed_receipt", async () => {
-    const bindingId = "binding.http.workflow.list_definitions";
+    const bindingId = "binding.http.workflows.v1";
     const reset = problemEnvelope("reset_required", "store_reset_required", {
       bindingId,
       legalActions: ["reset"],
@@ -1563,7 +1526,7 @@ describe("TraceDecayClient transport envelopes", () => {
         (request, response) => {
           expect(request.method).toBe("POST");
           expect(request.url).toBe(
-            "/projects/project.sdk/application/workflow/list-definitions",
+            "/projects/project.sdk/application/retained/workflows",
           );
           json(response, 200, envelope);
         },
@@ -1595,12 +1558,12 @@ describe("TraceDecayClient transport envelopes", () => {
     await withServer(
       [
         (_request, response) =>
-          json(response, 200, successEnvelope([], { kind: "opaque", cursor: "cursor.page-2" })),
+          json(response, 200, successEnvelope({ status: "ok" }, { kind: "opaque", cursor: "cursor.page-2" })),
         (request, response) => {
           expect(request.url).toBe(
-            "/projects/project.sdk/application/workflow/list-definitions?cursor=cursor.page-2",
+            "/projects/project.sdk/application/retained/workflows?cursor=cursor.page-2",
           );
-          json(response, 200, successEnvelope([]));
+          json(response, 200, successEnvelope({ status: "ok" }));
         },
         (_request, response) =>
           json(
@@ -1634,12 +1597,12 @@ describe("TraceDecayClient transport envelopes", () => {
       async (baseUrl) => {
         const client = createClient({ baseUrl, projectId: "project.sdk", token: "sdk-secret" });
 
-        const opaque = evidencePage(await client.operations.workflow_list_definitions({})).cursor;
+        const opaque = evidencePage(await client.operations.application_workflows({})).cursor;
         expect(opaque).toEqual({ kind: "opaque", cursor: "cursor.page-2" });
         if (opaque?.kind !== "opaque") throw new Error("expected an opaque cursor");
         expect(
           evidencePage(
-            await client.operations.workflow_list_definitions(
+            await client.operations.application_workflows(
               {},
               { page: { cursor: opaque.cursor } },
             ),
@@ -1683,8 +1646,8 @@ describe("TraceDecayClient transport envelopes", () => {
       { kind: "fact_list_after", fact_id: 7 },
       { kind: "unknown_tag", cursor: "cursor.page-2" },
     ];
-    const served = [successEnvelope([], { kind: "opaque", cursor: "a".repeat(4_096) })]
-      .concat(cursors.map((cursor) => successEnvelope([], cursor)));
+    const served = [successEnvelope({ status: "ok" }, { kind: "opaque", cursor: "a".repeat(4_096) })]
+      .concat(cursors.map((cursor) => successEnvelope({ status: "ok" }, cursor)));
     await withServer(
       served.map((envelope): RequestHandler => (_request, response) => json(response, 200, envelope)),
       async (baseUrl) => {
@@ -1735,7 +1698,7 @@ describe("TraceDecayClient transport envelopes", () => {
     };
     const parked = detailedProblemEnvelope("parked");
     const grafted = problemEnvelope("invalid_request", "request.invalid", {
-      bindingId: "binding.http.workflow.list_definitions",
+      bindingId: "binding.http.workflows.v1",
       legalActions: ["correct_request"],
       detail,
     });

@@ -13,7 +13,6 @@ pub use connection::{
 };
 #[doc(hidden)]
 pub mod exact_sql;
-pub mod handoff;
 mod ledger;
 /// Canonical schema for the runtime writer ledger installed in registered
 /// SQLite stores.
@@ -36,12 +35,6 @@ mod telemetry;
 #[cfg(test)]
 mod test_support;
 pub mod watermark;
-pub mod work;
-pub mod work_attempt;
-pub mod work_placement;
-pub mod work_product;
-pub mod work_run_control;
-pub mod workflow;
 mod writer;
 
 pub use allocator::{SqliteAllocatorMethodsV1, install_sqlite_allocator};

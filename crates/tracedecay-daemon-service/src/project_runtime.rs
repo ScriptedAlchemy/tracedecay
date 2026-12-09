@@ -24,7 +24,7 @@ use tracedecay_contracts::{
 use crate::invocation::{
     BoundedHookOrchestratorV1, DaemonAdvisoryCycleInvocationOwner, DaemonLspInvocationOwner,
     RegisteredCallableCodeRuntime, RegisteredConfigurationRuntime, RegisteredFeedbackRuntime,
-    RegisteredRetainedRuntime, RegisteredWorkRuntime, SwitchableFeedbackCycleRuntimeV1,
+    RegisteredRetainedRuntime, SwitchableFeedbackCycleRuntimeV1,
 };
 
 mod observability;
@@ -45,32 +45,6 @@ mod recovery_tests;
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct TestFirst(u8);
-
-/// A registered background-recovery cancellation standing in for the owners
-/// `RegisteredWorkRuntime` mounts.
-///
-/// It carries a real
-/// [`tracedecay_runtime_core::cancellation::CancellationToken`], the same
-/// handle the production
-/// recovery owners cancel through, so a test can observe the synchronous
-/// shutdown sweep without assembling a whole Work runtime (a registered
-/// database lease, grant, topology policy, and routing authority) around it.
-#[cfg(test)]
-#[derive(Clone, Default)]
-struct RecoveryCancelProbe {
-    cancellation: tracedecay_runtime_core::cancellation::CancellationToken,
-}
-
-#[cfg(test)]
-impl RecoveryCancelProbe {
-    fn cancel(&self) {
-        self.cancellation.cancel();
-    }
-
-    fn is_cancelled(&self) -> bool {
-        self.cancellation.is_cancelled()
-    }
-}
 
 /// Publication stage of one project's registered runtime owners.
 ///
@@ -142,7 +116,6 @@ pub struct ProjectRuntime {
     feedback_cycle_input: Option<Arc<SwitchableFeedbackCycleRuntimeV1>>,
     primitive: Option<PrimitiveProjectRuntime>,
     configuration: Option<RegisteredConfigurationRuntime>,
-    work: Option<RegisteredWorkRuntime>,
     retained: Option<RegisteredRetainedRuntime>,
     lsp_owner: Option<DaemonLspInvocationOwner>,
     source_edit: Option<Arc<crate::project_owner_registration::ProjectSourceEditOwnerV1>>,
@@ -154,8 +127,6 @@ pub struct ProjectRuntime {
     registration_builds: BTreeMap<TypeId, Arc<ProjectRuntimeBuildReservationV1>>,
     #[cfg(test)]
     test_first: Option<TestFirst>,
-    #[cfg(test)]
-    recovery_cancel_probe: Option<RecoveryCancelProbe>,
 }
 
 // A `BTreeMap` of these runtimes walks every component before `Send` bottoms
@@ -177,7 +148,6 @@ const _: fn(&ProjectRuntime) = |value| {
         feedback_cycle_input,
         primitive,
         configuration,
-        work,
         retained,
         lsp_owner,
         source_edit,
@@ -189,8 +159,6 @@ const _: fn(&ProjectRuntime) = |value| {
         registration_builds,
         #[cfg(test)]
         test_first,
-        #[cfg(test)]
-        recovery_cancel_probe,
     } = value;
     assert_send_sync(publication);
     assert_send_sync(publication_attempt);
@@ -203,7 +171,6 @@ const _: fn(&ProjectRuntime) = |value| {
     assert_send_sync(feedback_cycle_input);
     assert_send_sync(primitive);
     assert_send_sync(configuration);
-    assert_send_sync(work);
     assert_send_sync(retained);
     assert_send_sync(lsp_owner);
     assert_send_sync(source_edit);
@@ -215,26 +182,9 @@ const _: fn(&ProjectRuntime) = |value| {
     assert_send_sync(registration_builds);
     #[cfg(test)]
     assert_send_sync(test_first);
-    #[cfg(test)]
-    assert_send_sync(recovery_cancel_probe);
 };
 
 impl ProjectRuntime {
-    /// Stop this project's retained background recovery owners from starting
-    /// another cycle, without awaiting anything.
-    ///
-    /// Only the cancel half: the owners are still joined by the drain in
-    /// `shutdown::shut_down_observability`. Every call is idempotent.
-    fn cancel_background_recovery(&self) {
-        if let Some(work) = self.work.as_ref() {
-            work.cancel_background_recovery();
-        }
-        #[cfg(test)]
-        if let Some(probe) = self.recovery_cancel_probe.as_ref() {
-            probe.cancel();
-        }
-    }
-
     fn has_components(&self) -> bool {
         self.callable_code.is_some()
             || self.feedback.is_some()
@@ -245,7 +195,6 @@ impl ProjectRuntime {
             || self.feedback_cycle_input.is_some()
             || self.primitive.is_some()
             || self.configuration.is_some()
-            || self.work.is_some()
             || self.retained.is_some()
             || self.lsp_owner.is_some()
             || self.source_edit.is_some()
@@ -264,7 +213,7 @@ impl ProjectRuntime {
             || {
                 #[cfg(test)]
                 {
-                    self.test_first.is_some() || self.recovery_cancel_probe.is_some()
+                    self.test_first.is_some()
                 }
                 #[cfg(not(test))]
                 {
@@ -324,7 +273,6 @@ project_runtime_components!(
     Arc<SwitchableFeedbackCycleRuntimeV1> => feedback_cycle_input,
     PrimitiveProjectRuntime => primitive,
     RegisteredConfigurationRuntime => configuration,
-    RegisteredWorkRuntime => work,
     RegisteredRetainedRuntime => retained,
     DaemonLspInvocationOwner => lsp_owner,
     Arc<crate::project_owner_registration::ProjectSourceEditOwnerV1> => source_edit,
@@ -340,7 +288,6 @@ project_runtime_components!(
 #[cfg(test)]
 project_runtime_components!(
     TestFirst => test_first,
-    RecoveryCancelProbe => recovery_cancel_probe,
 );
 
 /// The three owners feedback admission publishes together.
@@ -1215,39 +1162,6 @@ impl ProjectRuntimeRegistryV1 {
         matches
             .all(|(candidate, _)| candidate == authority)
             .then_some(result)
-    }
-
-    /// Reconcile an existing component without waiting for a reservation or
-    /// constructing a new owner. Callers can hold an external authority fence
-    /// through this synchronous transition without awaiting another writer.
-    pub(crate) fn reconcile_registered<C, E, R, T>(
-        &self,
-        project_root: &Path,
-        reconcile: R,
-    ) -> Result<Option<T>, E>
-    where
-        C: ProjectRuntimeComponent,
-        E: From<ProjectRuntimeRegistryError>,
-        R: FnOnce(&mut C) -> Result<T, E>,
-    {
-        let root_fences = self.lock_root_fences();
-        let mut runtimes = self.lock_runtimes();
-        if self.closed.load(Ordering::Acquire) || root_fences.contains(project_root) {
-            return Err(ProjectRuntimeRegistryError::Closed.into());
-        }
-        let Some(runtime) = runtimes.get_mut(project_root) else {
-            return Ok(None);
-        };
-        let type_id = TypeId::of::<C>();
-        if runtime.reservations.contains(&type_id)
-            || runtime.registration_builds.contains_key(&type_id)
-        {
-            return Ok(None);
-        }
-        let Some(incumbent) = C::slot(runtime).as_mut() else {
-            return Ok(None);
-        };
-        reconcile(incumbent).map(Some)
     }
 
     /// Register a component, or accept an incumbent the caller recognizes as

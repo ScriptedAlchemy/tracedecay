@@ -48,63 +48,6 @@ class ManagedSkillReadTests(unittest.TestCase):
             )
 
 
-def work_product_fixture() -> dict:
-    """The prepared-create shape every Work graph journey derives its task from."""
-    return {
-        "work_selection": {"selection": "profile_owned_no_git"},
-        "work_prepare_create_arguments": {
-            "selection": {"selection": "profile_owned_no_git"},
-            "change": {
-                "initiative": {"id": "initiative.fixture"},
-                "plan": {"id": "plan.fixture"},
-                "milestone": {"id": "milestone.fixture"},
-                "item": {"input": {"task_id": "task.fixture"}},
-            },
-        },
-    }
-
-
-def work_admission_priming(tool: str, arguments: dict) -> dict | None:
-    """Answer the accepted-task priming an admission journey performs.
-
-    Returns `None` for any call past priming so each test decides what the
-    admission itself, its replay, and the settlement reads answer.
-    """
-    if tool == "tracedecay_work_prepare_graph_mutation":
-        change = arguments["change"]
-        if "initiative" in change:
-            return {"request": {"mutation_id": "mutation.create"}}
-        if change["change"] == "decide_proposal":
-            return {"request": {"mutation_id": "mutation.accept"}}
-        return {"request": {"mutation_id": "mutation.admit"}}
-    if tool == "tracedecay_work_create":
-        return {"replayed": False}
-    if tool == "tracedecay_work_generate_proposal":
-        return {"proposal": {"proposal_id": "proposal.fixture"}}
-    if tool == "tracedecay_work_accept_proposal":
-        return {"verified_graph_version": {"graph_version": 2}}
-    return None
-
-
-def prepare_work_effect_journey(tool: str, call, fixture: dict | None = None):
-    """Prepare one Work effect journey against a scripted transport.
-
-    Yields the journeys module with the prepared journey so a caller can reach
-    `JourneyError` and the module's helpers without re-deriving the import.
-    """
-    runner = load_runner()
-    journeys = sys.modules[runner.prime_work_lifecycle.__module__]
-    prepared = journeys._prepare_work_effect_journey(
-        tool,
-        work_product_fixture() if fixture is None else fixture,
-        call,
-        lambda _tool: 1_000,
-        {},
-        {},
-    )
-    return journeys, prepared
-
-
 class ArgumentTests(unittest.TestCase):
     def test_reads_phase_accepts_one_targeted_read(self) -> None:
         runner = load_runner()
@@ -634,12 +577,11 @@ class ExpectedHermeticDenialTests(unittest.TestCase):
     def test_configuration_consumers_use_the_current_read_revision(self) -> None:
         runner = load_runner()
         fixture = {
-            "configuration_key": "work.topology_policy.v1",
+            "configuration_key": "git.review_policy.v1",
             "configuration_revision": "configuration.fixture.v1",
-            "configuration_topology_policy": {
-                "review_topology": {
-                    "allowed": ["no_review", "independent_review", "standard_pull_requests"]
-                }
+            "configuration_git_review_policy": {
+                "allowed": ["no_review", "independent_review", "standard_pull_requests"],
+                "github_stacked_prs": "disabled",
             },
             "configuration_rollback_target_revision": "configuration.fixture.previous",
         }
@@ -657,32 +599,21 @@ class ExpectedHermeticDenialTests(unittest.TestCase):
             fixture,
         )
 
-        self.assertEqual(get["key"], "work.topology_policy.v1")
+        self.assertEqual(get["key"], "git.review_policy.v1")
         self.assertEqual(protected["expected_revision"], "configuration.fixture.v1")
         self.assertEqual(
             protected["change"],
             {
-                "kind": "replace_work_topology_policy",
+                "kind": "replace_git_review_policy",
                 "value": {
-                    "review_topology": {"allowed": ["no_review", "independent_review"]}
+                    "allowed": ["no_review", "independent_review"],
+                    "github_stacked_prs": "disabled",
                 },
             },
         )
         self.assertEqual(
             rollback["target_revision_id"], "configuration.fixture.previous"
         )
-
-    def test_topology_metrics_materializes_a_valid_bounded_horizon(self) -> None:
-        runner = load_runner()
-        arguments = runner.materialize_tool_arguments(
-            {
-                "name": "tracedecay_work_topology_metrics",
-                "inputSchema": {"type": "object", "properties": {}, "required": []},
-            },
-            {},
-        )
-        self.assertLess(arguments["horizon"]["since_micros"], arguments["horizon"]["until_micros"])
-        self.assertGreater(arguments["max_events"], 0)
 
     def test_automation_view_consumes_the_list_producer_run_id(self) -> None:
         runner = load_runner()
@@ -745,68 +676,6 @@ class ExpectedHermeticDenialTests(unittest.TestCase):
         self.assertEqual(arguments["handle"], "srh_fixture")
         self.assertEqual(arguments["scope"], {"kind": "profile"})
         self.assertEqual(arguments["session"], {"id": "session.fixture"})
-
-    def test_work_readers_consume_the_shared_lifecycle_identities(self) -> None:
-        runner = load_runner()
-        fixture = {
-            "work_selection": {"selection": "profile_owned_no_git"},
-            "work_task_id": "task.fixture",
-            "work_run_id": "run.fixture",
-            "work_attempt_id": "attempt.fixture",
-            "work_initial_version": {"graph_version": 1},
-            "work_admitted_version": {"graph_version": 3},
-            "work_generate_arguments": {"task_id": "task.fixture"},
-            "work_status_arguments": {
-                "task_id": "task.fixture",
-                "run_id": "run.fixture",
-                "attempt_id": "attempt.fixture",
-            },
-            "work_prepare_create_arguments": {"change": {"change": "create_task"}},
-            "work_placement_arguments": {
-                "task_id": "task.fixture",
-                "run_id": "run.fixture",
-                "target": {"kind": "clean_in_place"},
-            },
-            "work_duplicate_arguments": {
-                "first_attempt": {"attempt_id": "attempt.fixture"},
-                "second_attempt": {"attempt_id": "attempt.fixture.second"},
-                "verdict": "not_duplicate",
-            },
-        }
-        placeholder = {"type": "object", "properties": {}, "required": []}
-
-        status = runner.materialize_tool_arguments(
-            {"name": "tracedecay_work_attempt_status", "inputSchema": placeholder}, fixture
-        )
-        compared = runner.materialize_tool_arguments(
-            {"name": "tracedecay_work_compare_proposal", "inputSchema": placeholder}, fixture
-        )
-        evidence = runner.materialize_tool_arguments(
-            {"name": "tracedecay_work_retrieve_evidence", "inputSchema": placeholder}, fixture
-        )
-        placement = runner.materialize_tool_arguments(
-            {"name": "tracedecay_work_placement_status", "inputSchema": placeholder}, fixture
-        )
-        duplicate = runner.materialize_tool_arguments(
-            {
-                "name": "tracedecay_work_prepare_duplicate_adjudication",
-                "inputSchema": placeholder,
-            },
-            fixture,
-        )
-
-        self.assertEqual(status["attempt_id"], "attempt.fixture")
-        self.assertEqual(compared["old_version"], {"graph_version": 1})
-        self.assertEqual(compared["new_version"], {"graph_version": 3})
-        self.assertEqual(evidence["verified_version"], {"graph_version": 3})
-        self.assertEqual(evidence["temporal"], {"kind": "current"})
-        self.assertEqual(placement, {
-            "task_id": "task.fixture",
-            "run_id": "run.fixture",
-        })
-        self.assertEqual(
-            duplicate["second_attempt"]["attempt_id"], "attempt.fixture.second"
-        )
 
 
 class NegotiatedSurfaceTests(unittest.TestCase):
@@ -959,487 +828,25 @@ class MutationJourneyTests(unittest.TestCase):
         self.assertEqual(row["problem_code"], "tool_sweep.effect_journey_unavailable")
 
     def test_a_cataloged_journey_reports_its_priming_failure_not_a_missing_recipe(self) -> None:
-        """A Work journey exists; when its fixture never mints, say exactly that."""
+        """A cataloged Scout journey exists; when its fixture never mints, say exactly that."""
         runner = load_runner()
         policy = runner.ToolPolicy(
-            name="tracedecay_work_synthesize", availability="available", effect="administrative", deadline_ms=2_000
+            name="tracedecay_context_scout_claim", availability="available", effect="administrative", deadline_ms=2_000
         )
 
         row = runner.missing_effect_journey_row(
             policy,
-            {"work": {"type": "JourneyError", "message": "producer failed: work.invalid_request"}},
+            {"context_scout": {"type": "SweepError", "message": "scout address producer timed out"}},
         )
 
         self.assertEqual(row["verdict"], "FAIL")
         self.assertEqual(row["problem_code"], "tool_sweep.effect_journey_fixture_unavailable")
-        self.assertIn("work.invalid_request", row["note"])
+        self.assertIn("scout address producer timed out", row["note"])
         # Another group's failure says nothing about this journey's fixture.
         unrelated = runner.missing_effect_journey_row(
             policy, {"graph": {"type": "SweepError", "message": "code-graph-unavailable"}}
         )
         self.assertEqual(unrelated["problem_code"], "tool_sweep.effect_journey_unavailable")
-
-    def test_work_mutation_replay_stays_bound_to_the_shared_attempt(self) -> None:
-        runner = load_runner()
-        fixture = {
-            "work_attempt_id": "attempt.fixture",
-            "work_status_arguments": {
-                "task_id": "task.fixture",
-                "run_id": "run.fixture",
-                "attempt_id": "attempt.fixture",
-            },
-            "work_effect_arguments": {
-                "tracedecay_work_create": {"mutation_id": "mutation.fixture"},
-            },
-        }
-
-        def call(tool, arguments, _deadline_ms):
-            self.assertEqual(tool, "tracedecay_work_attempt_status")
-            self.assertEqual(arguments, fixture["work_status_arguments"])
-            return self.response('{"identity":{"attempt_id":"attempt.fixture"}}')
-
-        prepared = runner.prepare_journey(
-            "tracedecay_work_create", object(), fixture, lambda _tool: 1_000, call
-        )
-        self.assertEqual(prepared.arguments, {"mutation_id": "mutation.fixture"})
-        note = prepared.cleanup(self.response('{"replayed":true}'))
-        self.assertIn("producer/effect/replay/status", note)
-
-    def test_target_specific_work_journey_precedes_the_shared_replay(self) -> None:
-        runner = load_runner()
-        shared = runner.prepare_journey(
-            "tracedecay_work_create",
-            object(),
-            {
-                "work_attempt_id": "attempt.fixture",
-                "work_status_arguments": {},
-                "work_effect_arguments": {
-                    "tracedecay_work_create": {"mutation_id": "mutation.fixture"},
-                },
-            },
-            lambda _tool: 1_000,
-            lambda *_args: self.response('{"identity":{"attempt_id":"attempt.fixture"}}'),
-        )
-        fixture = {
-            "work_effect_journey": shared,
-            "work_effect_arguments": {
-                "tracedecay_work_create": {"mutation_id": "stale.fallback"},
-            },
-        }
-
-        selected = runner.prepare_journey(
-            "tracedecay_work_pause_run",
-            object(),
-            fixture,
-            lambda _tool: 1_000,
-            lambda *_args: {},
-        )
-
-        self.assertIs(selected, shared)
-        self.assertEqual(selected.arguments["mutation_id"], "mutation.fixture")
-
-    def test_attempt_recovery_journey_requires_typed_sets_and_rechecks(self) -> None:
-        runner = load_runner()
-        journeys = sys.modules[runner.prime_work_lifecycle.__module__]
-        calls = []
-
-        def call(tool, arguments, _deadline_ms):
-            calls.append((tool, dict(arguments)))
-            return self.response('{"recovery_required":[],"cancelled":[]}')
-
-        prepared = journeys._prepare_work_effect_journey(
-            "tracedecay_work_resume_attempts",
-            {},
-            call,
-            lambda _tool: 1_000,
-            {},
-            {},
-        )
-        note = prepared.cleanup(self.response('{"recovery_required":[],"cancelled":[]}'))
-
-        self.assertEqual(prepared.settlement, "contained")
-        self.assertEqual(calls[0][0], "tracedecay_work_resume_attempts")
-        self.assertIn("idempotent rescan", note)
-
-    def test_pause_journey_resumes_and_reads_the_durable_control(self) -> None:
-        runner = load_runner()
-        journeys = sys.modules[runner.prime_work_lifecycle.__module__]
-        calls = []
-
-        def call(tool, arguments, _deadline_ms):
-            calls.append((tool, dict(arguments)))
-            if tool == "tracedecay_work_resume_run":
-                return self.response('{"state":"running","authority":2}')
-            if tool == "tracedecay_work_run_control":
-                return self.response('{"state":"controlled","control":{"state":"running"}}')
-            raise AssertionError(tool)
-
-        prepared = journeys._prepare_work_effect_journey(
-            "tracedecay_work_pause_run",
-            {"work_task_id": "task.fixture", "work_run_id": "run.fixture"},
-            call,
-            lambda _tool: 1_000,
-            {},
-            {},
-        )
-        note = prepared.cleanup(self.response('{"state":"paused","authority":1}'))
-
-        self.assertEqual([tool for tool, _ in calls], [
-            "tracedecay_work_resume_run", "tracedecay_work_run_control"
-        ])
-        self.assertEqual(calls[0][1]["expected_authority_version"], 1)
-        self.assertIn("durable run-control", note)
-
-    def test_fresh_work_task_observes_time_after_create_commits(self) -> None:
-        runner = load_runner()
-        journeys = sys.modules[runner.prime_work_lifecycle.__module__]
-        created = False
-        original_time = journeys.time.time
-
-        def observed_time():
-            self.assertTrue(created, "proposal time was sampled before task creation")
-            return 123.0
-
-        def call(tool, _arguments, _deadline_ms):
-            nonlocal created
-            if tool == "tracedecay_work_prepare_graph_mutation":
-                return {"request": {"prepared": True}}
-            if tool == "tracedecay_work_create":
-                created = True
-                return {}
-            if tool == "tracedecay_work_generate_proposal":
-                return {"proposal": {"proposal_id": "proposal.fixture"}}
-            raise AssertionError(tool)
-
-        fixture = {
-            "work_selection": {"selection": "relations", "relation_scopes": []},
-            "work_prepare_create_arguments": {
-                "change": {
-                    "initiative": {"id": "initiative.fixture"},
-                    "plan": {"id": "plan.fixture"},
-                    "milestone": {"id": "milestone.fixture"},
-                    "item": {"input": {"task_id": "task.fixture"}},
-                }
-            },
-        }
-        journeys.time.time = observed_time
-        try:
-            task_id, proposal, snapshot = journeys._fresh_work_task(
-                fixture, call, lambda _tool: 1_000, "temporal.fixture", admit=False
-            )
-        finally:
-            journeys.time.time = original_time
-
-        self.assertTrue(created)
-        self.assertTrue(task_id.startswith("task.temporal.fixture."))
-        self.assertEqual(proposal["proposal_id"], "proposal.fixture")
-        self.assertIsNone(snapshot)
-
-    def test_work_attempt_waits_accept_running_or_terminal_spawn_boundaries(self) -> None:
-        runner = load_runner()
-        journeys = sys.modules[runner.prime_work_lifecycle.__module__]
-        responses = iter((
-            {"identity": {"attempt_id": "attempt.fixture"}, "state": "admitted"},
-            {"identity": {"attempt_id": "attempt.fixture"}, "state": "running"},
-            {"identity": {"attempt_id": "attempt.fixture"}, "state": "cancelled"},
-        ))
-
-        def call(tool, _arguments, _deadline_ms):
-            self.assertEqual(tool, "tracedecay_work_attempt_status")
-            return next(responses)
-
-        running = journeys._wait_work_attempt_spawn_boundary(
-            call, lambda _tool: 1_000, {}, "attempt.fixture"
-        )
-        terminal = journeys._wait_work_attempt_terminal(
-            call, lambda _tool: 1_000, {}, "attempt.fixture"
-        )
-
-        self.assertEqual(running["state"], "running")
-        self.assertEqual(terminal["state"], "cancelled")
-
-    def test_retry_journey_consumes_terminal_failure_and_observes_recovery_fence(self) -> None:
-        runner = load_runner()
-        journeys = sys.modules[runner.prime_work_lifecycle.__module__]
-        calls = []
-        digest = "sha256:" + "a" * 64
-        fixture = {
-            "root": "/fixture",
-            "work_task_id": "task.fixture",
-            "work_run_id": "run.fixture",
-            "work_effect_arguments": {
-                "tracedecay_work_start_attempt": {
-                    "task_id": "task.fixture",
-                    "run_id": "run.fixture",
-                    "attempt_id": "attempt.base",
-                    "format": "json",
-                }
-            },
-        }
-
-        def call(tool, arguments, _deadline_ms):
-            calls.append((tool, dict(arguments)))
-            if tool == "tracedecay_work_start_attempt":
-                return {"identity": {
-                    "task_id": "task.fixture",
-                    "run_id": "run.fixture",
-                    "attempt_id": arguments["attempt_id"],
-                }}
-            if tool == "tracedecay_work_attempt_status":
-                state = (
-                    "failed"
-                    if arguments["attempt_id"].startswith("attempt.retry-source")
-                    else "recovery_required"
-                )
-                result = {
-                    "identity": {
-                        "task_id": "task.fixture",
-                        "run_id": "run.fixture",
-                        "attempt_id": arguments["attempt_id"],
-                    },
-                    "state": state,
-                }
-                if state == "failed":
-                    result["terminal"] = {"evidence_digest": digest}
-                return result
-            self.assertEqual(tool, "tracedecay_work_retry_attempt")
-            return {"outcome": "replayed", "receipt": {}, "attempt": {}}
-
-        prepared = journeys._prepare_work_effect_journey(
-            "tracedecay_work_retry_attempt",
-            fixture,
-            call,
-            lambda _tool: 1_000,
-            {},
-            {},
-        )
-        note = prepared.cleanup({
-            "outcome": "created",
-            "receipt": {"command": {"command_id": prepared.arguments["command_id"]}},
-            "attempt": {"recovery": {"outcome": "recovery_required"}},
-        })
-
-        self.assertEqual(
-            prepared.arguments["failure"]["evidence_ref"],
-            f"runtime-terminal:{digest}",
-        )
-        source_start = next(args for tool, args in calls if tool == "tracedecay_work_start_attempt")
-        self.assertEqual(source_start["worktree_root"], "/fixture/missing-retry-root")
-        self.assertIn("recovery fence", note)
-
-    def test_synthesis_journey_requires_and_replays_the_source_artifact(self) -> None:
-        runner = load_runner()
-        journeys = sys.modules[runner.prime_work_lifecycle.__module__]
-        calls = []
-        artifact = {"artifact_id": "artifact.provider.stdout", "digest": "sha256:" + "b" * 64}
-        source = {
-            "task_id": "task.fixture",
-            "run_id": "run.fixture",
-            "attempt_id": "",
-        }
-        fixture = {
-            "work_task_id": "task.fixture",
-            "work_run_id": "run.fixture",
-            "work_effect_arguments": {
-                "tracedecay_work_start_attempt": {
-                    "task_id": "task.fixture",
-                    "run_id": "run.fixture",
-                    "attempt_id": "attempt.base",
-                    "format": "json",
-                }
-            },
-        }
-
-        def synthesis_result(attempt_id):
-            return {
-                "synthesis": "admitted",
-                "source_set": {
-                    "set_digest": "sha256:" + "c" * 64,
-                    "sources": [{
-                        "source": source,
-                        "outcome": {
-                            "outcome": "succeeded",
-                            "artifacts": [artifact["digest"]],
-                        },
-                    }],
-                },
-                "draft": {"cited_source_digests": [artifact["digest"]]},
-                "attempt": {"identity": {**source, "attempt_id": attempt_id}},
-            }
-
-        def call(tool, arguments, _deadline_ms):
-            calls.append((tool, dict(arguments)))
-            if tool == "tracedecay_work_start_attempt":
-                source["attempt_id"] = arguments["attempt_id"]
-                return {"identity": source}
-            if tool == "tracedecay_work_attempt_status":
-                if arguments["attempt_id"].startswith("attempt.synthesis-source"):
-                    return {"identity": source, "state": "succeeded", "artifacts": [artifact]}
-                return {"identity": {**source, "attempt_id": arguments["attempt_id"]}, "state": "succeeded"}
-            self.assertEqual(tool, "tracedecay_work_synthesize")
-            return synthesis_result(arguments["start"]["attempt_id"])
-
-        prepared = journeys._prepare_work_effect_journey(
-            "tracedecay_work_synthesize",
-            fixture,
-            call,
-            lambda _tool: 1_000,
-            {},
-            {},
-        )
-        note = prepared.cleanup(synthesis_result(prepared.arguments["start"]["attempt_id"]))
-
-        self.assertEqual(prepared.arguments["sources"], [source])
-        self.assertNotIn("format", prepared.arguments["start"])
-        self.assertIn("synthesis admission", note)
-
-    def test_generic_work_mutation_consumes_fresh_request_before_replay(self) -> None:
-        calls = []
-
-        def call(tool, arguments, _deadline_ms):
-            calls.append((tool, dict(arguments)))
-            if tool == "tracedecay_work_prepare_graph_mutation":
-                return {"request": {"mutation_id": "mutation.fresh"}}
-            if tool == "tracedecay_work_mutate_graph":
-                return {"replayed": True}
-            self.assertEqual(tool, "tracedecay_work_views")
-            return {"tasks": [{"task_id": prepared_task_id}]}
-
-        journeys, prepared = prepare_work_effect_journey(
-            "tracedecay_work_mutate_graph", call
-        )
-        prepared_task_id = next(
-            value["task_id"]
-            for value in journeys.objects(calls[0][1])
-            if isinstance(value.get("task_id"), str)
-        )
-        note = prepared.cleanup({"replayed": False})
-
-        self.assertEqual(
-            prepared.arguments,
-            {
-                "mutation": "create_task",
-                "request": {"mutation_id": "mutation.fresh"},
-            },
-        )
-        self.assertEqual(
-            [tool for tool, _arguments in calls],
-            [
-                "tracedecay_work_prepare_graph_mutation",
-                "tracedecay_work_mutate_graph",
-                "tracedecay_work_views",
-            ],
-        )
-        self.assertIn("replay and graph view", note)
-
-    def test_execution_admission_consumes_fresh_request_before_replay(self) -> None:
-        calls = []
-
-        def call(tool, arguments, _deadline_ms):
-            calls.append((tool, dict(arguments)))
-            primed = work_admission_priming(tool, arguments)
-            if primed is not None:
-                return primed
-            if tool == "tracedecay_work_admit_execution":
-                return {"replayed": True}
-            if tool == "tracedecay_work_mutate_graph":
-                self.assertEqual(arguments["mutation"], "admit_execution")
-                return {"replayed": True}
-            self.assertEqual(tool, "tracedecay_work_views")
-            return {"tasks": [{"task_id": admitted_task_id}]}
-
-        journeys, prepared = prepare_work_effect_journey(
-            "tracedecay_work_admit_execution", call
-        )
-        admitted_task_id = calls[1][1].get("task_id") or next(
-            value["task_id"]
-            for value in journeys.objects(calls[0][1])
-            if isinstance(value.get("task_id"), str)
-        )
-        note = prepared.cleanup({"replayed": False})
-
-        self.assertEqual(prepared.arguments, {"mutation_id": "mutation.admit"})
-        self.assertEqual(
-            [tool for tool, _arguments in calls[-3:]],
-            [
-                "tracedecay_work_admit_execution",
-                "tracedecay_work_mutate_graph",
-                "tracedecay_work_views",
-            ],
-        )
-        self.assertIn("exact and graph replay/view", note)
-
-    def test_execution_admission_requires_its_own_retained_receipt(self) -> None:
-        """A stale answer to the admission's own replay is a journey failure."""
-
-        def call(tool, arguments, _deadline_ms):
-            primed = work_admission_priming(tool, arguments)
-            if primed is not None:
-                return primed
-            if tool == "tracedecay_work_admit_execution":
-                return {"problem": {"code": "work.graph_version_conflict"}}
-            raise AssertionError(f"unexpected call after a stale replay: {tool}")
-
-        journeys, prepared = prepare_work_effect_journey(
-            "tracedecay_work_admit_execution", call
-        )
-
-        with self.assertRaises(journeys.JourneyError) as raised:
-            prepared.cleanup({"replayed": False})
-        self.assertIn("did not replay its retained receipt", str(raised.exception))
-
-    def test_work_adjudication_receipts_select_the_matching_nested_command(self) -> None:
-        runner = load_runner()
-        journeys = sys.modules[runner.prime_work_lifecycle.__module__]
-        started = {"attempt_id": "attempt.first"}
-        second = {"attempt_id": "attempt.second"}
-        calls = []
-
-        def duplicate_call(tool, arguments, _deadline_ms):
-            calls.append((tool, dict(arguments)))
-            if tool == "tracedecay_work_prepare_duplicate_adjudication":
-                return {
-                    "first_attempt": second,
-                    "second_attempt": started,
-                    "command_id": "command.duplicate",
-                }
-            self.assertEqual(tool, "tracedecay_work_adjudicate_duplicate")
-            return {"receipt": {"command": {"command_id": "command.duplicate"}}}
-
-        duplicate = journeys._prepare_work_effect_journey(
-            "tracedecay_work_adjudicate_duplicate",
-            {
-                "work_duplicate_identity": second,
-                "work_duplicate_arguments": {"format": "json"},
-            },
-            duplicate_call,
-            lambda _tool: 1_000,
-            started,
-            {},
-        )
-        duplicate_note = duplicate.cleanup({
-            "receipt": {"command": {"command_id": "command.duplicate"}}
-        })
-
-        leak = journeys._prepare_work_effect_journey(
-            "tracedecay_work_adjudicate_leak",
-            {},
-            lambda _tool, arguments, _deadline_ms: {
-                "envelope": {"receipt": {"command": {"command_id": "generic"}}},
-                "receipt": {"command": {"command_id": arguments["command_id"]}},
-            },
-            lambda _tool: 1_000,
-            started,
-            {},
-        )
-        leak_note = leak.cleanup({
-            "envelope": {"receipt": {"command": {"command_id": "generic"}}},
-            "receipt": {"command": {"command_id": leak.arguments["command_id"]}},
-        })
-
-        self.assertEqual(duplicate.arguments["first_attempt"], second)
-        self.assertIn("adjudication replay", duplicate_note)
-        self.assertIn("exact replay", leak_note)
 
     def test_git_apply_consumes_preview_and_verifies_its_inverse(self) -> None:
         runner = load_runner()
@@ -1555,20 +962,20 @@ class MutationJourneyTests(unittest.TestCase):
     def test_protected_configuration_apply_rolls_back_through_its_plan(self) -> None:
         runner = load_runner()
         policy = {
-            "review_topology": {
-                "allowed": ["no_review", "independent_review", "standard_pull_requests"]
-            }
+            "allowed": ["no_review", "independent_review", "standard_pull_requests"],
+            "github_stacked_prs": "disabled",
         }
         changed = {
-            "review_topology": {"allowed": ["no_review", "independent_review"]}
+            "allowed": ["no_review", "independent_review"],
+            "github_stacked_prs": "disabled",
         }
         state = {"revision": "configuration.r1", "policy": policy}
 
         def setting():
             return self.response(json.dumps({"payload": {
-                "key": "work.topology_policy.v1",
+                "key": "git.review_policy.v1",
                 "revision_id": state["revision"],
-                "effective_value": {"kind": "work_topology_policy", "value": state["policy"]},
+                "effective_value": {"kind": "git_review_policy", "value": state["policy"]},
             }}))
 
         def plan(plan_id, base):
@@ -1606,7 +1013,7 @@ class MutationJourneyTests(unittest.TestCase):
         prepared = runner.prepare_journey(
             "tracedecay_configuration_protected_apply",
             object(),
-            {"configuration_key": "work.topology_policy.v1"},
+            {"configuration_key": "git.review_policy.v1"},
             lambda _tool: 1_000,
             call,
         )
@@ -2319,15 +1726,16 @@ class FixturePrimingRetryTests(unittest.TestCase):
                 '[{"digest":"sha256:fixture","hunk":{}}]}'
             ),
             "tracedecay_configuration_list": cls.response(
-                '{"payload":[{"key":"work.topology_policy.v1"},'
+                '{"payload":[{"key":"git.review_policy.v1"},'
                 '{"key":"telemetry.timings.v1"}]}'
             ),
             "tracedecay_configuration_get": cls.response(
-                '{"payload":{"key":"work.topology_policy.v1",'
+                '{"payload":{"key":"git.review_policy.v1",'
                 '"revision_id":"configuration.fixture.current",'
-                '"effective_value":{"kind":"work_topology_policy",'
-                '"value":{"review_topology":{"allowed":'
-                '["no_review","independent_review","standard_pull_requests"]}}}}}'
+                '"effective_value":{"kind":"git_review_policy",'
+                '"value":{"allowed":'
+                '["no_review","independent_review","standard_pull_requests"],'
+                '"github_stacked_prs":"disabled"}}}}'
             ),
             "tracedecay_automation_run_list": cls.response(
                 '{"runs":[{"run_id":"automation.run.fixture"}]}'
@@ -2371,34 +1779,6 @@ class FixturePrimingRetryTests(unittest.TestCase):
                 '{"outcome":"effect","value":{"payload":'
                 '{"result_revision_id":"configuration.fixture.restored"}}}'
             ),
-            "tracedecay_work_create": cls.response('{"replayed":false}'),
-            "tracedecay_work_generate_proposal": cls.response(
-                '{"proposal":{"id":"proposal.fixture"},'
-                '"verified_graph_version":{"graph_version":1}}'
-            ),
-            "tracedecay_work_accept_proposal": cls.response(
-                '{"replayed":false,"verified_graph_version":{"graph_version":2}}'
-            ),
-            "tracedecay_work_admit_execution": cls.response(
-                '{"mutation":{"replayed":false,"verified_graph_version":'
-                '{"graph_version":3}},"execution_snapshot":{"snapshot":"fixture"}}'
-            ),
-            "tracedecay_work_placement_preflight": cls.response('{"blockers":[]}'),
-            "tracedecay_work_admit_placement": cls.response(
-                '{"identity":{"task_id":"task.fixture","run_id":"run.fixture"}}'
-            ),
-            "tracedecay_work_start_attempt": cls.response(
-                '{"identity":{"attempt_id":"attempt.fixture"}}'
-            ),
-            "tracedecay_work_attempt_status": cls.response(
-                '{"identity":{"attempt_id":"attempt.fixture"},"state":"cancelled"}'
-            ),
-            "tracedecay_work_cancel_attempt": cls.response(
-                '{"identity":{"attempt_id":"attempt.fixture"},"state":"cancelled"}'
-            ),
-            "tracedecay_work_views": cls.response(
-                '{"snapshot":{"verified_version":{"graph_version":5}}}'
-            ),
         }
 
         class Client:
@@ -2410,33 +1790,6 @@ class FixturePrimingRetryTests(unittest.TestCase):
                 self.calls.append((name, arguments))
                 if name == "tracedecay_by_qualified_name":
                     return self.qualified_name_responses.pop(0), 3
-                if name == "tracedecay_work_prepare_graph_mutation":
-                    change = arguments["change"]["change"]
-                    return cls.response(json.dumps({
-                        "request": {"fixture_mutation": change},
-                    })), 3
-                if name == "tracedecay_work_prepare_duplicate_adjudication":
-                    return cls.response(json.dumps({
-                        **arguments,
-                        "command_id": "command.duplicate.fixture",
-                    })), 3
-                if name in {
-                    "tracedecay_work_admit_placement",
-                    "tracedecay_work_start_attempt",
-                    "tracedecay_work_attempt_status",
-                    "tracedecay_work_cancel_attempt",
-                }:
-                    response = json.loads(
-                        responses[name]["result"]["content"][0]["text"]
-                    )
-                    identity = response["identity"]
-                    identity.update({
-                        "task_id": arguments["task_id"],
-                        "run_id": arguments["run_id"],
-                    })
-                    if "attempt_id" in arguments:
-                        identity["attempt_id"] = arguments["attempt_id"]
-                    return cls.response(json.dumps(response)), 3
                 if (
                     name == "tracedecay_configuration_get"
                     and arguments["key"] == "telemetry.timings.v1"
@@ -2469,18 +1822,6 @@ class FixturePrimingRetryTests(unittest.TestCase):
             "tracedecay_configuration_unset",
             "tracedecay_configuration_list",
             "tracedecay_configuration_get",
-            "tracedecay_work_prepare_graph_mutation",
-            "tracedecay_work_create",
-            "tracedecay_work_generate_proposal",
-            "tracedecay_work_accept_proposal",
-            "tracedecay_work_admit_execution",
-            "tracedecay_work_placement_preflight",
-            "tracedecay_work_admit_placement",
-            "tracedecay_work_start_attempt",
-            "tracedecay_work_attempt_status",
-            "tracedecay_work_cancel_attempt",
-            "tracedecay_work_prepare_duplicate_adjudication",
-            "tracedecay_work_views",
         )
         return {
             name: runner.ToolPolicy(name, "available", "read", 1_000)
@@ -2546,20 +1887,21 @@ class FixturePrimingRetryTests(unittest.TestCase):
         )
         self.assertEqual(fixture["configuration_scalar_value"], {"kind": "boolean", "value": False})
         self.assertEqual(fixture["configuration_revision"], "configuration.fixture.current")
-        topology_read = next(
+        git_review_reads = [
             index
             for index, call in enumerate(client.calls)
             if call == (
                 "tracedecay_configuration_get",
-                {"key": "work.topology_policy.v1", "format": "json"},
+                {"key": "git.review_policy.v1", "format": "json"},
             )
-        )
+        ]
+        self.assertEqual(len(git_review_reads), 1)
         self.assertGreater(
-            topology_read,
+            git_review_reads[-1],
             next(
                 index
                 for index, (name, _arguments) in enumerate(client.calls)
-                if name == "tracedecay_work_prepare_duplicate_adjudication"
+                if name == "tracedecay_configuration_unset"
             ),
         )
 
@@ -2602,38 +1944,6 @@ class FixturePrimingRetryTests(unittest.TestCase):
         self.assertEqual(fixture["automation_run_id"], "automation.run.fixture")
         self.assertEqual(fixture["lcm_message_id"], "message.fixture")
 
-    def test_work_proposal_observes_the_committed_create(self) -> None:
-        runner = load_runner()
-        client = self.client([self.response('{"node_id":"function:fixture"}')])
-        original = client.call_tool
-        create_returned_at = 0
-
-        def record_create(name, arguments, deadline_ms):
-            nonlocal create_returned_at
-            response = original(name, arguments, deadline_ms)
-            if name == "tracedecay_work_create":
-                create_returned_at = int(runner.time.time() * 1_000_000)
-            return response
-
-        client.call_tool = record_create
-        fixture = {
-            "root": "/fixture/root",
-            "commit": "a" * 40,
-            "project_id": "project.fixture",
-            "repository_id": "repository.fixture",
-        }
-        runner.prime_work_lifecycle(
-            fixture,
-            lambda name, arguments, deadline_ms: client.call_tool(
-                name, arguments, deadline_ms
-            )[0],
-            lambda _name: 1_000,
-        )
-
-        self.assertGreaterEqual(
-            fixture["work_generate_arguments"]["occurred_at"], create_returned_at
-        )
-
     def test_effect_preparation_skips_read_only_automation_and_lcm_producers(self) -> None:
         runner = load_runner()
         client = self.client([self.response('{"node_id":"function:fixture"}')])
@@ -2654,61 +1964,13 @@ class FixturePrimingRetryTests(unittest.TestCase):
         self.assertNotIn("tracedecay_automation_run_list", names)
         self.assertNotIn("tracedecay_lcm_load_session", names)
         self.assertNotIn("tracedecay_session_refresh_begin", names)
-        self.assertNotIn("work", fixture["priming_errors"], fixture["priming_errors"])
-        self.assertEqual(fixture["work_admitted_version"], {"graph_version": 3})
-        self.assertEqual(
-            fixture["work_status_arguments"]["attempt_id"],
-            fixture["work_attempt_id"],
-        )
         self.assertEqual(
             fixture["configuration_rollback_target_revision"],
             "configuration.fixture.seeded",
         )
         self.assertEqual(fixture["configuration_revision"], "configuration.fixture.restored")
 
-    def test_work_effect_preparation_skips_unrelated_native_lifecycle(self) -> None:
-        runner = load_runner()
-        client = self.client([self.response('{"node_id":"function:fixture"}')])
-        fixture = {
-            "symbol": "sweep_anchor",
-            "qualified_name": "src/lib.rs::sweep_anchor",
-            "session_id": "session.fixture",
-            "lcm_message": "catalog sweep captured LCM message",
-            "root": "/fixture/root",
-            "commit": "a" * 40,
-        }
-        policies = self.policies(runner)
-        policies["tracedecay_multi_root_scope_set_compare_and_swap"] = runner.ToolPolicy(
-            "tracedecay_multi_root_scope_set_compare_and_swap",
-            "available",
-            "administrative",
-            1_000,
-        )
-        original_native = runner.prime_native_admin_lifecycle
-        original_work = runner.prime_work_lifecycle
-
-        def fail_if_called(*_args, **_kwargs):
-            self.fail("Work effect preparation invoked the native lifecycle")
-
-        def mark_work(*_args, **_kwargs):
-            fixture["work_lifecycle_reached"] = True
-
-        runner.prime_native_admin_lifecycle = fail_if_called
-        runner.prime_work_lifecycle = mark_work
-        try:
-            runner.prime_fixture_values(
-                client,
-                fixture,
-                policies,
-                "tracedecay_work_create",
-            )
-        finally:
-            runner.prime_native_admin_lifecycle = original_native
-            runner.prime_work_lifecycle = original_work
-
-        self.assertTrue(fixture["work_lifecycle_reached"])
-
-    def test_code_navigation_failure_does_not_block_git_work_or_workflow_groups(self) -> None:
+    def test_code_navigation_failure_does_not_block_independent_groups(self) -> None:
         runner = load_runner()
         runner.CODE_INDEX_READY_TIMEOUT_S = 0
         client = self.client([self.response('{"node_id":"function:fixture"}')])
@@ -2729,27 +1991,32 @@ class FixturePrimingRetryTests(unittest.TestCase):
             "commit": "a" * 40,
         }
         policies = self.policies(runner)
-        policies["tracedecay_workflow_validate_definition"] = runner.ToolPolicy(
-            "tracedecay_workflow_validate_definition", "available", "read", 1_000
+        policies["tracedecay_multi_root_scope_set_compare_and_swap"] = runner.ToolPolicy(
+            "tracedecay_multi_root_scope_set_compare_and_swap",
+            "available",
+            "administrative",
+            1_000,
         )
-        original_workflow = runner.prime_workflow_lifecycle
+        # The native admin group is independent of code navigation; stub its
+        # producer so the test isolates group-failure containment.
+        original_native = runner.prime_native_admin_lifecycle
 
-        def mark_workflow_group(*args, **kwargs):
-            fixture["workflow_group_reached"] = True
+        def mark_native_group(fixture, call, deadline, effect_target=None):
+            fixture["native_group_reached"] = True
 
-        runner.prime_workflow_lifecycle = mark_workflow_group
+        runner.prime_native_admin_lifecycle = mark_native_group
         try:
             runner.prime_fixture_values(client, fixture, policies)
         finally:
-            runner.prime_workflow_lifecycle = original_workflow
+            runner.prime_native_admin_lifecycle = original_native
 
         self.assertIn(
             "navigation identities",
             fixture["priming_errors"]["code_navigation"]["message"],
         )
         self.assertNotIn("preview_input_id", fixture)
-        self.assertTrue(fixture["work_attempt_id"].startswith("attempt.tool-sweep."))
-        self.assertTrue(fixture["workflow_group_reached"])
+        self.assertTrue(fixture["native_group_reached"])
+        self.assertNotIn("configuration", fixture["priming_errors"])
 
     def test_non_retryable_graph_failure_does_not_block_independent_groups(self) -> None:
         """A terminal graph failure only withholds graph-dependent identities."""
@@ -2789,7 +2056,6 @@ class FixturePrimingRetryTests(unittest.TestCase):
             },
         )
         self.assertNotIn("preview_input_id", fixture)
-        self.assertTrue(fixture["work_attempt_id"].startswith("attempt.tool-sweep."))
 
 
 class GitHubStackSignalPrimingTests(unittest.TestCase):
@@ -2853,306 +2119,6 @@ class GitHubStackSignalPrimingTests(unittest.TestCase):
             ),
             expected,
         )
-
-
-class WorkflowLifecycleTests(unittest.TestCase):
-    SHA_A = "sha256:" + "a" * 64
-    SHA_B = "sha256:" + "b" * 64
-    SHA_C = "sha256:" + "c" * 64
-
-    class Runtime:
-        def __init__(self, owner):
-            self.owner = owner
-            self.definitions = {}
-            self.dispositions = {}
-            self.runs = {}
-            self.handoffs = {}
-            self.calls = []
-            self.actor = "actor.tool-sweep"
-            self.scope = {
-                "project_id": "project.fixture",
-                "repository_id": "repository.fixture",
-                "worktree_id": "worktree.fixture",
-                "reference": None,
-                "scope_digest": self.owner.SHA_A,
-            }
-
-        def response(self, payload):
-            return {"payload": payload}
-
-        def call(self, name, arguments, _deadline_ms):
-            self.calls.append((name, arguments))
-            if name == "tracedecay_configuration_get":
-                return {
-                    "authority": {"policy": {"digest": self.owner.SHA_A}},
-                    "payload": {"effective_behavior_digest": self.owner.SHA_B},
-                }
-            if name == "tracedecay_workflow_validate_definition":
-                return self.response({"definition": arguments["definition"]})
-            if name == "tracedecay_workflow_register_definition":
-                definition = arguments["definition"]
-                key = (definition["definition_id"], definition["definition_version"])
-                self.definitions[key] = definition
-                self.dispositions.setdefault(key, {"state": "candidate", "revision": 1})
-                return self.response(definition)
-            if name == "tracedecay_workflow_get_definition":
-                return self.response(self.definitions[(arguments["definition_id"], arguments["definition_version"])])
-            if name == "tracedecay_workflow_list_definitions":
-                return self.response(list(self.definitions.values()))
-            if name == "tracedecay_workflow_definition_history":
-                return self.response([
-                    definition for (identity, _version), definition in self.definitions.items()
-                    if identity == arguments["definition_id"]
-                ])
-            if name == "tracedecay_workflow_diff_definition":
-                return self.response({
-                    "definition_id": arguments["definition_id"],
-                    "from_version": arguments["from_version"],
-                    "to_version": arguments["to_version"],
-                    "changed_steps": ["step.tool-sweep.inspect"],
-                })
-            if name in {
-                "tracedecay_workflow_activate_definition",
-                "tracedecay_workflow_retire_definition",
-                "tracedecay_workflow_reject_definition",
-            }:
-                state, revision = {
-                    "tracedecay_workflow_activate_definition": ("active", 3),
-                    "tracedecay_workflow_retire_definition": ("retired", 4),
-                    "tracedecay_workflow_reject_definition": ("rejected", 2),
-                }[name]
-                key = (arguments["definition_id"], arguments["definition_version"])
-                self.dispositions[key] = {"state": state, "revision": revision}
-                return {
-                    "payload": {
-                        "definition_id": key[0], "definition_version": key[1],
-                        "state": state, "revision": revision,
-                    },
-                    "receipt": {"actor": self.actor, "scope": self.scope},
-                }
-            if name == "tracedecay_workflow_handoff_issue":
-                self.assert_active_run_scope(arguments["scope"])
-                grant = {
-                    "scope": arguments["scope"],
-                    "token_digest": self.owner.SHA_B,
-                    "issued_at": 10,
-                    "expires_at": 60_000_010,
-                    "frontier": arguments["frontier"],
-                    "frontier_digest": self.owner.SHA_C,
-                }
-                self.handoffs[arguments["secret"]] = grant
-                return self.response(grant)
-            if name == "tracedecay_workflow_handoff_redeem":
-                grant = self.handoffs.pop(arguments["secret"])
-                return self.response({
-                    "scope": arguments["expected_scope"],
-                    "frontier": grant["frontier"],
-                    "frontier_digest": grant["frontier_digest"],
-                    "redeemed_at": 20,
-                })
-            if name == "tracedecay_workflow_start_run":
-                run = {
-                    "run_id": arguments["run_id"],
-                    "definition_id": arguments["definition_id"],
-                    "definition_version": arguments["definition_version"],
-                    "status": "running",
-                    "sequence": 1,
-                }
-                self.runs[arguments["run_id"]] = run
-                return self.response(run)
-            if name == "tracedecay_workflow_get_run":
-                return self.response(self.runs[arguments["run_id"]])
-            if name in {
-                "tracedecay_workflow_pause_run",
-                "tracedecay_workflow_resume_run",
-                "tracedecay_workflow_cancel_run",
-            }:
-                state, increment = {
-                    "tracedecay_workflow_pause_run": ("paused", 1),
-                    "tracedecay_workflow_resume_run": ("running", 1),
-                    "tracedecay_workflow_cancel_run": ("cancelled", 2),
-                }[name]
-                run = self.runs[arguments["run_id"]]
-                self.assert_sequence(run, arguments["expected_sequence"])
-                run = {**run, "status": state, "sequence": run["sequence"] + increment}
-                self.runs[arguments["run_id"]] = run
-                return self.response(run)
-            raise AssertionError(name)
-
-        def assert_active_run_scope(self, scope):
-            """Issue a handoff only the way the daemon admits one."""
-            key = (scope["definition_id"], scope["definition_version"])
-            run = self.runs.get(scope["run_id"])
-            if (
-                self.dispositions.get(key, {}).get("state") != "active"
-                or run is None
-                or (run["definition_id"], run["definition_version"]) != key
-            ):
-                raise AssertionError(("handoff scope is not an active run", scope))
-
-        @staticmethod
-        def assert_sequence(run, expected):
-            if run["sequence"] != expected:
-                raise AssertionError((run, expected))
-
-        def probe(self, name, arguments, _deadline_ms):
-            """Admit definition pins the way the daemon does: one named denial."""
-            self.calls.append((name, arguments))
-            definition = arguments["definition"]
-            for pin, live in (
-                ("catalog", self.owner.SHA_C),
-                ("policy", self.owner.SHA_A),
-                ("configuration", self.owner.SHA_B),
-            ):
-                if definition[f"pinned_{pin}_digest"] == live:
-                    continue
-                return {
-                    "diagnostic": {
-                        "code": f"workflow.{pin}.pin_mismatch",
-                        "message": (
-                            f"pinned_{pin}_digest expected {live}, "
-                            f"observed {definition[f'pinned_{pin}_digest']}"
-                        ),
-                    }
-                }
-            return self.response({"definition": definition})
-
-    @staticmethod
-    def fixture():
-        return {
-            "project_id": "project.fixture",
-            "configuration_key": "work.topology_policy.v1",
-        }
-
-    def test_shared_lifecycle_consumes_public_pins_and_reaches_terminal_states(self) -> None:
-        runner = load_runner()
-        runtime = self.Runtime(self)
-        fixture = self.fixture()
-
-        runner.prime_workflow_lifecycle(fixture, runtime.call, runtime.probe, lambda _name: 1_000)
-
-        run = runtime.runs[fixture["workflow_run_id"]]
-        self.assertEqual(run["status"], "cancelled")
-        self.assertEqual(
-            runtime.dispositions[(fixture["workflow_definition_id"], 1)]["state"],
-            "retired",
-        )
-        self.assertEqual(
-            runtime.dispositions[(fixture["workflow_definition_id"], 2)]["state"],
-            "rejected",
-        )
-        self.assertEqual(
-            {
-                pin: fixture["workflow_definition_v1"][f"pinned_{pin}_digest"]
-                for pin in ("policy", "configuration", "catalog")
-            },
-            {"policy": self.SHA_A, "configuration": self.SHA_B, "catalog": self.SHA_C},
-        )
-        self.assertEqual(
-            set(fixture["workflow_read_arguments"]),
-            {
-                "tracedecay_workflow_validate_definition",
-                "tracedecay_workflow_get_definition",
-                "tracedecay_workflow_list_definitions",
-                "tracedecay_workflow_definition_history",
-                "tracedecay_workflow_diff_definition",
-                "tracedecay_workflow_get_run",
-            },
-        )
-
-    def test_pause_effect_is_contained_through_resume_cancel_and_retire(self) -> None:
-        runner = load_runner()
-        runtime = self.Runtime(self)
-        fixture = self.fixture()
-        name = "tracedecay_workflow_pause_run"
-        runner.prime_workflow_lifecycle(
-            fixture, runtime.call, runtime.probe, lambda _name: 1_000, name
-        )
-        prepared = fixture["workflow_effect_journey"]
-
-        response = runtime.call(name, prepared.arguments, 1_000)
-        note = prepared.cleanup(response)
-
-        effect_run = runtime.runs[prepared.arguments["run_id"]]
-        self.assertEqual(prepared.settlement, "contained")
-        self.assertEqual(effect_run["status"], "cancelled")
-        self.assertIn("retired", note)
-
-
-    def test_every_workflow_effect_has_a_contained_real_journey(self) -> None:
-        runner = load_runner()
-        for name in sorted(runner.WORKFLOW_LIFECYCLE_EFFECTS):
-            with self.subTest(name=name):
-                runtime = self.Runtime(self)
-                fixture = self.fixture()
-                runner.prime_workflow_lifecycle(
-                    fixture, runtime.call, runtime.probe, lambda _name: 1_000, name
-                )
-                prepared = fixture["workflow_effect_journey"]
-
-                response = runtime.call(name, prepared.arguments, 1_000)
-                note = prepared.cleanup(response)
-
-                self.assertEqual(prepared.settlement, "contained")
-                self.assertTrue(note)
-
-
-class WorkflowPinDiscoveryTests(unittest.TestCase):
-    """The journey adopts definition pins from typed validation denials."""
-
-    Runtime = WorkflowLifecycleTests.Runtime
-    fixture = staticmethod(WorkflowLifecycleTests.fixture)
-    SHA_A = WorkflowLifecycleTests.SHA_A
-    SHA_B = WorkflowLifecycleTests.SHA_B
-    SHA_C = WorkflowLifecycleTests.SHA_C
-
-    def test_pins_come_only_from_typed_validation_denials(self) -> None:
-        """The journey learns the live pins instead of deriving a shadow copy."""
-        runner = load_runner()
-        runtime = self.Runtime(self)
-        fixture = self.fixture()
-
-        runner.prime_workflow_lifecycle(fixture, runtime.call, runtime.probe, lambda _name: 1_000)
-
-        registered = [
-            arguments["definition"]
-            for name, arguments in runtime.calls
-            if name == "tracedecay_workflow_register_definition"
-        ]
-        self.assertEqual(len(registered), 2)
-        for definition in registered:
-            self.assertEqual(definition["pinned_policy_digest"], self.SHA_A)
-            self.assertEqual(definition["pinned_configuration_digest"], self.SHA_B)
-            self.assertEqual(definition["pinned_catalog_digest"], self.SHA_C)
-        self.assertNotIn(
-            "tracedecay_configuration_get", {name for name, _ in runtime.calls}
-        )
-
-    def test_pin_discovery_that_cannot_settle_is_a_journey_error(self) -> None:
-        """An unnamed digest and a denial that never clears both stay typed."""
-        runner = load_runner()
-        messages = {
-            "unnamed digest": lambda _pinned: "the request is invalid",
-            "never settles": lambda pinned: (
-                f"pinned_policy_digest expected {self.SHA_A}, observed {pinned}"
-            ),
-        }
-        for label, message in messages.items():
-            with self.subTest(denial=label):
-                with self.assertRaises(runner.JourneyError):
-                    runner.prime_workflow_lifecycle(
-                        self.fixture(),
-                        self.Runtime(self).call,
-                        lambda _name, arguments, _deadline_ms: {
-                            "diagnostic": {
-                                "code": "workflow.policy.pin_mismatch",
-                                "message": message(
-                                    arguments["definition"]["pinned_policy_digest"]
-                                ),
-                            }
-                        },
-                        lambda _name: 1_000,
-                    )
 
 
 class MountRetryTests(unittest.TestCase):

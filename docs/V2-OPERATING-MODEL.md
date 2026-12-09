@@ -18,11 +18,13 @@ capabilities are available.
   stores are not product authorities.
 - Grafeo is the sole persisted/query graph projection: code symbol, file, and
   chunk nodes; relation and traversal indexes; Git/evidence, session, memory,
-  work, and workflow relation topology. It holds no vector index: dense code
+  and repository relation topology. It holds no vector index: dense code
   retrieval is retired (plan-set index, rejected decision 11), and shared-code
-  facts live in the sealed code generation, not in Grafeo. Canonical events,
-  facts, source content, and reconstruction manifests remain in their domain
-  stores and are sufficient to rebuild every projection.
+  facts live in the sealed code generation, not in Grafeo. The Work task graph
+  and named Workflow topology were removed with the orchestration features;
+  past host `wf_*` runs remain session history, not graph topology. Canonical
+  events, facts, source content, and reconstruction manifests remain in their
+  domain stores and are sufficient to rebuild every projection.
 - SQLite is relational only: registry/configuration, source cursors, admission,
   idempotency, inbox/outbox, journals, leases, receipts, redaction, retention,
   raw content and exact evidence spans, manifests, and accounting. It neither

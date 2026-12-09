@@ -496,9 +496,6 @@ async fn multi_root_payloads_are_not_served_by_the_per_project_service() {
     let revision = ScopeSetRevision::new(1).expect("revision");
     let digest = ManifestDigest::new(format!("sha256:{}", "a".repeat(64))).expect("scope digest");
     for (index, operation) in [
-        tracedecay_contracts::MultiRootOperationV1::Work {
-            request: serde_json::json!({}),
-        },
         tracedecay_contracts::MultiRootOperationV1::Git {
             request: serde_json::json!({}),
         },

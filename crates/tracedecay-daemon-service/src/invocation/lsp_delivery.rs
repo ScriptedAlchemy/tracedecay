@@ -47,7 +47,6 @@ pub fn lsp_delivery_attempt(
                 channel.as_str().trim_start_matches("sha256:")
             ),
         },
-        work_attempt: None,
         eligible: 1,
         valid_at: observed_at,
         attempted_at: observed_at,

@@ -5,8 +5,8 @@ use tracedecay_contracts::{
 };
 use tracedecay_domain::{
     ActorId, BranchStackRevisionId, CoverageStateV1, DurationBucketV1, GitHubStackSnapshotV1,
-    IntervalStateV1, ManifestDigest, RepositoryId, StackDeliveryWatermarkId, StackDriftKindV1,
-    StackSignalId, StackSignalKindV1, UtcMicros, WorkStackDriftObservedV1, canonical_sha256,
+    GitStackDrift, IntervalStateV1, ManifestDigest, RepositoryId, StackDeliveryWatermarkId,
+    StackDriftKindV1, StackSignalId, StackSignalKindV1, UtcMicros, canonical_sha256,
 };
 
 use super::{
@@ -318,7 +318,7 @@ pub(super) fn drift_observation(
     GitHubStackDriftObservationV1 {
         trace_id: interval.trace_id.clone(),
         observed_at,
-        drift: WorkStackDriftObservedV1 {
+        drift: GitStackDrift {
             kind: interval.kind,
             state,
             first_observed_micros: interval.first_observed_at.0,

@@ -1,22 +1,13 @@
 use tracedecay_domain::{
-    AttemptId, DeliveryChannelIdentityV1, DeliveryDropReasonV1, DeliveryEventClassV1,
+    DeliveryChannelIdentityV1, DeliveryDropReasonV1, DeliveryEventClassV1,
     DeliverySettlementAttemptV1, DeliverySettlementOutcomeV1, DeliverySettlementV1,
-    DeliverySurfaceFamilyV1, RunId, TaskId, UtcMicros, WorkAttemptIdentityV1,
+    DeliverySurfaceFamilyV1, UtcMicros,
 };
 
 use crate::{
     DeliveryAttemptClaimV1, DeliverySourceReceiptReadV1, MAX_PENDING_RECEIPTED_DELIVERIES_V1,
-    WorkAttemptDeliveryCensusReadV1, tests::harness::RegisteredGlobalDbHarness,
+    tests::harness::RegisteredGlobalDbHarness,
 };
-
-fn work_attempt() -> WorkAttemptIdentityV1 {
-    WorkAttemptIdentityV1::new(
-        TaskId::try_from("task.delivery.bound".to_owned()).expect("task id"),
-        RunId::try_from("run.delivery.bound".to_owned()).expect("run id"),
-        AttemptId::try_from("attempt.delivery.bound".to_owned()).expect("attempt id"),
-    )
-    .expect("attempt identity")
-}
 
 fn attempt(surface: DeliverySurfaceFamilyV1, channel_ref: &str) -> DeliverySettlementAttemptV1 {
     DeliverySettlementAttemptV1 {
@@ -26,7 +17,6 @@ fn attempt(surface: DeliverySurfaceFamilyV1, channel_ref: &str) -> DeliverySettl
             surface,
             channel_ref: channel_ref.to_owned(),
         },
-        work_attempt: None,
         eligible: 2,
         valid_at: UtcMicros(100),
         attempted_at: UtcMicros(110),
@@ -146,81 +136,6 @@ async fn delivery_census_isolated_by_surface_and_refuses_denominator_drift() {
         .await
         .expect_err("denominator drift must conflict");
     assert!(error.contains("fanout identity conflict"), "{error}");
-}
-
-#[tokio::test]
-async fn typed_work_binding_is_immutable_and_returns_a_bounded_current_census() {
-    let harness = RegisteredGlobalDbHarness::open("delivery-work-binding").await;
-    let work_attempt = work_attempt();
-    let mut first = attempt(DeliverySurfaceFamilyV1::Mcp, "mcp:bound-first");
-    first.work_attempt = Some(work_attempt.clone());
-    let mut second = attempt(DeliverySurfaceFamilyV1::Mcp, "mcp:bound-second");
-    second.work_attempt = Some(work_attempt.clone());
-    harness
-        .registered
-        .begin_delivery_attempt("scope:fixture", &first)
-        .await
-        .expect("bound first attempt");
-    harness
-        .registered
-        .begin_delivery_attempt("scope:fixture", &second)
-        .await
-        .expect("bound second attempt");
-    harness
-        .registered
-        .settle_delivery_attempt(
-            "scope:fixture",
-            &settlement(first.clone(), DeliverySettlementOutcomeV1::Delivered),
-        )
-        .await
-        .expect("bound delivery settlement");
-
-    let census = harness
-        .registered
-        .work_attempt_delivery_censuses("scope:fixture", &work_attempt)
-        .await
-        .expect("bounded Work delivery census");
-    let WorkAttemptDeliveryCensusReadV1::Bounded(censuses) = census else {
-        panic!("expected typed bounded Work delivery census");
-    };
-    assert_eq!(censuses.len(), 1);
-    assert_eq!(censuses[0].work_attempt.as_ref(), Some(&work_attempt));
-    assert_eq!(censuses[0].unknown, 1);
-
-    let mut rebound = first;
-    rebound.work_attempt = Some(
-        WorkAttemptIdentityV1::new(
-            TaskId::try_from("task.delivery.other".to_owned()).expect("task id"),
-            RunId::try_from("run.delivery.other".to_owned()).expect("run id"),
-            AttemptId::try_from("attempt.delivery.other".to_owned()).expect("attempt id"),
-        )
-        .expect("other attempt identity"),
-    );
-    let error = harness
-        .registered
-        .begin_delivery_attempt("scope:fixture", &rebound)
-        .await
-        .expect_err("typed Work binding must be immutable");
-    assert!(error.contains("fanout identity conflict"), "{error}");
-}
-
-#[tokio::test]
-async fn absent_typed_work_binding_stays_unbound_not_empty_delivery() {
-    let harness = RegisteredGlobalDbHarness::open("delivery-work-unbound").await;
-    let unbound = attempt(DeliverySurfaceFamilyV1::Mcp, "mcp:unbound");
-    harness
-        .registered
-        .begin_delivery_attempt("scope:fixture", &unbound)
-        .await
-        .expect("unbound delivery attempt");
-    assert_eq!(
-        harness
-            .registered
-            .work_attempt_delivery_censuses("scope:fixture", &work_attempt())
-            .await
-            .expect("unbound read"),
-        WorkAttemptDeliveryCensusReadV1::Unbound
-    );
 }
 
 #[tokio::test]

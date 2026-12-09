@@ -10,15 +10,12 @@ use std::sync::Arc;
 
 use thiserror::Error;
 use tracedecay_domain::{
-    CalibrationProfileId, ComponentRevision, DiversityPolicy, EphemeralSanitizedQueryViewV1,
-    FusionProfile, PrivacyDomainId, QueryDigest, QueryFallbackSubpayload, RetrievalAnchorId,
+    ComponentRevision, DiversityPolicy, EphemeralSanitizedQueryViewV1, FusionProfile,
+    PrivacyDomainId, QueryDigest, QueryFallbackSubpayload, RetrievalAnchorId,
     RetrievalContractError, RetrievalCursor, RetrievalCursorKeyId, RetrievalError,
-    RetrievalRequest, RetrieverBatch, RetrieverKind, RetrieverOutcome, ScoreDomainCalibrationV1,
-    ScoreDomainId,
+    RetrievalRequest, RetrieverKind,
 };
-use tracedecay_temporal_query::ranking::NORMALIZED_SCORE_CEILING_MICROS;
 
-use super::evidence_lanes::{TaskSessionCandidateSelectionV1, TaskSessionLaneEvidenceV1};
 use super::fusion::{
     CompositionKernel, CompositionLaneInput, CompositionOutputV1, CompositionPageV1,
     FusionStageError, FusionStageInput, QueryDigestAuthenticationError, RetrievalCursorKeyringV1,
@@ -200,140 +197,6 @@ impl QueryAuthorityV1 {
 
     pub fn ranking_revision(&self) -> &ComponentRevision {
         self.kernel.ranking_revision()
-    }
-
-    pub fn task_session_score_domain(&self) -> Result<ScoreDomainId, QueryAuthorityErrorV1> {
-        if self.mode == QueryAuthorityModeV1::Federated {
-            return self.federated_task_session_score_domain();
-        }
-        // The shipped authority is the checked-in exact/lexical/graph policy.
-        // TaskSession is not a search lane, so it does not belong in that
-        // profile, but the same mounted keyring can still rank session anchors.
-        ScoreDomainId::new(super::QUERY_TASK_SESSION_SCORE_DOMAIN_V1.to_owned())
-            .map_err(|error| QueryAuthorityErrorV1::InvalidAuthority(error.to_string()))
-    }
-
-    fn federated_task_session_score_domain(&self) -> Result<ScoreDomainId, QueryAuthorityErrorV1> {
-        let calibration = self
-            .profile
-            .calibrations
-            .get(&RetrieverKind::TaskSession)
-            .ok_or_else(|| {
-                QueryAuthorityErrorV1::InvalidAuthority(
-                    "federated profile omits TaskSession calibration".to_owned(),
-                )
-            })?;
-        let mut domains = self
-            .profile
-            .score_domain_calibrations
-            .iter()
-            .filter(|(_, candidate)| &candidate.calibration_profile_id == calibration)
-            .map(|(domain, _)| domain.clone());
-        let domain = domains.next().ok_or_else(|| {
-            QueryAuthorityErrorV1::InvalidAuthority(
-                "federated profile omits the TaskSession score domain".to_owned(),
-            )
-        })?;
-        if domains.next().is_some() {
-            return Err(QueryAuthorityErrorV1::InvalidAuthority(
-                "federated profile has ambiguous TaskSession score domains".to_owned(),
-            ));
-        }
-        Ok(domain)
-    }
-
-    /// One-lane profile for TaskSession selection.
-    ///
-    /// A federated profile already carries the accepted calibration. The core
-    /// fallback profile does not, and must not: adding the lane there would
-    /// change search cursor identity. The projection lives only on this read.
-    pub(super) fn task_session_ranking_profile(
-        &self,
-    ) -> Result<FusionProfile, QueryAuthorityErrorV1> {
-        let mut profile = self.profile.clone();
-        if profile
-            .calibrations
-            .contains_key(&RetrieverKind::TaskSession)
-        {
-            profile
-                .calibrations
-                .retain(|lane, _| *lane == RetrieverKind::TaskSession);
-            profile
-                .weights_micros
-                .retain(|lane, _| *lane == RetrieverKind::TaskSession);
-            return Ok(profile);
-        }
-        if self.mode == QueryAuthorityModeV1::Federated {
-            return Err(QueryAuthorityErrorV1::InvalidAuthority(
-                "federated profile omits TaskSession calibration".to_owned(),
-            ));
-        }
-        let score_domain = self.task_session_score_domain()?;
-        let calibration_profile_id =
-            CalibrationProfileId::new(super::QUERY_TASK_SESSION_CALIBRATION_V1.to_owned())
-                .map_err(|error| QueryAuthorityErrorV1::InvalidAuthority(error.to_string()))?;
-        profile.calibrations.clear();
-        profile.weights_micros.clear();
-        profile.minimum_calibrated_feature_micros.clear();
-        profile.score_domain_calibrations.clear();
-        profile
-            .calibrations
-            .insert(RetrieverKind::TaskSession, calibration_profile_id.clone());
-        profile
-            .weights_micros
-            .insert(RetrieverKind::TaskSession, 1_000_000);
-        profile.score_domain_calibrations.insert(
-            score_domain.clone(),
-            ScoreDomainCalibrationV1 {
-                calibration_profile_id,
-                score_domain,
-                // TaskSession raw scores are temporal ranking's encoded
-                // tier+within-tier scores, not a [0, 1_000_000] feature. A
-                // narrower range would saturate every ranked anchor to the
-                // same calibrated feature and hand the order to the
-                // source-validity tie-break.
-                raw_min_micros: 0,
-                raw_max_micros: NORMALIZED_SCORE_CEILING_MICROS,
-            },
-        );
-        Ok(profile)
-    }
-
-    /// Rank one exact TaskSession expansion with the mounted query authority.
-    ///
-    /// Unrelated lanes are not represented as successful empty batches. A
-    /// federated profile projects down to its TaskSession calibration. The
-    /// core fallback authority uses the same keyring and comparator without
-    /// folding TaskSession into the search fusion profile.
-    pub fn select_task_session(
-        &self,
-        request: &RetrievalRequest,
-        query_view: &EphemeralSanitizedQueryViewV1,
-        outcome: RetrieverOutcome<RetrieverBatch<TaskSessionLaneEvidenceV1>>,
-        page_size: usize,
-        cursor: Option<&RetrievalCursor>,
-    ) -> Result<TaskSessionCandidateSelectionV1, QueryAuthorityErrorV1> {
-        self.validate_request(request)?;
-        let profile = self.task_session_ranking_profile()?;
-        let lane = CompositionLaneInput::new(RetrieverKind::TaskSession, outcome)?;
-        let composition = self.kernel.compose_selected_lane(
-            &FusionStageInput {
-                profile,
-                lanes: vec![lane],
-            },
-            &self.diversity,
-            RetrieverKind::TaskSession,
-        )?;
-        let page = self.kernel.paginate(
-            request,
-            query_view,
-            &self.keyring,
-            &composition,
-            page_size,
-            cursor,
-        )?;
-        TaskSessionCandidateSelectionV1::new(page.ranked_candidates, page.cursor)
-            .map_err(|error| QueryAuthorityErrorV1::InvalidAuthority(error.to_string()))
     }
 
     /// Authenticate one prepared-query cursor payload with the daemon-owned key.

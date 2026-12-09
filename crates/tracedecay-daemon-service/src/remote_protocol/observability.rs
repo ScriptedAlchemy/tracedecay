@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
-use tracedecay_application::observability::BoundedObservabilityProducerV1;
+use tracedecay_application::observability::{
+    BoundedObservabilityProducerV1, ExecutionOwnerFactInputV1, execution_owner_fact_envelope,
+};
 use tracedecay_contracts::remote::auth::OpaqueRemoteCredential;
 use tracedecay_contracts::remote::composition::{
     PendingLocalEvidenceV1, PendingLocalUnavailableReasonV1, ShardCoverageStateV1,
@@ -17,8 +19,9 @@ use tracedecay_contracts::remote::query::{
 };
 use tracedecay_contracts::{ApplicationOutcome, OperationTermination};
 use tracedecay_domain::{
-    CoverageStateV1, CurrentRemoteAuthorityStateV1, ObservedTernaryV1,
-    RemoteAuthorityUnavailableReasonV1, RemoteCoverageObservedV1, RemoteOperationV1, UtcMicros,
+    CoverageStateV1, CurrentRemoteAuthorityStateV1, ObservabilityPayloadV1,
+    ObservabilityTerminalResultV1, ObservedTernaryV1, RemoteAuthorityUnavailableReasonV1,
+    RemoteCoverageObservedV1, RemoteOperationV1, UtcMicros,
 };
 
 use crate::DaemonInvocationService;
@@ -111,11 +114,30 @@ pub(super) fn record_remote_query_response(
         return;
     };
     let observation = remote_query_response_observation(expected_shards, response);
-    let _ = tracedecay_application::observability::record_remote_coverage_observation(
-        Some(producer),
-        observation,
-        remote_authority_observed_at(&response.authority),
-    );
+    let observed_at = remote_authority_observed_at(&response.authority);
+    let terminal_result = match observation.terminal_succeeded {
+        ObservedTernaryV1::Yes => Some(ObservabilityTerminalResultV1::Succeeded),
+        ObservedTernaryV1::No => Some(ObservabilityTerminalResultV1::Failed),
+        ObservedTernaryV1::Unknown => Some(ObservabilityTerminalResultV1::Unknown),
+    };
+    let owner_ref = format!("remote-coverage:{}", observation.operation_ref);
+    let Ok(envelope) = execution_owner_fact_envelope(
+        producer.identity(),
+        producer.identity().authorized_scope_ref.as_str(),
+        ExecutionOwnerFactInputV1 {
+            owner_transition_ref: &owner_ref,
+            operation: "remote_protocol",
+            event_time: observed_at,
+            valid_from: None,
+            valid_until: Some(observed_at),
+            terminal_result,
+            coverage: CoverageStateV1::Known,
+            payload: ObservabilityPayloadV1::RemoteCoverage(observation),
+        },
+    ) else {
+        return;
+    };
+    let _ = producer.try_emit_owner_fact(envelope);
 }
 
 pub(super) fn remote_query_result_observation(

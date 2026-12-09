@@ -164,19 +164,6 @@ impl SchemaConvergenceTarget {
         }
     }
 
-    /// Whether a failed attempt left the store's workflow storage waiting on
-    /// another one. A store that refused is held in its reset state instead,
-    /// and shutdown ends the wait with the daemon.
-    fn awaits_workflow_recovery(&self) -> bool {
-        match self {
-            Self::Registered {
-                database,
-                cancellation,
-                ..
-            } => database.workflow_recovery_pending() && !cancellation.is_cancelled(),
-        }
-    }
-
     /// The next attempt's target, unless the store's owner cannot issue one.
     fn reissued(
         issuer: &RegisteredGlobalDbWeakLeaseIssuerV1,
@@ -396,11 +383,7 @@ impl RegisteredSchemaConvergenceMaintenance {
                 Some(
                     RegisteredSchemaConvergenceStatus::Retrying { .. }
                     | RegisteredSchemaConvergenceStatus::Degraded { .. },
-                ) if convergence.recovers_published_workflow_shape() => {
-                    if let Some(superseded) = tasks.remove(&shard_id) {
-                        superseded.abort();
-                    }
-                }
+                ) => {}
                 Some(_) => return,
                 None => {}
             }
@@ -554,37 +537,26 @@ impl RegisteredSchemaConvergenceMaintenance {
                                 Some(&refused),
                             );
                         }
-                        let retry = target.awaits_workflow_recovery();
                         let message = error.to_string();
                         crate::session_registry::log_store_runtime_event(
                             "registered_schema_convergence",
                             &[
-                                (
-                                    "outcome",
-                                    if retry { "retrying" } else { "degraded" }.to_owned(),
-                                ),
+                                ("outcome", "degraded".to_owned()),
                                 ("database", target.db_path().display().to_string()),
                                 ("shard", format!("{task_shard_id:?}")),
                                 ("error", message.clone()),
                             ],
                         );
-                        if retry {
-                            RegisteredSchemaConvergenceStatus::Retrying { message }
-                        } else {
-                            RegisteredSchemaConvergenceStatus::Degraded { message }
-                        }
+                        RegisteredSchemaConvergenceStatus::Degraded { message }
                     }
                 };
-                let retry = matches!(status, RegisteredSchemaConvergenceStatus::Retrying { .. });
                 // Between attempts the task holds only the weak issuer, so a
                 // store waiting out a full disk never blocks its owner's
                 // retirement.
                 drop(target);
                 lock_registered_schema_convergence_statuses(&statuses)
                     .insert(task_shard_id.clone(), status);
-                if !retry {
-                    return;
-                }
+                return;
             }
         });
         match NativeTask::spawn(tracing::Instrument::instrument(
