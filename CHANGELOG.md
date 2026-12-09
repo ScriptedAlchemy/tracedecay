@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.134](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.133...v1.0.0-beta.134) (2026-12-09)
+
+
+### Bug Fixes
+
+* **ci:** remove Tailscale's macOS source clone from the checkout ([#5127](https://github.com/ScriptedAlchemy/tracedecay/issues/5127)) ([f95dbc2](https://github.com/ScriptedAlchemy/tracedecay/commit/f95dbc2b4b4df1255a3074ff7687fe96754f78d3))
+* **hooks:** give feedback notices the handle that reads them ([#5126](https://github.com/ScriptedAlchemy/tracedecay/issues/5126)) ([03deb1c](https://github.com/ScriptedAlchemy/tracedecay/commit/03deb1c19fb024af0551a955db66fcdf46fae0f5))
+
 ## [1.0.0-beta.133](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.132...v1.0.0-beta.133) (2026-12-09)
 
 
