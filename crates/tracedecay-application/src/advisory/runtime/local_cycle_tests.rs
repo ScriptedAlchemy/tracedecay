@@ -817,7 +817,7 @@ fn provider_identity(
             .unwrap(),
         },
         requested_capability: CapabilityId::new("capability.diagnostics.current").unwrap(),
-        freshness: ProviderFreshness::current(input.observed_at),
+        freshness: ProviderFreshness::current(),
         coverage: ProviderCoverage::complete(1, 1),
         provenance: ProviderProvenance {
             origin: ProviderOrigin::ConfiguredAnalyzer,

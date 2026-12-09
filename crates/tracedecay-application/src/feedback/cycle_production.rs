@@ -462,7 +462,6 @@ pub async fn resolve_production_feedback_cycle_parts(
             &input.scope,
             &access_configuration_digest,
             &policy_digest,
-            evaluated_at,
             &provider_seed,
         )?,
     )];
@@ -541,7 +540,6 @@ fn compiler_diagnostic_candidate(
     scope: &ResolvedScope,
     configuration_digest: &ManifestDigest,
     policy_digest: &ManifestDigest,
-    evaluated_at: UtcMicros,
     document: &ProductionFeedbackDocumentIdentityV1,
 ) -> Result<DiagnosticProviderIdentity, ApplicationContractError> {
     let capability = CapabilityId::new(MANAGED_CAPABILITY.to_owned()).map_err(|_| {
@@ -590,7 +588,7 @@ fn compiler_diagnostic_candidate(
             })?,
         },
         requested_capability: capability,
-        freshness: ProviderFreshness::current(evaluated_at),
+        freshness: ProviderFreshness::current(),
         coverage: ProviderCoverage::complete(1, 1),
         provenance: ProviderProvenance {
             origin: ProviderOrigin::CodeIntelligence,
@@ -753,7 +751,7 @@ fn managed_lsp_candidate(
             })?,
         },
         requested_capability: capability.clone(),
-        freshness: ProviderFreshness::current(evaluated_at),
+        freshness: ProviderFreshness::current(),
         coverage: ProviderCoverage::complete(1, 1),
         provenance: ProviderProvenance {
             origin: ProviderOrigin::ConfiguredAnalyzer,
@@ -941,7 +939,7 @@ fn production_lsp_input(
                 let generation_digest = document.generation_digest.clone();
                 let providers = providers
                     .iter()
-                    .map(|provider| provider_for_document(provider, &document, observed_at))
+                    .map(|provider| provider_for_document(provider, &document))
                     .collect::<Result<Vec<_>, _>>()?;
                 let cycle_digest = canonical_sha256(&(
                     "tracedecay.project-open.feedback-cycle.v2",
@@ -1006,7 +1004,6 @@ fn production_lsp_input(
 fn provider_for_document(
     provider: &DiagnosticProviderIdentity,
     document: &ProductionFeedbackDocumentIdentityV1,
-    observed_at: UtcMicros,
 ) -> Result<DiagnosticProviderIdentity, LspRuntimeFailure> {
     DiagnosticProviderIdentity::new(DiagnosticProviderIdentityParts {
         scope: provider.scope.clone(),
@@ -1020,10 +1017,7 @@ fn provider_for_document(
         },
         producer: provider.producer.clone(),
         requested_capability: provider.requested_capability.clone(),
-        freshness: ProviderFreshness {
-            state: provider.freshness.state,
-            observed_at,
-        },
+        freshness: provider.freshness.clone(),
         coverage: provider.coverage.clone(),
         provenance: provider.provenance.clone(),
         configuration: provider.configuration.clone(),
@@ -1314,7 +1308,6 @@ mod tests {
             &scope(),
             &digest("configuration"),
             &digest("policy"),
-            UtcMicros(1),
             &document,
         )
         .expect("compiler provider");

@@ -615,7 +615,7 @@ fn provider_identity(input: &FeedbackEvaluationInputV1) -> DiagnosticProviderIde
             ),
         },
         requested_capability: CapabilityId::new("capability.diagnostics.current").unwrap(),
-        freshness: ProviderFreshness::current(UtcMicros(2)),
+        freshness: ProviderFreshness::current(),
         coverage: ProviderCoverage::complete(1, 1),
         provenance: ProviderProvenance {
             origin: ProviderOrigin::ConfiguredAnalyzer,
@@ -705,7 +705,6 @@ fn analyzer_admission_rebinds_only_request_evidence_for_current_document() {
     };
     current.document.file = common::id::<FileOccurrenceId>("file.feedback.next");
     current.document.content_digest = common::id::<ContentDigest>(common::SHA256_B);
-    current.freshness.observed_at = UtcMicros(3);
 
     assert!(admission.admits_identity(&current));
 
@@ -1440,6 +1439,61 @@ fn dedupe_key_changes_when_authoritative_evidence_changes() {
     let keys = keys.borrow();
     assert_eq!(keys.len(), 2);
     assert_ne!(keys[0], keys[1]);
+}
+
+/// A standing diagnostic on an unchanged checkout is the same evidence on
+/// every later cycle: only the cycle's clock moves. Its finding keeps one
+/// identity and the cycle dedupes, so a host is not handed it again.
+#[test]
+fn repeated_cycles_over_unchanged_evidence_keep_finding_and_dedupe_identity() {
+    let keys = Rc::new(RefCell::new(Vec::new()));
+    let mut finding_ids = Vec::new();
+    for observed_at in [UtcMicros(2), UtcMicros(3)] {
+        let mut input = saved_input();
+        input.observed_at = observed_at;
+        let provider = provider_identity(&input);
+        let service = FeedbackCycleService::new(
+            runtime_port(&input),
+            DiagnosticsFixture {
+                calls: Rc::new(Cell::new(0)),
+                results: vec![complete_result(
+                    provider.clone(),
+                    vec![diagnostic(&input, "anchor.diagnostic.standing")],
+                )],
+            },
+            ImpactFixture {
+                calls: Rc::new(Cell::new(0)),
+                outcome: complete_impact(&input),
+            },
+            RecordingDedupeFixture {
+                state: FeedbackCycleDedupeState::Unique,
+                keys: keys.clone(),
+            },
+            ObservationFixture::default(),
+            RouteAuthorizationFixture::default(),
+            common::operation(),
+        );
+        let mut request = execution_request(input, provider);
+        request.usage.completed_at = UtcMicros(observed_at.0 + 1);
+        let result =
+            block_on(service.execute(&common::context(&common::operation()), request)).unwrap();
+        finding_ids.extend(
+            result
+                .cycle
+                .findings
+                .into_iter()
+                .map(|finding| finding.finding_id),
+        );
+    }
+
+    assert_eq!(finding_ids.len(), 2);
+    assert_eq!(
+        finding_ids[0], finding_ids[1],
+        "finding identity drifted with the clock"
+    );
+    let keys = keys.borrow();
+    assert_eq!(keys.len(), 2);
+    assert_eq!(keys[0], keys[1], "dedupe key drifted with the clock");
 }
 
 #[test]

@@ -284,7 +284,7 @@ fn diagnostic_provider(
         },
         requested_capability: CapabilityId::new("capability.diagnostics.current")
             .expect("diagnostics capability"),
-        freshness: ProviderFreshness::current(input.observed_at),
+        freshness: ProviderFreshness::current(),
         coverage: ProviderCoverage::complete(1, 1),
         provenance: ProviderProvenance {
             origin: ProviderOrigin::ConfiguredAnalyzer,

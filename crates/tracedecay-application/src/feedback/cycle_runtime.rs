@@ -504,7 +504,7 @@ impl FeedbackCycleRuntime {
                     },
                     producer: provider.producer.clone(),
                     requested_capability: provider.requested_capability.clone(),
-                    freshness: ProviderFreshness::current(input.observed_at),
+                    freshness: ProviderFreshness::current(),
                     coverage: provider.coverage.clone(),
                     provenance: provider.provenance.clone(),
                     configuration: provider.configuration.clone(),
