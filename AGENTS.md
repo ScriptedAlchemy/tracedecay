@@ -238,6 +238,7 @@ nothing enforces, enforce it in the same change instead of adding prose.
 | Rule | Enforced by |
 | --- | --- |
 | Committed generated outputs (embedded host bundles, Bazel BUILD files) match a fresh build of master. | `.github/workflows/regenerate-generated-outputs.yml` opens an auto-merging regeneration PR after any push to master that leaves them stale; the Dashboard and Repository gates checks fail a PR that commits stale ones. |
+| A name-filtered libtest run executes the test it names. | `scripts/require-exact-test.sh` fails when the filter matches no test. |
 
 ## Learned Workspace Facts
 
