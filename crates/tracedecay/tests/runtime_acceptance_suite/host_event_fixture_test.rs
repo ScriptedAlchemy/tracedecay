@@ -2008,7 +2008,7 @@ fn assert_legal_host_response(provider: &str, state: &str, expected: &Value, out
             "{provider}/{state} fixture baseline"
         );
         let encoded = stdout
-            .strip_prefix("TraceDecay feedback ready for authorized lookup: ")
+            .strip_prefix("TraceDecay feedback ready; read it by calling lookup.tool with request_handle set to lookup.request_handle: ")
             .unwrap_or_else(|| panic!("{provider}/{state} emitted unexpected context: {stdout}"));
         let notice: tracedecay_application::advisory::AdvisoryHookLookupNoticeV1 =
             serde_json::from_str(encoded).expect("feedback notice must match its typed contract");

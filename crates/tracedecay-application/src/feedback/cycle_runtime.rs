@@ -40,7 +40,7 @@ use tracedecay_domain::feedback::{
 };
 use tracedecay_domain::{
     ContentDigest, FileOccurrenceId, RelationEdgeKindV1, RetrievalAnchorId, SymbolOccurrenceId,
-    canonical_sha256,
+    UtcMicros, canonical_sha256,
 };
 use tracedecay_graph_query::{
     CodeGraphProjectionReadPort, CodeGraphReadError, CodeGraphReadRequest, map_projection_error,
@@ -114,11 +114,13 @@ pub struct FeedbackFindingHandlesV1 {
     pub expansion_handle: Option<String>,
 }
 
-/// Short-lived handles for reads over the committed cycle publication.
+/// Short-lived handles for reads over the committed cycle publication. Both
+/// resolve until `expires_at`, the expiry recorded with each minted handle.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FeedbackCycleReadHandlesV1 {
     pub diagnostics_handle: String,
     pub list_handle: String,
+    pub expires_at: UtcMicros,
 }
 
 /// Transport-neutral result retaining reference-only evidence and read handles.
@@ -550,6 +552,7 @@ pub(crate) async fn compose_canonical_result(
                 observed_at,
             )
             .await?,
+        expires_at: feedback.request_expiry_at(observed_at)?,
     };
     let mut finding_handles = Vec::with_capacity(execution.cycle.findings.len());
     for finding in &execution.cycle.findings {

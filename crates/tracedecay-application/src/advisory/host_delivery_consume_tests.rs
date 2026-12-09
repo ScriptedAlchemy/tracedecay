@@ -659,7 +659,10 @@ async fn completed_publication_is_consumed_into_exactly_one_hook_notice() {
         ),
         "the recorded publication must reach the hook notice queue"
     );
-    let notice = fixture.queue.peek().expect("one pending hook notice");
+    let notice = fixture
+        .queue
+        .peek(now_micros())
+        .expect("one pending hook notice");
     assert_eq!(notice.result_id, publication.result.result_id);
     assert_eq!(notice.cycle_id, publication.result.cycle_id);
     assert_eq!(
@@ -682,7 +685,7 @@ async fn completed_publication_is_consumed_into_exactly_one_hook_notice() {
     ));
     assert!(fixture.queue.acknowledge(&notice));
     assert_eq!(
-        fixture.queue.peek(),
+        fixture.queue.peek(now_micros()),
         None,
         "one publication must enqueue exactly one hook notice"
     );
@@ -704,7 +707,7 @@ async fn unpublished_cycles_and_hookless_hosts_deliver_nothing() {
         ),
         Err(AdvisoryHostDeliveryErrorV1::AdvisoryNotCompleted)
     ));
-    assert_eq!(fixture.queue.peek(), None);
+    assert_eq!(fixture.queue.peek(now_micros()), None);
 
     // Copilot's checked-in matrix has no live Hook V2 route, so even a
     // recorded publication stays typed unavailable instead of enqueued.
@@ -716,5 +719,64 @@ async fn unpublished_cycles_and_hookless_hosts_deliver_nothing() {
         delivery.hook,
         AdvisoryHookDeliveryV1::Unavailable(_)
     ));
-    assert_eq!(fixture.queue.peek(), None);
+    assert_eq!(fixture.queue.peek(now_micros()), None);
+}
+
+/// An agent receives only the rendered notice. It must be able to read the
+/// announced findings with the tool and `request_handle` the notice names,
+/// copied verbatim, and nothing else.
+#[tokio::test(flavor = "multi_thread")]
+async fn hook_notice_names_the_tool_and_handle_that_list_its_findings() {
+    let fixture = consume_fixture().await;
+    fixture
+        .registration
+        .consume_completed_publication(HostKindV1::ClaudeCode, &fixture.completed, rollback())
+        .expect("consume the recorded publication");
+    let notice = fixture
+        .queue
+        .peek(now_micros())
+        .expect("one pending hook notice");
+    let observed_at = now_micros();
+    let owner = &fixture.registration.feedback_owner;
+
+    // The publication's result id identifies it but does not authorize a read.
+    assert!(matches!(
+        owner
+            .invoke(
+                crate::feedback::owner::FeedbackReadOperationV1::List,
+                notice.result_id.as_str(),
+                observed_at,
+            )
+            .await,
+        Err(crate::feedback::owner::FeedbackReadOwnerErrorV1::NotFoundOrNotAuthorized)
+    ));
+
+    let encoded = serde_json::to_value(&notice).expect("encode the hook notice");
+    assert_eq!(
+        encoded
+            .pointer("/lookup/tool")
+            .and_then(serde_json::Value::as_str),
+        Some("tracedecay_feedback_list"),
+        "the notice must name the read tool: {encoded}"
+    );
+    let handle = encoded
+        .pointer("/lookup/request_handle")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_else(|| panic!("the notice must carry a request_handle: {encoded}"));
+    let listed = owner
+        .invoke(
+            crate::feedback::owner::FeedbackReadOperationV1::List,
+            handle,
+            observed_at,
+        )
+        .await
+        .expect("the notice's handle must resolve");
+    let crate::feedback::owner::FeedbackReadInvocationResultV1::List(Ok(envelope)) = listed else {
+        panic!("the notice's handle must list the publication");
+    };
+    let ApplicationOutcome::Evidence(evidence) = envelope.outcome else {
+        panic!("a feedback list must return evidence");
+    };
+    let listed = evidence.payload.expect("feedback list payload");
+    assert_eq!(listed.findings.len() as u64, notice.returned_findings);
 }

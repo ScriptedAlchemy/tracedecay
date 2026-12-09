@@ -950,6 +950,10 @@ fn claude_session_boundary_checkout<'a>(
     .then_some(project_root)
 }
 
+/// Precedes the notice JSON in host-visible output. It names the notice
+/// fields an agent copies, verbatim, into its one feedback read call.
+const FEEDBACK_NOTICE_PREFIX: &str = "TraceDecay feedback ready; read it by calling lookup.tool with request_handle set to lookup.request_handle: ";
+
 fn render_host_delivery(
     guidance: Option<String>,
     context_scout_address: Option<&ContextScoutAddressV1>,
@@ -993,7 +997,7 @@ fn render_host_delivery(
     let notice = feedback_notice
         .map(serde_json::to_string)
         .transpose()?
-        .map(|notice| format!("TraceDecay feedback ready for authorized lookup: {notice}"));
+        .map(|notice| format!("{FEEDBACK_NOTICE_PREFIX}{notice}"));
     let stack_wakeup = github_stack_signal_available
         .then_some("TraceDecay GitHub stack update available for authenticated expansion.");
     Ok([

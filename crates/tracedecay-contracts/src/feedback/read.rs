@@ -52,6 +52,12 @@ pub type FeedbackReadPortFuture<'a, T> =
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct FeedbackHandleRequestV1 {
+    /// Copy verbatim from `lookup.request_handle` in a TraceDecay hook notice,
+    /// or from `read_handles` or `finding_handles` in a
+    /// `tracedecay_feedback_advisory_cycle` result. Each handle works only with
+    /// the tool it was minted for, only in the project worktree that minted it,
+    /// and for 24 hours. Any other handle returns `not_found_or_not_authorized`;
+    /// run `tracedecay_feedback_advisory_cycle` for fresh handles.
     pub request_handle: String,
 }
 
