@@ -42,6 +42,19 @@ pub use self::intake::CodeIndexIntake;
 
 use self::languages::LanguageRegistry;
 
+/// Whether an extracted symbol is the callback of a JavaScript/TypeScript
+/// test-framework call (`test("title", …)`, `it(…)`, `describe(…)`). The
+/// extractor names such a `function` by its title and records the call's
+/// first line as its signature; node:test, vitest, jest, and mocha invoke the
+/// callback themselves, so it is live with no caller.
+pub fn is_test_framework_callback(record: &lineage::LineageSymbolRecordV1) -> bool {
+    record.kind == "function"
+        && record
+            .signature
+            .as_deref()
+            .is_some_and(tracedecay_code_extraction::is_test_framework_call_signature)
+}
+
 /// Whether an extracted symbol is a parser-attested test annotation.
 ///
 /// Callers combine this marker with the canonical `Annotates` edge instead of
