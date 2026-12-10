@@ -32,6 +32,7 @@ try {
             target: 'node',
             autoExternal: false,
             distPath: { root: outDir },
+            cleanDistPath: false,
             filename: { js: '[name].js' },
             externals: { vscode: 'commonjs vscode' },
             minify: false,
