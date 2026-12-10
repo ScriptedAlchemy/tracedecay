@@ -43,7 +43,8 @@ use tracedecay_domain::feedback::{
     FeedbackCycleTerminationV1, FeedbackDedupeKeyV1, FeedbackFindingId, FeedbackFindingV1,
 };
 use tracedecay_domain::{
-    ActorId, ComponentVersion, CursorBindingMismatchV1, ManifestDigest, UtcMicros, canonical_sha256,
+    ActorId, ComponentVersion, CursorBindingMismatchV1, FileOccurrenceId, ManifestDigest,
+    UtcMicros, canonical_sha256,
 };
 use tracedecay_store::DiagnosticStore;
 use tracedecay_tool_catalog::{CapabilityId, UseCaseId};
@@ -621,6 +622,7 @@ impl FeedbackRuntime {
         &self,
         request_id: impl Into<String>,
         head_commit_id: Option<tracedecay_domain::CommitId>,
+        document: Option<FileOccurrenceId>,
         page_size: u32,
         observed_at: UtcMicros,
     ) -> Result<String, FeedbackRuntimeError> {
@@ -629,6 +631,7 @@ impl FeedbackRuntime {
             request_id,
             FeedbackReadRequestV1::List(FeedbackListRequestV1 {
                 head_commit_id,
+                document,
                 page,
             }),
             observed_at,
@@ -1250,6 +1253,13 @@ impl FeedbackReadPort for ProjectFeedbackStore {
                         .head_commit_id
                         .as_ref()
                         .is_some_and(|head| &publication.result.scope.head_commit_id != head)
+                        || request
+                            .document
+                            .as_ref()
+                            .is_some_and(|document| &publication.input.target.file != document)
+                        || publications
+                            .iter()
+                            .any(|newer| supersedes(newer, publication))
                     {
                         continue;
                     }
@@ -1506,6 +1516,11 @@ impl ProjectFeedbackStore {
                 .map_err(|_| FeedbackRuntimeError::Store)?;
             return Err(FeedbackRuntimeError::Store);
         }
+        // A completed verdict is the document's current state. Earlier
+        // evaluations of the same saved document at the same head describe
+        // the same source under an older provider identity; keeping them
+        // would list one unchanged diagnostic once per re-run.
+        publications.retain(|stored| !supersedes(&publication, stored));
         publications.push(publication);
         // Sort stably by revalidation time. Equal timestamps must retain
         // their actual commit order, never sort by result identity.
@@ -1624,6 +1639,11 @@ impl ProjectFeedbackStore {
                 parameter: "head_commit_id",
             });
         }
+        if stored_request.document != request.document {
+            return Err(CursorBindingMismatchV1::ParameterChanged {
+                parameter: "document",
+            });
+        }
         if stored_request.page.page_size != request.page.page_size {
             return Err(CursorBindingMismatchV1::ParameterChanged {
                 parameter: "page_size",
@@ -1644,6 +1664,7 @@ impl ProjectFeedbackStore {
             context,
             FeedbackReadRequestV1::List(FeedbackListRequestV1 {
                 head_commit_id: request.head_commit_id.clone(),
+                document: request.document.clone(),
                 page: PageRequest::first(request.page.page_size)?,
             }),
         );
@@ -2115,6 +2136,24 @@ fn publication_matches_context(
         && scope.reference.as_ref().is_some_and(|reference| {
             reference.as_str() == publication.result.scope.branch_ref.as_str()
         })
+}
+
+/// Whether `newer` replaces `older`: both evaluate the same saved document
+/// (scope, head, and target) and `newer` is a completed verdict recorded no
+/// earlier than `older`. Incomplete evaluations never supersede, so a
+/// provider outage cannot hide a known finding.
+fn supersedes(newer: &FeedbackPublicationV1, older: &FeedbackPublicationV1) -> bool {
+    newer.result.result_id != older.result.result_id
+        && matches!(
+            newer.result.termination,
+            FeedbackCycleTerminationV1::Clean | FeedbackCycleTerminationV1::Blocked
+        )
+        && newer.authority.revalidated_at >= older.authority.revalidated_at
+        && newer.authorized_scope == older.authorized_scope
+        && newer.result.scope == older.result.scope
+        && newer.input.target.file == older.input.target.file
+        && newer.input.target.span == older.input.target.span
+        && newer.input.target.symbol == older.input.target.symbol
 }
 
 fn publication_order(
@@ -2752,6 +2791,7 @@ mod tests {
                 threads.spawn(move || {
                     let request = FeedbackReadRequestV1::List(FeedbackListRequestV1 {
                         head_commit_id: None,
+                        document: None,
                         page: PageRequest::first(10).unwrap(),
                     });
                     let request_id = format!(
@@ -2856,6 +2896,7 @@ mod tests {
         let list_request =
             |head: Option<&str>, page_size: u32, cursor: Option<&str>| FeedbackListRequestV1 {
                 head_commit_id: head.map(id::<CommitId>),
+                document: None,
                 page: PageRequest::new(
                     page_size,
                     cursor.map(|cursor| OpaqueCursor::new(cursor.to_owned()).unwrap()),
@@ -2958,6 +2999,232 @@ mod tests {
             panic!("the unchanged continuation must page");
         };
         assert_eq!(replayed.payload.unwrap().findings, Vec::new());
+    }
+
+    /// One completed verdict for the saved document `file.feedback.verdict`
+    /// at a fixed head. Each re-run reports the same diagnostic anchor under
+    /// a different `finding_id`, the way a drifted provider-result identity
+    /// (analyzer revision, configuration digest) re-keys it.
+    fn completed_publication(
+        provider_run: &str,
+        findings: usize,
+        revalidated_at: i64,
+    ) -> FeedbackPublicationV1 {
+        let admitted_scope = scope();
+        let request = FeedbackCycleRequestV1::new(
+            id::<FeedbackCycleId>("cycle.feedback.verdict"),
+            FeedbackScopeV1 {
+                project_id: admitted_scope.project_id.clone(),
+                repository_id: admitted_scope.repository_id.clone(),
+                worktree_id: admitted_scope.worktree_id.clone(),
+                branch_ref: "refs/heads/main".to_owned(),
+                head_commit_id: id::<CommitId>("commit.feedback.verdict"),
+            },
+            FeedbackContentIdentityV1::SavedContent {
+                generation_digest: canonical_sha256(&"feedback.verdict.generation").unwrap(),
+                file_digest: canonical_sha256(&"feedback.verdict.file").unwrap(),
+            },
+            FeedbackTriggerV1::DocumentSave,
+            canonical_sha256(&"feedback.verdict.policy").unwrap(),
+            canonical_sha256(&"feedback.verdict.configuration").unwrap(),
+            FeedbackBudgetV1::bounded(100, 100, 1_024, 100),
+        )
+        .unwrap();
+        let target = FeedbackTargetV1 {
+            file: id("file.feedback.verdict"),
+            span: None,
+            symbol: None,
+            generation_id: Some(id::<CodeGenerationId>("generation.feedback.verdict")),
+        };
+        let input = FeedbackEvaluationInputV1 {
+            target: target.clone(),
+            request,
+            actor: FeedbackActorContextV1::default(),
+            observed_at: UtcMicros(revalidated_at),
+        };
+        let anchor = id::<tracedecay_domain::RetrievalAnchorId>("anchor.diagnostic.verdict");
+        let findings = (0..findings)
+            .map(|ordinal| tracedecay_domain::feedback::FeedbackFindingV1 {
+                finding_id: tracedecay_domain::feedback::derive_feedback_finding_id(
+                    &anchor,
+                    &canonical_sha256(&(provider_run, ordinal)).unwrap(),
+                )
+                .unwrap(),
+                classification:
+                    tracedecay_domain::feedback::FeedbackDiagnosticClassificationV1::New,
+                lifecycle: tracedecay_domain::feedback::FeedbackFindingLifecycleV1::Active,
+                retrieval_anchor_id: Some(anchor.clone()),
+                provider_state: ProviderEvaluationStateV1::SupportedCompletedComplete,
+                safe_bounded_preview: Some("Cannot find module".to_owned()),
+                diagnostic_projection: None,
+            })
+            .collect::<Vec<_>>();
+        let count = findings.len() as u64;
+        let impact = tracedecay_domain::feedback::FeedbackImpactV1 {
+            target,
+            affected_files: Vec::new(),
+            affected_callers: Vec::new(),
+            affected_tests: Vec::new(),
+            evidence_anchors: Vec::new(),
+            state: tracedecay_domain::feedback::FeedbackImpactStateV1::Complete,
+            affected_tests_state: tracedecay_domain::feedback::FeedbackImpactStateV1::Complete,
+        };
+        let result = FeedbackCycleResultV1::new(
+            &input.request,
+            if findings.is_empty() {
+                FeedbackCycleTerminationV1::Clean
+            } else {
+                FeedbackCycleTerminationV1::Blocked
+            },
+            vec![ProviderEvaluationStateV1::SupportedCompletedComplete],
+            vec![FeedbackBaselineStateV1::NoPriorBaseline],
+            Some(impact),
+            Some(tracedecay_domain::feedback::FeedbackImpactStateV1::Complete),
+            Some(tracedecay_domain::feedback::FeedbackImpactStateV1::Complete),
+            findings,
+            count,
+            count,
+            0,
+        )
+        .unwrap();
+        let runtime = FeedbackRuntimeStateV1::new(
+            FeedbackAuthoritativeRuntimeStateV1 {
+                snapshot: FeedbackCycleRuntimeSnapshotV1::from_request(&input.request),
+                baseline_horizon: None,
+                runtime_watermark: canonical_sha256(&"feedback.verdict.runtime").unwrap(),
+            },
+            input.target.generation_id.clone(),
+        )
+        .unwrap();
+        let operation = feedback_surface_operation("feedback_list")
+            .unwrap()
+            .unwrap();
+        let context = context(&operation, "actor.feedback-reader.requester");
+        let authority = AuthorityReceipt::from_context(
+            &context,
+            PolicyDecisionRef::new(
+                "policy.feedback.verdict",
+                1,
+                canonical_sha256(&"feedback.verdict.grant-policy").unwrap(),
+                ComponentVersion::new("policy.feedback.verdict.v1").unwrap(),
+            )
+            .unwrap(),
+            UtcMicros(revalidated_at),
+        )
+        .unwrap();
+        FeedbackPublicationV1::new(
+            input.clone(),
+            input
+                .dedupe_key(&canonical_sha256(&(provider_run, count)).unwrap())
+                .unwrap(),
+            result,
+            runtime,
+            admitted_scope,
+            authority,
+        )
+        .unwrap()
+    }
+
+    /// A completed verdict for a saved document replaces the earlier verdicts
+    /// for that document at the same head. Re-running one unchanged
+    /// diagnostic must not grow the ledger by one publication per run, and a
+    /// later clean verdict retires the error instead of leaving it listed.
+    #[tokio::test]
+    async fn a_completed_verdict_supersedes_earlier_verdicts_for_its_document() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("feedback-verdict-supersession.db");
+        crate::register_test_schema_installer();
+        let authority =
+            DatabaseAuthority::acquire_test(&path, "feedback verdict supersession").unwrap();
+        let (database, _) =
+            Database::publish_test_runtime(&path, &authority, TestDatabaseRuntimeMode::Initialize)
+                .await
+                .unwrap();
+        let (_handles, response_handles) = handle_store("feedback-store-fixture").await;
+        let store = ProjectFeedbackStore {
+            database,
+            response_handles,
+            source_observations: None,
+        };
+        let operation = feedback_surface_operation("feedback_list")
+            .unwrap()
+            .unwrap();
+        let now = now_micros();
+        let expires_at = UtcMicros(now.0 + 60_000_000);
+        let scope = scope();
+        let request = RequestContext::new(
+            id::<ActorId>("actor.feedback-reader.requester"),
+            scope.clone(),
+            CapabilityGrantSnapshot::new(
+                id("grant.feedback-reader.verdict"),
+                1,
+                canonical_sha256(&"feedback-reader-verdict").unwrap(),
+                id("actor.feedback-reader.issuer"),
+                now,
+                expires_at,
+                scope,
+                [operation.capability_id().clone()].into_iter().collect(),
+                [operation.use_case_id().clone()].into_iter().collect(),
+                DisclosureClass::Evidence,
+            )
+            .unwrap(),
+            RequestId::new("request.feedback-reader.verdict").unwrap(),
+            Deadline::new(expires_at).unwrap(),
+            CancellationContext::active("cancel.feedback-reader.verdict").unwrap(),
+        )
+        .unwrap();
+        let context = FeedbackReadPortContext {
+            request: &request,
+            operation: &operation,
+        };
+        async fn listed(
+            store: &ProjectFeedbackStore,
+            context: &FeedbackReadPortContext<'_>,
+        ) -> Vec<FeedbackFindingReadV1> {
+            let request = FeedbackListRequestV1 {
+                head_commit_id: Some(id::<CommitId>("commit.feedback.verdict")),
+                document: None,
+                page: PageRequest::first(100).unwrap(),
+            };
+            let RetrievalPortOutcome::Completed(listed) = store.list(context, &request).await
+            else {
+                panic!("the head list must complete");
+            };
+            listed.payload.unwrap().findings
+        }
+
+        let mut latest = None;
+        for run in 0..33_i64 {
+            let publication = completed_publication(&format!("provider.run.{run}"), 1, 10 + run);
+            assert_eq!(
+                store.record_publication(publication.clone()).await.unwrap(),
+                FeedbackPublicationRecordState::Recorded
+            );
+            latest = Some(publication);
+        }
+        let latest = latest.unwrap();
+        assert_eq!(
+            store.load_publications().await.unwrap().len(),
+            1,
+            "re-running one diagnostic must replace its document's verdict, not append a copy"
+        );
+        let findings = listed(&store, &context).await;
+        assert_eq!(findings.len(), 1, "one diagnostic is one listed finding");
+        assert_eq!(findings[0].result_id, latest.result.result_id);
+
+        let clean = completed_publication("provider.run.fixed", 0, 100);
+        assert_eq!(
+            store.record_publication(clean.clone()).await.unwrap(),
+            FeedbackPublicationRecordState::Recorded
+        );
+        let retained = store.load_publications().await.unwrap();
+        assert_eq!(retained.len(), 1);
+        assert_eq!(retained[0].result.result_id, clean.result.result_id);
+        assert_eq!(
+            listed(&store, &context).await,
+            Vec::new(),
+            "a clean verdict retires the document's earlier findings"
+        );
     }
 
     #[test]

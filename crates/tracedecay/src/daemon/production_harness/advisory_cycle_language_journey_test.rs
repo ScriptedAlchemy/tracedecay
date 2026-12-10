@@ -270,15 +270,18 @@ async fn stop_notice_reports_a_type_error_outside_the_first_sorted_file() {
         .pointer("/outcome/value/payload/findings")
         .and_then(Value::as_array)
         .unwrap_or_else(|| panic!("the lookup must list findings: {answer}"));
-    // The list covers every publication at the notice's head commit, so the
-    // announced result's findings are a subset of it.
-    let announced = findings
-        .iter()
-        .filter(|finding| finding["result_id"] == json!(notice.result_id.as_str()))
-        .count() as u64;
+    // The handle lists the announced document only, so it returns exactly
+    // the findings the notice counts, all from the announced result.
     assert_eq!(
-        announced, notice.returned_findings,
+        findings.len() as u64,
+        notice.returned_findings,
         "the lookup must return the findings the notice announced: {answer}"
+    );
+    assert!(
+        findings
+            .iter()
+            .all(|finding| finding["result_id"] == json!(notice.result_id.as_str())),
+        "the lookup must list only the announced result: {answer}"
     );
     harness.shutdown().await;
 }

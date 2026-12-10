@@ -363,6 +363,12 @@ pub enum AdvisoryHookDeliveryV1 {
         outcome: HookFeedbackDeliveryOutcomeV1,
     },
     SinkUnavailable,
+    /// The publication has no findings, so there is nothing for a host to
+    /// read and no notice is enqueued.
+    NoFindings,
+    /// The cycle returned a publication an earlier cycle recorded and
+    /// announced, so no second notice is enqueued for it.
+    Reused,
     Unavailable(HostCapabilityUnavailableReasonV1),
 }
 
@@ -584,6 +590,21 @@ impl AdvisoryHostDeliveryRegistrationV1 {
         }
 
         let notice = self.hook_lookup_notice(outcome)?;
+        // A notice asks the agent to make one read call. With no findings
+        // that call returns nothing, so the publication announces nothing.
+        if notice.returned_findings == 0 && notice.omitted_findings == 0 {
+            return Ok(AdvisoryHookDeliveryV1::NoFindings);
+        }
+        // A publication carries the exact input of the cycle that recorded
+        // it. A cycle that got an earlier publication back (an unchanged
+        // incomplete re-run) did not record it, and that publication's own
+        // cycle already announced it.
+        if outcome
+            .publication()
+            .is_some_and(|publication| publication.input != *observation_input)
+        {
+            return Ok(AdvisoryHookDeliveryV1::Reused);
+        }
         self.observe_hook_delivery(
             observation_input,
             delivery_route,

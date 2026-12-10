@@ -411,6 +411,22 @@ impl ProjectOpenAdvisoryFeedbackCycleV1 {
                         "advisory hook lookup notice delivered for a completed publication"
                     );
                 }
+                AdvisoryHookDeliveryV1::Reused => {
+                    tracing::debug!(
+                        target: "tracedecay::feedback_advisory_cycle",
+                        project_id,
+                        worktree_id,
+                        "cycle reused an announced publication; no hook notice is needed"
+                    );
+                }
+                AdvisoryHookDeliveryV1::NoFindings => {
+                    tracing::debug!(
+                        target: "tracedecay::feedback_advisory_cycle",
+                        project_id,
+                        worktree_id,
+                        "completed publication has no findings; no hook notice is needed"
+                    );
+                }
                 AdvisoryHookDeliveryV1::SinkUnavailable => {
                     tracing::warn!(
                         target: "tracedecay::feedback_advisory_cycle",

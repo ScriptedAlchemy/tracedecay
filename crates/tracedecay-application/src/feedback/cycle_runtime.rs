@@ -548,6 +548,10 @@ pub(crate) async fn compose_canonical_result(
             .mint_list(
                 feedback_cycle_handle_request_id("list", &execution)?,
                 Some(execution.cycle.scope.head_commit_id.clone()),
+                execution
+                    .publication
+                    .as_ref()
+                    .map(|publication| publication.input.target.file.clone()),
                 100,
                 observed_at,
             )

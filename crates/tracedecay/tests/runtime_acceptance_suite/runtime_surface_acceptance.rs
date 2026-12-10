@@ -3412,7 +3412,13 @@ async fn feedback_handle_bootstrap_reads() {
     let owner = runtime.owner();
 
     let list_handle = runtime
-        .mint_list("request.feedback-bootstrap.list", None, 1, observed_at)
+        .mint_list(
+            "request.feedback-bootstrap.list",
+            None,
+            None,
+            1,
+            observed_at,
+        )
         .await
         .expect("list handle");
     assert!(list_handle.starts_with("rh_"));
