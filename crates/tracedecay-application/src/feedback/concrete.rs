@@ -1257,7 +1257,7 @@ impl FeedbackReadPort for ProjectFeedbackStore {
                             .document
                             .as_ref()
                             .is_some_and(|document| &publication.input.target.file != document)
-                        || publications
+                        || publications[index + 1..]
                             .iter()
                             .any(|newer| supersedes(newer, publication))
                     {
@@ -1516,11 +1516,16 @@ impl ProjectFeedbackStore {
                 .map_err(|_| FeedbackRuntimeError::Store)?;
             return Err(FeedbackRuntimeError::Store);
         }
-        // A completed verdict is the document's current state. Earlier
-        // evaluations of the same saved document at the same head describe
-        // the same source under an older provider identity; keeping them
-        // would list one unchanged diagnostic once per re-run.
-        publications.retain(|stored| !supersedes(&publication, stored));
+        // The latest verdict is the document's current state. Earlier
+        // evaluations of the same saved document at the same head that this
+        // verdict supersedes describe the same source under an older
+        // provider identity; keeping them would list one unchanged
+        // diagnostic once per re-run. A stored evaluation revalidated later
+        // than this one is newer, so it stays.
+        publications.retain(|stored| {
+            stored.authority.revalidated_at > publication.authority.revalidated_at
+                || !supersedes(&publication, stored)
+        });
         publications.push(publication);
         // Sort stably by revalidation time. Equal timestamps must retain
         // their actual commit order, never sort by result identity.
@@ -2138,17 +2143,19 @@ fn publication_matches_context(
         })
 }
 
-/// Whether `newer` replaces `older`: both evaluate the same saved document
-/// (scope, head, and target) and `newer` is a completed verdict recorded no
-/// earlier than `older`. Incomplete evaluations never supersede, so a
-/// provider outage cannot hide a known finding.
+/// Whether `newer`, recorded after `older` in ledger order, replaces it:
+/// both evaluate the same saved document (scope, head, and target), and
+/// `newer` either is a completed verdict or re-measured the document with
+/// exactly the provider coverage `older` had. An evaluation whose providers
+/// fared differently is a transition, not a re-run, so a provider outage
+/// cannot hide a known finding and incomplete history stays inspectable.
 fn supersedes(newer: &FeedbackPublicationV1, older: &FeedbackPublicationV1) -> bool {
     newer.result.result_id != older.result.result_id
-        && matches!(
+        && (matches!(
             newer.result.termination,
             FeedbackCycleTerminationV1::Clean | FeedbackCycleTerminationV1::Blocked
-        )
-        && newer.authority.revalidated_at >= older.authority.revalidated_at
+        ) || (newer.result.provider_states == older.result.provider_states
+            && newer.result.advisory_provider_states == older.result.advisory_provider_states))
         && newer.authorized_scope == older.authorized_scope
         && newer.result.scope == older.result.scope
         && newer.input.target.file == older.input.target.file
@@ -2529,8 +2536,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(state, FeedbackPublicationRecordState::Recorded);
+        // Each re-run with the remote provider unavailable again replaces the
+        // earlier unavailable runs; only the distinct failed transition stays.
         let retained = store.load_publications().await.unwrap();
-        assert_eq!(retained.len(), 4);
+        assert_eq!(retained.len(), 2);
         assert!(
             retained
                 .iter()
@@ -2552,8 +2561,10 @@ mod tests {
         assert_ne!(updated.dedupe_key, initial.dedupe_key);
         let state = store.record_publication(updated.clone()).await.unwrap();
         assert_eq!(state, FeedbackPublicationRecordState::Recorded);
+        // It was revalidated before the stored runtime-change run, so it
+        // cannot replace that later evaluation.
         let retained = store.load_publications().await.unwrap();
-        assert_eq!(retained.len(), 5);
+        assert_eq!(retained.len(), 3);
         assert!(retained.iter().any(|publication| {
             publication.dedupe_key == updated.dedupe_key
                 && publication.result.termination == FeedbackCycleTerminationV1::IncompleteCoverage
@@ -2660,8 +2671,10 @@ mod tests {
                 .result_id,
             recovered.result.result_id
         );
+        // The recovered run re-measured the older verdict's coverage, so it
+        // replaces that verdict rather than stacking beside it.
         let ordered = store.load_publications().await.unwrap();
-        assert_eq!(ordered.len(), 3);
+        assert_eq!(ordered.len(), 2);
         assert_eq!(
             ordered.last().unwrap().result.result_id,
             recovered.result.result_id
@@ -3001,14 +3014,17 @@ mod tests {
         assert_eq!(replayed.payload.unwrap().findings, Vec::new());
     }
 
-    /// One completed verdict for the saved document `file.feedback.verdict`
-    /// at a fixed head. Each re-run reports the same diagnostic anchor under
-    /// a different `finding_id`, the way a drifted provider-result identity
-    /// (analyzer revision, configuration digest) re-keys it.
-    fn completed_publication(
+    /// One evaluation of `file.feedback.verdict` at a fixed head with the
+    /// given diagnostic provider states. Each run reports the same anchor
+    /// under a different `finding_id`, the way a drifted provider identity
+    /// re-keys it. Any state short of complete makes it incomplete coverage,
+    /// the termination nearly every production cycle has because some
+    /// analyzer or advisory provider is unavailable.
+    fn verdict_publication(
         provider_run: &str,
         findings: usize,
         revalidated_at: i64,
+        provider_states: Vec<ProviderEvaluationStateV1>,
     ) -> FeedbackPublicationV1 {
         let admitted_scope = scope();
         let request = FeedbackCycleRequestV1::new(
@@ -3071,12 +3087,17 @@ mod tests {
         };
         let result = FeedbackCycleResultV1::new(
             &input.request,
-            if findings.is_empty() {
+            if provider_states
+                .iter()
+                .any(|state| *state != ProviderEvaluationStateV1::SupportedCompletedComplete)
+            {
+                FeedbackCycleTerminationV1::IncompleteCoverage
+            } else if findings.is_empty() {
                 FeedbackCycleTerminationV1::Clean
             } else {
                 FeedbackCycleTerminationV1::Blocked
             },
-            vec![ProviderEvaluationStateV1::SupportedCompletedComplete],
+            provider_states,
             vec![FeedbackBaselineStateV1::NoPriorBaseline],
             Some(impact),
             Some(tracedecay_domain::feedback::FeedbackImpactStateV1::Complete),
@@ -3131,6 +3152,25 @@ mod tests {
     /// later clean verdict retires the error instead of leaving it listed.
     #[tokio::test]
     async fn a_completed_verdict_supersedes_earlier_verdicts_for_its_document() {
+        assert_reruns_supersede(vec![ProviderEvaluationStateV1::SupportedCompletedComplete]).await;
+    }
+
+    /// Production cycles rarely complete: an unavailable analyzer or advisory
+    /// provider leaves them incomplete even when the compiler diagnostics
+    /// completed. Re-running such a cycle re-measures the same document with
+    /// the same coverage, so it must replace the earlier run all the same.
+    #[tokio::test]
+    async fn an_incomplete_rerun_with_unchanged_coverage_supersedes_its_document() {
+        assert_reruns_supersede(vec![
+            ProviderEvaluationStateV1::SupportedCompletedComplete,
+            ProviderEvaluationStateV1::Unavailable,
+        ])
+        .await;
+    }
+
+    /// Records 33 runs of one diagnostic under `states`, an outage run in
+    /// between, and finally a run that no longer reports it.
+    async fn assert_reruns_supersede(states: Vec<ProviderEvaluationStateV1>) {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("feedback-verdict-supersession.db");
         crate::register_test_schema_installer();
@@ -3195,7 +3235,8 @@ mod tests {
 
         let mut latest = None;
         for run in 0..33_i64 {
-            let publication = completed_publication(&format!("provider.run.{run}"), 1, 10 + run);
+            let publication =
+                verdict_publication(&format!("provider.run.{run}"), 1, 10 + run, states.clone());
             assert_eq!(
                 store.record_publication(publication.clone()).await.unwrap(),
                 FeedbackPublicationRecordState::Recorded
@@ -3212,14 +3253,40 @@ mod tests {
         assert_eq!(findings.len(), 1, "one diagnostic is one listed finding");
         assert_eq!(findings[0].result_id, latest.result.result_id);
 
-        let clean = completed_publication("provider.run.fixed", 0, 100);
+        // A run whose providers were unavailable measured nothing, so it
+        // must not hide the finding the earlier runs reported.
+        let outage = verdict_publication(
+            "provider.run.outage",
+            0,
+            90,
+            vec![ProviderEvaluationStateV1::Unavailable; states.len()],
+        );
+        assert_eq!(
+            store.record_publication(outage.clone()).await.unwrap(),
+            FeedbackPublicationRecordState::Recorded
+        );
+        let findings = listed(&store, &context).await;
+        assert_eq!(findings.len(), 1, "an outage must not hide a known finding");
+        assert_eq!(findings[0].result_id, latest.result.result_id);
+
+        let clean = verdict_publication("provider.run.fixed", 0, 100, states);
         assert_eq!(
             store.record_publication(clean.clone()).await.unwrap(),
             FeedbackPublicationRecordState::Recorded
         );
         let retained = store.load_publications().await.unwrap();
-        assert_eq!(retained.len(), 1);
-        assert_eq!(retained[0].result.result_id, clean.result.result_id);
+        assert_eq!(
+            retained
+                .last()
+                .map(|publication| &publication.result.result_id),
+            Some(&clean.result.result_id)
+        );
+        assert!(
+            retained
+                .iter()
+                .all(|publication| publication.result.findings.is_empty()),
+            "the run that no longer reports the diagnostic replaces the runs that did"
+        );
         assert_eq!(
             listed(&store, &context).await,
             Vec::new(),
