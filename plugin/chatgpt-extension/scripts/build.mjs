@@ -57,10 +57,10 @@ try {
           format: "esm",
           syntax: ["node 20"],
           bundle: true,
-          autoExternal: false,
           source: { entry: { server: path.join(packageRoot, "src", "server", "main.ts") } },
           output: {
             target: "node",
+            autoExternal: false,
             distPath: { root: path.join(outDir, "server") },
             cleanDistPath: false,
             filename: { js: "[name].mjs" },
