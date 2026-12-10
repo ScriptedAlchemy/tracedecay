@@ -43,6 +43,5 @@ export default defineConfig({
     // entry to different short names than a cold build, so index.js
     // contenthash drifts and CI's consecutive-build sha256 check fails.
     buildCache: false,
-    chunkSplit: { strategy: 'split-by-experience' },
   },
 });
