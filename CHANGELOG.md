@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.136](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.135...v1.0.0-beta.136) (2026-12-10)
+
+
+### ⚠ BREAKING CHANGES
+
+* the `tracedecay work` and `tracedecay workflow` CLI families, every `tracedecay_work_*` and lifecycle `tracedecay_workflow_*` MCP tool, the `/application/work`, workflow, and handoff HTTP routes, their SDK operations, the dashboard Work and Workflows workspaces, and the `managing-work` and `managing-workflows` skills are removed. A store with Work, Workflow, or handoff tables fails to open with a typed reset error.
+
+### Code Refactoring
+
+* remove Work and named Workflow orchestration ([#5131](https://github.com/ScriptedAlchemy/tracedecay/issues/5131)) ([f29bf8e](https://github.com/ScriptedAlchemy/tracedecay/commit/f29bf8e30cc2fefddc8bb8b205b713f98c25e137))
+
 ## [1.0.0-beta.135](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.134...v1.0.0-beta.135) (2026-12-09)
 
 
