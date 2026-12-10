@@ -1,7 +1,6 @@
 import { MemoryRouter, useLocation } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { http, HttpResponse, type JsonBodyType } from 'msw';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { resolveFixture } from '../../../stories/fixtures/data.ts';
 import { faultHandler, fixtureServer } from '../../../stories/fixtures/handlers.ts';
@@ -10,8 +9,7 @@ import { AgentsPage } from './AgentsPage.tsx';
 /**
  * The V2 Agents plate's interaction contract, exercised through the shipped
  * page against the fixture daemon: hover inspects and changes nothing that
- * persists; click selects, and a selection is the one act that names the
- * session the token-frontier route is asked about; the exact tree and the
+ * persists; click selects and syncs the exact tree; the exact tree and the
  * field share one selection; Escape clears inspection and nothing else.
  */
 const server = fixtureServer();
@@ -37,18 +35,6 @@ function renderAgents(entry = '/agents') {
       </MemoryRouter>
     </QueryClientProvider>,
   );
-}
-
-function recordFrontierRequests(): string[] {
-  const asked: string[] = [];
-  server.use(
-    http.post('*/api/application/handoff/list-task', async ({ request }) => {
-      const body = (await request.json()) as { session_id: string };
-      asked.push(body.session_id);
-      return HttpResponse.json(resolveFixture('/api/application/handoff/list-task', '') as JsonBodyType);
-    }),
-  );
-  return asked;
 }
 
 const inspector = () => document.querySelector('[data-agent-inspector]')!;
@@ -83,19 +69,15 @@ describe('AgentsPage delegation topology', () => {
     expect(document.querySelector('[data-topology-stub="missing_parent"]')).toBeTruthy();
     expect(mark('claude:session.claude.orphan').getAttribute('data-topology-link')).toBe('missing_parent');
 
-    // The default subject is the newest top, said so, with its token frontier read.
+    // The default subject is the newest top, said so, with its retained
+    // source, delegation and hook sections.
     expect(inspector().getAttribute('data-agent-inspector-id')).toBe('cursor:session.cursor.solo');
     expect(within(inspector() as HTMLElement).getByText(/default · newest top/)).toBeTruthy();
-    await waitFor(() =>
-      expect(inspector().querySelector('[data-agent-inspector-tokens]')?.getAttribute('data-agent-inspector-tokens')).toBe('2'),
-    );
-    // Work handoffs and attempts are shown as authority states with a typed
-    // "not joined" gap, never as an empty list for this session.
-    expect(inspector().querySelector('[data-agent-inspector-join="handoffs"]')).toBeTruthy();
-    expect(inspector().querySelector('[data-agent-inspector-join="attempts"]')).toBeTruthy();
+    expect(inspector().querySelector('[data-agent-inspector-incoming]')?.getAttribute('data-agent-inspector-incoming')).toBe('root');
+    expect(inspector().querySelector('[data-agent-inspector-hooks]')).toBeTruthy();
   });
 
-  it('keeps five authority states apart and never totals them', async () => {
+  it('keeps the three authority states apart and never totals them', async () => {
     renderAgents();
     await settled();
     const cells = [...document.querySelectorAll('[data-agent-authority]')].map((node) => [
@@ -105,17 +87,14 @@ describe('AgentsPage delegation topology', () => {
     expect(cells).toEqual([
       ['usage', 'partial'],
       ['hierarchy', 'ready'],
-      ['tokens', 'ready'],
-      ['work', 'partial'],
       ['failure', 'ready'],
     ]);
     const register = screen.getByLabelText('Independent authorities');
     expect(register.textContent).not.toMatch(/%/);
     expect(register.textContent).toMatch(/1 cut/);
-    expect(register.textContent).toMatch(/1 attempts unobserved/);
   });
 
-  it('inspects on hover without selecting or reading', async () => {
+  it('inspects on hover without selecting', async () => {
     renderAgents();
     await settled();
     const child = mark('codex:session.codex.child');
@@ -127,10 +106,6 @@ describe('AgentsPage delegation topology', () => {
     expect(document.querySelector('[data-topology-selected]')).toBeNull();
     // Hover isolates the path to the top: both edges on it light.
     expect(document.querySelectorAll('[data-topology-lit]')).toHaveLength(2);
-    // No read was asked for the hovered session; the inspector says so.
-    expect(
-      inspector().querySelector('[data-agent-inspector-tokens]')?.getAttribute('data-agent-inspector-tokens'),
-    ).toBe('not-requested');
     expect(inspector().querySelector('[data-agent-inspector-incoming]')?.getAttribute('data-agent-inspector-incoming')).toBe('linked');
     expect(within(inspector() as HTMLElement).getByText(/delegated by tool call toolu_codex_01/)).toBeTruthy();
 
@@ -155,32 +130,15 @@ describe('AgentsPage delegation topology', () => {
     expect(document.querySelectorAll('[data-topology-lit]')).toHaveLength(0);
   });
 
-  it('selects on click, reads that session\'s token frontier, and syncs the exact tree', async () => {
-    const asked: string[] = [];
-    server.use(
-      http.post('*/api/application/handoff/list-task', async ({ request }) => {
-        const body = (await request.json()) as { session_id: string };
-        asked.push(body.session_id);
-        return HttpResponse.json(
-          resolveFixture('/api/application/handoff/list-task', '') as JsonBodyType,
-        );
-      }),
-    );
+  it('selects on click and syncs the exact tree', async () => {
     renderAgents();
     await settled();
-    await waitFor(() => expect(asked).toEqual(['session.cursor.solo']));
 
     const child = mark('codex:session.codex.child');
     fireEvent.click(child);
     expect(child.getAttribute('aria-pressed')).toBe('true');
     expect(document.querySelector('[data-topology-selected]')).toBeTruthy();
     expect(inspector().getAttribute('data-agent-inspector-mode')).toBe('selected');
-    // The selection is the act that reads: a second frontier request, for the
-    // selected session and no other.
-    await waitFor(() => expect(asked).toEqual(['session.cursor.solo', 'session.codex.child']));
-    await waitFor(() =>
-      expect(inspector().querySelector('[data-agent-inspector-tokens]')?.getAttribute('data-agent-inspector-tokens')).toBe('2'),
-    );
 
     // The exact tree beneath the field carries the same selection.
     const treeRow = document.querySelector('[data-subagent-node="session.codex.child"]')!;
@@ -257,15 +215,13 @@ describe('AgentsPage delegation topology', () => {
     expect(child.getAttribute('aria-pressed')).toBe('true');
   });
 
-  it('opens on the session a link names and reads that session\'s token frontier', async () => {
-    const asked = recordFrontierRequests();
+  it('opens on the session a link names and keeps the session pivots', async () => {
     renderAgents('/agents?view=timeline&sessionId=session.codex.child&sessionProvider=codex');
     await waitFor(() =>
       expect(inspector().getAttribute('data-agent-inspector-id')).toBe('codex:session.codex.child'),
     );
     expect(inspector().getAttribute('data-agent-inspector-mode')).toBe('selected');
     expect(document.querySelector('[data-agents-view]')?.getAttribute('data-agents-view')).toBe('timeline');
-    await waitFor(() => expect(asked).toEqual(['session.codex.child']));
     const links = within(inspector() as HTMLElement).getByRole('navigation', { name: 'Open this session in' });
     const loom = new URL(within(links).getByRole('link', { name: /Open in Loom/ }).getAttribute('href')!, 'http://dashboard.test');
     expect(loom.pathname).toBe('/loom');
@@ -296,7 +252,6 @@ describe('AgentsPage delegation topology', () => {
   });
 
   it('says a linked session is not in the tree and keeps the newest root as the subject', async () => {
-    const asked = recordFrontierRequests();
     renderAgents('/agents?sessionId=session.gone&sessionProvider=codex');
     await settled();
     expect(screen.getByText(/Linked session session\.gone is not in the delegation tree/)).toBeTruthy();
@@ -309,7 +264,6 @@ describe('AgentsPage delegation topology', () => {
     expect(screen.getAllByRole('navigation', { name: 'Open this session in' })).toEqual([
       within(unresolved).getByRole('navigation', { name: 'Open this session in' }),
     ]);
-    await waitFor(() => expect(asked).toEqual(['session.cursor.solo']));
   });
 
   it('says a linked session cannot be placed while the tree is unavailable', async () => {
@@ -326,10 +280,10 @@ describe('AgentsPage delegation topology', () => {
     renderAgents();
     await settled();
     expect(mark('claude:session.claude.orphan').getAttribute('aria-label')).toBe(
-      'Claude, claude session session.claude.orphan, generation 0, parent not in this reading. Select to read its token frontier.',
+      'Claude, claude session session.claude.orphan, generation 0, parent not in this reading. Select to inspect this session.',
     );
     expect(mark('codex:session.codex.grandchild').getAttribute('aria-label')).toMatch(
-      /^Codex, codex session session\.codex\.grandchild, generation 2\. Select to read its token frontier\.$/,
+      /^Codex, codex session session\.codex\.grandchild, generation 2\. Select to inspect this session\.$/,
     );
     // The generation headers say what generation 0 holds.
     const gen0 = document.querySelector('[data-topology-generation="0"]')!;

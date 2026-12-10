@@ -7,26 +7,24 @@ use tracedecay_domain::configuration::{
     ACCESS_RULES_SETTING_KEY, ANALYZER_SETTINGS_SETTING_KEY, AUTOMATION_SETTINGS_SETTING_KEY,
     AnalyzerSettingsV1, CONFIGURATION_SETTING_KEYS_V1, CONTEXT_SCOUT_SETTINGS_SETTING_KEY,
     CodeIndexWorkerSelectionV1, ConfigurationValueKindV1, ConfigurationValueV1,
-    ContextScoutSettingsV1, INDEX_EXCLUDE_SETTING_KEY, INDEX_EXTRACT_DOCSTRINGS_SETTING_KEY,
-    INDEX_INCLUDE_SETTING_KEY, INDEX_INCLUDE_SUBMODULES_SETTING_KEY,
-    INDEX_MAX_FILE_SIZE_SETTING_KEY, INDEX_NATIVE_GRAPH_ACTIVATION_SETTING_KEY,
-    INDEX_TRACK_CALL_SITES_SETTING_KEY, LCM_SUMMARIZER_EXECUTABLES_SETTING_KEY,
-    LcmSummarizerExecutablesV1, PROFILE_SETTING_KEYS_V1,
-    PROJECT_WORK_EXPERTISE_CONSENT_SETTING_KEY, RestartRequirementV1, SOURCE_BINDINGS_SETTING_KEY,
-    SYNC_AUTO_INIT_SETTING_KEY, SYNC_AUTO_WATCH_SETTING_KEY,
-    SYNC_BACKSTOP_INTERVAL_MINS_SETTING_KEY, SYNC_BRANCH_GC_DAYS_SETTING_KEY,
-    SYNC_READ_COOLDOWN_SECS_SETTING_KEY, SYNC_READ_REFRESH_SETTING_KEY,
-    SYNC_SESSION_START_STALE_THRESHOLD_SECS_SETTING_KEY, SYNC_SESSION_START_SYNC_SETTING_KEY,
-    SYNC_WATCH_DEBOUNCE_MS_SETTING_KEY, SYNC_WATCH_LINKED_WORKTREES_SETTING_KEY,
-    SYNC_WATCH_MAX_DELAY_MS_SETTING_KEY, SYNC_WATCH_MAX_PROJECTS_SETTING_KEY, SettingDefinitionV1,
-    SettingKey, SettingScopeV1, SettingSensitivityV1, TELEMETRY_TIMINGS_SETTING_KEY,
+    ContextScoutSettingsV1, GIT_REVIEW_POLICY_SETTING_KEY, INDEX_EXCLUDE_SETTING_KEY,
+    INDEX_EXTRACT_DOCSTRINGS_SETTING_KEY, INDEX_INCLUDE_SETTING_KEY,
+    INDEX_INCLUDE_SUBMODULES_SETTING_KEY, INDEX_MAX_FILE_SIZE_SETTING_KEY,
+    INDEX_NATIVE_GRAPH_ACTIVATION_SETTING_KEY, INDEX_TRACK_CALL_SITES_SETTING_KEY,
+    LCM_SUMMARIZER_EXECUTABLES_SETTING_KEY, LcmSummarizerExecutablesV1, PROFILE_SETTING_KEYS_V1,
+    RestartRequirementV1, SOURCE_BINDINGS_SETTING_KEY, SYNC_AUTO_INIT_SETTING_KEY,
+    SYNC_AUTO_WATCH_SETTING_KEY, SYNC_BACKSTOP_INTERVAL_MINS_SETTING_KEY,
+    SYNC_BRANCH_GC_DAYS_SETTING_KEY, SYNC_READ_COOLDOWN_SECS_SETTING_KEY,
+    SYNC_READ_REFRESH_SETTING_KEY, SYNC_SESSION_START_STALE_THRESHOLD_SECS_SETTING_KEY,
+    SYNC_SESSION_START_SYNC_SETTING_KEY, SYNC_WATCH_DEBOUNCE_MS_SETTING_KEY,
+    SYNC_WATCH_LINKED_WORKTREES_SETTING_KEY, SYNC_WATCH_MAX_DELAY_MS_SETTING_KEY,
+    SYNC_WATCH_MAX_PROJECTS_SETTING_KEY, SettingDefinitionV1, SettingKey, SettingScopeV1,
+    SettingSensitivityV1, TELEMETRY_TIMINGS_SETTING_KEY,
     TYPESCRIPT_DIAGNOSTICS_ENABLED_SETTING_KEY, USER_CODE_INDEX_WORKERS_SETTING_KEY,
     USER_EXTRACTION_TIMEOUT_SECS_SETTING_KEY, USER_REPEATED_QUERY_HINTS_SETTING_KEY,
     USER_SESSION_COMPACTION_DAYS_SETTING_KEY, USER_SESSION_HISTORY_IMPORT_ENABLED_SETTING_KEY,
     USER_SESSION_RETENTION_DAYS_SETTING_KEY, USER_SESSION_RETENTION_ENABLED_SETTING_KEY,
-    USER_WATCHER_DEBOUNCE_MS_SETTING_KEY, USER_WORK_EXPERTISE_CONSENT_SETTING_KEY,
-    WORK_EXECUTABLE_BINDINGS_SETTING_KEY, WORK_TOPOLOGY_POLICY_SETTING_KEY, WorkExpertiseConsentV1,
-    safe_work_topology_policy_v1,
+    USER_WATCHER_DEBOUNCE_MS_SETTING_KEY, safe_git_review_policy_v1,
 };
 use tracedecay_domain::feedback::PROXIMITY_RELATIONSHIP_HINTS_SETTING_KEY_V1;
 use tracedecay_domain::source_path_policy::GENERATED_DIR_SEGMENTS;
@@ -102,7 +100,6 @@ impl ConfigurationRegistry {
             scope: SettingScopeV1::Project,
             restart_requirement: RestartRequirementV1::None,
         })?;
-        register_project_stored_user_profile_settings(&mut registry)?;
         registry.register(SettingDefinitionV1 {
             key: setting_key(ANALYZER_SETTINGS_SETTING_KEY)?,
             schema_revision: CONFIGURATION_REGISTRY_SCHEMA_REVISION,
@@ -113,35 +110,15 @@ impl ConfigurationRegistry {
             restart_requirement: RestartRequirementV1::AnalyzerRestart,
         })?;
         registry.register(SettingDefinitionV1 {
-            key: setting_key(WORK_TOPOLOGY_POLICY_SETTING_KEY)?,
+            key: setting_key(GIT_REVIEW_POLICY_SETTING_KEY)?,
             schema_revision: CONFIGURATION_REGISTRY_SCHEMA_REVISION,
-            value_kind: ConfigurationValueKindV1::WorkTopologyPolicy,
-            default_value: ConfigurationValueV1::WorkTopologyPolicy(Box::new(
-                safe_work_topology_policy_v1(),
+            value_kind: ConfigurationValueKindV1::GitReviewPolicy,
+            default_value: ConfigurationValueV1::GitReviewPolicy(Box::new(
+                safe_git_review_policy_v1(),
             )),
             sensitivity: SettingSensitivityV1::Sensitive,
             scope: SettingScopeV1::Project,
             restart_requirement: RestartRequirementV1::DaemonRestart,
-        })?;
-        registry.register(SettingDefinitionV1 {
-            key: setting_key(WORK_EXECUTABLE_BINDINGS_SETTING_KEY)?,
-            schema_revision: CONFIGURATION_REGISTRY_SCHEMA_REVISION,
-            value_kind: ConfigurationValueKindV1::WorkExecutableBindings,
-            default_value: ConfigurationValueV1::WorkExecutableBindings(Vec::new()),
-            sensitivity: SettingSensitivityV1::Sensitive,
-            scope: SettingScopeV1::Project,
-            restart_requirement: RestartRequirementV1::DaemonRestart,
-        })?;
-        registry.register(SettingDefinitionV1 {
-            key: setting_key(PROJECT_WORK_EXPERTISE_CONSENT_SETTING_KEY)?,
-            schema_revision: CONFIGURATION_REGISTRY_SCHEMA_REVISION,
-            value_kind: ConfigurationValueKindV1::WorkExpertiseConsent,
-            default_value: ConfigurationValueV1::WorkExpertiseConsent(
-                WorkExpertiseConsentV1::disabled(),
-            ),
-            sensitivity: SettingSensitivityV1::Sensitive,
-            scope: SettingScopeV1::Project,
-            restart_requirement: RestartRequirementV1::None,
         })?;
         registry.register(SettingDefinitionV1 {
             key: setting_key(CONTEXT_SCOUT_SETTINGS_SETTING_KEY)?,
@@ -353,22 +330,6 @@ impl ConfigurationRegistry {
             })
         }
     }
-}
-
-fn register_project_stored_user_profile_settings(
-    registry: &mut ConfigurationRegistry,
-) -> Result<(), ConfigurationRegistryError> {
-    registry.register(SettingDefinitionV1 {
-        key: setting_key(USER_WORK_EXPERTISE_CONSENT_SETTING_KEY)?,
-        schema_revision: CONFIGURATION_REGISTRY_SCHEMA_REVISION,
-        value_kind: ConfigurationValueKindV1::WorkExpertiseConsent,
-        default_value: ConfigurationValueV1::WorkExpertiseConsent(
-            WorkExpertiseConsentV1::disabled(),
-        ),
-        sensitivity: SettingSensitivityV1::Sensitive,
-        scope: SettingScopeV1::UserProfile,
-        restart_requirement: RestartRequirementV1::None,
-    })
 }
 
 fn register_profile_scalar_settings(

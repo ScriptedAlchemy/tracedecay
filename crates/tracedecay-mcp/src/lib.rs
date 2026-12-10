@@ -68,8 +68,8 @@ pub mod workflow;
 pub use analysis::{is_ident_byte, line_number_at};
 pub use broker_stream_transport::{BrokerSelectedResponseLease, BrokerStreamTransport};
 pub use handlers::{
-    decode_primitive_request, handle_multi_root, handle_work, handle_workflow,
-    require_positive_limit, text_tool_result, unique_file_paths,
+    decode_primitive_request, handle_multi_root, require_positive_limit, text_tool_result,
+    unique_file_paths,
 };
 pub use hook_runtime::{
     hook_admission_error, map_claude_observation_ingest_error, map_host_admission_outcome,

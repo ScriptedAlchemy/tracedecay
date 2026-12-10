@@ -15,7 +15,6 @@ import {
   PipelineBody,
   RetrievalBody,
   TelemetryBody,
-  TopologyBody,
 } from './EvidenceSummaries.tsx';
 import { ExactEvidence } from './ExactEvidence.tsx';
 import { ObservationTimeline } from './ObservationTimeline.tsx';
@@ -28,7 +27,7 @@ import { useObservatoryReads, type ObservatoryReads } from './useObservatoryRead
 
 /** The address of the selection: which authority is open in the inspector,
  * and, for the two Doctor-backed sources, which finding row. Replaced, not
- * pushed, so panning across eleven panels is not eleven places to go back to. */
+ * pushed, so panning across the panels is not one history entry per panel. */
 const OBSERVATORY_INSPECT_PARAM = 'inspect';
 const OBSERVATORY_FINDING_PARAM = 'finding';
 
@@ -36,11 +35,11 @@ const OBSERVATORY_FINDING_PARAM = 'finding';
  * Observatory: system evidence from independent authorities on one time
  * context.
  *
- * Eleven sources, the canonical observations horizon, Doctor, adoption,
+ * Ten sources, the canonical observations horizon, Doctor, adoption,
  * retrieval, the code-index pipeline, hook hints, performance budgets,
- * execution topology, analytics controls, store telemetry, and storage
- * findings, each report their own typed state, coverage, and observation
- * time. Nothing here averages them into a health grade. Hovering a panel or a
+ * analytics controls, store telemetry, and storage findings, each report
+ * their own typed state, coverage, and observation time. Nothing here
+ * averages them into a health grade. Hovering a panel or a
  * timeline mark previews its evidence in the inspector; selecting it opens the
  * exact read model beneath the grid. Every read is requested once and shared
  * by the timeline, the grid, the inspector, and the exact evidence.
@@ -193,7 +192,6 @@ const GRID_ORDER: readonly Exclude<EvidenceSourceId, 'observations'>[] = [
   'pipeline',
   'hooks',
   'budgets',
-  'topology',
   'analytics',
   'telemetry',
   'findings',
@@ -254,8 +252,6 @@ function PanelBody({
       return <HooksBody summary={summary} hints={reads.hints} observatory={reads.observatory} />;
     case 'budgets':
       return <BudgetsBody summary={summary} observatory={reads.observatory} />;
-    case 'topology':
-      return <TopologyBody summary={summary} topology={reads.topology} />;
     case 'analytics':
       return <AnalyticsBody summary={summary} observatory={reads.observatory} findings={reads.findings} />;
     case 'telemetry':

@@ -2,6 +2,8 @@ use super::{control_authority_with_key_for_layer, global_setup, point_revision_a
 use crate::configuration::contracts::DirectConfigurationMutation;
 use crate::configuration::contracts::ports::ConfigurationControlStore;
 use crate::configuration::contracts::{ConfigurationCurrentStateV1, ConfigurationError};
+use crate::configuration::registry::ConfigurationRegistry;
+use crate::configuration::store::codec::StoredConfigurationSnapshotEntryV1;
 use crate::configuration::store::{
     ConfigurationRevisionId, ConfigurationRevisionRecordV1, GlobalDbConfigurationControlStore,
 };
@@ -22,9 +24,9 @@ const RETIRED_PROXIMITY_THRESHOLD_SETTING_KEY: &str = "feedback.proximity.risk_t
 
 const PROJECT_ID: &str = "project.configuration-store.fixture";
 
-const REPLACED_TABLES: &str = "'configuration_format', 'configuration_revisions', \
-     'configuration_entries', 'configuration_topology_policies', \
-     'configuration_topology_protected_refs'";
+const REPLACED_TABLES: &str = "'configuration_format', 'configuration_revisions',
+     'configuration_entries', 'configuration_git_review_policies',
+     'configuration_source_bindings', 'configuration_access_rules'";
 
 async fn replaced_table_triggers(
     transaction: &crate::registered::RegisteredGlobalDbWriteTransaction<'_>,
@@ -71,9 +73,10 @@ async fn seed_released_registry_key_set(
         ));
     }
     replace_rows.push_str(
-        "DELETE FROM configuration_topology_protected_refs;
-         DELETE FROM configuration_entries;
-         DELETE FROM configuration_topology_policies;
+        "DELETE FROM configuration_entries;
+         DELETE FROM configuration_git_review_policies;
+         DELETE FROM configuration_source_bindings;
+         DELETE FROM configuration_access_rules;
          DELETE FROM configuration_revisions;
          DELETE FROM configuration_format;",
     );
@@ -81,9 +84,101 @@ async fn seed_released_registry_key_set(
     transaction
         .execute_batch(REGISTRY_REVISION_9_STORE_FIXTURE)
         .await?;
+    resync_revision_snapshot_metadata(transaction).await?;
     for (_, definition) in triggers {
         transaction.execute_batch(&definition).await?;
     }
+    Ok(())
+}
+
+async fn resync_revision_snapshot_metadata(
+    transaction: &crate::registered::RegisteredGlobalDbWriteTransaction<'_>,
+) -> Result<(), tracedecay_runtime_core::db::engine::Error> {
+    let mut rows = transaction
+        .query(
+            "SELECT key, typed_value FROM configuration_entries
+             WHERE revision_id = 'configuration.revision.root'
+             ORDER BY key ASC",
+            (),
+        )
+        .await?;
+    let mut effective_values = std::collections::BTreeMap::new();
+    let mut provenance = std::collections::BTreeMap::new();
+    while let Some(row) = rows.next().await? {
+        let key = SettingKey::new(row.get::<String>(0)?).map_err(|error| {
+            tracedecay_runtime_core::db::engine::Error::Runtime(error.to_string())
+        })?;
+        let entry: StoredConfigurationSnapshotEntryV1 =
+            serde_json::from_str(&row.get::<String>(1)?).map_err(|error| {
+                tracedecay_runtime_core::db::engine::Error::Runtime(error.to_string())
+            })?;
+        if let Some(value) = entry.value {
+            effective_values.insert(key.clone(), value);
+        }
+        if !entry.provenance.is_empty() {
+            provenance.insert(key, entry.provenance);
+        }
+    }
+    drop(rows);
+    let registry = ConfigurationRegistry::core()
+        .map_err(|error| tracedecay_runtime_core::db::engine::Error::Runtime(error.to_string()))?;
+    let default_provenance = vec![ConfigurationCandidateV1 {
+        layer: ConfigurationLayerIdV1::Default,
+        revision_id: ConfigurationRevisionId::new("configuration.registry.default.v1").map_err(
+            |error| tracedecay_runtime_core::db::engine::Error::Runtime(error.to_string()),
+        )?,
+        disposition: CandidateDispositionV1::Defaulted,
+        safe_reason: Some("registry_default".to_owned()),
+    }];
+    let mut missing_default_entries = Vec::new();
+    for definition in registry.definitions() {
+        if !effective_values.contains_key(&definition.key) {
+            effective_values.insert(definition.key.clone(), definition.default_value.clone());
+            provenance.insert(definition.key.clone(), default_provenance.clone());
+            missing_default_entries
+                .push((definition.key.clone(), definition.default_value.clone()));
+        } else {
+            provenance
+                .entry(definition.key.clone())
+                .or_insert_with(|| default_provenance.clone());
+        }
+    }
+    for (key, value) in missing_default_entries {
+        let payload = serde_json::json!({
+            "schema_version": 1,
+            "value": value,
+            "provenance": default_provenance,
+        });
+        transaction
+            .execute(
+                "INSERT INTO configuration_entries
+                 (revision_id, key, layer_kind, layer_id, schema_revision, typed_value)
+                 VALUES (?1, ?2, 'default', '', 1, ?3)",
+                params![
+                    "configuration.revision.root",
+                    key.as_str(),
+                    payload.to_string(),
+                ],
+            )
+            .await?;
+    }
+    let snapshot = ConfigurationSnapshotV1::new(effective_values, provenance)
+        .map_err(|error| tracedecay_runtime_core::db::engine::Error::Runtime(error.to_string()))?;
+    transaction
+        .execute(
+            "UPDATE configuration_revisions
+             SET snapshot_id = ?2,
+                 effective_behavior_digest = ?3,
+                 resolution_provenance_digest = ?4
+             WHERE revision_id = ?1",
+            params![
+                "configuration.revision.root",
+                snapshot.snapshot_id.as_str(),
+                snapshot.effective_behavior_digest.as_str(),
+                snapshot.resolution_provenance_digest.as_str(),
+            ],
+        )
+        .await?;
     Ok(())
 }
 

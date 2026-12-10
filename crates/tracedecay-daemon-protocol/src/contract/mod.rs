@@ -16,20 +16,14 @@
 //! resolution, and dispatch. Only construction, validation, and the
 //! application-DTO conversions travel with the types they belong to.
 
-#[macro_use]
-mod application_family;
 mod feedback;
 mod git;
 mod git_surface;
-mod handoff;
 mod lsp;
 mod problem_response;
-mod work;
-mod workflow;
 
 pub use feedback::DaemonFeedbackResult;
 pub use git::{DaemonGitEffectResult, DaemonGitPreviewResult};
-pub use handoff::{HandoffApplicationInvocationV1, HandoffApplicationOutcomeV1};
 pub use lsp::DaemonLspSessionAccess;
 use serde::{Deserialize, Serialize};
 use tracedecay_contracts::{
@@ -40,8 +34,6 @@ use tracedecay_contracts::{
 };
 use tracedecay_domain::{ManifestDigest, ScopeSetId, UtcMicros};
 use tracedecay_tool_catalog::ApplicationSurfaceOperation;
-pub use work::{WorkApplicationInvocationV1, WorkApplicationOutcomeV1};
-pub use workflow::{WorkflowApplicationInvocation, WorkflowApplicationOutcome};
 
 use crate::lsp_wire::{MAX_LSP_FRAME_BYTES, MAX_LSP_WORKSPACE_ROOTS};
 use crate::surface::GitReadSurfaceRequest;
@@ -97,7 +89,6 @@ pub const DAEMON_SHUTDOWN_METHOD: &str = "tracedecay/daemon/shutdown";
 /// serves in a typed reset-required state.
 pub const RESET_REQUIRED_STORES_META_KEY: &str = "tracedecay/reset_required_stores";
 const DAEMON_INVOCATION_CANCEL_OPERATION: &str = "invocation_cancel";
-const DAEMON_INVOCATION_DELIVERY_ACK_OPERATION: &str = "invocation_delivery_ack";
 
 const MAX_INVOCATION_REQUEST_ID_BYTES: usize = 128;
 const MAX_CLIENT_REVISION_BYTES: usize = 128;
@@ -145,223 +136,6 @@ pub fn parse_daemon_invocation_cancellation_request(
 ) -> Option<DaemonInvocationCancellationRequest> {
     let request = serde_json::from_str::<DaemonInvocationCancellationRequest>(line.trim()).ok()?;
     request.validate().then_some(request)
-}
-
-/// Terminal acknowledgement emitted by a surface adapter only after its own
-/// response boundary has completed.  The daemon socket write is deliberately
-/// not a delivery receipt: a CLI must first write and flush stdout, then send
-/// this frame on the authenticated connection that carried the invocation.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct DaemonInvocationDeliveryAckRequest {
-    protocol: String,
-    revision: u16,
-    request_id: String,
-    operation: String,
-    target_request_id: String,
-    outcome: tracedecay_domain::DeliverySettlementOutcomeV1,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    drop_reason: Option<tracedecay_domain::DeliveryDropReasonV1>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DaemonInvocationDeliveryAckRejectReason {
-    RecorderUnavailable,
-    RecorderAtCapacity,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct DaemonInvocationDeliveryAckResponse {
-    protocol: String,
-    revision: u16,
-    request_id: String,
-    operation: String,
-    #[serde(flatten)]
-    outcome: DaemonInvocationDeliveryAckResponseOutcome,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
-pub enum DaemonInvocationDeliveryAckResponseOutcome {
-    Accepted,
-    Rejected {
-        reason: DaemonInvocationDeliveryAckRejectReason,
-    },
-}
-
-impl DaemonInvocationDeliveryAckResponse {
-    pub fn accepted(request_id: impl Into<String>) -> Self {
-        Self::with_outcome(
-            request_id,
-            DaemonInvocationDeliveryAckResponseOutcome::Accepted,
-        )
-    }
-
-    pub fn rejected(
-        request_id: impl Into<String>,
-        reason: DaemonInvocationDeliveryAckRejectReason,
-    ) -> Self {
-        Self::with_outcome(
-            request_id,
-            DaemonInvocationDeliveryAckResponseOutcome::Rejected { reason },
-        )
-    }
-
-    fn with_outcome(
-        request_id: impl Into<String>,
-        outcome: DaemonInvocationDeliveryAckResponseOutcome,
-    ) -> Self {
-        Self {
-            protocol: DAEMON_INVOCATION_PROTOCOL.to_owned(),
-            revision: DAEMON_INVOCATION_REVISION,
-            request_id: request_id.into(),
-            operation: DAEMON_INVOCATION_DELIVERY_ACK_OPERATION.to_owned(),
-            outcome,
-        }
-    }
-
-    pub fn matches_request(&self, request_id: &str) -> bool {
-        self.protocol == DAEMON_INVOCATION_PROTOCOL
-            && self.revision == DAEMON_INVOCATION_REVISION
-            && self.operation == DAEMON_INVOCATION_DELIVERY_ACK_OPERATION
-            && self.request_id == request_id
-    }
-
-    pub fn rejection_reason(&self) -> Option<DaemonInvocationDeliveryAckRejectReason> {
-        match self.outcome {
-            DaemonInvocationDeliveryAckResponseOutcome::Accepted => None,
-            DaemonInvocationDeliveryAckResponseOutcome::Rejected { reason } => Some(reason),
-        }
-    }
-}
-
-impl DaemonInvocationDeliveryAckRequest {
-    pub fn delivered(target_request_id: impl Into<String>) -> Self {
-        let target_request_id = target_request_id.into();
-        Self {
-            protocol: DAEMON_INVOCATION_PROTOCOL.to_owned(),
-            revision: DAEMON_INVOCATION_REVISION,
-            request_id: target_request_id.clone(),
-            operation: DAEMON_INVOCATION_DELIVERY_ACK_OPERATION.to_owned(),
-            target_request_id,
-            outcome: tracedecay_domain::DeliverySettlementOutcomeV1::Delivered,
-            drop_reason: None,
-        }
-    }
-
-    pub fn dropped(
-        target_request_id: impl Into<String>,
-        drop_reason: tracedecay_domain::DeliveryDropReasonV1,
-    ) -> Self {
-        let target_request_id = target_request_id.into();
-        Self {
-            protocol: DAEMON_INVOCATION_PROTOCOL.to_owned(),
-            revision: DAEMON_INVOCATION_REVISION,
-            request_id: target_request_id.clone(),
-            operation: DAEMON_INVOCATION_DELIVERY_ACK_OPERATION.to_owned(),
-            target_request_id,
-            outcome: tracedecay_domain::DeliverySettlementOutcomeV1::Dropped,
-            drop_reason: Some(drop_reason),
-        }
-    }
-
-    pub fn target_request_id(&self) -> &str {
-        &self.target_request_id
-    }
-
-    pub fn outcome(
-        &self,
-    ) -> (
-        tracedecay_domain::DeliverySettlementOutcomeV1,
-        Option<tracedecay_domain::DeliveryDropReasonV1>,
-    ) {
-        (self.outcome, self.drop_reason)
-    }
-
-    fn validate(&self) -> bool {
-        self.protocol == DAEMON_INVOCATION_PROTOCOL
-            && self.revision == DAEMON_INVOCATION_REVISION
-            && self.operation == DAEMON_INVOCATION_DELIVERY_ACK_OPERATION
-            && valid_token(&self.request_id, MAX_INVOCATION_REQUEST_ID_BYTES)
-            && valid_token(&self.target_request_id, MAX_INVOCATION_REQUEST_ID_BYTES)
-            && self.request_id == self.target_request_id
-            && matches!(
-                (self.outcome, self.drop_reason),
-                (
-                    tracedecay_domain::DeliverySettlementOutcomeV1::Delivered,
-                    None
-                ) | (
-                    tracedecay_domain::DeliverySettlementOutcomeV1::Dropped,
-                    Some(_)
-                )
-            )
-    }
-}
-
-pub fn parse_daemon_invocation_delivery_ack_request(
-    line: &str,
-) -> Option<DaemonInvocationDeliveryAckRequest> {
-    let value = serde_json::from_str::<serde_json::Value>(line.trim()).ok()?;
-    (value.get("protocol").and_then(serde_json::Value::as_str) == Some(DAEMON_INVOCATION_PROTOCOL)
-        && value.get("operation").and_then(serde_json::Value::as_str)
-            == Some(DAEMON_INVOCATION_DELIVERY_ACK_OPERATION))
-    .then_some(())?;
-    let request = serde_json::from_value::<DaemonInvocationDeliveryAckRequest>(value).ok()?;
-    request.validate().then_some(request)
-}
-
-#[cfg(test)]
-mod delivery_ack_tests {
-    use super::{
-        DaemonInvocationDeliveryAckRequest, DaemonInvocationDeliveryAckResponse,
-        DaemonInvocationDeliveryAckResponseOutcome, parse_daemon_invocation_delivery_ack_request,
-    };
-    use tracedecay_domain::DeliveryDropReasonV1;
-
-    #[test]
-    fn delivered_ack_round_trips_and_rejects_a_drop_reason() {
-        let ack = DaemonInvocationDeliveryAckRequest::delivered("request.cli.delivery.1");
-        let wire = serde_json::to_string(&ack).expect("delivery ACK wire");
-        let parsed = parse_daemon_invocation_delivery_ack_request(&wire)
-            .expect("delivered ACK should parse");
-        assert_eq!(parsed.target_request_id(), "request.cli.delivery.1");
-        assert_eq!(
-            parsed.outcome().0,
-            tracedecay_domain::DeliverySettlementOutcomeV1::Delivered
-        );
-
-        let invalid = wire.replace(
-            "\"outcome\":\"delivered\"",
-            "\"outcome\":\"delivered\",\"drop_reason\":\"disconnected\"",
-        );
-        assert!(parse_daemon_invocation_delivery_ack_request(&invalid).is_none());
-    }
-
-    #[test]
-    fn dropped_ack_requires_a_reason_and_response_is_typed() {
-        let ack = DaemonInvocationDeliveryAckRequest::dropped(
-            "request.cli.delivery.2",
-            DeliveryDropReasonV1::Disconnected,
-        );
-        let wire = serde_json::to_string(&ack).expect("dropped ACK wire");
-        assert!(parse_daemon_invocation_delivery_ack_request(&wire).is_some());
-
-        let response = DaemonInvocationDeliveryAckResponse::rejected(
-            "request.cli.delivery.2",
-            super::DaemonInvocationDeliveryAckRejectReason::RecorderAtCapacity,
-        );
-        let value = serde_json::to_value(response).expect("ACK response wire");
-        assert_eq!(value["status"], "rejected");
-        assert_eq!(value["reason"], "recorder_at_capacity");
-        assert!(matches!(
-            serde_json::from_value::<DaemonInvocationDeliveryAckResponse>(value)
-                .expect("ACK response parse")
-                .outcome,
-            DaemonInvocationDeliveryAckResponseOutcome::Rejected {
-                reason: super::DaemonInvocationDeliveryAckRejectReason::RecorderAtCapacity
-            }
-        ));
-    }
 }
 
 /// Closed operations accepted by the daemon invocation connection.
@@ -423,9 +197,6 @@ pub enum DaemonInvocationOperation {
     MultiRootScopeSetRead,
     MultiRootScopeSetCompareAndSwap,
     MultiRootExecute,
-    WorkApplication,
-    WorkflowApplication,
-    HandoffApplication,
     LspOpen,
     LspFrame,
     LspPoll,
@@ -491,9 +262,6 @@ impl DaemonInvocationOperation {
             Self::MultiRootScopeSetRead => "multi_root_scope_set_read",
             Self::MultiRootScopeSetCompareAndSwap => "multi_root_scope_set_compare_and_swap",
             Self::MultiRootExecute => "multi_root_execute",
-            Self::WorkApplication => "work_application",
-            Self::WorkflowApplication => "workflow_application",
-            Self::HandoffApplication => "handoff_application",
             Self::LspOpen => "lsp_open",
             Self::LspFrame => "lsp_frame",
             Self::LspPoll => "lsp_poll",
@@ -739,24 +507,6 @@ pub enum DaemonInvocationPayload {
     },
     MultiRootExecute {
         request: MultiRootExecuteRequestV1,
-        observed_at: UtcMicros,
-        deadline: Deadline,
-        cancellation: CancellationContext,
-    },
-    WorkApplication {
-        request: Box<WorkApplicationInvocationV1>,
-        observed_at: UtcMicros,
-        deadline: Deadline,
-        cancellation: CancellationContext,
-    },
-    WorkflowApplication {
-        request: WorkflowApplicationInvocation,
-        observed_at: UtcMicros,
-        deadline: Deadline,
-        cancellation: CancellationContext,
-    },
-    HandoffApplication {
-        request: HandoffApplicationInvocationV1,
         observed_at: UtcMicros,
         deadline: Deadline,
         cancellation: CancellationContext,
@@ -1466,69 +1216,6 @@ impl DaemonInvocationRequest {
         }
     }
 
-    pub fn work_application(
-        request_id: impl Into<String>,
-        request: WorkApplicationInvocationV1,
-        observed_at: UtcMicros,
-        deadline: Deadline,
-        cancellation: CancellationContext,
-    ) -> Self {
-        Self {
-            protocol: DAEMON_INVOCATION_PROTOCOL.to_owned(),
-            revision: DAEMON_INVOCATION_REVISION,
-            request_id: request_id.into(),
-            delivery_route: None,
-            payload: DaemonInvocationPayload::WorkApplication {
-                request: Box::new(request),
-                observed_at,
-                deadline,
-                cancellation,
-            },
-        }
-    }
-
-    pub fn workflow_application(
-        request_id: impl Into<String>,
-        request: WorkflowApplicationInvocation,
-        observed_at: UtcMicros,
-        deadline: Deadline,
-        cancellation: CancellationContext,
-    ) -> Self {
-        Self {
-            protocol: DAEMON_INVOCATION_PROTOCOL.to_owned(),
-            revision: DAEMON_INVOCATION_REVISION,
-            request_id: request_id.into(),
-            delivery_route: None,
-            payload: DaemonInvocationPayload::WorkflowApplication {
-                request,
-                observed_at,
-                deadline,
-                cancellation,
-            },
-        }
-    }
-
-    pub fn handoff_application(
-        request_id: impl Into<String>,
-        request: HandoffApplicationInvocationV1,
-        observed_at: UtcMicros,
-        deadline: Deadline,
-        cancellation: CancellationContext,
-    ) -> Self {
-        Self {
-            protocol: DAEMON_INVOCATION_PROTOCOL.to_owned(),
-            revision: DAEMON_INVOCATION_REVISION,
-            request_id: request_id.into(),
-            delivery_route: None,
-            payload: DaemonInvocationPayload::HandoffApplication {
-                request,
-                observed_at,
-                deadline,
-                cancellation,
-            },
-        }
-    }
-
     pub fn callable_code(
         request_id: impl Into<String>,
         surface_operation: ApplicationSurfaceOperation,
@@ -1951,15 +1638,6 @@ impl DaemonInvocationRequest {
             DaemonInvocationPayload::MultiRootExecute { .. } => {
                 DaemonInvocationOperation::MultiRootExecute
             }
-            DaemonInvocationPayload::WorkApplication { .. } => {
-                DaemonInvocationOperation::WorkApplication
-            }
-            DaemonInvocationPayload::WorkflowApplication { .. } => {
-                DaemonInvocationOperation::WorkflowApplication
-            }
-            DaemonInvocationPayload::HandoffApplication { .. } => {
-                DaemonInvocationOperation::HandoffApplication
-            }
             DaemonInvocationPayload::LspOpen { .. } => DaemonInvocationOperation::LspOpen,
             DaemonInvocationPayload::LspFrame { .. } => DaemonInvocationOperation::LspFrame,
             DaemonInvocationPayload::LspPoll { .. } => DaemonInvocationOperation::LspPoll,
@@ -2027,31 +1705,11 @@ impl DaemonInvocationRequest {
                 | DaemonInvocationOperation::MultiRootScopeSetRead
                 | DaemonInvocationOperation::MultiRootScopeSetCompareAndSwap
                 | DaemonInvocationOperation::MultiRootExecute
-                | DaemonInvocationOperation::WorkApplication
-                | DaemonInvocationOperation::WorkflowApplication
-                | DaemonInvocationOperation::HandoffApplication
                 | DaemonInvocationOperation::LspOpen
                 | DaemonInvocationOperation::SourceEdit
                 | DaemonInvocationOperation::SourceEditReconcile
                 | DaemonInvocationOperation::GraphTool
         )
-    }
-
-    pub fn is_workflow_application(&self) -> bool {
-        matches!(
-            &self.payload,
-            DaemonInvocationPayload::WorkflowApplication { .. }
-        )
-    }
-
-    /// The caller's immutable budget also bounds the terminal delivery ACK.
-    /// Work output must not hold an authenticated connection past the
-    /// invocation's own deadline when a surface disappears before `ACKing`.
-    pub fn delivery_ack_deadline(&self) -> Option<&Deadline> {
-        match &self.payload {
-            DaemonInvocationPayload::WorkApplication { deadline, .. } => Some(deadline),
-            _ => None,
-        }
     }
 
     pub fn validate(&self) -> Result<(), DaemonInvocationProblem> {
@@ -2216,24 +1874,6 @@ impl DaemonInvocationRequest {
                 ..
             }
             | DaemonInvocationPayload::PrimitiveTestResults {
-                observed_at,
-                deadline,
-                cancellation,
-                ..
-            }
-            | DaemonInvocationPayload::WorkApplication {
-                observed_at,
-                deadline,
-                cancellation,
-                ..
-            }
-            | DaemonInvocationPayload::WorkflowApplication {
-                observed_at,
-                deadline,
-                cancellation,
-                ..
-            }
-            | DaemonInvocationPayload::HandoffApplication {
                 observed_at,
                 deadline,
                 cancellation,
@@ -3304,9 +2944,6 @@ impl DaemonInvocationStream {
 
 /// Bounded operation outcomes. LSP payloads remain protocol frames, not an
 /// unrestricted stream or arbitrary daemon-socket response.
-// `WorkApplication` is matched and constructed across two dozen call sites
-// (work_cli, application_surface, service::invocation::work and its tests);
-// boxing it would ripple through all of them for a wire contract type.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -3381,18 +3018,6 @@ pub enum DaemonInvocationOutcome {
     MultiRootQueryPage {
         scope: ResolvedScope,
         outcome: ApplicationOutcome<tracedecay_contracts::MultiRootQueryPageV1<serde_json::Value>>,
-    },
-    WorkApplication {
-        scope: ResolvedScope,
-        outcome: WorkApplicationOutcomeV1,
-    },
-    WorkflowApplication {
-        scope: ResolvedScope,
-        outcome: WorkflowApplicationOutcome,
-    },
-    HandoffApplication {
-        scope: ResolvedScope,
-        outcome: HandoffApplicationOutcomeV1,
     },
     ObservationAccepted,
     ApplicationProblem {

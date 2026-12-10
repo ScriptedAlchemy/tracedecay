@@ -7,15 +7,9 @@ use std::sync::Arc;
 
 use tracedecay_application::feedback::observations::FeedbackObservationEmitterV1;
 use tracedecay_application::lsp_runtime::DaemonLspSessionFactory;
-use tracedecay_application::work::{
-    WorkTaskSessionAdmittedRetrievalPortV1, WorkTaskSessionEvidenceRetrievalV1,
-};
+use tracedecay_contracts::ResolvedScope;
 use tracedecay_contracts::feedback::observations::FeedbackSourceEventV1;
-use tracedecay_contracts::{CapabilityGrantSnapshot, ResolvedScope};
-use tracedecay_daemon_service::{
-    DaemonInvocationService, DaemonWorkProposalRoutingAuthorityV1,
-    UnavailableFeedbackCycleRuntimeV1,
-};
+use tracedecay_daemon_service::UnavailableFeedbackCycleRuntimeV1;
 use tracedecay_domain::{ManifestDigest, ProjectId, UtcMicros};
 use tracedecay_lsp::{
     AdmittedRoot, CanonicalContextProjectionAuthority, CanonicalDiagnosticRefreshRequest,
@@ -24,96 +18,6 @@ use tracedecay_lsp::{
     LspAnalyzerCancellationAuthority, LspRequestId, LspRuntimeFailure, LspRuntimeFuture,
     UnavailableSemanticProvider, UpstreamCapabilities,
 };
-
-struct DeniedWorkEvidenceRetrieval;
-
-impl WorkTaskSessionAdmittedRetrievalPortV1 for DeniedWorkEvidenceRetrieval {}
-
-pub(super) fn denied_work_evidence_retrieval() -> WorkTaskSessionEvidenceRetrievalV1 {
-    WorkTaskSessionEvidenceRetrievalV1::new(Arc::new(DeniedWorkEvidenceRetrieval))
-}
-
-pub(super) fn empty_work_proposal_routing(
-    scope: ResolvedScope,
-    grant: &CapabilityGrantSnapshot,
-) -> (DaemonWorkProposalRoutingAuthorityV1, ManifestDigest) {
-    let revision = tracedecay_domain::configuration::ConfigurationRevisionId::new(
-        "configuration.revision.work-empty-routing",
-    )
-    .expect("configuration revision");
-    let key = tracedecay_domain::configuration::SettingKey::new(
-        tracedecay_domain::configuration::WORK_EXECUTABLE_BINDINGS_SETTING_KEY,
-    )
-    .expect("work executable bindings key");
-    // The runtime pin rejects a snapshot that omitted registry defaults
-    // such as `index.include.v1`. Resolve through the same core registry
-    // the daemon uses at project open, then overlay empty Work bindings.
-    let snapshot = tracedecay_project::config::resolver::resolve_configuration(
-        &tracedecay_project::config::registry::ConfigurationRegistry::core()
-            .expect("configuration registry defaults"),
-        &[tracedecay_project::config::resolver::ConfigurationLayerV1 {
-            layer: tracedecay_domain::configuration::ConfigurationLayerIdV1::Project {
-                project_id: scope.project_id.clone(),
-            },
-            revision_id: revision.clone(),
-            entries: std::collections::BTreeMap::from([(
-                key,
-                tracedecay_domain::configuration::ConfigurationValueV1::WorkExecutableBindings(
-                    Vec::new(),
-                ),
-            )]),
-        }],
-    )
-    .expect("empty Work routing resolved through production defaults")
-    .snapshot;
-    let digest = snapshot.effective_behavior_digest.clone();
-    let configuration = tracedecay_configuration::config::PinnedRuntimeConfiguration::new(
-        tracedecay_configuration::config::RuntimeConfigurationTarget {
-            profile_root: std::path::PathBuf::from("/profile"),
-            project_id: scope.project_id.clone(),
-            project_root: std::env::current_dir().expect("test project root"),
-        },
-        revision,
-        snapshot,
-    )
-    .expect("empty pinned Work routing configuration");
-    let routing =
-        DaemonWorkProposalRoutingAuthorityV1::mount(scope, &configuration, &digest, grant)
-            .expect("empty Work proposal routing");
-    (routing, digest)
-}
-
-pub(super) async fn mount_test_work_observability(
-    service: &DaemonInvocationService,
-    project_root: &std::path::Path,
-    database: tracedecay_global_db::RegisteredGlobalDbLeaseV1,
-    scope: &ResolvedScope,
-    configuration_digest: &ManifestDigest,
-) -> ManifestDigest {
-    let configuration_provenance_digest = tracedecay_domain::canonical_sha256(&(
-        "tracedecay.test.work-observability-provenance.v1",
-        configuration_digest,
-    ))
-    .expect("configuration provenance digest");
-    let policy_digest = tracedecay_domain::canonical_sha256(&(
-        "tracedecay.daemon.configuration-policy.v1",
-        &scope.scope_digest,
-        configuration_digest,
-        &configuration_provenance_digest,
-    ))
-    .expect("policy digest");
-    service
-        .mount_observability_producer(
-            project_root.to_path_buf(),
-            database,
-            scope.project_id.clone(),
-            configuration_digest.clone(),
-            policy_digest.clone(),
-        )
-        .await
-        .expect("mounted Work observability producer");
-    policy_digest
-}
 
 #[derive(Default)]
 struct RecordingFeedbackCycleObservations(std::sync::Mutex<Vec<FeedbackSourceEventV1>>);
@@ -221,5 +125,3 @@ pub(super) fn admitted_root_fixture(name: &str) -> (std::path::PathBuf, String) 
 mod configuration_registrars_tests;
 mod lsp_lease_tests;
 mod types_tests;
-mod work_evidence_journey_tests;
-mod work_tests;

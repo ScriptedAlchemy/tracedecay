@@ -1,6 +1,6 @@
 /**
  * The persistent shell's structural contract with
- * `mockups/ui-concept-v2/NAVIGATION.md`: one flat rail of fourteen numbered
+ * `mockups/ui-concept-v2/NAVIGATION.md`: one flat rail of twelve numbered
  * channels in canonical order with a brand block that is identity only; a
  * register that names the scope, its canonical ID and the active channel; a
  * status strip whose registry cell reports the registry's own typed state.
@@ -70,7 +70,6 @@ describe('the navigation rail', () => {
     ['/?field=sigma&node=node-3#selection', 'Brain'],
     ['/brain?field=atlas&node=node-3', 'Brain'],
     ['/code?render=relief&symbol=symbol-2', 'Code'],
-    ['/work?view=timeline&task=task-3', 'Work'],
   ])('preserves the current view when the rail reopens %s', (route, label) => {
     renderRail(route);
     fireEvent.click(screen.getByRole('link', { name: label }));
@@ -95,7 +94,7 @@ describe('the navigation rail', () => {
     );
   });
 
-  it('draws all fourteen channels once, in canonical order, with no grouping', () => {
+  it('draws all twelve channels once, in canonical order, with no grouping', () => {
     renderRail();
     const nav = screen.getByRole('navigation', { name: 'Workspaces' });
     const links = Array.from(nav.querySelectorAll('a'));
@@ -104,7 +103,7 @@ describe('the navigation rail', () => {
     );
     // Settings is channel 12 and sits at 12; it is not pinned to the foot.
     expect(links[11]?.getAttribute('aria-label')).toBe('Settings');
-    expect(links.at(-1)?.getAttribute('aria-label')).toBe('Workflows');
+    expect(links.at(-1)?.getAttribute('aria-label')).toBe('Settings');
     // No register dividers: the rail is one list of channels.
     expect(nav.querySelectorAll('section')).toHaveLength(0);
   });
@@ -116,7 +115,7 @@ describe('the navigation rail', () => {
       (link) => link.querySelector('[aria-hidden]:nth-child(2)')?.textContent,
     );
     expect(numbers).toEqual(
-      Array.from({ length: 14 }, (_, index) => String(index + 1).padStart(2, '0')),
+      Array.from({ length: 12 }, (_, index) => String(index + 1).padStart(2, '0')),
     );
   });
 

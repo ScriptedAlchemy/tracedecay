@@ -9,7 +9,6 @@ import {
   type AnalyticsHintsPayloadV1,
   type CodeIndexFreshnessPayloadV1,
   type DoctorFindingsPayloadV1,
-  type ExecutionTopologyMetricsV1,
   type ObservatoryReadModelV1,
   type StorageTelemetryPayloadV1,
 } from '../../contracts/generated.ts';
@@ -18,8 +17,6 @@ import { fetchEnvelope, type EnvelopeResult } from '../../data/query/envelope.ts
 import { useStorageFindings } from '../../data/query/storageFindings.ts';
 import { useEnvelope } from '../../data/query/useEnvelope.ts';
 import { scopeKey, scopedUrl, useScope } from '../../data/scope/store.ts';
-import type { WorkResult } from '../work/workApi.ts';
-import { useWorkTopologyMetrics } from '../work/workViewsQueries.ts';
 import type { ObservatoryAccountingReads } from './accountingReads.ts';
 import { hasActiveCodeIndexBuild } from './CodeIndexPipeline.tsx';
 import {
@@ -33,7 +30,6 @@ import {
   pipelineSummary,
   retrievalSummary,
   telemetrySummary,
-  topologySummary,
   type EvidenceRead,
   type EvidenceSourceId,
   type EvidenceSummary,
@@ -58,11 +54,6 @@ export interface ObservatoryReads {
   observatory: EvidenceRead<ObservatoryReadModelV1>;
   diagnostics: EvidenceRead<AnalyticsDiagnosticsPayloadV1>;
   hints: EvidenceRead<AnalyticsHintsPayloadV1>;
-  topology: {
-    pending: boolean;
-    result: WorkResult<ExecutionTopologyMetricsV1> | undefined;
-    updatedAtMs: number;
-  };
   accounting: ObservatoryAccountingReads;
   summaries: Record<EvidenceSourceId, EvidenceSummary>;
   /** Whether the authority behind a source is currently being re-read. */
@@ -82,7 +73,7 @@ function evidenceRead<T>(query: {
 
 type RawReads = Pick<
   ObservatoryReads,
-  'telemetry' | 'freshness' | 'findings' | 'doctor' | 'observatory' | 'diagnostics' | 'hints' | 'topology'
+  'telemetry' | 'freshness' | 'findings' | 'doctor' | 'observatory' | 'diagnostics' | 'hints'
 >;
 
 function deriveSummaries(reads: RawReads): Record<EvidenceSourceId, EvidenceSummary> {
@@ -94,7 +85,6 @@ function deriveSummaries(reads: RawReads): Record<EvidenceSourceId, EvidenceSumm
     pipeline: pipelineSummary(reads.freshness),
     hooks: hooksSummary(reads.hints),
     budgets: budgetsSummary(reads.observatory),
-    topology: topologySummary(reads.topology),
     analytics: analyticsSummary(reads.observatory),
     telemetry: telemetrySummary(reads.telemetry),
     findings: findingsSummary(reads.findings),
@@ -137,7 +127,6 @@ export function useObservatoryReads(): ObservatoryReads {
     '/api/plugins/analytics/hints',
     AnalyticsHintsPayloadV1Schema,
   );
-  const topology = useWorkTopologyMetrics(true);
 
   const reads = {
     telemetry: evidenceRead(telemetry),
@@ -147,11 +136,6 @@ export function useObservatoryReads(): ObservatoryReads {
     observatory: evidenceRead(observatory),
     diagnostics: evidenceRead(diagnostics),
     hints: evidenceRead(hints),
-    topology: {
-      pending: topology.isPending,
-      result: topology.data,
-      updatedAtMs: topology.dataUpdatedAt,
-    },
   };
 
   // Summaries are derived from the reads' identity-stable fields so a hover
@@ -177,9 +161,6 @@ export function useObservatoryReads(): ObservatoryReads {
       reads.hints.pending,
       reads.hints.result,
       reads.hints.updatedAtMs,
-      reads.topology.pending,
-      reads.topology.result,
-      reads.topology.updatedAtMs,
     ],
   );
 
@@ -197,8 +178,6 @@ export function useObservatoryReads(): ObservatoryReads {
         return freshness;
       case 'hooks':
         return hints;
-      case 'topology':
-        return topology;
       case 'telemetry':
         return telemetry;
       case 'findings':

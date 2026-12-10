@@ -22,7 +22,6 @@ use tracedecay_session_memory::provider_usage::{
     AggregatedProviderUsageCountersV1, ProviderUsageAggregateV1, ProviderUsageCoverageV1,
 };
 
-const HANG_GUARD: Duration = Duration::from_secs(10);
 /// A held writer exhausts this persistence deadline well inside the shutdown
 /// budget, which the receipts written after its release still need.
 const BLOCKED_WRITER_DEADLINES: ObservabilityProducerDeadlinesV1 =
@@ -176,13 +175,6 @@ async fn clean_shutdown_persists_zero_drop_terminal_without_relabeling_cancel() 
     assert_eq!(idle_summary.persisted, 1);
     assert_eq!(idle_summary.dropped, 0);
     assert!(!idle_summary.cancelled);
-    assert!(
-        db.claim_observability_rollup_dirty_day(scope, "shutdown:rollup-check", 30)
-            .await
-            .expect("inspect terminal day")
-            .is_none(),
-        "shutdown maintenance must include its final terminal carrier",
-    );
 
     let active =
         BoundedObservabilityProducerV1::start(db.clone(), identity(scope, "boot:clean-active"), 4)
@@ -430,111 +422,6 @@ async fn persistence_failure_cannot_be_rewritten_as_a_clean_terminal() {
         latency[0].queue.p50.coverage.state,
         CoverageStateV1::Unknown
     );
-}
-
-#[tokio::test]
-async fn failed_flush_shutdown_leaves_rollup_maintenance_to_the_next_producer() {
-    let (_project, runtime) = runtime().await;
-    let db = runtime.project_database_arc().expect("project database");
-    let scope = "project.observability.shutdown";
-    let blocker = db
-        .begin_write_transaction()
-        .await
-        .expect("hold registered writer");
-    let producer = BoundedObservabilityProducerV1::start_with_deadlines(
-        db.clone(),
-        identity(scope, "boot:failed-flush-maintenance"),
-        1,
-        BLOCKED_WRITER_DEADLINES,
-    )
-    .expect("producer");
-    assert_eq!(
-        producer
-            .try_emit(envelope(scope))
-            .expect("queued observation"),
-        ObservabilityEmissionOutcomeV1::Enqueued
-    );
-    // A startup rollup pass may wait one deadline before the worker takes the
-    // observation, whose write then waits another.
-    tokio::time::sleep(producer.persistence_deadline() * 3).await;
-    blocker.commit().await.expect("release registered writer");
-
-    let error = producer
-        .shutdown()
-        .await
-        .expect_err("lost observation keeps shutdown typed as failed");
-    assert!(
-        error
-            .to_string()
-            .contains("observability_persistence_deadline"),
-        "unexpected shutdown error: {error}"
-    );
-    assert!(
-        producer.shutdown_settled(),
-        "the durable terminal settles the writer"
-    );
-    assert!(
-        db.claim_observability_rollup_dirty_day(scope, "shutdown:rollup-check", 30)
-            .await
-            .expect("inspect terminal day")
-            .is_some(),
-        "a failed flush spends no shutdown budget on optional rollup maintenance",
-    );
-}
-
-#[tokio::test]
-async fn shutdown_preempts_rollup_maintenance_waiting_on_the_writer() {
-    let (_project, runtime) = runtime().await;
-    let db = runtime.project_database_arc().expect("project database");
-    let scope = "project.observability.shutdown";
-    let blocker = db
-        .begin_write_transaction()
-        .await
-        .expect("hold registered writer");
-    // The first idle rollup tick is due at start, so the worker begins its
-    // frontier write on the held writer, where a deadline longer than the
-    // test can never elapse.
-    let producer = Arc::new(
-        BoundedObservabilityProducerV1::start_with_deadlines(
-            db.clone(),
-            identity(scope, "boot:preempted-maintenance"),
-            1,
-            ObservabilityProducerDeadlinesV1 {
-                persistence: Duration::from_secs(30),
-                shutdown: Duration::from_secs(60),
-            },
-        )
-        .expect("producer"),
-    );
-    // The writer lane exposes no waiter count, so give the native worker a
-    // moment to reach the frontier write. A cancel that lands first only
-    // makes this run vacuous; it cannot fail it.
-    tokio::time::sleep(Duration::from_millis(50)).await;
-
-    let cancel = tokio::spawn({
-        let producer = Arc::clone(&producer);
-        async move { producer.cancel().await }
-    });
-    // Cancellation writes nothing while the queue is empty, so the worker
-    // joins at once, unless maintenance still holds it.
-    let joined = tokio::time::timeout(HANG_GUARD, async {
-        while !producer.shutdown_joined() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
-    assert!(
-        joined.is_ok(),
-        "shutdown must not wait for optional maintenance on a held writer"
-    );
-
-    blocker.commit().await.expect("release registered writer");
-    let summary = cancel
-        .await
-        .expect("cancel task")
-        .expect("the writer fence settles the preempted write");
-    assert!(summary.cancelled);
-    assert!(producer.shutdown_settled());
 }
 
 #[tokio::test]

@@ -594,18 +594,6 @@ impl CompositionKernel {
         )
     }
 
-    /// Compose one explicitly selected lane under a projection of an already
-    /// accepted profile. This is used by exact owning-source expansion, where
-    /// claiming that unrelated lanes executed would be false.
-    pub(crate) fn compose_selected_lane(
-        &self,
-        input: &FusionStageInput,
-        policy: &tracedecay_domain::DiversityPolicy,
-        lane: RetrieverKind,
-    ) -> Result<CompositionOutputV1, FusionStageError> {
-        self.compose_required(input, policy, &[lane], &BTreeMap::new())
-    }
-
     #[tracing::instrument(name = "query.fusion", level = "trace", skip_all)]
     fn compose_required(
         &self,

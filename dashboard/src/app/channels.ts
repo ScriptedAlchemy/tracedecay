@@ -1,5 +1,5 @@
 /**
- * The instrument's channel list: the fourteen workspaces in their fixed panel
+ * The instrument's channel list: the twelve workspaces in their fixed panel
  * order (mockups/ui-concept-v2/NAVIGATION.md "Canonical rail"). A workspace's
  * channel number is part of its identity in this design, the nav rail
  * numbers them, the scope register repeats the active one, every workspace
@@ -9,10 +9,7 @@
  * with no JSX so the shell chrome and the pages can both read it without an
  * import cycle through the router.
  *
- * The rail is one flat register. It used to file channels under Workspace /
- * Ops / Config dividers and pin Settings to the foot, which put channel 12
- * after 14 on screen; the canonical rail draws all fourteen in numeric order
- * with no grouping, and Settings stays at 12 where its number says it is.
+ * The rail is one flat register in numeric order with no grouping.
  */
 export interface Channel {
   readonly path: string;
@@ -81,16 +78,6 @@ export const CHANNELS: readonly Channel[] = [
     path: 'settings',
     label: 'Settings',
     taskHint: 'Configuration, integrations and permissions',
-  },
-  {
-    path: 'work',
-    label: 'Work',
-    taskHint: 'Task board, plans and progress',
-  },
-  {
-    path: 'workflows',
-    label: 'Workflows',
-    taskHint: 'Workflow definitions, execution and runs',
   },
 ] as const;
 

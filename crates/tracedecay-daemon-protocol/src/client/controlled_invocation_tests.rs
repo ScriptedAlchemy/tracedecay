@@ -10,15 +10,12 @@ use crate::connection::DaemonConnection;
 use crate::contract::{
     DaemonInvocationOutcome, DaemonInvocationPayload, DaemonInvocationProblem,
     DaemonInvocationRequest, DaemonInvocationResponse, DaemonInvocationStream,
-    DaemonLspSessionAccess, WorkApplicationInvocationV1,
-    parse_daemon_invocation_cancellation_request, parse_daemon_invocation_delivery_ack_request,
+    DaemonLspSessionAccess, parse_daemon_invocation_cancellation_request,
 };
 use crate::handshake::DaemonHandshake;
 use crate::lsp_wire::{FrameSend, LspSessionAccess, LspSessionCredential, LspSessionId};
 use tracedecay_contracts::{CancellationContext, CancellationSignal, Deadline};
-use tracedecay_domain::{
-    AttemptId, ProjectId, RepositoryId, RunId, TaskId, UtcMicros, WorkAttemptIdentityV1, WorktreeId,
-};
+use tracedecay_domain::UtcMicros;
 use tracedecay_tool_catalog::ApplicationSurfaceOperation;
 
 const TEST_AUTH_TOKEN: &str = "controlled-invocation-test-token";
@@ -65,67 +62,6 @@ fn invocation_request(request_id: &str, deadline: Deadline) -> DaemonInvocationR
         deadline,
         CancellationContext::active(format!("cancel.{request_id}")).expect("request cancellation"),
     )
-}
-
-fn work_invocation_request(request_id: &str) -> DaemonInvocationRequest {
-    let observed_at = now_micros();
-    DaemonInvocationRequest::work_application(
-        request_id,
-        WorkApplicationInvocationV1::HydrateArtifacts(
-            tracedecay_contracts::WorkArtifactHydrationRequestV1 {
-                page_size: 1,
-                cursor: None,
-            },
-        ),
-        observed_at,
-        deadline_after(Duration::from_secs(5)),
-        CancellationContext::active(format!("cancel.{request_id}")).expect("request cancellation"),
-    )
-}
-
-async fn write_work_delivery_response(
-    writer: &mut tokio::io::WriteHalf<crate::transport::BrokerStream>,
-    request_id: &str,
-) {
-    let scope = tracedecay_contracts::ResolvedScope::new(
-        ProjectId::new("project.work-delivery").unwrap(),
-        RepositoryId::new("repository.work-delivery").unwrap(),
-        WorktreeId::new("worktree.work-delivery").unwrap(),
-        None,
-    )
-    .unwrap();
-    let hydration = tracedecay_contracts::WorkArtifactHydrationV1::Hydrated {
-        topology: tracedecay_contracts::WorkAttemptTopologyBindingV1 {
-            generation: "generation.work-delivery".to_owned(),
-            task_count: 1,
-        },
-        attempts: vec![tracedecay_contracts::WorkAttemptArtifactsV1 {
-            identity: WorkAttemptIdentityV1::new(
-                TaskId::new("task.work-delivery").unwrap(),
-                RunId::new("run.work-delivery").unwrap(),
-                AttemptId::new("attempt.work-delivery").unwrap(),
-            )
-            .unwrap(),
-            artifacts: Vec::new(),
-            evidence: tracedecay_contracts::WorkAttemptEvidenceStateV1::Pending,
-        }],
-        coverage: tracedecay_contracts::WorkAttemptListCoverageV1::Complete { returned: 1 },
-    };
-    let response = DaemonInvocationResponse::with_outcome(
-        request_id.to_owned(),
-        DaemonInvocationOutcome::WorkApplication {
-            scope,
-            outcome: crate::WorkApplicationOutcomeV1::HydrateArtifacts(
-                tracedecay_contracts::ApplicationOutcome::Result(hydration),
-            ),
-        },
-    );
-    writer
-        .write_all(serde_json::to_string(&response).unwrap().as_bytes())
-        .await
-        .unwrap();
-    writer.write_all(b"\n").await.unwrap();
-    writer.flush().await.unwrap();
 }
 
 fn invocation_client(
@@ -431,294 +367,6 @@ async fn delayed_response_opens_no_periodic_probe_connections() {
 }
 
 #[tokio::test]
-async fn work_delivery_ack_uses_the_response_connection() {
-    const REQUEST_ID: &str = "request.work.same-connection";
-    let (listener, endpoint) =
-        crate::transport::BrokerListener::bind(&crate::transport::default_loopback_endpoint())
-            .await
-            .expect("bind Work delivery listener");
-    let server = tokio::spawn(async move {
-        let stream = listener.accept().await.expect("accept Work invocation");
-        let (reader, mut writer) = tokio::io::split(stream);
-        let mut lines = authenticated_lines(reader).await;
-        lines
-            .next_line()
-            .await
-            .expect("read Work handshake")
-            .expect("Work handshake");
-        let request_line = lines
-            .next_line()
-            .await
-            .expect("read Work invocation")
-            .expect("Work invocation");
-        let request: DaemonInvocationRequest =
-            serde_json::from_str(&request_line).expect("typed Work invocation");
-        assert_eq!(request.request_id, REQUEST_ID);
-        write_work_delivery_response(&mut writer, REQUEST_ID).await;
-
-        let ack_line = lines
-            .next_line()
-            .await
-            .expect("read Work delivery ACK")
-            .expect("Work delivery ACK");
-        let ack = parse_daemon_invocation_delivery_ack_request(&ack_line)
-            .expect("typed Work delivery ACK");
-        assert_eq!(ack.target_request_id(), REQUEST_ID);
-        let response = crate::contract::DaemonInvocationDeliveryAckResponse::accepted(REQUEST_ID);
-        writer
-            .write_all(
-                serde_json::to_string(&response)
-                    .expect("ACK response JSON")
-                    .as_bytes(),
-            )
-            .await
-            .expect("write ACK response");
-        writer.write_all(b"\n").await.expect("ACK response newline");
-        writer.flush().await.expect("flush ACK response");
-    });
-    let client = invocation_client(endpoint, "client.work.same-connection");
-
-    let result = client
-        .invoke_with_delivery(work_invocation_request(REQUEST_ID))
-        .await
-        .expect("Work invocation response");
-    let (_response, delivery) = result.into_parts();
-    delivery
-        .expect("Work delivery authority")
-        .acknowledge(
-            tracedecay_domain::DeliverySettlementOutcomeV1::Delivered,
-            None,
-        )
-        .await
-        .expect("Work delivery ACK");
-    server.await.expect("server task");
-}
-
-#[tokio::test]
-async fn dropping_unacknowledged_work_delivery_closes_its_connection() {
-    const REQUEST_ID: &str = "request.work.dropped-handle";
-    let (listener, endpoint) =
-        crate::transport::BrokerListener::bind(&crate::transport::default_loopback_endpoint())
-            .await
-            .expect("bind dropped Work delivery listener");
-    let (closed, connection_closed) = tokio::sync::oneshot::channel();
-    let server = tokio::spawn(async move {
-        let stream = listener.accept().await.expect("accept Work invocation");
-        let (reader, mut writer) = tokio::io::split(stream);
-        let mut lines = authenticated_lines(reader).await;
-        lines
-            .next_line()
-            .await
-            .expect("read Work handshake")
-            .expect("Work handshake");
-        lines
-            .next_line()
-            .await
-            .expect("read Work invocation")
-            .expect("Work invocation");
-        write_work_delivery_response(&mut writer, REQUEST_ID).await;
-        assert!(
-            lines
-                .next_line()
-                .await
-                .expect("read Work connection close")
-                .is_none(),
-            "an unacknowledged delivery handle must close instead of returning its connection"
-        );
-        closed.send(()).expect("report Work connection close");
-    });
-    let client = invocation_client(endpoint, "client.work.dropped-handle");
-
-    let result = client
-        .invoke_with_delivery(work_invocation_request(REQUEST_ID))
-        .await
-        .expect("Work invocation response");
-    let (_response, delivery) = result.into_parts();
-    drop(delivery.expect("Work delivery authority"));
-
-    tokio::time::timeout(Duration::from_secs(1), connection_closed)
-        .await
-        .expect("unacknowledged Work connection stayed open")
-        .expect("Work connection close signal");
-    server.await.expect("server task");
-}
-
-#[tokio::test]
-async fn ordinary_work_invocations_acknowledge_delivery_and_reuse_the_connection() {
-    let (listener, endpoint) =
-        crate::transport::BrokerListener::bind(&crate::transport::default_loopback_endpoint())
-            .await
-            .unwrap();
-    let (acknowledged, mut acknowledgements) = tokio::sync::mpsc::unbounded_channel();
-    let server = tokio::spawn(async move {
-        let stream = listener.accept().await.unwrap();
-        let (reader, mut writer) = tokio::io::split(stream);
-        let mut lines = authenticated_lines(reader).await;
-        lines.next_line().await.unwrap().expect("handshake");
-        for ordinal in 0..2 {
-            let request: DaemonInvocationRequest =
-                serde_json::from_str(&lines.next_line().await.unwrap().expect("invocation"))
-                    .unwrap();
-            write_work_delivery_response(&mut writer, &request.request_id).await;
-            let ack = lines.next_line().await.unwrap().expect(
-                "a consumed Work response must be acknowledged before its connection closes",
-            );
-            let ack = parse_daemon_invocation_delivery_ack_request(&ack).expect("delivery ACK");
-            assert_eq!(ack.target_request_id(), request.request_id);
-            assert_eq!(
-                ack.outcome(),
-                (
-                    tracedecay_domain::DeliverySettlementOutcomeV1::Delivered,
-                    None
-                )
-            );
-            let response =
-                crate::contract::DaemonInvocationDeliveryAckResponse::accepted(request.request_id);
-            writer
-                .write_all(serde_json::to_string(&response).unwrap().as_bytes())
-                .await
-                .unwrap();
-            writer.write_all(b"\n").await.unwrap();
-            writer.flush().await.unwrap();
-            acknowledged.send(ordinal).unwrap();
-        }
-    });
-    let client = invocation_client(endpoint, "client.work.consumed");
-    for ordinal in 0..2 {
-        let request = work_invocation_request(&format!("request.work.consumed.{ordinal}"));
-        if ordinal == 0 {
-            client.invoke(request).await.unwrap();
-        } else {
-            client
-                .invoke_controlled(
-                    request,
-                    deadline_after(Duration::from_secs(5)),
-                    CancellationSignal::active("cancel.work.consumed").unwrap(),
-                    InvocationCancellationPolicy::ReadOnly,
-                )
-                .await
-                .unwrap();
-        }
-        assert_eq!(
-            tokio::time::timeout(Duration::from_secs(1), acknowledgements.recv())
-                .await
-                .expect("delivery acknowledgement must precede the next invocation"),
-            Some(ordinal)
-        );
-    }
-    server.await.unwrap();
-}
-
-#[tokio::test]
-async fn work_refusals_reuse_the_connection_without_a_delivery_ack() {
-    let (listener, endpoint) =
-        crate::transport::BrokerListener::bind(&crate::transport::default_loopback_endpoint())
-            .await
-            .unwrap();
-    let server = tokio::spawn(async move {
-        let stream = listener.accept().await.unwrap();
-        let (reader, mut writer) = tokio::io::split(stream);
-        let mut lines = authenticated_lines(reader).await;
-        lines.next_line().await.unwrap().expect("handshake");
-        for ordinal in 0..3 {
-            let request: DaemonInvocationRequest = serde_json::from_str(
-                &lines
-                    .next_line()
-                    .await
-                    .unwrap()
-                    .expect("invocation, not an ACK"),
-            )
-            .unwrap();
-            if ordinal < 2 {
-                write_unavailable_response(&mut writer, &request.request_id).await;
-            } else {
-                let response = DaemonInvocationResponse::application_problem(
-                    request.request_id,
-                    tracedecay_contracts::ApplicationProblem::saturated(
-                        "daemon_per_client_capacity_saturated",
-                        "The owning TraceDecay daemon has no request capacity",
-                    ),
-                )
-                .closing_stream();
-                writer
-                    .write_all(serde_json::to_string(&response).unwrap().as_bytes())
-                    .await
-                    .unwrap();
-                writer.write_all(b"\n").await.unwrap();
-                writer.flush().await.unwrap();
-            }
-        }
-        writer.shutdown().await.unwrap();
-        drop(writer);
-        drop(lines);
-
-        let stream = listener
-            .accept()
-            .await
-            .expect("fresh connection after saturation");
-        let (reader, mut writer) = tokio::io::split(stream);
-        let mut lines = authenticated_lines(reader).await;
-        DaemonHandshake::from_line(&lines.next_line().await.unwrap().expect("fresh handshake"))
-            .expect("the retry must bind its client identity again");
-        let request: DaemonInvocationRequest =
-            serde_json::from_str(&lines.next_line().await.unwrap().expect("invocation")).unwrap();
-        assert_eq!(request.request_id, "request.after-saturation");
-        write_unavailable_response(&mut writer, &request.request_id).await;
-    });
-    let client = invocation_client(endpoint, "client.work.refused");
-    let result = client
-        .invoke_with_delivery(work_invocation_request("request.work.refused"))
-        .await
-        .unwrap();
-    let (_, delivery) = result.into_parts();
-    assert!(
-        delivery.is_none(),
-        "a refusal has no Work output to acknowledge"
-    );
-    assert_eq!(idle_pool_size(&client), 1);
-    client
-        .invoke(invocation_request(
-            "request.after-work-refusal",
-            deadline_after(Duration::from_secs(5)),
-        ))
-        .await
-        .unwrap();
-    let result = client
-        .invoke_with_delivery(work_invocation_request("request.work.saturated"))
-        .await
-        .unwrap();
-    let (response, delivery) = result.into_parts();
-    assert!(delivery.is_none());
-    assert_eq!(response.stream, DaemonInvocationStream::Closing);
-    assert!(
-        matches!(response.outcome, DaemonInvocationOutcome::ApplicationProblem { problem }
-        if problem.kind() == tracedecay_contracts::ApplicationProblemKind::Saturated)
-    );
-    assert_eq!(
-        idle_pool_size(&client),
-        0,
-        "terminal saturation retires the stream"
-    );
-    let deadline = deadline_after(Duration::from_secs(5));
-    let response = client
-        .invoke_controlled(
-            invocation_request("request.after-saturation", deadline.clone()),
-            deadline,
-            CancellationSignal::active("cancel.after-saturation").unwrap(),
-            InvocationCancellationPolicy::ReadOnly,
-        )
-        .await
-        .expect("the retry authenticates on a fresh connection");
-    assert!(matches!(
-        response.outcome,
-        DaemonInvocationOutcome::Problem {
-            problem: DaemonInvocationProblem::Unavailable,
-        }
-    ));
-    server.await.unwrap();
-}
-
-#[tokio::test]
 async fn profile_warmup_retry_authenticates_on_a_fresh_connection() {
     const REQUEST_ID: &str = "request.profile-warmup.retry";
     let (listener, endpoint) =
@@ -957,42 +605,42 @@ async fn corrected_protocol_request_authenticates_after_a_terminal_refusal() {
     }
 }
 
-async fn assert_work_delivery_ack_wait_interrupts(cancel: bool) {
+async fn assert_read_only_wait_interrupts(cancel: bool) {
     let (listener, endpoint) =
         crate::transport::BrokerListener::bind(&crate::transport::default_loopback_endpoint())
             .await
             .unwrap();
-    let (ack_received, received) = tokio::sync::oneshot::channel();
+    let (admitted, admitted_rx) = tokio::sync::oneshot::channel();
     let server = tokio::spawn(async move {
         let stream = listener.accept().await.unwrap();
-        let (reader, mut writer) = tokio::io::split(stream);
+        let (reader, _writer) = tokio::io::split(stream);
         let mut lines = authenticated_lines(reader).await;
         lines.next_line().await.unwrap().expect("handshake");
         lines.next_line().await.unwrap().expect("invocation");
-        write_work_delivery_response(&mut writer, "request.work.cancel-ack").await;
-        let ack = lines.next_line().await.unwrap().expect("delivery ACK");
-        assert!(parse_daemon_invocation_delivery_ack_request(&ack).is_some());
-        ack_received.send(()).unwrap();
+        admitted.send(()).expect("report admission");
+        // Hold the invocation connection open without answering until the
+        // client's interruption drops its leased stream.
         assert!(lines.next_line().await.unwrap().is_none());
     });
-    let client = invocation_client(endpoint, "client.work.cancel-ack");
-    let cancellation = CancellationSignal::active("cancel.work.cancel-ack").unwrap();
+    let client = invocation_client(endpoint, "client.read-only-interrupt");
+    let cancellation = CancellationSignal::active("cancel.read-only-interrupt").unwrap();
     let signal = cancellation.clone();
+    let deadline = deadline_after(Duration::from_secs(if cancel { 5 } else { 1 }));
     let pending = tokio::spawn(async move {
         client
             .invoke_controlled(
-                work_invocation_request("request.work.cancel-ack"),
-                deadline_after(Duration::from_secs(if cancel { 5 } else { 2 })),
+                invocation_request("request.read-only-interrupt", deadline.clone()),
+                deadline,
                 cancellation,
                 InvocationCancellationPolicy::ReadOnly,
             )
             .await
     });
-    received.await.unwrap();
+    admitted_rx.await.unwrap();
     if cancel {
         assert!(signal.cancel(now_micros()));
     }
-    let result = tokio::time::timeout(Duration::from_secs(3), pending)
+    let result = tokio::time::timeout(Duration::from_secs(5), pending)
         .await
         .unwrap()
         .unwrap();
@@ -1015,49 +663,13 @@ async fn assert_work_delivery_ack_wait_interrupts(cancel: bool) {
 }
 
 #[tokio::test]
-async fn controlled_work_delivery_ack_wait_observes_cancellation() {
-    assert_work_delivery_ack_wait_interrupts(true).await;
+async fn controlled_read_only_wait_observes_cancellation() {
+    assert_read_only_wait_interrupts(true).await;
 }
 
 #[tokio::test]
-async fn controlled_work_delivery_ack_wait_observes_deadline() {
-    assert_work_delivery_ack_wait_interrupts(false).await;
-}
-
-#[tokio::test]
-async fn consumed_work_response_does_not_hide_delivery_ack_rejection() {
-    let (listener, endpoint) =
-        crate::transport::BrokerListener::bind(&crate::transport::default_loopback_endpoint())
-            .await
-            .unwrap();
-    let server = tokio::spawn(async move {
-        let stream = listener.accept().await.unwrap();
-        let (reader, mut writer) = tokio::io::split(stream);
-        let mut lines = authenticated_lines(reader).await;
-        lines.next_line().await.unwrap().expect("handshake");
-        lines.next_line().await.unwrap().expect("invocation");
-        write_work_delivery_response(&mut writer, "request.work.reject-ack").await;
-        let ack = lines.next_line().await.unwrap().expect("delivery ACK");
-        assert!(parse_daemon_invocation_delivery_ack_request(&ack).is_some());
-        let response = crate::contract::DaemonInvocationDeliveryAckResponse::rejected(
-            "request.work.reject-ack".to_owned(),
-            crate::contract::DaemonInvocationDeliveryAckRejectReason::RecorderUnavailable,
-        );
-        writer
-            .write_all(serde_json::to_string(&response).unwrap().as_bytes())
-            .await
-            .unwrap();
-        writer.write_all(b"\n").await.unwrap();
-        writer.flush().await.unwrap();
-    });
-    let client = invocation_client(endpoint, "client.work.reject-ack");
-    let error = client
-        .invoke(work_invocation_request("request.work.reject-ack"))
-        .await
-        .expect_err("a rejected delivery ACK must not become a successful Work response");
-    assert!(error.to_string().contains("RecorderUnavailable"), "{error}");
-    assert_eq!(idle_pool_size(&client), 0);
-    server.await.unwrap();
+async fn controlled_read_only_wait_observes_deadline() {
+    assert_read_only_wait_interrupts(false).await;
 }
 
 #[tokio::test]

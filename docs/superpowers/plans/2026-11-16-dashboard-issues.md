@@ -1,5 +1,10 @@
 # Dashboard outstanding issues implementation plan
 
+**Archived 2026-12-09 for Work and Workflow tasks.** The Work and named
+Workflow dashboard pages and routes were removed. The Explorer, Loom, Brain,
+Code, and Settings tasks remain historical plan material. Do not use Tasks 2
+through 4 to restore Work or Workflow navigation, fixtures, or tests.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Replace Explorer's dashboard-owned query jobs with a cancellable progressive response, make retained dashboard workspaces easier to navigate, decide the Work/Workflow default footprint from complete measurements without losing qualified journeys, and retire the dashboard's PR autotrack settings with L5's #4419 cutover.

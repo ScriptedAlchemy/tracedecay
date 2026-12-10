@@ -119,7 +119,6 @@ pub use settings_api::{
 mod storage_telemetry_api;
 mod token_count;
 mod util;
-mod work_api;
 
 mod application_routes;
 #[cfg(test)]

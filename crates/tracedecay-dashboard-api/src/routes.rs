@@ -105,7 +105,6 @@ pub(super) fn router_with_active_application(
     match application {
         Some(application) => router
             .nest("/api/application", application.http_router)
-            .nest("/api/work", application.dashboard_work_router)
             .nest("/api/feedback", application.dashboard_feedback_router)
             .nest(
                 "/api/dashboard/application",

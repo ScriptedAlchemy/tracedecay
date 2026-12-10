@@ -15,7 +15,7 @@ use tracedecay_application::operation_stream::OperationRequestControls;
 use tracedecay_daemon_protocol::DAEMON_TOOL_RESPONSE_GRACE;
 use tracedecay_daemon_service::{
     DaemonInvocationOperation, DaemonInvocationPayload, DaemonInvocationProblem,
-    ProjectRuntimeRequestLeaseV1, WorkApplicationOutcomeV1,
+    ProjectRuntimeRequestLeaseV1,
 };
 use tracedecay_domain::errors::{Result, TraceDecayError};
 use tracedecay_runtime_core::native_runtime;
@@ -141,24 +141,6 @@ pub(super) fn explicit_git_state(root: &Path) -> Option<String> {
     (!head.is_empty()).then(|| head.to_owned())
 }
 
-fn extract_application_payload<T: serde::Serialize>(
-    outcome: &T,
-) -> std::result::Result<Value, DaemonInvocationProblem> {
-    serde_json::to_value(outcome)
-        .ok()
-        .and_then(|value| value.get("value")?.get("payload").cloned())
-        .ok_or(DaemonInvocationProblem::Unavailable)
-}
-
-pub(super) fn extract_work_application_payload(
-    outcome: &WorkApplicationOutcomeV1,
-) -> std::result::Result<Value, DaemonInvocationProblem> {
-    match outcome {
-        WorkApplicationOutcomeV1::Views(outcome) => extract_application_payload(outcome),
-        _ => Err(DaemonInvocationProblem::InvalidRequest),
-    }
-}
-
 pub(super) fn multi_root_family_allows(
     family: &tracedecay_contracts::MultiRootOperationV1,
     operation: ApplicationSurfaceOperation,
@@ -202,7 +184,6 @@ pub(super) fn multi_root_family_allows(
                 | ApplicationSurfaceOperation::CodeTypeDefinition
                 | ApplicationSurfaceOperation::CodeReferences
         ),
-        tracedecay_contracts::MultiRootOperationV1::Work { .. } => false,
     }
 }
 

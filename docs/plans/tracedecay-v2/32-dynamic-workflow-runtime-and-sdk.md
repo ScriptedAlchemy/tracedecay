@@ -1,5 +1,10 @@
 # Daemon-owned typed workflow runtime: core and advanced deliveries
 
+**Archived 2026-12-09.** The named Workflow runtime, definition registry,
+fan-out, handoff, and SDK operations were removed. This document is historical
+design evidence. The retained `tracedecay_workflows` query path reads
+transcript-derived history only. Do not use this plan to restore a runtime.
+
 **Status:** implementation authority for the core Work delivery's minimal real-provider runtime
 and the advanced workflow delivery's residual behavior. The public SDK delivery publishes SDK names for
 the same callable operations; it does not add a second runtime or defer missing

@@ -163,7 +163,7 @@ pub struct Seeds {
     pub config_rollback_target: Option<String>,
     /// Toggled scalar value to set next ({kind:boolean,value}).
     pub config_scalar: Option<Value>,
-    /// Effective work.topology_policy.v1 value for protected previews.
+    /// Effective git.review_policy.v1 value for protected previews.
     pub topology_policy: Option<Value>,
     /// Code-query node identities minted via `code_symbol_search` (distinct
     /// from graph node ids; these tools consume the query-side identity).
@@ -222,12 +222,6 @@ pub struct Seeds {
     pub skipped: Vec<String>,
     /// Real repo-relative file paths sampled from `tracedecay_files`.
     pub sample_files: Vec<String>,
-    /// Work/workflow lifecycle artifacts minted by `seed_work`.
-    pub work: Option<WorkSeeds>,
-    /// A fresh work-executable binding committed this run; route resolution
-    /// reads bindings at composition open, so the caller must reopen the
-    /// harness once (then rebuild context) before the admit lane can pass.
-    pub needs_reopen_for_provider: bool,
     /// Second bench branch pinned at HEAD~1 (branch_diff base ref; the tool
     /// resolves branch names, not raw oids).
     pub base_branch: Option<String>,
@@ -244,40 +238,6 @@ pub struct NativeSeeds {
     pub snapshot_body: Value,
     /// Daemon-minted transaction identity retained after a real apply.
     pub transaction_id: Option<String>,
-}
-
-/// Artifacts of one real disposable Work lifecycle plus one workflow
-/// definition/run, minted once so the ~45 work_* and workflow_* tools measure
-/// against real graph state. Field absence means that leg failed and only its
-/// dependent groups skip.
-#[derive(Default)]
-pub struct WorkSeeds {
-    pub selection: Value,
-    pub task_id: String,
-    pub run_id: String,
-    pub attempt_id: String,
-    /// Started-then-cancelled terminal attempt identity {task,run,attempt}.
-    pub attempt_identity: Value,
-    /// Second terminal attempt for duplicate-adjudication reads/effects.
-    pub dup_attempt_identity: Option<Value>,
-    /// verified_graph_version from the first generate_proposal.
-    pub initial_version: Value,
-    /// accepted graph_version integer (base for admit_execution).
-    pub accepted_gv: i64,
-    /// Current verified_version from a post-lifecycle work_views.
-    pub current_version: Value,
-    /// WorkExecutionSnapshot from admit_execution (start_attempt input).
-    pub execution_snapshot: Value,
-    /// Head commit id used by the seed attempts.
-    pub commit: String,
-    /// workflow_definition validated with environment-repaired pins.
-    pub definition: Value,
-    pub definition_id: String,
-    pub actor_id: String,
-    /// worktree_id from the start_run authority (handoff scope component).
-    pub worktree_id: Option<String>,
-    /// A live workflow run (id + current sequence) for run-control effects.
-    pub wf_run_id: Option<String>,
 }
 
 /// Sampled data drawn from a freshly indexed graph plus seeded entity state.

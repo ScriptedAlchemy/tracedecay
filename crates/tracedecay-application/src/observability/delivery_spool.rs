@@ -404,7 +404,6 @@ mod tests {
                     surface: DeliverySurfaceFamilyV1::Mcp,
                     channel_ref: "mcp:delivery-spool:test".to_owned(),
                 },
-                work_attempt: None,
                 eligible: 1,
                 valid_at: UtcMicros(100),
                 attempted_at: UtcMicros(110),

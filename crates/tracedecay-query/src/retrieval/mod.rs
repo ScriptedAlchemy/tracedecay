@@ -29,7 +29,6 @@ pub mod query_authority;
 pub mod request;
 mod source_tier;
 mod stage_counters;
-pub mod task_session;
 
 pub use self::execution::{
     AdmittedGenerationContextV1, NativeCodeOccurrenceV1, NativeExactRecordV1, NativeGraphRecordV1,
@@ -76,12 +75,6 @@ pub const QUERY_GRAPH_SCORE_DOMAIN_V1: &str = "score.graph.daemon.v1";
 /// per-query normalization is the upgrade path if larger repositories
 /// saturate.
 pub const QUERY_LEXICAL_CALIBRATION_CEILING_MICROS_V1: u64 = 32_000_000;
-/// Score domain used when the mounted core fallback policy ranks TaskSession.
-///
-/// It is not part of the exact/lexical/graph fusion profile, so search cursor
-/// identity stays the checked-in fallback policy.
-pub const QUERY_TASK_SESSION_SCORE_DOMAIN_V1: &str = "score.task_session.daemon.v1";
-pub const QUERY_TASK_SESSION_CALIBRATION_V1: &str = "calibration.task_session.query-fallback";
 
 #[cfg(test)]
 mod tests;

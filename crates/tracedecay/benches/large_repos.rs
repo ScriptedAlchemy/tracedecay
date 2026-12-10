@@ -354,21 +354,6 @@ fn call_step_transient(
     tool: &str,
     args: Value,
 ) -> Result<Value, String> {
-    if tool == "tracedecay_work_cancel_attempt" {
-        let status = rt.block_on(coverage::wait_work_attempt(
-            harness,
-            project_root,
-            serde_json::json!({
-                "task_id": args["task_id"],
-                "run_id": args["run_id"],
-                "attempt_id": args["attempt_id"],
-            }),
-            &["running", "succeeded", "failed", "timed_out", "cancelled"],
-        ))?;
-        if coverage::dig_str(&status, "state") != Some("running") {
-            return Ok(status);
-        }
-    }
     for attempt in 0..240 {
         match rt.block_on(queries::call_json_tool(
             harness,
@@ -395,31 +380,6 @@ fn call_step_transient(
                     return Err(format!("{tool} setup never obtained a current generation"));
                 }
                 std::thread::sleep(std::time::Duration::from_millis(250));
-            }
-            Ok(_) if tool == "tracedecay_work_start_attempt" => {
-                let expected = match args.get("instructions").and_then(Value::as_str) {
-                    Some(coverage::WORK_FAILURE_INSTRUCTIONS) => "failed",
-                    Some(coverage::WORK_SOURCE_INSTRUCTIONS) => "succeeded",
-                    _ => "running",
-                };
-                return rt.block_on(coverage::wait_work_attempt(
-                    harness,
-                    project_root,
-                    serde_json::json!({
-                        "task_id": args["task_id"],
-                        "run_id": args["run_id"],
-                        "attempt_id": args["attempt_id"],
-                    }),
-                    &[expected],
-                ));
-            }
-            Ok(_) if tool == "tracedecay_work_attempt_status" => {
-                return rt.block_on(coverage::wait_work_attempt(
-                    harness,
-                    project_root,
-                    args.clone(),
-                    &["succeeded", "failed", "timed_out", "cancelled"],
-                ));
             }
             result => return result,
         }
@@ -1261,19 +1221,6 @@ fn run_audit(
                                 )
                             })
                             .or_else(|| {
-                                coverage::verify_work_fixture(q.tool, &verification_args, payload)
-                            })
-                            .or_else(|| {
-                                coverage::verify_work_read_fixture(
-                                    &repository.ctx,
-                                    q.tool,
-                                    q.label,
-                                    &verification_args,
-                                    payload,
-                                    &tokens,
-                                )
-                            })
-                            .or_else(|| {
                                 coverage::verify_feedback_fixture(
                                     &repository.ctx,
                                     q.tool,
@@ -1800,9 +1747,7 @@ fn bench_all(c: &mut Criterion) {
     for (repo, dir) in repos {
         match rt.block_on(prepare_repo(&harness, dir.clone(), repo)) {
             Ok(mut rb) => {
-                if rb.ctx.seeds.needs_reopen_for_provider
-                    || rb.ctx.seeds.needs_reopen_for_native_worktree
-                {
+                if rb.ctx.seeds.needs_reopen_for_native_worktree {
                     for additional in &rb.ctx.seeds.additional_project_roots {
                         if !project_roots.contains(additional) {
                             project_roots.push(additional.clone());

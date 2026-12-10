@@ -19,16 +19,15 @@ use crate::research::{
 };
 
 mod context_scout_intent;
+pub mod git_review;
 mod lcm_summarizer_executables;
-pub mod topology;
-mod work_executable_bindings;
-mod work_expertise_consent;
 
 pub use context_scout_intent::*;
+pub use git_review::{
+    GitHubStackedPullRequestPolicyV1, ReviewTopologyKindV1, ReviewTopologyPolicyV1,
+    safe_git_review_policy_v1,
+};
 pub use lcm_summarizer_executables::*;
-pub use topology::*;
-pub use work_executable_bindings::*;
-pub use work_expertise_consent::*;
 
 const CONFIGURATION_SNAPSHOT_ID_DOMAIN: &str = "tracedecay.configuration.snapshot.v1";
 const PROTECTED_CHANGE_DIGEST_DOMAIN: &str = "tracedecay.configuration.protected-change.v1";
@@ -37,9 +36,7 @@ const PROTECTED_CHANGE_DIGEST_DOMAIN: &str = "tracedecay.configuration.protected
 pub const SOURCE_BINDINGS_SETTING_KEY: &str = "scope.source_bindings.v1";
 pub const ACCESS_RULES_SETTING_KEY: &str = "scope.access_rules.v1";
 pub const ANALYZER_SETTINGS_SETTING_KEY: &str = "analyzer.settings.v1";
-pub const WORK_TOPOLOGY_POLICY_SETTING_KEY: &str = "work.topology_policy.v1";
-pub const WORK_EXECUTABLE_BINDINGS_SETTING_KEY: &str = "work.executable_bindings.v1";
-pub const PROJECT_WORK_EXPERTISE_CONSENT_SETTING_KEY: &str = "work.expertise_consent.v1";
+pub const GIT_REVIEW_POLICY_SETTING_KEY: &str = "git.review_policy.v1";
 pub const CONTEXT_SCOUT_SETTINGS_SETTING_KEY: &str = "context_scout.settings.v1";
 pub const AUTOMATION_SETTINGS_SETTING_KEY: &str = "automation.settings.v1";
 pub const LCM_SUMMARIZER_EXECUTABLES_SETTING_KEY: &str = "lcm.summarizer_executables.v1";
@@ -49,7 +46,6 @@ pub const USER_REPEATED_QUERY_HINTS_SETTING_KEY: &str = "user.repeated_query_hin
 pub const USER_CODE_INDEX_WORKERS_SETTING_KEY: &str = "user.code_index_workers.v1";
 pub const USER_WATCHER_DEBOUNCE_MS_SETTING_KEY: &str = "user.watcher_debounce_ms.v1";
 pub const USER_EXTRACTION_TIMEOUT_SECS_SETTING_KEY: &str = "user.extraction_timeout_secs.v1";
-pub const USER_WORK_EXPERTISE_CONSENT_SETTING_KEY: &str = "user.work_expertise_consent.v1";
 pub const USER_SESSION_HISTORY_IMPORT_ENABLED_SETTING_KEY: &str =
     "user.session_history_import_enabled.v1";
 pub const USER_SESSION_RETENTION_ENABLED_SETTING_KEY: &str = "user.session_retention_enabled.v1";
@@ -58,8 +54,6 @@ pub const USER_SESSION_COMPACTION_DAYS_SETTING_KEY: &str = "user.session_compact
 
 /// User-profile settings persisted in the profile's own `ProfileSessions`
 /// store. They resolve from the profile alone, with or without a project.
-/// `user.work_expertise_consent.v1` stays in each project snapshot because a
-/// Work read pins it together with the project's consent in one revision.
 pub const PROFILE_SETTING_KEYS_V1: &[&str] = &[
     USER_CODE_INDEX_WORKERS_SETTING_KEY,
     USER_REPEATED_QUERY_HINTS_SETTING_KEY,
@@ -105,9 +99,7 @@ pub const CONFIGURATION_SETTING_KEYS_V1: &[&str] = &[
     SOURCE_BINDINGS_SETTING_KEY,
     ACCESS_RULES_SETTING_KEY,
     ANALYZER_SETTINGS_SETTING_KEY,
-    WORK_TOPOLOGY_POLICY_SETTING_KEY,
-    WORK_EXECUTABLE_BINDINGS_SETTING_KEY,
-    PROJECT_WORK_EXPERTISE_CONSENT_SETTING_KEY,
+    GIT_REVIEW_POLICY_SETTING_KEY,
     CONTEXT_SCOUT_SETTINGS_SETTING_KEY,
     AUTOMATION_SETTINGS_SETTING_KEY,
     LCM_SUMMARIZER_EXECUTABLES_SETTING_KEY,
@@ -120,7 +112,6 @@ pub const CONFIGURATION_SETTING_KEYS_V1: &[&str] = &[
     USER_SESSION_RETENTION_ENABLED_SETTING_KEY,
     USER_SESSION_RETENTION_DAYS_SETTING_KEY,
     USER_SESSION_COMPACTION_DAYS_SETTING_KEY,
-    USER_WORK_EXPERTISE_CONSENT_SETTING_KEY,
     INDEX_EXCLUDE_SETTING_KEY,
     INDEX_INCLUDE_SETTING_KEY,
     INDEX_INCLUDE_SUBMODULES_SETTING_KEY,
@@ -521,9 +512,7 @@ pub enum ConfigurationValueKindV1 {
     SourceBindings,
     AccessRules,
     AnalyzerSettings,
-    WorkTopologyPolicy,
-    WorkExecutableBindings,
-    WorkExpertiseConsent,
+    GitReviewPolicy,
     ContextScoutSettings,
     AutomationSettings,
     LcmSummarizerExecutables,
@@ -1167,9 +1156,7 @@ pub enum ConfigurationValueV1 {
     SourceBindings(Vec<ScopeSourceBinding>),
     AccessRules(Vec<ScopeAccessRule>),
     AnalyzerSettings(AnalyzerSettingsV1),
-    WorkTopologyPolicy(Box<WorkTopologyPolicyV1>),
-    WorkExecutableBindings(Vec<WorkExecutableBindingV1>),
-    WorkExpertiseConsent(WorkExpertiseConsentV1),
+    GitReviewPolicy(Box<ReviewTopologyPolicyV1>),
     ContextScoutSettings(ContextScoutSettingsV1),
     AutomationSettings(Box<AutomationSettingsV1>),
     LcmSummarizerExecutables(LcmSummarizerExecutablesV1),
@@ -1186,9 +1173,7 @@ impl ConfigurationValueV1 {
             Self::SourceBindings(_) => ConfigurationValueKindV1::SourceBindings,
             Self::AccessRules(_) => ConfigurationValueKindV1::AccessRules,
             Self::AnalyzerSettings(_) => ConfigurationValueKindV1::AnalyzerSettings,
-            Self::WorkTopologyPolicy(_) => ConfigurationValueKindV1::WorkTopologyPolicy,
-            Self::WorkExecutableBindings(_) => ConfigurationValueKindV1::WorkExecutableBindings,
-            Self::WorkExpertiseConsent(_) => ConfigurationValueKindV1::WorkExpertiseConsent,
+            Self::GitReviewPolicy(_) => ConfigurationValueKindV1::GitReviewPolicy,
             Self::ContextScoutSettings(_) => ConfigurationValueKindV1::ContextScoutSettings,
             Self::AutomationSettings(_) => ConfigurationValueKindV1::AutomationSettings,
             Self::LcmSummarizerExecutables(_) => ConfigurationValueKindV1::LcmSummarizerExecutables,
@@ -1224,9 +1209,7 @@ impl ConfigurationValueV1 {
                 Ok(())
             }
             Self::AnalyzerSettings(settings) => settings.validate(),
-            Self::WorkTopologyPolicy(policy) => policy.validate(),
-            Self::WorkExecutableBindings(bindings) => validate_work_executable_bindings(bindings),
-            Self::WorkExpertiseConsent(consent) => consent.validate(),
+            Self::GitReviewPolicy(policy) => policy.validate(),
             Self::ContextScoutSettings(settings) => settings.validate(),
             Self::AutomationSettings(settings) => settings.validate(),
             Self::LcmSummarizerExecutables(executables) => executables.validate(),
@@ -1596,7 +1579,7 @@ pub enum ProtectedChange {
     UnbindSource { binding_id: SourceBindingId },
     UpsertAccessRule(ScopeAccessRule),
     RemoveAccessRule { rule_id: AccessRuleId },
-    ReplaceWorkTopologyPolicy(WorkTopologyPolicyV1),
+    ReplaceGitReviewPolicy(ReviewTopologyPolicyV1),
 }
 
 impl ProtectedChange {
@@ -1607,7 +1590,7 @@ impl ProtectedChange {
             Self::UnbindSource { .. } => ScopeControlOperationV1::SourceUnbind,
             Self::UpsertAccessRule(_) => ScopeControlOperationV1::AccessRuleUpsert,
             Self::RemoveAccessRule { .. } => ScopeControlOperationV1::AccessRuleRemove,
-            Self::ReplaceWorkTopologyPolicy(_) => ScopeControlOperationV1::ReplaceTopologyPolicy,
+            Self::ReplaceGitReviewPolicy(_) => ScopeControlOperationV1::ReplaceTopologyPolicy,
         }
     }
 
@@ -1617,7 +1600,7 @@ impl ProtectedChange {
             Self::UnbindSource { binding_id } => binding_id.validate(),
             Self::UpsertAccessRule(rule) => rule.validate(),
             Self::RemoveAccessRule { rule_id } => rule_id.validate(),
-            Self::ReplaceWorkTopologyPolicy(policy) => policy.validate(),
+            Self::ReplaceGitReviewPolicy(policy) => policy.validate(),
         }
     }
 
@@ -2053,13 +2036,13 @@ impl ConfigurationSnapshotV1 {
                     revision_id,
                 );
             }
-            ProtectedChange::ReplaceWorkTopologyPolicy(policy) => {
-                let key = SettingKey::new(WORK_TOPOLOGY_POLICY_SETTING_KEY)?;
+            ProtectedChange::ReplaceGitReviewPolicy(policy) => {
+                let key = SettingKey::new(GIT_REVIEW_POLICY_SETTING_KEY)?;
                 replace_protected_effective_value(
                     &mut effective_values,
                     &mut provenance,
                     key,
-                    ConfigurationValueV1::WorkTopologyPolicy(Box::new(policy.clone())),
+                    ConfigurationValueV1::GitReviewPolicy(Box::new(policy.clone())),
                     revision_id,
                 );
             }

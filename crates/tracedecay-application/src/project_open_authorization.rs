@@ -9,12 +9,10 @@ use tracedecay_domain::configuration::{
     ACCESS_RULES_SETTING_KEY, AuthorityRef, CapabilityResolutionContextV1, ConfigurationValueV1,
     SettingKey, resolve_restrictive_capabilities,
 };
-use tracedecay_domain::{ActorId, CapabilityId as DomainCapabilityId, UtcMicros, canonical_sha256};
-use tracedecay_tool_catalog::{CapabilityId, UseCaseId};
+use tracedecay_domain::{ActorId, CapabilityId as DomainCapabilityId, UtcMicros};
+use tracedecay_tool_catalog::CapabilityId;
 
 use crate::source_authorization::{ProjectSourceAccessSnapshot, ProjectSourceAccessSnapshotPort};
-
-const POLICY_REVISION_V1: u64 = 1;
 
 pub const GRANT_HORIZON: Duration = Duration::from_hours(24);
 
@@ -207,74 +205,3 @@ fn project_open_source_access_at(
         grant_expires_at,
     })
 }
-
-pub fn project_open_work_capabilities() -> Result<BTreeSet<CapabilityId>, ApplicationContractError>
-{
-    tracedecay_contracts::WORK_APPLICATION_OPERATION_IDS_V1
-        .into_iter()
-        .chain(tracedecay_contracts::WORKFLOW_APPLICATION_OPERATION_IDS)
-        .chain(tracedecay_contracts::HANDOFF_APPLICATION_OPERATION_IDS_V1)
-        .map(|(_, capability, _)| CapabilityId::new(capability))
-        .collect::<Result<BTreeSet<_>, _>>()
-        .map_err(|_| ApplicationContractError::Inconsistent {
-            field: "project-open Work capability",
-        })
-}
-
-pub fn project_open_work_grant(
-    access: &ProjectSourceAccessSnapshot,
-    observed_at: UtcMicros,
-) -> Result<Option<CapabilityGrantSnapshot>, ApplicationContractError> {
-    let capabilities = project_open_work_capabilities()?;
-    if observed_at >= access.grant_expires_at {
-        return Err(ApplicationContractError::Inconsistent {
-            field: "project-open Work capability grant",
-        });
-    }
-    if !capabilities
-        .iter()
-        .all(|capability| access.effective_capabilities.contains(capability))
-    {
-        return Ok(None);
-    }
-    let use_cases = tracedecay_contracts::WORK_APPLICATION_OPERATION_IDS_V1
-        .iter()
-        .chain(tracedecay_contracts::WORKFLOW_APPLICATION_OPERATION_IDS.iter())
-        .chain(tracedecay_contracts::HANDOFF_APPLICATION_OPERATION_IDS_V1.iter())
-        .map(|(_, _, use_case)| UseCaseId::new(*use_case))
-        .collect::<Result<BTreeSet<_>, _>>()
-        .map_err(|_| ApplicationContractError::Inconsistent {
-            field: "project-open Work use cases",
-        })?;
-    let grant_digest = canonical_sha256(&(
-        "tracedecay.project-open.work-grant.v1",
-        &access.scope,
-        &access.requester,
-        &access.binding,
-        &access.effective_capabilities,
-        &capabilities,
-        &use_cases,
-    ))
-    .map_err(|_| ApplicationContractError::Inconsistent {
-        field: "project-open Work grant digest",
-    })?;
-    CapabilityGrantSnapshot::new(
-        tracedecay_contracts::CapabilityGrantId::new(format!(
-            "grant.tracedecay-daemon.project-open.work.{}",
-            grant_digest.as_str().trim_start_matches("sha256:")
-        ))?,
-        POLICY_REVISION_V1,
-        grant_digest,
-        access.requester.clone(),
-        observed_at,
-        access.grant_expires_at,
-        access.scope.clone(),
-        capabilities,
-        use_cases,
-        tracedecay_contracts::DisclosureClass::Sensitive,
-    )
-    .map(Some)
-}
-
-#[cfg(test)]
-mod work_grant_tests;

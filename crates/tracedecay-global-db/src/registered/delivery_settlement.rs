@@ -2,15 +2,10 @@ use super::RegisteredGlobalDb;
 use tracedecay_domain::{
     CoverageStateV1, DeliveryDropReasonV1, DeliveryEventClassV1, DeliverySettlementAttemptV1,
     DeliverySettlementCensusV1, DeliverySettlementOutcomeV1, DeliverySettlementV1,
-    DeliverySurfaceFamilyV1, UtcMicros, WorkAttemptIdentityV1, canonical_sha256,
+    DeliverySurfaceFamilyV1, UtcMicros,
 };
 use tracedecay_runtime_core::db::engine::{Executor, QueryExecutor};
 
-/// One Work attempt can have at most this many separately addressed delivery
-/// fan-outs. The recipient bound is enforced per fan-out by the domain; this
-/// independent bound keeps the Work-attempt join enumerable without parsing
-/// opaque event names.
-pub const MAX_WORK_ATTEMPT_DELIVERY_FANOUTS_V1: usize = 64;
 pub const MAX_PENDING_RECEIPTED_DELIVERIES_V1: usize = 64;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -39,87 +34,7 @@ pub struct PendingDeliverySourceReceiptV1 {
     pub attempt: DeliverySettlementAttemptV1,
 }
 
-/// Exact, bounded delivery evidence for one typed Work attempt.
-///
-/// `Unbound` only says this delivery authority has no typed binding. Consumers
-/// must retain `Unknown` coverage rather than treating it as no delivery.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum WorkAttemptDeliveryCensusReadV1 {
-    Unbound,
-    Bounded(Vec<DeliverySettlementCensusV1>),
-    ExceededBound { observed_at_least: usize },
-}
-
 impl RegisteredGlobalDb {
-    /// Reads the current census of every delivery fan-out that was explicitly
-    /// bound to `work_attempt`. The query is authorization-scoped by project,
-    /// keyed by a canonical identity digest, and capped before any data leaves
-    /// the reader. It never derives a Work identity from `owner_event_id`.
-    pub async fn work_attempt_delivery_censuses(
-        &self,
-        project_id: &str,
-        work_attempt: &WorkAttemptIdentityV1,
-    ) -> Result<WorkAttemptDeliveryCensusReadV1, String> {
-        if project_id.is_empty() {
-            return Err("invalid delivery project".to_owned());
-        }
-        let digest = work_attempt_binding_digest(work_attempt)?;
-        let snapshot = self
-            .read_snapshot()
-            .await
-            .map_err(|error| format!("failed to begin Work delivery census snapshot: {error}"))?;
-        let mut rows = snapshot
-            .query(
-                "SELECT f.owner_event_id, f.surface, f.event_class, f.eligible,
-                        f.valid_at_micros, f.work_attempt_json, f.work_attempt_digest,
-                        COUNT(s.channel_ref),
-                        SUM(CASE WHEN s.outcome = 'delivered' THEN 1 ELSE 0 END),
-                        SUM(CASE WHEN s.outcome = 'deduplicated' THEN 1 ELSE 0 END),
-                        SUM(CASE WHEN s.outcome = 'dropped' THEN 1 ELSE 0 END),
-                        SUM(CASE WHEN s.outcome IS NULL THEN 1 ELSE 0 END),
-                        MAX(COALESCE(s.settled_at_micros, s.attempted_at_micros))
-                 FROM delivery_fanout_events f
-                 JOIN delivery_settlements s
-                   ON s.project_id = f.project_id
-                  AND s.owner_event_id = f.owner_event_id
-                  AND s.surface = f.surface
-                 WHERE f.project_id = ?1 AND f.work_attempt_digest = ?2
-                 GROUP BY f.project_id, f.owner_event_id, f.surface
-                 ORDER BY f.owner_event_id, f.surface
-                 LIMIT ?3",
-                tracedecay_runtime_core::db::engine::params![
-                    project_id,
-                    digest.as_str(),
-                    i64::try_from(MAX_WORK_ATTEMPT_DELIVERY_FANOUTS_V1 + 1)
-                        .map_err(|_| "invalid Work delivery fan-out bound")?,
-                ],
-            )
-            .await
-            .map_err(|error| format!("failed to query Work delivery censuses: {error}"))?;
-        let mut censuses = Vec::with_capacity(MAX_WORK_ATTEMPT_DELIVERY_FANOUTS_V1 + 1);
-        while let Some(row) = rows
-            .next()
-            .await
-            .map_err(|error| format!("failed to read Work delivery census: {error}"))?
-        {
-            censuses.push(decode_work_attempt_delivery_census(
-                &row,
-                work_attempt,
-                &digest,
-            )?);
-        }
-        if censuses.len() > MAX_WORK_ATTEMPT_DELIVERY_FANOUTS_V1 {
-            return Ok(WorkAttemptDeliveryCensusReadV1::ExceededBound {
-                observed_at_least: censuses.len(),
-            });
-        }
-        if censuses.is_empty() {
-            Ok(WorkAttemptDeliveryCensusReadV1::Unbound)
-        } else {
-            Ok(WorkAttemptDeliveryCensusReadV1::Bounded(censuses))
-        }
-    }
-
     /// Durably records one concrete recipient at the completion boundary that
     /// observed it. Callers choose whether that boundary is pre-write or
     /// post-hoc and must describe their timing truthfully.
@@ -229,7 +144,7 @@ impl RegisteredGlobalDb {
             .query(
                 "SELECT r.owner_event_id, r.surface, r.channel_ref,
                         s.attempted_at_micros, f.event_class, f.eligible,
-                        f.valid_at_micros, f.work_attempt_json, f.work_attempt_digest,
+                        f.valid_at_micros,
                         s.outcome, s.settled_at_micros, s.drop_reason
                  FROM delivery_source_receipts r
                  JOIN delivery_settlements s
@@ -256,7 +171,7 @@ impl RegisteredGlobalDb {
         };
         let attempt = decode_source_receipt_attempt(&row, 0)?;
         let outcome: Option<String> = row
-            .get(9)
+            .get(7)
             .map_err(|error| format!("failed to decode delivery receipt outcome: {error}"))?;
         let Some(outcome) = outcome else {
             return Ok(Some(DeliverySourceReceiptReadV1::Pending(attempt)));
@@ -265,14 +180,14 @@ impl RegisteredGlobalDb {
             attempt,
             outcome: parse_outcome(&outcome)?,
             settled_at: UtcMicros(
-                row.get::<Option<i64>>(10)
+                row.get::<Option<i64>>(8)
                     .map_err(|error| {
                         format!("failed to decode delivery receipt settlement time: {error}")
                     })?
                     .ok_or_else(|| "delivery receipt settlement time is missing".to_owned())?,
             ),
             drop_reason: row
-                .get::<Option<String>>(11)
+                .get::<Option<String>>(9)
                 .map_err(|error| format!("failed to decode delivery receipt drop reason: {error}"))?
                 .as_deref()
                 .map(parse_drop_reason)
@@ -308,7 +223,7 @@ impl RegisteredGlobalDb {
             .query(
                 "SELECT r.receipt_ref, r.owner_event_id, r.surface, r.channel_ref,
                         s.attempted_at_micros, f.event_class, f.eligible,
-                        f.valid_at_micros, f.work_attempt_json, f.work_attempt_digest
+                        f.valid_at_micros
                  FROM delivery_settlements s
                  JOIN delivery_source_receipts r
                    ON r.project_id = s.project_id
@@ -435,13 +350,6 @@ fn decode_source_receipt_attempt(
     let surface: String = row
         .get(offset + 1)
         .map_err(|error| format!("failed to decode delivery receipt surface: {error}"))?;
-    let work_attempt = decode_stored_work_attempt_binding(
-        row.get(offset + 7)
-            .map_err(|error| format!("failed to decode delivery receipt Work binding: {error}"))?,
-        row.get(offset + 8).map_err(|error| {
-            format!("failed to decode delivery receipt Work binding digest: {error}")
-        })?,
-    )?;
     let eligible: i64 = row
         .get(offset + 5)
         .map_err(|error| format!("failed to decode delivery receipt eligibility: {error}"))?;
@@ -459,7 +367,6 @@ fn decode_source_receipt_attempt(
                     format!("failed to decode delivery receipt channel: {error}")
                 })?,
             },
-            work_attempt,
             eligible: u16::try_from(eligible)
                 .map_err(|_| "invalid delivery receipt eligibility".to_owned())?,
             valid_at: UtcMicros(
@@ -599,8 +506,7 @@ async fn ensure_fanout_identity(
     let surface = surface_name(attempt.channel.surface);
     let mut rows = transaction
         .query(
-            "SELECT event_class, eligible, valid_at_micros,
-                    work_attempt_json, work_attempt_digest
+            "SELECT event_class, eligible, valid_at_micros
              FROM delivery_fanout_events
              WHERE project_id = ?1 AND owner_event_id = ?2 AND surface = ?3
              LIMIT 1",
@@ -626,17 +532,9 @@ async fn ensure_fanout_identity(
         let valid_at: i64 = row
             .get(2)
             .map_err(|error| format!("failed to decode delivery validity: {error}"))?;
-        let work_attempt = decode_stored_work_attempt_binding(
-            row.get(3)
-                .map_err(|error| format!("failed to decode Work delivery binding: {error}"))?,
-            row.get(4).map_err(|error| {
-                format!("failed to decode Work delivery binding digest: {error}")
-            })?,
-        )?;
         if event_class != event_class_name(attempt.event_class)
             || eligible != i64::from(attempt.eligible)
             || valid_at != attempt.valid_at.0
-            || work_attempt != attempt.work_attempt
         {
             return Err("delivery fanout identity conflict".to_owned());
         }
@@ -645,9 +543,8 @@ async fn ensure_fanout_identity(
     transaction
         .execute(
             "INSERT INTO delivery_fanout_events
-                (project_id, owner_event_id, surface, event_class, eligible, valid_at_micros,
-                 work_attempt_json, work_attempt_digest)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                (project_id, owner_event_id, surface, event_class, eligible, valid_at_micros)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             tracedecay_runtime_core::db::engine::params![
                 project_id,
                 attempt.owner_event_id.as_str(),
@@ -655,18 +552,6 @@ async fn ensure_fanout_identity(
                 event_class_name(attempt.event_class),
                 i64::from(attempt.eligible),
                 attempt.valid_at.0,
-                attempt
-                    .work_attempt
-                    .as_ref()
-                    .map(serde_json::to_string)
-                    .transpose()
-                    .map_err(|error| format!("failed to encode Work delivery binding: {error}"))?,
-                attempt
-                    .work_attempt
-                    .as_ref()
-                    .map(work_attempt_binding_digest)
-                    .transpose()?
-                    .map(|digest| digest.as_str().to_owned()),
             ],
         )
         .await
@@ -838,7 +723,6 @@ async fn read_pending_delivery_census(
         owner_event_id: attempt.owner_event_id.clone(),
         event_class: attempt.event_class,
         surface: attempt.channel.surface,
-        work_attempt: attempt.work_attempt.clone(),
         eligible: attempt.eligible,
         attempted,
         delivered,
@@ -855,103 +739,16 @@ async fn read_pending_delivery_census(
     Ok(census)
 }
 
-fn work_attempt_binding_digest(
-    work_attempt: &WorkAttemptIdentityV1,
-) -> Result<tracedecay_domain::ManifestDigest, String> {
-    canonical_sha256(&(
-        "tracedecay.global-db.delivery-work-attempt-binding.v1",
-        work_attempt,
-    ))
-    .map_err(|error| format!("failed to digest Work delivery binding: {error}"))
-}
-
-fn decode_stored_work_attempt_binding(
-    payload: Option<String>,
-    digest: Option<String>,
-) -> Result<Option<WorkAttemptIdentityV1>, String> {
-    match (payload, digest) {
-        (None, None) => Ok(None),
-        (Some(payload), Some(digest)) => {
-            let work_attempt = serde_json::from_str::<WorkAttemptIdentityV1>(&payload)
-                .map_err(|error| format!("failed to decode Work delivery binding: {error}"))?;
-            if work_attempt_binding_digest(&work_attempt)?.as_str() != digest {
-                return Err("Work delivery binding digest mismatch".to_owned());
-            }
-            Ok(Some(work_attempt))
-        }
-        _ => Err("incomplete Work delivery binding".to_owned()),
+fn parse_surface(value: &str) -> Result<DeliverySurfaceFamilyV1, String> {
+    match value {
+        "hook" => Ok(DeliverySurfaceFamilyV1::Hook),
+        "mcp" => Ok(DeliverySurfaceFamilyV1::Mcp),
+        "lsp" => Ok(DeliverySurfaceFamilyV1::Lsp),
+        "dashboard" => Ok(DeliverySurfaceFamilyV1::Dashboard),
+        "cli" => Ok(DeliverySurfaceFamilyV1::Cli),
+        "other" => Ok(DeliverySurfaceFamilyV1::Other),
+        _ => Err("invalid stored delivery surface".to_owned()),
     }
-}
-
-fn decode_work_attempt_delivery_census(
-    row: &tracedecay_runtime_core::db::engine::Row,
-    expected_attempt: &WorkAttemptIdentityV1,
-    expected_digest: &tracedecay_domain::ManifestDigest,
-) -> Result<DeliverySettlementCensusV1, String> {
-    let owner_event_id: String = row
-        .get(0)
-        .map_err(|error| format!("failed to decode Work delivery owner event: {error}"))?;
-    let surface = parse_surface(
-        &row.get::<String>(1)
-            .map_err(|error| format!("failed to decode Work delivery surface: {error}"))?,
-    )?;
-    let event_class = parse_event_class(
-        &row.get::<String>(2)
-            .map_err(|error| format!("failed to decode Work delivery event class: {error}"))?,
-    )?;
-    let eligible = decode_count(row, 3, "eligible")?;
-    let valid_at = UtcMicros(
-        row.get(4)
-            .map_err(|error| format!("failed to decode Work delivery validity: {error}"))?,
-    );
-    let stored_digest: String = row
-        .get(6)
-        .map_err(|error| format!("failed to decode Work delivery binding digest: {error}"))?;
-    if stored_digest != expected_digest.as_str() {
-        return Err("Work delivery binding digest changed during scan".to_owned());
-    }
-    let work_attempt = decode_stored_work_attempt_binding(
-        row.get(5)
-            .map_err(|error| format!("failed to decode Work delivery binding: {error}"))?,
-        Some(stored_digest),
-    )?
-    .ok_or_else(|| "Work delivery binding is missing".to_owned())?;
-    if &work_attempt != expected_attempt {
-        return Err("Work delivery binding changed during scan".to_owned());
-    }
-    let attempted = decode_count(row, 7, "attempted")?;
-    let delivered = decode_count(row, 8, "delivered")?;
-    let deduplicated = decode_count(row, 9, "deduplicated")?;
-    let dropped = decode_count(row, 10, "dropped")?;
-    let unknown = decode_count(row, 11, "unknown")?;
-    let settled_at =
-        UtcMicros(row.get(12).map_err(|error| {
-            format!("failed to decode Work delivery observation time: {error}")
-        })?);
-    let coverage = if attempted == eligible && unknown == 0 {
-        CoverageStateV1::Known
-    } else {
-        CoverageStateV1::Partial
-    };
-    let census = DeliverySettlementCensusV1 {
-        owner_event_id,
-        event_class,
-        surface,
-        work_attempt: Some(work_attempt),
-        eligible,
-        attempted,
-        delivered,
-        deduplicated,
-        dropped,
-        unknown,
-        valid_at,
-        settled_at,
-        coverage,
-    };
-    census
-        .validate()
-        .map_err(|error| format!("invalid Work delivery census: {error}"))?;
-    Ok(census)
 }
 
 fn decode_count(
@@ -973,18 +770,6 @@ const fn surface_name(surface: DeliverySurfaceFamilyV1) -> &'static str {
         DeliverySurfaceFamilyV1::Dashboard => "dashboard",
         DeliverySurfaceFamilyV1::Cli => "cli",
         DeliverySurfaceFamilyV1::Other => "other",
-    }
-}
-
-fn parse_surface(value: &str) -> Result<DeliverySurfaceFamilyV1, String> {
-    match value {
-        "hook" => Ok(DeliverySurfaceFamilyV1::Hook),
-        "mcp" => Ok(DeliverySurfaceFamilyV1::Mcp),
-        "lsp" => Ok(DeliverySurfaceFamilyV1::Lsp),
-        "dashboard" => Ok(DeliverySurfaceFamilyV1::Dashboard),
-        "cli" => Ok(DeliverySurfaceFamilyV1::Cli),
-        "other" => Ok(DeliverySurfaceFamilyV1::Other),
-        _ => Err("invalid stored delivery surface".to_owned()),
     }
 }
 

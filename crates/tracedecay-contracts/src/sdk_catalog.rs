@@ -21,8 +21,7 @@ use crate::application_catalog_projection::{
 };
 use crate::{
     ApplicationContractError, application_catalog_contributions,
-    handoff_executable_binding_registry, multi_root::multi_root_executable_binding_registry,
-    work_executable_binding_registry, workflow_executable_binding_registry,
+    multi_root::multi_root_executable_binding_registry,
 };
 
 /// Canonical executable HTTP projection for every application-surface handler.
@@ -253,16 +252,13 @@ pub fn application_http_route_path(operation: ApplicationSurfaceOperation) -> St
 
 /// Mounted executable authorities outside the canonical application surface.
 ///
-/// Application operations project as one registry above. Work, Workflow,
-/// handoff, and multi-root keep separate entries because they have distinct
-/// operation identities and runtime owners.
+/// Application operations project as one registry above. Multi-root keeps a
+/// separate entry because it has a distinct operation identity and runtime
+/// owner.
 fn mounted_executable_binding_registries()
 -> Result<Vec<Cow<'static, ExecutableBindingRegistryV1>>, ApplicationContractError> {
     Ok(vec![
         Cow::Borrowed(application_http_executable_binding_registry()?),
-        Cow::Borrowed(work_executable_binding_registry()?),
-        Cow::Borrowed(workflow_executable_binding_registry()?),
-        Cow::Owned(handoff_executable_binding_registry()?),
         Cow::Owned(multi_root_executable_binding_registry()?),
     ])
 }
@@ -420,7 +416,6 @@ fn sdk_method_name(operation_id: &OperationId) -> Result<String, CatalogValidati
 
 #[cfg(test)]
 mod tests {
-    use std::borrow::Cow;
     use std::collections::BTreeSet;
 
     use tracedecay_tool_catalog::{
@@ -440,35 +435,9 @@ mod tests {
         git_surface_catalog_contribution,
     };
 
+    /// Every mounted family reaches the official SDK.
     #[test]
-    fn sdk_projection_borrows_process_static_work_registries() {
-        let mounted = mounted_executable_binding_registries().expect("mounted registries");
-
-        for operation_id in ["operation.work.create", "operation.workflow.get_run"] {
-            let source = mounted
-                .iter()
-                .find(|source| {
-                    source
-                        .iter()
-                        .any(|binding| binding.operation_id().as_str() == operation_id)
-                })
-                .unwrap_or_else(|| panic!("missing mounted registry for {operation_id}"));
-            assert!(
-                matches!(source, Cow::Borrowed(_)),
-                "SDK projection must borrow the process-static registry containing {operation_id}",
-            );
-        }
-    }
-
-    /// Every mounted product family reaches the official SDK.
-    ///
-    /// Handoff and multi-root shipped mounted HTTP routes that the SDK
-    /// projection silently omitted, so authorized non-enumerating results were
-    /// callable over HTTP but absent from both generated SDKs. Asserting the
-    /// whole mounted set, not one named family, is what keeps a future
-    /// family from repeating that omission.
-    #[test]
-    fn sdk_registry_projects_every_mounted_family_including_handoff_and_multi_root() {
+    fn sdk_registry_projects_every_mounted_family_including_multi_root() {
         let registry = sdk_executable_binding_registry().expect("SDK registry");
         let mounted = mounted_executable_binding_registries().expect("mounted registries");
         let mcp_registry = crate::mcp_executable_binding_registry().expect("MCP registry");
@@ -478,8 +447,6 @@ mod tests {
             .map(|availability| availability.operation_id().as_str().to_owned())
             .collect::<BTreeSet<_>>();
         for operation_id in [
-            "operation.handoff.open_investigation_handoff",
-            "operation.handoff.open_task_handoff",
             "operation.multi_root.scope_set_read",
             "operation.multi_root.scope_set_compare_and_swap",
             "operation.multi_root.execute",

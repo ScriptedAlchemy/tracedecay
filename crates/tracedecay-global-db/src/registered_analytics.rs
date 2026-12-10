@@ -45,28 +45,6 @@ enum AnalyticsAppendKind {
     General,
     Observability,
 }
-const ACTIVE_DIRTY_ROLLUP_SOURCE_EXCLUSION_SQL: &str = r#"
-NOT (
-    analytics_events.event_kind IN (
-        'work.execution_topology.sampled.v1',
-        'work.conflict_prediction.observed.v1',
-        'work.conflict_outcome.linked.v1',
-        'work.integration.transition.observed.v1',
-        'work.github_stack_capability.observed.v1',
-        'work.duplicate_effort.observed.v1',
-        'work.blocked_interval.observed.v1',
-        'work.rerun.observed.v1',
-        'work.execution_leak.observed.v1',
-        'work.delivery_fanout.observed.v1',
-        'telemetry.drop.observed.v1'
-    )
-    AND EXISTS (
-        SELECT 1
-        FROM observability_rollup_dirty_days AS dirty
-        WHERE dirty.scope_ref = analytics_events.project_id
-          AND dirty.day_start_seconds = (analytics_events.timestamp / 86400) * 86400
-    )
-)"#;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ObservabilityRetentionReceiptV1 {
@@ -692,9 +670,8 @@ impl RegisteredGlobalDb {
         self.transact_or(
             |error| format!("failed to run observability retention: {error}"),
             async move |transaction| {
-                // Expired dirty-day markers go first: they protect their source rows
-                // from the analytics pass below, and a day past the horizon has no
-                // generation left to rebuild.
+                // Nothing publishes rollups any more. This pass bounds the rollup,
+                // journal, and dirty-day rows that existing stores still hold.
                 let expired_rollups =
                     expire_observability_rollups(&transaction, now_seconds).await?;
                 let (expired_detail_outbox, expired_detail) = prune_observability_retention_class(
@@ -1696,15 +1673,12 @@ async fn prune_observability_retention_class(
     // analytics id and cannot match this deletion. The class and cutoff seek
     // `idx_observability_event_retention`, so a pass reads the expired rows of
     // one class, not every observability row older than the cutoff.
-    let eligible_ids = format!(
-        "SELECT id FROM analytics_events
+    let eligible_ids = "SELECT id FROM analytics_events
          WHERE provider = 'tracedecay-observability'
            AND json_extract(metadata_json, '$.retention_class') = ?2
            AND timestamp < ?1
-           AND {ACTIVE_DIRTY_ROLLUP_SOURCE_EXCLUSION_SQL}
          ORDER BY timestamp, id
-         LIMIT ?3"
-    );
+         LIMIT ?3";
     let expired_outbox = transaction
         .execute(
             &format!(
@@ -1730,24 +1704,20 @@ async fn observability_retention_has_more(
     detail_cutoff_seconds: i64,
     rollup_cutoff_seconds: i64,
 ) -> Result<bool, String> {
-    let query = format!(
-        "SELECT EXISTS(
+    let query = "SELECT EXISTS(
              SELECT 1 FROM analytics_events
              WHERE provider = 'tracedecay-observability'
                AND json_extract(metadata_json, '$.retention_class') = 'optional_local_detail30d'
                AND timestamp < ?1
-               AND {ACTIVE_DIRTY_ROLLUP_SOURCE_EXCLUSION_SQL}
          ) OR EXISTS(
              SELECT 1 FROM analytics_events
              WHERE provider = 'tracedecay-observability'
                AND json_extract(metadata_json, '$.retention_class') = 'local_rollup395d'
                AND timestamp < ?2
-               AND {ACTIVE_DIRTY_ROLLUP_SOURCE_EXCLUSION_SQL}
-         )"
-    );
+         )";
     let mut rows = transaction
         .query(
-            &query,
+            query,
             tracedecay_runtime_core::db::engine::params![
                 detail_cutoff_seconds,
                 rollup_cutoff_seconds

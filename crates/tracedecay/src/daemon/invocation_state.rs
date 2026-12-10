@@ -20,15 +20,12 @@ use tracedecay_tool_catalog::ApplicationSurfaceOperation;
 use tracedecay_application::advisory::github_runtime::{
     GitHubReadOnlyCredentialLifecycleV1, GitHubSecretReadPortV1,
 };
-use tracedecay_application::work::{
-    WorkFederatedQueryAuthorityFutureV1, WorkFederatedQueryAuthorityPortV1,
-};
 use tracedecay_daemon_service::{
     DaemonAdvisoryRuntimeRegistrar, DaemonConfigurationRuntimeRegistrar,
     DaemonContextScoutRuntimeRegistrar, DaemonFeedbackRuntimeRegistrar, DaemonInvocationOutcome,
     DaemonInvocationProblem, DaemonInvocationService, DaemonLspOwnerRegistrar,
-    DaemonPrimitiveRuntimeRegistrar, DaemonRetainedRuntimeRegistrar, DaemonWorkRuntimeRegistrar,
-    ProjectRuntimeRequestLeaseV1, ProjectRuntimeRootQuiescenceV1, WorkApplicationInvocationV1,
+    DaemonPrimitiveRuntimeRegistrar, DaemonRetainedRuntimeRegistrar, ProjectRuntimeRequestLeaseV1,
+    ProjectRuntimeRootQuiescenceV1,
 };
 use tracedecay_domain::CursorBindingMismatchV1;
 use tracedecay_domain::errors::{Result, TraceDecayError};
@@ -39,13 +36,13 @@ use super::branch_admin::StoreAdministration;
 use super::github_secret_reader;
 use super::invocation_executor::{
     FederatedSurfaceRequestV1, InProcessDaemonInvocationExecutor, PrecomputedMultiRootQueryPort,
-    denied_root_generation, explicit_git_state, extract_work_application_payload,
-    frozen_root_generation, multi_root_family_allows, unavailable_root_generation,
+    denied_root_generation, explicit_git_state, frozen_root_generation, multi_root_family_allows,
+    unavailable_root_generation,
 };
 use super::project_open_owners;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use tracedecay_daemon_protocol::{DaemonInvocationRequest, DaemonInvocationResponse};
+use tracedecay_daemon_protocol::DaemonInvocationResponse;
 use tracedecay_daemon_service::shutdown::DAEMON_TASK_ABORT_DEADLINE;
 use tracedecay_runtime_core::logging::log_daemon_event;
 
@@ -64,7 +61,6 @@ pub(crate) struct DaemonInvocationState {
     pub(super) github_secret_reader: Arc<dyn GitHubSecretReadPortV1>,
     pub(super) code_index_schedulers: code_index_scheduler::CodeIndexSchedulerRegistryV1,
     pub(super) compiler_admission: Arc<OnceLock<TypeScriptCompilerAdmission>>,
-    work_federated_query_authority: Arc<dyn WorkFederatedQueryAuthorityPortV1>,
 }
 
 impl Default for DaemonInvocationState {
@@ -91,9 +87,6 @@ impl DaemonInvocationState {
         let service =
             DaemonInvocationService::with_code_index_schedulers(code_index_schedulers.clone())
                 .with_owner_home(owner_home.map(std::path::Path::to_path_buf));
-        let work_federated_query_authority = Arc::new(DaemonWorkFederatedQueryAuthorityV1 {
-            schedulers: code_index_schedulers.clone(),
-        });
         Self {
             lsp_session_registry: Arc::new(tokio::sync::Mutex::new(LspSessionRegistry::default())),
             service,
@@ -101,7 +94,6 @@ impl DaemonInvocationState {
             github_secret_reader: Arc::new(github_secret_reader::ProductionOsSecretReadPortV1),
             code_index_schedulers,
             compiler_admission: Arc::new(OnceLock::new()),
-            work_federated_query_authority,
         }
     }
 
@@ -353,10 +345,6 @@ impl DaemonInvocationState {
         DaemonConfigurationRuntimeRegistrar::new(&self.service)
     }
 
-    pub(super) fn work_runtime_registrar(&self) -> DaemonWorkRuntimeRegistrar {
-        DaemonWorkRuntimeRegistrar::new(&self.service)
-    }
-
     pub(super) fn retained_runtime_registrar(&self) -> DaemonRetainedRuntimeRegistrar {
         DaemonRetainedRuntimeRegistrar::new(&self.service)
     }
@@ -379,12 +367,6 @@ impl DaemonInvocationState {
             cursor_keys,
         )
         .await
-    }
-
-    pub(super) fn work_federated_query_authority(
-        &self,
-    ) -> Arc<dyn WorkFederatedQueryAuthorityPortV1> {
-        Arc::clone(&self.work_federated_query_authority)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -718,8 +700,7 @@ impl DaemonInvocationState {
                     .latest_generation_id(&root)
                     .await
                     .map(|generation| generation.as_str().to_owned()),
-                tracedecay_contracts::MultiRootOperationV1::Work { .. }
-                | tracedecay_contracts::MultiRootOperationV1::Feedback { .. }
+                tracedecay_contracts::MultiRootOperationV1::Feedback { .. }
                 | tracedecay_contracts::MultiRootOperationV1::Impact { .. } => None,
             };
             let generation_outcome = match source_revision.as_deref() {
@@ -786,8 +767,8 @@ impl DaemonInvocationState {
                         &root,
                         scope,
                         ordinal,
-                        parsed,
-                        observed_at,
+                        &parsed.0,
+                        &parsed.1,
                         deadline.clone(),
                         cancellation.clone(),
                         request_lease,
@@ -984,8 +965,8 @@ impl DaemonInvocationState {
         root: &Path,
         scope: &tracedecay_contracts::ResolvedScope,
         ordinal: usize,
-        operation: &ParsedMultiRootOperationV1,
-        observed_at: tracedecay_domain::UtcMicros,
+        operation: &ApplicationSurfaceOperation,
+        request: &Value,
         deadline: tracedecay_contracts::Deadline,
         cancellation: tracedecay_contracts::CancellationContext,
         project_admission: ProjectRuntimeRequestLeaseV1,
@@ -998,92 +979,42 @@ impl DaemonInvocationState {
         ),
         DaemonInvocationProblem,
     > {
-        match operation {
-            ParsedMultiRootOperationV1::Work(request) => {
-                let control_cancellation = tracedecay_contracts::CancellationSignal::active(
-                    cancellation.token_id.as_str(),
-                )
-                .map_err(|_| DaemonInvocationProblem::InvalidRequest)?;
-                let executor = InProcessDaemonInvocationExecutor::with_project_admission(
-                    self.clone(),
-                    store_administration.clone(),
-                    root.to_path_buf(),
-                    scope.clone(),
-                    project_admission,
-                    request_cancellation,
-                );
-                let response =
-                    tracedecay_daemon_protocol::DaemonInvocationExecutor::invoke_controlled(
-                        &executor,
-                        DaemonInvocationRequest::work_application(
-                            format!("request.multi-root.work.{ordinal}"),
-                            request.as_ref().clone(),
-                            observed_at,
-                            deadline.clone(),
-                            cancellation,
-                        ),
-                        deadline,
-                        control_cancellation,
-                        tracedecay_daemon_protocol::InvocationCancellationPolicy::ReadOnly,
-                    )
-                    .await
-                    .map_err(|_| DaemonInvocationProblem::Unavailable)?;
-                let DaemonInvocationOutcome::WorkApplication {
-                    scope: actual_scope,
-                    outcome,
-                } = response.outcome
-                else {
-                    return Err(DaemonInvocationProblem::Unavailable);
-                };
-                if &actual_scope != scope {
-                    return Err(DaemonInvocationProblem::NotFoundOrNotAuthorized);
+        tracedecay_daemon_service::application_surface::invoke_multi_root_surface_request(
+            Arc::new(InProcessDaemonInvocationExecutor::with_project_admission(
+                self.clone(),
+                store_administration.clone(),
+                root.to_path_buf(),
+                scope.clone(),
+                project_admission,
+                request_cancellation,
+            )),
+            *operation,
+            tracedecay_contracts::RequestId::new(format!("request.multi-root.surface.{ordinal}"))
+                .map_err(|_| DaemonInvocationProblem::InvalidRequest)?,
+            tracedecay_contracts::PageRequest::new(100, child_cursor)
+                .map_err(|_| DaemonInvocationProblem::InvalidRequest)?,
+            deadline,
+            tracedecay_contracts::CancellationSignal::active(cancellation.token_id.as_str())
+                .map_err(|_| DaemonInvocationProblem::InvalidRequest)?,
+            request.clone(),
+        )
+        .await
+        .map_err(|_| DaemonInvocationProblem::Unavailable)
+        .and_then(|outcome| {
+            let next_cursor = match outcome.as_ref() {
+                tracedecay_domain::ScopeOutcome::Exact(value)
+                | tracedecay_domain::ScopeOutcome::Partial { value, .. } => {
+                    value.get("next_cursor")
                 }
-                extract_work_application_payload(&outcome)
-                    .map(|value| (tracedecay_domain::ScopeOutcome::Exact(value), None))
+                tracedecay_domain::ScopeOutcome::Denied
+                | tracedecay_domain::ScopeOutcome::Unavailable { .. } => None,
             }
-            ParsedMultiRootOperationV1::Surface { operation, request } => {
-                tracedecay_daemon_service::application_surface::invoke_multi_root_surface_request(
-                    Arc::new(InProcessDaemonInvocationExecutor::with_project_admission(
-                        self.clone(),
-                        store_administration.clone(),
-                        root.to_path_buf(),
-                        scope.clone(),
-                        project_admission,
-                        request_cancellation,
-                    )),
-                    *operation,
-                    tracedecay_contracts::RequestId::new(format!(
-                        "request.multi-root.surface.{ordinal}"
-                    ))
-                    .map_err(|_| DaemonInvocationProblem::InvalidRequest)?,
-                    tracedecay_contracts::PageRequest::new(100, child_cursor)
-                        .map_err(|_| DaemonInvocationProblem::InvalidRequest)?,
-                    deadline,
-                    tracedecay_contracts::CancellationSignal::active(
-                        cancellation.token_id.as_str(),
-                    )
-                    .map_err(|_| DaemonInvocationProblem::InvalidRequest)?,
-                    request.clone(),
-                )
-                .await
-                .map_err(|_| DaemonInvocationProblem::Unavailable)
-                .and_then(|outcome| {
-                    let next_cursor = match outcome.as_ref() {
-                        tracedecay_domain::ScopeOutcome::Exact(value)
-                        | tracedecay_domain::ScopeOutcome::Partial { value, .. } => {
-                            value.get("next_cursor")
-                        }
-                        tracedecay_domain::ScopeOutcome::Denied
-                        | tracedecay_domain::ScopeOutcome::Unavailable { .. } => None,
-                    }
-                    .cloned()
-                    .map(serde_json::from_value)
-                    .transpose()
-                    .map_err(|_| DaemonInvocationProblem::Unavailable)?;
-                    Ok((outcome, next_cursor.flatten()))
-                })
-            }
-        }
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|_| DaemonInvocationProblem::Unavailable)?;
+            Ok((outcome, next_cursor.flatten()))
+        })
     }
 
     /// Close every invocation admission gate that can be closed without
@@ -1165,28 +1096,10 @@ impl DaemonInvocationState {
 /// One multi-root operation parsed and family-validated once per request.
 /// Per-root execution clones the typed value instead of re-deserializing the
 /// identical operation JSON for every admitted root.
-pub(super) enum ParsedMultiRootOperationV1 {
-    /// Boxed: the work invocation is ~1KiB against a ~33-byte sibling, and one
-    /// of these is cloned per admitted root.
-    Work(Box<WorkApplicationInvocationV1>),
-    Surface {
-        operation: ApplicationSurfaceOperation,
-        request: Value,
-    },
-}
-
 fn parse_multi_root_operation(
     operation: &tracedecay_contracts::MultiRootOperationV1,
-) -> std::result::Result<ParsedMultiRootOperationV1, DaemonInvocationProblem> {
+) -> std::result::Result<(ApplicationSurfaceOperation, Value), DaemonInvocationProblem> {
     match operation {
-        tracedecay_contracts::MultiRootOperationV1::Work { request } => {
-            let request = serde_json::from_value::<WorkApplicationInvocationV1>(request.clone())
-                .map_err(|_| DaemonInvocationProblem::InvalidRequest)?;
-            if !matches!(request, WorkApplicationInvocationV1::Views(_)) {
-                return Err(DaemonInvocationProblem::InvalidRequest);
-            }
-            Ok(ParsedMultiRootOperationV1::Work(Box::new(request)))
-        }
         tracedecay_contracts::MultiRootOperationV1::Git { request }
         | tracedecay_contracts::MultiRootOperationV1::Feedback { request }
         | tracedecay_contracts::MultiRootOperationV1::Impact { request }
@@ -1196,10 +1109,7 @@ fn parse_multi_root_operation(
             if !multi_root_family_allows(operation, wire.operation) {
                 return Err(DaemonInvocationProblem::InvalidRequest);
             }
-            Ok(ParsedMultiRootOperationV1::Surface {
-                operation: wire.operation,
-                request: wire.request,
-            })
+            Ok((wire.operation, wire.request))
         }
     }
 }
@@ -1254,23 +1164,6 @@ fn multi_root_continuation_stale() -> tracedecay_contracts::ApplicationProblem {
                   without it."
             .to_owned(),
     })
-}
-
-/// Work evidence reads through the exact/lexical/graph authority mounted for
-/// the scope; an unmounted scope is the typed `None`, not a fabricated
-/// authority.
-#[derive(Clone)]
-struct DaemonWorkFederatedQueryAuthorityV1 {
-    schedulers: code_index_scheduler::CodeIndexSchedulerRegistryV1,
-}
-
-impl WorkFederatedQueryAuthorityPortV1 for DaemonWorkFederatedQueryAuthorityV1 {
-    fn authority_for<'a>(
-        &'a self,
-        scope: &'a tracedecay_contracts::ResolvedScope,
-    ) -> WorkFederatedQueryAuthorityFutureV1<'a> {
-        Box::pin(self.schedulers.query_authority_for_scope(scope))
-    }
 }
 
 #[cfg(test)]

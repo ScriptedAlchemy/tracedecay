@@ -21,10 +21,9 @@ use crate::daemon::project_open_admission::ProjectServerKey;
 /// Composition regularly reaches this bind while deferred graph activation is
 /// still warming, so the bound proxy is the deferred-activation route: it
 /// resolves the runtime at use time, answering typed-unavailable until
-/// activation publishes the runtime and recovering every dependent surface
-/// (Work topology, workflow recovery) within that
-/// activation. A missing runtime is therefore never reported as success, and
-/// no rebind retry is required.
+/// activation publishes the runtime and recovering every dependent graph
+/// surface within that activation. A missing runtime is therefore never
+/// reported as success, and no rebind retry is required.
 #[tracing::instrument(name = "daemon.project.compose.bind_graph", level = "trace", skip_all)]
 pub(super) async fn bind_verified_project_graph_runtime(
     database: &tracedecay_runtime_core::db::Database,
@@ -118,9 +117,6 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
 
-    use tracedecay_application::work::{
-        RegisteredWorkApplicationServicesV1, RegisteredWorkflowApplicationServicesV1,
-    };
     use tracedecay_domain::{BrainId, ProjectId, UserProfileId};
     use tracedecay_global_db::tests::harness::RegisteredGlobalDbTestRuntime;
     use tracedecay_graph_db::{
@@ -250,11 +246,11 @@ mod tests {
 
     /// Issue #752: composition reaches the project-graph bind while deferred
     /// graph activation is still warming, activation completes afterwards,
-    /// and the dependent Work and workflow surfaces must recover within that
-    /// activation instead of refusing "project graph runtime is not bound"
-    /// for the daemon's lifetime.
+    /// and the bound graph proxy must then resolve the activated runtime
+    /// instead of refusing "project graph runtime is not bound" for the
+    /// daemon's lifetime.
     #[tokio::test]
-    async fn work_surfaces_recover_when_graph_activation_completes_after_composition_bind() {
+    async fn graph_reads_recover_when_activation_completes_after_composition_bind() {
         let fixture = deferred_bind_fixture("recovers").await;
         let sessions = fixture
             .sessions_runtime
@@ -275,11 +271,6 @@ mod tests {
             .bind_memory_graph_runtime(Arc::clone(&runtime))
             .expect("deferred graph activation completes");
 
-        RegisteredWorkApplicationServicesV1::attach(sessions)
-            .expect("Work topology attaches once deferred activation completes");
-        RegisteredWorkflowApplicationServicesV1::attach(sessions)
-            .await
-            .expect("workflow topology attaches once deferred activation completes");
         let bound = sessions
             .project_graph_runtime()
             .expect("composition bound the project graph proxy");
@@ -310,9 +301,6 @@ mod tests {
             .await
             .expect("composition binds the deferred project graph runtime");
 
-        let services = RegisteredWorkApplicationServicesV1::attach(sessions)
-            .expect("Work topology attaches while activation is pending");
-        drop(services);
         let bound = sessions
             .project_graph_runtime()
             .expect("composition bound the project graph proxy");

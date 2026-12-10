@@ -7,7 +7,7 @@ import type {
 import { StateChip, type DomainStateKind } from '../../ui/StateChip.tsx';
 import { Panel } from '../../ui/instrument.tsx';
 import { formatMicrosUtc } from '../../ui/format.ts';
-import type { WorkResult } from '../../workspaces/work/workApi.ts';
+import type { ApplicationResult } from '../../data/applicationApi.ts';
 import {
   encounterAt,
   proximityColor,
@@ -21,7 +21,7 @@ export function ProximityPanel({
   onSelect,
   legend = 'Observed encounters',
 }: {
-  result: WorkResult<FeedbackProximityReadResultV1> | undefined;
+  result: ApplicationResult<FeedbackProximityReadResultV1> | undefined;
   selectedId: string | null;
   onSelect: (encounterId: string | null) => void;
   legend?: string;
@@ -181,9 +181,6 @@ function EncounterDetail({
               </a>
               <a href="/sessions" className="min-h-11 text-accent">
                 Open Sessions
-              </a>
-              <a href="/work" className="min-h-11 text-accent">
-                Open Work
               </a>
               <a href="/delivery" className="min-h-11 text-accent">
                 Open Delivery

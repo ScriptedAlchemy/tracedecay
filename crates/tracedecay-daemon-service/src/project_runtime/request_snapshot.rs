@@ -7,7 +7,6 @@ use std::sync::atomic::Ordering;
 use crate::invocation::{
     DaemonAdvisoryCycleInvocationOwner, DaemonFeedbackInvocationOwner, DaemonLspInvocationOwner,
     RegisteredConfigurationRuntime, RegisteredFeedbackRuntime, RegisteredRetainedRuntime,
-    RegisteredWorkRuntime,
 };
 use tracedecay_application::feedback::concrete::FeedbackRuntime;
 
@@ -32,7 +31,6 @@ pub struct ProjectRequestRuntimesV1 {
     pub feedback_owner: Option<DaemonFeedbackInvocationOwner>,
     pub advisory_cycle: Option<DaemonAdvisoryCycleInvocationOwner>,
     pub configuration: Option<RegisteredConfigurationRuntime>,
-    pub work: Option<RegisteredWorkRuntime>,
     pub retained: Option<RegisteredRetainedRuntime>,
     pub lsp_owner: Option<DaemonLspInvocationOwner>,
     pub source_edit: Option<Arc<crate::project_owner_registration::ProjectSourceEditOwnerV1>>,
@@ -47,7 +45,6 @@ pub(super) struct AdmittedProjectRuntimeV1 {
     feedback_owner: Option<DaemonFeedbackInvocationOwner>,
     advisory_cycle: Option<DaemonAdvisoryCycleInvocationOwner>,
     configuration: Option<RegisteredConfigurationRuntime>,
-    work: Option<RegisteredWorkRuntime>,
     retained: Option<RegisteredRetainedRuntime>,
     lsp_owner: Option<DaemonLspInvocationOwner>,
     source_edit: Option<Arc<crate::project_owner_registration::ProjectSourceEditOwnerV1>>,
@@ -63,7 +60,6 @@ impl AdmittedProjectRuntimeV1 {
             feedback_owner: feedback.map(RegisteredFeedbackRuntime::invocation_owner),
             advisory_cycle: runtime.advisory_cycle.clone(),
             configuration: runtime.configuration.clone(),
-            work: runtime.work.clone(),
             retained: runtime.retained.clone(),
             lsp_owner: runtime.lsp_owner.clone(),
             source_edit: runtime.source_edit.clone(),
@@ -218,7 +214,6 @@ impl ProjectRequestRuntimesV1 {
             feedback_owner: admitted.feedback_owner.clone(),
             advisory_cycle: admitted.advisory_cycle.clone(),
             configuration: admitted.configuration.clone(),
-            work: admitted.work.clone(),
             retained: admitted.retained.clone(),
             lsp_owner: admitted.lsp_owner.clone(),
             source_edit: admitted.source_edit.clone(),
@@ -340,7 +335,6 @@ mod tests {
             assert!(resolved.feedback.is_none());
             assert!(resolved.feedback_owner.is_none());
             assert!(resolved.configuration.is_none());
-            assert!(resolved.work.is_none());
             assert!(resolved.lsp_owner.is_none());
         }
     }

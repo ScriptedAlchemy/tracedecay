@@ -13,7 +13,6 @@ use axum::response::Json;
 use axum::routing::{get, post};
 use serde_json::{Value, json};
 use tower::ServiceExt;
-use tracedecay_api::{WorkOperation, WorkflowOperation};
 use tracedecay_domain::{Confidence, FactCategoryV1, ProjectId, ProvenanceId};
 use tracedecay_privacy::{MemoryFactSanitizationV1, sanitize_memory_fact_payload};
 use tracedecay_runtime_core::db::Database;
@@ -1249,14 +1248,10 @@ async fn application_routes_are_active_project_only() {
     let state = fixture.state;
     let project_id = state.project_id.clone().expect("active project id");
     let application = ActiveProjectApplicationRoutes {
-        http_router: Router::new()
-            .route("/probe", get(|| async { StatusCode::NO_CONTENT }))
-            .route("/work/views", post(|| async { StatusCode::NO_CONTENT })),
+        http_router: Router::new().route("/probe", get(|| async { StatusCode::NO_CONTENT })),
         dashboard_configuration_router: Router::new()
             .route("/probe", get(|| async { StatusCode::ACCEPTED })),
         dashboard_feedback_router: Router::new().route("/probe", get(|| async { StatusCode::OK })),
-        dashboard_work_router: Router::new()
-            .route("/views", post(|| async { StatusCode::NO_CONTENT })),
         executor: None,
     };
     let app = router_with_active_application(state, Some(application), Router::new());
@@ -1297,7 +1292,7 @@ async fn application_routes_are_active_project_only() {
         .expect("dashboard application response");
     assert_eq!(dashboard_configuration.status(), StatusCode::ACCEPTED);
 
-    let work = app
+    let removed_work = app
         .clone()
         .oneshot(
             Request::builder()
@@ -1305,11 +1300,11 @@ async fn application_routes_are_active_project_only() {
                 .uri("/api/work/views")
                 .header("content-type", "application/json")
                 .body(Body::from("{}"))
-                .expect("dashboard Work request"),
+                .expect("removed dashboard Work request"),
         )
         .await
-        .expect("dashboard Work response");
-    assert_eq!(work.status(), StatusCode::NO_CONTENT);
+        .expect("removed dashboard Work response");
+    assert_eq!(removed_work.status(), StatusCode::NOT_FOUND);
 
     let selected = app
         .oneshot(
@@ -1625,74 +1620,21 @@ fn a_selected_project_answers_application_reads_without_mutations() {
         );
         assert_eq!(selected_project_application_read(&Method::GET, tail), None);
     }
-    // `views` is the canonical Work projection read a selected project may
-    // ask for; naming it keeps the intent legible even as the inventory
-    // moves underneath the derived loop below.
-    assert_eq!(
-        selected_project_application_read(&Method::POST, "work/views"),
-        Some(SelectedProjectApplicationRead::Work)
-    );
-    for operation in WorkOperation::ALL {
-        if !operation.is_read_only() {
-            continue;
-        }
-        let tail = operation
-            .route_path()
-            .strip_prefix("/")
-            .expect("a rooted route path");
-        assert_eq!(
-            selected_project_application_read(&Method::POST, tail),
-            Some(SelectedProjectApplicationRead::Work),
-            "{tail} is a read-only Work operation a selected project may read"
-        );
-        assert_eq!(selected_project_application_read(&Method::GET, tail), None);
-    }
-
-    // Every Work command stays refused: a selected project is read-only
-    // through this gateway.
-    for operation in WorkOperation::ALL {
-        if operation.is_read_only() {
-            continue;
-        }
-        let tail = operation
-            .route_path()
-            .strip_prefix("/")
-            .expect("a rooted route path");
-        assert_eq!(
-            selected_project_application_read(&Method::POST, tail),
-            None,
-            "{tail} must not be answerable for a selected project"
-        );
-    }
     assert_eq!(
         selected_project_application_read(&Method::POST, "feedback/status"),
         None
     );
-
-    assert_eq!(
-        selected_project_application_read(&Method::POST, "application/workflow/list-definitions"),
-        Some(SelectedProjectApplicationRead::Workflow)
-    );
-    for operation in WorkflowOperation::ALL {
-        let tail = operation
-            .application_route_path()
-            .strip_prefix("/")
-            .expect("a rooted application route path");
-        if operation.is_read_only() {
-            assert_eq!(
-                selected_project_application_read(&Method::POST, tail),
-                Some(SelectedProjectApplicationRead::Workflow),
-                "{tail} is a read-only Workflow operation a selected project may read"
-            );
-            assert_eq!(selected_project_application_read(&Method::GET, tail), None);
-        } else {
-            // Mutations stay refused: the gateway is read-only.
-            assert_eq!(
-                selected_project_application_read(&Method::POST, tail),
-                None,
-                "{tail} must not be answerable for a selected project"
-            );
-        }
+    for tail in [
+        "work/views",
+        "work/create",
+        "application/workflow/list-definitions",
+        "application/workflow/start-run",
+    ] {
+        assert_eq!(
+            selected_project_application_read(&Method::POST, tail),
+            None,
+            "{tail} must no longer have a selected-project orchestration read route"
+        );
     }
 }
 

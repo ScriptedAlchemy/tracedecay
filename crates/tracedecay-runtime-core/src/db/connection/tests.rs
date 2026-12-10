@@ -43,22 +43,6 @@ macro_rules! assert_retained_purpose_adapter_blocks_one_client {
     }};
 }
 
-async fn install_workflow_schema_for_purpose_test(database: &Database) {
-    for table in tracedecay_rusqlite_runtime::workflow::WORKFLOW_TABLE_CONTRACTS_V1 {
-        database
-            .execute_write_batch("install workflow purpose test schema", table.sql)
-            .await
-            .unwrap();
-    }
-    database
-        .execute_write_batch(
-            "stamp workflow purpose test schema",
-            tracedecay_rusqlite_runtime::workflow::WORKFLOW_SCHEMA_IDENTITY_V1,
-        )
-        .await
-        .unwrap();
-}
-
 struct PurposeTestRemoteKeyring(Arc<tracedecay_rusqlite_runtime::remote::RemoteSpoolKeyV1>);
 
 impl tracedecay_rusqlite_runtime::remote::RemoteSpoolKeyringV1 for PurposeTestRemoteKeyring {
@@ -1041,49 +1025,6 @@ async fn independently_issued_runtime_clients_are_separate_retirement_blockers()
 }
 
 #[tokio::test]
-async fn work_storage_retains_one_issuing_client_until_all_clones_drop() {
-    let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("registered.db");
-    let authority = DatabaseAuthority::acquire_test(&path, "Work storage guard").unwrap();
-    let fixture = Database::publish_registered_test_runtime_with_retirement_control(
-        &path,
-        &authority,
-        TestDatabaseRuntimeMode::Initialize,
-        TestDatabaseRuntimeScope::Profile,
-    )
-    .await
-    .unwrap();
-    let (owner, runtime, control) = fixture.into_parts();
-    drop(runtime);
-
-    let database = owner.issue_lease().unwrap();
-    let storage = database.work_storage().unwrap();
-    assert_retained_purpose_adapter_blocks_one_client!(owner, control, database, storage);
-}
-
-#[tokio::test]
-async fn workflow_storage_retains_one_issuing_client_until_all_clones_drop() {
-    let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("registered.db");
-    let authority = DatabaseAuthority::acquire_test(&path, "workflow storage guard").unwrap();
-    let fixture = Database::publish_registered_test_runtime_with_retirement_control(
-        &path,
-        &authority,
-        TestDatabaseRuntimeMode::Initialize,
-        TestDatabaseRuntimeScope::Profile,
-    )
-    .await
-    .unwrap();
-    let (owner, runtime, control) = fixture.into_parts();
-    drop(runtime);
-
-    let database = owner.issue_lease().unwrap();
-    install_workflow_schema_for_purpose_test(&database).await;
-    let storage = database.workflow_storage().await.unwrap();
-    assert_retained_purpose_adapter_blocks_one_client!(owner, control, database, storage);
-}
-
-#[tokio::test]
 async fn authorized_scope_set_storage_retains_one_issuing_client_until_all_clones_drop() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("registered.db");
@@ -1101,43 +1042,6 @@ async fn authorized_scope_set_storage_retains_one_issuing_client_until_all_clone
 
     let database = owner.issue_lease().unwrap();
     let storage = database.authorized_scope_set_storage().unwrap();
-    assert_retained_purpose_adapter_blocks_one_client!(owner, control, database, storage);
-}
-
-#[tokio::test]
-async fn handoff_open_storage_validates_mounted_schema_and_retains_one_client() {
-    let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("registered.db");
-    let authority = DatabaseAuthority::acquire_test(&path, "handoff storage guard").unwrap();
-    let fixture = Database::publish_registered_test_runtime_with_retirement_control(
-        &path,
-        &authority,
-        TestDatabaseRuntimeMode::Initialize,
-        TestDatabaseRuntimeScope::Profile,
-    )
-    .await
-    .unwrap();
-    let (owner, runtime, control) = fixture.into_parts();
-    drop(runtime);
-
-    let database = owner.issue_lease().unwrap();
-    database
-        .execute_write_batch(
-            "install handoff-open purpose test schema",
-            tracedecay_rusqlite_runtime::handoff::HANDOFF_OPEN_SCHEMA_V1,
-        )
-        .await
-        .unwrap();
-    let mut rows = database
-        .read_connection()
-        .query(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
-            crate::db::engine::params!["handoff_open_grants_v1"],
-        )
-        .await
-        .unwrap();
-    assert!(rows.next().await.unwrap().is_some());
-    let storage = database.handoff_open_storage().await.unwrap();
     assert_retained_purpose_adapter_blocks_one_client!(owner, control, database, storage);
 }
 
@@ -1367,10 +1271,7 @@ async fn read_only_owner_issuance_preserves_the_published_access_policy() {
             .await
             .is_err()
     );
-    assert!(database.work_storage().is_err());
-    assert!(database.workflow_storage().await.is_err());
     assert!(database.authorized_scope_set_storage().is_err());
-    assert!(database.handoff_open_storage().await.is_err());
     assert!(
         database
             .remote_storage(purpose_test_remote_keyring())

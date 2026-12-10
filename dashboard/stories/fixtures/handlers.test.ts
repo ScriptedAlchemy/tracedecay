@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { fixtureServer } from './handlers.ts';
 import { FEEDBACK_PROXIMITY_ROUTE } from '../../src/viz/proximity/proximityApi.ts';
-import { callWork } from '../../src/workspaces/work/workApi.ts';
+import { callApplication } from '../../src/data/applicationApi.ts';
 
 const server = fixtureServer();
 beforeAll(() => server.listen({ onUnhandledFrame: 'error' }));
@@ -20,7 +20,7 @@ describe('fixture handlers', () => {
 
   it.each(['/api/feedback/proximity', '/api/projects/tracedecay/feedback/proximity'])(
     'supports the mounted Loom POST read at %s', async (pathname) => {
-      expect(await callWork(
+      expect(await callApplication(
         FEEDBACK_PROXIMITY_ROUTE,
         { observed_at: 1_790_000_000_000_000 },
         `http://localhost${pathname}`,

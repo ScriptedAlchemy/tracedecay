@@ -125,7 +125,6 @@ impl MultiRootScopeSetCasRequestV1 {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MultiRootOperationV1 {
-    Work { request: serde_json::Value },
     Git { request: serde_json::Value },
     Feedback { request: serde_json::Value },
     Impact { request: serde_json::Value },

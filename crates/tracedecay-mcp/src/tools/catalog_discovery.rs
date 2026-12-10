@@ -7,12 +7,10 @@ use crate::handlers::multi_root_tool_name;
 use crate::{ToolDefinition, get_tool_definitions};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use tracedecay_api::{WorkOperation, WorkflowOperation};
 use tracedecay_contracts::catalog_composition::CatalogProfileName;
 use tracedecay_contracts::multi_root::{
     MultiRootApplicationOperation, multi_root_capability_manifest,
 };
-use tracedecay_mcp_catalog::{work_tool_name, workflow_tool_name};
 use tracedecay_tool_catalog::{
     BindingSurface, CapabilityId, CatalogSnapshotV1, FeatureId, ProfileId, ScopeDimension,
     SurfaceBindingV1,
@@ -148,10 +146,10 @@ fn profile_mcp_tool_names(catalog: &CatalogSnapshotV1, profile_id: &ProfileId) -
 }
 
 /// Tool names the default `tools/list` carries that `profile` does not list:
-/// catalog bindings the profile hides, and Work, Workflow, and multi-root
-/// tools whose manifest eligibility excludes it. Those families are mounted
-/// beside the catalog snapshot, so the snapshot cannot hide them. Tools with
-/// no manifest stay listed under every profile.
+/// catalog bindings the profile hides, and multi-root tools whose manifest
+/// eligibility excludes it. Multi-root tools are mounted beside the catalog
+/// snapshot, so the snapshot cannot hide them. Tools with no manifest stay
+/// listed under every profile.
 pub fn catalog_profile_withheld_tool_names(
     profile: &CatalogProfileName,
 ) -> Result<BTreeSet<String>, McpDispatchMetadataError> {
@@ -165,12 +163,6 @@ pub fn catalog_profile_withheld_tool_names(
         .into_iter()
         .filter(|name| !listed.contains(name))
         .collect::<BTreeSet<_>>();
-    if !tracedecay_contracts::work_profile_eligibility()?.contains(profile_id) {
-        withheld.extend(WorkOperation::ALL.into_iter().map(work_tool_name));
-    }
-    if !tracedecay_contracts::workflow_profile_eligibility()?.contains(profile_id) {
-        withheld.extend(WorkflowOperation::ALL.into_iter().map(workflow_tool_name));
-    }
     for operation in MultiRootApplicationOperation::ALL {
         if !multi_root_capability_manifest(operation)?
             .profile_eligibility()
@@ -429,16 +421,12 @@ mod tests {
             .collect::<BTreeSet<_>>();
         let family = listed
             .iter()
-            .filter(|name| {
-                name.starts_with("tracedecay_work_")
-                    || name.starts_with("tracedecay_workflow_")
-                    || name.starts_with("tracedecay_multi_root_")
-            })
+            .filter(|name| name.starts_with("tracedecay_multi_root_"))
             .cloned()
             .collect::<BTreeSet<_>>();
         assert!(
-            family.len() > 40,
-            "Work, Workflow, and multi-root are mounted: {family:?}"
+            family.len() >= 3,
+            "multi-root tools are mounted: {family:?}"
         );
         let unwithheld = family.difference(&withheld).collect::<Vec<_>>();
         assert!(unwithheld.is_empty(), "{unwithheld:?}");

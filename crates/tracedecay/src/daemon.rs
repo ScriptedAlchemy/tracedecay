@@ -256,8 +256,6 @@ mod repeat_reads;
 mod repeated_queries;
 mod tool_surface;
 mod wire_io;
-#[cfg(test)]
-mod work_evidence_retrieval_tests;
 
 pub use bootstrap::{DaemonRunEnd, PROFILE_LOST_EXIT_CODE, run_foreground};
 

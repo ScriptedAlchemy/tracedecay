@@ -116,7 +116,6 @@ impl DaemonInvocationService {
     pub fn cancel_admissions(&self) {
         self.code_index_schedulers.cancel();
         self.project_runtimes.begin_shutdown();
-        self.work_attempt_processes.begin_shutdown();
     }
 
     pub async fn begin_shutdown(&self) {
@@ -422,8 +421,6 @@ impl DaemonInvocationService {
         self.begin_shutdown().await;
         let lease_shutdown = self.lsp_lease_tasks.shutdown().await;
         step("lsp_lease_tasks_joined");
-        let work_attempts_clean = self.work_attempt_processes.shutdown().await;
-        step("work_attempt_processes_joined");
         self.lsp_sessions.lock().await.clear();
         self.authorized_lsp_workspaces.lock().await.clear();
         self.context_scout_registries.lock().await.clear();
@@ -446,9 +443,6 @@ impl DaemonInvocationService {
                 "daemon LSP lease task failed while shutdown joined it"
             );
         }
-        if !work_attempts_clean {
-            tracing::error!("active Work attempt process failed while shutdown joined it");
-        }
         let observability_retirements_clean = observability_retirements.is_ok();
         if let Err(error) = observability_retirements {
             tracing::error!(%error, "observability retirement did not settle during shutdown");
@@ -460,7 +454,6 @@ impl DaemonInvocationService {
         };
         let status = if project_runtimes_stopped
             && lease_shutdown_clean
-            && work_attempts_clean
             && observability_retirements_clean
         {
             ShutdownStatus::Clean

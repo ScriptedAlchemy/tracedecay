@@ -34,7 +34,7 @@ describe("JSON response ownership", () => {
   ])("preserves the caller's $label abort reason before response headers", async ({ reason }) => {
     await withDaemon([silent], async (daemon) => {
       const controller = new AbortController();
-      const result = rejected(daemon.client().operations.workflow_list_definitions({}, { signal: controller.signal }));
+      const result = rejected(daemon.client().operations.application_workflows({}, { signal: controller.signal }));
       await untilReceived(daemon.requests);
       controller.abort(reason);
       const error = await result;
@@ -52,7 +52,7 @@ describe("JSON response ownership", () => {
       const controller = new AbortController();
       const reason = new Error("caller stopped during body consumption");
       const result = rejected(entrypoint === "operation"
-        ? client.operations.workflow_list_definitions({}, { signal: controller.signal })
+        ? client.operations.application_workflows({}, { signal: controller.signal })
         : client.cancelOperation("request.operation", { signal: controller.signal }));
       await untilReceived(daemon.requests);
       await new Promise((resolve) => setTimeout(resolve, 20));
@@ -66,7 +66,7 @@ describe("JSON response ownership", () => {
 
   it.each([401, 403] as const)("refuses %i from its head without reading the refused body", async (status) => {
     await withDaemon([endless(status, "application/json", "untrusted refused content")], async (daemon) => {
-      const error = await rejected(daemon.client().operations.workflow_list_definitions({}));
+      const error = await rejected(daemon.client().operations.application_workflows({}));
       expect(error).toBeInstanceOf(TraceDecayAuthenticationError);
       expect((error as TraceDecayAuthenticationError).status).toBe(status);
       expect((error as Error).message).not.toContain("untrusted refused content");
@@ -84,7 +84,7 @@ describe("JSON response ownership", () => {
 
   it("refuses a wrong media type before waiting for its endless body", async () => {
     await withDaemon([endless(200, "text/plain", "not a JSON transport")], async (daemon) => {
-      expect(await rejected(daemon.client().operations.workflow_list_definitions({})))
+      expect(await rejected(daemon.client().operations.application_workflows({})))
         .toBeInstanceOf(TraceDecayMalformedResponseError);
       await daemon.closed(0);
     });
@@ -96,7 +96,7 @@ describe("JSON response ownership", () => {
       response.end('{"incomplete":');
     };
     await withDaemon([incomplete], async (daemon) => {
-      const error = await rejected(daemon.client().operations.workflow_list_definitions({}));
+      const error = await rejected(daemon.client().operations.application_workflows({}));
       expect(error).toBeInstanceOf(TraceDecayMalformedResponseError);
       expect(error).not.toBeInstanceOf(TraceDecayDisconnectedError);
     });
@@ -137,12 +137,14 @@ describe("JSON response ownership", () => {
       setTimeout(() => response.destroy(), 20);
     };
     await withDaemon([truncated], async (daemon) => {
-      const error = await rejected(daemon.client().operations.workflow_activate_definition({
-        definition_id: "workflow.fixture", definition_version: 1, expected_revision: 1,
+      const error = await rejected(daemon.client().operations.application_configuration_set({
+        layer: { kind: "default" }, key: "index.track_call_sites.v1",
+        value: { kind: "boolean", value: true },
+        expected_revision: "configuration.fixture", idempotency_key: "mutation.fixture",
       }));
       expect(error).toBeInstanceOf(TraceDecayDisconnectedError);
       expect(daemon.requests.map((request) => [request.method, request.url])).toEqual([
-        ["POST", "/projects/project.sdk/application/workflow/activate-definition"],
+        ["POST", "/projects/project.sdk/application/configuration/configuration_set"],
       ]);
     });
   });

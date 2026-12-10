@@ -50,10 +50,6 @@ mod status_cmd;
 mod tool_command;
 mod update_cmd;
 mod upgrade;
-mod work_cli;
-mod work_command;
-mod workflow_cli;
-mod workflow_command;
 
 use cli::*;
 use tracedecay_contracts::retrieval::{
@@ -805,8 +801,6 @@ impl CommandFamily {
             | Commands::Wipe { .. }
             | Commands::List { .. } => Self::Project,
             Commands::Tool { .. }
-            | Commands::Work { .. }
-            | Commands::Workflow { .. }
             | Commands::Lsp { .. }
             | Commands::Remote { .. }
             | Commands::Dashboard { .. }
@@ -1148,8 +1142,6 @@ async fn dispatch_runtime_command(
         } => {
             tool_command::run(profile, project, name, args).await?;
         }
-        Commands::Work { invocation } => work_command::run(profile, invocation).await?,
-        Commands::Workflow { invocation } => workflow_command::run(profile, invocation).await?,
         Commands::Remote { action } => {
             let profile = profile.clone();
             tracing::Instrument::instrument(
@@ -1789,8 +1781,6 @@ impl CommandStartupPolicy {
             // maintenance belong on interactive commands and daemon background work.
             Commands::Tool { .. }
             | Commands::Status { .. }
-            | Commands::Work { .. }
-            | Commands::Workflow { .. }
             | Commands::Remote { .. }
             | Commands::Git { .. } => Self::SkipAll,
             // Explicit lifecycle/maintenance commands manage their own work.

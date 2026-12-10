@@ -19,7 +19,7 @@ pub use refresh_service::{
 };
 pub use retrieval::{
     SessionCursorRequest, SessionRetrievalConfiguration, SessionRetrievalService,
-    SessionTemporalQuery, SessionTemporalQueryError, TaskSessionRetrievalOutcomeV1,
+    SessionTemporalQuery, SessionTemporalQueryError,
 };
 pub use tracedecay_contracts::retrieval::{
     SessionRetrievalBudgetAccountingV1, SessionRetrievalBudgetObservationV1,

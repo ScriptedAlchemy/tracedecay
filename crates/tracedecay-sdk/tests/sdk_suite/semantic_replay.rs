@@ -176,7 +176,7 @@ fn public_curator_client_replays_one_durable_effect_and_rejects_foreign_identiti
         &endpoint,
         &project_id,
         token,
-        "/workflow/list-definitions",
+        "/retained/workflows",
         disallowed,
     );
     assert_zero_effect_rejection(&disallowed, &[VALID_REQUEST_ID]);

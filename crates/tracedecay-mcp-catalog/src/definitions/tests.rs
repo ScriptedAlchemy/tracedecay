@@ -81,40 +81,39 @@ fn source_lines_advertises_complete_selectors_with_supported_transport_controls(
 }
 
 #[test]
-fn work_and_workflow_advertise_every_executable_request_schema() {
+fn removed_work_orchestration_tools_are_absent_while_workflow_history_remains() {
     let definitions = get_tool_definitions().expect("tool definitions");
-    for (family, registry) in [
-        (
-            "work",
-            tracedecay_contracts::work_executable_binding_registry().expect("Work registry"),
-        ),
-        (
-            "workflow",
-            tracedecay_contracts::workflow_executable_binding_registry()
-                .expect("Workflow registry"),
-        ),
+    for name in [
+        "tracedecay_work_create",
+        "tracedecay_work_views",
+        "tracedecay_workflow_register_definition",
+        "tracedecay_workflow_list_definitions",
+        "tracedecay_workflow_start_run",
+        "tracedecay_workflow_handoff_issue",
     ] {
-        assert!(registry.iter().count() > 0);
-        for availability in registry.iter() {
-            let binding = availability.binding().expect("executable binding");
-            let operation = binding
-                .operation_id()
-                .as_str()
-                .strip_prefix(&format!("operation.{family}."))
-                .expect("operation family");
-            let name = format!("tracedecay_{family}_{operation}");
-            let advertised = definitions
-                .iter()
-                .filter(|definition| definition.name == name)
-                .collect::<Vec<_>>();
-            assert_eq!(advertised.len(), 1, "{name}");
-            assert_eq!(
-                advertised[0].input_schema,
-                mcp_input_schema(binding.request_schema().body()),
-                "{name}"
-            );
-        }
+        assert!(
+            definitions.iter().all(|definition| definition.name != name),
+            "{name} must not be advertised after Work/Workflow removal"
+        );
     }
+    assert!(
+        definitions
+            .iter()
+            .any(|definition| definition.name == "tracedecay_multi_root_execute"),
+        "retained multi-root execution must remain advertised"
+    );
+    assert!(
+        definitions
+            .iter()
+            .any(|definition| definition.name == "tracedecay_workflows"),
+        "retained Claude workflow-run history must remain advertised"
+    );
+    assert!(
+        definitions
+            .iter()
+            .any(|definition| definition.name == "tracedecay_diagnose"),
+        "retained compiler diagnostics must remain advertised"
+    );
 }
 
 #[test]

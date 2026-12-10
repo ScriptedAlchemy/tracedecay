@@ -3051,10 +3051,6 @@ fn authority_routed_clients_name_a_held_managed_daemon() {
     let project = TempDir::new().unwrap();
     let home_path = canonical_existing_path(home.path());
     let project_path = canonical_existing_path(project.path());
-    let work_request = project_path.join("work-request.json");
-    std::fs::write(&work_request, r#"{"page_size":10}"#).unwrap();
-    let workflow_request = project_path.join("workflow-request.json");
-    std::fs::write(&workflow_request, "{}").unwrap();
     let record = home_path.join(".tracedecay/daemon-authority.json");
     let record = record.display();
     let not_installed = format!(
@@ -3067,29 +3063,11 @@ fn authority_routed_clients_name_a_held_managed_daemon() {
             .display()
     );
     let project_arg = project_path.to_string_lossy().to_string();
-    let work_request_arg = work_request.to_string_lossy().to_string();
-    let workflow_request_arg = workflow_request.to_string_lossy().to_string();
     let lsp_probe = ["lsp", "bridge", "--stdio", "--project", &project_arg];
-    let work_probe = [
-        "work",
-        "list-attempts",
-        "--request-file",
-        &work_request_arg,
-        "--project",
-        &project_arg,
-    ];
-    let workflow_probe = [
-        "workflow",
-        "list-definitions",
-        "--request-file",
-        &workflow_request_arg,
-        "--project",
-        &project_arg,
-    ];
     assert_unreachable_advice_follows_the_unit(
         &home_path,
         &project_path,
-        &[&lsp_probe, &work_probe, &workflow_probe],
+        &[&lsp_probe],
         &not_installed,
         &held,
     );

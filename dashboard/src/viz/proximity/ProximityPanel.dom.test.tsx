@@ -5,7 +5,7 @@ import type {
   FeedbackProximityReadResultV1,
 } from '../../contracts/generated.ts';
 import { formatMicrosUtc } from '../../ui/format.ts';
-import type { WorkResult } from '../../workspaces/work/workApi.ts';
+import type { ApplicationResult } from '../../data/applicationApi.ts';
 import { ProximityPanel } from './ProximityPanel.tsx';
 import { proximityLabel } from './proximity.ts';
 
@@ -45,7 +45,7 @@ const encounter: FeedbackProximityEncounterV1 = {
   coverage: 'complete',
 };
 
-const complete: WorkResult<FeedbackProximityReadResultV1> = {
+const complete: ApplicationResult<FeedbackProximityReadResultV1> = {
   outcome: 'value',
   value: {
     state: 'complete',
@@ -59,7 +59,7 @@ const complete: WorkResult<FeedbackProximityReadResultV1> = {
   },
 };
 
-function renderPanel(result: WorkResult<FeedbackProximityReadResultV1>) {
+function renderPanel(result: ApplicationResult<FeedbackProximityReadResultV1>) {
   return render(
     <ProximityPanel result={result} selectedId={null} onSelect={() => undefined} />,
   );

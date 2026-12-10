@@ -53,17 +53,7 @@ import {
   StorageTelemetryPayloadV1Schema,
   StructureReadV12Schema,
 } from '../../src/contracts/generated.ts';
-import { callWork, type WorkRoute } from '../../src/workspaces/work/workApi.ts';
-import {
-  WORK_EXECUTION_TOPOLOGY_METRICS_ROUTE,
-  WORK_VIEWS_ROUTE,
-} from '../../src/workspaces/work/workRoutes.ts';
-import {
-  WORKFLOW_DEFINITION_HISTORY_ROUTE,
-  WORKFLOW_GET_RUN_ROUTE,
-  WORKFLOW_LIST_DEFINITIONS_ROUTE,
-} from '../../src/workspaces/workflows/workflowRoutes.ts';
-import { HANDOFF_LIST_TASK_ROUTE } from '../../src/workspaces/agents/handoffTokens.ts';
+import { callApplication, type ApplicationRoute } from '../../src/data/applicationApi.ts';
 import { FEEDBACK_PROXIMITY_ROUTE } from '../../src/viz/proximity/proximityApi.ts';
 import {
   AutomationOutcomesPayloadSchema,
@@ -138,17 +128,9 @@ const CONTRACTS: Readonly<Record<string, ZodType<unknown>>> = {
   '/api/remote/status': DashboardEnvelopeV1Schema(RemoteOperationalStatusPayloadV1Schema),
 };
 
-const APPLICATION_ROUTES: Readonly<Record<string, WorkRoute<unknown, unknown>>> = Object.fromEntries(
-  [
-    WORK_VIEWS_ROUTE,
-    WORKFLOW_LIST_DEFINITIONS_ROUTE,
-    WORKFLOW_DEFINITION_HISTORY_ROUTE,
-    WORKFLOW_GET_RUN_ROUTE,
-    HANDOFF_LIST_TASK_ROUTE,
-    WORK_EXECUTION_TOPOLOGY_METRICS_ROUTE,
-    FEEDBACK_PROXIMITY_ROUTE,
-  ].map((route): [string, WorkRoute<unknown, unknown>] => [route.path, route]),
-);
+const APPLICATION_ROUTES: Readonly<Record<string, ApplicationRoute<unknown, unknown>>> = {
+  [FEEDBACK_PROXIMITY_ROUTE.path]: FEEDBACK_PROXIMITY_ROUTE,
+};
 
 /**
  * The routes the resolver synthesizes rather than looking up in `FIXTURES`:
@@ -282,7 +264,7 @@ describe('fixtures parse against the generated contract for their route', () => 
     async (pathname) => {
       vi.stubGlobal('fetch', async () => Response.json(resolveFixture(pathname)));
       const route = { ...APPLICATION_ROUTES[pathname]!, request: z.unknown() };
-      expect(await callWork(route, {}, pathname)).toMatchObject({ outcome: 'value' });
+      expect(await callApplication(route, {}, pathname)).toMatchObject({ outcome: 'value' });
     },
   );
 

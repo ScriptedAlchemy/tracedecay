@@ -40,7 +40,6 @@ import {
 import { PricingAuthority } from './PricingAuthority.tsx';
 import { ProviderLedgerTable } from './ProviderLedgerTable.tsx';
 import { ProviderSpendField } from './ProviderSpendField.tsx';
-import { TopologyMetricsCosts } from './TopologyMetricsCosts.tsx';
 
 const BASE = '/api/plugins/savings';
 
@@ -208,7 +207,6 @@ export function CostsPage() {
       </div>
 
       <CanonicalCosts />
-      <TopologyMetricsCosts />
     </div>
   );
 }

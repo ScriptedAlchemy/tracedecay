@@ -16,7 +16,6 @@ pub(super) struct ActiveProjectApplicationRoutes {
     pub(super) http_router: Router,
     pub(super) dashboard_configuration_router: Router,
     pub(super) dashboard_feedback_router: Router,
-    pub(super) dashboard_work_router: Router,
     pub(super) executor: Option<Arc<dyn DashboardApplicationRuntime>>,
 }
 
@@ -42,7 +41,6 @@ impl ActiveProjectApplicationRoutes {
             http_router: routes.http,
             dashboard_configuration_router: routes.configuration,
             dashboard_feedback_router: routes.feedback,
-            dashboard_work_router: routes.work,
             executor: Some(executor),
         })
     }

@@ -17,7 +17,6 @@ import {
   relativeTickLabel,
   telemetrySummary,
   timelineModel,
-  topologySummary,
   type EvidenceRead,
   type EvidenceSummary,
 } from './evidence.ts';
@@ -320,15 +319,6 @@ describe('summaries', () => {
     expect(coveragePercent(summary.coverage)).toBe(50);
   });
 
-  it('grades the topology projection by its own family coverage and refusal', () => {
-    const refused = topologySummary({
-      pending: false,
-      result: { outcome: 'refused', state: 'locked', detail: 'read-only project' },
-      updatedAtMs: 0,
-    });
-    expect(refused.state).toBe('restricted');
-    expect(refused.stateDetail).toBe('read-only project');
-  });
 });
 
 describe('coveragePercent', () => {

@@ -475,7 +475,6 @@ fn retain_output_receipt(
                     channel.as_str().trim_start_matches("sha256:")
                 ),
             },
-            work_attempt: None,
             eligible: 1,
             valid_at: settled_at,
             attempted_at: settled_at,

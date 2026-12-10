@@ -20,7 +20,6 @@ fn attempt() -> DeliverySettlementAttemptV1 {
             surface: DeliverySurfaceFamilyV1::Mcp,
             channel_ref: "mcp:connection-7:request-42".to_owned(),
         },
-        work_attempt: None,
         eligible: 1,
         valid_at: UtcMicros(100),
         attempted_at: UtcMicros(110),
@@ -106,7 +105,7 @@ async fn fanout_observation_exists_only_after_durable_terminal_settlement() {
         .await
         .expect("settled observation query");
     assert_eq!(page.events.len(), 1, "outbox replay must not double count");
-    let ObservabilityPayloadV1::WorkDeliveryFanout(fanout) = &page.events[0].payload else {
+    let ObservabilityPayloadV1::DeliveryFanout(fanout) = &page.events[0].payload else {
         panic!("expected delivery fanout payload");
     };
     assert_eq!(fanout.eligible, 1);
@@ -286,7 +285,6 @@ async fn recorder_queue_saturation_retains_every_durable_receipt() {
                     surface: DeliverySurfaceFamilyV1::Mcp,
                     channel_ref: format!("mcp:saturation:{index}"),
                 },
-                work_attempt: None,
                 eligible: 1,
                 valid_at: UtcMicros(100 + index),
                 attempted_at: UtcMicros(200 + index),

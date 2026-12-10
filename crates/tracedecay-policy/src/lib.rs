@@ -19,7 +19,6 @@ pub mod intent_catalog;
 pub mod intent_decision;
 pub mod routing;
 pub mod shell;
-pub mod work_loop;
 
 pub use curation::{
     CurationApplyAuthorityV1, CurationApplyDecisionV1, CurationApplyDispositionV1,
@@ -34,10 +33,4 @@ pub use git::{
 pub use routing::{
     CapabilityAvailabilityV1, CapabilityEffectClassV1, CapabilityRoutingDecisionV1, ScopeMatchV1,
     TruthFreshnessRequirementV1, TruthSourceStateV1,
-};
-pub use work_loop::{
-    WORK_CALIBRATION_SUPPORT_FLOOR, WorkBudgetEnvelopeV1, WorkContentLocationClassV1,
-    WorkContentLocationLimitV1, WorkEffortClassV1, WorkOrdinalBandV1, WorkPriorOutcomeV1,
-    WorkPriorTerminalV1, WorkProposalReasonV1, WorkRouteCandidateV1, WorkRouteOverrideV1,
-    WorkRoutePlanV1,
 };

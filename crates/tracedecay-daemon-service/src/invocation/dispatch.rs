@@ -265,7 +265,6 @@ impl DaemonInvocationService {
         let feedback_service = runtimes.feedback_owner;
         let advisory_cycle = runtimes.advisory_cycle;
         let configuration_runtime = runtimes.configuration;
-        let work_runtime = runtimes.work;
         let retained_runtime = runtimes.retained;
         let lsp_owner = runtimes.lsp_owner;
         let source_edit_owner = runtimes.source_edit;
@@ -897,79 +896,6 @@ impl DaemonInvocationService {
                     DaemonInvocationProblem::InvalidRequest,
                 )
             }
-            DaemonInvocationPayload::WorkApplication {
-                request,
-                observed_at,
-                deadline,
-                cancellation,
-            } => {
-                let Some(registered) = work_runtime else {
-                    return missing_work_runtime_problem(publication, request_id);
-                };
-                let observability_producer = self.observability_producer(project_root).await;
-                Box::pin(execute_work_application(
-                    registered,
-                    Arc::clone(&self.work_attempt_processes),
-                    observability_producer,
-                    project_root.map(Path::to_path_buf),
-                    request_id,
-                    *request,
-                    observed_at,
-                    deadline,
-                    cancellation,
-                ))
-                .await
-            }
-            DaemonInvocationPayload::WorkflowApplication {
-                request,
-                observed_at,
-                deadline,
-                cancellation,
-            } => {
-                let Some(project_root) = project_root else {
-                    return DaemonInvocationResponse::problem(
-                        request_id,
-                        DaemonInvocationProblem::NotFoundOrNotAuthorized,
-                    );
-                };
-                let Some(registered) = work_runtime.clone() else {
-                    return missing_work_runtime_problem(publication, request_id);
-                };
-                let observability_producer = self.observability_producer(Some(project_root)).await;
-                Box::pin(execute_workflow_application(
-                    registered,
-                    Arc::clone(&self.work_attempt_processes),
-                    observability_producer,
-                    project_root.to_path_buf(),
-                    request_id,
-                    request,
-                    observed_at,
-                    deadline,
-                    cancellation,
-                    self.worktree_holder_admission.clone(),
-                ))
-                .await
-            }
-            DaemonInvocationPayload::HandoffApplication {
-                request,
-                observed_at,
-                deadline,
-                cancellation,
-            } => {
-                let Some(registered) = work_runtime else {
-                    return missing_work_runtime_problem(publication, request_id);
-                };
-                Box::pin(execute_handoff_application(
-                    registered,
-                    feedback_runtime,
-                    request_id,
-                    request,
-                    observed_at,
-                    deadline,
-                    cancellation,
-                ))
-                .await
-            }
             DaemonInvocationPayload::LspOpen {
                 client_revision,
                 requested_root_uri,
@@ -1113,16 +1039,6 @@ impl DaemonInvocationService {
         response
         }).await
     }
-}
-
-fn missing_work_runtime_problem(
-    publication: Option<crate::project_runtime::ProjectRuntimePublicationStateV1>,
-    request_id: String,
-) -> DaemonInvocationResponse {
-    if publication == Some(crate::project_runtime::ProjectRuntimePublicationStateV1::Ready) {
-        return super::work::concealed_application_problem(request_id);
-    }
-    super::work::missing_registered_owner_problem(publication, request_id)
 }
 
 #[cfg(test)]

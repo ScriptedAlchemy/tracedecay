@@ -52,10 +52,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tempfile::TempDir;
-use tracedecay_api::{
-    WorkOperation, WorkflowOperation, http_application_full_route_path,
-    is_http_application_operation_exposed,
-};
+use tracedecay_api::{http_application_full_route_path, is_http_application_operation_exposed};
 use tracedecay_contracts::catalog_composition::build_application_catalog_snapshot;
 use tracedecay_session_memory::event_lane::ActivityFamilyV1;
 use tracedecay_tool_catalog::{
@@ -1008,61 +1005,27 @@ fn every_declared_operation_is_mounted_or_sanctioned() {
     let mut failures = Vec::new();
     let mut graded = 0usize;
 
-    // -- Work operations. ---------------------------------------------------
-    // `WorkOperation::ALL` documents itself as "every mounted Work operation,
-    // in mounted order"; this is what makes that claim testable.
-    for operation in WorkOperation::ALL {
-        graded += 1;
-        let route = operation.application_route_path();
-        let subject = format!("work:{}", operation.route_segment());
-        if !http_route_is_mounted(&agent, &fixture, route)
-            && sanctioned_citation(&subject).is_none()
-        {
+    for (route, mcp_tool) in [
+        ("/application/work/views", "tracedecay_work_views"),
+        ("/application/work/create", "tracedecay_work_create"),
+        (
+            "/application/workflow/list-definitions",
+            "tracedecay_workflow_list_definitions",
+        ),
+        (
+            "/application/workflow/start-run",
+            "tracedecay_workflow_start_run",
+        ),
+    ] {
+        graded += 2;
+        if http_route_is_mounted(&agent, &fixture, route) {
             failures.push(format!(
-                "{subject}: WorkOperation::ALL names it a mounted operation but \
-                 the live daemon serves no route at {route}"
+                "removed orchestration route {route} is still mounted"
             ));
         }
-        graded += 1;
-        let mcp_subject = format!("mcp:work:{}", operation.route_segment());
-        let mcp_tool = format!("tracedecay_work_{}", operation.operation_key());
-        if !mcp_tools.contains(&mcp_tool) && sanctioned_citation(&mcp_subject).is_none() {
+        if mcp_tools.contains(mcp_tool) {
             failures.push(format!(
-                "{mcp_subject}: WorkOperation::ALL names it a mounted operation \
-                 but {mcp_tool} is absent from the live MCP server's tools/list \
-                 answer"
-            ));
-        }
-    }
-
-    // -- Workflow operations. -----------------------------------------------
-    // Graded on both declared external surfaces. Checking only
-    // HTTP here is how the entire sixteen-operation family came to be mounted
-    // on CLI and HTTP while carrying no MCP tool at all: every row passed, and
-    // the absence was invisible because nothing ever asked the question. A
-    // closed family that publishes a transport-independent descriptor has to be
-    // graded against every transport that descriptor claims, or the sweep only
-    // proves the surface it happened to look at.
-    for operation in WorkflowOperation::ALL {
-        graded += 1;
-        let route = operation.application_route_path();
-        let subject = format!("workflow:{}", operation.route_segment());
-        if !http_route_is_mounted(&agent, &fixture, route)
-            && sanctioned_citation(&subject).is_none()
-        {
-            failures.push(format!(
-                "{subject}: declared by WorkflowOperation::ALL but the live \
-                 daemon serves no route at {route}"
-            ));
-        }
-        graded += 1;
-        let mcp_subject = format!("mcp:workflow:{}", operation.route_segment());
-        let mcp_tool = format!("tracedecay_workflow_{}", operation.operation_key());
-        if !mcp_tools.contains(&mcp_tool) && sanctioned_citation(&mcp_subject).is_none() {
-            failures.push(format!(
-                "{mcp_subject}: declared by WorkflowOperation::ALL but \
-                 {mcp_tool} is absent from the live MCP server's tools/list \
-                 answer"
+                "removed orchestration tool {mcp_tool} is still advertised"
             ));
         }
     }
@@ -1167,28 +1130,15 @@ fn every_declared_operation_is_mounted_or_sanctioned() {
         }
     }
 
-    // -- Work product read model. -------------------------------------------
-    // The Work product graph has a durable authority but its projection bundle
-    // reaches no client until it is either routed or carried in the dashboard
-    // wire contract. Rendering the real contract is the product check: no
-    // source scan, just the schema the dashboard actually publishes.
     graded += 1;
     let dashboard_contract =
         tracedecay_dashboard_api::contract_schema::render_dashboard_contract_schema()
             .expect("dashboard wire contract schema");
-    let subject = "dashboard-wire-contract:WorkProductProjectionBundleV1";
-    let in_contract = dashboard_contract.contains("WorkProductProjectionBundleV1");
-    match (in_contract, sanctioned_citation(subject)) {
-        (true, Some(_)) => failures.push(format!(
-            "{subject}: now carried by the dashboard wire contract but still \
-             listed in SANCTIONED_UNMOUNTED; drop the stale exemption"
-        )),
-        (false, None) => failures.push(format!(
-            "{subject}: the Work product projection bundle reaches no client, \
-             it is absent from the dashboard wire contract and has no \
-             application route"
-        )),
-        (true, None) | (false, Some(_)) => {}
+    if dashboard_contract.contains("WorkProductProjectionBundleV1") {
+        failures.push(
+            "WorkProductProjectionBundleV1 remains in the dashboard contract after removal"
+                .to_owned(),
+        );
     }
 
     eprintln!("reverse sweep graded {graded} independently declared surface(s)");

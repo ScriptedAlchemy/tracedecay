@@ -2,7 +2,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::CoverageStateV1;
-use super::execution::validate_revision;
+use super::git::validate_revision;
 use crate::retrieval::RetrieverKind;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

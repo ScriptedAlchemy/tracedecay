@@ -19,27 +19,18 @@ import { envelopePayload, useEnvelope } from '../../data/query/useEnvelope.ts';
 import { logFraction } from '../../viz/scale.ts';
 import { AgentAuthorityRegister } from './AgentAuthorityRegister.tsx';
 import { AgentFailureContext } from './AgentFailureContext.tsx';
-import { AgentHandoffs } from './AgentHandoffs.tsx';
-import { AgentHandoffTokens } from './AgentHandoffTokens.tsx';
 import { AgentInspector, type DiagnosticsForInspector } from './AgentInspector.tsx';
 import { AgentTelemetryRegister } from './AgentTelemetryRegister.tsx';
 import { DelegationTimeline } from './DelegationTimeline.tsx';
 import { DelegationTopology, type TopologyInteraction } from './DelegationTopology.tsx';
 import { SubagentTree } from './SubagentTree.tsx';
 import { resolveSubject } from './agentInspector.ts';
-import { useAgentWorkGraph } from './agentWorkQuery.ts';
 import {
   failureAuthority,
   hierarchyAuthority,
-  tokenAuthority,
   usageAuthority,
-  workAuthority,
 } from './authorityRegister.ts';
 import { fitDelegationTopology, markId, type FittedTopology } from './delegationTopology.ts';
-import { readAttemptFailures } from './failure.ts';
-import { readHandoffFrontier } from './handoff.ts';
-import { newestTreeSession, useAgentHandoffTokens } from './handoffTokenQuery.ts';
-import { readHandoffTokens } from './handoffTokens.ts';
 import {
   AgentsViewSwitcher,
   agentsViewNote,
@@ -53,20 +44,19 @@ const BASE = '/api/plugins/analytics';
 /**
  * Agents: who delegated to whom, read from the authorities that record it.
  *
- * The composition is the V2 Agents plate. A register of five independent
- * authorities leads, usage, hierarchy, tokens, Work, failure, each with its
- * own state and never a total over them. The hero aperture is the delegation
+ * The composition is the V2 Agents plate. A register of three independent
+ * authorities leads: usage, hierarchy and failure, each with its own state
+ * and never a total over them. The hero aperture is the delegation
  * topology: the daemon's subagent tree laid out left to right by generation,
  * hover inspecting and click selecting, with the exact tree beneath it as the
  * synchronized fallback. A workspace-owned inspector reads the inspected or
- * selected session across every authority, and the ledgers that used to be
- * the page, handoff frontier, token frontier, failure context, telemetry , 
- * remain beneath as the exact evidence the field summarizes.
+ * selected session across those authorities, and the failure context
+ * and telemetry ledgers remain beneath as the exact evidence the field
+ * summarizes.
  *
- * Selection is the only act that reads. Hovering a session changes nothing but
- * the inspector's subject; selecting one names the session the token-frontier
- * route is asked about. With nothing selected the page asks about the newest
- * root and says so, rather than drawing an empty frontier.
+ * Selection only changes the inspector's subject and the synchronized
+ * topology selection; every read is page-level and scoped to the admitted
+ * project.
  */
 export function AgentsPage() {
   // The analytics family is envelope-only; every payload decodes with its
@@ -123,6 +113,9 @@ export function AgentsPage() {
   const treePayload = envelopePayload(subagentTree.data) ?? null;
   const treeAvailable: AnalyticsSubagentTreePayloadV1 | null =
     treePayload !== null && treePayload.available ? treePayload : null;
+  // With no hover or selection the inspector defaults to the newest root of
+  // the delegation tree, the same leading edge the topology draws first.
+  const newestSession = newestRootSession(treePayload);
   const fit = useMemo(
     () => (treeAvailable === null ? null : fitDelegationTopology(treeAvailable, expanded)),
     [treeAvailable, expanded],
@@ -139,29 +132,9 @@ export function AgentsPage() {
     setSelection(id === selectedId ? null : node);
   };
 
-  // The token frontier is read for a session this page can name: the
-  // selected one, or, with nothing selected, the newest top of the tree, and
-  // the inspector says which. Without a session there is no question to ask,
-  // and the surface says so rather than drawing an empty frontier.
-  const newestSession = newestTreeSession(treePayload);
-  const frontierSession = selectedNode?.session_id ?? newestSession;
-  const handoffTokens = useAgentHandoffTokens(frontierSession);
-  const tokenReading = readHandoffTokens(
-    frontierSession,
-    handoffTokens.isPending ? undefined : handoffTokens.data,
-  );
-  // The work-product graph, read once and read twice: the handoff frontier and
-  // the attempt failures both come off this single response, so the two
-  // describe one graph version rather than two versions captioned as one.
-  const workGraph = useAgentWorkGraph();
-  const handoffFrontier = readHandoffFrontier(workGraph.isPending ? undefined : workGraph.data);
-  const attemptFailures = readAttemptFailures(workGraph.isPending ? undefined : workGraph.data);
-
   const authorities = [
     usageAuthority(usage.isPending, usage.data),
     hierarchyAuthority(subagentTree.isPending, subagentTree.data),
-    tokenAuthority(tokenReading),
-    workAuthority(handoffFrontier, attemptFailures),
     failureAuthority(diagnostics.isPending, diagnostics.data),
   ];
   const hierarchy = authorities[1]!;
@@ -180,12 +153,6 @@ export function AgentsPage() {
               : 'the delegation tree could not be read',
         } as const)
       : resolveSubject(fit.model, inspectedId, selectedId, newestSession);
-  // The frontier reading belongs to exactly one session. Any other subject is
-  // being inspected without a read having been asked for it, and says so.
-  const tokensForSubject =
-    subject.kind === 'session' && subject.mark.node.session_id === frontierSession
-      ? tokenReading
-      : null;
   const diagnosticsPayload = envelopePayload(diagnostics.data);
   const diagnosticsForInspector: DiagnosticsForInspector = diagnostics.isPending
     ? { state: 'pending' }
@@ -218,7 +185,7 @@ export function AgentsPage() {
       <WorkspaceHeader
         path="agents"
         title="Agents"
-        note={`${view} · ${agentsViewNote(view)} · handoffs, tokens and failures from their own authorities`}
+        note={`${view} · ${agentsViewNote(view)} · delegation, usage and failures from their own authorities`}
       />
       <div className="flex flex-wrap items-center gap-2 border-b border-edge-subtle bg-surface-1 pr-2">
         <AgentsViewSwitcher active={view} onSelect={setView} />
@@ -331,9 +298,6 @@ export function AgentsPage() {
             subject={subject}
             model={fit?.model ?? EMPTY_MODEL}
             source={treeAvailable?.source ?? 'session store'}
-            tokens={tokensForSubject}
-            handoffs={handoffFrontier}
-            failures={attemptFailures}
             diagnostics={diagnosticsForInspector}
             onClearSelection={() => setSelection(null)}
             onToggleExpanded={toggleExpanded}
@@ -367,14 +331,6 @@ export function AgentsPage() {
             </ReadSection>
           </OverviewCard>
 
-          <OverviewCard title="Handoff frontier">
-            <AgentHandoffs reading={handoffFrontier} />
-          </OverviewCard>
-
-          <OverviewCard title="Handoff tokens">
-            <AgentHandoffTokens reading={tokenReading} />
-          </OverviewCard>
-
           <OverviewCard title="Failure context">
             <ReadSection
               title="Failures"
@@ -392,7 +348,6 @@ export function AgentsPage() {
                   <AgentFailureContext
                     outcomes={payload.by_outcome}
                     recentEvents={payload.recent_events}
-                    attempts={attemptFailures}
                   />
                 );
               }}
@@ -430,6 +385,21 @@ function TopologyRenderer({
       return unhandled;
     }
   }
+}
+
+/** The newest root session in the delegation tree, or null when the tree
+ * named no root with a start. The inspector's default subject uses it. */
+function newestRootSession(payload: AnalyticsSubagentTreePayloadV1 | null): string | null {
+  if (payload == null || payload.available === false) return null;
+  let newest: { sessionId: string; startedAt: number } | null = null;
+  for (const node of payload.nodes) {
+    if (node.depth !== 0) continue;
+    const startedAt = node.started_at ?? Number.NEGATIVE_INFINITY;
+    if (newest === null || startedAt > newest.startedAt) {
+      newest = { sessionId: node.session_id, startedAt };
+    }
+  }
+  return newest?.sessionId ?? null;
 }
 
 function UnresolvedLink({

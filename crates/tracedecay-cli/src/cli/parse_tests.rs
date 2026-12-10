@@ -51,32 +51,18 @@ fn tool_command_preserves_trailing_help_and_reserved_args() {
 }
 
 #[test]
-fn workflow_command_binds_one_closed_typed_operation() {
-    let cli = Cli::try_parse_from([
-        "tracedecay",
-        "workflow",
-        "register-definition",
-        "--request-file",
-        "workflow.json",
-        "--project",
-        "/tmp/project",
-        "--json",
-    ])
-    .expect("Workflow command should parse");
-
-    let Some(Commands::Workflow { invocation }) = cli.command else {
-        panic!("unexpected Workflow command");
-    };
-    assert_eq!(
-        invocation.operation,
-        tracedecay_api::WorkflowOperation::RegisterDefinition
-    );
-    assert_eq!(
-        invocation.request_file,
-        std::path::Path::new("workflow.json")
-    );
-    assert_eq!(invocation.project.as_deref(), Some("/tmp/project"));
-    assert!(invocation.json);
+fn removed_work_orchestration_commands_are_invalid_subcommands() {
+    for argv in [
+        ["tracedecay", "work", "create"].as_slice(),
+        ["tracedecay", "work", "views"].as_slice(),
+        ["tracedecay", "workflow", "register-definition"].as_slice(),
+        ["tracedecay", "workflow", "list-definitions"].as_slice(),
+    ] {
+        let error = Cli::try_parse_from(argv)
+            .err()
+            .unwrap_or_else(|| panic!("{argv:?} must be rejected"));
+        assert_eq!(error.kind(), ErrorKind::InvalidSubcommand, "{argv:?}");
+    }
 }
 
 #[test]
@@ -447,13 +433,6 @@ fn every_help_example_is_accepted_by_the_parser() {
         &<Cli as clap::CommandFactory>::command(),
         &mut Vec::new(),
         &mut found,
-    );
-    assert!(
-        found
-            .iter()
-            .any(|(owner, example)| owner == "tracedecay work"
-                && example == "tracedecay work create --request-file create.json --json"),
-        "{found:#?}"
     );
 
     let rejected: Vec<String> = found

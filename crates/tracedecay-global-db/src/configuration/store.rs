@@ -16,12 +16,12 @@ use tracedecay_domain::configuration::{
     ConfigurationAuditEvent, ConfigurationAuditEventId, ConfigurationAuditEventKindV1,
     ConfigurationCandidateV1, ConfigurationIdempotencyKey, ConfigurationLayerIdV1,
     ConfigurationReceiptId, ConfigurationRevisionId, ConfigurationSnapshotV1, ConfigurationValueV1,
-    INDEX_INCLUDE_SUBMODULES_SETTING_KEY, INDEX_NATIVE_GRAPH_ACTIVATION_SETTING_KEY,
-    LCM_SUMMARIZER_EXECUTABLES_SETTING_KEY, ProtectedChange, ProtectedChangePlan,
-    ProtectedChangeSnapshotError, RedactedConfigurationChangeV1, RollbackModeV1,
-    SOURCE_BINDINGS_SETTING_KEY, SYNC_WATCH_LINKED_WORKTREES_SETTING_KEY, ScopeControlOperationV1,
-    SettingKey, TYPESCRIPT_DIAGNOSTICS_ENABLED_SETTING_KEY, USER_CODE_INDEX_WORKERS_SETTING_KEY,
-    UserProfileId, WORK_TOPOLOGY_POLICY_SETTING_KEY,
+    GIT_REVIEW_POLICY_SETTING_KEY, INDEX_INCLUDE_SUBMODULES_SETTING_KEY,
+    INDEX_NATIVE_GRAPH_ACTIVATION_SETTING_KEY, LCM_SUMMARIZER_EXECUTABLES_SETTING_KEY,
+    ProtectedChange, ProtectedChangePlan, ProtectedChangeSnapshotError,
+    RedactedConfigurationChangeV1, RollbackModeV1, SOURCE_BINDINGS_SETTING_KEY,
+    SYNC_WATCH_LINKED_WORKTREES_SETTING_KEY, ScopeControlOperationV1, SettingKey,
+    TYPESCRIPT_DIAGNOSTICS_ENABLED_SETTING_KEY, USER_CODE_INDEX_WORKERS_SETTING_KEY, UserProfileId,
 };
 use tracedecay_domain::feedback::PROXIMITY_RELATIONSHIP_HINTS_SETTING_KEY_V1;
 use tracedecay_domain::{AccessPolicyDigest, ActorId, ManifestDigest, UtcMicros, canonical_sha256};

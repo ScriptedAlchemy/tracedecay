@@ -5,8 +5,8 @@ use tracedecay_contracts::{
     ApplicationProblem, ApplicationProblemDetailV1, ApplicationProblemRecord,
 };
 use tracedecay_domain::errors::{
-    PROFILE_RESET_COMMAND, RETIRED_PR_TRACKING_CONFIGURATION_AUTHORITY, STALE_STORE_RESET_COMMAND,
-    TraceDecayError,
+    PROFILE_RESET_COMMAND, RETIRED_ORCHESTRATION_AUTHORITY,
+    RETIRED_PR_TRACKING_CONFIGURATION_AUTHORITY, STALE_STORE_RESET_COMMAND, TraceDecayError,
 };
 use tracedecay_domain::{
     CURSOR_INVALID_CODE, CURSOR_PARAMETER_CHANGED_CODE, CursorBindingMismatchV1,
@@ -113,8 +113,7 @@ pub fn project_route_problem_kind(reason_code: &str) -> Option<&'static str> {
         "tool_dispatch_effect_unknown" => Some("effect_unknown"),
         "tool_dispatch_shutdown"
         | "mcp_dispatch_effect_journey_unverified"
-        | "application_surface_unavailable"
-        | "workflow_authority_recovering" => Some("unavailable"),
+        | "application_surface_unavailable" => Some("unavailable"),
         "application_surface_invalid_request"
         | TOOL_ARGUMENTS_INVALID
         | "project_required"
@@ -247,7 +246,7 @@ const REGISTERED_STORE_AUTHORITIES: [&str; 11] = [
     "observations",
     "session temporal",
     "session temporal profile schema",
-    "workflow",
+    RETIRED_ORCHESTRATION_AUTHORITY,
     "authority schema",
     "LCM",
     "LCM profile schema",
@@ -412,7 +411,10 @@ pub fn serialize_response_line(resp: &JsonRpcResponse) -> String {
 mod tests {
     use serde_json::json;
     use tracedecay_domain::ApplicationProblemDetailV1;
-    use tracedecay_domain::errors::{RETIRED_PR_TRACKING_CONFIGURATION_AUTHORITY, TraceDecayError};
+    use tracedecay_domain::errors::{
+        RETIRED_ORCHESTRATION_AUTHORITY, RETIRED_PR_TRACKING_CONFIGURATION_AUTHORITY,
+        TraceDecayError,
+    };
 
     use super::tool_error_response;
 
@@ -504,6 +506,32 @@ mod tests {
             wire["error"]["data"].get("cli_fallback").is_none(),
             "a refused shape is not a transport failure to retry from the shell"
         );
+    }
+
+    #[test]
+    fn retired_orchestration_refusal_names_only_the_stale_store_reset() {
+        let error = TraceDecayError::reset_required(
+            RETIRED_ORCHESTRATION_AUTHORITY,
+            "removed persistence is present (work_attempts_v1)",
+        );
+        let response = tool_error_response(json!(9), "tracedecay_message_search", &error);
+        let wire = serde_json::to_value(response).unwrap();
+        assert_eq!(wire["error"]["data"]["kind"], "reset_required");
+        assert_eq!(
+            wire["error"]["data"]["authority"],
+            RETIRED_ORCHESTRATION_AUTHORITY
+        );
+        assert_eq!(wire["error"]["data"]["retryable"], false);
+        let remedy = wire["error"]["data"]["remedy"].as_str().unwrap();
+        assert!(remedy.contains("tracedecay wipe --stale --yes"), "{remedy}");
+        assert!(!remedy.contains("wipe --all"), "{remedy}");
+        assert_eq!(
+            super::reset_required_command(RETIRED_ORCHESTRATION_AUTHORITY, None),
+            "tracedecay wipe --stale --yes",
+        );
+        let detail = super::reset_required_detail(&error).unwrap().message();
+        assert!(detail.contains("tracedecay wipe --stale --yes"), "{detail}");
+        assert!(!detail.contains("wipe --all"), "{detail}");
     }
 
     #[test]
@@ -601,22 +629,6 @@ mod tests {
             wire["error"]["data"]["code"],
             "application_surface_invalid_request"
         );
-    }
-
-    #[test]
-    fn workflow_recovery_is_a_retryable_unavailable_problem_on_the_wire() {
-        let response = tool_error_response(
-            json!(7),
-            "tracedecay_workflow_list_definitions",
-            &TraceDecayError::workflow_authority_recovering(),
-        );
-        let wire = serde_json::to_value(response).expect("JSON-RPC wire response");
-        let data = &wire["error"]["data"];
-
-        assert_eq!(data["kind"], "unavailable");
-        assert_eq!(data["code"], "workflow_authority_recovering");
-        assert_eq!(data["retryable"], true);
-        assert_eq!(data["tool"], "tracedecay_workflow_list_definitions");
     }
 
     #[test]

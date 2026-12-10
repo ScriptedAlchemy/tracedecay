@@ -8,11 +8,9 @@ import {
   Code2,
   Compass,
   GitBranch,
-  ListTodo,
   MessagesSquare,
   Settings,
   Wallet,
-  Waypoints,
   Workflow,
 } from 'lucide-react';
 import { NavLink, useLocation } from 'react-router';
@@ -41,10 +39,6 @@ const ICONS: Record<string, LucideIcon> = {
   observatory: Activity,
   costs: Wallet,
   settings: Settings,
-  work: ListTodo,
-  // `Workflow` is Loom's icon; the Workflows workspace uses the DAG waypoints
-  // mark so the two channels stay distinguishable at a glance.
-  workflows: Waypoints,
 };
 
 /**
@@ -252,14 +246,12 @@ function BrandBlock() {
 }
 
 /**
- * The navigation rail (NAVIGATION.md "Persistent regions" 2): all fourteen
+ * The navigation rail (NAVIGATION.md "Persistent regions" 2): all twelve
  * numbered workspaces in their fixed order, 192px expanded or 48px compact.
  *
  * Navigation only: no status, no badges except the single Doctor health dot
- * on Observatory, which is where Doctor lives. One flat register, the rail
- * used to file channels under group dividers and pin Settings to its foot,
- * which drew channel 12 below channel 14; the canonical rail draws them in
- * numeric order and nowhere else.
+ * on Observatory, which is where Doctor lives. One flat register in numeric
+ * order.
  */
 export function NavRail() {
   const health = useDoctorHealth();

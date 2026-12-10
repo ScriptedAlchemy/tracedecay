@@ -6,11 +6,9 @@
 //!
 //! Layout of `plugin/`:
 //! - `plugin/skills/*/SKILL.md`, the shared model-invocable skills (every
-//!   `SKILL.md` directory under `plugin/skills/`). All five hosts deploy the
-//!   full set; the workflow dispatcher skills were removed (their behavior
-//!   lives in the native slash commands below), so no host filters the skill
-//!   set today. The `cursor_skill_files` filter is kept as a guard against a
-//!   dispatcher skill being reintroduced.
+//!   `SKILL.md` directory under `plugin/skills/`). Every host deploys the
+//!   full set; Cursor skips `tracedecay-*` dispatcher skills, whose behavior
+//!   lives in the native slash commands below.
 //! - `plugin/overlays/cursor/commands/tracedecay-*.md`, Cursor 1.6+ native
 //!   slash commands, one per workflow slug, deployed to `commands/<slug>.md`.
 //!   These provide the explicit workflow dispatch (no dispatcher *skills*).

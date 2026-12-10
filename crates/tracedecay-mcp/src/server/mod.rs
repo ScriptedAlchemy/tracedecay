@@ -37,8 +37,8 @@ pub use read_coalescing::{
 };
 pub use rmcp::{
     RmcpConnectionAdapter, RmcpInitializeResponseDecorator, RmcpSelectedProjectResponseAuthority,
-    RmcpWorkDeliverySettlement, attach_stateless_request_context, await_dispatch_with_cancellation,
-    opens_rmcp_session, project_server_retired_error, rmcp_response_result,
+    attach_stateless_request_context, await_dispatch_with_cancellation, opens_rmcp_session,
+    project_server_retired_error, rmcp_response_result,
 };
 pub use session::MAX_PENDING_REQUESTS;
 pub use settlement::{

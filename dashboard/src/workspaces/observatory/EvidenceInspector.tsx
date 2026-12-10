@@ -32,8 +32,6 @@ function crossLinks(id: EvidenceSourceId): readonly { path: string; label: strin
       return [{ path: 'settings', label: 'Settings · analytics' }];
     case 'hooks':
       return [{ path: 'agents', label: 'Agents · hook and tool activity' }];
-    case 'topology':
-      return [{ path: 'work', label: 'Work · execution topology' }];
     case 'observations':
     case 'doctor':
     case 'adoption':

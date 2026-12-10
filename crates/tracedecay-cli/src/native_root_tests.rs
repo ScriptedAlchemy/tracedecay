@@ -93,12 +93,6 @@ fn project_and_runtime_families_complete_on_the_installed_runtime() {
     let profile = ProfileRoot::under_home(home.path());
     let project = tempfile::tempdir().expect("temp project");
     let project_arg = project.path().to_str().expect("UTF-8 project path");
-    let work_request = project.path().join("work-request.json");
-    std::fs::write(&work_request, r#"{"page_size":10}"#).expect("work request");
-    let workflow_request = project.path().join("workflow-request.json");
-    std::fs::write(&workflow_request, "{}").expect("workflow request");
-    let work_request = work_request.to_str().expect("UTF-8 request path");
-    let workflow_request = workflow_request.to_str().expect("UTF-8 request path");
     let tokio_misses = native_runtime::tokio_runtime_missing_total();
     let parked_writer_waits = native_runtime::native_thread_writer_waits();
 
@@ -115,22 +109,6 @@ fn project_and_runtime_families_complete_on_the_installed_runtime() {
         &["branch", "list", "--path", project_arg],
         &["memory", "status", "--path", project_arg],
         &["list", "--all"],
-        &[
-            "work",
-            "list-attempts",
-            "--request-file",
-            work_request,
-            "--project",
-            project_arg,
-        ],
-        &[
-            "workflow",
-            "list-definitions",
-            "--request-file",
-            workflow_request,
-            "--project",
-            project_arg,
-        ],
         &["remote", "status"],
         &["dashboard", "--path", project_arg],
         &["serve", "--path", project_arg],

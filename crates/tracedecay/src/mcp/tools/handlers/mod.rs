@@ -122,24 +122,6 @@ mod tool_call_support;
     clippy::uninlined_format_args
 )]
 mod verified_graph_query_authority_tests;
-#[cfg(test)]
-#[allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::await_holding_lock,
-    clippy::redundant_closure_for_method_calls,
-    clippy::uninlined_format_args
-)]
-mod work_dispatch_tests;
-#[cfg(test)]
-#[allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::await_holding_lock,
-    clippy::redundant_closure_for_method_calls,
-    clippy::uninlined_format_args
-)]
-mod workflow_dispatch_tests;
 
 use std::sync::Arc;
 pub(crate) use tool_call_support::resolve_registered_project_route_for_tool;
@@ -151,11 +133,11 @@ use tracedecay_tool_catalog::ApplicationSurfaceOperation;
 
 use dispatch_groups::dispatch_application_surface_tools;
 use tool_call_support::{boxed_send, rejected_tool_project_selector_present};
-use tracedecay_api::{WorkHttpRequest, WorkflowHttpRequest};
-use tracedecay_daemon_protocol::{ApplicationSurfaceAdapterError, DaemonInvocationExecutor};
+use tracedecay_daemon_protocol::ApplicationSurfaceAdapterError;
 use tracedecay_domain::errors::{Result, TraceDecayError};
 use tracedecay_global_db::RegisteredGlobalDbLeaseV1;
 use tracedecay_mcp::ToolResult;
+use tracedecay_mcp::handle_multi_root;
 use tracedecay_mcp::handlers::{SessionAuthorities, unknown_tool_error};
 use tracedecay_mcp::tools::binding::{
     INTERNAL_DAEMON_TOOL_NAMES, McpToolDispatchGroup, dispatch_group_for_tool,
@@ -163,7 +145,6 @@ use tracedecay_mcp::tools::binding::{
     tool_dispatches_registered_project_reader,
 };
 use tracedecay_mcp::tools::dispatch::McpDispatchMetadataError;
-use tracedecay_mcp::{handle_multi_root, handle_work, handle_workflow};
 #[cfg(any(test, feature = "test-transport"))]
 use tracedecay_project::project::TraceDecay;
 #[cfg(any(test, feature = "test-transport"))]
@@ -502,30 +483,6 @@ pub fn handle_tool_call_with_registry_options<'a>(
             ))
             .await;
         }
-        if dispatch_group == Some(McpToolDispatchGroup::Work) {
-            ensure_mcp_dispatch_available(tool_name)?;
-            return boxed_send(execute_work_tool_surface(
-                tool_name,
-                args,
-                options.application_invocation_executor,
-                options.application_request_id,
-                options.application_deadline,
-                options.application_cancellation,
-            ))
-            .await;
-        }
-        if dispatch_group == Some(McpToolDispatchGroup::Workflow) {
-            ensure_mcp_dispatch_available(tool_name)?;
-            return boxed_send(execute_workflow_tool_surface(
-                tool_name,
-                args,
-                options.application_invocation_executor,
-                options.application_request_id,
-                options.application_deadline,
-                options.application_cancellation,
-            ))
-            .await;
-        }
         // The daemon serves its internal branch-add tool before MCP dispatch;
         // every other name has returned through its typed owner above.
         Err(unknown_tool_error(tool_name))
@@ -534,77 +491,6 @@ pub fn handle_tool_call_with_registry_options<'a>(
         dispatch,
         tracing::trace_span!("mcp.tool_call"),
     ))
-}
-
-/// Runs one Work tool through the canonical Work owner on `executor`: the
-/// daemon's project server for MCP, the daemon socket client for
-/// `tracedecay tool`. Both surfaces therefore return the same typed envelope
-/// HTTP serves, bound to the Work executable registry's result contract.
-pub async fn execute_work_tool_surface(
-    tool_name: &str,
-    args: Value,
-    executor: Option<&dyn DaemonInvocationExecutor>,
-    request_id: Option<tracedecay_contracts::RequestId>,
-    deadline: Option<tracedecay_contracts::Deadline>,
-    cancellation: Option<tracedecay_contracts::CancellationSignal>,
-) -> Result<ToolResult> {
-    handle_work(
-        tool_name,
-        args,
-        executor.map(|executor| move |request| invoke_admitted_work_operation(executor, request)),
-        request_id,
-        deadline,
-        cancellation,
-    )
-    .await
-}
-
-/// Workflow's counterpart of [`execute_work_tool_surface`].
-pub async fn execute_workflow_tool_surface(
-    tool_name: &str,
-    args: Value,
-    executor: Option<&dyn DaemonInvocationExecutor>,
-    request_id: Option<tracedecay_contracts::RequestId>,
-    deadline: Option<tracedecay_contracts::Deadline>,
-    cancellation: Option<tracedecay_contracts::CancellationSignal>,
-) -> Result<ToolResult> {
-    handle_workflow(
-        tool_name,
-        args,
-        |request| invoke_admitted_workflow_operation(executor, request),
-        request_id,
-        deadline,
-        cancellation,
-    )
-    .await
-}
-
-/// Obtain the typed canonical Work envelope before transport presentation.
-async fn invoke_admitted_work_operation(
-    executor: &dyn DaemonInvocationExecutor,
-    request: WorkHttpRequest,
-) -> Result<tracedecay_api::HttpJsonEnvelope<Value>> {
-    tracedecay_daemon_service::application_surface::invoke_work_operation(executor, request)
-        .await
-        .map_err(owner_presentation_error)
-}
-
-/// Obtain the typed canonical Workflow envelope before transport presentation.
-async fn invoke_admitted_workflow_operation(
-    executor: Option<&dyn DaemonInvocationExecutor>,
-    request: WorkflowHttpRequest,
-) -> Result<tracedecay_api::HttpJsonEnvelope<Value>> {
-    tracedecay_daemon_service::application_surface::invoke_workflow_operation(executor, request)
-        .await
-        .map_err(owner_presentation_error)
-}
-
-fn owner_presentation_error(error: tracedecay_api::HttpAdapterError) -> TraceDecayError {
-    TraceDecayError::project_route(
-        "application.response_invalid",
-        false,
-        format!("The application owner could not construct its response: {error}"),
-    )
 }
 
 fn mcp_tool_bounded_identity(tool_name: &str) -> &str {

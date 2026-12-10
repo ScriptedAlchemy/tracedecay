@@ -17,7 +17,7 @@ const nativeRequests: ReadonlyArray<readonly [
   string,
   (client: TraceDecayClient, signal: AbortSignal) => Promise<unknown>,
 ]> = [
-  ["operation", (client, signal) => client.operations.workflow_list_definitions({}, { signal })],
+  ["operation", (client, signal) => client.operations.application_workflows({}, { signal })],
   ["cancellation", (client, signal) => client.cancelOperation("request.operation", { signal })],
   ["stream", (client, signal) => client.streamOperation("request.operation", { signal }).next()],
 ];

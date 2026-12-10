@@ -81,9 +81,6 @@ pub(super) fn feedback_observation_operation(
         | DaemonInvocationOperation::MultiRootScopeSetRead
         | DaemonInvocationOperation::MultiRootScopeSetCompareAndSwap
         | DaemonInvocationOperation::MultiRootExecute
-        | DaemonInvocationOperation::WorkApplication
-        | DaemonInvocationOperation::WorkflowApplication
-        | DaemonInvocationOperation::HandoffApplication
         | DaemonInvocationOperation::GitStatus
         | DaemonInvocationOperation::GitDiff
         | DaemonInvocationOperation::GitHistory
@@ -135,9 +132,6 @@ pub(super) fn invocation_response_outcome(
         | DaemonInvocationOutcome::MultiRootScopeSetRead { .. }
         | DaemonInvocationOutcome::MultiRootScopeSetCompareAndSwap { .. }
         | DaemonInvocationOutcome::MultiRootQueryPage { .. }
-        | DaemonInvocationOutcome::WorkApplication { .. }
-        | DaemonInvocationOutcome::WorkflowApplication { .. }
-        | DaemonInvocationOutcome::HandoffApplication { .. }
         | DaemonInvocationOutcome::ObservationAccepted
         | DaemonInvocationOutcome::ResponseHandlePublished { .. }
         | DaemonInvocationOutcome::LspOpened { .. }

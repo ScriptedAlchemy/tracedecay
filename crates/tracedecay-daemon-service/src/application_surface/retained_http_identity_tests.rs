@@ -2,7 +2,6 @@ use std::sync::Mutex;
 
 use axum::body::to_bytes;
 use axum::http::StatusCode;
-use axum::response::IntoResponse;
 use serde_json::{Value, json};
 use tracedecay_contracts::retained_surfaces::{
     FactCommitOwnerV1, FactPayloadAccessV1, FactProjectionV1, FactStatusV1, FactStoreAddResultV1,
@@ -20,14 +19,6 @@ use tracedecay_domain::{
     WorktreeId,
 };
 use tracedecay_tool_catalog::EffectClass;
-
-use super::super::registered_http::RegisteredHttpOperation;
-use tracedecay_api::{
-    HttpApplicationControls, WorkOperation, WorkflowHttpRequest, WorkflowOperation,
-};
-use tracedecay_daemon_protocol::{
-    DaemonInvocationProblem, DaemonInvocationResponse, InvocationCancellationPolicy,
-};
 
 use tracedecay_domain::test_fixtures::digest;
 
@@ -233,56 +224,6 @@ async fn response_json(response: axum::response::Response) -> Value {
     .expect("problem JSON")
 }
 
-#[tokio::test]
-async fn workflow_dispatch_preserves_read_interruption_and_effect_settlement_policies() {
-    for (operation, body, policy) in [
-        (
-            WorkflowOperation::ListDefinitions,
-            json!({}),
-            InvocationCancellationPolicy::ReadOnly,
-        ),
-        (
-            WorkflowOperation::ActivateDefinition,
-            json!({
-                "definition_id": "workflow.policy.fixture",
-                "definition_version": 1,
-                "expected_revision": 1,
-            }),
-            InvocationCancellationPolicy::AuthoritativeEffect,
-        ),
-    ] {
-        let request_id = RequestId::new("request.workflow.policy").expect("request id");
-        let executor = StaticDaemonResponseExecutor::new(DaemonInvocationResponse::problem(
-            request_id.as_str(),
-            DaemonInvocationProblem::Unavailable,
-        ));
-        let response = super::super::workflow::invoke_workflow_operation(
-            Some(&executor),
-            WorkflowHttpRequest {
-                operation,
-                request_id,
-                controls: HttpApplicationControls {
-                    deadline: Deadline::new(UtcMicros(9_999_999)).expect("deadline"),
-                    cancellation: CancellationSignal::active("cancellation.workflow.policy")
-                        .expect("cancellation"),
-                },
-                body,
-            },
-        )
-        .await
-        .into_response();
-
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(
-            *executor.policy.lock().expect("captured invocation policy"),
-            Some(policy),
-            "{operation:?} must delegate its catalog policy to the executor",
-        );
-        let body = response_json(response).await;
-        assert_eq!(body["value"]["problem"]["kind"], "unavailable");
-    }
-}
-
 /// Dispatch one retained HTTP operation through the application path against
 /// a daemon that answers with `response`.
 async fn invoke_retained_http_with_response(
@@ -356,20 +297,6 @@ async fn rejects_each_untrusted_daemon_envelope_field_before_payload_selection()
         );
         assert_eq!(body["value"]["problem"]["committed_receipt"], Value::Null);
     }
-}
-
-#[test]
-fn non_retained_registered_operations_reject_retained_scoped_problems() {
-    let request_id = RequestId::new("request.retained.http.cross-family").expect("request id");
-    let scope = retained_scope("cross-family");
-
-    assert!(
-        !WorkOperation::GenerateProposal.application_problem_is_bound(
-            &request_id,
-            Some(&scope),
-            &ApplicationProblem::cancelled_before_admission(),
-        )
-    );
 }
 
 #[tokio::test]

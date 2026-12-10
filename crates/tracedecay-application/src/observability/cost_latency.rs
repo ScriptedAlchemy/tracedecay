@@ -21,12 +21,31 @@ use tracedecay_global_db::RegisteredGlobalDb;
 
 use super::{MeasurementDescriptor, MeasurementProvenance, MeasurementSpec, coverage, measurement};
 use crate::observability::RegisteredObservabilityPortV1;
-use tracedecay_contracts::execution_topology_metrics::worse_state;
 use tracedecay_contracts::{ObservabilityQueryPort, ObservabilityQueryV1};
 use tracedecay_session_memory::observability_store::EVENT_LIMIT;
 use tracedecay_session_memory::provider_usage::{
     ProviderUsageAggregateV1, ProviderUsageCoverageV1, ProviderUsageDeltaV1,
 };
+
+/// The weaker of two coverage claims. A family that observed one dimension
+/// completely and another partially is `Partial`, never `Known`.
+const fn worse_coverage(left: CoverageStateV1, right: CoverageStateV1) -> CoverageStateV1 {
+    const fn rank(state: CoverageStateV1) -> u8 {
+        match state {
+            CoverageStateV1::Known => 0,
+            CoverageStateV1::Sampled => 1,
+            CoverageStateV1::Capped => 2,
+            CoverageStateV1::Partial => 3,
+            CoverageStateV1::Stale => 4,
+            CoverageStateV1::Unknown => 5,
+        }
+    }
+    if rank(right) > rank(left) {
+        right
+    } else {
+        left
+    }
+}
 
 const LATENCY_DESCRIPTOR: &str = "provider-latency.v1";
 const LATENCY_PROJECTOR: &str = "costs-provider-latency-projector.v1";
@@ -142,9 +161,12 @@ pub async fn provider_latency_read_model(
                         } else {
                             CoverageStateV1::Known
                         };
-                        worse_state(state, receipt_state)
+                        worse_coverage(state, receipt_state)
                     });
-            (worse_state(page.coverage, receipt_coverage), page.watermark)
+            (
+                worse_coverage(page.coverage, receipt_coverage),
+                page.watermark,
+            )
         }
         Err(_) => (
             CoverageStateV1::Unknown,
@@ -155,9 +177,9 @@ pub async fn provider_latency_read_model(
         matches!(&event.payload, ObservabilityPayloadV1::OperationResource(_))
             && (event.coverage != CoverageStateV1::Known || event.dropped_count > 0)
     });
-    let mut source_coverage = worse_state(page.coverage, drop_coverage);
+    let mut source_coverage = worse_coverage(page.coverage, drop_coverage);
     if carried_drop {
-        source_coverage = worse_state(source_coverage, CoverageStateV1::Partial);
+        source_coverage = worse_coverage(source_coverage, CoverageStateV1::Partial);
     }
     let complete = source_coverage == CoverageStateV1::Known;
     let watermark = format!("{};{}", page.watermark, drop_watermark);

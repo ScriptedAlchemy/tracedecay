@@ -19,11 +19,11 @@ use tracedecay_domain::configuration::{
     ACCESS_RULES_SETTING_KEY, AuthorityRef, CandidateDispositionV1, ConfigurationCandidateV1,
     ConfigurationGrantId, ConfigurationGrantReceiptId, ConfigurationIdempotencyKey,
     ConfigurationLayerIdV1, ConfigurationMutationEffectV1, ConfigurationMutationGrantReceiptV1,
-    ConfigurationMutationOperationV1, ConfigurationMutationSinkV1, INDEX_EXCLUDE_SETTING_KEY,
-    ProtectedChange, ProtectedChangePlan, RedactedConfigurationChangeV1,
+    ConfigurationMutationOperationV1, ConfigurationMutationSinkV1, GIT_REVIEW_POLICY_SETTING_KEY,
+    INDEX_EXCLUDE_SETTING_KEY, ProtectedChange, ProtectedChangePlan, RedactedConfigurationChangeV1,
     SOURCE_BINDINGS_SETTING_KEY, SYNC_WATCH_LINKED_WORKTREES_SETTING_KEY, ScopeControlOperationV1,
     ScopeSourceBinding, SettingKey, SourceBindingId, SourceKindV1, TELEMETRY_TIMINGS_SETTING_KEY,
-    TYPESCRIPT_DIAGNOSTICS_ENABLED_SETTING_KEY, WORK_TOPOLOGY_POLICY_SETTING_KEY,
+    TYPESCRIPT_DIAGNOSTICS_ENABLED_SETTING_KEY,
 };
 use tracedecay_domain::{
     AccessPolicyDigest, ActorId, LocatorDigest, ProjectId, UtcMicros, canonical_sha256,
@@ -485,8 +485,8 @@ fn protected_plan_for(
                 ProtectedChange::UpsertAccessRule(_) | ProtectedChange::RemoveAccessRule { .. } => {
                     SettingKey::new(ACCESS_RULES_SETTING_KEY).unwrap()
                 }
-                ProtectedChange::ReplaceWorkTopologyPolicy(_) => {
-                    SettingKey::new(WORK_TOPOLOGY_POLICY_SETTING_KEY).unwrap()
+                ProtectedChange::ReplaceGitReviewPolicy(_) => {
+                    SettingKey::new(GIT_REVIEW_POLICY_SETTING_KEY).unwrap()
                 }
             },
             operation: change.operation_kind(),

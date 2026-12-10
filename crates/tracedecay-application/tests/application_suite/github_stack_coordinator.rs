@@ -1748,7 +1748,7 @@ fn a_late_restore_cannot_rewrite_a_live_open_interval() {
     let later = GitHubStackDriftObservationV1::from_persisted(
         &exact_scope.scope_digest,
         UtcMicros(9_000),
-        tracedecay_domain::WorkStackDriftObservedV1 {
+        tracedecay_domain::GitStackDrift {
             kind: tracedecay_domain::StackDriftKindV1::BaseAdvanced,
             state: tracedecay_domain::IntervalStateV1::Open,
             first_observed_micros: 9_000,

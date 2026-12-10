@@ -93,7 +93,7 @@ const _: () = {
 
 /// The job's transaction behind a trait object. A `Mutex` field would name the
 /// connection's lifetime and make [`ExactSqlJobTransaction`] invariant, and
-/// callers such as `WorkSqliteJobStorage` shorten its lifetime.
+/// callers shorten its lifetime.
 trait JobConnection: Sync {
     fn execute(
         &self,

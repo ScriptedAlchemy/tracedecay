@@ -504,7 +504,6 @@ fn native_hook_delivery_settlement(
                     channel.as_str().trim_start_matches("sha256:")
                 ),
             },
-            work_attempt: None,
             eligible: 1,
             valid_at: material.observed_at,
             attempted_at,

@@ -11,7 +11,6 @@ pub enum ToolCategory {
     Edit,
     Memory,
     Sessions,
-    Work,
     ProjectRuntime,
     Operations,
 }
@@ -26,7 +25,6 @@ impl ToolCategory {
             Self::Edit => "edit",
             Self::Memory => "memory",
             Self::Sessions => "sessions",
-            Self::Work => "work & workflow",
             Self::ProjectRuntime => "project & runtime",
             Self::Operations => "configuration & automation",
         }
@@ -187,55 +185,6 @@ impl ToolCategory {
             | "context_scout_recent"
             | "context_scout_resume"
             | "context_scout_status" => Self::Sessions,
-            "work_accept_proposal"
-            | "work_advance_job"
-            | "work_adjudicate_duplicate"
-            | "work_adjudicate_leak"
-            | "work_admit_execution"
-            | "work_admit_placement"
-            | "work_attempt_status"
-            | "work_cancel_attempt"
-            | "work_compare_proposal"
-            | "work_create"
-            | "work_execution_history"
-            | "work_experience"
-            | "work_generate_proposal"
-            | "work_hydrate_artifacts"
-            | "work_list_attempts"
-            | "work_mutate_graph"
-            | "work_pause_run"
-            | "work_placement_preflight"
-            | "work_placement_status"
-            | "work_prepare_duplicate_adjudication"
-            | "work_prepare_graph_mutation"
-            | "work_release_placement"
-            | "work_resume_attempts"
-            | "work_resume_run"
-            | "work_retrieve_evidence"
-            | "work_retry_attempt"
-            | "work_review_proposal"
-            | "work_run_control"
-            | "work_start_attempt"
-            | "work_synthesize"
-            | "work_topology"
-            | "work_topology_metrics"
-            | "work_views"
-            | "workflow_activate_definition"
-            | "workflow_cancel_run"
-            | "workflow_definition_history"
-            | "workflow_diff_definition"
-            | "workflow_get_definition"
-            | "workflow_get_run"
-            | "workflow_handoff_issue"
-            | "workflow_handoff_redeem"
-            | "workflow_list_definitions"
-            | "workflow_pause_run"
-            | "workflow_register_definition"
-            | "workflow_reject_definition"
-            | "workflow_resume_run"
-            | "workflow_retire_definition"
-            | "workflow_start_run"
-            | "workflow_validate_definition" => Self::Work,
             "status"
             | "active_project"
             | "storage_status"

@@ -3,9 +3,9 @@
 use std::time::Duration;
 
 use super::{
-    CancellationSignal, CancellationStage, DaemonInvocationClient, DaemonInvocationError,
-    DaemonInvocationResult, Deadline, InvocationCancellationPolicy, InvocationConnectionLease,
-    deadline_remaining, wait_for_cancellation, with_daemon_version_skew_context,
+    CancellationSignal, CancellationStage, DaemonInvocationClient, DaemonInvocationError, Deadline,
+    InvocationCancellationPolicy, InvocationConnectionLease, deadline_remaining,
+    wait_for_cancellation, with_daemon_version_skew_context,
 };
 use crate::connection::{DAEMON_CONNECT_DOWN, DAEMON_CONNECT_SATURATED};
 
@@ -177,45 +177,6 @@ impl DaemonInvocationClient {
         cancellation: CancellationSignal,
         policy: InvocationCancellationPolicy,
     ) -> Result<crate::contract::DaemonInvocationResponse, DaemonInvocationError> {
-        let result = self
-            .invoke_controlled_with_delivery(
-                request,
-                deadline.clone(),
-                cancellation.clone(),
-                policy,
-            )
-            .await?;
-        if result.delivery.is_none() {
-            return result
-                .into_response()
-                .await
-                .map_err(classify_invoke_transport_error);
-        }
-        let stage = match policy {
-            InvocationCancellationPolicy::ReadOnly => CancellationStage::DuringRead,
-            InvocationCancellationPolicy::AuthoritativeEffect => CancellationStage::EffectInFlight,
-        };
-        let remaining =
-            deadline_remaining(&deadline).ok_or(DaemonInvocationError::TimedOut { stage })?;
-        tokio::select! {
-            result = result.into_response() => result.map_err(classify_invoke_transport_error),
-            () = wait_for_cancellation(cancellation) => Err(DaemonInvocationError::Cancelled { stage }),
-            () = tokio::time::sleep(remaining) => Err(DaemonInvocationError::TimedOut { stage }),
-        }
-    }
-
-    #[tracing::instrument(
-        name = "daemon.client.invoke_controlled.delivery",
-        level = "trace",
-        skip_all
-    )]
-    pub async fn invoke_controlled_with_delivery(
-        &self,
-        request: crate::contract::DaemonInvocationRequest,
-        deadline: Deadline,
-        cancellation: CancellationSignal,
-        policy: InvocationCancellationPolicy,
-    ) -> Result<DaemonInvocationResult, DaemonInvocationError> {
         if cancellation.is_cancelled() {
             return Err(DaemonInvocationError::Cancelled {
                 stage: CancellationStage::BeforeAdmission,
@@ -224,31 +185,14 @@ impl DaemonInvocationClient {
         deadline_remaining(&deadline).ok_or(DaemonInvocationError::TimedOut {
             stage: CancellationStage::BeforeAdmission,
         })?;
-        let target_request_id = request.request_id.clone();
-        let delivery_ack_required = request.delivery_ack_deadline().is_some();
         let (mut lease, _in_flight) = self
             .checkout_connection_controlled(&deadline, &cancellation)
             .await?;
         let response = self
             .invoke_controlled_on_connection(&mut lease, request, deadline, cancellation, policy)
             .await?;
-        let delivery = if delivery_ack_required
-            && lease.connection.is_some()
-            && matches!(
-                &response.outcome,
-                crate::contract::DaemonInvocationOutcome::WorkApplication { outcome, .. }
-                    if outcome.requires_delivery_ack()
-            ) {
-            Some(super::DaemonInvocationDelivery {
-                lease,
-                target_request_id,
-                connection: self.connection.clone(),
-            })
-        } else {
-            lease.release_after_response(&response);
-            None
-        };
-        Ok(DaemonInvocationResult { response, delivery })
+        lease.release_after_response(&response);
+        Ok(response)
     }
 }
 

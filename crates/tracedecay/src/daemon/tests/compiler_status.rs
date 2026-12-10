@@ -11,8 +11,6 @@ use tracedecay_daemon_protocol::{
 use tempfile::TempDir;
 use tokio::sync::mpsc;
 use tracedecay_application::primitives::PrimitiveProjectRuntime;
-use tracedecay_application::project_open_authorization::project_open_work_grant;
-use tracedecay_configuration::config::PinnedRuntimeConfiguration;
 use tracedecay_contracts::code_index_freshness::{
     CodeIndexReadinessTargetV1, CodeIndexReadinessWaitReadV1,
 };
@@ -20,14 +18,10 @@ use tracedecay_contracts::retrieval::{
     DiagnosticsPrimitiveRequest, DiagnosticsPrimitiveScope, PrimitiveRequest,
 };
 use tracedecay_contracts::{CancellationContext, Deadline};
-use tracedecay_daemon_service::{
-    DaemonWorkProposalRoutingAuthorityV1, daemon_owned_project_source_access_at,
-};
+use tracedecay_domain::UtcMicros;
 use tracedecay_domain::configuration::{
     ConfigurationValueV1, SettingKey, TYPESCRIPT_DIAGNOSTICS_ENABLED_SETTING_KEY,
 };
-use tracedecay_domain::errors::TraceDecayError;
-use tracedecay_domain::{ManifestDigest, UtcMicros, WorkAuthority, canonical_sha256};
 use tracedecay_runtime_core::test_executable::write_executable_script;
 use tracedecay_tool_catalog::ApplicationSurfaceOperation;
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
@@ -364,95 +358,6 @@ async fn configured_typescript_opt_out_does_not_disable_code_index_serving() {
     assert!(!project.join("node_modules/ran").exists());
 }
 
-async fn register_work_for_configuration(
-    engine: &DaemonEngine,
-    target_root: &Path,
-    server: &crate::mcp::McpServer,
-    configuration: &PinnedRuntimeConfiguration,
-) -> (ManifestDigest, bool, Result<(), TraceDecayError>) {
-    let graph = server.cg_snapshot().await;
-    let scope = tracedecay_code_index_runtime::resolved_scope_for_project(
-        graph.project_root(),
-        &graph
-            .configuration_runtime()
-            .configuration_target()
-            .project_id,
-    )
-    .unwrap();
-    let access = daemon_owned_project_source_access_at(
-        &scope,
-        graph.project_root(),
-        configuration,
-        tracedecay_contracts::now_micros(),
-    )
-    .unwrap();
-    let database = graph
-        .store_runtime_registry()
-        .mount_registered_project_sessions(scope.project_id.clone())
-        .await
-        .unwrap();
-    let grant = project_open_work_grant(&access, tracedecay_contracts::now_micros())
-        .unwrap()
-        .unwrap();
-    let authority = WorkAuthority::new(
-        scope.project_id.clone(),
-        scope.repository_id.clone(),
-        scope.worktree_id.clone(),
-        access.requester.clone(),
-        grant.digest.clone(),
-    )
-    .unwrap();
-    let policy_digest = canonical_sha256(&(
-        "tracedecay.daemon.configuration-policy.v1",
-        &scope.scope_digest,
-        &access.configuration_digest,
-        &access.configuration_provenance_digest,
-    ))
-    .unwrap();
-    let routing = DaemonWorkProposalRoutingAuthorityV1::mount(
-        scope.clone(),
-        configuration,
-        &access.configuration_digest,
-        &grant,
-    )
-    .unwrap();
-    let topology = tracedecay_configuration::config::topology::resolved_work_topology_policy(
-        configuration.snapshot(),
-    )
-    .unwrap()
-    .clone();
-    drop(graph);
-    let registrar = engine.invocation.work_runtime_registrar();
-    let matches = registrar
-        .authority_matches(
-            target_root,
-            &authority,
-            &access.requester,
-            &grant,
-            &policy_digest,
-            &access.configuration_digest,
-        )
-        .await;
-    let grant_digest = grant.digest.clone();
-    let result = registrar
-        .register(
-            target_root.to_path_buf(),
-            database,
-            authority,
-            access.requester,
-            grant,
-            policy_digest,
-            access.configuration_digest,
-            topology,
-            routing,
-            server
-                .work_evidence_retrieval(&scope, engine.invocation.work_federated_query_authority())
-                .unwrap(),
-        )
-        .await;
-    (grant_digest, matches, result)
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn route_eviction_reopen_reads_retained_compiler_status_with_leased_sibling() {
     const CHILD: &str = "TRACEDECAY_TEST_COMPILER_STATUS_REOPEN_CHILD";
@@ -677,10 +582,6 @@ async fn route_eviction_reopen_reads_retained_compiler_status_with_leased_siblin
         .current()
         .await
         .unwrap();
-    let (old_work_grant, old_work_matches, old_work_registration) =
-        register_work_for_configuration(&engine, &primary, &reopened, &old_configuration).await;
-    assert!(old_work_matches);
-    old_work_registration.expect("same-configuration Work registration remains admitted");
     drop(reopened);
 
     // Reopen the sibling displaced by the primary. Every other route is
@@ -758,40 +659,6 @@ async fn route_eviction_reopen_reads_retained_compiler_status_with_leased_siblin
     )
     .await;
     assert!(compiler_failure(&after_configuration).contains("configured-missing.json"));
-    let (current_work_grant, current_work_matches, current_work_registration) =
-        register_work_for_configuration(&engine, &primary, &configured, &current_configuration)
-            .await;
-    assert_eq!(
-        old_work_grant, current_work_grant,
-        "telemetry changes preserve durable Work grant identity"
-    );
-    assert!(
-        current_work_matches,
-        "reopen must already have refreshed the Work configuration authority"
-    );
-    current_work_registration.expect("current Work configuration remains admitted");
-    let (_, stale_work_matches, stale_work_registration) =
-        register_work_for_configuration(&engine, &primary, &configured, &old_configuration).await;
-    assert!(!stale_work_matches);
-    assert!(
-        stale_work_registration.is_err(),
-        "a delayed old configuration cannot replace current Work authority"
-    );
-    let sibling_server = leased_siblings.first().unwrap();
-    let (_, foreign_work_matches, foreign_work_registration) =
-        register_work_for_configuration(&engine, &primary, sibling_server, &current_configuration)
-            .await;
-    assert!(!foreign_work_matches);
-    assert!(
-        foreign_work_registration.is_err(),
-        "a linked sibling cannot replace the primary's Work authority"
-    );
-    let (_, preserved_work_matches, preserved_work_registration) =
-        register_work_for_configuration(&engine, &primary, &configured, &current_configuration)
-            .await;
-    assert!(preserved_work_matches);
-    preserved_work_registration.expect("rejected candidates leave current Work authority intact");
-
     // Retain A while a route captures B, then commit C before the route can
     // publish. The configuration writer fence must refuse B without changing A.
     drop(
@@ -818,68 +685,32 @@ async fn route_eviction_reopen_reads_retained_compiler_status_with_leased_siblin
         current_configuration.revision_id(),
         candidate_configuration.revision_id()
     );
-    let (candidate_captured, allow_refresh) = engine
-        .invocation
-        .service
-        .pause_work_runtime_refresh(primary.clone())
-        .await;
-    let ((_, raced_matches, raced_registration), latest_configuration) = tokio::join!(
-        register_work_for_configuration(&engine, &primary, &configured, &candidate_configuration),
-        async {
-            candidate_captured.await.expect("Work candidate captured");
-            drop(
-                apply_project_setting_via_surface(
-                    &engine,
-                    sibling_handshake.as_ref().unwrap(),
-                    |_| {
-                        (
-                            tracedecay_domain::configuration::SettingKey::new(
-                                tracedecay_domain::configuration::TELEMETRY_TIMINGS_SETTING_KEY,
-                            )
-                            .unwrap(),
-                            tracedecay_domain::configuration::ConfigurationValueV1::Boolean(false),
-                        )
-                    },
+    // Commit C through the sibling while the primary retains B. The primitive
+    // reconciliation below is the fence that refuses a stale candidate.
+    drop(
+        apply_project_setting_via_surface(&engine, sibling_handshake.as_ref().unwrap(), |_| {
+            (
+                tracedecay_domain::configuration::SettingKey::new(
+                    tracedecay_domain::configuration::TELEMETRY_TIMINGS_SETTING_KEY,
                 )
-                .await,
-            );
-            let latest = configured
-                .cg_snapshot()
-                .await
-                .configuration_runtime()
-                .client()
-                .current()
-                .await
-                .unwrap();
-            assert_ne!(candidate_configuration.revision_id(), latest.revision_id());
-            allow_refresh.send(()).expect("resume Work refresh");
-            latest
-        },
+                .unwrap(),
+                tracedecay_domain::configuration::ConfigurationValueV1::Boolean(false),
+            )
+        })
+        .await,
     );
-    assert!(!raced_matches);
-    assert!(
-        matches!(raced_registration, Err(TraceDecayError::Config { ref message })
-            if message == "Work configuration changed during reopen"),
-        "a durable commit before publication must refuse the superseded candidate: {raced_registration:?}"
+    let latest_configuration = configured
+        .cg_snapshot()
+        .await
+        .configuration_runtime()
+        .client()
+        .current()
+        .await
+        .unwrap();
+    assert_ne!(
+        candidate_configuration.revision_id(),
+        latest_configuration.revision_id()
     );
-    let (_, unchanged_work_matches, unchanged_work_registration) =
-        register_work_for_configuration(&engine, &primary, &configured, &current_configuration)
-            .await;
-    assert!(
-        unchanged_work_matches,
-        "refusing B must leave the complete previously installed A authority intact"
-    );
-    unchanged_work_registration.expect("same-pin admission remains valid after a later commit");
-    let (_, latest_work_matches, latest_work_registration) =
-        register_work_for_configuration(&engine, &primary, &configured, &latest_configuration)
-            .await;
-    assert!(!latest_work_matches);
-    latest_work_registration.expect("the durable current C authority can be installed");
-    let (_, installed_work_matches, installed_work_registration) =
-        register_work_for_configuration(&engine, &primary, &configured, &latest_configuration)
-            .await;
-    assert!(installed_work_matches);
-    installed_work_registration.expect("C remains admitted after publication");
 
     assert!(Arc::ptr_eq(
         &retained_runtime.compiler_status().current().unwrap(),

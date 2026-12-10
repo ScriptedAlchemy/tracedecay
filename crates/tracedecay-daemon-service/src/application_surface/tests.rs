@@ -26,7 +26,6 @@ use tracedecay_tool_catalog::{
 use super::catalog::{application_negotiated_features, resolve_application_binding};
 use super::dispatch::apply_http_page_to_surface_body;
 use super::feedback_observation::surface_rejection_metadata;
-use super::handoff::validate_catalog_bindings as validate_handoff_catalog_bindings;
 use super::operation_events::{
     HttpOperationEventState, http_operation_event_router,
     resolve_authenticated_http_request_context,
@@ -35,7 +34,6 @@ use super::problems::current_micros;
 use super::request_control::{
     ActiveHttpRequest, HttpCancellationRegistry, application_http_context,
 };
-use super::workflow::validate_catalog_bindings as validate_workflow_catalog_bindings;
 use super::{
     APPLICATION_PROTOCOL_REVISION, CallableCodeSurfaceRequest, NativeIntegrationSurfaceRequest,
     PrimitiveCodeSurfaceRequest, application_surface_dispatch_input_with_controls,
@@ -93,16 +91,6 @@ fn operation_context(project_id: &ProjectId) -> RequestContext {
         CancellationContext::active("cancel.http-adapter").expect("cancellation"),
     )
     .expect("context")
-}
-
-#[test]
-fn workflow_http_descriptors_match_every_executable_manifest_route() {
-    validate_workflow_catalog_bindings().expect("every Workflow descriptor has one mounted route");
-}
-
-#[test]
-fn handoff_http_descriptors_match_every_executable_manifest_route() {
-    validate_handoff_catalog_bindings().expect("every handoff descriptor has one mounted route");
 }
 
 #[test]

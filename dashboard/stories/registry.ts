@@ -121,20 +121,4 @@ export const STORY_SURFACES: readonly StorySurface[] = [
       'Effective configuration review: served provenance, typed write capability, compare-and-swap changes.',
     wired: true,
   },
-  {
-    id: 'work',
-    path: '/work',
-    label: 'Work',
-    description:
-      'The canonical task graph for the active project, over nine mounted routes.',
-    wired: true,
-  },
-  {
-    id: 'workflows',
-    path: '/workflows',
-    label: 'Workflows',
-    description:
-      'Registered workflow definitions, lifecycle control, and run projections.',
-    wired: true,
-  },
 ] as const;

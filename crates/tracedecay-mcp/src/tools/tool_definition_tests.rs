@@ -52,37 +52,6 @@ fn terminal_application_definitions_project_canonical_request_schemas() {
 }
 
 #[test]
-fn work_proposal_tools_expose_only_the_dispositions_their_routes_accept() {
-    let tools = get_tool_definitions().expect("tool definitions");
-    for (tool_name, disposition_schema, expected) in [
-        (
-            "tracedecay_work_review_proposal",
-            "ReviewWorkProposalDispositionV1",
-            json!(["rejected", "superseded"]),
-        ),
-        (
-            "tracedecay_work_accept_proposal",
-            "AcceptWorkProposalDispositionV1",
-            json!(["accepted"]),
-        ),
-    ] {
-        let tool = tools
-            .iter()
-            .find(|tool| tool.name == tool_name)
-            .unwrap_or_else(|| panic!("{tool_name} must be advertised"));
-        assert_eq!(
-            tool.input_schema["properties"]["disposition"]["$ref"],
-            format!("#/$defs/{disposition_schema}"),
-            "{tool_name} must expose its route-specific disposition schema"
-        );
-        assert_eq!(
-            tool.input_schema["$defs"][disposition_schema]["enum"], expected,
-            "{tool_name} must not advertise a disposition its handler refuses"
-        );
-    }
-}
-
-#[test]
 fn diagnostics_public_name_preserves_one_shipped_flat_request_schema() {
     let registry = tracedecay_contracts::mcp_executable_binding_registry()
         .expect("MCP executable binding registry");
@@ -157,69 +126,6 @@ fn fact_store_curate_exposes_only_caller_owned_bounds() {
         "task",
     ] {
         assert!(!properties.contains_key(forbidden));
-    }
-}
-
-/// Removing a canonical Work operation from MCP discovery would leave the
-/// HTTP owner callable while making the same supported application journey
-/// undiscoverable to MCP clients.
-#[test]
-fn work_definitions_cover_the_canonical_operation_registry() {
-    let registry = tracedecay_contracts::work_executable_binding_registry().unwrap();
-    let work_definitions = get_tool_definitions()
-        .expect("tool definitions")
-        .into_iter()
-        .filter(|definition| definition.name.starts_with("tracedecay_work_"))
-        .collect::<Vec<_>>();
-
-    assert_eq!(
-        work_definitions.len(),
-        tracedecay_api::WorkOperation::ALL.len()
-    );
-    let canonical_reads = tracedecay_api::WorkOperation::ALL
-        .iter()
-        .filter(|operation| operation.is_read_only())
-        .count();
-    assert_eq!(
-        work_definitions
-            .iter()
-            .filter(
-                |definition| definition.annotations.as_ref().and_then(|annotations| {
-                    annotations
-                        .get("readOnlyHint")
-                        .and_then(serde_json::Value::as_bool)
-                }) == Some(true)
-            )
-            .count(),
-        canonical_reads,
-        "all and only canonical Work reads must carry readOnlyHint",
-    );
-    for operation in tracedecay_api::WorkOperation::ALL {
-        let tool_name = format!("tracedecay_work_{}", operation.operation_key());
-        let definition = work_definitions
-            .iter()
-            .find(|definition| definition.name == tool_name)
-            .unwrap_or_else(|| panic!("{tool_name} is missing from MCP discovery"));
-        assert_eq!(
-            definition
-                .annotations
-                .as_ref()
-                .and_then(|annotations| annotations.get("readOnlyHint"))
-                .and_then(serde_json::Value::as_bool),
-            Some(operation.is_read_only()),
-            "{tool_name} read-only annotation must match the canonical Work operation",
-        );
-        let operation_id = tracedecay_tool_catalog::OperationId::new(operation.operation_id())
-            .expect("canonical Work operation identity");
-        let binding = registry
-            .get(&operation_id)
-            .and_then(|availability| availability.binding())
-            .expect("canonical Work operation must be executable");
-        assert_eq!(
-            definition.input_schema,
-            crate::mcp_input_schema(binding.request_schema().body()),
-            "{tool_name} must expose the exact executable request schema",
-        );
     }
 }
 

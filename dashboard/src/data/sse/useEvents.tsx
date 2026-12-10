@@ -23,10 +23,6 @@ import {
   useProjectRegistry,
   projectRegistryPayload,
 } from '../query/projectRegistry.ts';
-import {
-  workProjectInvalidationKeys,
-  workScopeInvalidationKeys,
-} from '../query/work.ts';
 
 /**
  * Period of the render clock. The plan bounds SSE-driven work at "at most ten
@@ -210,7 +206,6 @@ export function targetedInvalidationKeys(
   let storage = false;
   let projects = false;
   const codeIndexProjects = new Set<string>();
-  const workProjects = new Set<string>();
   for (const event of batch.events) {
     if (!isRecord(event.payload)) continue;
     if (event.payload['family'] === 'storage_telemetry_invalidated') storage = true;
@@ -218,10 +213,6 @@ export function targetedInvalidationKeys(
     if (event.payload['family'] === 'code_index_activity') {
       const projectId = eventProjectId(event);
       if (projectId !== null) codeIndexProjects.add(projectId);
-    }
-    if (event.payload['family'] === 'task_activity') {
-      const projectId = eventProjectId(event);
-      if (projectId !== null) workProjects.add(projectId);
     }
   }
   const keys: string[][] = [];
@@ -236,12 +227,6 @@ export function targetedInvalidationKeys(
     keys.push(['code-index', 'freshness', `project:${projectId}`]);
     if (projectId === activeProjectId) {
       keys.push(['code-index', 'freshness', 'all']);
-    }
-  }
-  for (const projectId of workProjects) {
-    for (const key of workProjectInvalidationKeys(projectId)) keys.push([...key]);
-    if (projectId === activeProjectId) {
-      for (const key of workScopeInvalidationKeys('all')) keys.push([...key]);
     }
   }
   return keys;

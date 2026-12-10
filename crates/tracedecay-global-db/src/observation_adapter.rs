@@ -66,6 +66,13 @@ impl GlobalDbObservationStore {
         Self { database, runtime }
     }
 
+    async fn require_writable_retired_shape(
+        &self,
+        operation: &'static str,
+    ) -> ObservationStoreResult<()> {
+        require_no_retired_orchestration(&self.database, operation).await
+    }
+
     /// Records a terminal refusal, the marker in
     /// `observation_admission_refusals` AND the typed
     /// `observation_identity_collision` coverage advance, in ONE atomic
@@ -91,6 +98,8 @@ impl GlobalDbObservationStore {
         retained_digest: &PayloadDigestV1,
         actual_cursor: Option<&ObservationSourceCursorV1>,
     ) -> ObservationStoreResult<RefusalCoverageOutcome> {
+        self.require_writable_retired_shape("record refused admission terminal and coverage")
+            .await?;
         const OPERATION: &str = "record refused admission terminal and coverage";
         let candidate = write.observation();
         let identity = candidate.identity();
@@ -1367,6 +1376,8 @@ impl ObservationStore for GlobalDbObservationStore {
         if writes.is_empty() {
             return Ok(Vec::new());
         }
+        self.require_writable_retired_shape("persist observations")
+            .await?;
         let span = tracing::info_span!(
             target: "tracedecay::observation_admission_work",
             "observation.admission.batch",
@@ -1420,6 +1431,8 @@ impl ObservationStore for GlobalDbObservationStore {
         &self,
         advance: ObservationCursorAdvance,
     ) -> ObservationStoreResult<CursorAdvanceOutcome> {
+        self.require_writable_retired_shape("advance observation source cursor")
+            .await?;
         let runtime = &self.runtime;
         let actual_cursor = read_runtime_source_cursor(
             runtime,
@@ -2274,6 +2287,19 @@ async fn begin_observation_read_snapshot(
         })
 }
 
+/// Refuses a write while the store still holds retired orchestration tables.
+/// The check takes its reader like every other observation read, so a
+/// saturated reader pool reports backpressure, not a failed authority write.
+async fn require_no_retired_orchestration(
+    database: &Database,
+    operation: &'static str,
+) -> ObservationStoreResult<()> {
+    let snapshot = begin_observation_read_snapshot(database, operation).await?;
+    crate::schema_stages::require_no_retired_orchestration_tables(&snapshot)
+        .await
+        .map_err(|error| runtime_storage_error(operation, error))
+}
+
 fn rejected_submit_error(
     operation: &'static str,
     rejection: impl std::fmt::Display,
@@ -2329,6 +2355,9 @@ impl ObservationProjectionStore for GlobalDbObservationStore {
         &self,
         observation_id: &CanonicalObservationIdV1,
     ) -> ProjectionStoreResult<ProjectionPersistOutcome> {
+        require_no_retired_orchestration(&self.database, "project observation")
+            .await
+            .map_err(projection_runtime_error)?;
         crate::project_observation(&self.database, observation_id).await
     }
 
@@ -2336,6 +2365,9 @@ impl ObservationProjectionStore for GlobalDbObservationStore {
         &self,
         max: usize,
     ) -> ProjectionStoreResult<Option<tracedecay_store::ProjectionDrainBatch>> {
+        require_no_retired_orchestration(&self.database, "project queued observations")
+            .await
+            .map_err(projection_runtime_error)?;
         crate::project_queued_observations(&self.database, max)
             .await
             .map(Some)
@@ -2363,6 +2395,9 @@ impl ObservationProjectionStore for GlobalDbObservationStore {
         &self,
         frontier_sequence: u64,
     ) -> ProjectionStoreResult<ProjectionRebuildOutcome> {
+        require_no_retired_orchestration(&self.database, "rebuild observation projection")
+            .await
+            .map_err(projection_runtime_error)?;
         crate::rebuild_projection(&self.database, frontier_sequence).await
     }
 }

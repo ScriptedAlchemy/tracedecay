@@ -39,7 +39,7 @@ use tracedecay_contracts::{
     OperationBudgetUsage, OperationReceipt, OperationTermination, PageRequest, PageState,
     PolicyDecisionRef, PolicyEvaluatorCompositionV1, PreviewId, PreviewResult, ReconciliationState,
     RequestAdmission, RequestContext, RequestId, ResolvedScope, RetryDirective, SafeDiagnostic,
-    TemporalState, WorkEvidenceRetrievalPortV1, callable_code_operations,
+    TemporalState, callable_code_operations,
 };
 use tracedecay_domain::configuration::{
     CandidateDispositionV1, ConfigurationGrantId, ConfigurationGrantReceiptId,
@@ -52,7 +52,7 @@ use tracedecay_domain::{
     AccessPolicyDigest, ActorId, ComponentVersion, GitHeadStateV1, GitIndexPreviewId,
     GitIndexPreviewInputV1, GitIndexTransactionOperationV1, GitIndexTransactionReceiptV1,
     ManifestDigest, ProjectId, ScopeSetId, ScopeSetRevision, UserProfileId, UtcMicros,
-    WorkAuthority, canonical_sha256,
+    canonical_sha256,
 };
 use tracedecay_lsp::analyzer::broker::DiagnosticBroker;
 use tracedecay_lsp::analyzer::client::LspRefreshTimeouts;
@@ -156,9 +156,8 @@ pub(crate) use tracedecay_daemon_protocol::{
 pub(crate) use tracedecay_daemon_protocol::{
     DaemonFeedbackResult, DaemonGitEffectResult, DaemonGitPreviewResult, DaemonInvocationOperation,
     DaemonInvocationOutcome, DaemonInvocationPayload, DaemonInvocationProblem,
-    DaemonInvocationRequest, DaemonInvocationResponse, DaemonLspSessionAccess,
-    HandoffApplicationInvocationV1, HandoffApplicationOutcomeV1, LspSessionAccess,
-    LspSessionCredential, LspSessionId, WorkApplicationInvocationV1, WorkApplicationOutcomeV1,
+    DaemonInvocationRequest, DaemonInvocationResponse, DaemonLspSessionAccess, LspSessionAccess,
+    LspSessionCredential, LspSessionId,
 };
 use tracedecay_domain::errors::TraceDecayError;
 use tracedecay_hooks::{
@@ -168,14 +167,12 @@ use tracedecay_runtime_core::db::Database;
 
 // Structural split: production logic now lives in the child modules below;
 // this file remains the stable external path (`service::invocation::*`).
-mod administrative_effect;
 mod clock;
 mod configuration;
 mod dispatch;
 mod feedback;
 mod git;
 mod github_stack_signal;
-mod handoff;
 mod invocation_observability;
 mod lsp;
 mod lsp_delivery;
@@ -184,20 +181,16 @@ mod native_integration;
 mod observability_producer;
 mod observatory;
 mod primitive;
+mod problems;
 pub use primitive::callable_code_request_context;
 mod graph_tool;
-mod recovery_schedule;
 mod registrars;
 mod retained;
 mod source_edit;
 #[cfg(test)]
 mod tests;
 mod types;
-mod work;
-mod work_attempt_exec;
-mod work_blocked_interval_recovery;
-mod work_delivery;
-mod work_routing;
+use problems::*;
 
 pub use clock::now_millis;
 use configuration::*;
@@ -210,7 +203,6 @@ pub use graph_tool::{
     DaemonGraphToolOwnerRegistrationError, GraphToolFuture, GraphToolInvocationV1,
     ProjectGraphToolPortV1, RegisteredGraphToolOwnerV1,
 };
-use handoff::*;
 use invocation_observability::{
     emit_invocation_observation, feedback_observation_operation, invocation_observation_subject,
     invocation_problem_rejected_argument, is_observable_operation, observe_invocation_response,
@@ -228,9 +220,6 @@ use retained::*;
 use source_edit::{execute_source_edit, execute_source_edit_reconcile};
 use tracedecay_contracts::now_micros;
 use types::*;
-use work::*;
-pub use work_delivery::{DaemonWorkDeliveryDescriptorV1, settle_daemon_work_delivery};
-pub use work_routing::DaemonWorkProposalRoutingAuthorityV1;
 
 pub use feedback::{
     DaemonAdvisoryCycleInvocationFuture, DaemonAdvisoryCycleInvocationOwner,
@@ -269,8 +258,7 @@ pub use registrars::{
     DaemonConfigurationGrantAuthority, DaemonConfigurationRuntimeRegistrar,
     DaemonFeedbackRuntimeRegistrar, DaemonFeedbackRuntimeRegistrationError,
     DaemonLspOwnerRegistrar, DaemonRetainedRuntimeRegistrar,
-    DaemonSourceEditOwnerRegistrationError, DaemonWorkRuntimeRegistrar,
-    FeedbackCycleRuntimeBuilderV1,
+    DaemonSourceEditOwnerRegistrationError, FeedbackCycleRuntimeBuilderV1,
 };
 #[cfg(any(test, feature = "test-helpers"))]
 pub use types::{
@@ -280,13 +268,8 @@ pub use types::{
 pub use types::{
     ConfigurationRuntimeRefreshFuture, ConfigurationRuntimeRefreshPort,
     RegisteredCallableCodeRuntime, RegisteredConfigurationRuntime, RegisteredFeedbackRuntime,
-    RegisteredRetainedRuntime, RegisteredWorkRuntime, SwitchableFeedbackCycleRuntimeV1,
-    UnavailableFeedbackCycleRuntimeV1,
+    RegisteredRetainedRuntime, SwitchableFeedbackCycleRuntimeV1, UnavailableFeedbackCycleRuntimeV1,
 };
-#[cfg(any(test, feature = "test-helpers"))]
-pub use work::execute_work_application;
-#[cfg(any(test, feature = "test-helpers"))]
-pub use work_attempt_exec::WorkAttemptProcessRegistryV1;
 
 #[derive(Debug)]
 pub enum RegisteredRetainedRequestContextError {
@@ -320,13 +303,6 @@ pub struct DaemonConfigurationRuntimeRegistrationPauseV1 {
     pub allow_registration: tokio::sync::oneshot::Sender<()>,
     pub after_registration: tokio::sync::oneshot::Receiver<()>,
     pub allow_return: tokio::sync::oneshot::Sender<()>,
-}
-
-#[cfg(any(test, feature = "test-helpers"))]
-struct WorkRuntimeRefreshPauseV1 {
-    project_root: PathBuf,
-    candidate_captured: tokio::sync::oneshot::Sender<()>,
-    allow_refresh: tokio::sync::oneshot::Receiver<()>,
 }
 
 #[derive(Clone)]
@@ -370,10 +346,6 @@ pub struct DaemonInvocationService {
     operation_events: OperationEventAuthority,
     github_stack_coordinator:
         Arc<tracedecay_application::stack_coordinator::DaemonGitHubStackCoordinatorV1>,
-    #[cfg(any(test, feature = "test-helpers"))]
-    pub work_attempt_processes: Arc<work_attempt_exec::WorkAttemptProcessRegistryV1>,
-    #[cfg(not(any(test, feature = "test-helpers")))]
-    work_attempt_processes: Arc<work_attempt_exec::WorkAttemptProcessRegistryV1>,
     worktree_holder_admission:
         tracedecay_agent_hosts::native_integration::WorktreeHolderAdmissionFenceV1,
     session_holder_databases:
@@ -392,8 +364,6 @@ pub struct DaemonInvocationService {
     #[cfg(any(test, feature = "test-helpers"))]
     configuration_runtime_registration_pause:
         Arc<Mutex<Option<ConfigurationRuntimeRegistrationPauseV1>>>,
-    #[cfg(any(test, feature = "test-helpers"))]
-    work_runtime_refresh_pause: Arc<Mutex<Option<WorkRuntimeRefreshPauseV1>>>,
     /// Home of the daemon owner's user, where daemon-run automation deploys
     /// managed skills. `None` when the owning profile has no home.
     owner_home: Option<PathBuf>,
@@ -435,17 +405,12 @@ impl DaemonInvocationService {
                 tracedecay_application::stack_coordinator::DaemonGitHubStackCoordinatorV1::default(
                 ),
             ),
-            work_attempt_processes: Arc::new(
-                work_attempt_exec::WorkAttemptProcessRegistryV1::default(),
-            ),
             worktree_holder_admission:
                 tracedecay_agent_hosts::native_integration::daemon_worktree_holder_admission_fence(),
             session_holder_databases: Arc::new(Mutex::new(BTreeMap::new())),
             native_integration_status_broadcasts: Arc::new(Mutex::new(BTreeMap::new())),
             #[cfg(any(test, feature = "test-helpers"))]
             configuration_runtime_registration_pause: Arc::new(Mutex::new(None)),
-            #[cfg(any(test, feature = "test-helpers"))]
-            work_runtime_refresh_pause: Arc::new(Mutex::new(None)),
             owner_home: None,
         }
     }
@@ -516,40 +481,6 @@ impl DaemonInvocationService {
         project_root: &Path,
     ) -> Option<ConfigurationRuntimeRegistrationPauseV1> {
         let mut pause = self.configuration_runtime_registration_pause.lock().await;
-        if pause
-            .as_ref()
-            .is_some_and(|pause| pause.project_root == project_root)
-        {
-            pause.take()
-        } else {
-            None
-        }
-    }
-
-    #[cfg(any(test, feature = "test-helpers"))]
-    pub async fn pause_work_runtime_refresh(
-        &self,
-        project_root: PathBuf,
-    ) -> (
-        tokio::sync::oneshot::Receiver<()>,
-        tokio::sync::oneshot::Sender<()>,
-    ) {
-        let (candidate_captured, candidate_observed) = tokio::sync::oneshot::channel();
-        let (allow_refresh, refresh_allowed) = tokio::sync::oneshot::channel();
-        *self.work_runtime_refresh_pause.lock().await = Some(WorkRuntimeRefreshPauseV1 {
-            project_root,
-            candidate_captured,
-            allow_refresh: refresh_allowed,
-        });
-        (candidate_observed, allow_refresh)
-    }
-
-    #[cfg(any(test, feature = "test-helpers"))]
-    async fn take_work_runtime_refresh_pause(
-        &self,
-        project_root: &Path,
-    ) -> Option<WorkRuntimeRefreshPauseV1> {
-        let mut pause = self.work_runtime_refresh_pause.lock().await;
         if pause
             .as_ref()
             .is_some_and(|pause| pause.project_root == project_root)
@@ -662,7 +593,7 @@ impl DaemonInvocationService {
     }
 
     /// Installs every durable worktree-cleanup recovery fence before project
-    /// open publishes holder-capable Work and LSP runtimes.
+    /// open publishes holder-capable native-integration and LSP runtimes.
     #[tracing::instrument(
         name = "daemon.service.invocation.install_cleanup_fences",
         level = "trace",

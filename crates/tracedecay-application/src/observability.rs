@@ -9,21 +9,12 @@ mod emit;
 mod execution_emit;
 mod export;
 mod github_stack_emit;
-mod no_progress_emit;
 mod producer;
-mod product_view_emit;
 mod read;
 mod read_model;
 #[cfg(test)]
 mod read_model_tests;
 mod retrieval_emit;
-mod work_blocked_interval_emit;
-mod work_conflict_emit;
-mod work_duplicate_emit;
-mod work_operation_resource_emit;
-mod work_owner_observation_recovery;
-mod work_retry_leak_emit;
-mod workflow_emit;
 
 pub use cost_latency::{provider_latency_read_model, unavailable_provider_latency};
 pub use costs::{
@@ -42,24 +33,17 @@ pub use execution_emit::{
 };
 pub use export::RegisteredAggregateShareExporterV1;
 pub use github_stack_emit::{
-    GitHubStackCapabilityObservationResultV1, GitHubStackCapabilityObservationUnavailableV1,
     GitHubStackDriftObservationResultV1, GitHubStackDriftObservationUnavailableV1,
     GitHubStackDriftRestoreErrorV1, GitHubStackDriftRestoreReportV1,
     GitHubStackProbeOwnerMountErrorV1, GitHubStackProbeOwnerV1, MAX_STACK_DRIFT_RESTORE_PAGES,
-    STACK_DRIFT_RESTORE_PAGE_LIMIT, record_github_stack_capability, record_github_stack_drifts,
+    STACK_DRIFT_RESTORE_PAGE_LIMIT, record_github_stack_drifts,
     restore_github_stack_drift_intervals, stack_drift_observation_envelope,
     stack_drift_receipt_trace_id,
 };
-pub use no_progress_emit::{WorkNoProgressObservationV1, record_no_progress_observation};
 pub use producer::{
     BoundedObservabilityProducerV1, ObservabilityEmissionOutcomeV1,
     ObservabilityOwnerEmissionOutcomeV1, ObservabilityProducerDeadlinesV1,
     ObservabilityProducerIdentityV1, ObservabilityProducerSummaryV1,
-};
-pub use product_view_emit::{
-    record_automation_funnel_observation, record_reliance_decision,
-    record_remote_coverage_observation, record_task_intelligence_decision,
-    record_terminal_attempt_product_views,
 };
 pub use read::{observatory_read_model, observatory_unavailable_read_model};
 pub use retrieval_emit::{RetrievalEmissionSummaryV1, emit_retrieval_pipeline};
@@ -68,22 +52,6 @@ pub use tracedecay_global_db::{
     PendingDeliverySourceReceiptV1,
 };
 pub use tracedecay_session_memory::observability_store::RegisteredObservabilityPortV1;
-pub use work_blocked_interval_emit::{
-    record_work_blocked_interval_observation, work_blocked_interval_observation_envelope,
-};
-pub use work_conflict_emit::{
-    WorkConflictObservationResultV1, WorkConflictObservationUnavailableV1,
-    record_work_conflict_observation,
-};
-pub use work_duplicate_emit::record_work_duplicate_observation;
-pub use work_operation_resource_emit::record_work_operation_resource;
-pub use work_owner_observation_recovery::{
-    WorkOwnerObservationRecoverySummaryV1, WorkOwnerObservationRecoveryV1,
-};
-pub use work_retry_leak_emit::{
-    WorkOwnerObservationResultV1, record_work_leak_observation, record_work_retry_observation,
-};
-pub use workflow_emit::record_workflow_settlement;
 
 use tracedecay_contracts::{
     MetricCohortV1, MetricCoverageV1, MetricEvidenceClassV1, MetricProvenanceV1, MetricSourceV1,

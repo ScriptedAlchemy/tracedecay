@@ -11,4 +11,3 @@ mod catalog_composition_contract;
 mod git_intelligence_regression;
 mod host_bundle_acceptance;
 mod native_integration_surface_mount;
-mod work_views_route;

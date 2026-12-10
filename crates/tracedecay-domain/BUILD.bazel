@@ -124,18 +124,6 @@ filegroup(
 )
 
 filegroup(
-    name = "tests_domain_suite_work_product_contract",
-    srcs = glob(["tests/domain_suite/work_product_contract/**"]),
-    visibility = ["//visibility:public"],
-)
-
-filegroup(
-    name = "tests_domain_suite_work_product_contract_sources",
-    srcs = glob(["tests/domain_suite/work_product_contract/**/*.rs"]),
-    visibility = ["//visibility:public"],
-)
-
-filegroup(
     name = "tests_fixtures",
     srcs = glob(["tests/fixtures/**"]),
     visibility = ["//visibility:public"],

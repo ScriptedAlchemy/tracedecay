@@ -438,7 +438,6 @@ async fn linked_roots_alias_one_store_producer_until_the_last_alias_shuts_down()
                         surface: DeliverySurfaceFamilyV1::Lsp,
                         channel_ref: "lsp:linked-root-b".to_owned(),
                     },
-                    work_attempt: None,
                     eligible: 1,
                     valid_at: UtcMicros(20),
                     attempted_at: UtcMicros(21),

@@ -8,11 +8,9 @@ mod inspection;
 
 use inspection::{configuration_definition_digest, registered_store_is_empty};
 
-/// Version of the sealed complete topology value stored by this schema.
-pub const TOPOLOGY_POLICY_SCHEMA_VERSION: u16 = 1;
 pub const CONFIGURATION_FORMAT_REVISION: i64 = 1;
 const FINAL_CONFIGURATION_SCHEMA_DIGEST: &str =
-    "sha256:8ed9dff8077f0cd9a8c62588ef1fe1a7a1e9caed6a433a4fa0c4a57e65d63beb";
+    "sha256:e8d7069f436a2f2d8797c5abf1166670c8abba30363674746067ad5211229177";
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ConfigurationSchemaError {
@@ -75,47 +73,13 @@ CREATE TABLE IF NOT EXISTS configuration_entries (
         ON UPDATE RESTRICT ON DELETE RESTRICT
 );
 
-CREATE TABLE IF NOT EXISTS configuration_topology_policies (
+CREATE TABLE IF NOT EXISTS configuration_git_review_policies (
     revision_id TEXT PRIMARY KEY,
-    schema_version INTEGER NOT NULL CHECK (schema_version = 1),
-    topology_policy_digest TEXT NOT NULL,
-    placement_kind TEXT NOT NULL,
-    default_cross_merge_mode TEXT NOT NULL,
-    allow_cross_repository INTEGER NOT NULL CHECK (allow_cross_repository IN (0, 1)),
-    cleanliness_kind TEXT NOT NULL,
-    review_kind TEXT NOT NULL,
-    require_fresh_preflight INTEGER NOT NULL CHECK (require_fresh_preflight IN (0, 1)),
-    maximum_preflight_age_seconds INTEGER NOT NULL,
-    history_rewrite_kind TEXT NOT NULL CHECK (history_rewrite_kind = 'forbid_force_and_rebase'),
-    escalation_kind TEXT NOT NULL,
-    automatic_gc_kind TEXT NOT NULL,
-    notification_level TEXT NOT NULL,
+    allowed_topologies_json TEXT NOT NULL CHECK(json_valid(allowed_topologies_json)),
+    github_stacked_prs_kind TEXT NOT NULL CHECK(
+        github_stacked_prs_kind IN ('disabled', 'probe_private_preview')
+    ),
     sealed_policy_value BLOB NOT NULL,
-    FOREIGN KEY(revision_id) REFERENCES configuration_revisions(revision_id)
-        ON UPDATE RESTRICT ON DELETE RESTRICT
-);
-
-CREATE TABLE IF NOT EXISTS configuration_topology_roots (
-    revision_id TEXT NOT NULL,
-    root_ordinal INTEGER NOT NULL,
-    root_id TEXT NOT NULL,
-    locator_digest TEXT NOT NULL,
-    repository_scope_digest TEXT NOT NULL,
-    maximum_active_worktrees INTEGER NOT NULL,
-    PRIMARY KEY(revision_id, root_ordinal),
-    UNIQUE(revision_id, root_id),
-    FOREIGN KEY(revision_id) REFERENCES configuration_revisions(revision_id)
-        ON UPDATE RESTRICT ON DELETE RESTRICT
-);
-
-CREATE TABLE IF NOT EXISTS configuration_topology_protected_refs (
-    revision_id TEXT NOT NULL,
-    rule_ordinal INTEGER NOT NULL,
-    selector_kind TEXT NOT NULL,
-    selector_digest TEXT NOT NULL,
-    disposition TEXT NOT NULL,
-    PRIMARY KEY(revision_id, rule_ordinal),
-    UNIQUE(revision_id, selector_digest),
     FOREIGN KEY(revision_id) REFERENCES configuration_revisions(revision_id)
         ON UPDATE RESTRICT ON DELETE RESTRICT
 );
@@ -278,12 +242,6 @@ CREATE INDEX IF NOT EXISTS idx_configuration_revision_parent
     ON configuration_revisions(parent_revision_id);
 CREATE INDEX IF NOT EXISTS idx_configuration_entry_key
     ON configuration_entries(key);
-CREATE INDEX IF NOT EXISTS idx_configuration_topology_root_id
-    ON configuration_topology_roots(root_id);
-CREATE INDEX IF NOT EXISTS idx_configuration_topology_root_locator
-    ON configuration_topology_roots(locator_digest);
-CREATE INDEX IF NOT EXISTS idx_configuration_topology_protected_ref
-    ON configuration_topology_protected_refs(selector_digest);
 CREATE INDEX IF NOT EXISTS idx_configuration_audit_occurred_at
     ON configuration_audit_events(occurred_at, event_id);
 CREATE INDEX IF NOT EXISTS idx_configuration_component_activation_latest
@@ -307,24 +265,12 @@ BEGIN SELECT RAISE(ABORT, 'configuration format is immutable'); END;
 CREATE TRIGGER IF NOT EXISTS configuration_format_immutable_delete
 BEFORE DELETE ON configuration_format
 BEGIN SELECT RAISE(ABORT, 'configuration format is immutable'); END;
-CREATE TRIGGER IF NOT EXISTS configuration_topology_policy_immutable_update
-BEFORE UPDATE ON configuration_topology_policies
+CREATE TRIGGER IF NOT EXISTS configuration_git_review_policy_immutable_update
+BEFORE UPDATE ON configuration_git_review_policies
 BEGIN SELECT RAISE(ABORT, 'configuration topology policies are immutable'); END;
-CREATE TRIGGER IF NOT EXISTS configuration_topology_policy_immutable_delete
-BEFORE DELETE ON configuration_topology_policies
+CREATE TRIGGER IF NOT EXISTS configuration_git_review_policy_immutable_delete
+BEFORE DELETE ON configuration_git_review_policies
 BEGIN SELECT RAISE(ABORT, 'configuration topology policies are immutable'); END;
-CREATE TRIGGER IF NOT EXISTS configuration_topology_roots_immutable_update
-BEFORE UPDATE ON configuration_topology_roots
-BEGIN SELECT RAISE(ABORT, 'configuration topology roots are immutable'); END;
-CREATE TRIGGER IF NOT EXISTS configuration_topology_roots_immutable_delete
-BEFORE DELETE ON configuration_topology_roots
-BEGIN SELECT RAISE(ABORT, 'configuration topology roots are immutable'); END;
-CREATE TRIGGER IF NOT EXISTS configuration_topology_protected_refs_immutable_update
-BEFORE UPDATE ON configuration_topology_protected_refs
-BEGIN SELECT RAISE(ABORT, 'configuration topology protected refs are immutable'); END;
-CREATE TRIGGER IF NOT EXISTS configuration_topology_protected_refs_immutable_delete
-BEFORE DELETE ON configuration_topology_protected_refs
-BEGIN SELECT RAISE(ABORT, 'configuration topology protected refs are immutable'); END;
 CREATE TRIGGER IF NOT EXISTS configuration_source_bindings_immutable_update
 BEFORE UPDATE ON configuration_source_bindings
 BEGIN SELECT RAISE(ABORT, 'configuration source bindings are immutable'); END;
@@ -501,17 +447,10 @@ mod tests {
                      'actor.1', 'canonical_initialization', 1);
                  INSERT INTO configuration_entries VALUES
                     ('revision.1', 'analyzer.settings.v1', 'project', 'project.1', 1, '{}');
-                 INSERT INTO configuration_topology_policies VALUES
-                    ('revision.1', 1, 'sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc',
-                     'existing_worktree_only', 'disabled', 0, 'require_clean', 'independent_review',
-                     1, 300, 'forbid_force_and_rebase', 'reject', 'disabled', 'critical_only', X'00');
-                 INSERT INTO configuration_topology_roots VALUES
-                    ('revision.1', 0, 'root.1',
-                     'sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd',
-                     'sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', 1);
-                 INSERT INTO configuration_topology_protected_refs VALUES
-                    ('revision.1', 0, 'native_default_branch',
-                     'sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff', 'reject');
+                 INSERT INTO configuration_git_review_policies VALUES
+                    ('revision.1',
+                     '[\"no_review\",\"independent_review\",\"standard_pull_requests\"]',
+                     'disabled', X'00');
                  INSERT INTO configuration_source_bindings VALUES
                     ('revision.1', 'binding.1', 'cursor',
                      'sha256:1111111111111111111111111111111111111111111111111111111111111111',

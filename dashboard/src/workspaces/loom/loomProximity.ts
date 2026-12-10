@@ -7,11 +7,11 @@ import {
   proximityPage,
   useFeedbackProximity,
 } from '../../viz/proximity/index.ts';
-import type { WorkResult } from '../work/workApi.ts';
+import type { ApplicationResult } from '../../data/applicationApi.ts';
 
 export interface LoomProximityState {
   readonly encounters: readonly FeedbackProximityEncounterV1[];
-  readonly result: WorkResult<FeedbackProximityReadResultV1> | undefined;
+  readonly result: ApplicationResult<FeedbackProximityReadResultV1> | undefined;
   readonly selectedEncounterId: string | null;
   readonly selectEncounter: (encounterId: string | null) => void;
 }

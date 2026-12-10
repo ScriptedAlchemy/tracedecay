@@ -35,17 +35,6 @@ pub(crate) fn text_at(values: &[ExactSqlValue], index: usize) -> Result<&str, Ex
     }
 }
 
-pub(crate) fn optional_text_at(
-    values: &[ExactSqlValue],
-    index: usize,
-) -> Result<Option<&str>, ExactSqlColumnError> {
-    match values.get(index) {
-        Some(ExactSqlValue::Text(value)) => Ok(Some(value)),
-        Some(ExactSqlValue::Null) => Ok(None),
-        _ => Err(ExactSqlColumnError::new(index, "optional text")),
-    }
-}
-
 pub(crate) fn integer_at(
     values: &[ExactSqlValue],
     index: usize,
@@ -54,14 +43,6 @@ pub(crate) fn integer_at(
         Some(ExactSqlValue::Integer(value)) => Ok(*value),
         _ => Err(ExactSqlColumnError::new(index, "integer")),
     }
-}
-
-pub(crate) fn text_column(values: &[ExactSqlValue], index: usize) -> Option<&str> {
-    text_at(values, index).ok()
-}
-
-pub(crate) fn integer_column(values: &[ExactSqlValue], index: usize) -> Option<i64> {
-    integer_at(values, index).ok()
 }
 
 pub(crate) fn take_text(
@@ -96,11 +77,9 @@ mod tests {
             ExactSqlValue::Integer(7),
         ];
         assert_eq!(text_at(&present, 0), Ok("ok"));
-        assert_eq!(optional_text_at(&present, 0), Ok(Some("ok")));
         assert_eq!(integer_at(&present, 1), Ok(7));
 
         let null = [ExactSqlValue::Null];
-        assert_eq!(optional_text_at(&null, 0), Ok(None));
         assert_eq!(text_at(&null, 0), Err(ExactSqlColumnError::new(0, "text")));
         assert_eq!(
             integer_at(&null, 0),
@@ -109,10 +88,6 @@ mod tests {
 
         let wrong = [ExactSqlValue::Integer(1)];
         assert_eq!(text_at(&wrong, 0), Err(ExactSqlColumnError::new(0, "text")));
-        assert_eq!(
-            optional_text_at(&wrong, 0),
-            Err(ExactSqlColumnError::new(0, "optional text"))
-        );
         assert!(!text_at(&wrong, 0).expect_err("wrong type").missing(&wrong));
         assert!(text_at(&[], 0).expect_err("missing").missing(&[]));
     }

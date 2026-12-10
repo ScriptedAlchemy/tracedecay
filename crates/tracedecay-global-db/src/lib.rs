@@ -52,15 +52,7 @@ pub use git_topology_anchor::RegisteredGitTopologyAnchorAuthority;
 pub use managed_test_runs::{
     ManagedTestRunOutcomeV1, ManagedTestRunRecordV1, ManagedTestRunStartV1,
 };
-pub use observability_rollup::{
-    ObservabilityRollupCompactionCandidateV1, ObservabilityRollupCompactionReceiptV1,
-    ObservabilityRollupCompactionV1, ObservabilityRollupDirtyDayClaimV1,
-    ObservabilityRollupEmptyDayClaimOutcomeV1, ObservabilityRollupEmptyDayClaimV1,
-    ObservabilityRollupFragmentPageV1, ObservabilityRollupFragmentQueryV1,
-    ObservabilityRollupFragmentRecordV1, ObservabilityRollupFrontierV1,
-    ObservabilityRollupRebuildReceiptV1, ObservabilityRollupRebuildV1,
-    ObservabilityRollupRetentionReceiptV1, merge_coverage,
-};
+pub use observability_rollup::{ObservabilityRollupRetentionReceiptV1, merge_coverage};
 pub use observation_adapter::GlobalDbObservationStore;
 pub use observation_projection::{
     project_observation, project_queued_observations, rebuild_projection,
@@ -142,11 +134,10 @@ pub use project_registry::{
 };
 pub use registered::{
     DeliveryAttemptClaimV1, DeliverySourceReceiptReadV1, DurableDeliverySettlementReceiptV1,
-    MAX_PENDING_RECEIPTED_DELIVERIES_V1, MAX_WORK_ATTEMPT_DELIVERY_FANOUTS_V1,
-    PendingDeliverySourceReceiptV1, RegisteredGlobalDb, RegisteredGlobalDbLeaseV1,
-    RegisteredGlobalDbOwnerV1, RegisteredGlobalDbWeakLeaseIssuerV1,
+    MAX_PENDING_RECEIPTED_DELIVERIES_V1, PendingDeliverySourceReceiptV1, RegisteredGlobalDb,
+    RegisteredGlobalDbLeaseV1, RegisteredGlobalDbOwnerV1, RegisteredGlobalDbWeakLeaseIssuerV1,
     RegisteredGlobalDbWriteTransaction, RegisteredGlobalDbWriteTx,
-    RegisteredGlobalDbWriterConnection, WorkAttemptDeliveryCensusReadV1,
+    RegisteredGlobalDbWriterConnection,
 };
 pub use registered_analytics::ObservabilityRetentionReceiptV1;
 pub use registered_lcm_privacy::{LcmPrivacyRescanOutcomeV1, LcmPrivacyRescanReceiptV1};

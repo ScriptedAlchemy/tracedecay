@@ -5,9 +5,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
-use tracedecay_contracts::{
-    ApplicationContractError, EXECUTION_TOPOLOGY_EVENT_KINDS_V1, now_micros,
-};
+use tracedecay_contracts::{ApplicationContractError, now_micros};
 use tracedecay_domain::{
     CoverageStateV1, ObservabilityEnvelopeV1, ObservabilityPayloadV1,
     ObservabilityRetentionClassV1, ObservabilityTerminalResultV1, TelemetryDropObservedV1,
@@ -24,11 +22,9 @@ use tracedecay_runtime_core::native_runtime::{
 use tracedecay_session_memory::observability_store::record_observability_batch;
 
 mod outbox;
-mod rollup_rebuild;
 use outbox::{
     claim_and_settle_owner_run, mark_delivery_delayed, recover_pending, settle_claimed_durable,
 };
-use rollup_rebuild::{RollupAdvanceOutcome, run_one_rollup_maintenance};
 
 const PRODUCER_RUNNING: u8 = 0;
 const PRODUCER_STOPPING: u8 = 1;
@@ -38,9 +34,6 @@ const PRODUCER_JOINED: u8 = 4;
 const MAX_PRODUCER_CAPACITY: usize = 1_024;
 const OBSERVABILITY_WRITE_BATCH: usize = 32;
 const MAX_PRODUCER_DEADLINE: Duration = Duration::from_secs(60);
-const ROLLUP_BACKLOG_REBUILD_INTERVAL: Duration = Duration::from_secs(1);
-const ROLLUP_IDLE_RETRY_INTERVAL: Duration = Duration::from_secs(5 * 60);
-const TELEMETRY_DROP_EVENT_KIND: &str = "telemetry.drop.observed.v1";
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ObservabilityProducerIdentityV1 {
@@ -182,7 +175,6 @@ struct ProducerWorkerState {
 struct ProducerWorkerProgress {
     persisted: u64,
     first_error: Option<ApplicationContractError>,
-    rollup_frontier_initialized: bool,
 }
 
 /// Store-owner state shared by every policy-stamping frontend: the bounded
@@ -210,9 +202,7 @@ struct ObservabilityProducerCoreV1 {
     durable_emission_lock: Arc<AsyncMutex<()>>,
     deadlines: ObservabilityProducerDeadlinesV1,
     emission_lock: Mutex<()>,
-    /// Abort drops the worker at its next poll. A rollup compaction parked in
-    /// native `spawn_blocking` abandons only its wait: the pure retention
-    /// check finishes on the blocking pool and its result is discarded.
+    /// Abort drops the worker at its next poll.
     worker: Mutex<Option<NativeTask<()>>>,
 }
 
@@ -746,17 +736,7 @@ async fn run_worker(
     let mut progress = ProducerWorkerProgress {
         persisted: 0,
         first_error: None,
-        rollup_frontier_initialized: false,
     };
-    // Frontier write is idle-only: it happens inside the rollup arm of the
-    // biased select below, never as a concurrent future racing persist for
-    // the same 2s write deadline (live: exceeded persistence deadline). The
-    // first tick is due immediately so an idle producer still initializes
-    // the frontier and closes proved-quiet days promptly; a busy startup
-    // drains control and observations first because the select is biased.
-    // A native timer that cannot start disables only this pass's rollup arm.
-    let mut rollup_due = Instant::now();
-    let mut rollup_source_persisted = false;
     let command = loop {
         tokio::select! {
             biased;
@@ -774,8 +754,6 @@ async fn run_worker(
                     };
                     observations.push(observation);
                 }
-                let wakes_rollup = observations.iter().any(observation_dirties_rollup);
-                let persisted_before = progress.persisted;
                 record_queued_batch(
                     &db,
                     &state,
@@ -792,42 +770,6 @@ async fn run_worker(
                     state.deadlines.persistence,
                 )
                 .await;
-                rollup_source_persisted |= wakes_rollup && progress.persisted > persisted_before;
-                if should_wake_rollup_now(
-                    progress.rollup_frontier_initialized,
-                    rollup_source_persisted,
-                    data.is_empty(),
-                ) {
-                    // Only a newly durable topology/drop source can revoke a
-                    // prior deferral and wake the slow no-work cadence, and
-                    // only after frontier init so persist does not pay the
-                    // write-lock fight again.
-                    rollup_source_persisted = false;
-                    rollup_due = Instant::now();
-                }
-            }
-            Ok(()) = sleep_until(rollup_due) => {
-                // Advance one dirty day at a bounded idle cadence. Control and
-                // ordinary observations remain prioritized above maintenance.
-                // Control also preempts a pass in flight: each of its steps
-                // may wait a full persistence deadline, and shutdown owns its
-                // budget. A dropped step is a timed-out write that the
-                // terminal carrier or the writer fence settles. A rollup
-                // lease the dropped pass held is reclaimed by this producer's
-                // shutdown pass, which shares its claimant identity.
-                let maintenance = run_one_rollup_maintenance(
-                    &db,
-                    &identity,
-                    state.deadlines.persistence,
-                    &mut progress.rollup_frontier_initialized,
-                );
-                tokio::select! {
-                    biased;
-                    command = control.recv() => break command,
-                    outcome = maintenance => {
-                        rollup_due = Instant::now() + rollup_rebuild_delay(outcome);
-                    }
-                }
             }
         }
     };
@@ -1009,27 +951,6 @@ async fn record_batch(
     }
 }
 
-fn should_wake_rollup_now(
-    frontier_initialized: bool,
-    rollup_source_persisted: bool,
-    queue_empty: bool,
-) -> bool {
-    frontier_initialized && rollup_source_persisted && queue_empty
-}
-
-fn observation_dirties_rollup(observation: &QueuedObservation) -> bool {
-    !observation.carried_drops.is_empty()
-        || observation.envelope.event_kind == TELEMETRY_DROP_EVENT_KIND
-        || EXECUTION_TOPOLOGY_EVENT_KINDS_V1.contains(&observation.envelope.event_kind.as_str())
-}
-
-fn rollup_rebuild_delay(outcome: RollupAdvanceOutcome) -> Duration {
-    match outcome {
-        RollupAdvanceOutcome::Progressed => ROLLUP_BACKLOG_REBUILD_INTERVAL,
-        RollupAdvanceOutcome::None | RollupAdvanceOutcome::Deferred => ROLLUP_IDLE_RETRY_INTERVAL,
-    }
-}
-
 #[tracing::instrument(
     name = "usecases.observability.settle_worker",
     level = "trace",
@@ -1175,23 +1096,6 @@ async fn settle_worker(
         state
             .final_coverage_persisted
             .store(clean_shutdown_observed && writer_settled, Ordering::Release);
-        // The mandatory terminal precedes optional maintenance so its day
-        // can be rebuilt before shutdown. After a persistence failure the
-        // writer has already missed a deadline, and maintenance would spend
-        // the shutdown budget that the reply and the writer fence need; the
-        // durable dirty day waits for the next producer. A deferred
-        // maintenance operation may still own a timed-out database command
-        // and requires the fence.
-        if progress.first_error.is_none() {
-            let maintenance = run_one_rollup_maintenance(
-                db,
-                identity,
-                state.deadlines.persistence,
-                &mut progress.rollup_frontier_initialized,
-            )
-            .await;
-            writer_settled &= maintenance != RollupAdvanceOutcome::Deferred;
-        }
     }
     (state.total_dropped.load(Ordering::Acquire), writer_settled)
 }
@@ -1392,21 +1296,6 @@ fn telemetry_drop_envelope(
         process_boot_id: identity.process_boot_id.clone(),
         producer_sequence: last_missing,
         payload,
-    }
-}
-
-#[cfg(test)]
-mod cheaper_frontier_tests {
-    use super::should_wake_rollup_now;
-
-    #[test]
-    fn persist_wake_does_not_retry_uninitialized_frontier() {
-        assert!(
-            !should_wake_rollup_now(false, true, true),
-            "uninitialized frontier must wait for idle, not persist-wake"
-        );
-        assert!(should_wake_rollup_now(true, true, true));
-        assert!(!should_wake_rollup_now(true, true, false));
     }
 }
 

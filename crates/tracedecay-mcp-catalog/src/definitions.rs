@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
 use tracedecay_tool_catalog::{
-    ApplicationSurfaceOperation, CatalogValidationError, ExecutableBindingRegistryV1, OperationId,
+    ApplicationSurfaceOperation, CatalogValidationError, ExecutableBindingRegistryV1,
     ScopeDimension,
 };
 
@@ -27,8 +27,6 @@ mod handwritten;
 mod lcm;
 mod multi_root;
 mod session;
-mod work;
-mod workflow;
 
 use application::*;
 pub use application_schema::mcp_input_schema;
@@ -37,8 +35,6 @@ use application_schema::{
     project_input_schema,
 };
 use handwritten::{HANDWRITTEN_TOOLS, HandwrittenTool, ToolSchema};
-pub use work::work_tool_name;
-pub use workflow::workflow_tool_name;
 
 /// Build one handwritten row's definition with `input_schema` and no `_meta`.
 fn handwritten_definition(tool: &HandwrittenTool, input_schema: Value) -> ToolDefinition {
@@ -254,13 +250,6 @@ pub fn get_tool_definitions_ref() -> Result<&'static [ToolDefinition], McpCatalo
 
 #[tracing::instrument(name = "mcp.catalog.assemble", level = "trace", skip_all)]
 fn build_tool_definitions() -> Result<Vec<ToolDefinition>, McpCatalogError> {
-    // Work and Workflow own independent executable registries; assemble them
-    // concurrently while the application descriptor projection runs here.
-    let work_worker = spawn_definition_worker("tracedecay-catalog-work", work::work_definitions)?;
-    let workflow_worker = spawn_definition_worker(
-        "tracedecay-catalog-workflow",
-        workflow::workflow_definitions,
-    )?;
     let application_registry = tracedecay_contracts::mcp_executable_binding_registry()
         .map_err(|error| McpCatalogError::Initialization(error.to_string()))?;
     let mut definitions = HANDWRITTEN_TOOLS
@@ -273,18 +262,6 @@ fn build_tool_definitions() -> Result<Vec<ToolDefinition>, McpCatalogError> {
         })
         .collect::<Result<Vec<_>, McpCatalogError>>()?;
     definitions.extend(application_definitions()?);
-    let work = work_worker.join().map_err(|_| {
-        McpCatalogError::Initialization(
-            "work tool catalog worker terminated unexpectedly".to_owned(),
-        )
-    })??;
-    let workflow = workflow_worker.join().map_err(|_| {
-        McpCatalogError::Initialization(
-            "workflow tool catalog worker terminated unexpectedly".to_owned(),
-        )
-    })??;
-    definitions.extend(work);
-    definitions.extend(workflow);
     for definition in &mut definitions {
         project_input_schema(&mut definition.input_schema);
     }
@@ -315,65 +292,8 @@ fn mark_if_always_loaded(definition: &mut ToolDefinition) {
     }
 }
 
-pub(super) struct FamilyOperation {
-    pub operation_id: String,
-    pub name: String,
-    pub title: String,
-    pub description: String,
-}
-
-/// Project one executable registry into MCP tools. Callers own the transport
-/// prefix, title, and description; the registry owns the schema and effect.
-pub(super) fn project_executable_family(
-    registry: &ExecutableBindingRegistryV1,
-    operations: &[FamilyOperation],
-    incomplete: (&'static str, &'static str),
-    identity: (&'static str, &'static str),
-    missing: (&'static str, &'static str),
-) -> Result<Vec<ToolDefinition>, McpCatalogError> {
-    if registry.iter().count() != operations.len() {
-        return Err(catalog_invalid(incomplete.0, incomplete.1));
-    }
-    operations
-        .iter()
-        .map(|operation| {
-            let operation_id = OperationId::new(operation.operation_id.clone())
-                .map_err(|_| catalog_invalid(identity.0, identity.1))?;
-            let binding = registry
-                .get(&operation_id)
-                .and_then(|availability| availability.binding())
-                .ok_or_else(|| catalog_invalid(missing.0, missing.1))?;
-            Ok(ToolDefinition {
-                name: operation.name.clone(),
-                description: operation.description.clone(),
-                input_schema: binding.request_schema().body().clone(),
-                annotations: Some(json!({
-                    "readOnlyHint": binding.effect().is_read_only(),
-                    "title": operation.title,
-                })),
-                meta: None,
-            })
-        })
-        .collect()
-}
-
 fn catalog_invalid(field: &'static str, reason: &'static str) -> McpCatalogError {
     CatalogValidationError::InvalidValue { field, reason }.into()
-}
-
-fn spawn_definition_worker(
-    name: &'static str,
-    worker: impl FnOnce() -> Result<Vec<ToolDefinition>, McpCatalogError> + Send + 'static,
-) -> Result<std::thread::JoinHandle<Result<Vec<ToolDefinition>, McpCatalogError>>, McpCatalogError>
-{
-    std::thread::Builder::new()
-        .name(name.to_owned())
-        .spawn(worker)
-        .map_err(|error| {
-            McpCatalogError::Initialization(format!(
-                "failed to start {name} tool catalog worker: {error}"
-            ))
-        })
 }
 
 fn add_lcm_storage_scope_property(definitions: &mut [ToolDefinition]) {

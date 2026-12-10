@@ -43,7 +43,7 @@ use tracedecay_domain::{
 use tracedecay_sdk::client::{
     CancellationStatus, Client, ClientError, ConnectionMode, StreamOptions, StreamResume,
 };
-use tracedecay_sdk::operations::{TypedOperation, WorkflowGetDefinition, WorkflowListDefinitions};
+use tracedecay_sdk::operations::{ApplicationWorkflows, TypedOperation};
 use tracedecay_sdk::remote_client::{EnrolledRemoteClient, RemoteClientError};
 
 pub(super) const REMOTE_TLS_CERTIFICATE: &[u8] =
@@ -84,7 +84,7 @@ impl Drop for Daemon {
 
 #[test]
 #[ignore = "requires a prebuilt production tracedecay daemon"]
-fn installed_rust_client_requires_workflow_reads_and_exact_lifecycle_capability() {
+fn installed_rust_client_reads_session_workflow_history_and_exact_lifecycle_capability() {
     let scratch = TempDir::new().unwrap();
     let home = scratch.path().join("home");
     let profile = home.join(".tracedecay");
@@ -151,14 +151,30 @@ fn installed_rust_client_requires_workflow_reads_and_exact_lifecycle_capability(
         )
         .build()
         .unwrap();
-    assert_workflow_get_definition_route_conceals_missing_definition(&client);
     let request =
-        serde_json::from_value::<<WorkflowListDefinitions as TypedOperation>::Request>(json!({}))
+        serde_json::from_value::<<ApplicationWorkflows as TypedOperation>::Request>(json!({}))
             .unwrap();
     let request_id = client
-        .execute::<WorkflowListDefinitions>(&request)
-        .unwrap_or_else(|error| panic!("WorkflowListDefinitions must succeed: {error}"))
+        .execute::<ApplicationWorkflows>(&request)
+        .expect("session workflow history must be readable")
         .request_id;
+    let http = reqwest::blocking::Client::new();
+    for operation in ["work/create", "workflow/start-run"] {
+        let response = http
+            .post(format!(
+                "{endpoint}/projects/{project_id}/application/{operation}"
+            ))
+            .bearer_auth(token)
+            .header(reqwest::header::ORIGIN, &endpoint)
+            .json(&json!({}))
+            .send()
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND);
+        assert!(
+            response.bytes().unwrap().is_empty(),
+            "{operation} must be unmounted, not a concealed application refusal"
+        );
+    }
     match client.stream_operation(&request_id, StreamOptions::default()) {
         Ok(mut initial) => {
             let open = initial.next().unwrap().unwrap();
@@ -301,10 +317,10 @@ fn enrolled_remote_client_rejects_an_untrusted_private_authority_and_isolates_en
         .build()
         .unwrap();
     let list_request =
-        serde_json::from_value::<<WorkflowListDefinitions as TypedOperation>::Request>(json!({}))
+        serde_json::from_value::<<ApplicationWorkflows as TypedOperation>::Request>(json!({}))
             .unwrap();
     local_client
-        .execute::<WorkflowListDefinitions>(&list_request)
+        .execute::<ApplicationWorkflows>(&list_request)
         .expect("the exact local project route must be mounted and admitted");
 
     let grant_credential = *b"0123456789abcdef0123456789abcdef";
@@ -428,7 +444,7 @@ fn enrolled_remote_client_rejects_an_untrusted_private_authority_and_isolates_en
         first_remote,
         REMOTE_TLS_ROOT_CERTIFICATE,
         &format!(
-            "POST /projects/{project_id}/application/workflow/list-definitions HTTP/1.1\r\nHost: {first_remote}\r\nAuthorization: Bearer {local_token}\r\nOrigin: {local_base}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+            "POST /projects/{project_id}/application/retained/workflows HTTP/1.1\r\nHost: {first_remote}\r\nAuthorization: Bearer {local_token}\r\nOrigin: {local_base}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
         ),
     );
     assert!(
@@ -658,11 +674,9 @@ fn enrolled_node_fails_over_after_the_operator_publishes_the_first_writer() {
     Client::builder(ConnectionMode::local(&local_base, project_id, local_token))
         .build()
         .unwrap()
-        .execute::<WorkflowListDefinitions>(
-            &serde_json::from_value::<<WorkflowListDefinitions as TypedOperation>::Request>(json!(
-                {}
-            ))
-            .unwrap(),
+        .execute::<ApplicationWorkflows>(
+            &serde_json::from_value::<<ApplicationWorkflows as TypedOperation>::Request>(json!({}))
+                .unwrap(),
         )
         .expect("the daemon serves the project before its writer is published");
 
@@ -1422,38 +1436,6 @@ fn tls_http11_request(endpoint: SocketAddr, certificate_pem: &[u8], request: &st
     stream.read_to_string(&mut response).unwrap();
     assert_eq!(stream.conn.alpn_protocol(), Some(b"http/1.1".as_slice()));
     response
-}
-
-fn assert_workflow_get_definition_route_conceals_missing_definition(client: &Client) {
-    let request =
-        serde_json::from_value::<<WorkflowGetDefinition as TypedOperation>::Request>(json!({
-            "definition_id": "workflow.sdk.missing",
-            "definition_version": 1
-        }))
-        .expect("canonical missing-definition get request");
-    let error = client
-        .execute::<WorkflowGetDefinition>(&request)
-        .expect_err("a nonexistent workflow definition must not resolve");
-    let ClientError::Problem(problem) = error else {
-        panic!("mounted get-definition route must return a typed Workflow problem: {error}");
-    };
-
-    assert_eq!(problem.status, 404, "{problem:?}");
-    assert_eq!(problem.kind, "not_found_or_not_authorized");
-    assert_eq!(problem.code, "not_found_or_not_authorized");
-    assert_eq!(problem.retry, "never");
-    // Concealment doctrine: a not-found/not-authorized problem must NOT
-    // confirm the probed route exists, so the envelope omits binding_id
-    // (pinned by concealed_http_problem_omits_binding in tracedecay-api).
-    assert_eq!(problem.envelope["binding_id"], serde_json::Value::Null);
-    assert_eq!(
-        problem.envelope["contract"]["schema_id"],
-        json!(WorkflowGetDefinition::RESULT_SCHEMA_ID)
-    );
-    assert_eq!(
-        problem.envelope["contract"]["schema_revision"],
-        json!(WorkflowGetDefinition::RESULT_SCHEMA_REVISION)
-    );
 }
 
 use crate::isolated_profile::apply_isolated_profile_env as isolated;

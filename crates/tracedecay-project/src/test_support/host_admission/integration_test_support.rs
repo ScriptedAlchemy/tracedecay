@@ -117,14 +117,6 @@ impl HostAdmissionTestRuntimeV1 {
             })
     }
 
-    /// Bind the registered workflow/handoff authority for the mounted project.
-    #[doc(hidden)]
-    pub async fn project_workflow_storage_for_test(
-        &self,
-    ) -> Result<tracedecay_rusqlite_runtime::workflow::WorkflowSqliteAuthority> {
-        self.project_database_for_test()?.workflow_storage().await
-    }
-
     #[doc(hidden)]
     pub async fn run_git_backfill_for_test(
         &self,

@@ -72,6 +72,22 @@ describe('the mounted Observatory accounting surface', () => {
     expect(suppressed?.textContent).not.toContain('4 records observed');
   });
 
+  it('shows retained Git and delivery observations without retired Work producers', async () => {
+    renderObservatory('adoption');
+    const ledger = await screen.findByLabelText('canonical family coverage record counts');
+    await waitFor(() => {
+      const drift = ledger.querySelector('[data-family="git.stack_drift.observed.v1"]');
+      expect(drift).not.toBeNull();
+      expect(drift?.textContent).toContain('12');
+      expect(drift?.getAttribute('data-family-state')).toBe('ready');
+    });
+    expect(ledger.querySelector('[data-family="git.integration.transition.observed.v1"]')?.getAttribute('data-family-state')).toBe('partial');
+    expect(ledger.querySelector('[data-family="work.delivery_fanout.observed.v1"]')).not.toBeNull();
+    expect(ledger.textContent).not.toContain('execution topology');
+    expect(ledger.textContent).not.toContain('conflict prediction');
+    expect(ledger.textContent).not.toContain('work rerun');
+  });
+
   it('keeps a capped retrieval family distinct from a silent one', async () => {
     renderObservatory('retrieval');
 
@@ -147,14 +163,17 @@ function unknownCoverage() {
 function diagnosticsModel() {
   return {
     available: true,
-    by_event_kind: [{ event_kind: 'adoption.eligibility_observed.v1', count: 4 }],
+    by_event_kind: [
+      { event_kind: 'adoption.eligibility_observed.v1', count: 4 },
+      { event_kind: 'git.stack_drift.observed.v1', count: 12 },
+    ],
     by_hook: [],
     by_mcp_tool: [],
     by_outcome: [],
     by_prompt_category: [],
     by_tool: [],
     by_tool_category: [],
-    event_count: 4,
+    event_count: 16,
     events_per_hour: null,
     hint_efficacy: {
       available: false,
@@ -168,7 +187,7 @@ function diagnosticsModel() {
     hook_window: {
       newest_ts_unix_ms: null,
       oldest_ts_unix_ms: null,
-      rows_included: 4,
+      rows_included: 16,
       rows_scanned: 10_000,
       total_rows_known: false,
       truncated: true,

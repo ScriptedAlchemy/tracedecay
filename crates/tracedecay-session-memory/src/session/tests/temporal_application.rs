@@ -1,7 +1,7 @@
 //! Application admission and outcome ownership over the registered session
 //! store. Every retrieval runs the production execution against a real
-//! registered shard; request digests are read from the production admission
-//! step both `retrieve` and `execute_task_session` run before execution.
+//! registered shard; request digests are read from the shared production
+//! admission step `retrieve` runs before execution.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};

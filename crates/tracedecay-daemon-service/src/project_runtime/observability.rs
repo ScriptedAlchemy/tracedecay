@@ -6,23 +6,22 @@ use tokio::sync::Notify;
 use tokio_util::task::TaskTracker;
 use tracedecay_application::observability::{
     BoundedDeliverySettlementRecorderV1, BoundedObservabilityProducerV1,
-    DeliverySettlementAuthorityV1, ObservabilityProducerIdentityV1, WorkOwnerObservationRecoveryV1,
+    DeliverySettlementAuthorityV1, ObservabilityProducerIdentityV1,
 };
 use tracedecay_contracts::ApplicationContractError;
 use tracedecay_runtime_core::native_runtime;
 
 /// The live observability owners for one registered project-session store.
 ///
-/// The producer, the delivery settlement recorder, and Work owner-observation
-/// recovery all drain and settle against the registered store itself, so
-/// exactly one of each runs per registered store authority no matter how many
-/// project roots (linked worktrees) mount observability for that store.
+/// The producer and the delivery settlement recorder drain and settle against
+/// the registered store itself, so exactly one of each runs per registered
+/// store authority no matter how many project roots (linked worktrees) mount
+/// observability for that store.
 struct StoreObservabilityCoreV1 {
     database: tracedecay_global_db::RegisteredGlobalDbLeaseV1,
     producer: Arc<BoundedObservabilityProducerV1>,
     delivery_settlement_authority: Arc<DeliverySettlementAuthorityV1>,
     delivery_settlements: Arc<BoundedDeliverySettlementRecorderV1>,
-    work_observations: Arc<WorkOwnerObservationRecoveryV1>,
 }
 
 impl StoreObservabilityCoreV1 {
@@ -31,9 +30,6 @@ impl StoreObservabilityCoreV1 {
         producer: BoundedObservabilityProducerV1,
         delivery_capacity: usize,
     ) -> Result<Self, &'static str> {
-        let work_storage = database
-            .work_storage()
-            .map_err(|_| "work_owner_observation_storage_unavailable")?;
         let producer = Arc::new(producer);
         let delivery_settlement_authority = Arc::new(DeliverySettlementAuthorityV1::new(
             database.clone(),
@@ -44,16 +40,11 @@ impl StoreObservabilityCoreV1 {
             Arc::clone(&delivery_settlement_authority),
             delivery_capacity,
         )?);
-        let work_observations = Arc::new(WorkOwnerObservationRecoveryV1::start(
-            work_storage,
-            Arc::clone(&producer),
-        )?);
         Ok(Self {
             database,
             producer,
             delivery_settlement_authority,
             delivery_settlements,
-            work_observations,
         })
     }
 
@@ -65,38 +56,25 @@ impl StoreObservabilityCoreV1 {
         StoreObservabilityCompletionV1,
     ) {
         let mut first_error = None;
-        let work_observations = match deadline {
-            Some(deadline) => self.work_observations.shutdown_until(deadline).await,
-            None => self.work_observations.shutdown().await,
-        };
-        if let Err(error) = work_observations {
-            tracing::warn!(%error, "registered Work owner-observation recovery was incomplete");
-            first_error = Some(error);
-        }
         let delivery_settlements = match deadline {
             Some(deadline) => self.delivery_settlements.shutdown_until(deadline).await,
             None => self.delivery_settlements.shutdown().await,
         };
         if let Err(error) = delivery_settlements {
             tracing::warn!(%error, "registered delivery settlement drain was incomplete");
-            if first_error.is_none() {
-                first_error = Some(error);
-            }
+            first_error = Some(error);
         }
-        let ancillary_joined = first_error.is_none();
         let producer_shutdown = match deadline {
             Some(deadline) => self.producer.shutdown_until(deadline).await,
             None => self.producer.shutdown().await,
         };
         if let Err(error) = producer_shutdown {
             tracing::warn!(%error, "registered observability producer shutdown was incomplete");
-            if first_error.is_none() {
-                first_error = Some(error);
-            }
+            first_error = Some(error);
         }
         (
             first_error.map_or(Ok(()), Err),
-            if !ancillary_joined || !self.producer.shutdown_joined() {
+            if !self.producer.shutdown_joined() {
                 StoreObservabilityCompletionV1::Failed
             } else if self.producer.shutdown_settled() {
                 StoreObservabilityCompletionV1::Settled

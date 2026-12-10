@@ -7,4 +7,3 @@
 
 mod curation_apply;
 mod routing_admission;
-mod work_planner;

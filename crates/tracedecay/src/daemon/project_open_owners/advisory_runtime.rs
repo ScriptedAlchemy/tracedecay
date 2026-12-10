@@ -2092,7 +2092,7 @@ pub(in crate::daemon) async fn register_project_open_dependent_owners(
     // code graph. Like Delivery, it must be available before a sealed
     // generation mounts the full advisory cycle, otherwise HTTP
     // `/api/feedback/proximity` answers `feedback.proximity.unavailable`
-    // while Work/application are already serving.
+    // while the application surface is already serving.
     register_project_proximity_read_authority(invocation, project_root, &state, mount_state)
         .await?;
     let indexed_generation =
@@ -3203,27 +3203,21 @@ async fn resolve_github_stack_observability(
             "GitHub stack observability lane is not mounted"
         );
     };
-    let topology_policy =
-        match tracedecay_configuration::config::topology::resolved_work_topology_policy(
+    let review_policy =
+        match tracedecay_configuration::config::git_review::resolved_git_review_policy(
             &state.scout_configuration.snapshot,
         ) {
             Ok(policy) => policy.clone(),
             Err(error) => {
-                unavailable("work_topology_policy", format!("{error:?}"));
+                unavailable("git_review_policy", format!("{error:?}"));
                 return None;
             }
         };
-    // Mirrors the native-integration mount condition at project open: the
-    // standard pull-request fallback exists exactly when this project is an
-    // admitted Git worktree (project open fails earlier otherwise).
-    let native_git_fallback_mounted =
-        tracedecay_runtime_core::worktree::git_worktree_root(project_root).is_some();
     let probe_owner = match tracedecay_application::observability::GitHubStackProbeOwnerV1::mount(
         state.scope.clone(),
-        topology_policy,
+        review_policy,
         github_owner,
         github_repository,
-        native_git_fallback_mounted,
     ) {
         Ok(probe_owner) => probe_owner,
         Err(error) => {
