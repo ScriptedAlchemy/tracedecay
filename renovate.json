@@ -14,6 +14,14 @@
       "datasourceTemplate": "npm"
     },
     {
+      "description": "Bazel's Node toolchain pin tracks the release workflows' setup-node pin; the shared branch name keeps both bumps in one PR",
+      "customType": "regex",
+      "managerFilePatterns": ["/^MODULE\\.bazel$/"],
+      "matchStrings": ["node\\.toolchain\\(node_version = \"(?<currentValue>[^\"]+)\"\\)"],
+      "depNameTemplate": "node",
+      "datasourceTemplate": "node-version"
+    },
+    {
       "description": "Workflow env pins annotated with a `# renovate:` comment on the line above",
       "customType": "regex",
       "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.ya?ml$/"],
