@@ -25,13 +25,14 @@ try {
           format: 'cjs',
           syntax: ['node 20'],
           bundle: true,
-          autoExternal: false,
           source: {
             entry: { extension: join(extensionRoot, 'src', 'extension.ts') },
           },
           output: {
             target: 'node',
+            autoExternal: false,
             distPath: { root: outDir },
+            cleanDistPath: false,
             filename: { js: '[name].js' },
             externals: { vscode: 'commonjs vscode' },
             minify: false,

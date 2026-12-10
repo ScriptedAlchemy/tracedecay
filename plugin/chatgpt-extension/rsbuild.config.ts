@@ -16,7 +16,7 @@ export default defineConfig({
     sourceMap: { js: false, css: false },
     legalComments: "none",
   },
-  performance: { chunkSplit: { strategy: "all-in-one" } },
+  splitChunks: false,
   tools: {
     htmlPlugin: { minify: false },
     rspack: { output: { asyncChunks: false } },
