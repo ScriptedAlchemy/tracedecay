@@ -153,9 +153,15 @@ fn source_access(
     }
 }
 
-fn cycle_request(observed_at: UtcMicros) -> FeedbackCycleExecutionRequest {
+/// The one saved document a fixture cycle evaluates. Its file name also
+/// names the cycle, so two documents' cycles are distinct publications at
+/// the same head commit.
+const FIXTURE_FILE: &str = "src/lib.rs";
+const OTHER_FILE: &str = "src/other.rs";
+
+fn cycle_request(observed_at: UtcMicros, file: &str) -> FeedbackCycleExecutionRequest {
     let request = FeedbackCycleRequestV1::new(
-        FeedbackCycleId::new("cycle.advisory-host-delivery").expect("cycle"),
+        FeedbackCycleId::new(format!("cycle.advisory-host-delivery.{file}")).expect("cycle"),
         feedback_scope(),
         FeedbackContentIdentityV1::SavedContent {
             generation_digest: digest('1'),
@@ -170,7 +176,7 @@ fn cycle_request(observed_at: UtcMicros) -> FeedbackCycleExecutionRequest {
     let input = tracedecay_domain::feedback::FeedbackEvaluationInputV1 {
         request,
         target: FeedbackTargetV1 {
-            file: FileOccurrenceId::new("src/lib.rs").expect("file"),
+            file: FileOccurrenceId::new(file).expect("file"),
             span: Some(SourceSpan {
                 start_byte: 0,
                 end_byte: 2,
@@ -413,6 +419,8 @@ struct ConsumeFixture {
     registration: AdvisoryHostDeliveryRegistrationV1,
     queue: Arc<AdvisoryHookNoticeQueueV1>,
     completed: AdvisoryCycleOutcome,
+    runtime: Arc<FeedbackRuntime>,
+    context: RequestContext,
     _root: tempfile::TempDir,
     _response_handles: tracedecay_global_db::tests::harness::RegisteredGlobalDbHarness,
 }
@@ -445,7 +453,97 @@ async fn consume_fixture() -> ConsumeFixture {
         .expect("feedback runtime"),
     );
 
-    let request = cycle_request(observed_at);
+    let completed = record_cycle(
+        &runtime,
+        &context,
+        FIXTURE_FILE,
+        1,
+        FeedbackBaselineStateV1::Complete,
+    )
+    .await;
+
+    let queue = AdvisoryHookNoticeQueueV1::new(feedback_scope());
+    let registration = AdvisoryHostDeliveryRegistrationV1 {
+        scope,
+        feedback_owner: runtime.owner(),
+        publication_store: runtime.publication_store(),
+        lsp_session_factory: lsp_session_factory(),
+        hook_delivery_port: new_advisory_hook_delivery_port(feedback_scope(), queue.sink()),
+        source_observations: runtime.source_observation_port(),
+    };
+    ConsumeFixture {
+        registration,
+        queue,
+        completed,
+        runtime,
+        context,
+        _root: root,
+        _response_handles: response_handles_1,
+    }
+}
+
+/// One saved compiler diagnostic at the fixture target's span.
+fn saved_diagnostic(
+    input: &tracedecay_domain::feedback::FeedbackEvaluationInputV1,
+    provider: &DiagnosticProviderIdentity,
+    ordinal: usize,
+) -> FeedbackDiagnosticV1 {
+    let FeedbackContentIdentityV1::SavedContent { file_digest, .. } = &input.request.content else {
+        panic!("saved edit fixture must use durable content");
+    };
+    let mut diagnostic = tracedecay_domain::GenerationDiagnosticV1 {
+        diagnostic_anchor: RetrievalAnchorId::new(format!(
+            "anchor.diagnostic.advisory-host-delivery.{}.{ordinal}",
+            input.target.file.as_str()
+        ))
+        .expect("diagnostic anchor"),
+        generation_id: input
+            .target
+            .generation_id
+            .clone()
+            .expect("saved generation"),
+        repository: input.request.scope.repository_id.clone(),
+        worktree: Some(input.request.scope.worktree_id.clone()),
+        reference: Some(RefId::new(input.request.scope.branch_ref.clone()).expect("reference")),
+        source_revision: Some(input.request.scope.head_commit_id.clone()),
+        file_occurrence_id: input.target.file.clone(),
+        content_digest: ContentDigest::new(file_digest.as_str().to_owned()).expect("content"),
+        span: input.target.span.expect("fixture target span"),
+        symbol_occurrence_id: None,
+        code: format!("TS230{ordinal}"),
+        severity: tracedecay_domain::DiagnosticSeverityV1::Error,
+        message: "Cannot find module".to_owned(),
+        message_digest: digest('0'),
+        provenance: tracedecay_domain::DiagnosticProvenanceV1 {
+            producer_kind: tracedecay_domain::DiagnosticProducerKindV1::UpstreamCompiler,
+            producer: provider.producer.provider.clone(),
+            analyzer_revision: provider.producer.analyzer_revision.clone(),
+            configuration_revision: provider.configuration.revision.clone(),
+            sanitization_receipt: None,
+        },
+        evidence_class: tracedecay_domain::DiagnosticEvidenceClassV1::ProducerReported,
+        collected_at: UtcMicros(1),
+        state: tracedecay_domain::DiagnosticRecordStateV1::Current,
+    };
+    diagnostic.message_digest = diagnostic
+        .compute_message_digest()
+        .expect("diagnostic message digest");
+    FeedbackDiagnosticV1::Saved(Box::new(diagnostic))
+}
+
+/// Runs the real feedback cycle service for one saved document with
+/// `diagnostics` compiler errors and records its publication in `runtime`'s
+/// shared store.
+async fn record_cycle(
+    runtime: &Arc<FeedbackRuntime>,
+    context: &RequestContext,
+    file: &str,
+    diagnostics: usize,
+    baseline_state: FeedbackBaselineStateV1,
+) -> AdvisoryCycleOutcome {
+    let observed_at = now_micros();
+    let operation = operation();
+    let request = cycle_request(observed_at, file);
     let provider = request.providers.first().expect("saved provider").clone();
     let horizon = baseline_horizon();
     let FeedbackContentIdentityV1::SavedContent {
@@ -470,7 +568,7 @@ async fn consume_fixture() -> ConsumeFixture {
             horizon: horizon.clone(),
         },
         diagnostic_anchors: Vec::new(),
-        state: FeedbackBaselineStateV1::Complete,
+        state: baseline_state,
     };
     let impact = FeedbackImpactV1 {
         target: request.input.target.clone(),
@@ -488,9 +586,13 @@ async fn consume_fixture() -> ConsumeFixture {
         SavedDiagnostics {
             results: vec![
                 DiagnosticProviderResult::new(
-                    provider,
+                    provider.clone(),
                     DiagnosticProviderState::SupportedComplete,
-                    Some(Vec::new()),
+                    Some(
+                        (0..diagnostics)
+                            .map(|ordinal| saved_diagnostic(&request.input, &provider, ordinal))
+                            .collect(),
+                    ),
                 )
                 .expect("complete saved diagnostic provider"),
             ],
@@ -517,16 +619,16 @@ async fn consume_fixture() -> ConsumeFixture {
     };
     let observation_input = request.input.clone();
     let execution = service
-        .execute_with_advisory(&context, request, advisory)
+        .execute_with_advisory(context, request, advisory)
         .await
         .expect("one canonical feedback cycle");
     assert!(
         execution.publication.is_some(),
         "a durable saved-content cycle must record its shared-store publication"
     );
-    let completed = AdvisoryCycleOutcome::Completed {
+    AdvisoryCycleOutcome::Completed {
         cycle: crate::feedback::cycle_runtime::compose_canonical_result(
-            &runtime,
+            runtime,
             execution,
             FeedbackDurabilityV1::Durable,
         )
@@ -534,23 +636,6 @@ async fn consume_fixture() -> ConsumeFixture {
         .expect("canonical feedback result"),
         contributions: AdvisoryContributionsV1::absent(),
         observation_input,
-    };
-
-    let queue = AdvisoryHookNoticeQueueV1::new(feedback_scope());
-    let registration = AdvisoryHostDeliveryRegistrationV1 {
-        scope,
-        feedback_owner: runtime.owner(),
-        publication_store: runtime.publication_store(),
-        lsp_session_factory: lsp_session_factory(),
-        hook_delivery_port: new_advisory_hook_delivery_port(feedback_scope(), queue.sink()),
-        source_observations: runtime.source_observation_port(),
-    };
-    ConsumeFixture {
-        registration,
-        queue,
-        completed,
-        _root: root,
-        _response_handles: response_handles_1,
     }
 }
 
@@ -569,7 +654,7 @@ async fn completed_publication_is_consumed_into_exactly_one_hook_notice() {
         .read_handles
         .as_ref()
         .expect("published cycle read handles");
-    assert!(cycle.finding_handles.is_empty());
+    assert_eq!(cycle.finding_handles.len(), 1);
     let observed_at = now_micros();
     let diagnostics = fixture
         .registration
@@ -779,4 +864,150 @@ async fn hook_notice_names_the_tool_and_handle_that_list_its_findings() {
     };
     let listed = evidence.payload.expect("feedback list payload");
     assert_eq!(listed.findings.len() as u64, notice.returned_findings);
+}
+
+/// Another document's findings at the same head belong to that document's
+/// own notice. The handle in this notice lists exactly the findings it
+/// counts, so an agent never reads more, or fewer, than it was told.
+#[tokio::test(flavor = "multi_thread")]
+async fn hook_notice_handle_lists_only_the_announced_document() {
+    let fixture = consume_fixture().await;
+    let other = record_cycle(
+        &fixture.runtime,
+        &fixture.context,
+        OTHER_FILE,
+        2,
+        FeedbackBaselineStateV1::Complete,
+    )
+    .await;
+    assert_eq!(
+        other
+            .publication()
+            .expect("other publication")
+            .result
+            .returned_findings,
+        2
+    );
+    fixture
+        .registration
+        .consume_completed_publication(HostKindV1::ClaudeCode, &fixture.completed, rollback())
+        .expect("consume the recorded publication");
+    let notice = fixture
+        .queue
+        .peek(now_micros())
+        .expect("one pending hook notice");
+    assert_eq!(notice.returned_findings, 1);
+
+    let listed = fixture
+        .registration
+        .feedback_owner
+        .invoke(
+            crate::feedback::owner::FeedbackReadOperationV1::List,
+            &notice.lookup.request_handle,
+            now_micros(),
+        )
+        .await
+        .expect("the notice's handle must resolve");
+    let crate::feedback::owner::FeedbackReadInvocationResultV1::List(Ok(envelope)) = listed else {
+        panic!("the notice's handle must list the publication");
+    };
+    let ApplicationOutcome::Evidence(evidence) = envelope.outcome else {
+        panic!("a feedback list must return evidence");
+    };
+    let findings = evidence.payload.expect("feedback list payload").findings;
+    assert_eq!(
+        findings.len() as u64,
+        notice.returned_findings,
+        "the notice's handle must list the findings the notice counts"
+    );
+    assert!(
+        findings
+            .iter()
+            .all(|finding| finding.result_id == notice.result_id),
+        "the notice's handle must list only the announced result"
+    );
+}
+
+/// A publication with no findings leaves nothing to read, so it must not ask
+/// the agent to make a read call.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_publication_without_findings_announces_nothing() {
+    let fixture = consume_fixture().await;
+    let clean = record_cycle(
+        &fixture.runtime,
+        &fixture.context,
+        OTHER_FILE,
+        0,
+        FeedbackBaselineStateV1::Complete,
+    )
+    .await;
+    let publication = clean.publication().expect("clean publication");
+    assert_eq!(
+        publication.result.returned_findings + publication.result.omitted_findings,
+        0
+    );
+    let delivery = fixture
+        .registration
+        .consume_completed_publication(HostKindV1::ClaudeCode, &clean, rollback())
+        .expect("consume the clean publication");
+    assert!(matches!(delivery.hook, AdvisoryHookDeliveryV1::NoFindings));
+    assert_eq!(
+        fixture.queue.peek(now_micros()),
+        None,
+        "a zero-finding publication must not enqueue a feedback-ready notice"
+    );
+}
+
+/// An incomplete re-run returns the publication an earlier cycle recorded.
+/// That publication was already announced, so the re-run must not announce
+/// it again with a fresh handle, even to a queue that no longer remembers it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reused_publication_is_not_announced_again() {
+    let fixture = consume_fixture().await;
+    let recorded = record_cycle(
+        &fixture.runtime,
+        &fixture.context,
+        OTHER_FILE,
+        1,
+        FeedbackBaselineStateV1::Unavailable,
+    )
+    .await;
+    let reused = record_cycle(
+        &fixture.runtime,
+        &fixture.context,
+        OTHER_FILE,
+        1,
+        FeedbackBaselineStateV1::Unavailable,
+    )
+    .await;
+    let first = recorded.publication().expect("recorded publication");
+    let again = reused.publication().expect("reused publication");
+    assert_eq!(
+        first.result.termination,
+        tracedecay_domain::feedback::FeedbackCycleTerminationV1::IncompleteCoverage
+    );
+    assert_eq!(again.result.result_id, first.result.result_id);
+
+    let delivery = fixture
+        .registration
+        .consume_completed_publication(HostKindV1::ClaudeCode, &reused, rollback())
+        .expect("consume the reused publication");
+    assert!(matches!(delivery.hook, AdvisoryHookDeliveryV1::Reused));
+    assert_eq!(
+        fixture.queue.peek(now_micros()),
+        None,
+        "a reused publication must not enqueue another notice"
+    );
+
+    let delivery = fixture
+        .registration
+        .consume_completed_publication(HostKindV1::ClaudeCode, &recorded, rollback())
+        .expect("consume the recorded publication");
+    assert!(matches!(
+        delivery.hook,
+        AdvisoryHookDeliveryV1::Delivered {
+            outcome: HookFeedbackDeliveryOutcomeV1::Delivered,
+            ..
+        }
+    ));
 }

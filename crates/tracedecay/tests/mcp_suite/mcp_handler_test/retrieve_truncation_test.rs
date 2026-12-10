@@ -244,7 +244,9 @@ async fn fact_store_large_json_list_response_uses_retrieve_handle() {
         markdown_text.starts_with("## fact\\_store\\_list\n\n### Payload\n\n"),
         "default fact-store output should lead with the bounded evidence payload: {markdown_text}"
     );
-    assert!(markdown_text.contains("use --json for the complete typed result"));
+    assert!(
+        markdown_text.contains("`\"format\": \"json\"` over MCP) for the complete typed result")
+    );
     assert!(!markdown_text.contains("# Truncated Response"));
     assert!(markdown_text.contains("\"content\": \"LONG_FACT_MARKER_"));
 

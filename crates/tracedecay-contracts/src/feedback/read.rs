@@ -16,7 +16,7 @@ use tracedecay_domain::feedback::{
     FeedbackTargetV1,
 };
 use tracedecay_domain::{
-    CodeGenerationId, CommitId, RetrievalAnchorId, SymbolOccurrenceId, UtcMicros,
+    CodeGenerationId, CommitId, FileOccurrenceId, RetrievalAnchorId, SymbolOccurrenceId, UtcMicros,
 };
 
 use crate::context::RequestContext;
@@ -130,6 +130,11 @@ impl FeedbackExpandRequestV1 {
 #[serde(deny_unknown_fields)]
 pub struct FeedbackListRequestV1 {
     pub head_commit_id: Option<CommitId>,
+    /// Lists only the saved document a cycle evaluated. A cycle's own list
+    /// handle carries it, so the handle lists that document's findings and
+    /// not every document evaluated at the same head.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document: Option<FileOccurrenceId>,
     pub page: PageRequest,
 }
 
@@ -137,6 +142,9 @@ impl FeedbackListRequestV1 {
     pub fn validate(&self) -> Result<(), ApplicationContractError> {
         if let Some(head) = &self.head_commit_id {
             head.validate()?;
+        }
+        if let Some(document) = &self.document {
+            document.validate()?;
         }
         PageRequest::new(self.page.page_size, self.page.cursor.clone())?;
         Ok(())

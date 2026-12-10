@@ -454,6 +454,8 @@ fn payload_preview(
         (rendered.render(), true)
     } else if let Some(rendered) = code_graph_page_preview(operation, payload) {
         (rendered, operation == "code_implementations")
+    } else if let Some(rendered) = feedback_list_preview(operation, payload) {
+        (rendered, false)
     } else {
         let rendered = match payload {
             Value::String(value) => value.clone(),
@@ -508,6 +510,51 @@ fn code_graph_page_preview(operation: &str, payload: &Value) -> Option<String> {
         }
     } else {
         push_page_trailer(payload, &mut rendered)?;
+    }
+    Some(rendered.trim_end().to_owned())
+}
+
+/// One line per listed finding, so a page shows every finding and repeated
+/// diagnostics are visible at a glance. Each line carries the `get_handle`
+/// that reads the finding in full. `None` falls back to the JSON payload.
+fn feedback_list_preview(operation: &str, payload: &Value) -> Option<String> {
+    if operation != "feedback_list" {
+        return None;
+    }
+    let findings = payload.get("findings")?.as_array()?;
+    if findings.is_empty() {
+        return Some("no findings".to_owned());
+    }
+    let mut rendered = String::new();
+    for item in findings {
+        let finding = item.get("finding")?;
+        let get_handle = item.get("get_handle")?.as_str()?;
+        match finding
+            .get("diagnostic_projection")
+            .filter(|value| !value.is_null())
+        {
+            Some(diagnostic) => writeln!(
+                rendered,
+                "{} {} {}:{}-{} {} get_handle={get_handle}",
+                diagnostic.get("severity")?.as_str()?,
+                diagnostic.get("code")?.as_str()?,
+                diagnostic.get("file")?.as_str()?,
+                diagnostic.pointer("/span/start_byte")?.as_u64()?,
+                diagnostic.pointer("/span/end_byte")?.as_u64()?,
+                diagnostic.get("safe_bounded_message")?.as_str()?,
+            )
+            .ok()?,
+            None => writeln!(
+                rendered,
+                "finding {} {} get_handle={get_handle}",
+                finding.get("classification")?.as_str()?,
+                finding
+                    .get("safe_bounded_preview")
+                    .and_then(Value::as_str)
+                    .unwrap_or("(no preview)"),
+            )
+            .ok()?,
+        }
     }
     Some(rendered.trim_end().to_owned())
 }
@@ -620,7 +667,7 @@ fn bounded_payload(rendered: String, markdown: bool) -> String {
         &rendered[..end]
     };
     format!(
-        "{preview}\n… payload truncated after {} characters; use --json for the complete typed result",
+        "{preview}\n… payload truncated after {} characters; request format json (`--json` on the CLI, `\"format\": \"json\"` over MCP) for the complete typed result",
         preview.chars().count()
     )
 }
@@ -798,7 +845,7 @@ mod tests {
             preview,
             "## source\\_body\n\n### Payload\n\n\
              ```text\nsrc/lib.rs:7-608\n```\n\n\n\
-             … payload truncated after 30 characters; use --json for the complete typed result\n"
+             … payload truncated after 30 characters; request format json (`--json` on the CLI, `\"format\": \"json\"` over MCP) for the complete typed result\n"
         );
     }
 
@@ -892,7 +939,7 @@ mod tests {
             preview,
             "## code\\_implementations\n\n### Payload\n\n\
              ```text\nsrc/lib.rs::oversized (method) src/lib.rs:3 node_id=m\n```\n\n\n\
-             … payload truncated after 67 characters; use --json for the complete typed result\n"
+             … payload truncated after 67 characters; request format json (`--json` on the CLI, `\"format\": \"json\"` over MCP) for the complete typed result\n"
         );
     }
 
@@ -917,7 +964,7 @@ mod tests {
              ```text\nsrc/lib.rs::small (method) src/lib.rs:3 node_id=small\n```\n\n\
              ```text\nfn small() {\n    1\n}\n```\n\n\
              ```text\nsrc/lib.rs::oversized (method) src/lib.rs:7 node_id=large\n```\n\n\n\
-             … payload truncated after 172 characters; use --json for the complete typed result\n"
+             … payload truncated after 172 characters; request format json (`--json` on the CLI, `\"format\": \"json\"` over MCP) for the complete typed result\n"
         );
     }
 
@@ -1091,6 +1138,64 @@ mod tests {
         assert!(
             !payload.contains(cursor),
             "the payload must not repeat the continuation: {text}"
+        );
+    }
+
+    /// A feedback list renders one line per finding with the handle that
+    /// reads it, so a page shows every finding and repeats are visible.
+    #[test]
+    fn feedback_list_renders_one_line_per_finding() {
+        let diagnostic = |handle: &str| {
+            json!({
+                "result_id": "feedback.result.v1.a",
+                "cycle_id": "cycle.a",
+                "scope": {},
+                "get_handle": handle,
+                "expand_handle": null,
+                "finding": {
+                    "finding_id": "feedback.finding.v1.a",
+                    "classification": "new",
+                    "lifecycle": "active",
+                    "retrieval_anchor_id": "anchor.a",
+                    "provider_state": "supported_completed_complete",
+                    "safe_bounded_preview": "Cannot find module 'remote/machine'.",
+                    "diagnostic_projection": {
+                        "file": "file.daemon.a",
+                        "span": {"start_byte": 176, "end_byte": 202},
+                        "symbol": null,
+                        "code": "TS2307",
+                        "severity": "error",
+                        "safe_bounded_message": "Cannot find module 'remote/machine'.",
+                        "producer": "code_diagnostic"
+                    }
+                }
+            })
+        };
+        let advisory = json!({
+            "result_id": "feedback.result.v1.a",
+            "cycle_id": "cycle.a",
+            "scope": {},
+            "get_handle": "rh_advisory",
+            "expand_handle": null,
+            "finding": {
+                "finding_id": "feedback.finding.v1.b",
+                "classification": "unknown",
+                "lifecycle": "active",
+                "retrieval_anchor_id": null,
+                "provider_state": "supported_completed_complete",
+                "safe_bounded_preview": "Review thread is unresolved."
+            }
+        });
+        let payload = json!({"findings": [diagnostic("rh_one"), diagnostic("rh_two"), advisory]});
+        assert_eq!(
+            payload_preview("feedback_list", Some(&payload)).unwrap(),
+            "error TS2307 file.daemon.a:176-202 Cannot find module 'remote/machine'. get_handle=rh_one\n\
+             error TS2307 file.daemon.a:176-202 Cannot find module 'remote/machine'. get_handle=rh_two\n\
+             finding unknown Review thread is unresolved. get_handle=rh_advisory"
+        );
+        assert_eq!(
+            payload_preview("feedback_list", Some(&json!({"findings": []}))).unwrap(),
+            "no findings"
         );
     }
 }
