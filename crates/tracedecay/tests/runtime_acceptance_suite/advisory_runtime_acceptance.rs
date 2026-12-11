@@ -2080,7 +2080,7 @@ async fn one_saved_edit_cycle_returns_all_four_advisory_pillars_together() {
         ),
         resolved.clone(),
         access,
-        None,
+        Arc::new(tracedecay_application::diagnostics_publication::NoCurrentCodeIndexV1),
     )
     .await
     .expect("production feedback runtime");
