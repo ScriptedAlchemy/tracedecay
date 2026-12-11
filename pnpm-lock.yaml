@@ -314,7 +314,7 @@ importers:
         version: 2.5.0
       '@openai/mcp-extensions':
         specifier: ^0.2.0
-        version: 0.2.1(@modelcontextprotocol/ext-apps@2.0.4(@modelcontextprotocol/client@2.5.0)(@modelcontextprotocol/core@2.5.0)(@modelcontextprotocol/server@2.5.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@4.6.7))(@modelcontextprotocol/server@2.5.0)
+        version: 0.2.2(@modelcontextprotocol/ext-apps@2.0.4(@modelcontextprotocol/client@2.5.0)(@modelcontextprotocol/core@2.5.0)(@modelcontextprotocol/server@2.5.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@4.6.7))(@modelcontextprotocol/server@2.5.0)
       '@tracedecay/sdk':
         specifier: workspace:*
         version: link:../../sdks/typescript
@@ -740,10 +740,6 @@ packages:
     resolution: {integrity: sha512-timRBD/kfCcYsLoo8IVonaNJmMx5HHBe74gpdCqShZwykkW9XyhUXbvO6M6Fq1KYrs3bOnJ8VKw36hji8lSscQ==}
     engines: {node: '>=20'}
 
-  '@modelcontextprotocol/core@2.3.1':
-    resolution: {integrity: sha512-laVmIhPGpWi7rG9q+0UigblRN0Hws/Yjlb6qLFtVqryXVLkc4h+yN8z731POD2LnAGQlFe7/tXhUm7Bi0YB91g==}
-    engines: {node: '>=20'}
-
   '@modelcontextprotocol/core@2.5.0':
     resolution: {integrity: sha512-rnEcZtyZm/TLb0jmeeHpq4vRGFqUWjwx/6Jrlp3Bd41xAIDD6V27h8E+551bI6NjRIBybN74dUA5rWdKlKeD4A==}
     engines: {node: '>=20'}
@@ -793,8 +789,8 @@ packages:
   '@open-draft/until@3.0.1':
     resolution: {integrity: sha512-s7/9ELP4aP9YZtW7RJaa0Xf3RISaRH9+EFN18FtykJYRHGNrl8f9ymvoNXzjhrjmftFvkQudtuDU9RYhk0xs3A==}
 
-  '@openai/mcp-extensions@0.2.1':
-    resolution: {integrity: sha512-z2onrOgTsC0kbe6xtSF+r4+jsEn8x7eKgdUI097nqFq5WfNWyVN4susJPy/Dz+ka4OgOB+zZzYYNonpP0qbLwA==}
+  '@openai/mcp-extensions@0.2.2':
+    resolution: {integrity: sha512-TtP+XQ6KEWlTJEUdsL4RRNTS+cpzEiemKaQ4NoSPOb/e1HmU6gUS+VzOgaRpJuDrXB9kFDW9OHRq38pGXwcMnA==}
     engines: {node: '>=22'}
     peerDependencies:
       '@modelcontextprotocol/ext-apps': ^1.7.5
@@ -2888,10 +2884,6 @@ snapshots:
       pkce-challenge: 5.0.1
       zod: 4.6.7
 
-  '@modelcontextprotocol/core@2.3.1':
-    dependencies:
-      zod: 4.6.7
-
   '@modelcontextprotocol/core@2.5.0':
     dependencies:
       zod: 4.6.7
@@ -2941,10 +2933,10 @@ snapshots:
 
   '@open-draft/until@3.0.1': {}
 
-  '@openai/mcp-extensions@0.2.1(@modelcontextprotocol/ext-apps@2.0.4(@modelcontextprotocol/client@2.5.0)(@modelcontextprotocol/core@2.5.0)(@modelcontextprotocol/server@2.5.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@4.6.7))(@modelcontextprotocol/server@2.5.0)':
+  '@openai/mcp-extensions@0.2.2(@modelcontextprotocol/ext-apps@2.0.4(@modelcontextprotocol/client@2.5.0)(@modelcontextprotocol/core@2.5.0)(@modelcontextprotocol/server@2.5.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@4.6.7))(@modelcontextprotocol/server@2.5.0)':
     dependencies:
       '@cfworker/json-schema': 4.1.1
-      '@modelcontextprotocol/core': 2.3.1
+      '@modelcontextprotocol/core': 2.5.0
       zod: 4.4.3
     optionalDependencies:
       '@modelcontextprotocol/ext-apps': 2.0.4(@modelcontextprotocol/client@2.5.0)(@modelcontextprotocol/core@2.5.0)(@modelcontextprotocol/server@2.5.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@4.6.7)
