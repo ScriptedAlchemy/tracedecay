@@ -196,6 +196,11 @@ fn assert_published_finding(body: &Value, finding_id: &str, cycle_id: &str) {
     assert_eq!(projection["producer"], "code_diagnostic", "{body}");
     assert_eq!(projection["span"]["start_byte"], 17_i64, "{body}");
     assert_eq!(projection["span"]["end_byte"], 49_i64, "{body}");
+    assert_eq!(
+        finding["location"],
+        json!({ "path": "src/lib.rs", "start_line": 1, "end_line": 1 }),
+        "the finding names its file by repository path and line: {body}"
+    );
     assert!(body.get("problem").is_none(), "{body}");
 }
 
