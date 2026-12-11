@@ -30,6 +30,24 @@ thread_local! {
         const { std::cell::Cell::new(0) };
 }
 
+#[cfg(all(test, target_os = "linux"))]
+thread_local! {
+    static RETAINED_SEGMENT_OPEN_COUNTS: std::cell::RefCell<
+        std::collections::HashMap<PathBuf, u64>,
+    > = std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub(super) fn reset_retained_segment_open_count_for_test() {
+    RETAINED_SEGMENT_OPEN_COUNTS.with(|counts| counts.borrow_mut().clear());
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub(super) fn retained_segment_open_count_for_test(path: &Path) -> u64 {
+    RETAINED_SEGMENT_OPEN_COUNTS
+        .with(|counts| counts.borrow().get(path).copied().unwrap_or_default())
+}
+
 #[cfg(all(test, unix))]
 struct CountedPreparedSegmentReadV1<'f>(&'f mut File);
 
@@ -3761,6 +3779,12 @@ impl DaemonCodeIndexPublicationStoreV1 {
                 "sealed generation segment cannot be opened: {error}"
             ))
         })?;
+        #[cfg(all(test, target_os = "linux"))]
+        RETAINED_SEGMENT_OPEN_COUNTS.with(|counts| {
+            let mut counts = counts.borrow_mut();
+            let count = counts.entry(path.to_path_buf()).or_default();
+            *count = count.saturating_add(1);
+        });
         let file_metadata = file.metadata().map_err(|error| {
             CodeIndexProductionErrorV1::Contract(format!(
                 "sealed generation segment metadata cannot be read: {error}"

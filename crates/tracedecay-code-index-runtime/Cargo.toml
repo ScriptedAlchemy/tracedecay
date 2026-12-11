@@ -72,6 +72,9 @@ notify.workspace = true
 filetime.workspace = true
 rusqlite.workspace = true
 tokio = { workspace = true, features = ["full", "test-util"] }
+tracedecay-code-index-retention = { path = "../tracedecay-code-index-retention", features = [
+    "test-helpers",
+] }
 tracedecay-code-index = { path = "../tracedecay-code-index", default-features = false, features = [
     "test-helpers",
     "lite",

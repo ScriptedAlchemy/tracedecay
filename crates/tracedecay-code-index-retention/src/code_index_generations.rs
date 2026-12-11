@@ -68,6 +68,8 @@ pub use locking::{
 use locking::{
     acquire_code_generation_store_lock_checked, acquire_generation_segments_lock_checked,
 };
+#[cfg(all(any(test, feature = "test-helpers"), target_os = "linux"))]
+pub use locking::{reset_store_lock_open_count, store_lock_open_count};
 pub use scope_roots::{
     ActiveCodeScopeIdentityV1, CodeIndexScopeV1, RefusedCodeIndexScopeV1, SCOPE_ROOT_RECORD_FILE,
     ScopeRootAuthorityReceiptV1, ScopeRootLivenessProofV1, ScopeRootRetentionPlanV1,

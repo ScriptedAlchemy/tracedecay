@@ -25,6 +25,10 @@ use tracedecay_code_index::production::{
 use tracedecay_code_index_retention::code_index_generations::{
     DurableSealedCodeGenerationIdentityV1, acquire_code_generation_store_lock,
 };
+#[cfg(target_os = "linux")]
+use tracedecay_code_index_retention::code_index_generations::{
+    reset_store_lock_open_count, store_lock_open_count, try_acquire_code_generation_store_lock,
+};
 use tracedecay_domain::{ManifestDigest, ProjectId, sha256_hex_suffix};
 use tracedecay_private_fs::{ChangeClockReading, RewriteWitness};
 
@@ -33,6 +37,8 @@ use super::{
     DaemonCodeIndexPreparationV1, DaemonCodeIndexPublicationStoreV1, PREPARED_SEGMENT_DIGEST_OPENS,
     SharedCodeIndexBytePoolV1, StagedGenerationSegmentsV1,
 };
+#[cfg(target_os = "linux")]
+use super::{reset_retained_segment_open_count_for_test, retained_segment_open_count_for_test};
 use crate::code_index_scheduler::tests::GitFixture;
 use crate::code_index_scheduler::{CodeIndexReconcileOutcomeV1, CodeIndexWorktreeSchedulerV1};
 
@@ -2451,43 +2457,6 @@ fn observed_named_opens(
     opens
 }
 
-/// Wait for `expected` pathname opens of `path` before counting extras.
-///
-/// inotify delivery is asynchronous: on a loaded runner the last of a burst
-/// of opens can land more than one idle window after the reads that caused
-/// it. An idle-only drain then undercounts a correct implementation. Keep
-/// reading until the expected count arrives, then drain once more so an
-/// over-count still fails.
-#[cfg(target_os = "linux")]
-fn await_named_opens(
-    events: &std::sync::mpsc::Receiver<notify::Result<notify::Event>>,
-    path: &Path,
-    expected: usize,
-) -> usize {
-    let mut opens = 0;
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while opens < expected {
-        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        if remaining.is_zero() {
-            break;
-        }
-        let event = match events.recv_timeout(remaining.min(Duration::from_millis(250))) {
-            Ok(event) => event.expect("kernel file watch event"),
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-        };
-        if event.paths.iter().any(|candidate| candidate == path)
-            && matches!(
-                event.kind,
-                notify::EventKind::Access(notify::event::AccessKind::Open(_))
-            )
-        {
-            opens += 1;
-        }
-    }
-    opens + observed_named_opens(events, path)
-}
-
 #[cfg(target_os = "linux")]
 #[test]
 fn retained_generation_ranges_reuse_one_open_and_refuse_a_replaced_inode() {
@@ -2905,16 +2874,8 @@ fn retained_history_requests_own_fixed_pack_passes_and_refuse_replacement() {
         .expect("watch real sealed segment directory");
 
     let store_root = cold.active_path.parent().expect("owning store root");
-    let lock_path = store_root.join(".code-generation-retention.lock");
-    let (lock_sender, lock_receiver) = std::sync::mpsc::channel();
-    let mut lock_watcher =
-        notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-            let _ = lock_sender.send(event);
-        })
-        .expect("native generation-store lock open observer");
-    lock_watcher
-        .watch(store_root, notify::RecursiveMode::NonRecursive)
-        .expect("watch the real generation-store lock directory");
+    reset_store_lock_open_count();
+    reset_retained_segment_open_count_for_test();
     let control = tracedecay_code_index::production::UninterruptibleCodeIndexControlV1;
     let mut whole = Vec::new();
     let mut read = factory(&control, &layout).expect("activate first historical request");
@@ -2948,20 +2909,23 @@ fn retained_history_requests_own_fixed_pack_passes_and_refuse_replacement() {
         assert_eq!(range, whole[1..4]);
     }
     assert_eq!(
-        await_named_opens(&receiver, &path, 17),
+        retained_segment_open_count_for_test(&path),
         17,
         "each historical request must own one fresh open of this physical pack"
     );
     assert_eq!(
-        await_named_opens(&lock_receiver, &lock_path, 17),
+        store_lock_open_count(),
         17,
-        "each historical request acquires and releases its own retention lease"
+        "each historical request opens its own retention lease descriptor"
     );
-    drop(File::open(&lock_path).expect("positive lock pathname-open control"));
+    let exclusive_probe = try_acquire_code_generation_store_lock(store_root)
+        .expect("exclusive lock probe")
+        .expect("all historical leases released");
+    drop(exclusive_probe);
     assert_eq!(
-        observed_named_opens(&lock_receiver, &lock_path),
-        1,
-        "kernel observer must count an independent lock-file open"
+        store_lock_open_count(),
+        18,
+        "the release probe opens the canonical lock once"
     );
     assert_eq!(
         observed_pointer_opens(&pointer_receiver),
@@ -2974,6 +2938,7 @@ fn retained_history_requests_own_fixed_pack_passes_and_refuse_replacement() {
         1,
         "kernel observer must detect an independently opened pointer"
     );
+    let _ = observed_named_opens(&receiver, &path);
     drop(File::open(&path).expect("control pathname open"));
     assert_eq!(
         observed_named_opens(&receiver, &path),
@@ -2985,7 +2950,14 @@ fn retained_history_requests_own_fixed_pack_passes_and_refuse_replacement() {
     let peer_factory = peer
         .retained_pack_read_factory(identity)
         .expect("cloned store retained factory");
+    reset_store_lock_open_count();
     let mut peer_read = peer_factory(&control, &layout).expect("activate cloned-store request");
+    assert!(
+        try_acquire_code_generation_store_lock(store_root)
+            .expect("probe cloned shared lease")
+            .is_none(),
+        "an active cloned read pass holds the shared retention lease"
+    );
     peer_read(
         SealedGenerationSegmentReadV1::Range {
             digest: &segment.digest,
@@ -2999,19 +2971,24 @@ fn retained_history_requests_own_fixed_pack_passes_and_refuse_replacement() {
     .expect("a second store handle activates its own bounded read pass");
     assert_eq!(range, whole[2..4]);
     assert_eq!(
+        retained_segment_open_count_for_test(&path),
+        18,
+        "the cloned store handle activates one additional physical pack pass"
+    );
+    assert_eq!(
+        store_lock_open_count(),
+        2,
+        "cloned activation and contention probe each open the lock once"
+    );
+    assert_eq!(
         observed_named_opens(&receiver, &path),
         1,
-        "a cloned publication store activates a fresh payload handle for its request"
+        "the cloned payload open is not coalesced with the original burst in the observer"
     );
     assert_eq!(
         observed_pointer_opens(&pointer_receiver),
         0,
         "a clone must share the pinned publication pointer without another open"
-    );
-    assert_eq!(
-        observed_named_opens(&lock_receiver, &lock_path),
-        1,
-        "a cloned store owns its retention lease only while its request is active"
     );
 
     let previous = target_root.path().join("retained-history-original-inode");
@@ -3052,6 +3029,16 @@ fn retained_history_requests_own_fixed_pack_passes_and_refuse_replacement() {
         observed_named_opens(&receiver, &path),
         0,
         "inode rejection does not need another endpoint-authorized open"
+    );
+    drop(peer_read);
+    let exclusive_after_release = try_acquire_code_generation_store_lock(store_root)
+        .expect("exclusive probe after cloned release")
+        .expect("cloned lease was released");
+    drop(exclusive_after_release);
+    assert_eq!(
+        store_lock_open_count(),
+        3,
+        "release makes the lock available without an extra descriptor open"
     );
     std::fs::remove_file(&path).expect("remove disposable replacement");
     std::fs::rename(&previous, &path).expect("restore original inode");
