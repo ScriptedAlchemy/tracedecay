@@ -1,6 +1,5 @@
 //! Bounded source expansion through the current index or an immutable Git blob.
 
-use std::io::Read;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -25,7 +24,9 @@ use tracedecay_runtime_core::native_runtime;
 
 use super::super::runtime::ExtendedPrimitiveFuture;
 use super::{completed, evidence_unavailable, failed, now_observed, omitted_evidence, refused};
-use crate::diagnostics_publication::CodeIndexPublicationIdentityPortV1;
+use crate::diagnostics_publication::{
+    CodeIndexPublicationIdentityPortV1, read_current_indexed_file,
+};
 use crate::git_intelligence::NativeGitIntelligence;
 
 // A source expansion should fit alongside the PR brief and its provenance in
@@ -120,32 +121,13 @@ impl TraceDecaySourceLinesPortV1 {
         else {
             return unavailable(OmissionReason::Unavailable);
         };
-        let Some(relative) = identity.logical_path(file) else {
-            return unavailable(OmissionReason::Stale);
-        };
-        let source = self.source_runtime.project_root().join(relative);
-        // A current file may have grown since the indexed digest was captured.
-        // Bound the read itself rather than trusting that stale metadata.
-        let Ok(Ok(bytes)) = native_runtime::spawn_blocking(move || {
-            let mut bytes = Vec::new();
-            std::fs::File::open(source)?
-                .take(MAX_INTERACTIVE_SOURCE_BYTES + 1)
-                .read_to_end(&mut bytes)?;
-            Ok::<_, std::io::Error>(bytes)
-        })
-        .await
-        else {
-            return unavailable(OmissionReason::Unavailable);
-        };
-        if bytes.len() as u64 > MAX_INTERACTIVE_SOURCE_BYTES {
-            return unavailable(OmissionReason::Budget);
-        }
-        let Some((_, indexed_digest)) = identity.file(relative) else {
-            return unavailable(OmissionReason::Stale);
-        };
-        if &tracedecay_code_index::intake::content_digest(&bytes) != indexed_digest {
-            return unavailable(OmissionReason::Stale);
-        }
+        let (relative, bytes) =
+            match read_current_indexed_file(self.source_runtime.project_root(), &identity, file)
+                .await
+            {
+                Ok(read) => read,
+                Err(reason) => return unavailable(reason),
+            };
         let (Ok(start), Ok(end)) = (
             usize::try_from(span.start_byte),
             usize::try_from(span.end_byte),

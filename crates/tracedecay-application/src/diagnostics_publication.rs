@@ -257,6 +257,46 @@ impl CodeIndexPublicationIdentityV1 {
     }
 }
 
+/// Reads the current bytes of one file occurrence of `identity`.
+///
+/// The occurrence resolves through the generation's own logical paths, and the
+/// bytes are returned only when they still match the indexed content digest,
+/// so byte spans recorded against the occurrence remain exact. A refusal is
+/// `Stale` (unknown occurrence or changed content), `Budget`, or `Unavailable`.
+pub async fn read_current_indexed_file<'a>(
+    project_root: &Path,
+    identity: &'a CodeIndexPublicationIdentityV1,
+    file: &FileOccurrenceId,
+) -> std::result::Result<(&'a str, Vec<u8>), tracedecay_contracts::OmissionReason> {
+    use std::io::Read as _;
+    use tracedecay_code_index::grep_search::MAX_INTERACTIVE_SOURCE_BYTES;
+    use tracedecay_contracts::OmissionReason;
+
+    let relative = identity.logical_path(file).ok_or(OmissionReason::Stale)?;
+    let source = project_root.join(relative);
+    // A current file may have grown since the indexed digest was captured.
+    // Bound the read itself rather than trusting that stale metadata.
+    let Ok(Ok(bytes)) = native_runtime::spawn_blocking(move || {
+        let mut bytes = Vec::new();
+        std::fs::File::open(source)?
+            .take(MAX_INTERACTIVE_SOURCE_BYTES + 1)
+            .read_to_end(&mut bytes)?;
+        Ok::<_, std::io::Error>(bytes)
+    })
+    .await
+    else {
+        return Err(OmissionReason::Unavailable);
+    };
+    if bytes.len() as u64 > MAX_INTERACTIVE_SOURCE_BYTES {
+        return Err(OmissionReason::Budget);
+    }
+    let (_, indexed_digest) = identity.file(relative).ok_or(OmissionReason::Stale)?;
+    if &tracedecay_code_index::intake::content_digest(&bytes) != indexed_digest {
+        return Err(OmissionReason::Stale);
+    }
+    Ok((relative, bytes))
+}
+
 pub type CodeIndexPublicationIdentityFuture<'a> =
     Pin<Box<dyn Future<Output = Option<CodeIndexPublicationIdentityV1>> + Send + 'a>>;
 
@@ -281,6 +321,17 @@ pub trait CodeIndexPublicationIdentityPortV1: Send + Sync {
                 && identity.reference() == scope.reference.as_ref())
             .then_some(identity)
         })
+    }
+}
+
+/// A code index with no current generation, used by isolated feedback fixtures.
+#[cfg(any(test, feature = "test-helpers"))]
+pub struct NoCurrentCodeIndexV1;
+
+#[cfg(any(test, feature = "test-helpers"))]
+impl CodeIndexPublicationIdentityPortV1 for NoCurrentCodeIndexV1 {
+    fn resolve(&self, _project_root: PathBuf) -> CodeIndexPublicationIdentityFuture<'_> {
+        Box::pin(async { None })
     }
 }
 

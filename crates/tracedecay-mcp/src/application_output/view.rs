@@ -533,17 +533,31 @@ fn feedback_list_preview(operation: &str, payload: &Value) -> Option<String> {
             .get("diagnostic_projection")
             .filter(|value| !value.is_null())
         {
-            Some(diagnostic) => writeln!(
-                rendered,
-                "{} {} {}:{}-{} {} get_handle={get_handle}",
-                diagnostic.get("severity")?.as_str()?,
-                diagnostic.get("code")?.as_str()?,
-                diagnostic.get("file")?.as_str()?,
-                diagnostic.pointer("/span/start_byte")?.as_u64()?,
-                diagnostic.pointer("/span/end_byte")?.as_u64()?,
-                diagnostic.get("safe_bounded_message")?.as_str()?,
-            )
-            .ok()?,
+            Some(diagnostic) => {
+                // Name the file by path and line when the read resolved
+                // them; the opaque occurrence and byte span are the fallback.
+                let location = match item.get("location").filter(|value| !value.is_null()) {
+                    Some(location) => format!(
+                        "{}:{}",
+                        location.get("path")?.as_str()?,
+                        location.get("start_line")?.as_u64()?,
+                    ),
+                    None => format!(
+                        "{}:{}-{}",
+                        diagnostic.get("file")?.as_str()?,
+                        diagnostic.pointer("/span/start_byte")?.as_u64()?,
+                        diagnostic.pointer("/span/end_byte")?.as_u64()?,
+                    ),
+                };
+                writeln!(
+                    rendered,
+                    "{} {} {location} {} get_handle={get_handle}",
+                    diagnostic.get("severity")?.as_str()?,
+                    diagnostic.get("code")?.as_str()?,
+                    diagnostic.get("safe_bounded_message")?.as_str()?,
+                )
+                .ok()?;
+            }
             None => writeln!(
                 rendered,
                 "finding {} {} get_handle={get_handle}",
@@ -1186,11 +1200,16 @@ mod tests {
                 "safe_bounded_preview": "Review thread is unresolved."
             }
         });
-        let payload = json!({"findings": [diagnostic("rh_one"), diagnostic("rh_two"), advisory]});
+        let mut located = diagnostic("rh_located");
+        located["location"] = json!({"path": "src/app.ts", "start_line": 7, "end_line": 7});
+        let payload = json!({
+            "findings": [diagnostic("rh_one"), diagnostic("rh_two"), located, advisory]
+        });
         assert_eq!(
             payload_preview("feedback_list", Some(&payload)).unwrap(),
             "error TS2307 file.daemon.a:176-202 Cannot find module 'remote/machine'. get_handle=rh_one\n\
              error TS2307 file.daemon.a:176-202 Cannot find module 'remote/machine'. get_handle=rh_two\n\
+             error TS2307 src/app.ts:7 Cannot find module 'remote/machine'. get_handle=rh_located\n\
              finding unknown Review thread is unresolved. get_handle=rh_advisory"
         );
         assert_eq!(

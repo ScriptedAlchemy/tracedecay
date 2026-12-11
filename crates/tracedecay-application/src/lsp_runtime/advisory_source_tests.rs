@@ -639,6 +639,7 @@ async fn saved_github_finding_journey() {
             ),
             scope.clone(),
             source_access(&scope, &operation, observed_at),
+            Arc::new(crate::diagnostics_publication::NoCurrentCodeIndexV1),
         )
         .await
         .expect("feedback runtime"),
@@ -807,6 +808,7 @@ async fn incomplete_publication_remains_readable_without_consuming_completed_ded
             ),
             resolved,
             access,
+            Arc::new(crate::diagnostics_publication::NoCurrentCodeIndexV1),
         )
         .await
         .expect("feedback runtime"),

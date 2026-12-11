@@ -138,6 +138,11 @@ async fn feedback_list_returns_the_published_compiler_finding_and_denies_other_h
     );
     assert_eq!(projection["safe_bounded_message"], message, "{projection}");
     assert_eq!(
+        finding["location"],
+        json!({ "path": "src/lib.rs", "start_line": 1, "end_line": 1 }),
+        "the listed finding names its file by repository path and line: {finding}"
+    );
+    assert_eq!(
         finding["finding"]["safe_bounded_preview"], message,
         "{finding}"
     );

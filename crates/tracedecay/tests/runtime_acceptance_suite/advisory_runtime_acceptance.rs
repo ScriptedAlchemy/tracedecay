@@ -2080,6 +2080,7 @@ async fn one_saved_edit_cycle_returns_all_four_advisory_pillars_together() {
         ),
         resolved.clone(),
         access,
+        None,
     )
     .await
     .expect("production feedback runtime");

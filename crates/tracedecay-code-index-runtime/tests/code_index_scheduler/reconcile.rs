@@ -14382,6 +14382,7 @@ mod diagnostic_authority {
                 ),
                 scope.clone(),
                 access,
+                None,
             )
             .await
             .unwrap(),
