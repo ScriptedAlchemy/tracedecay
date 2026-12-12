@@ -2315,9 +2315,7 @@ pub fn run_code_generation_retention(
     graph_replay_pool_root: Option<&Path>,
 ) -> Result<CodeGenerationRetentionReportV1, CodeGenerationRetentionErrorV1> {
     let is_cancelled: &dyn Fn() -> bool = &|| false;
-    // Recovery is an application mutation, so only Apply may settle a
-    // pending journal. DryRun stays a read-only census and lets the planner's
-    // pending-journal refusal report the exact typed state.
+    // Recovery writes to the store. A dry run must refuse a pending journal.
     if mode == CodeGenerationRetentionModeV1::Apply {
         recover_code_generation_retention_cancellable(
             store_root,

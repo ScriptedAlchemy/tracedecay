@@ -1521,11 +1521,11 @@ fn superseded_backlog_drains_in_batch_count_passes() {
     );
 }
 
-/// A kill after part of a batch was quarantined leaves no half-collected
-/// batch: recovery restores every member and the durable index, and the next
-/// pass collects the whole batch again.
-#[test]
-fn a_batch_interrupted_mid_quarantine_recovers_whole_and_the_next_pass_converges() {
+fn interrupted_retention_batch() -> (
+    tempfile::TempDir,
+    DurablePublicationPointerV1,
+    Vec<CodeGenerationRetentionGenerationV1>,
+) {
     let (store, generations) = fixture_store(5);
     let original = index_every_fixture_generation(&store, &generations);
     let plan = prepare_next_code_generation_retention_cancellable(
@@ -1553,9 +1553,18 @@ fn a_batch_interrupted_mid_quarantine_recovers_whole_and_the_next_pass_converges
     write_active_pointer(store.path(), RETENTION_POINTER_WRITE_CONTEXT, &rewritten)
         .expect("publish the rewritten index");
     // The kill lands after the second of four quarantine renames.
-    let mut partial = transaction.clone();
+    let mut partial = transaction;
     partial.receipt.deleted_generations.truncate(2);
     stage_collectable_generations(store.path(), &partial).expect("quarantine half the batch");
+    (store, original, collected)
+}
+
+/// A kill after part of a batch was quarantined leaves no half-collected
+/// batch: recovery restores every member and the durable index, and the next
+/// pass collects the whole batch again.
+#[test]
+fn a_batch_interrupted_mid_quarantine_recovers_whole_and_the_next_pass_converges() {
+    let (store, original, collected) = interrupted_retention_batch();
     let generations_root = store.path().join(GENERATIONS_DIRECTORY);
     let present = |batch: &[CodeGenerationRetentionGenerationV1]| {
         batch
@@ -1650,28 +1659,7 @@ fn store_file_snapshot(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 
 #[test]
 fn dry_run_refuses_pending_generation_journal_without_mutating_store() {
-    let (store, _generations) = fixture_store(5);
-    let original = index_every_fixture_generation(&store, &generations);
-    let plan = prepare_next_code_generation_retention_cancellable(
-        store.path(),
-        &BTreeSet::new(),
-        &|| false,
-        None,
-    )
-    .expect("plan retention batch");
-    let collected = plan.collectable_generations.clone();
-    let receipt =
-        build_receipt(&plan, collected.clone(), UtcMicros(40)).expect("build retention receipt");
-    let transaction = CodeGenerationRetentionTransactionV1 {
-        schema: TRANSACTION_SCHEMA.to_owned(),
-        active_pointer: Some(original.clone()),
-        receipt,
-    };
-    journal::persist_journal(store.path(), &GENERATION_TRANSACTION_JOURNAL, &transaction)
-        .expect("journal the pending batch");
-    let mut partial = transaction.clone();
-    partial.receipt.deleted_generations.truncate(2);
-    stage_collectable_generations(store.path(), &partial).expect("stage a partial batch");
+    let (store, _, _) = interrupted_retention_batch();
     let before = store_file_snapshot(store.path());
 
     let error = run_code_generation_retention(
