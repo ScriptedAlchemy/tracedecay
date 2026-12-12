@@ -123,6 +123,13 @@ test('the emitted TraceDecay planner bounds T3 summary generation by UTF-8 bytes
       const hits = (yield* search(service, scope)).summaries;
       assert.equal(hits.length, 2);
       assert.ok(hits.some(hit => hit.id === original.id && hit.kind === 'leaf' && hit.sourceCount === 2));
+      const page = yield* service.search({ ...scope, query: 'Orchard', limit: 1 });
+      const second = yield* service.search({ ...scope, query: 'Orchard', limit: 1, cursor: page.nextCursor });
+      assert.deepEqual([...page.summaries, ...second.summaries], hits);
+      const partial = yield* service.expand({ ...handle, maxChars: 12 });
+      assert.deepEqual([partial.nextOffset, partial.nextTextOffset], [0, 12]);
+      const rest = yield* service.expand({ ...handle, offset: partial.nextOffset, textOffset: partial.nextTextOffset });
+      assert.equal(partial.sources[0].result.text + rest.sources[0].result.text, sourceText[0]);
       const expanded = yield* service.expand(handle);
       assert.deepEqual(expanded.sources.map(source => source.ref), original.sources);
       assert.deepEqual(expanded.sources.map(source => source.result.text), sourceText.slice(0, 2));

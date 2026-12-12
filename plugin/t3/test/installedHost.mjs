@@ -18,7 +18,7 @@ test('T3 selects and activates packaged Node, web and worker artifacts without a
     const { run, createProject, threadCreated, infrastructure, Sink, Runtime, environmentId, inspectImpact,
       workspaceRoot } = await fixtureHost(t, projectId, release);
     const { load } = serverImports();
-    const { MemoryPolicy } = await load('project/knowledge/MemoryPolicy');
+    const { MemoryPolicy, rankBatch } = await load('project/knowledge/MemoryPolicy');
     const { ProjectCodeWorker } = await load('project/knowledge/ProjectCodeWorker');
     const scope = { projectId, threadId, environmentId };
     const git = (...args) => execFileSync('git', args, { cwd: workspaceRoot,
@@ -40,5 +40,16 @@ test('T3 selects and activates packaged Node, web and worker artifacts without a
       const memory = yield* MemoryPolicy;
       assert.deepEqual(yield* memory.plan(projectId, 'installed-command',
         { operation: 'recall', candidates: [] }), []);
+      const [score] = yield* rankBatch(memory, projectId, {
+        query: 'cache', tokens: ['cache'], now: 1000, candidates: [
+          { content: 'cache', entities: ['cache'], trust: 1, updatedAt: 1000,
+            retrievalCount: 0, fts: 1, jaccard: 1 },
+        ],
+      });
+      assert.ok(score.scoreMillionths > 0);
+      assert.equal(score.decay, 1);
+      // The ranking call shares a worker with code queries.
+      const repeated = yield* worker.query(projectId, null, { operation: 'symbols', filePath: path });
+      assert.deepEqual(repeated.nodes, result.nodes);
     }));
   });

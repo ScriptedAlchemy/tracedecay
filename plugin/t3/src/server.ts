@@ -1,3 +1,5 @@
+import { summaryReader } from './summaryRead.ts';
+import { memoryPlanner } from './memoryPlan.ts';
 import { summaryPlanner } from './summaryPlan.ts';
 import type { ThreadId } from '@t3tools/contracts';
 import { FeatureEvidenceError, FeatureProjectEvidence } from '@t3tools/plugin-api/feature-evidence';
@@ -273,7 +275,7 @@ const orchard = implementFeatureOperation(openIssues, Effect.fn('TraceDecay.orch
 
 export const featurePlugin = {
   ...identity, target: 'node',
-  providedServices: [summaryPlanner],
+  providedServices: [summaryPlanner, summaryReader, memoryPlanner],
   domains: [knowledge], contexts: [decisionContext],
   projectStorage: [
     { declaration: collection, schema: Schema.Union([Checkpoint, ThreadSummary]), migrations: [] },

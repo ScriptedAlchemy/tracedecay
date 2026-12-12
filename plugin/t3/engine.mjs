@@ -151,7 +151,7 @@ function loadStagedEngine() {
 }
 
 export function createReader(project, addon) {
-  const { CodeEngine, catalog } = addon ? require(addon) : loadStagedEngine();
+  const { CodeEngine, catalog, rankBatch } = addon ? require(addon) : loadStagedEngine();
   let languages;
   let generation = 0;
   const stop = new AbortController();
@@ -176,6 +176,14 @@ export function createReader(project, addon) {
     }
   }
   async function read(worktreePath, input) {
+    if (input?.memoryRank !== undefined) {
+      const { query, tokens, candidates, now } = input.memoryRank;
+      if (stop.signal.aborted || worktreePath !== null || !Array.isArray(candidates) ||
+          candidates.length === 0 || candidates.length > 32 || typeof rankBatch !== 'function') return unavailable;
+      const scores = await rankBatch(query, tokens, candidates, now, stop.signal);
+      stop.signal.throwIfAborted();
+      return scores;
+    }
     const code = input?.projectCode;
     if (code !== undefined) {
       if (!validQuery(code)) return unavailable;

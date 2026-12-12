@@ -89,7 +89,7 @@ async function stageEngine() {
     await writeFile(path.join(directory, name), bytes, { mode: 0o400 });
     resources.push({
       localId, kind, path: name, size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex"),
-      platforms: [process.platform], architectures: [process.arch], maxInputBytes: 16384, maxFrameBytes: 65536,
+      platforms: [process.platform], architectures: [process.arch], maxInputBytes: 65536, maxFrameBytes: 65536,
       ...(kind === "node-worker" && { protocol: "query-v1" }),
     });
   }
