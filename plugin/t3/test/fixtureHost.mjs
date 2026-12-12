@@ -48,7 +48,7 @@ export function serverImports() {
   return { load, require };
 }
 
-export async function fixtureHost(t, projectId) {
+export async function fixtureHost(t, projectId, packaged) {
   const { load, require } = serverImports();
   const platform = name => import(pathToFileURL(require.resolve('@effect/platform-node/' + name)));
   const NodeServices = await platform('NodeServices');
@@ -74,8 +74,8 @@ export async function fixtureHost(t, projectId) {
   t.after(() => rm(root, { recursive: true, force: true }));
   const workspaceRoot = join(root, 'repo');
   await mkdir(join(workspaceRoot, 'src'), { recursive: true });
-  const resources = JSON.parse(await readFile(join(dist, 'resources.json'), 'utf8'));
-  const release = traceDecayRelease(await (manifest ??= serve()), '/federation/tracedecay/mf-manifest.json', resources);
+  const resources = packaged?.projectWorkers[0].resources ?? JSON.parse(await readFile(join(dist, 'resources.json'), 'utf8'));
+  const release = packaged ?? traceDecayRelease(await (manifest ??= serve()), '/federation/tracedecay/mf-manifest.json', resources);
   const environmentId = 'fixture-environment';
   const principal = { sessionId: 'fixture', scopes: [AuthOrchestrationReadScope, AuthOrchestrationOperateScope, AuthFilesystemReadScope] };
   const stores = Layer.mergeAll(...await Promise.all([
@@ -121,13 +121,29 @@ export async function fixtureHost(t, projectId) {
     (await load('plugins/DomainRegistry')).layer, (await load('plugins/TaskRegistry')).layer,
     Storage.layer, Sink.layerFromStoresWithDomains, Evidence.layer, coordinator,
     Workers.layerFromCacheRoot(cacheRoot).pipe(
-      Layer.provide(Resources.layerFromRoot(join(dist, 'resources')).pipe(Layer.provide(Processes.streamLayer)))),
+      Layer.provide(Resources.layerFromRoot(packaged ? join(root, 'no-development-resources') : join(dist, 'resources')).pipe(Layer.provide(Processes.streamLayer)))),
   ).pipe(Layer.provideMerge(base));
   const runtime = enabled => Runtime.layerFromSelectionWithDomains({ format: 1, plugins: [{ enabled, release }] },
     selected => loadNodePluginArtifact({ pluginId: selected.pluginId, releaseId: selected.releaseId,
       artifact: selected.artifacts.node }, featureNodeShares)).pipe(Layer.provideMerge(infrastructure));
-  const platformServices = Layer.mergeAll(NodeServices.layer, NodeCrypto.layerDigest, SecureRandom.layerWebCrypto);
-  const host = Domain.layer.pipe(Layer.provideMerge(runtime(true)));
+  let platformServices = Layer.mergeAll(NodeServices.layer, NodeCrypto.layerDigest, SecureRandom.layerWebCrypto);
+  if (packaged) {
+    const ArtifactStore = await load('plugins/ArtifactStore');
+    const Config = await load('config');
+    platformServices = ArtifactStore.layer.pipe(
+      Layer.provide(Config.layerTest(workspaceRoot, join(root, 'test-home'))),
+      Layer.provideMerge(platformServices),
+    );
+  }
+  let selected = runtime(true);
+  if (packaged) {
+    const { ProviderDriverCatalog } = await load('provider/ProviderDriverCatalog');
+    selected = Runtime.layerWithDomains.pipe(
+      Layer.provide(Layer.mock(ProviderDriverCatalog)({ providerPlugins: [] })),
+      Layer.provideMerge(infrastructure),
+    );
+  }
+  const host = Domain.layer.pipe(Layer.provideMerge(selected));
   const run = (program, services = host) => Effect.runPromise(program.pipe(
     Effect.provide(Layer.fresh(services)), Effect.provide(platformServices), Effect.scoped));
   const now = DateTime.makeUnsafe('2026-12-01T00:00:00Z');
