@@ -2815,7 +2815,15 @@ mod authority_tests {
                 ('current', 'cursor', 'active-condensation', 'active-condensation', 0,
                  'current summary', 'current-hash', 2, 4, 1),
                 ('stale-parent', 'cursor', 'active-condensation', 'active-condensation', 1,
-                 'stale summary', 'stale-hash', 2, 4, 2);
+                 'stale summary', 'stale-hash', 2, 4, 2),
+                ('available-parent', 'cursor', 'active-condensation', 'active-condensation', 1,
+                 'parent', 'parent-hash', 2, 4, 3),
+                ('available-child', 'cursor', 'active-condensation', 'active-condensation', 0,
+                 'child', 'child-hash', 2, 4, 4),
+                ('stale-parented-child', 'cursor', 'active-condensation', 'active-condensation', 0,
+                 'stale child', 'stale-child-hash', 2, 4, 5),
+                ('independent-root', 'cursor', 'active-condensation', 'active-condensation', 0,
+                 'independent', 'independent-hash', 2, 4, 6);
              INSERT INTO session_summary_sources(summary_id, source_kind, source_id, ordinal) VALUES
                 ('current', 'raw_message', '1', 0),
                 ('stale-parent', 'summary_node', 'current', 0),
@@ -2851,14 +2859,10 @@ mod authority_tests {
             .unwrap();
         assert_eq!(
             candidates
-                .into_iter()
-                .map(|node| node.node_id)
+                .iter()
+                .map(|node| node.node_id.as_str())
                 .collect::<Vec<_>>(),
-            vec![
-                "current".to_string(),
-                "independent-root".to_string(),
-                "stale-parented-child".to_string()
-            ],
+            ["current", "independent-root", "stale-parented-child"],
             "an available parent hides available-child; a stale parent does not hide its child"
         );
 
