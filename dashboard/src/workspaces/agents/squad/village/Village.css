@@ -237,3 +237,77 @@
     top: 12px;
   }
 }
+.td-town[data-world='true'] canvas {
+  touch-action: none;
+}
+.td-town[data-ready='false'] .td-town-work {
+  display: none;
+}
+.td-town .td-town-work {
+  position: absolute;
+  transform: translate(-50%, 0);
+  border: 1px solid #96e3da;
+  background: #163d42ed;
+  box-shadow: 0 2px 6px #241e1999;
+  border-radius: 20px;
+  min-height: 24px;
+  padding: 2px 9px;
+  font:
+    700 11px/1.2 system-ui,
+    sans-serif;
+  z-index: 1;
+}
+.td-town .td-town-work[data-kind='issue'] {
+  background: #532f3bf5;
+  border-color: #ffb8ab;
+}
+.td-town .td-town-work[aria-pressed='true'],
+.td-town .td-town-work:hover {
+  background: #ffe5af;
+  color: #3a251c;
+}
+.td-town .td-town-caption {
+  grid-template-columns: minmax(0, 1fr);
+}
+.td-town-caption > div {
+  display: flex;
+  overflow: auto;
+  gap: 5px;
+  padding: 5px 0 1px;
+}
+.td-town-caption > div button {
+  min-height: 27px;
+  min-width: max-content;
+  font: inherit;
+  background: #33473b;
+  border-color: #a6b28e;
+  box-shadow: none;
+}
+.td-town-caption time {
+  font-size: 10px;
+  color: #d5c4ab;
+}
+@container town (width<500px) {
+  .td-town-hint {
+    max-width: calc(100% - 150px);
+    font-size: 11px;
+    bottom: 15px;
+  }
+  .td-town .td-town-work {
+    font-size: 10px;
+    min-height: 20px;
+    padding: 2px 6px;
+  }
+  .td-town .td-town-caption {
+    bottom: 9px;
+    left: 8px;
+    max-width: calc(100% - 16px);
+    padding: 6px 8px;
+  }
+  .td-town:has(.td-town-caption) .td-town-camera {
+    bottom: auto;
+    top: 59px;
+    flex-direction: column;
+    right: 12px;
+  }
+}

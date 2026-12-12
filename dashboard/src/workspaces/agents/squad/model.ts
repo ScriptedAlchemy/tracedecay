@@ -1,4 +1,32 @@
+export interface Checkout {
+  readonly id: string;
+  readonly name: string;
+  readonly branch: string | null;
+}
+
+interface WorkIdentity {
+  readonly id: string;
+  readonly scope: string;
+  readonly key: string;
+  readonly title: string | null;
+}
+
+export interface PullRequest extends WorkIdentity {
+  readonly kind: 'pr';
+  readonly snapshot: {
+    readonly state: 'open' | 'closed' | 'merged';
+    readonly draft: boolean;
+    readonly checks: 'passing' | 'failing' | 'pending' | null;
+    readonly review: 'approved' | 'changes-requested' | 'review-required' | null;
+    readonly syncedAt: string;
+  } | null;
+}
+
+export type LinkedWork = PullRequest | (WorkIdentity & { readonly kind: 'issue' });
+
 export interface Actor {
+  readonly checkout?: Checkout;
+  readonly work?: readonly LinkedWork[];
   readonly id: string;
   readonly name: string;
   readonly provider: string;

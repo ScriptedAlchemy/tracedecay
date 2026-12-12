@@ -1,9 +1,20 @@
+import { PullRequestChecksState, PullRequestReviewDecision, PullRequestState } from '@t3tools/contracts';
 import { defineFeatureOperation } from '@t3tools/plugin-api/feature';
 import { FeatureProjectStorageCursor, FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import * as Schema from 'effect/Schema';
 
 const nullable = Schema.NullOr(Schema.String);
+const checkout = Schema.Struct({ id: Schema.String, name: Schema.String, branch: nullable });
+const workIdentity = { id: Schema.String, scope: Schema.String, key: Schema.String, title: nullable };
+const linkedWork = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal('pr'), ...workIdentity, snapshot: Schema.NullOr(Schema.Struct({
+    state: PullRequestState, draft: Schema.Boolean, checks: Schema.NullOr(PullRequestChecksState),
+    review: Schema.NullOr(PullRequestReviewDecision), syncedAt: Schema.String,
+  })) }),
+  Schema.Struct({ kind: Schema.Literal('issue'), ...workIdentity }),
+]);
 const actor = Schema.Struct({
+  checkout: Schema.optionalKey(checkout), work: Schema.optionalKey(Schema.Array(linkedWork)),
   id: Schema.String, name: Schema.String, provider: Schema.String, parentId: nullable,
   link: Schema.Literals(['root', 'linked', 'missing_parent', 'cycle']),
   status: nullable, startedAt: nullable, endedAt: nullable,

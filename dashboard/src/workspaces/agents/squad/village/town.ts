@@ -8,12 +8,12 @@ const oak = '#6b3934',
   chocolate = '#4b2b34',
   gold = '#e9a044',
   light = '!#fff1a1';
-const roofs = [
+export const roofs = [
   ['#9b3530', '#d85831', '#d64823', '#e36834', '#b53a27'],
   ['#245160', '#2c7278', '#39878b', '#367382', '#4e9495'],
   ['#70405a', '#95405b', '#ac5264', '#873b53', '#bb5553'],
 ];
-const foliage = [
+export const foliage = [
   ['#1d464b', '#27624f', '#508444', '#83ad47', '#bed751'],
   ['#243c49', '#16565a', '#217363', '#489863', '#7fba65'],
   ['#8d4236', '#bc5028', '#f38c29', '#ffb638', '#ffe575'],
@@ -29,7 +29,7 @@ function windowPane(p: T.Object3D, x: number, y: number, z: number, s: number) {
   box(frame, cedar, 0, -0.386, 0.08, 0.792, 0.094, 0.244);
 }
 
-function house(
+export function house(
   p: T.Object3D,
   roof: T.Material,
   x: number,
@@ -91,14 +91,14 @@ function house(
   for (const s of [-1, 1]) box(dormer, oak, s * 0.234, 0.331, 0, 0.68, 0.116, 0.72).rotation.z = -s * 0.72;
   return h;
 }
-function post(p: T.Object3D, x: number, z: number, h: number) {
+export function post(p: T.Object3D, x: number, z: number, h: number) {
   disc(p, oak, x, h * 0.5, z, 0.055, h);
   disc(p, chocolate, x, h, z, 0.18, 0.077);
   disc(p, light, x, h + 0.198, z, 0.134, 0.344);
   point(p, cedar, x, h + 0.46, z, 0.274, 0.22);
   ball(p, gold, x, h + 0.566, z, 0.047);
 }
-function awning(p: T.Object3D, x: number, z: number, color: string, angle: number) {
+export function awning(p: T.Object3D, x: number, z: number, color: string, angle: number) {
   const stall = group(p, x, 0, z);
   stall.rotation.y = angle;
   box(stall, oak, 0, 0.484, 0, 2.38, 0.91, 1.11);
@@ -120,7 +120,7 @@ function awning(p: T.Object3D, x: number, z: number, color: string, angle: numbe
       0.126,
     );
 }
-function fountain(p: T.Object3D) {
+export function fountain(p: T.Object3D) {
   const f = group(p, 0, 0, 0.52);
   for (const [r, y, h, c] of [
     [1.068, 0.106, 0.21, '#8c6464'],

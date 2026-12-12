@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { assignSlots } from '../layout.ts';
-import { streets } from './residents.ts';
+import { assignDistricts, streets, type Districts } from './residents.ts';
 
 function agent(id: string) {
   return {
@@ -58,4 +58,29 @@ it('bounds rendering while retaining the whole roster and distinct operation and
   expect(pages).toHaveLength(50);
   expect(pages.every((rows) => new Set(rows.map((r) => r.place)).size === 4)).toBe(true);
   expect(pages.flat().find((r) => r.actor.id === '99')).toMatchObject({ requests: 1, active: calls });
+});
+
+it('keeps the neighboring squad on its lot when thirty workers join and depart', () => {
+  const row = (id: string, parentId: string | null = null) => ({
+    ...agent(id),
+    actor: { ...agent(id).actor, parentId, link: parentId ? ('linked' as const) : ('root' as const) },
+  });
+  const original = [row('a'), row('aa', 'a'), row('b'), row('bb', 'b')];
+  const busy = [...original, ...Array.from({ length: 29 }, (_, i) => row('extra' + i, 'a'))];
+  let slots: ReadonlyMap<string, number> = new Map();
+  let areas: Districts = new Map();
+  for (const people of [original, busy, original, busy.slice().reverse()]) {
+    slots = assignSlots(
+      'project',
+      people.map((p) => p.actor.id),
+      slots,
+    );
+    areas = assignDistricts(
+      people.map((p) => p.actor),
+      areas,
+    );
+    const pages = streets(people, slots, areas);
+    expect(pages.flat().find((r) => r.actor.id === 'bb')).toMatchObject({ place: 1, lot: 1, district: 'b' });
+    expect(pages.filter((s) => s[0]?.district === 'a')).toHaveLength(people.length === 4 ? 1 : 8);
+  }
 });

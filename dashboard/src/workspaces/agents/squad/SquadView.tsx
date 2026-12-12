@@ -1,10 +1,11 @@
-import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { checkoutLabel, workName, workStatus } from './village/work.ts';
+import { Fragment, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, RefObject } from 'react';
 import { assignSlots, SECTORS, slotPosition } from './layout.ts';
 import { actorLabel, actorStatus, sessionDiscriminators, type Actor, type AttentionRequest, type Operation, type Squad, type SquadViewProps } from './model.ts';
 import './SquadView.css';
 import { Village } from './village/Village.tsx';
-import { streets, type Resident } from './village/residents.ts';
+import { assignDistricts, streets, type Districts, type Resident } from './village/residents.ts';
 
 const EMPTY_SLOTS: ReadonlyMap<string, number> = new Map();
 const ROSTER_PAGE_SIZE = 8;
@@ -258,8 +259,12 @@ function Roster({ agents, selectedId, onSelect, coverage, discriminators }: {
   const [page, setPage] = useState(0);
   const filter = search.trim().toLowerCase();
   const exceptions = agents.filter(({ actor, requests }) => requests > 0 || actor.status === 'failed' || hasDelegationIssue(actor));
-  const matches = (exceptionsOnly ? exceptions : agents).filter(({ actor }) =>
-    `${actorLabel(actor, discriminators)} ${actor.provider}`.toLowerCase().includes(filter));
+  const matches = (exceptionsOnly ? exceptions : agents).filter(({ actor }) => {
+    if (!filter) return true;
+    const work = actor.work?.flatMap(item => [item.scope, workName(item), item.title]) ?? [];
+    return [actorLabel(actor, discriminators), actor.provider, checkoutLabel(actor), ...work]
+      .join(' ').toLowerCase().includes(filter);
+  });
   const pageCount = Math.ceil(matches.length / ROSTER_PAGE_SIZE);
   const index = Math.min(page, Math.max(0, pageCount - 1));
 
@@ -273,7 +278,7 @@ function Roster({ agents, selectedId, onSelect, coverage, discriminators }: {
           </button>
         )}
       </header>
-      {(agents.length > ROSTER_PAGE_SIZE || search !== '') && (
+      {(agents.length > ROSTER_PAGE_SIZE || search !== '' || agents.some(r => r.actor.work?.length || r.actor.checkout)) && (
         <input
           type="search"
           aria-label="Find an agent"
@@ -325,6 +330,9 @@ function SelectedAgent({ agent, parent, children, coverage, onSelect, locate, di
   discriminators: ReadonlyMap<string, string>;
 }) {
   const { actor, place, operations } = agent;
+  const [page, setPage] = useState(0);
+  const count = Math.ceil(children.length / ROSTER_PAGE_SIZE);
+  const index = Math.min(page, Math.max(0, count - 1));
   return (
     <section className="td-squad-card td-squad-inspector" aria-label="Selected agent">
       <header>
@@ -333,6 +341,11 @@ function SelectedAgent({ agent, parent, children, coverage, onSelect, locate, di
         {locate && <button type="button" className="td-squad-control" onClick={locate}>Locate on map</button>}
       </header>
       <dl className="td-squad-metadata">
+        {actor.checkout && <><dt>Checkout</dt><dd>{checkoutLabel(actor)} · {actor.checkout.id.slice(0, 6)}</dd></>}
+        {actor.work?.map(item => <Fragment key={item.id}>
+          <dt>{workName(item)}</dt>
+          <dd>{item.scope} · {item.title ?? workStatus(item)}</dd>
+        </Fragment>)}
         <dt>Delegation</dt>
         <dd>
           {actor.link === 'root' ? 'Root agent' : actor.link === 'cycle' ? 'Cycle in recorded delegation' :
@@ -343,7 +356,8 @@ function SelectedAgent({ agent, parent, children, coverage, onSelect, locate, di
         {children.length > 0 && <>
           <dt>Delegates</dt>
           <dd className="td-squad-children">
-            {children.map((child) => <button type="button" className="td-squad-link" key={child.id} onClick={() => onSelect(child.id)}>{actorLabel(child, discriminators)}</button>)}
+            {children.slice(index * ROSTER_PAGE_SIZE, (index + 1) * ROSTER_PAGE_SIZE).map((child) => <button type="button" className="td-squad-link" key={child.id} onClick={() => onSelect(child.id)}>{actorLabel(child, discriminators)}</button>)}
+            <Paging index={index} count={count} label="Delegate pages" onChange={setPage} />
           </dd>
         </>}
         {actor.startedAt && <><dt>Started</dt><dd><time dateTime={actor.startedAt}>{actor.startedAt}</time></dd></>}
@@ -381,6 +395,9 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, slots, returnT
     setDrilldown(position);
     mapHeading.current?.focus();
   }
+  const [districts, setDistricts] = useState<Districts>(() => new Map());
+  const planned = useMemo(() => assignDistricts(model.actors, districts), [model.actors, districts]);
+  if (planned !== districts) setDistricts(planned);
   const { agents, neighborhoods, byId, childrenByParent, unattributed } = useMemo(() => {
     const operations = groupByActor(model.operations, (operation) => operation.actorId);
     const requests = groupByActor(model.requests, (request) => request.implicated?.actorId ?? null);
@@ -393,7 +410,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, slots, returnT
         active: observed.filter((operation) => isActive(operation.status)),
         requests: requests.get(actor.id)?.length ?? 0,
       };
-    }), slots);
+    }), slots, planned);
     const byId = new Map(neighborhoods.flat().map((agent) => [agent.actor.id, agent]));
     const agents = model.actors.map((actor) => byId.get(actor.id)!);
     return {
@@ -403,7 +420,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, slots, returnT
       childrenByParent: groupByActor(model.actors.filter((actor) => actor.link === 'linked'), (actor) => actor.parentId),
       unattributed: model.operations.filter((operation) => operation.actorId === null || !byId.has(operation.actorId)),
     };
-  }, [model, slots]);
+  }, [model, slots, planned]);
 
   const showVillage = mode === 'village' && neighborhoods.length > 0;
   const folded = agents.some(({ position }) => position.page > 0);

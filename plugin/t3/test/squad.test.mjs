@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { FeatureEvidenceError, FeatureProjectEvidence } from '@t3tools/plugin-api/feature-evidence';
+import {
+  FeatureEvidenceError, FeatureEvidenceWorkspace, FeatureProjectEvidence,
+} from '@t3tools/plugin-api/feature-evidence';
 import {
   FeatureProjectStorage, FeatureProjectStorageCommit, FeatureProjectStorageWriter,
 } from '@t3tools/plugin-api/feature-project-storage';
@@ -10,10 +12,57 @@ import * as Schema from 'effect/Schema';
 
 import { readThread } from '../src/evidence.ts';
 import { squadForProject } from '../src/projection.ts';
+import { worker } from '../src/release.ts';
+import { ThreadSummary } from '../src/schema.ts';
 import { featurePlugin, synchronize } from '../src/server.ts';
 import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
 
 const timestamp = '2026-12-11T00:00:00.000Z';
+const workspaceRoot = '/fixtures/secret-project-parent/trace';
+function appThread(id, fields = {}) {
+  return {
+    id, projectId: 'project', title: id, providerInstanceId: 'codex',
+    createdBy: 'user', creationSource: 'web', modelSelection: { instanceId: 'codex', model: 'gpt-6' },
+    runtimeMode: 'auto', interactionMode: 'default', branch: null, worktreePath: null,
+    activeProviderThreadId: null, forkedFrom: null, createdAt: timestamp, updatedAt: timestamp,
+    archivedAt: null, deletedAt: null,
+    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id },
+    ...fields,
+  };
+}
+
+function prLink(number, fields = {}) {
+  return {
+    host: 'github.com', repository: 'Team/Repo', number,
+    url: 'https://github.com/Team/Repo/pull/' + number,
+    source: 'agent', linkedAt: timestamp, snapshot: null, stack: null, ...fields,
+  };
+}
+
+function legacyPr(number, fields = {}) {
+  return { projectId: 'project', repository: 'team/repo', number,
+    url: 'https://github.com/team/repo/pull/' + number, ...fields };
+}
+
+function issueLink(fields = {}) {
+  return {
+    tracker: 'linear', host: 'linear.app', scope: 'ENG', key: 'ENG-123', displayKey: 'ENG-123',
+    title: 'Improve discovery', projectId: 'project', url: 'https://linear.app/team/issue/ENG-123',
+    source: 'manual', linkedAt: timestamp, ...fields,
+  };
+}
+
+function subagentRecord(i, status, childThreadId = 'thread-' + i) {
+  return {
+    id: 'child-' + i, threadId: 'lead', runId: 'run', parentNodeId: 'root',
+    origin: 'provider_native', createdBy: 'agent', driver: 'codex', providerInstanceId: 'codex',
+    providerThreadId: null, childThreadId, nativeTaskRef: null,
+    prompt: 'Review', title: 'Review ' + i + ' ' + 'x'.repeat(105), model: null,
+    status, result: null, startedAt: timestamp,
+    completedAt: status === 'completed' ? timestamp : null, updatedAt: timestamp,
+  };
+}
+
 function executionNode(id, kind, parentNodeId) {
   return {
     id, kind, parentNodeId, rootNodeId: 'root', runId: 'run', threadId: 'lead',
@@ -24,27 +73,41 @@ function executionNode(id, kind, parentNodeId) {
   };
 }
 
-function sourceFor(threadId, records = {}, archived = false) {
+function sourceFor(threadId, records = {}, archived = false, oversizedThread = false) {
   const scope = { environmentId: 'environment', projectId: 'project', threadId };
+  const thread = records.thread?.find(row => row.id === threadId);
+  const recordsOf = kind => (records[kind] ?? []).filter(row => !row.threadId || row.threadId === threadId);
   return {
-    readWorkspace: Effect.succeed({
-      scope, revision: 'opaque', watermark: 1, threadTitle: threadId, threadArchived: archived,
-    }),
-    query({ kind, revision, activeOnly }) {
+    readWorkspace: Effect.succeed(Schema.decodeUnknownSync(FeatureEvidenceWorkspace)({
+      scope, revision: 'opaque', watermark: 1, projectTitle: 'Trace', threadTitle: thread?.title ?? threadId,
+      workspaceRoot, cwd: thread?.worktreePath ?? workspaceRoot,
+      worktreePath: thread?.worktreePath ?? null, branch: thread?.branch ?? null,
+      projectArchived: false, projectDeleted: false, threadDeleted: false, threadArchived: archived,
+    })),
+    query({ kind, revision, activeOnly, cursor, limit }) {
       assert.equal(revision, 'opaque');
       if (kind === 'thread') {
-        return Effect.succeed({ items: [{ id: threadId, characters: 150000 }], nextCursor: null });
+        const items = oversizedThread ? [{ id: threadId, characters: 150000 }]
+          : thread ? [{ id: threadId, characters: [...JSON.stringify(thread)].length }] : [];
+        return Effect.succeed({ items, nextCursor: null });
       }
-      const items = (records[kind] ?? []).filter((item) => !activeOnly || item.status !== 'completed');
-      return Effect.succeed({ items: items.map(({ id }) => ({ id, characters: 800 })), nextCursor: null });
+      const items = recordsOf(kind).filter((item) => !activeOnly || item.status !== 'completed');
+      const offset = Number(cursor ?? 0);
+      return Effect.succeed({
+        items: items.slice(offset, offset + limit).map(({ id }) => ({ id, characters: 800 })),
+        nextCursor: offset + limit < items.length ? String(offset + limit) : null,
+      });
     },
-    readRecord({ kind, id, revision }) {
+    readRecord({ kind, id, revision, offset, limit }) {
       assert.equal(revision, 'opaque');
-      const record = records[kind].find((item) => item.id === id);
+      const record = recordsOf(kind).find((item) => item.id === id);
       if (!record) return Effect.fail(new FeatureEvidenceError({ reason: 'not-found' }));
-      const json = JSON.stringify(record);
-      return Effect.succeed({ json, characters: json.length, nextOffset: null });
+      const characters = [...JSON.stringify(record)];
+      const nextOffset = offset + limit < characters.length ? offset + limit : null;
+      return Effect.succeed({ json: characters.slice(offset, offset + limit).join(''),
+        characters: characters.length, nextOffset });
     },
+    readLinkedPullRequest() { assert.fail('Squad should use only saved thread links'); },
   };
 }
 
@@ -61,7 +124,7 @@ test('retains an oversized thread and resolves overlapping calls through its com
       { id: 'other', type: 'tool_call', reason: null, questions: null, prompt: ['unrelated'] },
       { id: 'approval', type: 'approval_request', requestId: '0', reason: 'Needs permission' },
     ],
-  }), 'lead'));
+  }, false, true), 'lead'));
   assert.equal(summary.actors.length, 1);
   assert.equal(summary.actors[0].status, null);
   assert.equal(summary.operations.length, 2);
@@ -71,6 +134,7 @@ test('retains an oversized thread and resolves overlapping calls through its com
   assert.equal(summary.requests[0].owner.requestId, '0');
   assert.equal(summary.requests[0].reason, 'Needs permission');
   assert.equal(summary.requests[0].response.reason, 'Session ended');
+  assert.match(summary.gaps.join(' '), /oversized source record/);
   assert.equal(squadForProject('project', [summary], false).coverage.actors, 'partial');
 });
 
@@ -101,7 +165,7 @@ function workerStore() {
     const task = synchronize.pipe(
       Effect.provideService(FeatureProjectWorker, {
         project: { environmentId: 'environment', projectId: 'project' },
-        generation: 'generation', cache: { revision: 'workspace' },
+        generation: 'generation', cache: { revision: 'workspace-' + worker.version },
         worktrees: ({ afterThreadId, limit }) => {
           const offset = afterThreadId === undefined ? 0 : ids.indexOf(afterThreadId) + 1;
           const items = ids.slice(offset, offset + limit).map((threadId) => ({ threadId, archived: archived.has(threadId) }));
@@ -128,7 +192,7 @@ function workerStore() {
         }),
       }),
       Effect.provideService(FeatureProjectEvidence, {
-        thread: (id) => Effect.succeed(sourceFor(id, {}, archived.has(id))),
+        thread: (id) => Effect.succeed(sourceFor(id, options.records ?? {}, archived.has(id))),
         readChanges: Effect.fn('readChanges')(function* ({ cursor }) {
           if (options.onWindow) yield* Effect.promise(() => options.onWindow(cursor));
           cursors.push(cursor);
@@ -279,4 +343,201 @@ test('the newest observed status wins without losing the delegation link or pars
     assert.equal(actor.status, 'completed');
     assert.equal(actor.endedAt, timestamp);
   }
+});
+
+test('saved thread links and checkout identity reach the owning actor through storage', async () => {
+  const store = workerStore();
+  const snapshot = {
+    title: 'Project search update', state: 'open', isDraft: true, headBranch: 'search', baseBranch: 'main',
+    updatedAt: timestamp, syncedAt: timestamp, reviewDecision: 'changes-requested', checksState: 'pending',
+  };
+  const childPath = '/fixtures/secret-worktree-parent/trace';
+  const thread = [
+    appThread('lead', { branch: 'main', pullRequests: [prLink(123, { snapshot })], issues: [issueLink()] }),
+    appThread('child', {
+      branch: 'child-branch', worktreePath: childPath,
+      lineage: { parentThreadId: 'lead', relationshipToParent: 'subagent', rootThreadId: 'lead' },
+      pullRequests: [prLink(124, { snapshot: { ...snapshot, title: 'Delegate work', isDraft: false,
+        reviewDecision: undefined, checksState: undefined } })],
+    }),
+    appThread('same-checkout', { branch: 'other-observed-branch' }),
+    appThread('title-only', { title: 'Fix issue ENG-123 and PR #123' }),
+  ];
+  await store.run(thread.map(row => row.id), undefined, {
+    records: { thread, node: [executionNode('root', 'root_turn', null)],
+      subagent: [subagentRecord(0, 'running', 'child'), subagentRecord(1, 'running', null)] },
+    onReady: async () => {
+      const { threads } = await readSquadPage(store);
+      const leadThread = threads.find(row => row.threadId === 'lead');
+      assert.equal(leadThread.actors.filter(actor => actor.work || actor.checkout).length, 1);
+      for (const pages of [threads, [...threads].reverse()]) {
+        const { actors } = squadForProject('project', pages, false);
+        const actor = id => actors.find(row => row.id === JSON.stringify(['thread', id]));
+        const lead = actor('lead');
+        const child = actor('child');
+        const same = actor('same-checkout');
+        assert.equal(child.name, 'Review 0 ' + 'x'.repeat(105));
+        assert.equal(child.status, 'running');
+        assert.equal(child.parentId, lead.id);
+        assert.match(lead.checkout.id, /^[0-9a-f]{64}$/);
+        assert.deepEqual(lead.checkout, { id: same.checkout.id, name: 'trace', branch: 'main' });
+        assert.equal(same.checkout.branch, 'other-observed-branch');
+        assert.equal(child.checkout.name, 'trace');
+        assert.equal(child.checkout.branch, 'child-branch');
+        assert.notEqual(lead.checkout.id, child.checkout.id);
+        assert.equal(actor('title-only').checkout.branch, null);
+        assert.equal(actor('title-only').work, undefined);
+        assert.deepEqual(lead.work.map(({ id, ...work }) => work), [
+          { kind: 'pr', scope: 'Team/Repo', key: '#123', title: 'Project search update',
+            snapshot: { state: 'open', draft: true, review: 'changes-requested', checks: 'pending', syncedAt: timestamp } },
+          { kind: 'issue', scope: 'ENG', key: 'ENG-123', title: 'Improve discovery' },
+        ]);
+        assert.deepEqual(child.work.map(({ id, ...work }) => work), [
+          { kind: 'pr', scope: 'Team/Repo', key: '#124', title: 'Delegate work',
+            snapshot: { state: 'open', draft: false, review: null, checks: null, syncedAt: timestamp } },
+        ]);
+        const native = actors.find(row => row.id === JSON.stringify(['node', 'lead', 'child-1']));
+        assert.equal(native.work, undefined);
+        assert.equal(native.checkout, undefined);
+      }
+      assert.doesNotMatch(JSON.stringify(threads), /secret-project-parent|secret-worktree-parent/);
+    },
+  });
+});
+
+test('thread work deduplicates canonical link keys and honors saved dismissals and legacy links', async () => {
+  const snapshot = {
+    title: 'Synced title', state: 'merged', isDraft: false, headBranch: 'topic', baseBranch: 'main',
+    updatedAt: null, syncedAt: timestamp, reviewDecision: 'approved', checksState: 'passing',
+  };
+  const enterprise = prLink(123, { host: 'git.example.test', url: 'https://git.example.test:8443/team/repo/pull/123' });
+  const meta = appThread('lead', {
+    pullRequests: [prLink(123), prLink(123, { host: 'GITHUB.COM', repository: 'team/repo', snapshot }),
+      enterprise, prLink(8, { host: 'source.tanstack.com', repository: '%40Team/Repo.private',
+        url: 'https://source.tanstack.com/@Team/Repo/pull/8' }),
+      prLink(8, { host: 'source.tanstack.com', repository: 'team/repo',
+        url: 'https://source.tanstack.com/@Team/Repo/pull/8', snapshot }),
+      prLink(42, { source: 'stack-dismissed' }), prLink(42, { repository: 'team/repo', snapshot })],
+    linkedPullRequest: legacyPr(88), branchPullRequest: legacyPr(42),
+    issues: [issueLink(), issueLink({ host: 'LINEAR.APP', scope: 'eng', projectId: 'other' }),
+      issueLink({ tracker: 'jira', host: 'jira.example.test', url: 'https://jira.example.test/browse/ENG-123' }),
+      issueLink({ tracker: 'github', scope: 'Team/Repo', host: 'github.com', key: '123', displayKey: '#123',
+        url: 'https://github.com/Team/Repo/issues/123' })],
+  });
+  const workOf = async row => (await Effect.runPromise(
+    readThread(sourceFor(row.id, { thread: [row] }), row.id))).actors[0].work;
+  const work = await workOf(meta);
+  assert.equal(new Set(work.map(item => item.id)).size, 6);
+  assert.deepEqual(work.map(({ scope, key }) => [scope, key]), [
+    ['team/repo', '#123'], ['git.example.test:8443/Team/Repo', '#123'],
+    ['source.tanstack.com/team/repo', '#8'], ['ENG', 'ENG-123'],
+    ['jira.example.test/ENG', 'ENG-123'], ['Team/Repo', '#123'],
+  ]);
+  assert.equal(work[0].snapshot.state, 'merged');
+  assert.equal(work[0].snapshot.review, 'approved');
+  assert.equal(work[0].snapshot.checks, 'passing');
+  assert.equal(work[2].title, 'Synced title');
+  const legacy = await workOf(appThread('legacy', { linkedPullRequest: legacyPr(123) }));
+  assert.deepEqual(legacy, [{ ...work[0], title: null, snapshot: null }]);
+  const branch = await workOf(appThread('branch', { branchPullRequest: legacyPr(123, { url: enterprise.url }) }));
+  assert.equal(branch, undefined);
+  assert.equal(await workOf(appThread('unlinked', { pullRequests: [], linkedPullRequest: legacyPr(123) })), undefined);
+  assert.equal(await workOf(appThread('dismissed', {
+    pullRequests: [prLink(42, { source: 'stack-dismissed' })], branchPullRequest: legacyPr(42),
+  })), undefined);
+});
+
+test('forge aliases and equivalent repository escaping identify the same saved PR', async () => {
+  const thread = appThread('lead', { pullRequests: [
+    prLink(12, { host: 'altssh.gitlab.com', repository: 'team/Ä project',
+      url: 'https://gitlab.com/team/%C3%84%20project/-/merge_requests/12' }),
+    prLink(12, { host: 'gitlab.com', repository: 'TEAM/%C3%84%20project',
+      url: 'https://gitlab.com/TEAM/%C3%84%20project/-/merge_requests/12' }),
+    prLink(13, { host: 'altssh.bitbucket.org', repository: 'team/repo',
+      url: 'https://bitbucket.org/team/repo/pull-requests/13' }),
+    prLink(13, { host: 'bitbucket.org', repository: 'team/repo', url: 'https://bitbucket.org/team/repo/pull-requests/13' }),
+    prLink(14, { host: 'project.visualstudio.com', repository: 'DefaultCollection/_git/team%20repo',
+      url: 'https://project.visualstudio.com/DefaultCollection/_git/team%20repo/pullrequest/14' }),
+    prLink(14, { host: 'dev.azure.com', repository: 'project/team%20repo/_git/team%20repo',
+      url: 'https://dev.azure.com/project/team%20repo/_git/team%20repo/pullrequest/14' }),
+  ] });
+  const summary = await Effect.runPromise(readThread(sourceFor('lead', { thread: [thread] }), 'lead'));
+  assert.deepEqual(summary.actors[0].work.map(entry => entry.key), ['#12', '#13', '#14']);
+});
+
+test('a changed worker cache refreshes older summaries with optional metadata fields', async () => {
+  const store = workerStore();
+  const old = {
+    type: 'thread', threadId: 'lead', revision: 'before', actors: [{ id: 'old', name: 'Old', provider: 'codex',
+      parentId: null, link: 'root', status: null, startedAt: null, endedAt: null }],
+    operations: [], requests: [], gaps: [],
+  };
+  assert.deepEqual(Schema.decodeUnknownSync(ThreadSummary)(old), old);
+  store.records.set('thread/lead', old);
+  store.records.set('checkpoint', { type: 'checkpoint', cache: 'workspace-2', cursor: 'old-cursor' });
+  const thread = [appThread('lead', { issues: [issueLink()] })];
+  await store.run(['lead'], undefined, { records: { thread } });
+  assert.deepEqual(store.cursors, [undefined]);
+  assert.equal(store.records.get('thread/lead').actors[0].work[0].key, 'ENG-123');
+});
+
+test('a thread change replaces saved work and checkout metadata', async () => {
+  const store = workerStore();
+  const thread = [appThread('lead', { branch: 'main', pullRequests: [prLink(123)], issues: [issueLink()] })];
+  await store.run(['lead'], undefined, { records: { thread } });
+  const initial = store.records.get('thread/lead').actors[0];
+  assert.equal(initial.work.length, 2);
+  const changed = [appThread('lead', {
+    branch: 'next', worktreePath: '/fixtures/secret-next-parent/next', pullRequests: [], issues: [],
+  })];
+  await store.run(['lead'], undefined, {
+    records: { thread: changed },
+    changes: [{ sequence: 1, subject: 'thread', eventType: 'thread.metadata-updated', threadId: 'lead', membership: 'present' }],
+    onReady: async () => {
+      const { threads } = await readSquadPage(store);
+      const changedActor = squadForProject('project', threads, false).actors[0];
+      assert.equal(changedActor.work, undefined);
+      assert.equal(changedActor.checkout.name, 'next');
+      assert.equal(changedActor.checkout.branch, 'next');
+      assert.notEqual(changedActor.checkout.id, initial.checkout.id);
+    },
+  });
+});
+
+test('large saved work lists leave room for active delegates and pending requests', async () => {
+  const store = workerStore();
+  const issues = Array.from({ length: 80 }, (_, i) => issueLink({
+    key: 'ENG-' + i, displayKey: 'ENG-' + i, title: '🔎'.repeat(270),
+  }));
+  const thread = [appThread('lead', { issues })];
+  const subagent = Array.from({ length: 230 }, (_, i) => subagentRecord(i, i < 200 ? 'completed' : 'running'));
+  await store.run(['lead'], undefined, {
+    records: { thread, node: [executionNode('root', 'root_turn', null)], subagent, 'runtime-request': [{
+      id: 'approval-1', nodeId: 'child-229', providerTurnId: null, nativeRequestRef: null, kind: 'command',
+      status: 'pending', responseCapability: { type: 'live', providerSessionId: 'provider-session' },
+      createdAt: timestamp, resolvedAt: null,
+    }] },
+  });
+  const summary = store.records.get('thread/lead');
+  assert.ok(Buffer.byteLength(JSON.stringify(summary)) <= 48000);
+  assert.match(summary.gaps.join(' '), /Some linked work exceeded/);
+  assert.ok(summary.actors[0].work.length > 0 && summary.actors[0].work.length < issues.length);
+  assert.equal(summary.actors.filter(a => a.status === 'running').length, 30);
+  assert.equal(summary.operations.filter(o => o.kind === 'subagent').length, 30);
+  assert.equal(summary.requests[0].owner.requestId, 'approval-1');
+  assert.ok(summary.actors.some(actor => actor.id === summary.requests[0].implicated.actorId));
+});
+
+test('a busy lead keeps all 30 live delegates when 200 older delegations fill the history pages', async () => {
+  const store = workerStore();
+  const subagent = Array.from({ length: 230 }, (_, i) => subagentRecord(i, i < 200 ? 'completed' : 'running'));
+  await store.run(['lead'], undefined, {
+    records: { node: [executionNode('root', 'root_turn', null)], subagent },
+  });
+  const summary = store.records.get('thread/lead');
+  assert.ok(Buffer.byteLength(JSON.stringify(summary)) <= 48000);
+  assert.ok(summary.gaps.length > 0);
+  assert.equal(summary.actors.filter(a => a.status === 'running').length, 30);
+  assert.equal(summary.operations.filter(o => o.kind === 'subagent').length, 30);
+  assert.ok(summary.operations.every(o => o.actorId === summary.actors[0].id));
 });

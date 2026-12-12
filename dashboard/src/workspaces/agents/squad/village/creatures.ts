@@ -146,6 +146,9 @@ export function creature(index: number, variant: number) {
   selection.rotation.x = Math.PI * 0.5;
   const glow = group(root);
   glow.add(selection);
+  task.name = 'task';
+  signal.name = 'signal';
+  glow.name = 'selection';
   for (const part of [body, ears, eyes, paws, tail, task, signal, glow, head]) batch(part);
   const phase = ((variant % 47) / 47) * tau;
   const shade = new T.Mesh(

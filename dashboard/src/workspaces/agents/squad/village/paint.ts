@@ -6,7 +6,7 @@ export function brush(seed: number) {
 
 type Color = string | CanvasGradient;
 
-function paper(width: number, height: number, seed: number) {
+export function paper(width: number, height: number, seed: number) {
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;

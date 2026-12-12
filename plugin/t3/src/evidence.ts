@@ -14,6 +14,7 @@ import * as Result from 'effect/Result';
 import type { Actor, Operation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import type { ThreadSummary } from './schema.ts';
 import { threadKey } from './projection.ts';
+import { threadCheckout, threadLinkedWork } from './threadWork.ts';
 
 const itemInfo = Schema.Union([Schema.Struct({
   type: Schema.Literal('approval_request'),
@@ -32,8 +33,8 @@ const stamp = (date: DateTime.Utc | null) => date === null ? null : DateTime.for
 export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   source: FeatureEvidence['Service'], threadId: ThreadId,
 ) {
-  const { scope, revision, watermark, threadTitle, threadDeleted, projectDeleted, threadArchived } =
-    yield* source.readWorkspace;
+  const workspace = yield* source.readWorkspace;
+  const { scope, revision, watermark, threadTitle, threadDeleted, projectDeleted, threadArchived } = workspace;
   if (threadDeleted || projectDeleted || threadArchived || scope.threadId !== threadId) {
     return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
   }
@@ -54,6 +55,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     } while (offset !== null);
     return json;
   });
+  let truncatedChildren = false;
   const read = Effect.fn('TraceDecay.read')(function* <S extends Schema.ConstraintDecoder<unknown, never>>(
     kind: FeatureEvidenceKind, schema: S, activeOnly: boolean,
   ) {
@@ -77,7 +79,10 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
       cursor = page.nextCursor;
       remaining -= page.items.length;
     } while (cursor !== null && remaining > 0);
-    if (cursor !== null) gaps.add('A thread has additional records beyond the display limit.');
+    if (cursor !== null) {
+      gaps.add('A thread has additional records beyond the display limit.');
+      if (kind === 'subagent' && !activeOnly) truncatedChildren = true;
+    }
     return records;
   });
 
@@ -88,6 +93,11 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   const pending = yield* read('runtime-request', OrchestrationV2RuntimeRequestJson, true);
   const nodes = yield* read('node', OrchestrationV2ExecutionNodeJson, true);
   const children = yield* read('subagent', OrchestrationV2SubagentJson, false);
+  if (truncatedChildren) {
+    const seen = new Set(children.map(child => child.id));
+    const live = yield* read('subagent', OrchestrationV2SubagentJson, true);
+    children.push(...live.filter(child => !seen.has(child.id)));
+  }
   const providers = yield* read('provider-thread', OrchestrationV2ProviderThreadJson, true);
   const items = pending.length === 0 ? [] : yield* read('turn-item', itemInfo, false);
   const root = threadKey(threadId);
@@ -134,7 +144,10 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   }
   const rootParent = thread?.lineage.relationshipToParent === 'subagent' ? thread.lineage.parentThreadId : null;
   const current = nodes.filter((node) => node.kind === 'root_turn');
+  const checkout = threadCheckout(workspace);
+  const work = thread && threadLinkedWork(thread);
   const actors: Actor[] = [{
+    ...(checkout && { checkout }), ...(work?.length && { work }),
     id: root, name: threadTitle.slice(0, 120) || threadId, provider: thread?.providerInstanceId ?? 'Unknown provider',
     parentId: rootParent === null ? null : threadKey(rootParent),
     link: rootParent === null ? 'root' : 'linked',

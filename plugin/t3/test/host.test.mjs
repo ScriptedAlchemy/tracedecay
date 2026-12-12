@@ -47,6 +47,11 @@ test('emitted T3 workspace serves project evidence and the selected analysis cap
         payload: { id: threadId, projectId, title: 'Fixture', createdBy: 'user', creationSource: 'web',
           providerInstanceId: 'codex', modelSelection: { instanceId: 'codex', model: 'default' },
           runtimeMode: 'approval-required', interactionMode: 'default', branch: 'main', worktreePath: null,
+          issues: threadId !== scope.threadId ? [] : [{
+            tracker: 'github', host: 'github.com', projectId, scope: 'example/fixture', key: '7',
+            title: 'Keep the orchard watered', displayKey: '#7', linkedAt: iso, source: 'manual',
+            url: 'https://github.com/example/fixture/issues/7',
+          }],
           pullRequests: threadId !== scope.threadId ? [] : [{
             ...linkKey, url: 'https://github.com/example/fixture/pull/7', source: 'manual',
             linkedAt: iso, snapshot: null, stack: null,
@@ -67,18 +72,30 @@ test('emitted T3 workspace serves project evidence and the selected analysis cap
       return result.value;
     });
     const read = inspect(scope);
-    const expectRoster = names => Effect.gen(function* () {
+    const expectRoster = (names, links) => Effect.gen(function* () {
       const workers = yield* Workers.FeatureProjectWorkers;
       const end = performance.now() + 10000;
       const expected = Object.entries({ ...names, ...background }).sort();
       while (true) {
         const { outcome, first } = yield* readRoster();
         const actual = outcome.threads?.map(row => [row.threadId, row.actors[0].name]).sort();
-        if (outcome.status === 'complete' && JSON.stringify(actual) === JSON.stringify(expected)) return first;
+        const actor = outcome.threads?.find(row => row.threadId === threadId)?.actors[0];
+        const keys = actor?.work?.map(item => [item.kind, item.scope, item.key]) ?? [];
+        if (outcome.status === 'complete' && JSON.stringify(actual) === JSON.stringify(expected) &&
+          (!links || JSON.stringify(keys) === JSON.stringify(links))) {
+          if (links) {
+            assert.equal(actor.checkout.branch, 'main');
+            assert.ok(!JSON.stringify(actor).includes(workspaceRoot));
+            assert.ok(outcome.threads.filter(row => row.threadId !== threadId).every(row => !row.actors[0].work?.length));
+          }
+          return first;
+        }
         if (performance.now() > end || outcome.status === 'failed') {
           t.diagnostic(JSON.stringify({ state: outcome.status, workers: workers.statuses() }));
           assert.equal(outcome.status, 'complete');
           assert.deepEqual(actual, expected);
+          assert.deepEqual(keys, links);
+          assert.fail('Roster did not converge');
         }
         yield* Effect.sleep('35 millis');
       }
@@ -176,7 +193,8 @@ test('emitted T3 workspace serves project evidence and the selected analysis cap
       assert.notEqual(updated.analysis.generation, initial.analysis.generation);
       const source = yield* projections.getThread(threadId);
       const sink = yield* Sink.EventSinkV2;
-      const beforeArchive = yield* expectRoster({ [threadId]: 'Fixture', sibling: 'Fixture' });
+      const beforeArchive = yield* expectRoster({ [threadId]: 'Fixture', sibling: 'Fixture' },
+        [['pr', 'example/fixture', '#7'], ['issue', 'example/fixture', '#7']]);
       assert.ok(beforeArchive.value.next);
       yield* sink.write({ events: [{
         id: 'archive', type: 'thread.archived', threadId, occurredAt: now, payload: { ...source, archivedAt: now },
@@ -193,8 +211,9 @@ test('emitted T3 workspace serves project evidence and the selected analysis cap
       yield* expectRoster({ [threadId]: 'Fixture', sibling: 'Fixture' });
       yield* sink.write({ events: [{
         id: 'unlink', type: 'thread.metadata-updated', threadId, occurredAt: now,
-        payload: { ...source, pullRequests: [] },
+        payload: { ...source, issues: [], pullRequests: [] },
       }] });
+      yield* expectRoster({ [threadId]: 'Fixture', sibling: 'Fixture' }, []);
       assert.equal((yield* withChecks()).linkedChecks.state, 'unlinked');
       assert.equal(providerReads(), 1);
       yield* sink.write({ events: [{

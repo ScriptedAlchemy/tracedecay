@@ -52,7 +52,22 @@ function bounded(thread: ThreadSummary) {
   const value = { ...thread, actors, operations, requests, gaps };
   if (byteLength(value) > 48000) {
     gaps.push('Some records exceeded the thread display budget.');
-    for (const [list, minimum] of [[operations, 0], [actors, 1], [requests, 0]] as const) {
+    const root = actors[0];
+    const work = [...(root?.work ?? [])];
+    if (root?.work) actors[0] = { ...root, work };
+    const priority = new Set([
+      actors[0]?.id, ...requests.map(request => request.implicated?.actorId),
+      ...operations.map(operation => operation.actorId),
+    ]);
+    const keep = (actor: ThreadSummary['actors'][number]) =>
+      priority.has(actor.id) || ['running', 'waiting', 'pending'].includes(actor.status ?? '');
+    const essential = actors.filter(keep);
+    actors.splice(0, actors.length, ...essential, ...actors.filter(actor => !keep(actor)));
+    for (const [list, minimum] of [
+      [actors, essential.length], [work, 0], [operations, 0], [actors, 1], [requests, 0],
+    ] as const) {
+      if (list === work && work.length > 0 && byteLength(value) > 48000)
+        gaps.push('Some linked work exceeded the thread display budget.');
       while (list.length > minimum && byteLength(value) > 48000)
         list.length = Math.max(minimum, Math.floor(list.length * 0.8));
     }
