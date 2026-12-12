@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { actorLabel } from '../model.ts';
 import type { Resident } from './residents.ts';
 import type { mountVillage } from './scene.ts';
 import './Village.css';
@@ -10,6 +11,7 @@ interface VillageProps {
   onUnavailable: () => void;
   stale: boolean;
   subtitle?: string;
+  discriminators: ReadonlyMap<string, string>;
 }
 type Scene = ReturnType<typeof mountVillage>;
 
@@ -40,7 +42,7 @@ function Icon({ name }: { name: keyof typeof icons }) {
   );
 }
 
-export function Village({ streets, selectedId, onSelect, onUnavailable, stale, subtitle }: VillageProps) {
+export function Village({ streets, selectedId, onSelect, onUnavailable, stale, subtitle, discriminators }: VillageProps) {
   const host = useRef<HTMLCanvasElement>(null);
   const graphics = useRef<Scene | null>(null);
   const labels = useRef(new Map<string, HTMLButtonElement>());
@@ -146,16 +148,18 @@ export function Village({ streets, selectedId, onSelect, onUnavailable, stale, s
           <Icon name={paused ? 'play' : 'pause'} />
         </button>
       </div>
-      {residents.map(({ actor, active, requests }) => (
+      {residents.map(({ actor, active, requests }) => {
+        const label = actorLabel(actor, discriminators);
+        return (
         <button
           type="button"
           key={actor.id}
           className="td-town-label"
           aria-pressed={actor.id === selectedId}
-          title={[actor.name, ...active.map((o) => o.label)].join(' · ')}
+          title={[label, ...active.map((o) => o.label)].join(' · ')}
           aria-label={[
-            actor.name,
-            actor.status ?? 'Unknown',
+            label,
+            actor.status?.replaceAll('_', ' ') ?? 'Retained session',
             ...(active.length ? [active.length + ' active operations'] : []),
             ...(requests ? [requests + ' pending requests'] : []),
           ].join(', ')}
@@ -168,11 +172,15 @@ export function Village({ streets, selectedId, onSelect, onUnavailable, stale, s
             onSelect(actor.id);
           }}
         >
-          <span>{actor.name}</span>
-          {active.length > 0 && <b>{active.length}</b>}
-          {requests > 0 && <i>!</i>}
+          <span>
+            <span>{actor.name}</span>
+            {active.length > 0 && <b>{active.length}</b>}
+            {requests > 0 && <i>!</i>}
+          </span>
+          {discriminators.has(actor.id) && <small>{discriminators.get(actor.id)}</small>}
         </button>
-      ))}
+        );
+      })}
       <div className="td-town-camera">
         <button type="button" aria-label="Zoom out" onClick={() => graphics.current?.zoom(0.8)}>
           <Icon name="zoomOut" />
@@ -187,7 +195,7 @@ export function Village({ streets, selectedId, onSelect, onUnavailable, stale, s
       {chosen ? (
         <div className="td-town-caption" aria-live="polite">
           <strong>
-            {chosen.actor.name} · {chosen.actor.provider}
+            {actorLabel(chosen.actor, discriminators)} · {chosen.actor.provider}
           </strong>
           {chosen.active.length > 0 && <span>{chosen.active.map((o) => o.label).join(' · ')}</span>}
           {chosen.requests > 0 && (

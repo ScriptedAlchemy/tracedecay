@@ -113,7 +113,10 @@
 .td-town .td-town-label {
   position: absolute;
   transform: translateX(-50%);
-  max-width: min(18%, 146px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  max-width: min(21%, 168px);
   padding: 4px 10px;
   min-height: 24px;
   min-width: 0;
@@ -122,6 +125,15 @@
     600 13px/1.1 Georgia,
     serif;
   z-index: 1;
+}
+.td-town-label > span:first-child {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+}
+.td-town-label > span:first-child > span {
+  min-width: 0;
 }
 .td-town-label:before {
   content: '';
@@ -132,6 +144,16 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.td-town-label small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font:
+    600 10px/1.2 system-ui,
+    sans-serif;
+  color: #ffe6a6;
 }
 .td-town-label b,
 .td-town-label i {

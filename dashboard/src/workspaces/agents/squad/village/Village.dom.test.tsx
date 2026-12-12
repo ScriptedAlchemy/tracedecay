@@ -43,7 +43,7 @@ it('follows roster selection across streets, keeps both calls and returns to the
     },
   ]);
   const user = userEvent.setup();
-  const props = { streets, onSelect: vi.fn(), onUnavailable: vi.fn(), stale: false };
+  const props = { streets, onSelect: vi.fn(), onUnavailable: vi.fn(), stale: false, discriminators: new Map<string, string>() };
   const { container, rerender, unmount } = render(<Village {...props} selectedId={null} />);
   await waitFor(() => expect(scene.update).toHaveBeenCalledWith(streets[0], null, false, true, false));
   rerender(<Village {...props} selectedId="Scout" />);

@@ -61,7 +61,7 @@ describe('agents views', () => {
     expect(analyticsReads).toEqual(['/api/plugins/analytics/subagent-tree']);
     expect(screen.getByText('Request observations are unavailable.')).toBeTruthy();
 
-    fireEvent.click(within(board).getByRole('button', { name: 'Cursor, Unknown' }));
+    fireEvent.click(within(board).getByRole('button', { name: 'Cursor, Retained session' }));
     const selected = screen.getByRole('region', { name: 'Selected agent' });
     expect(within(selected).getByRole('heading', { name: 'Cursor' })).toBeTruthy();
     expect(within(selected).getByText('Last observed')).toBeTruthy();
@@ -83,7 +83,7 @@ describe('agents views', () => {
     fireEvent.click(within(views).getByRole('button', { name: 'Squad' }));
     expect(new URLSearchParams(address.search).get('view')).toBeNull();
     expect(screen.getByRole('region', { name: 'Selected agent' })).toBeTruthy();
-    fireEvent.click(within(screen.getByRole('region', { name: 'Squad map' })).getByRole('button', { name: 'Cursor, Unknown' }));
+    fireEvent.click(within(screen.getByRole('region', { name: 'Squad map' })).getByRole('button', { name: 'Cursor, Retained session' }));
     expect(address.search).toBe('');
     expect(screen.queryByRole('region', { name: 'Selected agent' })).toBeNull();
   });

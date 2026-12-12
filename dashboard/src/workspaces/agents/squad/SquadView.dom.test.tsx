@@ -69,6 +69,31 @@ function attention() {
 }
 
 describe('SquadView', () => {
+  it('tells apart agents recorded under one name on every surface that names them', async () => {
+    const user = userEvent.setup();
+    const session = (id: string) => JSON.stringify(['project-a', 'codex', id]);
+    const twins = [
+      actor('Lead', { name: 'worker', id: session('session.dense.ingest-01') }),
+      actor('Second', { name: 'worker', id: session('session.dense.ingest-02') }),
+    ];
+    // The roster offers search once it holds more than a page of agents.
+    const crowd = Array.from({ length: 9 }, (_, index) => actor(`agent-${index}`));
+    render(<ControlledSquad model={squad({ actors: [...twins, ...crowd] })} />);
+
+    const roster = within(screen.getByRole('region', { name: 'Agent roster' }));
+    expect(roster.getByRole('button', { name: 'worker · ingest-01, codex, idle' })).toBeTruthy();
+    expect(roster.getByRole('button', { name: 'worker · ingest-02, codex, idle' })).toBeTruthy();
+    expect(roster.getByText('codex · ingest-01')).toBeTruthy();
+    expect(roster.getByText('codex · ingest-02')).toBeTruthy();
+
+    await user.click(roster.getByRole('button', { name: 'worker · ingest-02, codex, idle' }));
+    expect(selected().getByRole('heading', { name: 'worker · ingest-02' })).toBeTruthy();
+
+    await user.type(roster.getByRole('searchbox'), 'ingest-01');
+    expect(roster.getAllByRole('listitem')).toHaveLength(1);
+    expect(roster.getByRole('button', { name: 'worker · ingest-01, codex, idle' })).toBeTruthy();
+  });
+
   it('returns focus to the exact request or to Attention after settlement', () => {
     const other = { ...approval, owner: { ...owner, threadId: 'other-thread' } };
     const props = { selectedId: null, onSelect: vi.fn(), onOpenRequest: vi.fn(), returnToRequest: owner };
@@ -187,7 +212,7 @@ describe('SquadView', () => {
     expect(observed.getAllByText('Unavailable')).toHaveLength(2);
     expect(observed.queryByText('0')).toBeNull();
     expect(screen.getByText('The session tree was truncated.')).toBeTruthy();
-    expect(board().getByRole('button', { name: 'Artifact, Unknown' })).toBeTruthy();
+    expect(board().getByRole('button', { name: 'Artifact, Retained session' })).toBeTruthy();
     expect(selected().getByText('Parent unavailable')).toBeTruthy();
     expect(selected().getByText('Operation observations are unavailable.')).toBeTruthy();
     expect(attention().getByText('Request observations are unavailable.')).toBeTruthy();
