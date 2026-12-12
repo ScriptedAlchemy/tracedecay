@@ -169,6 +169,51 @@ pub struct FeedbackFindingReadV1 {
     /// the canonical finding has a retained retrieval anchor.
     #[schemars(with = "Option<String>")]
     pub expand_handle: Option<OpaqueCursor>,
+    /// Where the diagnostic sits in the worktree, resolved from
+    /// `finding.diagnostic_projection.file` through the current code index.
+    /// Absent when the finding has no diagnostic projection, the caller's
+    /// grant does not disclose evidence, or the file changed since the
+    /// diagnostic was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<FeedbackFindingLocationV1>,
+}
+
+/// Repository-relative position of one diagnostic finding.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct FeedbackFindingLocationV1 {
+    /// Repository-relative, `/`-separated path of the diagnosed file.
+    pub path: String,
+    /// One-based line holding the first byte of the diagnostic span.
+    pub start_line: u32,
+    /// One-based line holding the last byte of the diagnostic span.
+    pub end_line: u32,
+}
+
+impl FeedbackFindingLocationV1 {
+    /// Converts a byte span inside `source` into one-based lines. Returns
+    /// `None` when the span is inverted or ends past `source`.
+    #[must_use]
+    pub fn from_span(path: String, source: &[u8], start_byte: u64, end_byte: u64) -> Option<Self> {
+        let start = usize::try_from(start_byte).ok()?;
+        let end = usize::try_from(end_byte).ok()?;
+        if start > end || end > source.len() {
+            return None;
+        }
+        let line_at = |offset: usize| -> Option<u32> {
+            let newlines = source[..offset]
+                .iter()
+                .filter(|byte| **byte == b'\n')
+                .count();
+            u32::try_from(newlines).ok()?.checked_add(1)
+        };
+        let last = if end > start { end - 1 } else { start };
+        Some(Self {
+            path,
+            start_line: line_at(start)?,
+            end_line: line_at(last)?,
+        })
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -711,11 +756,50 @@ mod invocation_tests {
 
     use super::{
         CanonicalAffectedTestsProjectionV1, CanonicalFeedbackImpactProjectionV1,
-        FeedbackDiagnosticsReadResultV1, FeedbackExpandResultV1, FeedbackFindingReadV1,
-        FeedbackGetResultV1, FeedbackHandleRequestV1, FeedbackListResultV1, TestResultsResultV1,
-        TestResultsSurfaceRequestV1,
+        FeedbackDiagnosticsReadResultV1, FeedbackExpandResultV1, FeedbackFindingLocationV1,
+        FeedbackFindingReadV1, FeedbackGetResultV1, FeedbackHandleRequestV1, FeedbackListResultV1,
+        TestResultsResultV1, TestResultsSurfaceRequestV1,
     };
     use crate::OpaqueCursor;
+
+    #[test]
+    fn finding_location_maps_byte_span_to_one_based_lines() {
+        let source = b"{\n  \"paths\": {\n    \"remote/*\": [\"remote/src/*\"]\n  }\n}\n";
+        let start = source
+            .windows(8)
+            .position(|window| window == b"remote/*")
+            .unwrap() as u64;
+        let location = FeedbackFindingLocationV1::from_span(
+            "tsconfig.json".to_owned(),
+            source,
+            start,
+            start + 8,
+        )
+        .unwrap();
+        assert_eq!(
+            location,
+            FeedbackFindingLocationV1 {
+                path: "tsconfig.json".to_owned(),
+                start_line: 3,
+                end_line: 3,
+            }
+        );
+        // A span ending just after a newline stays on the newline's line.
+        let multi = FeedbackFindingLocationV1::from_span("a".to_owned(), source, 0, 2).unwrap();
+        assert_eq!((multi.start_line, multi.end_line), (1, 1));
+        let whole =
+            FeedbackFindingLocationV1::from_span("a".to_owned(), source, 0, source.len() as u64)
+                .unwrap();
+        assert_eq!((whole.start_line, whole.end_line), (1, 5));
+        assert!(
+            FeedbackFindingLocationV1::from_span("a".to_owned(), source, 3, 2).is_none(),
+            "an inverted span has no location"
+        );
+        assert!(
+            FeedbackFindingLocationV1::from_span("a".to_owned(), source, 0, 1_000).is_none(),
+            "a span past the file has no location"
+        );
+    }
 
     #[test]
     fn invocation_handle_rejects_unbounded_or_noncanonical_feedback_reads() {
@@ -857,6 +941,7 @@ mod invocation_tests {
             expand_handle: Some(
                 OpaqueCursor::new("cursor.feedback-expand").expect("expand handle"),
             ),
+            location: None,
         }
     }
 

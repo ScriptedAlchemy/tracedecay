@@ -534,6 +534,9 @@ impl DaemonFeedbackRuntimeRegistrar {
         authorization: Arc<dyn CallableCodeAuthorizationSourcePort>,
     ) -> Result<ProjectFeedbackStore, DaemonFeedbackRuntimeRegistrationError> {
         let runtime_root = project_root.clone();
+        let code_index_identity: Arc<
+            dyn tracedecay_application::diagnostics_publication::CodeIndexPublicationIdentityPortV1,
+        > = Arc::new(self.service.code_index_schedulers.clone());
         #[cfg(any(test, feature = "test-helpers"))]
         let producer_constructions = Arc::clone(&self.producer_constructions);
         #[cfg(any(test, feature = "test-helpers"))]
@@ -551,6 +554,7 @@ impl DaemonFeedbackRuntimeRegistrar {
                         response_handles,
                         scope.clone(),
                         access,
+                        code_index_identity,
                     )
                     .await?,
                 );

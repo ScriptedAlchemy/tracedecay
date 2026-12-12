@@ -420,6 +420,7 @@ impl Harness {
                     ]),
                     grant_expires_at: UtcMicros(now.0.saturating_add(600_000_000)),
                 },
+                Arc::new(crate::diagnostics_publication::NoCurrentCodeIndexV1),
             )
             .await
             .unwrap(),

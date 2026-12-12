@@ -25,11 +25,11 @@ use tracedecay_contracts::feedback::{
     FEEDBACK_GET_CAPABILITY_ID_V1, FEEDBACK_GET_USE_CASE_ID_V1, FEEDBACK_LIST_CAPABILITY_ID_V1,
     FEEDBACK_LIST_USE_CASE_ID_V1, FeedbackCycleDedupePort, FeedbackCycleDedupeState,
     FeedbackDiagnosticsReadRequestV1, FeedbackDiagnosticsReadResultV1, FeedbackExpandRequestV1,
-    FeedbackExpandResultV1, FeedbackFindingReadV1, FeedbackGetRequestV1, FeedbackGetResultV1,
-    FeedbackListRequestV1, FeedbackListResultV1, FeedbackObservationPort, FeedbackPortFuture,
-    FeedbackPublicationReadPort, FeedbackPublicationRecordState, FeedbackPublicationV1,
-    FeedbackReadPort, FeedbackReadPortContext, FeedbackReadPortFuture, FeedbackReadService,
-    FeedbackRouteAuthorizationPort, feedback_surface_operation,
+    FeedbackExpandResultV1, FeedbackFindingLocationV1, FeedbackFindingReadV1, FeedbackGetRequestV1,
+    FeedbackGetResultV1, FeedbackListRequestV1, FeedbackListResultV1, FeedbackObservationPort,
+    FeedbackPortFuture, FeedbackPublicationReadPort, FeedbackPublicationRecordState,
+    FeedbackPublicationV1, FeedbackReadPort, FeedbackReadPortContext, FeedbackReadPortFuture,
+    FeedbackReadService, FeedbackRouteAuthorizationPort, feedback_surface_operation,
 };
 use tracedecay_contracts::{
     ApplicationContractError, ApplicationOperation, ApplicationProblem, AuthorityReceipt,
@@ -61,6 +61,9 @@ use super::owner::{
     FeedbackReadRequestAuthority, FeedbackReadRequestAuthorityFuture,
     FeedbackReadRequestResolutionV1, FeedbackReadRequestV1,
 };
+use crate::diagnostics_publication::{
+    CodeIndexPublicationIdentityPortV1, CodeIndexPublicationIdentityV1, read_current_indexed_file,
+};
 use crate::diagnostics_store::DiagnosticsStore;
 use crate::project_open_authorization::mounted_grant_expires_at;
 use crate::source_authorization::ProjectSourceAccessSnapshot;
@@ -91,6 +94,9 @@ const OBSERVATION_SHUTDOWN_CLEAN: u8 = 0;
 const OBSERVATION_SHUTDOWN_STORE_FAILED: u8 = 1;
 const OBSERVATION_SHUTDOWN_WORKER_FAILED: u8 = 2;
 
+/// Digest-verified source bytes reused across findings in one feedback read.
+type IndexedFeedbackFiles = BTreeMap<FileOccurrenceId, Option<(String, Vec<u8>)>>;
+
 pub type ConcreteFeedbackOwner = DaemonFeedbackReadOwnerV1<
     ProjectFeedbackRequestAuthority,
     ProjectFeedbackStore,
@@ -118,6 +124,8 @@ pub struct ProjectFeedbackStore {
     database: Database,
     response_handles: ResponseHandleStore,
     source_observations: Option<Arc<dyn FeedbackObservationEmitterV1 + Send + Sync>>,
+    project_root: PathBuf,
+    code_index_identity: Arc<dyn CodeIndexPublicationIdentityPortV1>,
 }
 
 #[derive(Clone)]
@@ -489,8 +497,17 @@ pub async fn open_feedback_runtime(
     response_handles: ResponseHandleStore,
     scope: ResolvedScope,
     access: ProjectSourceAccessSnapshot,
+    code_index_identity: Arc<dyn CodeIndexPublicationIdentityPortV1>,
 ) -> Result<FeedbackRuntime, FeedbackRuntimeError> {
-    FeedbackRuntime::open(database, project_root, response_handles, scope, access).await
+    FeedbackRuntime::open(
+        database,
+        project_root,
+        response_handles,
+        scope,
+        access,
+        code_index_identity,
+    )
+    .await
 }
 
 impl FeedbackRuntime {
@@ -501,6 +518,7 @@ impl FeedbackRuntime {
         response_handles: ResponseHandleStore,
         scope: ResolvedScope,
         access: ProjectSourceAccessSnapshot,
+        code_index_identity: Arc<dyn CodeIndexPublicationIdentityPortV1>,
     ) -> Result<Self, FeedbackRuntimeError> {
         scope.validate()?;
         if access.scope != scope {
@@ -509,7 +527,7 @@ impl FeedbackRuntime {
         let project_root = project_root.into();
         let requester = access.requester.clone();
         let requests = ProjectFeedbackRequestAuthority {
-            project_root,
+            project_root: project_root.clone(),
             response_handles: response_handles.clone(),
             scope,
             requester,
@@ -518,6 +536,8 @@ impl FeedbackRuntime {
             database,
             response_handles,
             source_observations: None,
+            project_root,
+            code_index_identity,
         };
         let route_authorization = ProjectFeedbackRouteAuthorization {
             access: access.clone(),
@@ -1053,8 +1073,17 @@ impl FeedbackReadPort for ProjectFeedbackStore {
                 let Some((publication, finding)) = selected else {
                     return unavailable(finished_at, domains);
                 };
+                let code_index = self.location_index(context.request).await;
+                let mut indexed_files = BTreeMap::new();
                 let Ok(view) = self
-                    .finding_view(context.request, publication, finding, finished_at)
+                    .finding_view(
+                        context.request,
+                        publication,
+                        finding,
+                        code_index.as_ref(),
+                        &mut indexed_files,
+                        finished_at,
+                    )
                     .await
                 else {
                     return unavailable(finished_at, domains);
@@ -1176,8 +1205,17 @@ impl FeedbackReadPort for ProjectFeedbackStore {
                     );
                     return interrupted;
                 }
+                let code_index = self.location_index(context.request).await;
+                let mut indexed_files = BTreeMap::new();
                 let Ok(view) = self
-                    .finding_view(context.request, publication, finding, finished_at)
+                    .finding_view(
+                        context.request,
+                        publication,
+                        finding,
+                        code_index.as_ref(),
+                        &mut indexed_files,
+                        finished_at,
+                    )
                     .await
                 else {
                     self.observe_expansion(
@@ -1286,12 +1324,28 @@ impl FeedbackReadPort for ProjectFeedbackStore {
                     .saturating_add(request.page.page_size as usize)
                     .min(records.len());
                 let selected = &records[start..end];
+                let code_index = if selected
+                    .iter()
+                    .any(|(_, (_, finding))| finding.diagnostic_projection.is_some())
+                {
+                    self.location_index(context.request).await
+                } else {
+                    None
+                };
+                let mut indexed_files = BTreeMap::new();
                 let mut views = Vec::with_capacity(selected.len());
                 let mut authorities = Vec::new();
                 for (_, (publication_index, finding)) in selected {
                     let publication = &publications[*publication_index];
                     let Ok(view) = self
-                        .finding_view(context.request, publication, finding, finished_at)
+                        .finding_view(
+                            context.request,
+                            publication,
+                            finding,
+                            code_index.as_ref(),
+                            &mut indexed_files,
+                            finished_at,
+                        )
                         .await
                     else {
                         return unavailable(finished_at, domains);
@@ -1558,6 +1612,8 @@ impl ProjectFeedbackStore {
         context: &RequestContext,
         publication: &FeedbackPublicationV1,
         finding: &FeedbackFindingV1,
+        code_index: Option<&CodeIndexPublicationIdentityV1>,
+        indexed_files: &mut IndexedFeedbackFiles,
         observed_at: UtcMicros,
     ) -> Result<FeedbackFindingReadV1, FeedbackRuntimeError> {
         let get_handle = store_request_handle(
@@ -1604,7 +1660,54 @@ impl ProjectFeedbackStore {
             finding: finding.clone(),
             get_handle: OpaqueCursor::new(get_handle)?,
             expand_handle: expand_handle.map(OpaqueCursor::new).transpose()?,
+            location: self
+                .finding_location(finding, code_index, indexed_files)
+                .await,
         })
+    }
+
+    /// The code-index generation that resolves finding locations for this
+    /// request, or `None` when locations cannot be disclosed or resolved.
+    /// Paths and lines are source evidence, so a grant below `Evidence`
+    /// receives none, exactly as `source_lines` withholds the path.
+    async fn location_index(
+        &self,
+        context: &RequestContext,
+    ) -> Option<CodeIndexPublicationIdentityV1> {
+        if context.grant().disclosure < DisclosureClass::Evidence {
+            return None;
+        }
+        self.code_index_identity
+            .resolve_current_for_scope(self.project_root.clone(), context.scope().clone())
+            .await
+    }
+
+    /// Resolves the finding's diagnostic file occurrence to a repository path
+    /// and turns its byte span into lines. The file must still hold the
+    /// content the occurrence names, or the span would point at other text.
+    async fn finding_location(
+        &self,
+        finding: &FeedbackFindingV1,
+        code_index: Option<&CodeIndexPublicationIdentityV1>,
+        indexed_files: &mut IndexedFeedbackFiles,
+    ) -> Option<FeedbackFindingLocationV1> {
+        let projection = finding.diagnostic_projection.as_ref()?;
+        let source = match indexed_files.entry(projection.file.clone()) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => entry.insert(
+                read_current_indexed_file(&self.project_root, code_index?, &projection.file)
+                    .await
+                    .ok()
+                    .map(|(path, bytes)| (path.to_owned(), bytes)),
+            ),
+        };
+        let (path, source) = source.as_ref()?;
+        FeedbackFindingLocationV1::from_span(
+            path.clone(),
+            source,
+            projection.span.start_byte,
+            projection.span.end_byte,
+        )
     }
 
     /// Where a list page starts: the stored continuation's position when the
@@ -2431,6 +2534,8 @@ mod tests {
             database,
             response_handles,
             source_observations: None,
+            project_root: PathBuf::new(),
+            code_index_identity: Arc::new(crate::diagnostics_publication::NoCurrentCodeIndexV1),
         };
 
         let unavailable = tracedecay_domain::feedback::ProviderEvaluationStateV1::Unavailable;
@@ -2586,6 +2691,8 @@ mod tests {
             database,
             response_handles,
             source_observations: None,
+            project_root: PathBuf::new(),
+            code_index_identity: Arc::new(crate::diagnostics_publication::NoCurrentCodeIndexV1),
         };
         let unavailable = incomplete_publication(
             "cycle.feedback.equal-timestamp.unavailable",
@@ -2697,6 +2804,8 @@ mod tests {
             database,
             response_handles,
             source_observations: None,
+            project_root: PathBuf::new(),
+            code_index_identity: Arc::new(crate::diagnostics_publication::NoCurrentCodeIndexV1),
         };
         let original = incomplete_publication(
             "cycle.feedback.incomplete.identity",
@@ -2874,6 +2983,8 @@ mod tests {
             database,
             response_handles,
             source_observations: None,
+            project_root: PathBuf::new(),
+            code_index_identity: Arc::new(crate::diagnostics_publication::NoCurrentCodeIndexV1),
         };
         let operation = feedback_surface_operation("feedback_list")
             .unwrap()
@@ -3185,6 +3296,8 @@ mod tests {
             database,
             response_handles,
             source_observations: None,
+            project_root: PathBuf::new(),
+            code_index_identity: Arc::new(crate::diagnostics_publication::NoCurrentCodeIndexV1),
         };
         let operation = feedback_surface_operation("feedback_list")
             .unwrap()

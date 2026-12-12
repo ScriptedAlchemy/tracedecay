@@ -161,6 +161,61 @@ async fn feedback_expand_returns_the_published_diagnostic_and_denies_other_handl
         json!([anchor])
     );
 
+    // Issue #5155: every read an agent makes names the diagnosed file by its
+    // repository path and line, not only by its opaque occurrence and span.
+    let probe_location = json!({ "path": "src/lib.rs", "start_line": 2, "end_line": 2 });
+    assert_eq!(expanded_finding["location"], probe_location, "{expanded}");
+    let get_handle = expanded_finding["get_handle"]
+        .as_str()
+        .expect("expand remints a get handle")
+        .to_owned();
+    let fetched = tool_json(
+        &call_tool(
+            &server,
+            "tracedecay_feedback_get",
+            json!({ "request_handle": get_handle }),
+        )
+        .await,
+    );
+    assert_eq!(
+        fetched["outcome"]["value"]["payload"]["finding"]["location"], probe_location,
+        "{fetched}"
+    );
+    let list_handle = payload["read_handles"]["list_handle"]
+        .as_str()
+        .expect("cycle list handle")
+        .to_owned();
+    let listed = tool_json(
+        &call_tool(
+            &server,
+            "tracedecay_feedback_list",
+            json!({ "request_handle": list_handle, "format": "json" }),
+        )
+        .await,
+    );
+    let listed_finding = listed["outcome"]["value"]["payload"]["findings"]
+        .as_array()
+        .expect("listed findings")
+        .iter()
+        .find(|listed| listed["finding"]["finding_id"] == finding_id)
+        .expect("list carries the probe finding")
+        .clone();
+    assert_eq!(listed_finding["location"], probe_location, "{listed}");
+    // The markdown rendering names the file the same way.
+    let markdown = call_tool(
+        &server,
+        "tracedecay_feedback_list",
+        json!({ "request_handle": list_handle, "format": "markdown" }),
+    )
+    .await;
+    let markdown_text = markdown["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        markdown_text.contains(&format!("src/lib.rs:2 {PUBLISHED_DIAGNOSTIC}")),
+        "the markdown list names the file by path and line: {markdown}"
+    );
+
     let wrong_operation = call_tool(
         &server,
         TOOL,

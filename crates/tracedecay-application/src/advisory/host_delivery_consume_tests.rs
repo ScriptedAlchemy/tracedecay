@@ -448,6 +448,7 @@ async fn consume_fixture() -> ConsumeFixture {
             ),
             scope.clone(),
             source_access(&scope, &operation, observed_at),
+            Arc::new(crate::diagnostics_publication::NoCurrentCodeIndexV1),
         )
         .await
         .expect("feedback runtime"),

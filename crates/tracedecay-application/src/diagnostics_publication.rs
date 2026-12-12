@@ -36,6 +36,8 @@ use tracedecay_runtime_core::native_runtime;
 
 use crate::diagnostics_store::DiagnosticsStore;
 use tracedecay_domain::errors::{Result, TraceDecayError};
+use tracedecay_private_fs::capability_dir::open_regular_relative_nofollow;
+use tracedecay_runtime_core::path_safety::normalize_source_edit_relative_path;
 
 /// Cataloged production diagnostic producers.
 ///
@@ -257,6 +259,49 @@ impl CodeIndexPublicationIdentityV1 {
     }
 }
 
+/// Reads the current bytes of one file occurrence of `identity`.
+///
+/// The occurrence resolves through the generation's own logical paths, and the
+/// bytes are returned only when they still match the indexed content digest,
+/// so byte spans recorded against the occurrence remain exact. A refusal is
+/// `Stale` (unknown occurrence or changed content), `Budget`, or `Unavailable`.
+pub async fn read_current_indexed_file<'a>(
+    project_root: &Path,
+    identity: &'a CodeIndexPublicationIdentityV1,
+    file: &FileOccurrenceId,
+) -> std::result::Result<(&'a str, Vec<u8>), tracedecay_contracts::OmissionReason> {
+    use std::io::Read as _;
+    use tracedecay_code_index::grep_search::MAX_INTERACTIVE_SOURCE_BYTES;
+    use tracedecay_contracts::OmissionReason;
+
+    let logical_path = identity.logical_path(file).ok_or(OmissionReason::Stale)?;
+    let relative = normalize_source_edit_relative_path(Path::new(logical_path))
+        .map_err(|_| OmissionReason::Stale)?;
+    let source_file = open_regular_relative_nofollow(project_root, &relative)
+        .map_err(|_| OmissionReason::Stale)?;
+    // A current file may have grown since the indexed digest was captured.
+    // Bound the read itself rather than trusting that stale metadata.
+    let Ok(Ok(bytes)) = native_runtime::spawn_blocking(move || {
+        let mut bytes = Vec::new();
+        source_file
+            .take(MAX_INTERACTIVE_SOURCE_BYTES + 1)
+            .read_to_end(&mut bytes)?;
+        Ok::<_, std::io::Error>(bytes)
+    })
+    .await
+    else {
+        return Err(OmissionReason::Unavailable);
+    };
+    if bytes.len() as u64 > MAX_INTERACTIVE_SOURCE_BYTES {
+        return Err(OmissionReason::Budget);
+    }
+    let (_, indexed_digest) = identity.file(logical_path).ok_or(OmissionReason::Stale)?;
+    if &tracedecay_code_index::intake::content_digest(&bytes) != indexed_digest {
+        return Err(OmissionReason::Stale);
+    }
+    Ok((logical_path, bytes))
+}
+
 pub type CodeIndexPublicationIdentityFuture<'a> =
     Pin<Box<dyn Future<Output = Option<CodeIndexPublicationIdentityV1>> + Send + 'a>>;
 
@@ -281,6 +326,17 @@ pub trait CodeIndexPublicationIdentityPortV1: Send + Sync {
                 && identity.reference() == scope.reference.as_ref())
             .then_some(identity)
         })
+    }
+}
+
+/// A code index with no current generation, used by isolated feedback fixtures.
+#[cfg(any(test, feature = "test-helpers"))]
+pub struct NoCurrentCodeIndexV1;
+
+#[cfg(any(test, feature = "test-helpers"))]
+impl CodeIndexPublicationIdentityPortV1 for NoCurrentCodeIndexV1 {
+    fn resolve(&self, _project_root: PathBuf) -> CodeIndexPublicationIdentityFuture<'_> {
+        Box::pin(async { None })
     }
 }
 
@@ -1516,6 +1572,70 @@ mod tests {
                 .is_none()
         );
         assert!(code_index_logical_path(Path::new("/project"), "/project-other/lib.rs").is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn indexed_file_read_refuses_symlink_and_nonregular_substitution() {
+        use std::os::unix::fs::symlink;
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().join("project");
+        tokio::fs::create_dir_all(root.join("src")).await.unwrap();
+        let source = b"fn main() {}\n";
+        tokio::fs::write(root.join("src/lib.rs"), source)
+            .await
+            .unwrap();
+        let digest = tracedecay_code_index::intake::content_digest(source)
+            .as_str()
+            .to_owned();
+        let occurrence = id("file.daemon.safe-read");
+        let identity = code_index_identity(
+            "generation.safe-read.1",
+            &[("src/lib.rs", "file.daemon.safe-read", &digest)],
+        );
+
+        let (relative, bytes) = read_current_indexed_file(&root, &identity, &occurrence)
+            .await
+            .expect("regular indexed file reads");
+        assert_eq!(relative, "src/lib.rs");
+        assert_eq!(bytes, source);
+
+        let outside = temp.path().join("outside.rs");
+        tokio::fs::write(&outside, source).await.unwrap();
+        tokio::fs::remove_file(root.join("src/lib.rs"))
+            .await
+            .unwrap();
+        symlink(&outside, root.join("src/lib.rs")).unwrap();
+        assert_eq!(
+            read_current_indexed_file(&root, &identity, &occurrence)
+                .await
+                .err(),
+            Some(tracedecay_contracts::OmissionReason::Stale)
+        );
+
+        tokio::fs::remove_file(root.join("src/lib.rs"))
+            .await
+            .unwrap();
+        let fifo = root.join("src/fifo.rs");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let fifo_occurrence = id("file.daemon.fifo");
+        let identity = code_index_identity(
+            "generation.safe-read.2",
+            &[("src/fifo.rs", "file.daemon.fifo", &digest)],
+        );
+        assert_eq!(
+            read_current_indexed_file(&root, &identity, &fifo_occurrence)
+                .await
+                .err(),
+            Some(tracedecay_contracts::OmissionReason::Stale)
+        );
     }
 
     #[tokio::test]
