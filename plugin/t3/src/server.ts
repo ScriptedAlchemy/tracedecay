@@ -1,10 +1,12 @@
 import type { ThreadId } from '@t3tools/contracts';
-import { FeatureProjectEvidence } from '@t3tools/plugin-api/feature-evidence';
+import { FeatureEvidenceError, FeatureProjectEvidence } from '@t3tools/plugin-api/feature-evidence';
 import {
   FeatureProjectStorage, FeatureProjectStorageWriter, FeatureProjectStorageError,
   type FeatureProjectStorageCommit,
 } from '@t3tools/plugin-api/feature-project-storage';
-import { FeatureProjectWorker } from '@t3tools/plugin-api/feature-project-workers';
+import {
+  FeatureProjectWorker, FeatureProjectWorkerError,
+} from '@t3tools/plugin-api/feature-project-workers';
 import {
   implementFeatureOperation, type ServerFeaturePlugin,
 } from '@t3tools/plugin-api/feature-server';
@@ -12,7 +14,6 @@ import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
 import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
-import * as Schedule from 'effect/Schedule';
 
 import { readThread } from './evidence.ts';
 import { collection, worker } from './release.ts';
@@ -25,6 +26,21 @@ const decodeCheckpoint = Schema.decodeUnknownEffect(Checkpoint);
 const decodeThread = Schema.decodeUnknownEffect(ThreadSummary);
 const encodeThread = Schema.encodeSync(ThreadSummary);
 const byteLength = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
+
+const isEvidenceError = Schema.is(FeatureEvidenceError);
+const isWorkerError = Schema.is(FeatureProjectWorkerError);
+const isStorageError = Schema.is(FeatureProjectStorageError);
+const rejectedCursor = (error: FeatureEvidenceError) =>
+  error.reason === 'stale' || error.reason === 'invalid-input';
+const transient = (error: unknown) =>
+  (isEvidenceError(error) && ['stale', 'unavailable', 'internal'].includes(error.reason)) ||
+  (isWorkerError(error) && ['unavailable', 'storage'].includes(error.reason)) ||
+  (isStorageError(error) && ['unavailable', 'storage', 'conflict', 'stale'].includes(error.reason));
+
+type Progress = { state: 'updating' | 'retrying' | 'ready'; delay: number };
+const workers = new Map<string, Progress>();
+const projectKey = (scope: { environmentId: string; projectId: string }) =>
+  JSON.stringify([scope.environmentId, scope.projectId]);
 
 function bounded(thread: ThreadSummary) {
   const actors = [...thread.actors];
@@ -42,7 +58,7 @@ function bounded(thread: ThreadSummary) {
   return encodeThread(value);
 }
 
-export const synchronize = Effect.gen(function* () {
+const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
   const context = yield* FeatureProjectWorker;
   const evidence = yield* FeatureProjectEvidence;
   const storage = yield* FeatureProjectStorage;
@@ -64,30 +80,30 @@ export const synchronize = Effect.gen(function* () {
   const checkpointChange = (cursor: string | null) => ({
     type: 'put', key: CHECKPOINT_KEY, value: { type: 'checkpoint', cache, cursor },
   }) as const;
-
-  const replayPending = checkpointChange(null);
-
-  while (true) {
+  const readWindow = Effect.fn('TraceDecay.readWindow')(function* (start: string | null) {
     const members = new Map<ThreadId, 'present' | 'removed'>();
-    let page = yield* evidence.readChanges({ limit: 100, ...(cursor ? { cursor } : {}) }).pipe(
-      Effect.catchIf(
-        (error) => cursor !== null && error.reason === 'invalid-input',
-        () => evidence.readChanges({ limit: 100 }),
-      ),
-    );
+    let next = start;
     while (true) {
+      const page = yield* evidence.readChanges({ limit: 100, ...(next ? { cursor: next } : {}) });
       for (const change of page.items) {
         if (change.threadId !== null) members.set(change.threadId, change.membership);
       }
-      if (page.completeness !== 'more') break;
-      page = yield* evidence.readChanges({ limit: 100, cursor: page.cursor });
+      if (members.size || page.completeness === 'resync-required') progress.state = 'updating';
+      if (page.completeness !== 'more') return { page, members };
+      next = page.cursor;
     }
+  });
+
+  while (true) {
+    const { page, members } = yield* readWindow(cursor).pipe(
+      Effect.catchIf(error => cursor !== null && rejectedCursor(error), () => readWindow(null)),
+    );
     const rebuild = page.completeness === 'resync-required';
     if (rebuild) {
       members.clear();
       let batch = yield* context.worktrees({ limit: 64 });
       while (true) {
-        for (const row of batch.items) members.set(row.threadId, 'present');
+        for (const row of batch.items) if (!row.archived) members.set(row.threadId, 'present');
         if (batch.complete) break;
         batch = yield* context.worktrees({ limit: 64, afterThreadId: batch.nextThreadId! });
       }
@@ -102,11 +118,6 @@ export const synchronize = Effect.gen(function* () {
         if (membership === 'present') {
           const source = yield* evidence.thread(id).pipe(
             Effect.flatMap((thread) => readThread(thread, id)),
-            Effect.retry({
-              schedule: Schedule.exponential('50 millis'),
-              times: 4,
-              while: (error) => error._tag === 'FeatureEvidenceError' && error.reason === 'stale',
-            }),
             Effect.result,
           );
           if (Result.isSuccess(source)) {
@@ -117,7 +128,7 @@ export const synchronize = Effect.gen(function* () {
         }
         const size = byteLength(change);
         if (changes.length >= (reset ? 62 : 63) || bytes + size > 230000) {
-          yield* publish(replayPending, changes, reset);
+          yield* publish(checkpointChange(null), changes, reset);
           reset = false;
           changes = [];
           bytes = 0;
@@ -128,36 +139,76 @@ export const synchronize = Effect.gen(function* () {
       yield* publish(checkpointChange(page.cursor), changes, reset);
     }
     cursor = page.cursor;
-    yield* evidence.awaitChange(cursor);
+    progress.state = 'ready';
+    const woke = yield* evidence.awaitChange(cursor).pipe(Effect.result);
+    if (Result.isFailure(woke)) {
+      if (!rejectedCursor(woke.failure)) return yield* Effect.fail(woke.failure);
+      cursor = null;
+      progress.state = 'retrying';
+      yield* Effect.sleep('100 millis');
+    } else {
+      progress.delay = 100;
+    }
   }
+});
+
+// A durable checkpoint can be behind on restart. Only the current worker can attest to catch-up.
+export const synchronize = Effect.gen(function* () {
+  const key = projectKey((yield* FeatureProjectWorker).project);
+  const progress: Progress = { state: 'updating', delay: 100 };
+  const run = Effect.gen(function* () {
+    while (true) {
+      const result = yield* follow(progress).pipe(Effect.result);
+      if (Result.isSuccess(result)) return;
+      if (!transient(result.failure)) return yield* Effect.fail(result.failure);
+      progress.state = 'retrying';
+      yield* Effect.sleep(progress.delay);
+      progress.delay = Math.min(5000, progress.delay * 2);
+    }
+  });
+  workers.set(key, progress);
+  yield* run.pipe(Effect.ensuring(Effect.sync(() => {
+    if (workers.get(key) === progress) workers.delete(key);
+  })));
 });
 
 const read = implementFeatureOperation(readSquad, Effect.fn('TraceDecay.squad')(function* (input) {
   const storage = yield* FeatureProjectStorage;
   const { scope } = yield* FeatureServiceInvocation;
   if (scope.type !== 'project') return yield* new FeatureProjectStorageError({ reason: 'unavailable' });
+  const key = projectKey(scope);
+  const progress = workers.get(key);
   const { revision, record } = yield* storage.read(collection.localId, CHECKPOINT_KEY);
   const invalid = () => new FeatureProjectStorageError({ reason: 'invalid-record' });
   const checkpoint = record && (yield* decodeCheckpoint(record.value).pipe(Effect.mapError(invalid)));
-  if (!checkpoint?.cursor) return { revision, state: 'updating' as const, threads: [], next: null };
+  if (progress?.state === 'retrying' || (checkpoint && !checkpoint.cursor))
+    return { revision, state: 'retrying' as const, threads: [], next: null };
+  if (checkpoint && !progress) return yield* new FeatureProjectStorageError({ reason: 'unavailable' });
+  if (!progress || workers.get(key) !== progress || progress.state !== 'ready' || !checkpoint?.cursor)
+    return { revision, state: 'updating' as const, threads: [], next: null };
   if (input.knownRevision === revision && !input.cursor)
     return { revision, state: 'unchanged' as const, threads: [], next: null };
   const page = yield* storage.list(collection.localId, {
     prefix: PREFIX, limit: 32, ...(input.cursor ? { cursor: input.cursor } : {}),
   });
-  if (revision !== page.revision) return yield* new FeatureProjectStorageError({ reason: 'conflict' });
+  if (workers.get(key) !== progress || progress.state !== 'ready' || revision !== page.revision)
+    return yield* new FeatureProjectStorageError({ reason: 'conflict' });
   const threads: ThreadSummary[] = [];
   let next = page.nextCursor ?? null;
   let bytes = 0;
   for (const entry of page.records) {
     bytes += byteLength(entry.value);
     if (bytes > 56000) {
-      const afterKey = PREFIX + threads[threads.length - 1]!.threadId;
+      const last = threads.at(-1);
+      if (!last) return yield* invalid();
+      const afterKey = PREFIX + last.threadId;
       next = { pluginId: identity.pluginId, collectionId: collection.localId, environmentId: scope.environmentId,
         projectId: scope.projectId, revision, afterKey, prefix: PREFIX };
       break;
     }
-    threads.push(yield* decodeThread(entry.value).pipe(Effect.mapError(invalid)));
+    const thread = yield* decodeThread(entry.value).pipe(Effect.mapError(invalid));
+    if (entry.key !== PREFIX + thread.threadId) return yield* invalid();
+    threads.push(thread);
   }
   return { revision, state: 'ready' as const, threads, next };
 }));

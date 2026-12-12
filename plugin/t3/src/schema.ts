@@ -29,6 +29,7 @@ export const ThreadSummary = Schema.Struct({
   type: Schema.Literal('thread'),
   threadId: Schema.String,
   revision: Schema.String,
+  watermark: Schema.optionalKey(Schema.Int),
   actors: Schema.Array(actor),
   operations: Schema.Array(operation),
   requests: Schema.Array(request),
@@ -54,7 +55,7 @@ export const readSquad = defineFeatureOperation({
   }),
   output: Schema.Struct({
     revision: Schema.Int,
-    state: Schema.Literals(['ready', 'updating', 'unchanged']),
+    state: Schema.Literals(['ready', 'updating', 'unchanged', 'retrying']),
     threads: Schema.Array(ThreadSummary),
     next: Schema.NullOr(FeatureProjectStorageCursor),
   }),

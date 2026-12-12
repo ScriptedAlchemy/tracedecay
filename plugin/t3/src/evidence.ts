@@ -32,8 +32,9 @@ const stamp = (date: DateTime.Utc | null) => date === null ? null : DateTime.for
 export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   source: FeatureEvidence['Service'], threadId: ThreadId,
 ) {
-  const { scope, revision, threadTitle, threadDeleted, projectDeleted } = yield* source.readWorkspace;
-  if (threadDeleted || projectDeleted || scope.threadId !== threadId) {
+  const { scope, revision, watermark, threadTitle, threadDeleted, projectDeleted, threadArchived } =
+    yield* source.readWorkspace;
+  if (threadDeleted || projectDeleted || threadArchived || scope.threadId !== threadId) {
     return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
   }
   const gaps = new Set<string>();
@@ -138,7 +139,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     parentId: rootParent === null ? null : threadKey(rootParent),
     link: rootParent === null ? 'root' : 'linked',
     status: current.length === 1 ? current[0]!.status : null,
-    startedAt: null, endedAt: null,
+    startedAt: current.length === 1 ? stamp(current[0]!.startedAt) : null, endedAt: null,
   }];
   const operations: Operation[] = [];
   for (const child of children) {
@@ -187,5 +188,8 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   });
   if (actors.some((actor) => actor.link === 'missing_parent')) gaps.add('Some delegation links were unavailable.');
   if (operations.some((operation) => operation.actorId === null)) gaps.add('Some operations have no known actor.');
-  return { type: 'thread', threadId, revision, actors, operations, requests, gaps: [...gaps] } satisfies ThreadSummary;
+  const latest = yield* source.readWorkspace;
+  if (latest.revision !== revision || latest.threadArchived || latest.threadDeleted || latest.projectDeleted)
+    return yield* new FeatureEvidenceError({ reason: 'stale' });
+  return { type: 'thread', threadId, revision, watermark, actors, operations, requests, gaps: [...gaps] } satisfies ThreadSummary;
 });
