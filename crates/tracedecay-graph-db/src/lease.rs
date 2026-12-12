@@ -510,14 +510,12 @@ impl VerifiedGraphSnapshot {
         Ok(Some(reads.layer.layered_rows()))
     }
 
-    /// The row the sealed base this head layers over holds for `reference`,
-    /// whether or not the head hides or shadows it. `Ok(None)` when the head
-    /// is cold, has no layered base, or the base never held the row.
+    /// Reads the pinned base entity even when the head hides or shadows it.
+    /// Returns `Ok(None)` if there is no layered base or it lacks the entity.
     ///
-    /// This is a carry-only authority over the pinned base, not the head's
-    /// visible point read. The admission callback receives the native lookup
-    /// and hydrated row demand before the row is cloned; it runs under the
-    /// snapshot fence and must not reenter graph leases.
+    /// The callback admits native lookup and hydrated row demand before the
+    /// row is cloned. It runs under the snapshot fence and must not reenter
+    /// graph leases.
     pub fn base_entity_with_allocation_admission(
         &self,
         reference: &GraphEntityRef,
@@ -538,16 +536,12 @@ impl VerifiedGraphSnapshot {
         })
     }
 
-    /// The relation the sealed base this head layers over holds for
-    /// `reference`, whether or not the head hides or shadows it. `Ok(None)`
-    /// when the head is cold, has no layered base, or the base never held
-    /// the relation.
+    /// Reads the pinned base relation even when the head hides or shadows it.
+    /// Returns `Ok(None)` if there is no layered base or it lacks the relation.
     ///
-    /// This is a carry-only authority over the pinned base, not the head's
-    /// visible point read. The admission callback receives the native
-    /// relation, edge, and endpoint demand before the generation relation is
-    /// returned; it runs under the snapshot fence and must not reenter graph
-    /// leases.
+    /// The callback admits native relation, edge and endpoint demand before
+    /// the relation is returned. It runs under the snapshot fence and must
+    /// not reenter graph leases.
     pub fn base_relation_with_allocation_admission(
         &self,
         reference: &GraphRelationRef,
