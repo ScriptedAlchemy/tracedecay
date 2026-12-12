@@ -181,7 +181,7 @@ pub fn prepare_branch_admin_mutation(
         }
         BranchAdminAction::Gc => {
             if let Some(branch_meta) = meta.as_mut() {
-                let now = super::now_unix_secs();
+                let now = crate::tracedecay::unix_secs();
                 let branch_grace = branch_gc_days.saturating_mul(86_400);
                 let default = branch_meta.default_branch.clone();
                 let mut candidates = branch_meta
