@@ -482,3 +482,11 @@
 .td-town-playback small {
   color: #c4cebd;
 }
+.td-town-title .td-town-region {
+  font:
+    italic 14px/1.2 Georgia,
+    serif;
+  letter-spacing: 0.02em;
+  color: #ffecb9;
+  text-transform: none;
+}

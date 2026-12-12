@@ -4,7 +4,7 @@ import { constants, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { gunzipSync } from 'node:zlib';
 import { open, realpath } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { dirname, extname, isAbsolute, join, posix } from 'node:path';
+import { dirname, extname, isAbsolute, join, posix, resolve, basename } from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 
@@ -28,7 +28,7 @@ function logicalPath(path) {
 async function git(cwd, args, signal, patterns) {
   const result = execute('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', ...args], {
     cwd, signal, timeout: 5000, maxBuffer: 8 * maxFile,
-    env: { SystemRoot: process.env.SystemRoot, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null' },
+    env: { SystemRoot: process.env.SystemRoot, GIT_NO_LAZY_FETCH: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null' },
   });
   if (patterns) {
     result.child.stdin.on('error', () => {}); // A failed or interrupted Git may close stdin early.
@@ -171,6 +171,275 @@ function loadStagedEngine() {
   }
 }
 
+// Walk the working diff and then first-parent commits from newest to oldest.
+// A relocation sees the final address of its destination at *that* point in
+// history. Reusing an intermediate name later must not redirect an older move.
+function recentMoves(paths, working, history) {
+  const changed = new Set();
+  const addresses = new Map();
+  const moves = new Map();
+  let partial = false;
+  let commit = 0;
+  for (const raw of [working, history]) {
+    const parts = raw.split('\0');
+    for (let i = 0; i < parts.length - 1; ) {
+      const status = parts[i++].trim();
+      if (!status) {
+        // A leading NUL and the hash mark each commit, including empty ones.
+        i++;
+        commit++;
+        continue;
+      }
+      const from = parts[i++];
+      const to = status.startsWith('R') ? parts[i++] : status === 'D' ? null : from;
+      if (commit <= 1 && to) changed.add(to);
+      if (to === from) continue;
+      const final = addresses.has(to) ? addresses.get(to) : to;
+      addresses.set(from, final);
+      if (paths.has(from) || moves.has(from)) continue;
+      if (
+        !logicalPath(from) ||
+        from.includes('\uFFFD') ||
+        (final !== null && (!logicalPath(final) || final.includes('\uFFFD') || !paths.has(final)))
+      ) {
+        partial = true;
+        continue;
+      }
+      if (moves.size === 48) {
+        partial = true;
+        continue;
+      }
+      moves.set(from, final);
+    }
+  }
+  return { changed, partial, changes: Array.from(moves, ([from, to]) => ({ from, to })) };
+}
+
+// A directory census uses Git's index and visible paths, independent of the
+// bounded symbol sample. No file bodies or checkout paths go into a map frame.
+async function survey(root, rawRoot, { directory, offset, branches, environmentId }, signal) {
+  if (
+    (directory !== '' && !logicalPath(directory)) ||
+    !Number.isSafeInteger(offset) ||
+    offset < 0 ||
+    typeof branches !== 'boolean' ||
+    typeof environmentId !== 'string'
+  )
+    return unavailable;
+  const run = (...args) => git(root, args, signal);
+  const id = (path) => digest(JSON.stringify([environmentId, resolve(path)]));
+  const checkoutId = id(rawRoot);
+  const branchOf = () =>
+    run('symbolic-ref', '--quiet', '--short', 'HEAD')
+      .then((s) => s.trim())
+      .catch((error) => {
+        if (error.code !== 1) throw error;
+        return null;
+      });
+  const [head, branch, refs, trees, shallow] = await Promise.all([
+    headOf(root, signal),
+    branchOf(),
+    run(
+      'for-each-ref',
+      '--format=%(refname)%00%(committerdate:unix)%00%(symref)',
+      'refs/heads',
+      'refs/remotes/origin/HEAD',
+    ),
+    run('worktree', 'list', '--porcelain', '-z'),
+    run('rev-parse', '--is-shallow-repository'),
+  ]);
+  let partial = false;
+  let base = null;
+  const local = new Map();
+  for (const line of refs.trimEnd().split('\n')) {
+    const [ref, date, target] = line.split('\0');
+    if (ref === 'refs/remotes/origin/HEAD' && target?.startsWith('refs/remotes/origin/')) base = target;
+    if (ref.startsWith('refs/heads/')) local.set(ref.slice(11), Number(date) * 1000 || null);
+  }
+  if (!base) base = ['refs/heads/main', 'refs/heads/master'].find((ref) => local.has(ref.slice(11))) ?? null;
+  const baseline = base?.replace(/^refs\/(heads|remotes)\//, '') ?? null;
+  const baseBranch = base?.replace(/^refs\/(heads\/|remotes\/origin\/)/, '') ?? null;
+  const rows = [];
+  const checked = new Set();
+  for (const block of trees.split('\0\0')) {
+    const [entry, ...info] = block.split('\0');
+    if (!entry.startsWith('worktree ') || info.includes('bare')) continue;
+    const path = entry.slice(9);
+    const name = info.find((line) => line.startsWith('branch refs/heads/'))?.slice(18) ?? null;
+    if (name) checked.add(name);
+    const current = resolve(path) === root;
+    rows.push({
+      name,
+      checkoutId: current ? checkoutId : id(path),
+      worktree: basename(path).slice(0, 120),
+      current,
+      prunable: info.some((line) => line === 'prunable' || line.startsWith('prunable ')),
+    });
+  }
+  for (const name of local.keys()) {
+    if (!checked.has(name))
+      rows.push({ name, checkoutId: null, worktree: null, current: false, prunable: false });
+  }
+  const visible = rows
+    .filter((row) => {
+      if (!row.name || logicalPath(row.name)) return true;
+      partial = true;
+      return false;
+    })
+    .sort(
+      (a, b) =>
+        Number(b.current) - Number(a.current) ||
+        Number(b.prunable) - Number(a.prunable) ||
+        Number(!a.worktree) - Number(!b.worktree) ||
+        (local.get(a.name) ?? Infinity) - (local.get(b.name) ?? Infinity) ||
+        (a.name ?? '').localeCompare(b.name ?? ''),
+    );
+  const worktrees = visible.filter((r) => r.worktree);
+  const window = branches ? visible.slice(offset, offset + 12) : worktrees.slice(0, 12);
+  if (!branches && worktrees.length > window.length) partial = true;
+  const delta = new Map();
+  const compare = window.flatMap((row) => (row.name && local.has(row.name) ? ['refs/heads/' + row.name] : []));
+  if (base && compare.length) {
+    try {
+      const oid = (await run('rev-parse', '--verify', base)).trim();
+      const output = await run('for-each-ref', '--format=%(refname)%00%(ahead-behind:' + oid + ')', ...compare);
+      for (const line of output.trimEnd().split('\n')) {
+        const [ref, distance] = line.split('\0');
+        if (!/^\d+ \d+$/.test(distance)) continue;
+        if (!compare.includes(ref)) continue;
+        const [ahead, behind] = distance.split(' ').map(Number);
+        if (ahead && behind) {
+          const common = await run('merge-base', oid, ref).catch((error) => {
+            if (error.code !== 1) throw error;
+            return null;
+          });
+          if (!common) continue;
+        }
+        delta.set(ref.slice(11), { ahead, behind });
+      }
+    } catch {
+      // Older Git versions lack ahead-behind. A missing comparison is not zero.
+      signal.throwIfAborted();
+      partial = true;
+    }
+  }
+  const tips = window.map((row) => ({
+    ...row,
+    at: local.get(row.name) ?? null,
+    primary: !!row.name && row.name === baseBranch,
+    ahead: null,
+    behind: null,
+    ...delta.get(row.name),
+  }));
+  const entries = [];
+  const changes = [];
+  let total = visible.length;
+  let count = 0;
+  if (!branches) {
+    const diff = [
+      'diff',
+      '--no-ext-diff',
+      '--no-textconv',
+      '--name-status',
+      '--find-renames=60%',
+      '-l200',
+      '-z',
+    ];
+    const [listed, deleted, working, committed] = await Promise.all([
+      run('ls-files', '--cached', '--others', '--exclude-standard', '-z'),
+      run('ls-files', '--deleted', '-z'),
+      head ? run(...diff, head, '--') : '',
+      head
+        ? run(
+            '-c',
+            'log.showRoot=false',
+            'log',
+            '--first-parent',
+            '--max-count=16',
+            '--diff-merges=first-parent',
+            '--format=%x00%H',
+            '--no-notes',
+            '--no-show-signature',
+            '--no-ext-diff',
+            '--no-textconv',
+            '--name-status',
+            '-z',
+            '--find-renames=60%',
+            '-l200',
+            head,
+            '--',
+          ).catch(() => {
+            signal.throwIfAborted();
+            // A very large commit can exceed the bounded Git output buffer.
+            // Keep the live census and working changes usable without that history.
+            partial = true;
+            return '';
+          })
+        : '',
+    ]);
+    const paths = new Set(listed.split('\0').filter(Boolean));
+    for (const path of deleted.split('\0')) paths.delete(path);
+    const recent = recentMoves(paths, working, committed);
+    const { changed } = recent;
+    partial ||= recent.partial;
+    changes.push(...recent.changes);
+    const children = new Map();
+    const prefix = directory ? directory + '/' : '';
+    for (const path of paths) {
+      if (!path.startsWith(prefix)) continue;
+      if (!logicalPath(path) || path.includes('\uFFFD')) {
+        partial = true;
+        continue;
+      }
+      const name = path.slice(prefix.length).split('/')[0];
+      const key = prefix + name;
+      const child = children.get(key) ?? {
+        path: key,
+        folder: key !== path,
+        files: 0,
+        changed: 0,
+        types: new Map(),
+      };
+      child.files++;
+      count++;
+      if (changed.has(path)) child.changed++;
+      const ext = extname(path).toLowerCase().slice(0, 16);
+      child.types.set(ext, (child.types.get(ext) ?? 0) + 1);
+      children.set(key, child);
+    }
+    const ordered = [...children.values()].sort(
+      (a, b) =>
+        Number(b.folder) - Number(a.folder) ||
+        Number(basename(a.path).startsWith('.')) - Number(basename(b.path).startsWith('.')) ||
+        a.path.localeCompare(b.path),
+    );
+    total = ordered.length;
+    for (const { types, ...item } of ordered.slice(offset, offset + 12)) {
+      entries.push({ ...item, extension: [...types].sort((a, b) => b[1] - a[1])[0][0] });
+    }
+  }
+  if (head !== (await headOf(root, signal)) || branch !== (await branchOf())) return unavailable;
+  const result = {
+    checkoutId,
+    branch,
+    baseline,
+    tips,
+    entries,
+    count,
+    total,
+    changes,
+    partial,
+    observedAt: Date.now(),
+    head: head ?? null,
+    shallow: shallow.trim() === 'true',
+  };
+  while (Buffer.byteLength(JSON.stringify(result)) > resultBytes && changes.length) {
+    result.partial = true;
+    changes.pop();
+  }
+  return Buffer.byteLength(JSON.stringify(result)) <= resultBytes ? result : unavailable;
+}
+
 export function createReader(project, addon) {
   const { CodeEngine, catalog, rankBatch } = addon ? require(addon) : loadStagedEngine();
   let languages;
@@ -204,6 +473,13 @@ export function createReader(project, addon) {
       const scores = await rankBatch(query, tokens, candidates, now, stop.signal);
       stop.signal.throwIfAborted();
       return scores;
+    }
+    if (input?.survey) {
+      const { signal } = stop;
+      const main = await repository(project.workspaceRoot,signal);
+      const checkout = worktreePath === null ? main : await repository(worktreePath,signal);
+      if (checkout.common !== main.common) return unavailable;
+      return survey(checkout.root,worktreePath ?? project.workspaceRoot,input.survey,signal);
     }
     const code = input?.projectCode;
     if (code !== undefined) {

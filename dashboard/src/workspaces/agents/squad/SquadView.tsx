@@ -4,6 +4,8 @@ import type { CSSProperties, RefObject } from 'react';
 import { assignSlots, SECTORS, slotPosition } from './layout.ts';
 import { actorLabel, actorStatus, sessionDiscriminators, type Actor, type AttentionRequest, type Operation, type Squad, type SquadViewProps } from './model.ts';
 import './SquadView.css';
+import { Repository, useSurvey } from './village/Repository.tsx';
+import { currentHomes } from './village/history.ts';
 import { Village } from './village/Village.tsx';
 import { assignDistricts, streets, type Districts, type Resident } from './village/residents.ts';
 
@@ -383,7 +385,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
     if (returnToRequest) (returnButton.current ?? attentionHeading.current)?.focus();
   }, [returnToRequest]);
   const [drilldown, setDrilldown] = useState<{ sector: number; page: number } | null>(null);
-  const [mode, setMode] = useState<'village' | 'map' | 'fallback'>(() =>
+  const [mode, setMode] = useState<'village' | 'map' | 'fallback' | 'repository'>(() =>
     typeof WebGL2RenderingContext === 'function' && typeof IntersectionObserver === 'function'
       && typeof ResizeObserver === 'function' ? 'village' : 'fallback',
   );
@@ -396,15 +398,23 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
     mapHeading.current?.focus();
   }
   const [districts, setDistricts] = useState<Districts>(() => new Map());
-  const planned = useMemo(() => assignDistricts(model.actors, districts), [model.actors, districts]);
+  const fileKey = useMemo(() => JSON.stringify(model.actors.map(({ id, checkout, files }) =>
+    [id, checkout?.id, checkout?.branch, files?.length, files?.at(-1)?.id, files?.at(-1)?.at])), [model.actors]);
+  const survey = useSurvey(projectWork?.readMap, coverage.stale, fileKey);
+  const snapshot = survey.rootData;
+  const homes = useMemo(() => currentHomes(model.actors, snapshot), [model.actors, snapshot]);
+  const planned = useMemo(() => assignDistricts(model.actors, districts, homes), [model.actors, districts, homes]);
   if (planned !== districts) setDistricts(planned);
   const { agents, neighborhoods, byId, childrenByParent, unattributed } = useMemo(() => {
     const operations = groupByActor(model.operations, (operation) => operation.actorId);
     const requests = groupByActor(model.requests, (request) => request.implicated?.actorId ?? null);
     const neighborhoods = streets(model.actors.map((actor) => {
       const observed = operations.get(actor.id) ?? [];
+      const tip = snapshot?.tips.find(row => row.checkoutId === actor.checkout?.id && row.name === actor.checkout?.branch);
       return {
         actor,
+        home: homes.get(actor.id)!,
+        ...(tip && snapshot && { tip: { value: tip, observed:snapshot.observedAt, baseline:snapshot.baseline } }),
         position: slotPosition(slots.get(actor.id)!),
         operations: observed,
         active: observed.filter((operation) => isActive(operation.status)),
@@ -421,7 +431,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
       childrenByParent: groupByActor(model.actors.filter((actor) => actor.link === 'linked'), (actor) => actor.parentId),
       unattributed: model.operations.filter((operation) => operation.actorId === null || !byId.has(operation.actorId)),
     };
-  }, [model, slots, planned]);
+  }, [model, slots, planned, homes, snapshot]);
 
   const showVillage = mode === 'village' && (neighborhoods.length > 0 || !!projectWork);
   const folded = agents.some(({ position }) => position.page > 0);
@@ -441,16 +451,16 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
     <section className="td-squad" aria-labelledby={headingId}>
       <header className="td-squad-header">
         <h2 id={headingId}>Squad</h2>
-        {agents.length > 0 && mode !== 'fallback' && (
+        {((agents.length > 0 && mode !== 'fallback') || projectWork?.readMap) && (
           <div role="group" aria-label="Squad display" className="td-squad-display">
-            {(['village', 'map'] as const).map((next) => (
+            {(['village', 'repository', 'map'] as const).filter(next => next !== 'repository' || projectWork?.readMap).map((next) => (
               <button
                 type="button" key={next}
                 className="td-squad-control"
                 aria-pressed={mode === next}
-                onClick={() => setMode(next)}
+                onClick={() => { if (next !== 'repository') survey.reset(); setMode(next); }}
               >
-                {next === 'village' ? 'Village' : 'Map'}
+                {next === 'village' ? 'Village' : next === 'repository' ? 'Repository' : 'Map'}
               </button>
             ))}
           </div>
@@ -470,7 +480,13 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
       <div className="td-squad-panels">
         <div className="td-squad-main">
           <section className="td-squad-board" aria-label="Squad map">
-            {showVillage ? (
+            {mode === 'repository' && projectWork?.readMap ? (
+              <Repository survey={survey} scope={model.scope} people={agents} stale={coverage.stale} visit={id=>{
+                survey.reset();
+                setMode('village');
+                if(selectedId!==id) onSelect(id);
+              }} />
+            ) : showVillage ? (
               <Village
                 streets={neighborhoods}
                 scope={model.scope}

@@ -1,7 +1,7 @@
-import { observations } from './history.ts';
+import { observations, currentHomes } from './history.ts';
 import { failedCI, workName, workStatus } from './work.ts';
 import type { FileObservation } from '../model.ts';
-import type { Resident } from './residents.ts';
+import { assignDistricts, streets as arrange, type Resident } from './residents.ts';
 
 export type Streets = readonly (readonly Resident[])[];
 export interface Shot {
@@ -81,6 +81,7 @@ function signature({ actor, file }: Observation) {
     file.path,
     file.at,
     file.action,
+    file.previousPath,
     file.revision,
     file.status,
     file.kind,
@@ -98,7 +99,7 @@ export function reconstruct(streets: Streets, moments: readonly Moment[], index:
       files.set(actor, list);
     }
   }
-  return streets.map((rows) =>
+  const snapshot = streets.map((rows) =>
     rows.map(({ actor, place, lot, district }) => ({
       place,
       ...(lot !== undefined && { lot }),
@@ -116,5 +117,14 @@ export function reconstruct(streets: Streets, moments: readonly Moment[], index:
       active: [],
       requests: 0,
     })),
+  );
+  const rows = snapshot.flat();
+  const actors = rows.map((row) => row.actor);
+  const homes = currentHomes(actors);
+  const planned = assignDistricts(actors, new Map(), homes);
+  return arrange(
+    rows.map((row) => ({ ...row, home: homes.get(row.actor.id)! })),
+    new Map(),
+    planned,
   );
 }

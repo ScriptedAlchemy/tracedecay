@@ -20,6 +20,8 @@ export interface PullRequest extends WorkIdentity {
     readonly checks: 'passing' | 'failing' | 'pending' | null;
     readonly review: 'approved' | 'changes-requested' | 'review-required' | null;
     readonly syncedAt: string;
+    readonly updatedAt?: string;
+    readonly rebaseRequired?: boolean;
   } | null;
 }
 
@@ -41,7 +43,45 @@ export type BoatReport = { readonly state: 'unavailable' | 'unlinked' | 'stale' 
   readonly approvals: number | null;
   readonly incomplete: boolean;
 };
+export interface BranchTip {
+  readonly name: string | null;
+  readonly checkoutId: string | null;
+  readonly worktree: string | null;
+  readonly current: boolean;
+  readonly primary: boolean;
+  readonly prunable: boolean;
+  readonly at: number | null;
+  readonly ahead: number | null;
+  readonly behind: number | null;
+}
+export interface RepositoryEntry {
+  readonly path: string;
+  readonly folder: boolean;
+  readonly files: number;
+  readonly changed: number;
+  readonly extension: string;
+}
+export interface RepositorySurvey {
+  readonly checkoutId: string;
+  readonly branch: string | null;
+  readonly head: string | null;
+  readonly baseline: string | null;
+  readonly shallow: boolean;
+  readonly count: number;
+  readonly total: number;
+  readonly partial: boolean;
+  readonly observedAt: number;
+  readonly tips: readonly BranchTip[];
+  readonly entries: readonly RepositoryEntry[];
+  readonly changes: readonly { from: string; to: string | null }[];
+}
+export interface MapQuery {
+  directory: string;
+  offset: number;
+  branches: boolean;
+}
 export interface ProjectWork {
+  readMap?: (query: MapQuery, signal: AbortSignal) => Promise<RepositorySurvey>;
   readIssues(signal: AbortSignal): Promise<OpenIssues>;
   readChecks?: (item: PullRequest, signal: AbortSignal) => Promise<BoatReport>;
   linkedHere?: readonly string[];
@@ -57,6 +97,7 @@ export interface FileObservation {
   readonly checkoutId: string | null;
   readonly revision?: string;
   readonly action?: string;
+  readonly previousPath?: string;
   readonly additions?: number;
   readonly deletions?: number;
 }

@@ -1,4 +1,6 @@
 import * as T from 'three';
+import { weather } from './overgrowth.ts';
+import { boatWear, type Wear } from './wear.ts';
 import { squadHash } from '../layout.ts';
 import { riverboat, gardenSpirit } from './crafts.ts';
 import { appleTree, distress } from './signals.ts';
@@ -13,6 +15,7 @@ interface Pier {
   seed: number;
   launch: number;
   failed: boolean;
+  wear: Wear;
 }
 
 export function journeys(scene: T.Object3D) {
@@ -106,10 +109,13 @@ export function journeys(scene: T.Object3D) {
       const state = item.kind === 'pr' ? boatState(item) : 'garden';
       const last = places.get(item.id);
       const failed = failedCI(item);
-      if (last?.state === state && last.failed === failed && last.base.equals(base)) continue;
+      const wear = item.kind === 'pr' ? boatWear(item).level : 0;
+      if (last?.state === state && last.wear === wear && last.failed === failed && last.base.equals(base))
+        continue;
       if (last) dispose(last.root);
       const seed = squadHash(item.id);
       const root = state === 'garden' ? gardenSpirit(scene, seed) : riverboat(scene, state, seed);
+      weather(root, wear, 'boat');
       if (failed) distress(root, 0.28, 3.37, 0.28, 1.07);
       root.position.copy(base);
       batch(root);
@@ -119,6 +125,7 @@ export function journeys(scene: T.Object3D) {
         state,
         seed: seed % 31,
         failed,
+        wear,
         launch: state === 'merged' && last && last.state !== 'merged' && !still ? time : -Infinity,
       });
     }

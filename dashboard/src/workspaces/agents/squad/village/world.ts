@@ -1,4 +1,7 @@
 import * as T from 'three';
+import { weather } from './overgrowth.ts';
+import { branchWear } from './wear.ts';
+import { region } from './region.ts';
 import { atlas } from './atlas.ts';
 import { parcels } from './parcels.ts';
 import { journeys } from './journeys.ts';
@@ -43,7 +46,7 @@ export function mountWorld(
   const harbor = journeys(port);
   const post = parcels(scene);
   let visiting: string | null = null;
-  scene.background = new T.Color('#446954');
+  scene.background = new T.Color(region(seed).grass[0]!);
   const camera = new T.OrthographicCamera(-20, 20, 15, -15, 0.1, 2000);
   const sun = new T.DirectionalLight(0xffe3ae, 2.13);
   sun.castShadow = true;
@@ -104,6 +107,7 @@ export function mountWorld(
     for (const part of g.children) if (part instanceof T.InstancedMesh) part.dispose();
     g.clear();
   }
+  const wearOf = (row: Resident) => (row.tip && !stale ? branchWear(row.tip.value, row.tip.observed) : 0);
   function lod() {
     const tall = (span * h) / w;
     level =
@@ -139,10 +143,11 @@ export function mountWorld(
         pins.set(page.index, base);
         const marker = group(distant, base.x, 0, base.z);
         const summary = level === 'district' ? page.area : page;
-        const home = homeFor(page.rows[0]!.actor);
+        const home = page.rows[0]!.home ?? homeFor(page.rows[0]!.actor);
         const ratio = level === 'district' ? chart!.scale : 1.59;
         marker.scale.setScalar(ratio);
         landmark(marker, home.style, home.seed);
+        weather(marker, wearOf(page.rows[0]!), 'landmark');
         if (hazards.has(page.index)) distress(marker, 2.3, 5.56, 0.48, 2.16);
         if (summary.active > 0) ball(marker, '!#95f9c1', -1, 5.42, 0, 0.43);
         if (summary.requests > 0) ball(marker, '!#ff7028', 1, 5.42, 0, 0.57);
@@ -175,6 +180,7 @@ export function mountWorld(
         house.z,
         row.place,
         affected.has(id),
+        wearOf(row),
         home.style,
         home.stage,
         [...home.paths].slice(0, 4),
@@ -184,6 +190,7 @@ export function mountWorld(
       if (current) dispose(current.building);
       const building = group(scene, house.x, 0, house.z);
       const model = buildHome(building, home.style, home.seed, home.stage, false);
+      weather(model, wearOf(row), 'home');
       model.rotation.y = c.angle;
       yard(building, home.seed, tasks[0]!, [...home.paths], -Math.sign(c.angle));
       if (affected.has(id)) distress(building, Math.sign(c.angle) * 1.86, 2.67, 1.71, 1.19);
@@ -419,7 +426,7 @@ export function mountWorld(
       rows.map((row) => ({
         row,
         street,
-        home: homeFor(row.actor),
+        home: row.home ?? homeFor(row.actor),
         tasks: occupations(row),
         ...addressOf(row, centers[row.lot ?? street]!),
       })),
@@ -460,11 +467,11 @@ export function mountWorld(
       focus(site.base, 8.6);
     } else if (visiting && !destination && !id) reset();
     visiting = destination;
-    if (id && id !== chosen) {
+    if (id && (id !== chosen || closeUp)) {
       const c = citizens.find((x) => x.row.actor.id === id);
       if (c) {
         const center = c.house.clone().lerp(c.at, 0.41);
-        focus(center, 10.8);
+        if (id !== chosen || !closeUp?.equals(center)) focus(center, 10.8);
       }
     } else if (initial && !destination && streets.length > 1 && streets.length <= 12) {
       const startStreet = Math.max(

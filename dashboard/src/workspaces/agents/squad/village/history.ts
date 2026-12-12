@@ -15,12 +15,12 @@ export function areaOf(path: string) {
   const parts = path.split('/');
   return parts.length === 1
     ? 'Project root'
-    : /^(apps|crates|packages|services|plugins?|libs|modules)$/.test(parts[0]!) && parts.length > 2
+    : /^(apps|crates|packages|services|plugins?|libs|modules|src)$/.test(parts[0]!) && parts.length > 2
       ? parts.slice(0, 2).join('/')
       : parts[0]!;
 }
 
-function workshop(path: string, seed: number): HomeStyle {
+export function workshop(path: string, seed: number): HomeStyle {
   if (/(^|[./_-])(tests?|spec|e2e|__tests__|bench|testing)([./_-]|$)/i.test(path)) return 'observatory';
   if (/\.(tsx|jsx|vue|svelte|css|scss|html|svg)$|(^|\/)(web|ui|dashboard|components)\//i.test(path))
     return 'glasshouse';
@@ -49,12 +49,14 @@ export function lineCounts(file: FileObservation) {
   return [
     file.additions === undefined ? '' : '+' + file.additions,
     file.deletions === undefined ? '' : '−' + file.deletions,
-  ].filter(Boolean).join(' ');
+  ]
+    .filter(Boolean)
+    .join(' ');
 }
 
 export const completed = (item: FileObservation) => item.kind === 'file_change' && item.status === 'completed';
 
-export function homeFor(actor: Actor, history = observations(actor)) {
+function summarize(actor: Actor, history: readonly FileObservation[]) {
   const seed = squadHash(actor.id);
   const edits = history.filter(completed);
   const paths = new Set(edits.map((f) => f.path));
@@ -72,16 +74,97 @@ export function homeFor(actor: Actor, history = observations(actor)) {
   } as const;
 }
 
-export function neighbors(actor: Actor, path: string, actors: readonly Actor[]) {
-  if (
-    !actor.checkout ||
-    !observations(actor).some((f) => f.checkoutId === actor.checkout!.id && f.path === path && completed(f))
-  )
-    return [];
+export function homeFor(actor: Actor, history = observations(actor)): Home {
+  return currentHomes([{ ...actor, files: history }]).get(actor.id)!;
+}
+
+export function neighbors(
+  actor: Actor,
+  path: string,
+  actors: readonly Actor[],
+  homes: ReadonlyMap<string, Home | undefined> = currentHomes(actors),
+) {
+  const shares = (other: Actor) => {
+    const home = homes.get(other.id) ?? homeFor(other);
+    return (
+      other.checkout &&
+      [...(home.resolved ?? [])].some(
+        ([file, current]) => file.checkoutId === other.checkout!.id && current === path,
+      )
+    );
+  };
+  if (!actor.checkout || !shares(actor)) return [];
   return actors.filter(
     (other) =>
       other.id !== actor.id &&
       other.checkout?.id === actor.checkout!.id &&
-      observations(other).some((f) => f.checkoutId === actor.checkout!.id && f.path === path && completed(f)),
+      other.checkout.branch === actor.checkout!.branch &&
+      shares(other),
+  );
+}
+
+// Ownership follows a file across completed moves. An old path can later hold
+// an unrelated file. Resolve the moves in time order, leaving the ledger intact.
+export type Home = ReturnType<typeof summarize> & {
+  readonly resolved?: ReadonlyMap<FileObservation, string | null>;
+};
+export interface ChangeSet {
+  checkoutId: string;
+  branch: string | null;
+  changes: readonly { from: string; to: string | null }[];
+}
+export function currentHomes(actors: readonly Actor[], git?: ChangeSet) {
+  type Parcel = { path: string | null };
+  const plots = new Map<string, Map<string, Parcel>>();
+  const owners = new Map<string, Map<FileObservation, Parcel>>();
+  const events = actors.flatMap((actor) =>
+    observations(actor)
+      .filter(completed)
+      .map((file) => ({ actor, file })),
+  );
+  const address = (id: string, branch: string | null) => JSON.stringify([id, branch]);
+  function move(paths: Map<string, Parcel>, from: string, to: string | null) {
+    const plot = paths.get(from);
+    if (!plot || from === to) return;
+    paths.delete(from);
+    plot.path = to;
+    if (to) paths.set(to, plot);
+  }
+  for (const { actor, file } of events.sort(
+    (a, b) =>
+      Date.parse(a.file.at) - Date.parse(b.file.at) ||
+      a.file.id.localeCompare(b.file.id) ||
+      a.file.path.localeCompare(b.file.path),
+  )) {
+    const key = file.checkoutId
+      ? address(file.checkoutId, actor.checkout?.branch ?? null)
+      : JSON.stringify([actor.id]);
+    const paths = plots.get(key) ?? new Map<string, Parcel>();
+    plots.set(key, paths);
+    const owned = owners.get(actor.id) ?? new Map<FileObservation, Parcel>();
+    owners.set(actor.id, owned);
+    if (file.action === 'delete') {
+      owned.set(file, { path: null });
+      move(paths, file.path, null);
+      continue;
+    }
+    if (file.previousPath && file.action === 'rename') move(paths, file.previousPath, file.path);
+    const plot = paths.get(file.path) ?? { path: file.path };
+    paths.set(file.path, plot);
+    owned.set(file, plot);
+  }
+  if (git) {
+    const paths = plots.get(address(git.checkoutId, git.branch));
+    if (paths) for (const change of git.changes) move(paths, change.from, change.to);
+  }
+  return new Map(
+    actors.map((actor) => {
+      const resolved = new Map<FileObservation, string | null>();
+      const files = [...(owners.get(actor.id) ?? [])].flatMap(([file, plot]) => {
+        resolved.set(file, plot.path);
+        return plot.path ? [{ ...file, path: plot.path }] : [];
+      });
+      return [actor.id, { ...summarize(actor, files), resolved }];
+    }),
   );
 }

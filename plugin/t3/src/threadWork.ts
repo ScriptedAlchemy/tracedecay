@@ -66,6 +66,8 @@ function pullRequest(link: ThreadPullRequestLink | ThreadLinkedPullRequest): Pul
     snapshot: snapshot && {
       state: snapshot.state, draft: snapshot.isDraft, checks: snapshot.checksState ?? null,
       review: snapshot.reviewDecision ?? null, syncedAt: snapshot.syncedAt,
+      ...(snapshot.updatedAt && { updatedAt: snapshot.updatedAt }),
+      ...(snapshot.rebaseRequired && { rebaseRequired: true }),
     },
   };
 }

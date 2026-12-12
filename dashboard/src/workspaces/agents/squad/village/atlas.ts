@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { region } from './region.ts';
 import { paper, brush } from './paint.ts';
 import { batch, group, panel, point, v } from './models.ts';
 
@@ -10,7 +11,8 @@ export function atlas(count: number, seed: number, middle: T.Vector3, width: num
   const positions: T.Vector3[] = [];
   const size = Math.max(width, depth) * 1.65;
   const { c, dab, finish, wash } = paper(1280, 1280, seed);
-  c.fillStyle = wash(['#12394a', '#287e83', '#4eaaa0', '#205864']);
+  const land = region(seed);
+  c.fillStyle = wash([land.water[2]!, land.water[1]!, land.water[0]!, land.water[2]!]);
   c.fillRect(0, 0, 1280, 1280);
   c.translate(640, 640);
   c.scale(1280 / size, 1280 / size);
@@ -74,8 +76,8 @@ export function atlas(count: number, seed: number, middle: T.Vector3, width: num
       ['#83d6ba', 1.19, 0.12],
       ['#ffdf98', 1.07, 0.09],
       ['#ab7941', 1, 0.075],
-      ['#5b853a', 0.96, 0],
-      ['#a3b757', 0.84, 0],
+      [land.grass[1]!, 0.96, 0],
+      [land.grass[2]!, 0.84, 0],
     ] as const) {
       dab(color, x, z + radius * y, radius * k, radius * 0.78 * k, a);
       for (const dot of edge) dab(color, dot.x, dot.z + radius * y, dot.r * k, dot.r * 0.85 * k, a);

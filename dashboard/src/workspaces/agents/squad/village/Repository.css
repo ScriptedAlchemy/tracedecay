@@ -1,0 +1,131 @@
+.td-estate {
+  container: estate / inline-size;
+  color: var(--squad-ink);
+  background: #142e29;
+  min-width: 0;
+}
+.td-estate nav,
+.td-estate header,
+.td-estate-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 12px 16px;
+  overflow-wrap: anywhere;
+}
+.td-estate header {
+  padding-top: 4px;
+}
+.td-estate header strong {
+  font:
+    600 19px/1.2 Georgia,
+    serif;
+}
+.td-estate header span,
+.td-estate-note {
+  color: #c3d9c9;
+  font-size: 13px;
+}
+.td-estate-note {
+  justify-content: start;
+  border-top: 1px solid #395648;
+}
+.td-estate-note strong,
+.td-estate-note details {
+  width: 100%;
+  color: #ffdb9c;
+}
+.td-estate-note p {
+  margin-block: 6px;
+  color: #f4ecd3;
+}
+.td-estate-note small {
+  color: #add0c1;
+  width: 100%;
+}
+.td-estate button,
+.td-estate select {
+  color: inherit;
+  background: #203e36;
+  border: 1px solid #496256;
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 13px;
+}
+.td-estate button[aria-pressed='true'] {
+  background: #ffdf99;
+  color: #173028;
+}
+.td-estate-map {
+  height: clamp(372px, 84cqi, 630px);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(2, 1fr);
+  position: relative;
+  isolation: isolate;
+}
+.td-estate-map canvas {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  inset: 0;
+  z-index: -1;
+}
+.td-estate-map > span {
+  align-self: center;
+  text-align: center;
+  grid-column: span 2;
+}
+.td-estate-map button,
+.td-estate-map button[aria-pressed] {
+  display: grid;
+  align-items: end;
+  justify-items: center;
+  min-width: 0;
+  border: none;
+  background: none;
+  color: #ffedca;
+  padding: 8px;
+}
+.td-estate-map button span {
+  min-width: 0;
+  max-width: 100%;
+  border-radius: 10px;
+  background: #102f2ef0;
+  box-shadow: 0 2px 10px #20333166;
+  padding: 6px 12px;
+}
+.td-estate-map button:hover span,
+.td-estate-map button[aria-pressed='true'] span {
+  background: #ffdf99;
+  color: #173028;
+}
+.td-estate-map strong,
+.td-estate-map small {
+  display: block;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.td-estate-map[data-flat='true'] {
+  height: 240px;
+}
+.td-estate-map[data-flat='true'] button {
+  align-items: center;
+}
+@container estate (max-width:400px) {
+  .td-estate nav {
+    gap: 6px;
+    padding-inline: 10px;
+  }
+  .td-estate nav button,
+  .td-estate select {
+    padding: 6px;
+    font-size: 12px;
+  }
+  .td-estate-map button span {
+    padding: 5px 7px;
+  }
+}

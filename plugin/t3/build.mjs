@@ -106,6 +106,7 @@ async function build() {
   for (const [config, target, container, expose] of targets) {
     const { content } = await loadConfig({ cwd: packageRoot, path: path.join(packageRoot, config) });
     if (target === "node") content.source.define = { __TRACEDECAY_RESOURCES__: JSON.stringify(resources) };
+    else content.source.define = { __TRACEDECAY_HAS_ENGINE__: JSON.stringify(native) };
     const rslib = await createRslib({ cwd: packageRoot, config: content });
     await rslib.build();
     await verify(target, container, expose);

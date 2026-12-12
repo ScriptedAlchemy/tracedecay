@@ -11,7 +11,7 @@ import {
   FeatureProjectWorker, FeatureProjectWorkerError,
 } from '@t3tools/plugin-api/feature-project-workers';
 import {
-  implementFeatureOperation, type ServerFeaturePlugin,
+  FeatureInvocation, implementFeatureOperation, type ServerFeaturePlugin,
 } from '@t3tools/plugin-api/feature-server';
 import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
 import * as Effect from 'effect/Effect';
@@ -26,7 +26,7 @@ import { issueWork } from './threadWork.ts';
 import { impact, inspectBoat, knowledge } from './impactHost.ts';
 import { fileOrder } from './projection.ts';
 import { collection, worker } from './release.ts';
-import { Checkpoint, ThreadSummary, identity, openIssues, readSquad } from './schema.ts';
+import { Checkpoint, ThreadSummary, identity, openIssues, readSquad, projectSurvey, threadSurvey, Survey } from './schema.ts';
 
 const PREFIX = 'thread/';
 const CHECKPOINT_KEY = 'checkpoint';
@@ -273,6 +273,21 @@ const orchard = implementFeatureOperation(openIssues, Effect.fn('TraceDecay.orch
   };
 }));
 
+const decodeSurvey = Schema.decodeUnknownEffect(Survey);
+const unavailableMap = () => new FeatureProjectStorageError({ reason: 'unavailable' });
+const projectMap = implementFeatureOperation(projectSurvey, Effect.fn('TraceDecay.projectMap')(function* (input) {
+  const { queryProjectRoot, scope } = yield* FeatureServiceInvocation;
+  if (scope.type !== 'project' || !queryProjectRoot) return yield* unavailableMap();
+  return yield* queryProjectRoot('project', 'engine', { survey: { ...input, environmentId: scope.environmentId } })
+    .pipe(Effect.flatMap(decodeSurvey), Effect.mapError(unavailableMap));
+}));
+const checkoutMap = implementFeatureOperation(threadSurvey, Effect.fn('TraceDecay.checkoutMap')(function* (input) {
+  const { queryProjectWorker, scope } = yield* FeatureInvocation;
+  if (!queryProjectWorker) return yield* unavailableMap();
+  return yield* queryProjectWorker('project', 'engine', { survey: { ...input, environmentId: scope.environmentId } })
+    .pipe(Effect.flatMap(decodeSurvey), Effect.mapError(unavailableMap));
+}));
+
 export const featurePlugin = {
   ...identity, target: 'node',
   providedServices: [summaryPlanner, summaryReader, memoryPlanner],
@@ -282,5 +297,5 @@ export const featurePlugin = {
     { declaration: decisions, schema: Decision, migrations: [] },
   ],
   projectWorkers: [{ declaration: worker, run: synchronize }],
-  activate: Effect.succeed([read, impact, orchard, inspectBoat]),
+  activate: Effect.succeed([read, impact, orchard, inspectBoat, projectMap, checkoutMap]),
 } satisfies ServerFeaturePlugin;

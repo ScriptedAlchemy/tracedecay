@@ -3,7 +3,7 @@ import type { FeatureProjectWorkerResource } from '@t3tools/plugin-api/feature-p
 import type { FeaturePluginRelease } from '@t3tools/plugin-api/feature-release';
 import { featureHostCompatibility } from '@t3tools/plugin-api/feature-sharing';
 import { boatChecks, decisionDomain, decisions, readImpact } from './impact.ts';
-import { identity, openIssues, readSquad } from './schema.ts';
+import { identity, openIssues, readSquad, projectSurvey, threadSurvey } from './schema.ts';
 
 export const recall = {
   localId: 'recall', version: 1, order: 30, policy: 'optional', maxTokens: 1024,
@@ -17,7 +17,7 @@ declare const __TRACEDECAY_RESOURCES__: readonly FeatureProjectWorkerResource[];
 function projectWorker(resources: readonly FeatureProjectWorkerResource[]) {
   return {
     ...(resources[0] && { resources: [resources[0], ...resources.slice(1)] as const }),
-    localId: 'project', version: 5, evidence: { version: '2' },
+    localId: 'project', version: 6, evidence: { version: '2' },
     restart: { attempts: 3, delayMs: 500 },
   } as const;
 }
@@ -40,6 +40,8 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
       description: 'Read a repository-relative path and optional symbol. Returns static caller and test candidates for a partial worktree snapshot, plus recent cited decisions. Optionally include linkedPullRequest {host, repository, number} for host check counts. Check coverage and citation freshness. Checks do not cover local edits.',
     }],
     operations: [
+      { localId: projectSurvey.localId, version: projectSurvey.version, scope: 'project', access: 'read' },
+      { localId: threadSurvey.localId, version: threadSurvey.version, scope: 'thread', access: 'read' },
       { localId: openIssues.localId, version: openIssues.version, scope: 'project', access: 'read' },
       { localId: boatChecks.localId, version: boatChecks.version, scope: 'thread', access: 'read' },
       { localId: readSquad.localId, version: readSquad.version, scope: 'project', access: 'read' },

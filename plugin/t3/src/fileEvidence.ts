@@ -67,6 +67,7 @@ export function fileObservations(
       : item.changes?.length
         ? item.changes.map((change) => ({
             path: change.path,
+            oldPath: change.operation === 'update' || change.operation === 'rename' ? change.oldPath : undefined,
             // Per-turn totals cannot be assigned to each path of a multi-file edit.
             additions: item.changes?.length === 1 ? item.additions : undefined,
             deletions: item.changes?.length === 1 ? item.deletions : undefined,
@@ -91,6 +92,9 @@ export function fileObservations(
       gaps.add('Some file observations had no safe workspace-relative path.');
       continue;
     }
+    const old = 'oldPath' in entry && typeof entry.oldPath === 'string' && entry.oldPath;
+    const previousPath = old && workspacePath(workspace.cwd, old);
+    if (old && !previousPath) gaps.add('A rename had no safe workspace-relative source path.');
     if (!observations.has(path))
       observations.set(path, {
         id,
@@ -100,6 +104,7 @@ export function fileObservations(
         at,
         checkoutId,
         ...(entry.action && { action: entry.action }),
+        ...(previousPath && previousPath !== path && { previousPath }),
         ...(entry.additions !== undefined && { additions: entry.additions }),
         ...(entry.deletions !== undefined && { deletions: entry.deletions }),
       });

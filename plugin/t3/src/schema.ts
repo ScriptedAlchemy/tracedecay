@@ -12,6 +12,7 @@ const linkedWork = Schema.Union([
     snapshot: Schema.NullOr(Schema.Struct({
     state: PullRequestState, draft: Schema.Boolean, checks: Schema.NullOr(PullRequestChecksState),
     review: Schema.NullOr(PullRequestReviewDecision), syncedAt: Schema.String,
+    updatedAt: Schema.optionalKey(Schema.String), rebaseRequired: Schema.optionalKey(Schema.Boolean),
   })) }),
   Schema.Struct({ kind: Schema.Literal('issue'), ...workIdentity }),
 ]);
@@ -20,6 +21,7 @@ const actor = Schema.Struct({
   files: Schema.optionalKey(Schema.Array(Schema.Struct({
     id: Schema.String, kind: Schema.Literals(['file_change', 'checkpoint']), path: Schema.String,
     status: Schema.String, at: Schema.String, checkoutId: nullable,
+    previousPath: Schema.optionalKey(Schema.String),
     revision: Schema.optionalKey(Schema.String), action: Schema.optionalKey(Schema.String),
     additions: Schema.optionalKey(Schema.Int), deletions: Schema.optionalKey(Schema.Int),
   }))),
@@ -91,3 +93,29 @@ export const readSquad = defineFeatureOperation({
   }),
   error: FeatureProjectStorageError,
 });
+
+const nonnegative = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+const relativePath = Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(360),
+  Schema.makeFilter(value => !/[\\:\x00-\x1f]/.test(value) && value.split('/').every(
+    part => part !== '' && part !== '.' && part !== '..' && part.toLowerCase() !== '.git')));
+const surveyInput = Schema.Struct({
+  directory: Schema.Union([Schema.Literal(''), relativePath]), offset: nonnegative, branches: Schema.Boolean,
+});
+export const Survey = Schema.Struct({
+  checkoutId: Schema.String, branch: nullable, head: nullable, baseline: nullable, shallow: Schema.Boolean,
+  count: nonnegative, total: nonnegative, partial: Schema.Boolean, observedAt: nonnegative,
+  tips: Schema.Array(Schema.Struct({
+    name: nullable, checkoutId: nullable, worktree: nullable, current: Schema.Boolean, prunable: Schema.Boolean,
+    at: Schema.NullOr(Schema.Int), primary: Schema.Boolean,
+    ahead: Schema.NullOr(nonnegative), behind: Schema.NullOr(nonnegative),
+  })),
+  entries: Schema.Array(Schema.Struct({
+    path: relativePath, folder: Schema.Boolean, files: nonnegative, changed: nonnegative, extension: Schema.String,
+  })),
+  changes: Schema.Array(Schema.Struct({ from: relativePath, to: Schema.NullOr(relativePath) })),
+});
+const survey = {
+  version: '1', access: 'read', input: surveyInput, output: Survey, error: FeatureProjectStorageError,
+} as const;
+export const projectSurvey = defineFeatureOperation({ ...survey, localId: 'project-map', scope: 'project' });
+export const threadSurvey = defineFeatureOperation({ ...survey, localId: 'checkout-map', scope: 'thread' });

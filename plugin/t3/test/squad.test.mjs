@@ -245,6 +245,7 @@ test('persisted turn-item files reach the exact actor through the Squads operati
           at: timestamp, checkoutId: lead.checkout.id, action: 'update',
         });
         assert.match(original.id, /^[0-9a-f]{64}$/);
+        assert.equal(completedEdits.find(file => file.path === 'src/renamed.ts').previousPath, 'src/old.ts');
         const repeat = completedEdits.find(file => file.path === 'src/index.ts' && file.at === later);
         assert.deepEqual([repeat.additions, repeat.deletions], [18, 0]);
         assert.equal(lead.files.find(file => file.kind === 'checkpoint' && file.path === 'src/index.ts').additions, 1);
@@ -539,12 +540,12 @@ test('saved thread links and checkout identity reach the owning actor through st
         assert.equal(actor('title-only').work, undefined);
         assert.deepEqual(lead.work.map(({ id, ...work }) => work), [
           { kind: 'pr', scope: 'Team/Repo', key: '#123', linkKey: { host: 'github.com', repository: 'Team/Repo', number: 123 }, title: 'Project search update',
-            snapshot: { state: 'open', draft: true, review: 'changes-requested', checks: 'pending', syncedAt: timestamp } },
+            snapshot: { state: 'open', draft: true, review: 'changes-requested', checks: 'pending', syncedAt: timestamp, updatedAt: timestamp } },
           { kind: 'issue', scope: 'ENG', key: 'ENG-123', title: 'Improve discovery' },
         ]);
         assert.deepEqual(child.work.map(({ id, ...work }) => work), [
           { kind: 'pr', scope: 'Team/Repo', key: '#124', linkKey: { host: 'github.com', repository: 'Team/Repo', number: 124 }, title: 'Delegate work',
-            snapshot: { state: 'open', draft: false, review: null, checks: null, syncedAt: timestamp } },
+            snapshot: { state: 'open', draft: false, review: null, checks: null, syncedAt: timestamp, updatedAt: timestamp } },
         ]);
         const native = actors.find(row => row.id === JSON.stringify(['node', 'lead', 'child-1']));
         assert.equal(native.work, undefined);

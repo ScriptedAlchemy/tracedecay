@@ -28,7 +28,7 @@ function directory(streets: readonly Street[], discriminators: ReadonlyMap<strin
       area = {
         name: [
           home,
-          homeFor(rows[0]!.actor).area ??
+          (rows[0]!.home ?? homeFor(rows[0]!.actor)).area ??
             (lead ? actorLabel(lead.actor, discriminators) : !home && 'Town square'),
         ]
           .filter(Boolean)
@@ -54,7 +54,7 @@ function StreetSign({ rows }: { rows: Street }) {
   return (
     <span aria-hidden="true" className="td-street-books">
       {rows.map((r) => {
-        const home = homeFor(r.actor);
+        const home = r.home ?? homeFor(r.actor);
         return (
           <i
             key={r.actor.id}

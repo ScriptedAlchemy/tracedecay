@@ -95,6 +95,7 @@ export function PlaybackBar({
                 <strong>{name(actor)}</strong> ·{' '}
                 {file.kind === 'checkpoint' ? 'Checkpoint' : (file.action ?? 'File change')} · {file.status}
                 <code>
+                  {file.previousPath && file.previousPath + ' → '}
                   {file.path} {lineCounts(file)}
                 </code>
                 {file.revision && <code>{file.revision}</code>}
@@ -102,7 +103,7 @@ export function PlaybackBar({
             ))}
           </ul>
           <small>
-            Partial file history on today’s streets. Gaps are possible. The roster and Attention stay live.
+            Streets follow recorded edits. File history may have gaps. The roster and Attention stay live.
           </small>
         </>
       )}

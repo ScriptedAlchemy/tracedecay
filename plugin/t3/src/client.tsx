@@ -1,13 +1,15 @@
 import { useFeatureClient } from '@t3tools/plugin-api/feature-client';
 import type { PluginPageProps, UiPlugin, WorkspacePanelProps } from '@t3tools/plugin-api/ui';
-import { useEffect, useRef, useState } from 'react';
-import type { RequestOwner, Squad } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { RequestOwner, Squad, MapQuery } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { SquadView } from '../../../dashboard/src/workspaces/agents/squad/SquadView.tsx';
 import { ImpactPanel } from './ImpactPanel.tsx';
 import { squadForProject, threadKey } from './projection.ts';
 import { readPages } from './readPages.ts';
 import { boatChecks } from './impact.ts';
-import { identity, openIssues, readSquad } from './schema.ts';
+import { identity, openIssues, readSquad, projectSurvey, threadSurvey } from './schema.ts';
+
+declare const __TRACEDECAY_HAS_ENGINE__: boolean;
 
 let handoff: { panel: string; selectedId: string | null; owner: RequestOwner } | null = null;
 
@@ -22,6 +24,18 @@ function ProjectPanel({ environmentId, projectId, workspace }: {
   const [model, setModel] = useState<Squad | null>(null);
   const [notice, setNotice] = useState<string | null>('Reading project evidence…');
   const current = workspace && model?.actors.find(actor => actor.id === threadKey(workspace.scope.threadId));
+  const threadId = workspace?.scope.threadId;
+  const readMap = useCallback(async (query: MapQuery, signal: AbortSignal) => {
+    const result = threadId
+      ? await client.invoke(identity, threadSurvey, query, {
+        scope: { environmentId, projectId, threadId }, signal, deadlineMs: 20000,
+      })
+      : await client.invoke(identity, projectSurvey, query, {
+        scope: { type: 'project', environmentId, projectId }, signal, deadlineMs: 20000,
+      });
+    if (!result.ok) throw new Error('Local Git map unavailable');
+    return result.value;
+  }, [client, environmentId, projectId, threadId]);
   const [canInspect, setCanInspect] = useState(false);
   const panel = JSON.stringify([environmentId, projectId, workspace?.scope.threadId]);
   const [returning, setReturning] = useState(() => handoff?.panel === panel ? handoff : null);
@@ -138,6 +152,7 @@ function ProjectPanel({ environmentId, projectId, workspace }: {
       model={notice ? { ...model, coverage: { ...model.coverage, stale: true } } : model}
       selectedId={selectedId}
       projectWork={{
+        ...(__TRACEDECAY_HAS_ENGINE__ && { readMap }),
         async readIssues(signal) {
           const result = await client.invoke(identity, openIssues, {}, {
             scope: { type: 'project', environmentId, projectId }, signal, deadlineMs: 20000,

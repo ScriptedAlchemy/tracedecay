@@ -6,11 +6,29 @@ Standalone users can open `/agents` in the TraceDecay dashboard. Its session tre
 
 ## Explore the squad
 
-Bramblewick groups homes by checkout and the first observed code area, with families and a town square for residents without file history. Each street holds up to four homes. Addresses are reserved while the view stays mounted. Drag to explore, zoom out to see neighborhoods or select a home, a creature or a roster entry. Escape returns to the overview. Map remains available without WebGL 2.
+Bramblewick groups homes by checkout and the first remaining code area in their recorded work, with families and a town square for residents without file history. Each street holds up to four homes. Addresses are reserved while the view stays mounted. Drag to explore, zoom out to see neighborhoods or select a home, a creature or a roster entry. Escape returns to the overview. Map remains available without WebGL 2.
 
-Homes take their shape from the earliest completed file change in the available history. The first file, more distinct files and a second code area add successive details. The books in the yard represent up to four paths. Scrub a home’s history to see the source observations. This measures observed work, which can include deletions and superseded changes. The history cannot establish lines of surviving code or a verified revision. Shared paths require the same known checkout.
+Homes take their shape from the earliest completed file change that still has a location. Recorded renames move the residents who shared a path in the same checkout and branch. Deleting the last path returns a resident to a home plot. The original observations stay in the ledger. The first file, more distinct files and a second code area add successive details. The books in the yard represent up to four paths. Scrub a home’s history to see the source observations. The ledger can include deletions and superseded changes. The history cannot establish lines of surviving code or a verified revision. Shared paths require the same known checkout.
 
 An active resident visits the workbench or the common path. The operation count and inspector show concurrent activity. The post handles messages and delegation, a telescope represents web research and a magnifier represents file searches. A parcel marks a newly observed running child. A quiet resident stays home. Explicitly settled residents sleep when no work or request is active. Archived threads leave on catch-up. Movement illustrates the recorded activity. It cannot identify a message recipient or prove a test result. An exclamation mark leads to Attention for the exact request. Motion respects reduced motion and freezes on stale observations.
+
+**Watch** follows new requests, work and failures until you take the camera back. **Replay** reconstructs the streets from retained file observations, groups equal timestamps and hides current requests and pull requests in the scene. A removed or corrected observation invalidates the replay. Checkpoints, failed edits and missing records do not earn a house upgrade.
+
+## Read the repository
+
+With a native release and filesystem read permission, **Repository** shows the project root on the project page and the authorized checkout in a thread. The village uses the environment and project identity for its landscape. Folders become workshops shaped by their most common extension, path and file count. Open a folder to explore its children. Select a file ledger to visit residents with a matching checkout and path. Git supplies tracked and unignored names independently of the native symbol sample. The map refreshes on new file observations, on return to the page and every two minutes while visible. **Refresh** forces a new read.
+
+Gold flags mark changes in the latest commit and tracked working files. The survey follows up to 48 moves and removals across the working diff and the latest 16 first-parent commits. Git needs at least 60% similarity to infer a move. Rewrites, unstaged new paths, reused names, shallow history and larger refactors can leave a move unresolved. The panel shows up to four entries at a time and requests twelve per page. A partial result means some evidence was omitted.
+
+**Branches** includes local branches and registered worktrees. Select a structure to see its last commit and distance from the locally known `origin/HEAD`, or local `main` or `master` if necessary. The worker never fetches. Missing distance is unknown. A file survey includes up to twelve worktrees for the matching homes. An old commit can indicate inactivity on a branch even if someone is actively making uncommitted edits.
+
+| Visible wear | Age at observation | Commits behind |
+| --- | --- | --- |
+| Moss | 14 days | 5 |
+| Overgrowth | 45 days | 25 |
+| Disrepair | 90 days | 100 |
+
+The highest threshold reached by either measure applies. The base branch and detached checkouts are exempt from ordinary aging. Git marking a worktree prunable puts it in disrepair. An open PR’s boat ages from its saved update to its last sync. CI and review warnings have separate indicators. Missing times, quiet agents and settled threads alone never age a structure. No branch, worktree or PR is modified.
 
 ## Visit the orchard and harbor
 
@@ -20,12 +38,12 @@ A boat represents one linked pull request. Crossed flags on the boat, affected h
 
 ## Build and check a development release
 
-The squad uses the federation and project-scoped operations in [the consolidation PR](https://github.com/ScriptedAlchemy/t3code/pull/281). Native analysis also requires the `query-v1` project worker transport from the [T3 integration](https://github.com/ScriptedAlchemy/t3code/issues/288). Install its workspace dependencies and the TraceDecay dashboard dependencies first. Run these commands from the TraceDecay root with Node 24.2 or newer.
+Use the paired [T3 integration branch](https://github.com/ScriptedAlchemy/t3code/issues/282) with the fork’s project intelligence, migrated federation host, project reads and [retained worker transport](https://github.com/ScriptedAlchemy/t3code/issues/288). [PR #281](https://github.com/ScriptedAlchemy/t3code/pull/281) is a layer above #279 and lacks several of these capabilities. Install its workspace dependencies and the TraceDecay dashboard dependencies first. Run these commands from the TraceDecay root with Node 24.2 or newer.
 
 ```sh
 node plugin/t3/build.mjs "$T3_ROOT"
 dashboard/node_modules/.bin/tsc -p plugin/t3
-node --test plugin/t3/test/*.test.mjs
+T3_ROOT="$T3_ROOT" node --test plugin/t3/test/panel.test.mjs
 ```
 
 The build links the host's installed dependencies into the plugin's ignored `node_modules` directory. It emits a Node remote under `dist/node` and a web remote under `dist/web`, both inside `plugin/t3`. Use `--prepare` to set up imports without emitting either remote.
@@ -55,15 +73,23 @@ dashboard/node_modules/.bin/tsc -p plugin/t3
 T3_ROOT="$T3_ROOT" node --test plugin/t3/test/*.test.mjs
 ```
 
-Regenerate the selection after building. Use `plugin/t3/dist/resources` as the resource root for this release when staging the host. The selection includes the exact compressed addon and helper digests. The host checks the target, sizes and digests and stages both files. On the first authorized inspection, a scoped Node child expands the addon with a 192 MiB limit, loads it and unlinks the expanded file. The child retains one worktree generation. A switch of worktrees, interruption, protocol error, two minutes without output or worker shutdown releases it. The host process never loads the native library. A build without `--engine` can still read saved decisions.
+For an offline distribution, run `node plugin/t3/package.mjs "$T3_ROOT" "$OUTPUT"` with a new output directory. The packager stages the selected remote under `public` and the locked release, resources and selection under `plugin-artifacts`. Use the paired host’s packaged artifact loader. The command leaves existing installations alone. The helper exchanges at most 65,536 bytes per request or response, including the frame. The standalone packaged server executable requires an external Node runtime. Electron can run the helper in Node mode.
 
-In a T3 conversation, open **Code impact and decisions** in the Agents panel. Supply a repository-relative source path and an optional symbol. Select a candidate to open its current file and line in the conversation workspace. The read-only impact tool exposes the same evidence to MCP callers. Reading source requires filesystem read permission. A thread-scoped MCP caller also needs the project-code capability and its own thread. The plugin does no automatic context injection.
+For a development host, regenerate the selection after building. Use `plugin/t3/dist/resources` as the resource root for this release when staging the host. The selection includes the exact compressed addon and helper digests. The host checks the target, sizes and digests and stages both files. On the first authorized inspection, a scoped Node child expands the addon with a 192 MiB limit, loads it and unlinks the expanded file. The child retains one worktree generation. A switch of worktrees, interruption, protocol error, two minutes without output or worker shutdown releases it. The host process never loads the native library. A build without `--engine` can still read saved decisions.
+
+In a T3 conversation, open **Code impact and decisions** in the Agents panel. Supply a repository-relative source path and an optional symbol. Select a candidate to open its current file and line in the conversation workspace. The read-only impact tool exposes the same evidence to MCP callers. Reading source requires filesystem read permission. A thread-scoped MCP caller also needs the project-code capability and its own thread. For explicit recall, send a user message containing only `tracedecay recall src/lib.rs` with the relevant path. The optional contributor checks the original user message, returns up to four project decisions within the host’s 1,024-token allowance and labels file freshness unverified. It checks the selection again before dispatch and uses the host’s delivery history to avoid retrying an accepted or uncertain send.
 
 For an explicit comparison with a linked pull request, pass `linkedPullRequest` with `host`, `repository` and `number` to the impact tool. T3 verifies that link and supplies check statuses. The response keeps missing head and observation time unknown and flags placeholders separately. A matching head refers only to the local commit. Checks may come from another snapshot and cannot certify local edits. The impact tool makes this comparison on demand. The village does not poll a forge.
 
-The helper considers Git-listed tracked and unignored source files. It rejects traversal and symlinks and requires a Git worktree root in the project's repository. It prioritizes the requested file, nearby sources and tests. An interactive snapshot considers up to 64 candidates and 512 KiB of source, allowing a requested file of up to 1 MiB by itself. Repeated reads reuse the generation when the selected contents and HEAD match. A second capture checks the selected sources and HEAD before returning results. Changes during indexing invalidate the snapshot. Results are partial. Callers and reaching tests are static candidates. A dense graph can exceed the test attribution budget. An empty list in that case gives no evidence about test coverage.
+The helper considers Git-listed tracked and unignored source files. It rejects traversal and symlinks and requires a Git worktree root in the project's repository. It prioritizes requested files, literal search matches, nearby sources and tests. Matching text only selects files for native analysis. It cannot establish a symbol or a call edge. An interactive snapshot considers up to 64 candidates and 512 KiB of source, allowing a requested file of up to 1 MiB by itself. Repeated reads reuse the generation when the selected contents and HEAD match. A second capture checks the selected sources and HEAD before returning results. Changes during indexing invalidate the snapshot. Results are partial. Callers and reaching tests are static candidates. A dense graph can exceed the test attribution budget. An empty list in that case gives no evidence about test coverage.
 
 The host stores each new decision in the project `decisions` collection, separately from derived `execution` summaries. The record cites the originating thread, worktree, path and SHA-256 of the inspected file. The native source digest describes sanitized bytes. The panel compares the saved digest with the inspected file and reports changed, unavailable and different-worktree sources. It shows the four latest decisions per path. Saving uses the collection revision and a command receipt. An uncertain save can be retried with the same ID and input in the mounted panel. A conflicting write requires a fresh inspection.
+
+## What changes when TraceDecay is selected
+
+Existing T3 project-code callers use the scoped worker. The host suppresses its background CodeGraph indexer while the release is selected. Failed activation or an invalid response gives unavailable coverage. Disabling the release restores the built-in path. Status and freshness apply to the selected generation. A different query can change the sample.
+
+The plugin plans leaf ranges and adjacent rollups, scores scoped summary search, chooses ordered expansion lengths and selects handoff groups. T3 validates ranges and source access, generates and stores the summaries, and expands the authorized sources. The plugin also supplies recall and curation policy. Its native ranker shares TraceDecay’s Rust scoring kernel. T3 retains its facts and receipts. Setting aside or superseding a fact through selected curation preserves its history for restoration across restarts and disablement. An explicit Forget still removes retained content. These paths do not import a standalone store or establish complete Context Scout parity.
 
 ## Storage ownership
 

@@ -5,11 +5,13 @@ import { neighborhoods, working, type Resident } from './residents.ts';
 import { destinations, workName, workStatus, checkoutLabel, type Destination } from './work.ts';
 import type { mountWorld } from './world.ts';
 import { Doorstep } from './Doorstep.tsx';
-import { observations } from './history.ts';
+import { homeFor, observations } from './history.ts';
 import { PlaybackBar, type Replay } from './PlaybackBar.tsx';
 import { reconstruct, retained, timeline } from './playback.ts';
 import { useWatch } from './useWatch.ts';
 import { CheckDetails, Excursions, useOrchard } from './Orchard.tsx';
+import { region } from './region.ts';
+import { tipLabel, boatWear, wearNames, wearGuide } from './wear.ts';
 import { squadHash } from '../layout.ts';
 import type { Actor, ProjectWork } from '../model.ts';
 import type { Tag } from './world.ts';
@@ -68,6 +70,7 @@ export function Village({
   projectWork,
   discriminators,
 }: VillageProps) {
+  const habitat = region(squadHash(scope ?? 'Bramblewick'));
   const host = useRef<HTMLCanvasElement>(null);
   const graphics = useRef<Scene | null>(null);
   const [{ tags, far }, show] = useState<{ tags: Tag[]; far: boolean }>({ tags: [], far: false });
@@ -140,6 +143,8 @@ export function Village({
               r === chosen
                 ? {
                     ...r,
+                    home: homeFor(r.actor, history.slice(0, count)),
+                    tip: undefined,
                     active: [],
                     requests: 0,
                     actor: {
@@ -279,6 +284,7 @@ export function Village({
           )}
           <div className="td-town-title">
             <strong>Bramblewick</strong>
+            <span className="td-town-region">{habitat.title}</span>
             <span>
               {replay
                 ? 'File replay'
@@ -457,6 +463,19 @@ export function Village({
                 Synced {new Date(spot.item.snapshot.syncedAt).toLocaleString()}
               </time>
             )}
+            {spot.item.kind === 'pr' && spot.item.snapshot?.state === 'open' && (
+              <span title={wearGuide}>
+                {boatWear(spot.item).days === null
+                  ? 'Update age unknown'
+                  : [
+                      wearNames[boatWear(spot.item).level],
+                      boatWear(spot.item).days + ' days since update at sync',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                {spot.item.snapshot.rebaseRequired && ' · Rebase required'}
+              </span>
+            )}
             {spot.item.kind === 'issue' && (
               <span>
                 {spot.residents.length ? 'Linked in this squad' : 'No link in this squad'}
@@ -497,6 +516,11 @@ export function Village({
               {actorLabel(chosen.actor, discriminators)} · {chosen.actor.provider}
             </strong>
             {chosen.actor.checkout && <span>{checkoutLabel(chosen.actor)}</span>}
+            {!scrubbing && !stale && chosen.tip && (
+              <span title={wearGuide}>
+                {tipLabel(chosen.tip.value, chosen.tip.observed, chosen.tip.baseline)}
+              </span>
+            )}
             {!scrubbing && chosen.actor.work?.length ? (
               <div>
                 {chosen.actor.work.map((item) => (

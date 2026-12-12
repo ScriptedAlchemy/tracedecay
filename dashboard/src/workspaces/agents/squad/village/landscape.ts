@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { region } from './region.ts';
 import { ball, batch, box, disc, group, panel, point, v } from './models.ts';
 import { brush, leaves, paper } from './paint.ts';
 import { foliage, post } from './town.ts';
@@ -7,7 +8,8 @@ import type { HomeStyle } from './architecture.ts';
 
 function ground(centers: T.Vector3[], size: number, seed: number) {
   const { c, dab, random, wash, finish } = paper(2048, 2048, seed);
-  c.fillStyle = wash(['#315954', '#649556', '#a4b953', '#70964c', '#2a6058']);
+  const land = region(seed);
+  c.fillStyle = wash(land.grass);
   c.fillRect(0, 0, 2048, 2048);
   c.translate(1024, 1024);
   c.scale(2048 / size, 2048 / size);
@@ -69,11 +71,11 @@ function ground(centers: T.Vector3[], size: number, seed: number) {
     [1.86, '#829749'],
     [1.62, '#cb9a5a'],
     [1.45, '#f0c180'],
-    [1.24, '#f4cb8c'],
+    [1.24, land.road],
   ] as const)
     stroke(lanes, width, color);
   for (const { x, z } of centers) {
-    dab('#f4cb8c', x, z, 1.7, 1.5);
+    dab(land.road, x, z, 1.7, 1.5);
     for (let j = 0; j < 100; j++)
       dab(
         j % 2 ? '#fdf5b899' : '#a2674040',
@@ -90,9 +92,9 @@ function ground(centers: T.Vector3[], size: number, seed: number) {
     [5.3, '#dcc681'],
     [4.93, '#936f4e'],
     [4.65, '#aff4c9'],
-    [4.08, '#4dbfb6'],
-    [3.5, '#309cad'],
-    [2.45, '#298694'],
+    [4.08, land.water[0]!],
+    [3.5, land.water[1]!],
+    [2.45, land.water[2]!],
   ] as const)
     stroke(river, width, color);
   for (let i = 0; i < 1000; i++) {
@@ -116,14 +118,29 @@ export function landscape(centers: T.Vector3[], seed: number) {
     size,
   );
   earth.rotation.x = -Math.PI / 2;
-  const bushes = foliage.map(
-    (colors) => new T.MeshBasicMaterial({ map: leaves(colors), side: T.DoubleSide, alphaTest: 0.48 }),
-  );
+  const land = region(seed);
+  const bushes = land.crowns
+    .map((i) => foliage[i]!)
+    .map((colors) => new T.MeshBasicMaterial({ map: leaves(colors), side: T.DoubleSide, alphaTest: 0.48 }));
   const r = brush(seed);
   const grove = orchardCenter(centers);
   function tree(x: number, z: number, scale: number, id: number) {
     if (Math.abs(stream(z) - x) < 2.7 || Math.hypot(x - grove.x, z - grove.z) < 8) return;
     disc(scenery, '#734437', x, 0.68 * scale, z, 0.156 * scale, 1.36 * scale);
+    if (land.tree === 1) {
+      const colors = foliage[land.crowns[id]!]!;
+      for (let j = 0; j < 3; j++)
+        point(
+          scenery,
+          colors[j + 1]!,
+          x,
+          (1.24 + j * 0.65) * scale,
+          z,
+          (1.32 - j * 0.25) * scale,
+          1.94 * scale,
+        );
+      return;
+    }
     for (let j = 0; j < 4; j++) {
       const tuft = panel(
         scenery,
@@ -131,8 +148,8 @@ export function landscape(centers: T.Vector3[], seed: number) {
         x + (j === 3 ? 0 : Math.cos(j * 2.09) * 0.64 * scale),
         (j === 3 ? 2.16 : 1.41 + r() * 0.3) * scale,
         z + (j === 3 ? 0 : Math.sin(j * 2.09) * 0.63 * scale),
-        2.56 * scale,
-        2.07 * scale,
+        (land.tree === 2 ? 1.74 : 2.56) * scale,
+        (land.tree === 2 ? 3.28 : 2.07) * scale,
       );
       tuft.rotation.x = -0.63;
       tuft.rotation.z = r() * 0.42 - 0.21;

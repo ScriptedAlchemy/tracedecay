@@ -162,6 +162,18 @@ test('emitted T3 workspace serves project evidence and the selected analysis cap
         ...identity, generation: runtime.catalog[0].generation, operationId,
         operationVersion: '1', requestId: 'check-' + operationId, scope, input,
       }, principal).pipe(Effect.map(r => r.value));
+      const rootScope = { type: 'project', environmentId, projectId };
+      const query = { directory: '', offset: 0, branches: false };
+      const map = yield* invokeRead('project-map', rootScope, query);
+      assert.equal(map.entries.find(entry => entry.path === 'src').files, 2);
+      assert.equal(map.branch, 'main');
+      assert.equal((yield* invokeRead('checkout-map', scope, query)).checkoutId, map.checkoutId);
+      assert.equal(JSON.stringify(map).includes(workspaceRoot), false);
+      const deniedMap = yield* runtime.invoke({ ...identity, generation: runtime.catalog[0].generation,
+        operationId: 'project-map', operationVersion: '1', requestId: 'denied-map', scope: rootScope, input: query },
+      { ...principal, scopes: [AuthOrchestrationReadScope] }).pipe(Effect.flip);
+      assert.equal(deniedMap.code, 'plugin-error');
+      assert.equal(deniedMap.pluginError.reason, 'unavailable');
       const checks = yield* invokeRead('boat-checks', scope, linkKey);
       assert.deepEqual(checks.attention, [
         { name: 'unit', status: 'failure' }, { name: 'publish', status: 'action-required' },

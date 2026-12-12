@@ -25,15 +25,18 @@ export function Doorstep({
   stale: boolean;
 }) {
   const { actor } = row;
-  const home = homeFor(actor, history.slice(0, count));
+  const home = count === history.length && row.home ? row.home : homeFor(actor, history.slice(0, count));
   const file = history[count - 1];
   const current = count === history.length;
+  const address = file && row.home?.resolved?.get(file);
+  const inspectPath = address === undefined ? file?.path : address;
   const others =
-    file && current
+    file && current && inspectPath
       ? neighbors(
           actor,
-          file.path,
+          inspectPath,
           people.map((p) => p.actor),
+          new Map(people.map((p) => [p.actor.id, p.home])),
         )
       : [];
   return (
@@ -79,6 +82,11 @@ export function Doorstep({
           </div>
           {file ? (
             <div className="td-town-file">
+              {file.previousPath && (
+                <span>
+                  Moved from <code>{file.previousPath}</code>
+                </span>
+              )}
               <code>{file.path}</code>
               {lineCounts(file) && <span>{lineCounts(file)}</span>}
               <span>
@@ -86,11 +94,21 @@ export function Doorstep({
                 <time dateTime={file.at}>{new Date(file.at).toLocaleString()}</time>
               </span>
               {file.revision && <code>{file.revision}</code>}
-              {inspect && !stale && file.checkoutId && file.checkoutId === actor.checkout?.id && (
-                <button type="button" onClick={() => inspect(actor, file.path)}>
-                  Inspect current file
-                </button>
+              {address === null && <span>Removed from this checkout</span>}
+              {address && address !== file.path && (
+                <span>
+                  Now at <code>{address}</code>
+                </span>
               )}
+              {inspect &&
+                inspectPath &&
+                !stale &&
+                file.checkoutId &&
+                file.checkoutId === actor.checkout?.id && (
+                  <button type="button" onClick={() => inspect(actor, inspectPath)}>
+                    Inspect current file
+                  </button>
+                )}
               {others.length > 0 && (
                 <div>
                   Same path in this checkout{' '}

@@ -199,8 +199,8 @@ it('replays only observed files, groups timestamps, pins the window and invalida
   expect(id).toBe('Rowan');
   expect(freeze).toBe(true);
   expect(destinations.size).toBe(0);
-  expect(streets[0][1].actor.files).toEqual([]);
-  expect(streets[0][1].requests).toBe(0);
+  expect(streets.flat()[1].actor.files).toEqual([]);
+  expect(streets.flat()[1].requests).toBe(0);
   expect(streets[0][0].active).toEqual([]);
   fireEvent.click(screen.getByRole('button', { name: 'Next observation' }));
   expect(screen.getByText('Basil.ts')).toBeTruthy();

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
@@ -80,6 +80,18 @@ test('emitted workspace panel retries an uncertain decision with its original co
         async invoke(identity, operation, input, options) {
           window.reads.push({ operation: operation.localId, scope: options.scope, input });
           if (window.state === 'denied') return { ok: false, code: 'forbidden', retryable: false };
+          if (operation.localId === 'checkout-map') {
+            const observedAt = Date.parse('2026-12-12T00:00:00Z');
+            const entries = input.directory ? [{ path:'src/lib.rs', files:1, folder:false, changed:1, extension:'.rs' }] :
+              ['src','dashboard','tests','docs'].map((path,i)=>({path,files:[124,73,5,2][i],folder:true,changed:i===0?1:0,extension:['.rs','.tsx','.ts','.md'][i]}));
+            const tips = ['main','feature','cleanup','old-work'].map((name,i)=>({
+              name,checkoutId:'one'+(i||''),worktree:i===0?'Mill':name,current:!i,primary:!i,prunable:false,
+              at:observedAt-[2,15,60,96][i]*86400000,ahead:i,behind:[0,5,28,171][i],
+            }));
+            return {ok:true,value:{checkoutId:'one',branch:'main',head:'fixture',baseline:'origin/main',observedAt,
+              count:204,total:input.branches?tips.length:entries.length,partial:false,shallow:false,entries:input.branches?[]:entries,
+              tips,changes:[{from:'old/lib.rs',to:'src/lib.rs'}]}};
+          }
           if (operation.localId === 'open-issues') return { ok: true, value: {
             partial:true, observedAt:'2026-12-12T00:00:00Z', issues: [
               {id:'issue-2',kind:'issue',scope:'demo/mill',key:'#2',title:'Communal orchard',stateName:'Open'},
@@ -107,7 +119,7 @@ test('emitted workspace panel retries an uncertain decision with its original co
                 files:[{id:'patch-1',checkoutId:'one',kind:'file_change',path:'src/lib.rs',status:'completed',at:'2026-12-12T00:00:00Z'}],
                 work:[{id:'pr-1',kind:'pr',scope:'demo/mill',key:'#1',title:'Repair the bridge',
                   linkKey:{host:'github.com',repository:'demo/mill',number:1},
-                  snapshot:{state:'open',draft:false,checks:'failing',review:null,syncedAt:'2026-12-12T00:00:00Z'}},
+                  snapshot:{state:'open',draft:false,checks:'failing',review:null,updatedAt:'2026-09-01T00:00:00Z',syncedAt:'2026-12-12T00:00:00Z'}},
                   {id:'issue-3',kind:'issue',scope:'demo/mill',key:'#3',title:'Greenhouse'}] }],
             }],
           } };
@@ -132,7 +144,7 @@ test('emitted workspace panel retries an uncertain decision with its original co
     const visit = page.getByLabel('Visit issue or pull request');
     const button = name => page.getByRole('button', { name, exact: true });
     await visit.waitFor();
-    assert.deepEqual(await page.evaluate(() => window.reads.map(r=>r.operation)), ['squad']);
+    assert.deepEqual(await page.evaluate(() => window.reads.filter(r=>r.operation!=='checkout-map').map(r=>r.operation)), ['squad']);
     assert.equal(await button('Watch').isDisabled(), true);
     await button('Replay').click();
     await page.locator('.td-town-playback').getByText('src/lib.rs').waitFor();
@@ -153,9 +165,10 @@ test('emitted workspace panel retries an uncertain decision with its original co
     await visit.selectOption('issue-3');
     await page.getByText('Open · In progress').waitFor();
     await button('✕ CI failed · #1').click();
+    await page.getByText(/In disrepair · 102 days since update at sync/).waitFor();
     await button('Inspect checks').click();
     await page.getByText('Bridge tests · failure').waitFor();
-    const providerReads = await page.evaluate(()=>window.reads.filter(r=>r.operation!=='squad'));
+    const providerReads = await page.evaluate(()=>window.reads.filter(r=>!['squad','checkout-map'].includes(r.operation)));
     assert.deepEqual(providerReads[0].scope, {type:'project',environmentId:'env',projectId:'project'});
     assert.equal(providerReads[1].scope.threadId,'thread');
     assert.deepEqual(providerReads[1].input,{host:'github.com',repository:'demo/mill',number:1});
@@ -184,6 +197,31 @@ test('emitted workspace panel retries an uncertain decision with its original co
     assert.equal(saves[0].scope.threadId, 'thread');
     assert.equal(saves[0].command, 'remember');
     assert.deepEqual(reads.find(read => read.operation === 'impact').scope, saves[0].scope);
+    const resources = JSON.parse(await readFile(join(remote, '../resources.json'), 'utf8'));
+    if (resources.length) {
+      await button('Repository').click();
+      const estate=page.locator('.td-estate');
+      await estate.getByRole('button',{name:/src.*124/}).waitFor();
+      assert.equal(await page.evaluate(()=>window.reads.find(r=>r.operation==='checkout-map').scope.threadId),'thread');
+      for (const width of [375,728]) {
+        await page.setViewportSize({width,height:900});
+        await page.waitForFunction(()=>document.querySelector('.td-estate canvas')?.width > 300);
+        assert.equal(await estate.evaluate(node=>node.scrollWidth<=node.clientWidth),true);
+        if(process.env.TD_MAP_SHOTS) await estate.screenshot({path:join(process.env.TD_MAP_SHOTS,'folders-'+width+'.png')});
+      }
+      await estate.getByRole('button',{name:/src.*124/}).click();
+      await estate.getByRole('button',{name:/lib.rs/}).click();
+      await estate.getByRole('button',{name:'Visit Scout'}).waitFor();
+      await button('Branches').click();
+      await estate.getByRole('button',{name:/old-work/}).click();
+      await estate.getByText(/171 behind origin/).waitFor();
+      if(process.env.TD_MAP_SHOTS) await estate.screenshot({path:join(process.env.TD_MAP_SHOTS,'branches.png')});
+      await button('Village').click();
+      await page.setViewportSize({width:460,height:840});
+    } else {
+      assert.equal(await button('Repository').count(), 0);
+      assert.equal(reads.some(read => read.operation === 'checkout-map'), false);
+    }
     const openRequest = page.getByRole('button', { name: 'Open request' });
     const change = state => page.evaluate(state => { window.state = state; window.refresh(); }, state);
     for (const state of ['retrying', 'offline']) {

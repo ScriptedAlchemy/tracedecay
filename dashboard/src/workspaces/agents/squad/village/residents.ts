@@ -1,8 +1,10 @@
-import { homeFor } from './history.ts';
-import type { Actor, Operation } from '../model.ts';
+import { currentHomes, homeFor, type Home } from './history.ts';
+import type { Actor, BranchTip, Operation } from '../model.ts';
 
 export interface Resident {
   readonly actor: Actor;
+  readonly home?: Home;
+  readonly tip?: { value: BranchTip; observed: number; baseline: string | null } | undefined;
   readonly active: readonly Operation[];
   readonly requests: number;
   readonly requestIds?: readonly string[];
@@ -14,6 +16,8 @@ export interface Resident {
 interface Address {
   readonly district: string | null;
   readonly checkoutId: string | null;
+  readonly area: string | null;
+  readonly branch: string | null;
   readonly lot: number;
   readonly place: number;
 }
@@ -21,21 +25,38 @@ export type Districts = ReadonlyMap<string, Address>;
 
 // A district owns whole four-home lots. Reserve individual places through departures
 // so a checkout move or the fifth arrival never renumbers an unrelated street.
-export function assignDistricts(actors: readonly Actor[], previous: Districts): Districts {
+export function assignDistricts(
+  actors: readonly Actor[],
+  previous: Districts,
+  homes = currentHomes(actors),
+): Districts {
   const byId = new Map(actors.map((a) => [a.id, a]));
   const next = new Map(previous);
-  const pending = actors.filter((a) => previous.get(a.id)?.checkoutId !== (a.checkout?.id ?? null));
+  const placed = (a: Actor) => {
+    const before = next.get(a.id);
+    return (
+      before?.checkoutId === (a.checkout?.id ?? null) &&
+      before.area === (homes.get(a.id)?.area ?? null) &&
+      before.branch === (a.checkout?.branch ?? null)
+    );
+  };
+  const pending = actors.filter((a) => !placed(a));
   if (!pending.length) return previous;
   const parents = new Set(actors.filter((a) => a.link === 'linked').map((a) => a.parentId));
   const free = new Map<string | null, { lot: number; place: number }>();
+  const occupied = new Set<number>();
   let nextLot = 0;
   for (const { district, lot, place } of previous.values()) {
-    nextLot = Math.max(lot + 1, nextLot);
+    occupied.add(lot);
     const old = free.get(district);
     if (!old || old.lot < lot || (old.lot === lot && old.place <= place))
       free.set(district, { lot, place: place + 1 });
   }
-  const placed = (a: Actor) => next.get(a.id)?.checkoutId === (a.checkout?.id ?? null);
+
+  function vacantLot() {
+    while (occupied.has(nextLot)) nextLot++;
+    return nextLot++;
+  }
   for (const actor of pending) {
     if (placed(actor)) continue;
     const path = new Set<Actor>();
@@ -47,18 +68,19 @@ export function assignDistricts(actors: readonly Actor[], previous: Districts): 
     for (const member of [...path].reverse()) {
       const checkoutId = member.checkout?.id ?? null;
       const parent = member.link === 'linked' && member.parentId ? next.get(member.parentId) : undefined;
-      const area = homeFor(member).area;
+      const area = homes.get(member.id)?.area ?? null;
+      const branch = member.checkout?.branch ?? null;
       const family = parents.has(member.id) ? member.id : null;
       const district = area
-        ? JSON.stringify([checkoutId, 'area', area])
-        : parent && (!checkoutId || parent.checkoutId === checkoutId)
+        ? JSON.stringify([checkoutId, branch, 'area', area])
+        : parent && (!checkoutId || (parent.checkoutId === checkoutId && parent.branch === branch))
           ? parent.district
           : checkoutId
-            ? JSON.stringify([checkoutId, family])
+            ? JSON.stringify([checkoutId, branch, family])
             : family;
       const last = free.get(district);
-      const slot = last && last.place < 4 ? last : { lot: nextLot++, place: 0 };
-      next.set(member.id, { ...slot, district, checkoutId });
+      const slot = last && last.place < 4 ? last : { lot: vacantLot(), place: 0 };
+      next.set(member.id, { ...slot, district, checkoutId, area, branch });
       free.set(district, { lot: slot.lot, place: slot.place + 1 });
     }
   }
@@ -113,7 +135,7 @@ export function neighborhoods(streets: readonly (readonly Resident[])[]) {
       size: 0,
       active: 0,
       requests: 0,
-      area: homeFor(rows[0]!.actor).area,
+      area: (rows[0]!.home ?? homeFor(rows[0]!.actor)).area,
     };
     areas.set(key, area);
     const active = rows.filter(working).length;
