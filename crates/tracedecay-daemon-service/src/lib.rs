@@ -131,8 +131,8 @@ pub use project_runtime::{
     StoreObservabilityMountErrorV1, StoreObservabilityMountV1, StoreObservabilityRegistryV1,
 };
 pub use query_mcp_admission::{
-    QUERY_MCP_READ_CAPABILITY_V1, QueryMcpAdmissionUnavailableV1, QueryMcpReadAdmissionProviderV1,
-    QueryMcpReadAdmissionV1, admit_query_mcp_read,
+    QUERY_MCP_READ_CAPABILITY_V1, QueryMcpReadAdmissionProviderV1, QueryMcpReadAdmissionV1,
+    admit_query_mcp_read,
 };
 pub use remote_protocol::build_daemon_remote_protocol_router;
 pub use request_cancellation::{Lease, RequestCancellationRegistryV1};
