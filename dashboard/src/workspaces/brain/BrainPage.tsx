@@ -484,7 +484,7 @@ function RepoGroupCard({
   onInspect: (id: string | null) => void;
 }) {
   return (
-    <section className="rounded-[var(--radius-card)] border border-edge-subtle bg-surface-1">
+    <section className="rounded-[var(--radius-panel)] border border-edge-subtle bg-surface-1">
       <RepoGroupHeader group={group} />
       <div>
         {group.projects.map((project) => (

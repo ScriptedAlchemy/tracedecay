@@ -256,12 +256,9 @@
    * 240px is roughly five data rows plus a caption, enough that the pane
    * reads as a list with more below it rather than as a sliver. */
   --pane-min-height: 240px;
-  /* Instrument geometry: bezels are milled square. The design system's name
-   * for the panel corner is `--radius-panel`; both legacy names resolve to it
-   * so existing call sites keep compiling. `--radius-chip` and `--grid-cell`
-   * are defined once, in the palette block above. */
-  --radius-standard: var(--radius-panel);
-  --radius-card: var(--radius-panel);
+  /* Instrument geometry: bezels are milled square. The panel corner and the
+   * chip corner are the only named radii; `--grid-cell` is defined in the
+   * palette block above. */
   /* How far the display face is expanded at the uppercase engraved tiers.
    * Measured, not chosen by eye: across all twelve surfaces at 1440 and 768,
    * 112% clips one more label than the unexpanded baseline and 125% clips

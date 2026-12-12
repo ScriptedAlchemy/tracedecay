@@ -69,7 +69,7 @@ export function SearchField({
           // root) and the input only claimed its own line box inside it. The
           // shell now clears the touch minimum with its two hairlines counted,
           // and the input stretches into it rather than floating in the middle.
-          'group flex min-h-[calc(var(--touch-target-min)+2px)] min-w-0 items-center gap-2 rounded-[var(--radius-standard)]',
+          'group flex min-h-[calc(var(--touch-target-min)+2px)] min-w-0 items-center gap-2 rounded-[var(--radius-panel)]',
           'border border-edge-subtle bg-surface-1 pl-3 pr-1.5',
           'focus-within:border-accent focus-within:bg-surface-0',
         )}

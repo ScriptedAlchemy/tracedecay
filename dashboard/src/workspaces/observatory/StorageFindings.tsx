@@ -60,7 +60,7 @@ function StorageSourceStatuses({ statuses }: { statuses: StorageFindingKindStatu
         return (
           <li
             key={status.kind}
-            className="min-w-0 rounded-[var(--radius-standard)] border border-edge-subtle bg-surface-1 p-3"
+            className="min-w-0 rounded-[var(--radius-panel)] border border-edge-subtle bg-surface-1 p-3"
             data-storage-source-kind={status.kind}
             data-storage-source-state={status.state}
           >
