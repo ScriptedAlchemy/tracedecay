@@ -100,7 +100,10 @@ async fn project_memory_owner_status_counts_tx(
     })
 }
 
-async fn project_memory_owner_entity_count_tx(
+/// Distinct normalized entities across the owner's eligible facts that still
+/// have an active assertion. The status report and the dashboard overview
+/// share this one query so the two surfaces cannot report different totals.
+pub(super) async fn project_memory_owner_entity_count_tx(
     transaction: &Transaction<'_>,
     owner: &FactOwnerV1,
     read_control: &FactReadControl,
