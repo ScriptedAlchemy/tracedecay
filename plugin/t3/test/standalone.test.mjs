@@ -1,0 +1,118 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { test } from 'node:test';
+import { standalone } from '../standalone.mjs';
+import { createReader } from '../engine.mjs';
+
+const addon = resolve(import.meta.dirname, '../../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node');
+const options = { skip: !existsSync(addon) };
+
+async function repository(t) {
+  const root = await mkdtemp(join(tmpdir(), 'tracedecay-source-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-q', root], { env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null' } });
+  await writeFile(join(root, 'lib.rs'), 'pub fn target() {}\npub fn caller() { target(); }\n#[test]\nfn reaching() { caller(); }');
+  return root;
+}
+
+test('standalone reads and saves cited evidence across an edit and deletion', options, async t => {
+  const root = await repository(t);
+  const query = { root, path: 'lib.rs', symbol: 'target', history: join(root, 'decisions.sqlite') };
+  const saved = await standalone({ ...query, note: 'Keep the public function' });
+  assert.equal(saved.analysis.state, 'ready');
+  assert.deepEqual(saved.analysis.callers.map(item => item.name), ['caller']);
+  assert.deepEqual(saved.analysis.tests.map(item => item.name), ['reaching']);
+  assert.equal(saved.decisions[0].source, 'matching');
+  assert.equal(saved.decisions[0].threadId, null);
+  await writeFile(join(root, 'lib.rs'), 'pub fn target() {}');
+  const changed = await standalone(query);
+  assert.equal(changed.decisions[0].source, 'changed');
+  assert.equal(changed.decisions[0].note, 'Keep the public function');
+  assert.deepEqual(changed.analysis.callers, []);
+  await rm(join(root, 'lib.rs'));
+  const deleted = await standalone(query);
+  assert.equal(deleted.analysis.state, 'missing');
+  assert.equal(deleted.decisions[0].source, 'unavailable');
+});
+
+test('retained reads reject other repositories, traversal and symlinks, and release on close', options, async t => {
+  const root = await repository(t);
+  const other = await repository(t);
+  const reader = createReader({ projectId: 'fixture', workspaceRoot: root }, addon);
+  t.after(() => reader.close());
+  const input = { path: 'lib.rs' };
+  assert.equal((await reader.query(other, input)).state, 'unavailable');
+  assert.equal((await reader.query(null, { path: '../lib.rs' })).state, 'invalid-path');
+  await symlink(join(other, 'lib.rs'), join(root, 'alias.rs'));
+  assert.equal((await reader.query(null, { path: 'alias.rs' })).state, 'missing');
+  const initial = await reader.query(null, input);
+  const warm = await reader.query(null, input);
+  assert.equal(initial.reused, false);
+  assert.equal(warm.reused, true);
+  assert.equal(warm.generation, initial.generation);
+  await writeFile(join(root, 'lib.rs'), 'pub fn target() {}');
+  assert.equal((await reader.query(null, input)).reused, false);
+  reader.close();
+  await assert.rejects(reader.query(null, input), { name: 'AbortError' });
+});
+
+test('standalone cancellation leaves no decision or open history handle', options, async t => {
+  const root = await repository(t);
+  const history = join(root, 'decisions.sqlite');
+  const query = { root, path: 'lib.rs', history };
+  await assert.rejects(standalone({ ...query, note: 'Cancelled', signal: AbortSignal.abort() }),
+    { name: 'AbortError' });
+  assert.equal(existsSync(history), false);
+  const report = await standalone(query);
+  assert.deepEqual(report.decisions, []);
+  assert.equal(report.projectRevision, 0);
+});
+
+test('the native reader switches only between worktrees of the same repository', options, async t => {
+  const root = await repository(t);
+  const git = (...args) => execFileSync('git', args, {
+    cwd: root, env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+  });
+  git('add', 'lib.rs');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture');
+  const checkout = await mkdtemp(join(tmpdir(), 'tracedecay-worktree-'));
+  t.after(() => rm(checkout, { recursive: true, force: true }));
+  git('worktree', 'add', '--quiet', '--detach', checkout);
+  const reader = createReader({ workspaceRoot: root, projectId: 'fixture' }, addon);
+  t.after(() => reader.close());
+  const input = { path: 'lib.rs', symbol: 'target' };
+  const main = await reader.query(null, input);
+  await writeFile(join(checkout, input.path), 'pub fn target() {}');
+  const other = await reader.query(checkout, input);
+  assert.equal(other.state, 'ready');
+  assert.equal(main.head, other.head);
+  assert.notEqual(main.worktree, other.worktree);
+  assert.notEqual(main.digest, other.digest);
+  assert.deepEqual(other.callers, []);
+  const returned = await reader.query(null, input);
+  assert.equal(returned.reused, false);
+  assert.equal(returned.digest, main.digest);
+  assert.deepEqual(returned.callers.map(row => row.name), ['caller']);
+});
+
+test('an edit to a caller during indexing invalidates the impact snapshot', async t => {
+  const root = await repository(t);
+  await writeFile(join(root, 'use.rs'), 'pub fn caller() { target(); }');
+  const adapter = join(root, 'test-engine.cjs');
+  await writeFile(adapter, `
+    exports.CodeEngine = class {
+      async index() { require('node:fs').writeFileSync(__dirname + '/use.rs', 'pub fn caller() {}'); }
+      async impact() { return { sourceDigest: 'initial', symbols: [], callers: [], tests: [] }; }
+      cancel() {}
+      close() {}
+    };
+  `);
+  const reader = createReader({ workspaceRoot: root, projectId: 'fixture' }, adapter);
+  t.after(() => reader.close());
+  const report = await reader.query(null, { path: 'lib.rs' });
+  assert.equal(report.state, 'changed');
+});

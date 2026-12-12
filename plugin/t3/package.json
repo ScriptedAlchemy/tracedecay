@@ -8,6 +8,6 @@
   "scripts": {
     "build": "node build.mjs",
     "prepare:t3": "node build.mjs --prepare",
-    "test": "node --test test/squad.test.mjs"
+    "test": "node --test test/*.test.mjs"
   }
 }

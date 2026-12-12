@@ -1,0 +1,229 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { AuthOrchestrationReadScope } from '@t3tools/contracts';
+import * as Context from 'effect/Context';
+import * as McpSchema from 'effect/ai/McpSchema';
+import * as McpServer from 'effect/ai/McpServer';
+import * as DateTime from 'effect/DateTime';
+import * as Effect from 'effect/Effect';
+import * as Layer from 'effect/Layer';
+import { identity } from '../src/schema.ts';
+import { fixtureHost, serverImports } from './fixtureHost.mjs';
+
+test('emitted T3 workspace serves project evidence and the selected analysis capabilities',
+  { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
+    const { load } = serverImports();
+    const projectId = 'fixture-project';
+    const { run, infrastructure, createProject, readRoster, workspaceRoot, resources,
+      Sink, Domain, Runtime, Projection, Workers, principal, environmentId, linkKey, providerReads } =
+      await fixtureHost(t, projectId);
+    const Mcp = await load('mcp/McpHttpServer');
+    const { McpInvocationContext } = await load('mcp/McpInvocationContext');
+    const { ThreadManagementService } = await load('orchestration-v2/ThreadManagementService');
+    const git = (...args) => execFileSync('git', args, { cwd: workspaceRoot,
+      env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
+    git('init', '-q', '-b', 'main');
+    const edit = version => writeFile(join(workspaceRoot, 'src/lib.rs'),
+      'mod consumer;\npub fn target() -> i32 { ' + version + ' }\n');
+    await edit(1);
+    await writeFile(join(workspaceRoot, 'src/consumer.rs'),
+      'use crate::target;\npub fn caller() -> i32 { target() }\n#[test]\nfn reaches() { assert_eq!(caller(), 1); }\n');
+    git('add', '.');
+    git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'start');
+    const threadId = 'fixture-thread';
+    const scope = { environmentId, projectId, threadId };
+    const sibling = { ...scope, threadId: 'sibling' };
+    const background = Object.fromEntries(Array.from({ length: 31 }, (_, i) => ['worker-' + i, 'Fixture']));
+    const now = DateTime.makeUnsafe('2026-12-01T00:00:00Z');
+    const iso = DateTime.formatIso(now);
+    const seed = Effect.gen(function* () {
+      const sink = yield* Sink.EventSinkV2;
+      yield* createProject;
+      yield* sink.write({ events: [threadId, sibling.threadId, ...Object.keys(background)].map(threadId => ({
+        id: 'created-' + threadId, type: 'thread.created', threadId, occurredAt: now,
+        payload: { id: threadId, projectId, title: 'Fixture', createdBy: 'user', creationSource: 'web',
+          providerInstanceId: 'codex', modelSelection: { instanceId: 'codex', model: 'default' },
+          runtimeMode: 'approval-required', interactionMode: 'default', branch: 'main', worktreePath: null,
+          pullRequests: threadId !== scope.threadId ? [] : [{
+            ...linkKey, url: 'https://github.com/example/fixture/pull/7', source: 'manual',
+            linkedAt: iso, snapshot: null, stack: null,
+          }],
+          activeProviderThreadId: null, lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+          forkedFrom: null, createdAt: now, updatedAt: now, archivedAt: null, deletedAt: null,
+          settledOverride: null, settledAt: null, lastVisitedAt: null },
+      })) });
+    });
+    const path = 'src/lib.rs';
+    let reads = 0;
+    const inspect = scope => Effect.gen(function* () {
+      const runtime = yield* Runtime.FeatureRuntime;
+      assert.equal(runtime.catalog[0]?.available, true);
+      const result = yield* runtime.invoke({ ...identity, generation: runtime.catalog[0].generation,
+        operationId: 'impact', operationVersion: '1', requestId: 'read-' + (++reads),
+        scope, input: { path, symbol: 'target' }, deadlineMs: 30000 }, principal);
+      return result.value;
+    });
+    const read = inspect(scope);
+    const expectRoster = names => Effect.gen(function* () {
+      const workers = yield* Workers.FeatureProjectWorkers;
+      const end = performance.now() + 10000;
+      const expected = Object.entries({ ...names, ...background }).sort();
+      while (true) {
+        const { outcome, first } = yield* readRoster();
+        const actual = outcome.threads?.map(row => [row.threadId, row.actors[0].name]).sort();
+        if (outcome.status === 'complete' && JSON.stringify(actual) === JSON.stringify(expected)) return first;
+        if (performance.now() > end || outcome.status === 'failed') {
+          t.diagnostic(JSON.stringify({ state: outcome.status, workers: workers.statuses() }));
+          assert.equal(outcome.status, 'complete');
+          assert.deepEqual(actual, expected);
+        }
+        yield* Effect.sleep('35 millis');
+      }
+    });
+    await run(seed, infrastructure);
+    if (resources.length === 0) {
+      t.diagnostic('Squad-only build. Native worktree checks require --engine.');
+      await run(Effect.gen(function* () {
+        assert.equal((yield* read).analysis.state, 'unavailable');
+        yield* expectRoster({ [threadId]: 'Fixture', sibling: 'Fixture' });
+      }));
+      return;
+    }
+    assert.deepEqual(resources.map(entry => entry.localId), ['engine', 'addon']);
+    const first = await run(Effect.gen(function* () {
+      const runtime = yield* Runtime.FeatureRuntime;
+      const domain = yield* Domain.DomainCommit;
+      const start = performance.now();
+      const initial = yield* read;
+      const cold = performance.now();
+      assert.equal(initial.analysis.state, 'ready');
+      assert.deepEqual(initial.analysis.callers.map(row => row.name), ['caller']);
+      assert.deepEqual(initial.analysis.tests.map(row => row.name), ['reaches']);
+      const warm = yield* read;
+      t.diagnostic('Two Rust files. First read ' + Math.round(cold - start) + ' ms. Warm read ' + Math.round(performance.now() - cold) + ' ms.');
+      assert.equal(initial.analysis.reused, false);
+      assert.equal(warm.analysis.reused, true);
+      const denied = yield* runtime.invoke({ ...identity, generation: runtime.catalog[0].generation,
+        operationId: 'impact', operationVersion: '1', requestId: 'without-filesystem',
+        scope, input: { path } }, { sessionId: 'viewer', scopes: [AuthOrchestrationReadScope] });
+      assert.equal(denied.value.analysis.state, 'unavailable');
+      const tool = runtime.tools.find(tool => tool.declaration.localId === 'impact');
+      const projections = yield* Projection.ProjectionStoreV2;
+      const mcp = yield* Layer.build(Mcp.layerFeatureToolkit.pipe(
+        Mcp.withFeatureRuntime, Layer.provideMerge(Mcp.layerInProcessMcpServer),
+        Layer.provide(Layer.mock(ThreadManagementService)({
+          getThreadShell: id => projections.getThreadShell(id).pipe(Effect.orDie),
+        })),
+      ));
+      const server = Context.get(mcp, McpServer.McpServer);
+      const clientInfo = { name: 'tracedecay-proof', version: '1' };
+      const protocolVersion = '2025-06-18';
+      const client = McpSchema.McpServerClient.of({
+        clientId: 1, protocolVersion, clientCapabilities: {}, clientInfo,
+        initializePayload: { protocolVersion, capabilities: {}, clientInfo },
+        getClient: Effect.die('Unexpected client callback'),
+      });
+      const call = (capabilities, extra = {}) => server.callTool({
+        name: tool.name, arguments: { threadId, input: { path, symbol: 'target', ...extra } },
+      }).pipe(
+        Effect.provideService(McpSchema.McpServerClient, client),
+        Effect.provideService(McpInvocationContext, {
+          environmentId, capabilities: new Set(capabilities), issuedAt: 0, requestNamespace: 'td-proof',
+          client: { sessionId: 'fixture', label: 'Fixture', access: 'read-only' },
+        }),
+        Effect.map(response => {
+          assert.notEqual(response.isError, true);
+          return JSON.parse(response.content.find(row => row.type === 'text').text).value;
+        }),
+      );
+      assert.equal((yield* call(['orchestration'])).analysis.state, 'unavailable');
+      assert.deepEqual((yield* call(['orchestration', 'project-code'])).analysis, warm.analysis);
+      assert.equal(providerReads(), 0);
+      const withChecks = () => call(['orchestration', 'project-code'], { linkedPullRequest: linkKey });
+      const checked = yield* withChecks();
+      assert.equal(checked.linkedChecks.state, 'observed');
+      assert.equal(checked.linkedChecks.comparedToLocalCommit, 'unknown');
+      assert.equal(checked.linkedChecks.incomplete, true);
+      assert.deepEqual(checked.linkedChecks.counts, [{ status: 'pending', count: 1 }]);
+      assert.equal(checked.linkedChecks.observedAt, 123);
+      assert.equal(providerReads(), 1);
+      const { worktree, digest } = initial.analysis;
+      const command = { ...identity, generation: runtime.catalog[0].generation, domainId: 'knowledge',
+        scope, commandName: 'remember', commandVersion: '1', commandId: 'remember-1', requestId: 'save-1',
+        input: { path, digest, worktree, note: 'Keep the return value stable', projectRevision: initial.projectRevision } };
+      const saved = yield* domain.execute(command, principal);
+      const replay = yield* domain.execute({ ...command, requestId: 'retry-1' }, principal);
+      assert.equal(replay.replayed, true);
+      assert.equal(replay.revision, saved.revision);
+      const conflict = yield* domain.execute({ ...command, commandId: 'different-command',
+        requestId: 'stale-revision', input: { ...command.input, note: 'Do not overwrite the decision' } }, principal)
+        .pipe(Effect.flip);
+      assert.equal(conflict.code, 'conflict');
+      const cited = yield* read;
+      assert.equal(cited.decisions[0].note, command.input.note);
+      assert.equal(cited.decisions.length, 1);
+      assert.equal(cited.decisions[0].threadId, threadId);
+      assert.equal(cited.decisions[0].source, 'matching');
+      const agent = yield* call(['orchestration', 'project-code']);
+      assert.deepEqual(agent.decisions, cited.decisions);
+      yield* Effect.promise(() => edit(2));
+      const updated = yield* read;
+      assert.equal(updated.decisions[0].source, 'changed');
+      assert.equal(updated.analysis.head, initial.analysis.head);
+      assert.notEqual(updated.analysis.generation, initial.analysis.generation);
+      const source = yield* projections.getThread(threadId);
+      const sink = yield* Sink.EventSinkV2;
+      const beforeArchive = yield* expectRoster({ [threadId]: 'Fixture', sibling: 'Fixture' });
+      assert.ok(beforeArchive.value.next);
+      yield* sink.write({ events: [{
+        id: 'archive', type: 'thread.archived', threadId, occurredAt: now, payload: { ...source, archivedAt: now },
+      }] });
+      yield* expectRoster({ sibling: 'Fixture' });
+      const resumed = (yield* readRoster(beforeArchive)).outcome;
+      assert.equal(resumed.status, 'complete');
+      assert.equal(resumed.attempts, 2);
+      assert.equal(resumed.threads.length, 32);
+      assert.equal(resumed.threads.some(row => row.threadId === threadId), false);
+      yield* sink.write({ events: [{
+        id: 'restore', type: 'thread.unarchived', threadId, occurredAt: now, payload: source,
+      }] });
+      yield* expectRoster({ [threadId]: 'Fixture', sibling: 'Fixture' });
+      yield* sink.write({ events: [{
+        id: 'unlink', type: 'thread.metadata-updated', threadId, occurredAt: now,
+        payload: { ...source, pullRequests: [] },
+      }] });
+      assert.equal((yield* withChecks()).linkedChecks.state, 'unlinked');
+      assert.equal(providerReads(), 1);
+      yield* sink.write({ events: [{
+        id: 'source-removed', type: 'thread.deleted', threadId, occurredAt: now,
+        payload: { ...source, pullRequests: [], deletedAt: now },
+      }] });
+      yield* expectRoster({ sibling: 'Fixture' });
+      const fromSibling = yield* inspect(sibling);
+      assert.deepEqual(fromSibling.decisions, updated.decisions);
+      assert.equal((yield* read.pipe(Effect.flip)).code, 'invalid-scope');
+      return updated;
+    }));
+    await edit(3);
+    await run(Effect.gen(function* () {
+      const source = yield* (yield* Projection.ProjectionStoreV2).getThread(sibling.threadId);
+      yield* (yield* Sink.EventSinkV2).write({ events: [{
+        id: 'offline', type: 'thread.metadata-updated', threadId: sibling.threadId, occurredAt: now,
+        payload: { ...source, title: 'Changed offline' },
+      }] });
+    }), infrastructure);
+    const reopened = await run(Effect.gen(function* () {
+      yield* expectRoster({ sibling: 'Changed offline' });
+      return yield* inspect(sibling);
+    }));
+    assert.notEqual(reopened.analysis.digest, first.analysis.digest);
+    assert.equal(reopened.analysis.reused, false);
+    assert.equal(reopened.decisions[0].source, 'changed');
+    await rm(join(workspaceRoot, path));
+    const removed = await run(inspect(sibling));
+    assert.equal(removed.analysis.state, 'missing');
+    assert.equal(removed.decisions[0].source, 'unavailable');
+  });

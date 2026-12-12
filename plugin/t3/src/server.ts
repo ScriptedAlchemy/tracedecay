@@ -16,6 +16,8 @@ import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 
 import { readThread } from './evidence.ts';
+import { Decision, decisions } from './impact.ts';
+import { impact, knowledge } from './impactHost.ts';
 import { collection, worker } from './release.ts';
 import { Checkpoint, ThreadSummary, identity, readSquad } from './schema.ts';
 
@@ -215,7 +217,11 @@ const read = implementFeatureOperation(readSquad, Effect.fn('TraceDecay.squad')(
 
 export const featurePlugin = {
   ...identity, target: 'node',
-  projectStorage: [{ declaration: collection, schema: Schema.Union([Checkpoint, ThreadSummary]), migrations: [] }],
+  domains: [knowledge],
+  projectStorage: [
+    { declaration: collection, schema: Schema.Union([Checkpoint, ThreadSummary]), migrations: [] },
+    { declaration: decisions, schema: Decision, migrations: [] },
+  ],
   projectWorkers: [{ declaration: worker, run: synchronize }],
-  activate: Effect.succeed([read]),
+  activate: Effect.succeed([read, impact]),
 } satisfies ServerFeaturePlugin;

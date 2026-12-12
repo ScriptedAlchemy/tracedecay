@@ -1,14 +1,17 @@
 #!/usr/bin/env node
-import { lstat, mkdir, readFile, readlink, realpath, rm, symlink } from "node:fs/promises";
+import { lstat, mkdir, readFile, readlink, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { gzipSync } from "node:zlib";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)));
 const args = process.argv.slice(2);
 const prepareOnly = args.includes("--prepare");
-const positional = args.filter((arg) => !arg.startsWith("--"));
+const native = args.includes("--engine");
+const positional = args.filter((arg) => arg !== "--engine" && arg !== "--prepare");
 if (positional.length !== 1) {
-  console.error("usage: node plugin/t3/build.mjs <t3-root> [--prepare]");
+  console.error("usage: node plugin/t3/build.mjs <t3-root> [--prepare] [--engine]");
   process.exit(2);
 }
 const t3Root = path.resolve(positional[0]);
@@ -65,7 +68,36 @@ async function prepare() {
   }
 }
 
+async function stageEngine() {
+  const { featureResourceDirectory } = await import("@t3tools/plugin-api/feature-resources");
+  const { identity } = await import("./src/schema.ts");
+  const base = path.join(packageRoot, "dist/resources");
+  const directory = path.join(base, featureResourceDirectory(identity.pluginId, identity.releaseId));
+  await rm(directory, { recursive: true, force: true });
+  if (!native) return [];
+  if (!["darwin", "linux"].includes(process.platform) || !["x64", "arm64"].includes(process.arch))
+    throw new Error("The isolated addon is supported on macOS and Linux x64/arm64 only.");
+  const binary = await readFile(path.resolve(packageRoot, "../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node"));
+  if (binary.length > 192 * 1024 * 1024) throw new Error("The addon exceeds the extraction budget.");
+  const resources = [];
+  await mkdir(directory, { recursive: true });
+  for (const [localId, kind, name, bytes] of [
+    ["engine", "node-worker", "engine.mjs", await readFile(path.join(packageRoot, "engine.mjs"))],
+    ["addon", "data", "engine.node.gz", gzipSync(binary, { level: 4 })],
+  ]) {
+    if (bytes.length > 64 * 1024 * 1024) throw new Error("The addon exceeds the host resource limit.");
+    await writeFile(path.join(directory, name), bytes, { mode: 0o400 });
+    resources.push({
+      localId, kind, path: name, size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex"),
+      platforms: [process.platform], architectures: [process.arch], maxInputBytes: 16384, maxFrameBytes: 65536,
+      ...(kind === "node-worker" && { protocol: "query-v1" }),
+    });
+  }
+  return resources;
+}
+
 async function build() {
+  const resources = await stageEngine();
   const { createRslib, loadConfig } = await import("@rslib/core");
   const targets = [
     ["rslib.node.config.ts", "node", "tracedecay_node", "./feature"],
@@ -73,10 +105,12 @@ async function build() {
   ];
   for (const [config, target, container, expose] of targets) {
     const { content } = await loadConfig({ cwd: packageRoot, path: path.join(packageRoot, config) });
+    if (target === "node") content.source.define = { __TRACEDECAY_RESOURCES__: JSON.stringify(resources) };
     const rslib = await createRslib({ cwd: packageRoot, config: content });
     await rslib.build();
     await verify(target, container, expose);
   }
+  await writeFile(path.join(packageRoot, "dist/resources.json"), JSON.stringify(resources));
 }
 
 async function verify(target, container, expose) {

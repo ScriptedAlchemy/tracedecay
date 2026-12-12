@@ -12,12 +12,12 @@ The number beside a name counts active operations. A separate exclamation mark f
 
 ## Build and check a development release
 
-Use a T3 checkout with the federation and project-scoped operation contracts from [the consolidation PR](https://github.com/ScriptedAlchemy/t3code/pull/281). Install its workspace dependencies and the TraceDecay dashboard dependencies first. Run these commands from the TraceDecay root with Node 24 or newer.
+The squad uses the federation and project-scoped operations in [the consolidation PR](https://github.com/ScriptedAlchemy/t3code/pull/281). Native analysis also requires the `query-v1` project worker transport from the [T3 integration](https://github.com/ScriptedAlchemy/t3code/issues/288). Install its workspace dependencies and the TraceDecay dashboard dependencies first. Run these commands from the TraceDecay root with Node 24.2 or newer.
 
 ```sh
 node plugin/t3/build.mjs "$T3_ROOT"
 dashboard/node_modules/.bin/tsc -p plugin/t3
-node --test plugin/t3/test/squad.test.mjs
+node --test plugin/t3/test/*.test.mjs
 ```
 
 The build links the host's installed dependencies into the plugin's ignored `node_modules` directory. It emits a Node remote under `dist/node` and a web remote under `dist/web`, both inside `plugin/t3`. Use `--prepare` to set up imports without emitting either remote.
@@ -36,4 +36,48 @@ The worker reads canonical host records and stores a per-project checkpoint and 
 
 A multi-commit rebuild withholds the checkpoint until it finishes. Incomplete reads are labelled. Multiple invalidations can be coalesced, so the page cannot reconstruct an exact replay. The project page is read-only. Open the workspace panel in a conversation to follow a request. The panel refreshes after activity and checks the stored revision every five seconds while visible.
 
-These remotes cover the squad. The embedded code index, cited knowledge retrieval, packaging for distribution and mobile workspace entry are separate integration work.
+## Inspect a worktree and save a decision
+
+Build the native release on the target machine. The development packager accepts macOS and Linux on arm64 or x64. Only macOS arm64 has been exercised.
+
+```sh
+bazel build //crates/tracedecay-engine-node:addon
+node plugin/t3/build.mjs "$T3_ROOT" --engine
+dashboard/node_modules/.bin/tsc -p plugin/t3
+T3_ROOT="$T3_ROOT" node --test plugin/t3/test/*.test.mjs
+```
+
+Regenerate the selection after building. Use `plugin/t3/dist/resources` as the resource root for this release when staging the host. The selection includes the exact compressed addon and helper digests. The host checks the target, sizes and digests and stages both files. On the first authorized inspection, a scoped Node child expands the addon with a 192 MiB limit, loads it and unlinks the expanded file. The child retains one worktree generation. A switch of worktrees, interruption, protocol error, two minutes without output or worker shutdown releases it. The host process never loads the native library. A build without `--engine` can still read saved decisions.
+
+In a T3 conversation, open **Code impact and decisions** in the Agents panel. Supply a repository-relative source path and an optional symbol. Select a candidate to open its current file and line in the conversation workspace. The read-only impact tool exposes the same evidence to MCP callers. Reading source requires filesystem read permission. A thread-scoped MCP caller also needs the project-code capability and its own thread. The plugin does no automatic context injection.
+
+For an explicit comparison with a linked pull request, pass `linkedPullRequest` with `host`, `repository` and `number` to the impact tool. T3 verifies that link and supplies check statuses. The response keeps missing head and observation time unknown and flags placeholders separately. A matching head refers only to the local commit. Checks may come from another snapshot and cannot certify local edits. The plugin does not poll or store PRs.
+
+The helper considers Git-listed tracked and unignored source files. It rejects traversal and symlinks and requires a Git worktree root in the project's repository. It prioritizes the requested file, nearby sources and tests. An interactive snapshot considers up to 64 candidates and 512 KiB of source, allowing a requested file of up to 1 MiB by itself. Repeated reads reuse the generation when the selected contents and HEAD match. A second capture checks the selected sources and HEAD before returning results. Changes during indexing invalidate the snapshot. Results are partial. Callers and reaching tests are static candidates. A dense graph can exceed the test attribution budget. An empty list in that case gives no evidence about test coverage.
+
+The host stores each new decision in the project `decisions` collection, separately from derived `execution` summaries. The record cites the originating thread, worktree, path and SHA-256 of the inspected file. The native source digest describes sanitized bytes. The panel compares the saved digest with the inspected file and reports changed, unavailable and different-worktree sources. It shows the four latest decisions per path. Saving uses the collection revision and a command receipt. An uncertain save can be retried with the same ID and input in the mounted panel. A conflicting write requires a fresh inspection.
+
+## Storage ownership
+
+| Records | Current writer | What survives a rebuild |
+| --- | --- | --- |
+| Conversations, execution owners, request controls and PR links | T3 | The worker rereads the host. It can replace its entire `execution` collection. |
+| Cited decisions created in the panel | The plugin's `knowledge` command through T3 project storage | The separate `decisions` collection retains each revision, citation and originating thread ID after a thread disappears. |
+| Existing T3 facts and summaries | T3 project knowledge and conversation summaries | Facts, verdicts, history, command and delivery receipts, summary payloads and source references remain with T3. |
+| Existing TraceDecay memory and summaries | The standalone stores | Facts, assertions, feedback, evidence, purge records, summary nodes and ordered sources stay with their original writer. |
+| Code candidates | The native reader for the current project and worktree | Rebuild from the checkout. No derived generation owns user-authored decisions. |
+
+There is no bulk migration or dual write. The decision collection is for new, explicit file annotations. Its project revision belongs to that collection alone. Two notes citing the same file remain distinct. A worktree change or an unavailable file cannot erase a note.
+
+Before migrating existing facts, preserve each source store's project, record ID, revision and original command identity. Resolve aliases through explicit host identities. Keep competing assertions and tombstones visible to the migration logic even if their text matches. Summary expansion needs ordered message or child-summary references, source ranges, digests and model provenance. An unavailable source cannot be recovered by assuming a pruned event stream is complete. The current plugin leaves those records where they are.
+
+## Run without the host
+
+After building the addon and preparing the package imports, use the same Effect read from a standalone Node process. The optional SQLite file stores only decisions explicitly saved through this command. Omit `--remember` to inspect without appending a decision.
+
+```sh
+node plugin/t3/standalone.mjs "$CHECKOUT" src/lib.rs target --history "$HISTORY" --remember "Keep the public function"
+node plugin/t3/standalone.mjs "$CHECKOUT" src/lib.rs target --history "$HISTORY"
+```
+
+The standalone entry uses the canonical checkout path as its project key. It does not import existing session memory. The host test uses an emitted remote with temporary Git and SQLite data and an in-process MCP client. Its PR provider is simulated. The replay tests run recorded Codex, Claude and Cursor events through the host and the emitted Node remote. They check nested approval ownership, concurrent delegates and completion after a parent goes idle. The web test needs the T3 web workspace’s Playwright Chromium installation and loads the emitted panel with a simulated feature client. The comparison test uses the fork's code service and native engine with the same three-file edit and a fixed inventory. These checks do not establish full repository parity or justify retiring the fork's code or memory services.

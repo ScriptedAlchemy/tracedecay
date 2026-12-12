@@ -3,8 +3,10 @@ import type { PluginPageProps, UiPlugin, WorkspacePanelProps } from '@t3tools/pl
 import { useEffect, useState } from 'react';
 import type { RequestOwner, Squad } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { SquadView } from '../../../dashboard/src/workspaces/agents/squad/SquadView.tsx';
+import { ImpactPanel } from './ImpactPanel.tsx';
 import { squadForProject } from './projection.ts';
-import { identity, readSquad, type ThreadSummary } from './schema.ts';
+import { readPages } from './readPages.ts';
+import { identity, readSquad } from './schema.ts';
 
 let handoff: { panel: string; selectedId: string | null; owner: RequestOwner } | null = null;
 
@@ -17,6 +19,7 @@ function ProjectPanel({ environmentId, projectId, workspace }: {
   const activity = workspace?.activity;
   const [model, setModel] = useState<Squad | null>(null);
   const [notice, setNotice] = useState<string | null>('Reading project evidence…');
+  const [canInspect, setCanInspect] = useState(false);
   const panel = JSON.stringify([environmentId, projectId, workspace?.scope.threadId]);
   const [returning, setReturning] = useState(() => handoff?.panel === panel ? handoff : null);
   const [selectedId, select] = useState<string | null>(returning?.selectedId ?? null);
@@ -52,34 +55,51 @@ function ProjectPanel({ environmentId, projectId, workspace }: {
       if (document.hidden || abort.signal.aborted) return;
       busy = true;
       dirty = false;
+      const updating = 'Refreshing project evidence…';
+      const offline = 'Project evidence is temporarily unavailable. Retrying…';
+      const changed = 'Project evidence changed while loading. Reading the latest revision…';
       try {
-        const threads: ThreadSummary[] = [];
-        let cursor: typeof readSquad.input.Type['cursor'];
-        for (let page = 0; page < 32; page++) {
-          const result = await client.invoke(identity, readSquad,
-            cursor ? { cursor } : revision === undefined ? {} : { knownRevision: revision },
-            { scope, signal: abort.signal });
-          if (abort.signal.aborted) return;
-          if (!result.ok) throw new Error('Project evidence is unavailable.');
-          const data = result.value;
-          if (data.state === 'updating') throw new Error('Refreshing the project index…');
-          if (data.state !== 'unchanged') {
-            threads.push(...data.threads);
-            if (data.next && page < 31) {
-              cursor = data.next;
-              continue;
-            }
-            revision = data.revision;
-            setModel(squadForProject(JSON.stringify([environmentId, projectId]), threads, data.next !== null));
-          }
-          setNotice(null);
-          break;
+        const outcome = await readPages({
+          signal: abort.signal,
+          ...(revision !== undefined && { knownRevision: revision }),
+          onRetry: ({ kind }) => {
+            if (!abort.signal.aborted) setNotice(kind === 'conflict' ? changed : offline);
+          },
+          readPage: async (input, signal) => {
+            const result = await client.invoke(identity, readSquad, input, { scope, signal });
+            if (!signal.aborted && result.ok && result.value.next) setNotice(updating);
+            return result;
+          },
+        });
+        if (abort.signal.aborted) return;
+        if (outcome.status === 'cancelled') {
+          setNotice(offline);
+          return;
         }
-      } catch (error) {
-        if (!abort.signal.aborted) {
-          revision = undefined;
-          setNotice(error instanceof Error ? error.message : 'Project evidence is unavailable.');
+        if (outcome.status === 'failed') {
+          if (outcome.kind === 'denied' || outcome.kind === 'terminal') {
+            revision = undefined;
+            setModel(null);
+            setCanInspect(false);
+            select(null);
+            setReturning(null);
+            if (handoff?.panel === panel) handoff = null;
+            setNotice('Project evidence is unavailable for this project.');
+          } else setNotice(outcome.kind === 'conflict' ? changed : offline);
+          return;
         }
+        setCanInspect(true);
+        if (outcome.status === 'busy') {
+          setNotice(outcome.state === 'retrying' ? 'Recovering project evidence…' : updating);
+          return;
+        }
+        if (outcome.status === 'complete') {
+          setModel(squadForProject(JSON.stringify([environmentId, projectId]), outcome.threads, outcome.truncated));
+        }
+        revision = outcome.revision;
+        setNotice(null);
+      } catch {
+        if (!abort.signal.aborted) setNotice(offline);
       } finally {
         busy = false;
         schedule(dirty ? 250 : 5000);
@@ -95,7 +115,7 @@ function ProjectPanel({ environmentId, projectId, workspace }: {
       unsubscribe?.();
       document.removeEventListener('visibilitychange', visibility);
     };
-  }, [activity, client, environmentId, projectId]);
+  }, [activity, client, environmentId, projectId, panel]);
 
   async function openRequest(owner: RequestOwner) {
     if (!workspace || owner.environmentId !== environmentId || owner.projectId !== projectId)
@@ -109,20 +129,21 @@ function ProjectPanel({ environmentId, projectId, workspace }: {
   }
 
   return <div style={{ minHeight: 0, minWidth: 0, height: '100%', overflow: 'auto', flex: 1 }}>
+    {workspace && canInspect && <ImpactPanel scope={workspace.scope} actions={workspace.actions} />}
     {notice && <p role="status">{notice}</p>}
     {model && <SquadView
       model={notice ? { ...model, coverage: { ...model.coverage, stale: true } } : model}
       selectedId={selectedId}
       {...(returning && { returnToRequest: returning.owner })}
       onSelect={(id) => select((current) => current === id ? null : id)}
-      {...(workspace && !notice && { onOpenRequest: openRequest })}
+      {...(workspace && !notice && !model.coverage.stale && { onOpenRequest: openRequest })}
     />}
   </div>;
 }
 
 function Panel(props: WorkspacePanelProps) {
   const { environmentId, projectId } = props.scope;
-  return <ProjectPanel key={JSON.stringify([environmentId, projectId])}
+  return <ProjectPanel key={JSON.stringify([environmentId, projectId, props.scope.threadId])}
     environmentId={environmentId} projectId={projectId} workspace={props} />;
 }
 

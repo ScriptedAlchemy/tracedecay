@@ -1,0 +1,158 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join, resolve, sep } from 'node:path';
+import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
+import { featureClientShareKeys } from '@t3tools/plugin-api/feature-sharing';
+
+async function browserHost(t, web, require) {
+  const { createRsbuild } = await import(pathToFileURL(require.resolve('@rsbuild/core')));
+  const root = await mkdtemp(join(tmpdir(), 'td-web-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await symlink(join(web, 'node_modules'), join(root, 'node_modules'), 'dir');
+  const entry = join(root, 'host.mjs');
+  await writeFile(entry, `
+    import { createInstance } from '@module-federation/runtime';
+    import { makeFeatureHostShares } from '@t3tools/plugin-api/feature-sharing';
+    import { loadHostRemote } from ${JSON.stringify(join(web, 'src/federation/host.ts'))};
+    import { FeatureClientProvider } from '@t3tools/plugin-api/feature-client';
+    import { createElement } from 'react';
+    import { createRoot } from 'react-dom/client';
+    ${featureClientShareKeys.map((key, index) => `import * as m${index} from "${key}";`).join('\n')}
+    createInstance({ name: 't3_web_host', remotes: [], shareStrategy: 'loaded-first',
+      shared: makeFeatureHostShares({${featureClientShareKeys.map((key, index) => `"${key}":m${index}`).join(',')}}) });
+    window.mount = async (client, props) => {
+      const { uiPlugin } = await loadHostRemote({ entry: '/remote/mf-manifest.json', expose: './ui' });
+      const { Component } = uiPlugin.contributions.find(item => item.kind === 'workspace.panel');
+      const root = createRoot(document.getElementById('root'));
+      root.render(createElement(FeatureClientProvider, { client }, createElement(Component, props)));
+    };
+  `);
+  const builder = await createRsbuild({
+    cwd: root,
+    rsbuildConfig: { source: { entry: { host: entry } }, output: { assetPrefix: '/' } },
+  });
+  await builder.build();
+  return join(root, 'dist');
+}
+
+test('emitted workspace panel retries an uncertain decision with its original command and loses stale access',
+  { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
+    const web = resolve(process.env.T3_ROOT, 'apps/web');
+    const require = createRequire(join(web, 'package.json'));
+    const { chromium } = require('playwright');
+    const host = await browserHost(t, web, require);
+    const remote = resolve(import.meta.dirname, '../dist/web');
+    const browser = await chromium.launch({ headless: true, args: ['--enable-unsafe-swiftshader'] });
+    t.after(() => browser.close());
+    const page = await browser.newPage({ reducedMotion: 'reduce', viewport: { width: 460, height: 840 } });
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    page.setDefaultTimeout(8000);
+    const origin = 'http://127.0.0.1:41273';
+    await page.route('**/*', route => {
+      const url = new URL(route.request().url());
+      if (url.origin !== origin) return route.abort();
+      const isRemote = url.pathname.startsWith('/remote/');
+      const root = isRemote ? remote : host;
+      const path = resolve(root, url.pathname.slice(isRemote ? 8 : 1));
+      return path.startsWith(root + sep) ? route.fulfill({ path }) : route.abort();
+    });
+    await page.goto(origin + '/host.html');
+    await page.evaluate(async () => {
+      const scope = { environmentId: 'env', projectId: 'project', threadId: 'thread' };
+      window.saves = [];
+      window.opened = [];
+      window.reads = [];
+      window.state = 'ready';
+      await window.mount({
+        commandAvailability: () => ({ available: true }),
+        async command(identity, domain, command, input, options) {
+          const { scope, commandId } = options;
+          window.saves.push({ domain, command: command.localId, input, scope, commandId });
+          if (window.saves.length === 1) return { ok: false, commandId, code: 'deadline', uncertain: true };
+          return { ok: true, commandId, replayed: true, revision: 1, value: {
+            ...input, revision: 6, threadId: scope.threadId, authoredAt: '2026-12-12T00:00:00Z',
+          } };
+        },
+        async invoke(identity, operation, input, options) {
+          window.reads.push({ operation: operation.localId, scope: options.scope, input });
+          if (window.state === 'denied') return { ok: false, code: 'forbidden', retryable: false };
+          if (operation.localId === 'squad' && window.state === 'offline')
+            return { ok: false, code: 'unavailable', retryable: true };
+          if (operation.localId === 'squad' && window.state === 'retrying')
+            return { ok: true, value: { revision: 1, state: 'retrying', next: null, threads: [] } };
+          if (operation.localId === 'squad' && input.knownRevision === 1)
+            return { ok: true, value: { revision: 1, state: 'unchanged', next: null, threads: [] } };
+          if (operation.localId === 'squad') return { ok: true, value: {
+            revision: 1, state: 'ready', next: null, threads: [{
+              type: 'thread', threadId: 'thread', revision: 'opaque', watermark: 1, gaps: [], operations: [],
+              requests: [{ kind: 'command', reason: 'Check the proposal', owner: { ...scope, requestId: 'proposal' },
+                implicated: { actorId: 'scout', precision: 'exact' }, response: { type: 'live' } }],
+              actors: [{ id: 'scout', name: 'Scout', provider: 'codex', status: 'running', parentId: null,
+                link: 'root', startedAt: null, endedAt: null }],
+            }],
+          } };
+          const entry = { path: 'src/lib.rs', name: 'caller', line: 2 };
+          return { ok: true, value: { decisions: [], more: false, projectRevision: 5, analysis: {
+            state: 'ready', path: input.path, selection: 'symbol', generation: 'sample', head: null,
+            digest: 'a'.repeat(64), worktree: 'b'.repeat(64), sourceDigest: 'sanitized', reused: false,
+            omitted: 0, symbols: [], callers: [entry], tests: [], coverage: {
+              state: 'partial', scope: 'supplied_files', relationSemantics: 'static_candidates',
+              filesListed: 1, filesIndexed: 1, filesUnsupported: 0, filesWithheld: 0, filesPartial: 0,
+              testAttributionLimited: false, testProviderState: 'ready', edgeAbstentions: 0, resultLimitReached: false,
+            },
+          } } };
+        },
+      }, {
+        scope,
+        activity: { subscribe(fn) { window.refresh = fn; return () => {}; } },
+        actions: { openResource(resource) { window.opened.push(resource); return { status: 'completed' }; } },
+      });
+    });
+    await page.getByText('Scout', { exact: true }).first().waitFor();
+    await page.getByText('Code impact and decisions').click();
+    await page.getByLabel('Repository path').fill('src/lib.rs');
+    await page.getByLabel('Symbol (optional)').fill('target');
+    await page.getByRole('button', { name: 'Inspect', exact: true }).click();
+    await page.getByText('src/lib.rs:2').click();
+    assert.deepEqual(await page.evaluate(() => window.opened), [{
+      kind: 'file', environmentId: 'env', threadId: 'thread', path: 'src/lib.rs', line: 2,
+    }]);
+    await page.getByLabel('Decision for this file').fill('Keep this public');
+    await page.getByRole('button', { name: 'Save decision' }).click();
+    await page.getByText(/Save status unknown/).waitFor();
+    assert.equal(await page.getByLabel('Repository path').isDisabled(), true);
+    await page.getByRole('button', { name: 'Retry same save' }).click();
+    await page.getByText('Decision saved against this snapshot.').waitFor();
+    assert.equal(await page.getByText('Keep this public', { exact: true }).count(), 1);
+    const { reads, saves } = await page.evaluate(() => ({ reads: window.reads, saves: window.saves }));
+    assert.equal(saves.length, 2);
+    assert.deepEqual(saves[0], saves[1]);
+    assert.ok(saves[0].commandId);
+    assert.equal(saves[0].input.projectRevision, 5);
+    assert.equal(saves[0].scope.threadId, 'thread');
+    assert.equal(saves[0].command, 'remember');
+    assert.deepEqual(reads.find(read => read.operation === 'impact').scope, saves[0].scope);
+    const openRequest = page.getByRole('button', { name: 'Open request' });
+    const change = state => page.evaluate(state => { window.state = state; window.refresh(); }, state);
+    for (const state of ['retrying', 'offline']) {
+      await openRequest.waitFor();
+      await change(state);
+      await page.getByText('Showing stale observations').waitFor();
+      assert.equal(await openRequest.count(), 0);
+      assert.ok(await page.getByText('Check the proposal').isVisible());
+      await change('ready');
+      await openRequest.waitFor();
+      assert.equal(await page.getByText('Showing stale observations').count(), 0);
+    }
+    await change('denied');
+    await page.getByText(/Project evidence is unavailable/).waitFor();
+    assert.equal(await page.getByText('Scout', { exact: true }).count(), 0);
+    assert.equal(await page.getByText('Check the proposal').count(), 0);
+    assert.equal(await openRequest.count(), 0);
+    assert.equal(await page.getByText('Keep this public', { exact: true }).count(), 0);
+    assert.deepEqual(errors, []);
+  });

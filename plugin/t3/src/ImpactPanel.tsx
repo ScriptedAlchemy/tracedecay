@@ -1,0 +1,175 @@
+import { useFeatureClient } from '@t3tools/plugin-api/feature-client';
+import type { WorkspacePanelProps } from '@t3tools/plugin-api/ui';
+import { useEffect, useRef, useState } from 'react';
+import { decisionDomain, readImpact, remember } from './impact.ts';
+import { identity } from './schema.ts';
+import './ImpactPanel.css';
+
+type Report = typeof readImpact.output.Type;
+type Pending = { id: string; input: typeof remember.input.Type };
+type Ready = Extract<Report['analysis'], { state: 'ready' }>;
+
+const status = {
+  'invalid-path': 'Use a path relative to the repository root.',
+  changed: 'Source changed during inspection. Inspect again for a current snapshot.',
+  unavailable: 'Native analysis is unavailable for this checkout.',
+  missing: 'The source is missing, excluded or outside the supported file limits.',
+  unindexed: 'This file could not be indexed.',
+};
+const labels = {
+  matching: 'Source matches', changed: 'Source changed', unavailable: 'Source unavailable',
+  'other-worktree': 'Another worktree',
+};
+type OpenFile = (path: string, line?: number) => void;
+
+function Candidates({ analysis, open }: { analysis: Ready; open: OpenFile }) {
+  const { coverage } = analysis;
+  const ambiguous = analysis.selection === 'symbol_ambiguous';
+  const missing = analysis.selection === 'symbol_not_found';
+  return <>
+    <p>Partial snapshot · {coverage.filesIndexed} of {coverage.filesListed} supplied files indexed
+      {analysis.omitted > 0 && ` · ${analysis.omitted} omitted`}</p>
+    {ambiguous && <p>Multiple definitions found. Enter a qualified symbol to see its impact.</p>}
+    {missing && <p>That symbol was not found in this file.</p>}
+    {!missing && (['symbols', 'callers', 'tests'] as const).map(group => {
+      if (ambiguous && group !== 'symbols') return null;
+      const entries = analysis[group];
+      return <section key={group}>
+        <strong>{{ symbols: 'Definitions', callers: 'Direct callers', tests: 'Tests that may reach this code' }[group]}</strong>
+        {group === 'tests' && coverage.testAttributionLimited
+          ? <p>Test attribution exceeded its work budget.</p>
+          : entries.length === 0 ? <p>No candidates in this snapshot.</p>
+          : <ul>{entries.map(row => <li key={JSON.stringify(row)}>
+            <button type="button" className="td-impact-entry" onClick={() => open(row.path, row.line)}>
+              {row.name} <code>{row.path}:{row.line}</code>
+            </button>
+          </li>)}</ul>}
+      </section>;
+    })}
+    {coverage.resultLimitReached && <p>The result limit was reached. Narrow the search to one symbol.</p>}
+    <details><summary>Snapshot details</summary>
+      <p>Generation <code>{analysis.generation}</code></p>
+      <p>HEAD <code>{analysis.head ?? 'No commit'}</code></p>
+      <p>File SHA-256 <code>{analysis.digest}</code></p>
+      <p>Static candidates · {coverage.edgeAbstentions} unresolved edges · test coverage {coverage.testAttributionLimited ? 'limited' : coverage.testProviderState}</p>
+    </details>
+  </>;
+}
+
+export function ImpactPanel({ scope, actions }: Pick<WorkspacePanelProps, 'scope' | 'actions'>) {
+  const client = useFeatureClient();
+  const [path, setPath] = useState('');
+  const [symbol, setSymbol] = useState('');
+  const [report, setReport] = useState<Report>();
+  const [note, setNote] = useState('');
+  const [pending, setPending] = useState<Pending>();
+  const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState<'read' | 'save'>();
+  const active = useRef<AbortController | null>(null);
+  useEffect(() => () => active.current?.abort(), []);
+  const analysis = report?.analysis;
+  const canSave = client.commandAvailability(identity, decisionDomain.localId, remember, scope).available;
+
+  function open(path: string, line?: number) {
+    const result = actions.openResource({
+      kind: 'file', environmentId: scope.environmentId, threadId: scope.threadId,
+      path, ...(line !== undefined && { line }),
+    });
+    if (result.status !== 'completed') setMessage('This file is unavailable in the current conversation.');
+  }
+
+  async function inspect() {
+    if (active.current || pending) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setBusy('read');
+    setReport(undefined);
+    setMessage('Inspecting the current worktree…');
+    try {
+      const response = await client.invoke(identity, readImpact,
+        { path: path.trim(), ...(symbol.trim() && { symbol: symbol.trim() }) },
+        { scope, signal: controller.signal, deadlineMs: 30000 });
+      if (controller.signal.aborted) return;
+      if (response.ok) {
+        setReport(response.value);
+        setMessage('');
+      } else setMessage(response.code === 'invalid-input' ? status['invalid-path'] : 'Unable to read this worktree. Try again.');
+    } catch {
+      if (!controller.signal.aborted) setMessage('The connection was interrupted. Try again.');
+    } finally {
+      active.current = null;
+      setBusy(undefined);
+    }
+  }
+
+  async function save() {
+    if (active.current || !report || analysis?.state !== 'ready' || (!pending && !canSave)) return;
+    const request = pending ?? {
+      id: crypto.randomUUID(),
+      input: { path: analysis.path, digest: analysis.digest, worktree: analysis.worktree,
+        note: note.trim(), projectRevision: report.projectRevision },
+    };
+    const controller = new AbortController();
+    active.current = controller;
+    setBusy('save');
+    setPending(request);
+    setMessage('Saving decision…');
+    const uncertain = 'Save status unknown. Retry this same decision to recover its receipt.';
+    try {
+      const result = await client.command(identity, decisionDomain.localId, remember, request.input,
+        { scope, commandId: request.id, signal: controller.signal });
+      if (controller.signal.aborted) return;
+      if (result.ok) {
+        setPending(undefined);
+        setNote('');
+        setReport({ ...report, projectRevision: result.value.revision,
+          decisions: [{ ...result.value, source: 'matching' as const }, ...report.decisions].slice(0, 4),
+          more: report.more || report.decisions.length >= 4 });
+        setMessage('Decision saved against this snapshot.');
+      } else if (result.uncertain || (pending && result.code === 'unavailable')) setMessage(uncertain);
+      else {
+        setPending(undefined);
+        setReport(undefined);
+        setMessage('Decision was not saved. Inspect the latest snapshot before retrying.');
+      }
+    } catch {
+      if (!controller.signal.aborted) setMessage(uncertain);
+    } finally {
+      active.current = null;
+      setBusy(undefined);
+    }
+  }
+
+  return <details className="td-impact">
+    <summary>Code impact and decisions</summary>
+    <form onSubmit={event => { event.preventDefault(); void inspect(); }}>
+      <fieldset disabled={!!busy || !!pending}>
+        <label>Repository path<input required maxLength={360} value={path} placeholder="src/lib.rs"
+          onChange={event => { setPath(event.target.value); setReport(undefined); setNote(''); setMessage(''); }} /></label>
+        <label>Symbol (optional)<input maxLength={256} value={symbol}
+          onChange={event => { setSymbol(event.target.value); setReport(undefined); setMessage(''); }} /></label>
+        <button disabled={!path.trim()}>Inspect</button>
+      </fieldset>
+      {busy === 'read' && <button type="button" onClick={() => { active.current?.abort(); setMessage('Cancelled.'); }}>Cancel</button>}
+    </form>
+    {message && <p role="status">{message}</p>}
+    {analysis && (analysis.state === 'ready' ? <Candidates analysis={analysis} open={open} /> : <p>{status[analysis.state]}</p>)}
+    {report && <section>
+      <strong>Project decisions</strong>
+      {report.decisions.length === 0 && <p>No saved decisions for this path.</p>}
+      {report.decisions.map(item => <article key={item.revision}>
+        <p>{item.note}</p>
+        <small>{labels[item.source]} · {item.authoredAt} · Thread {item.threadId}</small>
+        <code>{item.path} · {item.digest.slice(0, 12)}</code>
+        {item.source === 'matching' && <button type="button" onClick={() => open(item.path)}>Open cited file</button>}
+      </article>)}
+      {report.more && <p>Showing the four most recent decisions.</p>}
+      {analysis?.state === 'ready' && !pending && !canSave && <p>Saving decisions is unavailable in this conversation.</p>}
+      {analysis?.state === 'ready' && (pending || canSave) && <form onSubmit={event => { event.preventDefault(); void save(); }}>
+        <label>Decision for this file<textarea value={note} maxLength={768} required disabled={!!busy || !!pending}
+          onChange={event => setNote(event.target.value)} /></label>
+        <button disabled={!!busy || !note.trim()}>{pending ? 'Retry same save' : 'Save decision'}</button>
+      </form>}
+    </section>}
+  </details>;
+}
