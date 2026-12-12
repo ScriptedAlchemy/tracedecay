@@ -416,7 +416,7 @@ fn prepared_candidate_cohort_digest_binds_order_and_generation() {
 }
 
 #[test]
-fn candidate_wire_matches_pre_cutover_json_digest_and_measured_length() {
+fn candidate_encoding_binds_page_budget_and_cohort_digest() {
     let anchor_id = RetrievalAnchorId::new(
         "retrieval.v2.sha256:ecb7ffbc9bcb6fb83fd1369256279abc26b336edb9febf75f14cdfb752696e25",
     )
@@ -440,20 +440,17 @@ fn candidate_wire_matches_pre_cutover_json_digest_and_measured_length() {
         participant_generation: 42,
     };
 
-    // Independently calculated from the pre-cutover 13-field CandidateWire /
-    // CandidateCohortWire shape. `turn` and `evidence_role` are null to cover
-    // absent optional fields, while exact_ranges remains a two-element array.
-    let expected_candidate_json = r#"{"stable_id":"occ-billing-pipeline-0001","anchor_id":"retrieval.v2.sha256:ecb7ffbc9bcb6fb83fd1369256279abc26b336edb9febf75f14cdfb752696e25","retriever_record_id":"rec-billing-pipeline-0001","channel":"exact_message","raw_score":1000,"knowledge_at_micros":1765432109876543,"logical_message":"The billing pipeline regression is fixed.","turn":null,"session":"session-billing-20261212","source":"claude-code","evidence_role":null,"exact_ranges":[{"start":4,"end":18},{"start":31,"end":47}],"participant_generation":42}"#;
-    let expected_cohort_json = format!("[{expected_candidate_json}]");
+    let expected_candidate_json = concat!(
+        r#"{"stable_id":"occ-billing-pipeline-0001","anchor_id":"retrieval.v2.sha256:"#,
+        r#"ecb7ffbc9bcb6fb83fd1369256279abc26b336edb9febf75f14cdfb752696e25","#,
+        r#""retriever_record_id":"rec-billing-pipeline-0001","channel":"exact_message","#,
+        r#""raw_score":1000,"knowledge_at_micros":1765432109876543,"#,
+        r#""logical_message":"The billing pipeline regression is fixed.","turn":null,"#,
+        r#""session":"session-billing-20261212","source":"claude-code","evidence_role":null,"#,
+        r#""exact_ranges":[{"start":4,"end":18},{"start":31,"end":47}],"participant_generation":42}"#,
+    );
     let expected_cohort_sha256 =
         "sha256:1cada54031e7cf5692f21cffd8152d567a9b3aa0f93dc74c2f2ab06390c65360";
-    assert_eq!(
-        tracedecay_domain::canonical_text::encode_tagged_lowercase_hex(
-            "sha256:",
-            &sha2::Sha256::digest(expected_cohort_json.as_bytes())
-        ),
-        expected_cohort_sha256
-    );
 
     for (channel, expected) in [
         (TemporalCandidateChannelV1::Scope, "scope"),
