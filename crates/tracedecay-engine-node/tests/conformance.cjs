@@ -8,7 +8,7 @@ const { test } = require('node:test');
 
 const addon = process.env.TRACEDECAY_ENGINE_ADDON;
 assert.ok(addon, 'Set TRACEDECAY_ENGINE_ADDON to the Bazel-built .node file');
-const { CodeEngine } = require(resolve(addon));
+const { CodeEngine, rankBatch } = require(resolve(addon));
 
 const digest = source => 'sha256:' + createHash('sha256').update(source).digest('hex');
 
@@ -166,4 +166,80 @@ test('sealed facts keep occurrence identities, byte spans and evidence tied to o
   assert.deepEqual((await engine.facts()).symbols.map(row => row.name), ['replaced']);
   engine.close();
   assert.throws(() => engine.facts(), { code: 'Closing' });
+});
+
+const fact = {
+  content: 'sqlite', entities: ['sqlite'], trust: 1, updatedAt: 1, retrievalCount: 0,
+  fts: 1, jaccard: 1,
+};
+
+test('rankBatch returns MAP-C evidence in candidate order using millisecond timestamps', async () => {
+  const year = 365 * 86_400_000;
+  const now = 1 + year;
+  const pending = rankBatch('sqlite', ['sqlite'], [
+    fact,
+    { ...fact, updatedAt: 0, retrievalCount: Number.MAX_SAFE_INTEGER },
+    { ...fact, updatedAt: now + 1, trust: 0 },
+  ], now);
+  assert.ok(pending instanceof Promise);
+  const [old, reinforced, untrusted] = await pending;
+  assert.ok(Math.abs(old.rawCosine - 1) < 1e-14);
+  assert.equal(old.decay, 0.5);
+  assert.equal(old.reinforcement, 1);
+  assert.equal(old.scoreMillionths, 500_000);
+  assert.equal(reinforced.reinforcement, 1.5);
+  assert.equal(reinforced.scoreMillionths, 1_500_000);
+  assert.equal(untrusted.decay, 1);
+  assert.equal(untrusted.score, 0);
+  assert.deepEqual(await rankBatch('', [], [], now), []);
+});
+
+test('rankBatch refuses oversized and malformed inputs before queueing work', () => {
+  const large = 'é'.repeat(8192);
+  for (const args of [
+    ['', [], new Array(33), 1],
+    ['', new Array(65), [], 1],
+    ['', [], [{ ...fact, entities: new Array(65) }], 1],
+    [large, ['x'], [], 1],
+    ['', [], [{ ...fact, content: large }], 1],
+    ['x', [], Array(8).fill({ ...fact, content: large, entities: [] }), 1],
+    ['', [], [], Infinity],
+    ...[NaN, -1, 0.25, 2 ** 53].map(retrievalCount => ['', [], [{ ...fact, retrievalCount }], 1]),
+    ...['fts', 'jaccard', 'trust', 'updatedAt'].map(key => ['', [], [{ ...fact, [key]: NaN }], 1]),
+  ]) {
+    assert.throws(() => rankBatch(...args), { code: 'InvalidArg' });
+  }
+});
+
+test('rankBatch bounds outstanding work and releases capacity after cancellation', async () => {
+  const controller = new AbortController();
+  const batch = Array(32).fill(fact);
+  const first = rankBatch('sqlite', [], batch, 1, controller.signal);
+  const second = rankBatch('sqlite', [], batch, 1);
+  assert.throws(() => rankBatch('', [], [], 1), { code: 'QueueFull' });
+  controller.abort();
+  await assert.rejects(first, { code: 'Cancelled' });
+  await assert.rejects(rankBatch('sqlite', [], batch, 1, controller.signal), { code: 'Cancelled' });
+  assert.equal((await rankBatch('sqlite', [], batch, 1)).length, 32);
+  assert.equal((await second).length, 32);
+});
+
+test('rankBatch preserves MAP-C query roles, entity deduplication and fused scoring', async () => {
+  const [evidence] = await rankBatch('Grüße 東京 naïve café', ['SQLite', '東京'], [{
+    ...fact,
+    content: '東京 café src/lib.rs',
+    entities: ['sqlite', 'SQLite', '東京'],
+    trust: 0.79,
+    fts: 0.625,
+    jaccard: 0.25,
+    retrievalCount: 7,
+  }], 1 + 365 * 86_400_000);
+  assert.deepEqual(evidence, {
+    rawCosine: 0.8533974202512957,
+    holographic: 0.9266987101256479,
+    decay: 0.5,
+    reinforcement: 1.0415888308335968,
+    score: 0.24809479074101395,
+    scoreMillionths: 248095,
+  });
 });

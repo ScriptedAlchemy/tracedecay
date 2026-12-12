@@ -32,6 +32,7 @@ members = [
     "crates/tracedecay-maintenance",
     "crates/tracedecay-mcp",
     "crates/tracedecay-mcp-catalog",
+    "crates/tracedecay-memory-ranking",
     "crates/tracedecay-policy",
     "crates/tracedecay-privacy",
     "crates/tracedecay-private-fs",

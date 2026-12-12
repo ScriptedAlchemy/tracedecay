@@ -35,3 +35,11 @@ run().then(console.log, error => {
 - Coverage is `partial` for the supplied roster with static-candidate relation semantics. Counters show indexed, partial, unsupported, and privacy-withheld files, plus canonical edge abstentions. `testProviderState` reports the production attribution state within that scope. For a dense snapshot, `testAttributionLimited` identifies when the potential test-to-symbol pairs exceed the work budget and test attribution is unavailable. `resultLimitReached` flags any result list truncated at 256 entries.
 - `cancel()` returns true when it accepts a cancellation request for active work. The rejected rebuild leaves the previous generation available. An instance accepts one asynchronous job at a time, with a 30-second cooperative work budget. The native boundary throws synchronously for invalid inputs, busy or closed instances, and rejects the promise for worker failures.
 - `close()` is idempotent. It cancels active work cooperatively and refuses new jobs. Each successful index replaces the previous generation in memory. The caller supplies source discovery and the optional HEAD label. Restarting the process requires indexing the roster again.
+
+## Project memory
+
+The addon also exports `rankBatch(query, tokens, candidates, now, signal?)`. This stateless function takes a query string and its search tokens, prepares one MAP-C query vector, and returns a promise for evidence in candidate order. It shares the encoder and scoring primitives with project-memory fact search. The caller supplies the lexical scores, candidate data and clock. Ranking opens no store.
+
+Each candidate has `content: string`, `entities: string[]` and numeric `fts`, `jaccard`, `trust`, `updatedAt` and `retrievalCount` fields. Both `updatedAt` and `now` use milliseconds. All numbers must be finite and retrieval counts must be nonnegative safe integers. Each result contains `rawCosine`, `holographic`, `decay`, `reinforcement`, `score` and `scoreMillionths`.
+
+A batch admits 32 candidates, 64 tokens or entities per text, 16 KiB of UTF-8 per text including its tokens or entities, and 128 KiB total including the query. Invalid inputs and a third outstanding batch throw synchronously. A batch runs on the Node worker pool with the same cooperative 30-second budget as indexing. Pass an optional `AbortSignal` to cancel pending work.

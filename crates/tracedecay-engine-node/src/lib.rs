@@ -20,6 +20,7 @@ use tracedecay_runtime_core::resident_memory::{
 mod capture;
 mod facts;
 mod generation;
+mod ranking;
 
 use capture::{MAX_PATH_BYTES, SourceFile, owned_string, source_files, validate_path};
 use facts::Facts;
