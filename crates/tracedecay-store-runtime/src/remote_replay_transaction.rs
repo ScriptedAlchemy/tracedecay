@@ -66,7 +66,7 @@ impl DaemonRemoteReplayTransactionAuthorityV1 {
     pub fn register_target(
         &self,
         project_id: ProjectId,
-        issuer: RegisteredGlobalDbWeakLeaseIssuerV1,
+        issuer: &RegisteredGlobalDbWeakLeaseIssuerV1,
         binding: StoreRuntimeBindingV1,
         locator: VerifiedStoreLocatorV1,
         path: std::path::PathBuf,
@@ -92,7 +92,7 @@ impl DaemonRemoteReplayTransactionAuthorityV1 {
         targets.insert(
             project_id,
             ReplayTargetV1 {
-                issuer,
+                issuer: issuer.clone(),
                 binding,
                 locator,
                 path,

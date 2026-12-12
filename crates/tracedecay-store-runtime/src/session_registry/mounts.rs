@@ -1619,7 +1619,7 @@ impl DaemonSessionRuntimeRegistryV1 {
         self.remote_replay_transaction
             .register_target(
                 project_id.clone(),
-                replay_issuer,
+                &replay_issuer,
                 replay_binding.clone(),
                 replay_locator,
                 replay_path,

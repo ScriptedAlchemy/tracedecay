@@ -4,8 +4,6 @@ use std::path::Path;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard};
-use std::time::{Duration, Instant};
-
 #[cfg(any(test, feature = "test-helpers"))]
 use tokio::sync::Notify;
 use tokio::sync::Semaphore;
@@ -19,10 +17,9 @@ use tracedecay_domain::errors::{
 use tracedecay_global_db::RegisteredGlobalDbWeakLeaseIssuerV1;
 use tracedecay_global_db::schema_stages::RegisteredSchemaConvergence;
 use tracedecay_runtime_core::cancellation::CancellationToken;
-use tracedecay_runtime_core::db::DatabaseOwnerWeakLeaseIssuerErrorV1;
 use tracedecay_runtime_core::native_runtime::{self, NativeTask};
 use tracedecay_runtime_core::storage::profile_root_of_sharded_data_root;
-use tracedecay_store::{StoreRuntimeBindingV1, StoreShardIdV1, StoreShardScopeV1};
+use tracedecay_store::{StoreShardIdV1, StoreShardScopeV1};
 
 use super::retained_hook_tasks::join_result;
 
@@ -37,10 +34,6 @@ pub enum RegisteredSchemaConvergenceStatus {
     Pending,
     Running,
     Complete,
-    /// The last attempt failed and the store's task tries again by itself.
-    Retrying {
-        message: String,
-    },
     /// Convergence stopped on a failure and nothing retries it on this mount.
     Degraded {
         message: String,
@@ -52,33 +45,6 @@ type RegisteredSchemaConvergenceStatuses =
 type RegisteredSchemaConvergenceMetadata =
     BTreeMap<StoreShardIdV1, (SchemaConvergenceStageV1, i64)>;
 pub(super) type ResetRequiredStores = StdMutex<BTreeMap<StoreShardIdV1, StoreResetRequiredV1>>;
-
-/// How long a store whose published workflow upgrade failed waits before its
-/// convergence task tries again, the delay the daemon's maintenance loop gives
-/// a failed tick. An attempt can hold the store's writer for the whole copy, so
-/// this bounds that cost on a store that keeps failing to about one attempt a
-/// minute. Nothing signals that a full disk or a held lock has cleared.
-const WORKFLOW_RECOVERY_RETRY_DELAY: Duration = Duration::from_mins(1);
-
-/// Ends a retrying worker that can make no further attempt. A worker replaced
-/// over its failed upgrade or retired has already lost the status to its
-/// successor, which this must not overwrite.
-fn stop_retrying(
-    statuses: &StdMutex<RegisteredSchemaConvergenceStatuses>,
-    shard_id: &StoreShardIdV1,
-    message: String,
-) {
-    let mut statuses = lock_registered_schema_convergence_statuses(statuses);
-    if matches!(
-        statuses.get(shard_id),
-        Some(RegisteredSchemaConvergenceStatus::Retrying { .. })
-    ) {
-        statuses.insert(
-            shard_id.clone(),
-            RegisteredSchemaConvergenceStatus::Degraded { message },
-        );
-    }
-}
 
 fn lock_registered_schema_convergence_statuses(
     statuses: &StdMutex<RegisteredSchemaConvergenceStatuses>,
@@ -119,63 +85,6 @@ pub(super) struct RegisteredSchemaConvergenceMaintenance {
     execution_count: Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(any(test, feature = "test-helpers"))]
     gate: StdMutex<Option<Arc<RegisteredSchemaConvergenceTestGateState>>>,
-}
-
-enum SchemaConvergenceTarget {
-    Registered {
-        database: RegisteredGlobalDbLeaseV1,
-        convergence: RegisteredSchemaConvergence,
-        cancellation: CancellationToken,
-    },
-}
-
-impl SchemaConvergenceTarget {
-    fn binding(&self) -> &StoreRuntimeBindingV1 {
-        match self {
-            Self::Registered { database, .. } => database.binding(),
-        }
-    }
-
-    fn db_path(&self) -> &Path {
-        match self {
-            Self::Registered { database, .. } => database.db_path(),
-        }
-    }
-
-    async fn converge(&self) -> Result<()> {
-        match self {
-            Self::Registered {
-                database,
-                convergence,
-                cancellation,
-            } => database.converge_schema(*convergence, cancellation).await,
-        }
-    }
-
-    async fn release_connection_memory(&self) -> Result<()> {
-        match self {
-            Self::Registered { database, .. } => database.release_connection_memory().await,
-        }
-    }
-
-    fn reset_required(&self) -> Option<TraceDecayError> {
-        match self {
-            Self::Registered { database, .. } => database.reset_required(),
-        }
-    }
-
-    /// The next attempt's target, unless the store's owner cannot issue one.
-    fn reissued(
-        issuer: &RegisteredGlobalDbWeakLeaseIssuerV1,
-        convergence: RegisteredSchemaConvergence,
-        cancellation: &CancellationToken,
-    ) -> std::result::Result<Self, DatabaseOwnerWeakLeaseIssuerErrorV1> {
-        issuer.issue_lease().map(|database| Self::Registered {
-            database,
-            convergence,
-            cancellation: cancellation.clone(),
-        })
-    }
 }
 
 #[derive(Default)]
@@ -263,8 +172,8 @@ impl RegisteredSchemaConvergenceMaintenance {
     /// Every shard whose schema convergence has not completed.
     ///
     /// Convergence runs the authority-invariant audit, whose cost scales with
-    /// the store, so on a large store it can be pending, running, retrying, or
-    /// degraded for a long while after the daemon starts serving. Reporting that is what
+    /// the store, so on a large store it can be pending, running, or degraded
+    /// for a long while after the daemon starts serving. Reporting that is what
     /// makes the daemon's own answer honest: an operator sees which shard has
     /// not converged and why, instead of a healthy claim or a crash loop.
     pub(super) fn unconverged(&self) -> Vec<(StoreShardIdV1, RegisteredSchemaConvergenceStatus)> {
@@ -294,9 +203,6 @@ impl RegisteredSchemaConvergenceMaintenance {
                     }
                     RegisteredSchemaConvergenceStatus::Complete => {
                         (SchemaConvergenceStateV1::Completed, None)
-                    }
-                    RegisteredSchemaConvergenceStatus::Retrying { message } => {
-                        (SchemaConvergenceStateV1::Retrying, Some(message.clone()))
                     }
                     RegisteredSchemaConvergenceStatus::Degraded { message } => {
                         (SchemaConvergenceStateV1::Degraded, Some(message.clone()))
@@ -331,7 +237,6 @@ impl RegisteredSchemaConvergenceMaintenance {
     pub(super) fn schedule(
         &self,
         database: RegisteredGlobalDbLeaseV1,
-        retry_issuer: RegisteredGlobalDbWeakLeaseIssuerV1,
         convergence: Option<RegisteredSchemaConvergence>,
         cancellation: CancellationToken,
         reset_required_stores: Arc<ResetRequiredStores>,
@@ -339,29 +244,17 @@ impl RegisteredSchemaConvergenceMaintenance {
         let Some(convergence) = convergence else {
             return;
         };
-        let target = SchemaConvergenceTarget::Registered {
-            database,
-            convergence,
-            cancellation: cancellation.clone(),
-        };
-        self.schedule_target(
-            target,
-            retry_issuer,
-            convergence,
-            cancellation,
-            reset_required_stores,
-        );
+        self.schedule_target(database, convergence, cancellation, reset_required_stores);
     }
 
     fn schedule_target(
         &self,
-        target: SchemaConvergenceTarget,
-        retry_issuer: RegisteredGlobalDbWeakLeaseIssuerV1,
+        database: RegisteredGlobalDbLeaseV1,
         convergence: RegisteredSchemaConvergence,
         cancellation: CancellationToken,
         reset_required_stores: Arc<ResetRequiredStores>,
     ) {
-        let shard_id = target.binding().shard_id.clone();
+        let shard_id = database.binding().shard_id.clone();
         let stage = SchemaConvergenceStageV1::RegisteredSchema;
         let mut tasks = self
             .tasks
@@ -380,10 +273,7 @@ impl RegisteredSchemaConvergenceMaintenance {
                 // An attempt holds its store's owner open, so a store mounted
                 // again over a failed upgrade has a new owner. The old worker
                 // can only find its own owner gone; this owner needs its own.
-                Some(
-                    RegisteredSchemaConvergenceStatus::Retrying { .. }
-                    | RegisteredSchemaConvergenceStatus::Degraded { .. },
-                ) => {}
+                Some(RegisteredSchemaConvergenceStatus::Degraded { .. }) => {}
                 Some(_) => return,
                 None => {}
             }
@@ -414,144 +304,90 @@ impl RegisteredSchemaConvergenceMaintenance {
         let task_shard_id = shard_id.clone();
         // Erase the worker state machine before instrumentation retains it.
         let work: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(async move {
-            let mut first_target = Some(target);
             #[cfg(any(test, feature = "test-helpers"))]
             let mut first_attempt_gate = gate.clone();
-            loop {
-                if first_target.is_none() {
-                    let delay = WORKFLOW_RECOVERY_RETRY_DELAY;
-                    // Retirement and shutdown abort this wait with the task.
-                    if let Err(error) = native_runtime::sleep_until(Instant::now() + delay).await {
-                        // Without a timer every wait would return at once and spin.
-                        tracing::error!(
-                            event = "registered_schema_convergence_timer_unavailable",
-                            %error
-                        );
-                        stop_retrying(
-                            &statuses,
-                            &task_shard_id,
-                            format!("the workflow upgrade retry timer is unavailable: {error}"),
-                        );
-                        return;
-                    }
+            foreground_project_opens.wait_until_settled().await;
+            let permit = match Arc::clone(&concurrency).acquire_owned().await {
+                Ok(permit) => permit,
+                Err(error) => {
+                    lock_registered_schema_convergence_statuses(&statuses).insert(
+                        task_shard_id,
+                        RegisteredSchemaConvergenceStatus::Degraded {
+                            message: format!(
+                                "registered schema convergence admission closed: {error}"
+                            ),
+                        },
+                    );
+                    return;
                 }
-                foreground_project_opens.wait_until_settled().await;
-                let permit = match Arc::clone(&concurrency).acquire_owned().await {
-                    Ok(permit) => permit,
-                    Err(error) => {
-                        drop(first_target);
-                        lock_registered_schema_convergence_statuses(&statuses).insert(
-                            task_shard_id,
-                            RegisteredSchemaConvergenceStatus::Degraded {
-                                message: format!(
-                                    "registered schema convergence admission closed: {error}"
-                                ),
-                            },
-                        );
-                        return;
-                    }
-                };
-                // A retry takes its lease only once it may run, so queueing
-                // behind project opens or another store's convergence holds
-                // nothing that would block this store's retirement.
-                let target = match first_target.take() {
-                    Some(target) => target,
-                    None => match SchemaConvergenceTarget::reissued(
-                        &retry_issuer,
-                        convergence,
-                        &cancellation,
-                    ) {
-                        Ok(target) => target,
-                        // A retirement fence can still roll back to this owner,
-                        // and nothing would restart a worker that left now.
-                        Err(DatabaseOwnerWeakLeaseIssuerErrorV1::Retiring) => continue,
-                        Err(
-                            DatabaseOwnerWeakLeaseIssuerErrorV1::Terminal
-                            | DatabaseOwnerWeakLeaseIssuerErrorV1::Unavailable,
-                        ) => {
-                            stop_retrying(
-                                &statuses,
-                                &task_shard_id,
-                                "the store was closed before its workflow upgrade finished; \
-                                 mounting it again resumes the upgrade"
-                                    .to_owned(),
-                            );
-                            return;
-                        }
-                    },
-                };
-                lock_registered_schema_convergence_statuses(&statuses).insert(
-                    task_shard_id.clone(),
-                    RegisteredSchemaConvergenceStatus::Running,
+            };
+            lock_registered_schema_convergence_statuses(&statuses).insert(
+                task_shard_id.clone(),
+                RegisteredSchemaConvergenceStatus::Running,
+            );
+            #[cfg(any(test, feature = "test-helpers"))]
+            execution_count.fetch_add(1, Ordering::Relaxed);
+            #[cfg(any(test, feature = "test-helpers"))]
+            if let Some(gate) = first_attempt_gate.take() {
+                gate.block().await;
+            }
+            let convergence_pass: Pin<Box<dyn Future<Output = Result<()>> + Send + '_>> =
+                Box::pin(database.converge_schema(convergence, &cancellation));
+            let result = convergence_pass.await;
+            if let Err(error) = database.release_connection_memory().await {
+                crate::session_registry::log_store_runtime_event(
+                    "registered_schema_convergence_memory_release",
+                    &[
+                        ("outcome", "degraded".to_owned()),
+                        ("database", database.db_path().display().to_string()),
+                        ("shard", format!("{task_shard_id:?}")),
+                        ("error", error.to_string()),
+                    ],
                 );
-                #[cfg(any(test, feature = "test-helpers"))]
-                execution_count.fetch_add(1, Ordering::Relaxed);
-                #[cfg(any(test, feature = "test-helpers"))]
-                if let Some(gate) = first_attempt_gate.take() {
-                    gate.block().await;
-                }
-                let convergence_pass: Pin<Box<dyn Future<Output = Result<()>> + Send + '_>> =
-                    Box::pin(target.converge());
-                let result = convergence_pass.await;
-                if let Err(error) = target.release_connection_memory().await {
+            }
+            // `malloc_trim` walks every glibc arena: up to 0.8 s of CPU on a
+            // large heap, which would stall this native worker's I/O.
+            let _ = native_runtime::spawn_blocking(release_process_allocator_memory_v1).await;
+            drop(permit);
+            let status = match result {
+                Ok(()) => {
                     crate::session_registry::log_store_runtime_event(
-                        "registered_schema_convergence_memory_release",
+                        "registered_schema_convergence",
                         &[
-                            ("outcome", "degraded".to_owned()),
-                            ("database", target.db_path().display().to_string()),
+                            ("outcome", "complete".to_owned()),
+                            ("database", database.db_path().display().to_string()),
                             ("shard", format!("{task_shard_id:?}")),
-                            ("error", error.to_string()),
                         ],
                     );
+                    RegisteredSchemaConvergenceStatus::Complete
                 }
-                // `malloc_trim` walks every glibc arena: up to 0.8 s of CPU on a
-                // large heap, which would stall this native worker's I/O.
-                let _ = native_runtime::spawn_blocking(release_process_allocator_memory_v1).await;
-                drop(permit);
-                let status = match result {
-                    Ok(()) => {
-                        crate::session_registry::log_store_runtime_event(
-                            "registered_schema_convergence",
-                            &[
-                                ("outcome", "complete".to_owned()),
-                                ("database", target.db_path().display().to_string()),
-                                ("shard", format!("{task_shard_id:?}")),
-                            ],
+                Err(error) => {
+                    // Convergence can find a store it cannot take after the
+                    // store was admitted, and that store is then held like one
+                    // refused at attach.
+                    if let Some(refused) = database.reset_required() {
+                        record_registered_reset_required(
+                            &reset_required_stores,
+                            task_shard_id.clone(),
+                            Some(&refused),
                         );
-                        RegisteredSchemaConvergenceStatus::Complete
                     }
-                    Err(error) => {
-                        // Convergence can find a store it cannot take after the
-                        // store was admitted, and that store is then held like one
-                        // refused at attach.
-                        if let Some(refused) = target.reset_required() {
-                            record_registered_reset_required(
-                                &reset_required_stores,
-                                task_shard_id.clone(),
-                                Some(&refused),
-                            );
-                        }
-                        let message = error.to_string();
-                        crate::session_registry::log_store_runtime_event(
-                            "registered_schema_convergence",
-                            &[
-                                ("outcome", "degraded".to_owned()),
-                                ("database", target.db_path().display().to_string()),
-                                ("shard", format!("{task_shard_id:?}")),
-                                ("error", message.clone()),
-                            ],
-                        );
-                        RegisteredSchemaConvergenceStatus::Degraded { message }
-                    }
-                };
-                // Between attempts the task holds only the weak issuer, so a
-                // store waiting out a full disk never blocks its owner's
-                // retirement.
-                drop(target);
-                lock_registered_schema_convergence_statuses(&statuses)
-                    .insert(task_shard_id.clone(), status);
-                return;
-            }
+                    let message = error.to_string();
+                    crate::session_registry::log_store_runtime_event(
+                        "registered_schema_convergence",
+                        &[
+                            ("outcome", "degraded".to_owned()),
+                            ("database", database.db_path().display().to_string()),
+                            ("shard", format!("{task_shard_id:?}")),
+                            ("error", message.clone()),
+                        ],
+                    );
+                    RegisteredSchemaConvergenceStatus::Degraded { message }
+                }
+            };
+            drop(database);
+            lock_registered_schema_convergence_statuses(&statuses)
+                .insert(task_shard_id.clone(), status);
         });
         match NativeTask::spawn(tracing::Instrument::instrument(
             work,
@@ -614,7 +450,6 @@ impl RegisteredSchemaConvergenceMaintenance {
                 Some(
                     RegisteredSchemaConvergenceStatus::Pending
                         | RegisteredSchemaConvergenceStatus::Running
-                        | RegisteredSchemaConvergenceStatus::Retrying { .. }
                 )
             ) {
                 self.plans
@@ -632,7 +467,7 @@ impl RegisteredSchemaConvergenceMaintenance {
     pub(super) fn resume_interrupted(
         &self,
         shard_id: &StoreShardIdV1,
-        retry_issuer: RegisteredGlobalDbWeakLeaseIssuerV1,
+        issuer: &RegisteredGlobalDbWeakLeaseIssuerV1,
         cancellation: CancellationToken,
         reset_required_stores: Arc<ResetRequiredStores>,
     ) {
@@ -644,10 +479,9 @@ impl RegisteredSchemaConvergenceMaintenance {
         let Some(convergence) = plan else {
             return;
         };
-        match retry_issuer.issue_lease() {
+        match issuer.issue_lease() {
             Ok(database) => self.schedule(
                 database,
-                retry_issuer,
                 Some(convergence),
                 cancellation,
                 reset_required_stores,
@@ -993,7 +827,6 @@ impl DaemonSessionRuntimeRegistryV1 {
                 })?;
                 self.registered_schema_convergence.schedule(
                     lease,
-                    database.weak_lease_issuer(),
                     convergence,
                     self.registry.open_cancellation().clone(),
                     Arc::clone(&self.reset_required_stores),
