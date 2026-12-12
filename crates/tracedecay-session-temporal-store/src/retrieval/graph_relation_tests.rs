@@ -5,10 +5,9 @@ use tracedecay_domain::{
     ObservationSourceGenerationV1, ObservationSourceIdentityV1, ObservationSourceRangeV1,
     PayloadReferenceV1, ProjectId, ProviderId, RetentionClass, RetrievalAnchorId, RetrievalGrainV1,
     SanitizationReceiptId, SanitizationReceiptRefV1, SanitizationReceiptV1, SanitizerDispositionV1,
-    SensitivityV1, SessionId, TemporalModeV1,
+    SensitivityV1, SessionId, TemporalCandidateChannelV1, TemporalModeV1,
 };
 use tracedecay_runtime_core::db::engine::{Executor, TestConnection};
-use tracedecay_temporal_query::candidates::CandidateChannel;
 use tracedecay_temporal_query::execution::TemporalPortError;
 use tracedecay_temporal_query::execution::{BindingDigest, ExecutionControl};
 use tracedecay_temporal_query::ranking::RankingCandidate;
@@ -72,7 +71,7 @@ fn candidate() -> RankingCandidate {
         stable_id: "summary:summary-root".to_string(),
         anchor_id: RetrievalAnchorId::new("summary-anchor").expect("summary anchor"),
         retriever_record_id: "summary-root".to_string(),
-        channel: CandidateChannel::Summary,
+        channel: TemporalCandidateChannelV1::Summary,
         raw_score: 1_000,
         knowledge_at_micros: 1,
         logical_message: None,

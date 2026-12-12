@@ -492,11 +492,10 @@ mod tests {
     use sha2::Sha256;
     use tracedecay_domain::{
         RetrievalGrainV1, SessionCursorKeyIdV1, SessionCursorVersionV1, SessionId,
-        SignedCursorKeyRefV1, TemporalModeV1,
+        SignedCursorKeyRefV1, TemporalCandidateChannelV1, TemporalModeV1,
     };
 
     use super::*;
-    use crate::candidates::CandidateChannel;
     use crate::cursor::{CursorKeyError, CursorSignature, SessionCursorAuthenticator};
     use crate::execution::BindingDigest;
     use crate::ranking::RankingCandidate;
@@ -715,7 +714,7 @@ mod tests {
             stable_id: stable_id.to_string(),
             anchor_id: tracedecay_domain::RetrievalAnchorId::new(stable_id).expect("anchor"),
             retriever_record_id: stable_id.to_string(),
-            channel: CandidateChannel::ExactMessage,
+            channel: TemporalCandidateChannelV1::ExactMessage,
             raw_score: 1_000,
             knowledge_at_micros: 7,
             logical_message: Some(stable_id.to_string()),

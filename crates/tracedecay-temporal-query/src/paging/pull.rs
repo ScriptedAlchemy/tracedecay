@@ -4,14 +4,14 @@ use std::io::{self, Write};
 use std::pin::Pin;
 
 use serde::Serialize;
-use tracedecay_domain::{LogicalCopyRecordV1, SessionSummaryRecordV1};
+use tracedecay_domain::{LogicalCopyRecordV1, SessionSummaryRecordV1, TemporalCandidateChannelV1};
 
 use super::{
     BoundedPage, CANDIDATE_READ_BUDGET, CandidateFieldCaps, CandidatePageSink, CandidateReadState,
     PageRequest, PageStatus, RECORD_READ_BUDGET, ReadBudgetResources, ReadState,
     TemporalRecordPageSink, TemporalRecordReadState,
 };
-use crate::candidates::{CandidateChannel, CandidatePlan};
+use crate::candidates::CandidatePlan;
 use crate::execution::{ExecutionLimits, TemporalPortError, await_controlled};
 use crate::ranking::RankingCandidate;
 use crate::resolution::summary::SummarySourceState;
@@ -257,17 +257,17 @@ struct CandidateWire<'a> {
 impl MeasuredTemporalValue for RankingCandidate {
     fn measured_encoded_bytes(&self) -> Result<usize, TemporalPortError> {
         let channel = match self.channel {
-            CandidateChannel::Scope => "scope",
-            CandidateChannel::Anchor => "anchor",
-            CandidateChannel::ExactMessage => "exact_message",
-            CandidateChannel::Phrase => "phrase",
-            CandidateChannel::Entity => "entity",
-            CandidateChannel::Time => "time",
-            CandidateChannel::Lexical => "lexical",
-            CandidateChannel::LexicalRelaxed => "lexical_relaxed",
-            CandidateChannel::Summary => "summary",
-            CandidateChannel::Span => "span",
-            CandidateChannel::Burst => "burst",
+            TemporalCandidateChannelV1::Scope => "scope",
+            TemporalCandidateChannelV1::Anchor => "anchor",
+            TemporalCandidateChannelV1::ExactMessage => "exact_message",
+            TemporalCandidateChannelV1::Phrase => "phrase",
+            TemporalCandidateChannelV1::Entity => "entity",
+            TemporalCandidateChannelV1::Time => "time",
+            TemporalCandidateChannelV1::Lexical => "lexical",
+            TemporalCandidateChannelV1::LexicalRelaxed => "lexical_relaxed",
+            TemporalCandidateChannelV1::Summary => "summary",
+            TemporalCandidateChannelV1::Span => "span",
+            TemporalCandidateChannelV1::Burst => "burst",
         };
         measured_json_bytes(
             "encode candidate",

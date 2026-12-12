@@ -6,10 +6,10 @@ use tracedecay_domain::{
     SESSION_TEMPORAL_CURSOR_MAX_PARTICIPANTS, SessionContractError, SessionId,
     SessionSourceCoverageReasonV1, SessionSourceCoverageReceiptV1, SessionSourceCoverageStateV1,
     SessionSourceCoverageV1, SessionSourceFrontierV1, SessionSourceIdV1,
-    SessionTemporalCoverageRequestV1, SignedCursorKeyRefV1, TemporalModeV1,
+    SessionTemporalCoverageRequestV1, SignedCursorKeyRefV1, TemporalCandidateChannelV1,
+    TemporalModeV1,
 };
 
-use crate::candidates::CandidateChannel;
 use crate::execution::{
     BindingDigest, ExecutionLimitTighteningError, ExecutionLimits, TemporalPortError,
 };
@@ -137,19 +137,19 @@ fn candidate_cohort_digest(
     )
 }
 
-const fn candidate_channel_name(channel: CandidateChannel) -> &'static str {
+const fn candidate_channel_name(channel: TemporalCandidateChannelV1) -> &'static str {
     match channel {
-        CandidateChannel::Scope => "scope",
-        CandidateChannel::Anchor => "anchor",
-        CandidateChannel::ExactMessage => "exact_message",
-        CandidateChannel::Phrase => "phrase",
-        CandidateChannel::Entity => "entity",
-        CandidateChannel::Time => "time",
-        CandidateChannel::Lexical => "lexical",
-        CandidateChannel::LexicalRelaxed => "lexical_relaxed",
-        CandidateChannel::Summary => "summary",
-        CandidateChannel::Span => "span",
-        CandidateChannel::Burst => "burst",
+        TemporalCandidateChannelV1::Scope => "scope",
+        TemporalCandidateChannelV1::Anchor => "anchor",
+        TemporalCandidateChannelV1::ExactMessage => "exact_message",
+        TemporalCandidateChannelV1::Phrase => "phrase",
+        TemporalCandidateChannelV1::Entity => "entity",
+        TemporalCandidateChannelV1::Time => "time",
+        TemporalCandidateChannelV1::Lexical => "lexical",
+        TemporalCandidateChannelV1::LexicalRelaxed => "lexical_relaxed",
+        TemporalCandidateChannelV1::Summary => "summary",
+        TemporalCandidateChannelV1::Span => "span",
+        TemporalCandidateChannelV1::Burst => "burst",
     }
 }
 

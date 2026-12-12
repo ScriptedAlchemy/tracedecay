@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use tracedecay_contracts::RequestContext;
 use tracedecay_domain::{
     ActorId, ContextOmissionReasonV1, HydrationStateV1, ProjectId, RetrievalGrainV1, SessionId,
-    TemporalCoverageCountsV1, TemporalModeV1,
+    TemporalCandidateChannelV1, TemporalCoverageCountsV1, TemporalModeV1,
 };
 use tracedecay_session_memory::context::{
     BranchId, ProfileId, ResolvedGitRoute, ResolvedSessionIdentity, SessionRootId, SessionStoreId,
@@ -917,10 +917,7 @@ impl DaemonSessionRetrievalService {
         let Some(summary_id) = ranked
             .contributions
             .iter()
-            .find(|contribution| {
-                contribution.channel
-                    == tracedecay_temporal_query::candidates::CandidateChannel::Summary
-            })
+            .find(|contribution| contribution.channel == TemporalCandidateChannelV1::Summary)
             .map(|contribution| contribution.retriever_record_id.clone())
         else {
             return Ok(PageRenderingResult::Omitted(

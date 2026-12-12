@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use tracedecay_domain::RetrievalAnchorId;
+use tracedecay_domain::{RetrievalAnchorId, TemporalCandidateChannelV1};
 
 /// Term count above which the drop-one relaxation tier is not planned.
 ///
@@ -10,30 +10,9 @@ use tracedecay_domain::RetrievalAnchorId;
 /// would recognise as "the same query, one term short".
 pub const LEXICAL_RELAXED_MAX_TERMS: usize = 8;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum CandidateChannel {
-    Scope,
-    Anchor,
-    ExactMessage,
-    Phrase,
-    Entity,
-    Time,
-    /// Strict tier of the lexical ladder: every term must match one message.
-    Lexical,
-    /// The one relaxation tier: any all-but-one subset of the terms must match.
-    ///
-    /// Reached only after [`CandidateChannel::Lexical`] is verified empty under
-    /// the same filters and snapshot, so a query answered strictly never pays
-    /// for it.
-    LexicalRelaxed,
-    Summary,
-    Span,
-    Burst,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CandidateClause {
-    pub channel: CandidateChannel,
+    pub channel: TemporalCandidateChannelV1,
     pub value: String,
     pub exact: bool,
 }
@@ -48,7 +27,7 @@ impl CandidatePlan {
         &self.clauses
     }
 
-    pub fn contains(&self, channel: CandidateChannel, value: &str) -> bool {
+    pub fn contains(&self, channel: TemporalCandidateChannelV1, value: &str) -> bool {
         self.clauses
             .iter()
             .any(|clause| clause.channel == channel && clause.value == value)
@@ -64,7 +43,7 @@ pub fn plan_scope_candidates() -> CandidatePlan {
     CandidatePlan {
         clauses: vec![
             CandidateClause {
-                channel: CandidateChannel::Scope,
+                channel: TemporalCandidateChannelV1::Scope,
                 value: String::new(),
                 exact: false,
             },
@@ -73,7 +52,7 @@ pub fn plan_scope_candidates() -> CandidatePlan {
             // without it an empty-query page is summary-blind while the
             // participant's summary frontier says otherwise.
             CandidateClause {
-                channel: CandidateChannel::Summary,
+                channel: TemporalCandidateChannelV1::Summary,
                 value: String::new(),
                 exact: false,
             },
@@ -85,7 +64,7 @@ pub fn plan_scope_candidates() -> CandidatePlan {
 pub fn plan_anchor(anchor_id: &RetrievalAnchorId) -> CandidatePlan {
     CandidatePlan {
         clauses: vec![CandidateClause {
-            channel: CandidateChannel::Anchor,
+            channel: TemporalCandidateChannelV1::Anchor,
             value: anchor_id.to_string(),
             exact: true,
         }],
@@ -107,19 +86,24 @@ pub fn plan_candidates(query: &str) -> CandidatePlan {
     push_clause(
         &mut clauses,
         &mut seen,
-        CandidateChannel::ExactMessage,
+        TemporalCandidateChannelV1::ExactMessage,
         query.to_string(),
     );
 
     for phrase in phrases {
-        push_clause(&mut clauses, &mut seen, CandidateChannel::Phrase, phrase);
+        push_clause(
+            &mut clauses,
+            &mut seen,
+            TemporalCandidateChannelV1::Phrase,
+            phrase,
+        );
     }
 
     if looks_like_command(query) {
         push_clause(
             &mut clauses,
             &mut seen,
-            CandidateChannel::Entity,
+            TemporalCandidateChannelV1::Entity,
             query.to_string(),
         );
     }
@@ -142,7 +126,7 @@ pub fn plan_candidates(query: &str) -> CandidatePlan {
             push_clause(
                 &mut clauses,
                 &mut seen,
-                CandidateChannel::Time,
+                TemporalCandidateChannelV1::Time,
                 token.to_string(),
             );
         }
@@ -150,7 +134,7 @@ pub fn plan_candidates(query: &str) -> CandidatePlan {
             push_clause(
                 &mut clauses,
                 &mut seen,
-                CandidateChannel::Entity,
+                TemporalCandidateChannelV1::Entity,
                 token.to_string(),
             );
         }
@@ -161,19 +145,19 @@ pub fn plan_candidates(query: &str) -> CandidatePlan {
     push_clause(
         &mut clauses,
         &mut seen,
-        CandidateChannel::Summary,
+        TemporalCandidateChannelV1::Summary,
         query.to_string(),
     );
     push_clause(
         &mut clauses,
         &mut seen,
-        CandidateChannel::Span,
+        TemporalCandidateChannelV1::Span,
         query.to_string(),
     );
     push_clause(
         &mut clauses,
         &mut seen,
-        CandidateChannel::Burst,
+        TemporalCandidateChannelV1::Burst,
         query.to_string(),
     );
     CandidatePlan { clauses }
@@ -187,7 +171,7 @@ pub fn plan_candidates(query: &str) -> CandidatePlan {
 /// the drop-one expansion is broader than the strict scan it stands in for.
 fn push_lexical_ladder(
     clauses: &mut Vec<CandidateClause>,
-    seen: &mut BTreeSet<(CandidateChannel, String)>,
+    seen: &mut BTreeSet<(TemporalCandidateChannelV1, String)>,
     tokens: &[&str],
 ) {
     let lexical = normalize_lexical_tokens(tokens);
@@ -195,18 +179,28 @@ fn push_lexical_ladder(
         return;
     }
     let value = lexical.tokens.join(" ");
-    push_clause(clauses, seen, CandidateChannel::Lexical, value.clone());
+    push_clause(
+        clauses,
+        seen,
+        TemporalCandidateChannelV1::Lexical,
+        value.clone(),
+    );
     if !lexical.has_boolean_operator
         && (2..=LEXICAL_RELAXED_MAX_TERMS).contains(&lexical.tokens.len())
     {
-        push_clause(clauses, seen, CandidateChannel::LexicalRelaxed, value);
+        push_clause(
+            clauses,
+            seen,
+            TemporalCandidateChannelV1::LexicalRelaxed,
+            value,
+        );
     }
 }
 
 fn push_clause(
     clauses: &mut Vec<CandidateClause>,
-    seen: &mut BTreeSet<(CandidateChannel, String)>,
-    channel: CandidateChannel,
+    seen: &mut BTreeSet<(TemporalCandidateChannelV1, String)>,
+    channel: TemporalCandidateChannelV1,
     value: String,
 ) {
     if value.is_empty() || !seen.insert((channel, value.clone())) {
@@ -214,12 +208,12 @@ fn push_clause(
     }
     let exact = matches!(
         channel,
-        CandidateChannel::ExactMessage
-            | CandidateChannel::Phrase
-            | CandidateChannel::Entity
-            | CandidateChannel::Time
-            | CandidateChannel::Span
-            | CandidateChannel::Burst
+        TemporalCandidateChannelV1::ExactMessage
+            | TemporalCandidateChannelV1::Phrase
+            | TemporalCandidateChannelV1::Entity
+            | TemporalCandidateChannelV1::Time
+            | TemporalCandidateChannelV1::Span
+            | TemporalCandidateChannelV1::Burst
     );
     clauses.push(CandidateClause {
         channel,
@@ -404,14 +398,17 @@ mod tests {
             r#""fatal: path/to/file.rs:42" panic!("boom") E0425 日本語 🚨 foo::bar"#,
         );
 
-        assert!(plan.contains(CandidateChannel::Phrase, "fatal: path/to/file.rs:42"));
-        assert!(plan.contains(CandidateChannel::Entity, "panic!(\"boom\")"));
-        assert!(plan.contains(CandidateChannel::Entity, "E0425"));
         assert!(plan.contains(
-            CandidateChannel::Lexical,
+            TemporalCandidateChannelV1::Phrase,
+            "fatal: path/to/file.rs:42"
+        ));
+        assert!(plan.contains(TemporalCandidateChannelV1::Entity, "panic!(\"boom\")"));
+        assert!(plan.contains(TemporalCandidateChannelV1::Entity, "E0425"));
+        assert!(plan.contains(
+            TemporalCandidateChannelV1::Lexical,
             r#"panic!("boom") E0425 日本語 🚨 foo::bar"#
         ));
-        assert!(plan.contains(CandidateChannel::Entity, "foo::bar"));
+        assert!(plan.contains(TemporalCandidateChannelV1::Entity, "foo::bar"));
         assert!(!plan.has_semantic_channel());
     }
 
@@ -420,16 +417,19 @@ mod tests {
         let query = "cargo test --lib query::temporal::* 2026-07-18";
         let plan = plan_candidates(query);
 
-        assert!(plan.contains(CandidateChannel::ExactMessage, query));
-        assert!(plan.contains(CandidateChannel::Entity, query));
-        assert!(plan.contains(CandidateChannel::Time, "2026-07-18"));
-        assert!(plan.contains(CandidateChannel::Summary, query));
+        assert!(plan.contains(TemporalCandidateChannelV1::ExactMessage, query));
+        assert!(plan.contains(TemporalCandidateChannelV1::Entity, query));
+        assert!(plan.contains(TemporalCandidateChannelV1::Time, "2026-07-18"));
+        assert!(plan.contains(TemporalCandidateChannelV1::Summary, query));
     }
 
     #[test]
     fn empty_queries_produce_no_candidates() {
         assert!(plan_candidates(" \t\n").clauses().is_empty());
-        assert!(plan_candidates(" \tworkflow\n").contains(CandidateChannel::Lexical, "workflow"));
+        assert!(
+            plan_candidates(" \tworkflow\n")
+                .contains(TemporalCandidateChannelV1::Lexical, "workflow")
+        );
     }
 
     #[test]
@@ -438,7 +438,7 @@ mod tests {
         let lexical = plan
             .clauses()
             .iter()
-            .filter(|clause| clause.channel == CandidateChannel::Lexical)
+            .filter(|clause| clause.channel == TemporalCandidateChannelV1::Lexical)
             .collect::<Vec<_>>();
 
         assert_eq!(lexical.len(), 1);
@@ -450,11 +450,11 @@ mod tests {
         let plan = plan_candidates("workflow correction repeated failure");
 
         assert!(plan.contains(
-            CandidateChannel::Lexical,
+            TemporalCandidateChannelV1::Lexical,
             "workflow correction repeated failure"
         ));
         assert!(plan.contains(
-            CandidateChannel::LexicalRelaxed,
+            TemporalCandidateChannelV1::LexicalRelaxed,
             "workflow correction repeated failure"
         ));
     }
@@ -467,7 +467,7 @@ mod tests {
                 !plan
                     .clauses()
                     .iter()
-                    .any(|clause| clause.channel == CandidateChannel::LexicalRelaxed),
+                    .any(|clause| clause.channel == TemporalCandidateChannelV1::LexicalRelaxed),
                 "{query} planned a relaxation tier"
             );
         }
@@ -480,41 +480,44 @@ mod tests {
             !plan_candidates(&wide)
                 .clauses()
                 .iter()
-                .any(|clause| clause.channel == CandidateChannel::LexicalRelaxed)
+                .any(|clause| clause.channel == TemporalCandidateChannelV1::LexicalRelaxed)
         );
     }
 
     #[test]
     fn typed_boolean_operators_survive_into_the_lexical_clause() {
         assert!(
-            plan_candidates("alpha OR beta").contains(CandidateChannel::Lexical, "alpha OR beta")
+            plan_candidates("alpha OR beta")
+                .contains(TemporalCandidateChannelV1::Lexical, "alpha OR beta")
         );
         assert!(
-            plan_candidates("alpha and beta").contains(CandidateChannel::Lexical, "alpha beta"),
+            plan_candidates("alpha and beta")
+                .contains(TemporalCandidateChannelV1::Lexical, "alpha beta"),
             "lowercase and is a term-position word, not an operator"
         );
         // Operator positions no expression can use are dropped, never emitted
         // into a clause the store would fail to parse.
-        assert!(plan_candidates("OR alpha").contains(CandidateChannel::Lexical, "alpha"));
-        assert!(plan_candidates("alpha OR").contains(CandidateChannel::Lexical, "alpha"));
+        assert!(plan_candidates("OR alpha").contains(TemporalCandidateChannelV1::Lexical, "alpha"));
+        assert!(plan_candidates("alpha OR").contains(TemporalCandidateChannelV1::Lexical, "alpha"));
         assert!(
             plan_candidates("alpha OR AND beta")
-                .contains(CandidateChannel::Lexical, "alpha OR beta")
+                .contains(TemporalCandidateChannelV1::Lexical, "alpha OR beta")
         );
         assert!(
-            plan_candidates("alpha NEAR beta").contains(CandidateChannel::Lexical, "alpha beta")
+            plan_candidates("alpha NEAR beta")
+                .contains(TemporalCandidateChannelV1::Lexical, "alpha beta")
         );
     }
 
     #[test]
     fn split_quoted_parses_escaped_quotes_and_escaped_backslashes() {
         let plan = plan_candidates(r#""say \"hello\" world" trailing"#);
-        assert!(plan.contains(CandidateChannel::Phrase, r#"say "hello" world"#));
-        assert!(plan.contains(CandidateChannel::Lexical, "trailing"));
+        assert!(plan.contains(TemporalCandidateChannelV1::Phrase, r#"say "hello" world"#));
+        assert!(plan.contains(TemporalCandidateChannelV1::Lexical, "trailing"));
 
         let plan = plan_candidates(r#""path\\to\\file" kept"#);
-        assert!(plan.contains(CandidateChannel::Phrase, r"path\to\file"));
-        assert!(plan.contains(CandidateChannel::Lexical, "kept"));
+        assert!(plan.contains(TemporalCandidateChannelV1::Phrase, r"path\to\file"));
+        assert!(plan.contains(TemporalCandidateChannelV1::Lexical, "kept"));
     }
 
     #[test]
@@ -522,19 +525,17 @@ mod tests {
         let query = r#"cargo check path/to/weird,file.rs; E0425 don't panic!("x") 日本語 🚨"#;
         let plan = plan_candidates(query);
 
-        assert!(plan.contains(CandidateChannel::ExactMessage, query));
-        assert!(
-            plan.clauses()
-                .iter()
-                .any(|clause| clause.channel == CandidateChannel::ExactMessage && clause.exact)
-        );
-        assert!(plan.contains(CandidateChannel::Entity, query));
-        assert!(plan.contains(CandidateChannel::Entity, "path/to/weird,file.rs;"));
-        assert!(plan.contains(CandidateChannel::Entity, "E0425"));
-        assert!(plan.contains(CandidateChannel::Lexical, query));
-        assert!(plan.contains(CandidateChannel::Entity, "panic!(\"x\")"));
+        assert!(plan.contains(TemporalCandidateChannelV1::ExactMessage, query));
+        assert!(plan.clauses().iter().any(|clause| clause.channel
+            == TemporalCandidateChannelV1::ExactMessage
+            && clause.exact));
+        assert!(plan.contains(TemporalCandidateChannelV1::Entity, query));
+        assert!(plan.contains(TemporalCandidateChannelV1::Entity, "path/to/weird,file.rs;"));
+        assert!(plan.contains(TemporalCandidateChannelV1::Entity, "E0425"));
+        assert!(plan.contains(TemporalCandidateChannelV1::Lexical, query));
+        assert!(plan.contains(TemporalCandidateChannelV1::Entity, "panic!(\"x\")"));
         assert!(!plan.clauses().iter().any(|clause| clause.channel
-            == CandidateChannel::ExactMessage
+            == TemporalCandidateChannelV1::ExactMessage
             && clause.value != query));
     }
 
@@ -545,19 +546,22 @@ mod tests {
             !plan
                 .clauses()
                 .iter()
-                .any(|clause| clause.channel == CandidateChannel::Phrase)
+                .any(|clause| clause.channel == TemporalCandidateChannelV1::Phrase)
         );
-        assert!(plan.contains(CandidateChannel::Lexical, r#"prefix"not-a-phrase suffix"#));
+        assert!(plan.contains(
+            TemporalCandidateChannelV1::Lexical,
+            r#"prefix"not-a-phrase suffix"#
+        ));
 
         let plan = plan_candidates(r#""unterminated phrase value"#);
         assert!(
             !plan
                 .clauses()
                 .iter()
-                .any(|clause| clause.channel == CandidateChannel::Phrase)
+                .any(|clause| clause.channel == TemporalCandidateChannelV1::Phrase)
         );
         assert!(plan.contains(
-            CandidateChannel::ExactMessage,
+            TemporalCandidateChannelV1::ExactMessage,
             r#""unterminated phrase value"#
         ));
     }

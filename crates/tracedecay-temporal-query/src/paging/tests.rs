@@ -6,11 +6,11 @@ use std::time::Instant;
 
 use tracedecay_domain::{
     RetrievalAnchorId, RetrievalGrainV1, SessionId, SessionSourceCoverageStateV1,
-    SignedCursorKeyRefV1, TemporalModeV1,
+    SignedCursorKeyRefV1, TemporalCandidateChannelV1, TemporalModeV1,
 };
 
 use super::*;
-use crate::candidates::{CandidateChannel, CandidatePlan};
+use crate::candidates::CandidatePlan;
 use crate::cursor::{CursorKeyError, InMemoryCursorAuthenticator, MAX_CURSOR_SECRET_BYTES};
 use crate::execution::{
     BindingDigest, ExecutionControl, ExecutionLimitTighteningError, ExecutionLimits,
@@ -382,7 +382,7 @@ fn candidate(stable_id: impl Into<String>) -> RankingCandidate {
         stable_id: stable_id.into(),
         anchor_id: anchor("anchor-1"),
         retriever_record_id: "record-1".to_string(),
-        channel: CandidateChannel::Phrase,
+        channel: TemporalCandidateChannelV1::Phrase,
         raw_score: 10,
         knowledge_at_micros: 7,
         logical_message: Some("logical-1".to_string()),

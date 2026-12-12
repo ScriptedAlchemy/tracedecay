@@ -1,4 +1,4 @@
-use tracedecay_domain::TemporalModeV1;
+use tracedecay_domain::{TemporalCandidateChannelV1, TemporalModeV1};
 use tracedecay_runtime_core::db::engine::Value as SqlValue;
 
 use tracedecay_temporal_query::execution::TemporalPortError;
@@ -79,12 +79,8 @@ pub(super) fn build_record_query_with_relations(
         params.push(SqlValue::Text(session_id.to_string()));
         params.push(SqlValue::Text(candidate.anchor_id.to_string()));
         params.push(match candidate.channel {
-            tracedecay_temporal_query::candidates::CandidateChannel::Span => {
-                SqlValue::Text("span".to_string())
-            }
-            tracedecay_temporal_query::candidates::CandidateChannel::Burst => {
-                SqlValue::Text("burst".to_string())
-            }
+            TemporalCandidateChannelV1::Span => SqlValue::Text("span".to_string()),
+            TemporalCandidateChannelV1::Burst => SqlValue::Text("burst".to_string()),
             _ => SqlValue::Null,
         });
         params.push(SqlValue::Text(candidate.retriever_record_id.clone()));
