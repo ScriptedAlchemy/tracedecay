@@ -234,20 +234,7 @@ impl RegisteredSchemaConvergenceMaintenance {
             .or_insert(RegisteredSchemaConvergenceStatus::Pending);
     }
 
-    pub(super) fn schedule(
-        &self,
-        database: RegisteredGlobalDbLeaseV1,
-        convergence: Option<RegisteredSchemaConvergence>,
-        cancellation: CancellationToken,
-        reset_required_stores: Arc<ResetRequiredStores>,
-    ) {
-        let Some(convergence) = convergence else {
-            return;
-        };
-        self.schedule_target(database, convergence, cancellation, reset_required_stores);
-    }
-
-    fn schedule_target(
+    fn schedule(
         &self,
         database: RegisteredGlobalDbLeaseV1,
         convergence: RegisteredSchemaConvergence,
@@ -270,12 +257,9 @@ impl RegisteredSchemaConvergenceMaintenance {
         {
             let mut statuses = lock_registered_schema_convergence_statuses(&self.statuses);
             match statuses.get(&shard_id) {
-                // An attempt holds its store's owner open, so a store mounted
-                // again over a failed upgrade has a new owner. The old worker
-                // can only find its own owner gone; this owner needs its own.
-                Some(RegisteredSchemaConvergenceStatus::Degraded { .. }) => {}
+                // Remounting a degraded store gives the new owner a fresh attempt.
+                Some(RegisteredSchemaConvergenceStatus::Degraded { .. }) | None => {}
                 Some(_) => return,
-                None => {}
             }
             metadata.insert(
                 shard_id.clone(),
@@ -304,10 +288,8 @@ impl RegisteredSchemaConvergenceMaintenance {
         let task_shard_id = shard_id.clone();
         // Erase the worker state machine before instrumentation retains it.
         let work: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(async move {
-            #[cfg(any(test, feature = "test-helpers"))]
-            let mut first_attempt_gate = gate.clone();
             foreground_project_opens.wait_until_settled().await;
-            let permit = match Arc::clone(&concurrency).acquire_owned().await {
+            let permit = match concurrency.acquire_owned().await {
                 Ok(permit) => permit,
                 Err(error) => {
                     lock_registered_schema_convergence_statuses(&statuses).insert(
@@ -328,7 +310,7 @@ impl RegisteredSchemaConvergenceMaintenance {
             #[cfg(any(test, feature = "test-helpers"))]
             execution_count.fetch_add(1, Ordering::Relaxed);
             #[cfg(any(test, feature = "test-helpers"))]
-            if let Some(gate) = first_attempt_gate.take() {
+            if let Some(gate) = gate {
                 gate.block().await;
             }
             let convergence_pass: Pin<Box<dyn Future<Output = Result<()>> + Send + '_>> =
@@ -386,8 +368,7 @@ impl RegisteredSchemaConvergenceMaintenance {
                 }
             };
             drop(database);
-            lock_registered_schema_convergence_statuses(&statuses)
-                .insert(task_shard_id.clone(), status);
+            lock_registered_schema_convergence_statuses(&statuses).insert(task_shard_id, status);
         });
         match NativeTask::spawn(tracing::Instrument::instrument(
             work,
@@ -480,12 +461,9 @@ impl RegisteredSchemaConvergenceMaintenance {
             return;
         };
         match issuer.issue_lease() {
-            Ok(database) => self.schedule(
-                database,
-                Some(convergence),
-                cancellation,
-                reset_required_stores,
-            ),
+            Ok(database) => {
+                self.schedule(database, convergence, cancellation, reset_required_stores)
+            }
             Err(error) => {
                 self.metadata
                     .lock()
@@ -818,7 +796,7 @@ impl DaemonSessionRuntimeRegistryV1 {
                 > = Box::pin(RegisteredGlobalDbOwnerV1::admit_and_attach(database));
                 (admitted.await?, None)
             };
-            if convergence.is_some() {
+            if let Some(convergence) = convergence {
                 let lease = database.issue_lease().map_err(|error| {
                     session_registry_error(
                         "issue registered schema convergence client",

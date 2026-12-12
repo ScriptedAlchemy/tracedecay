@@ -250,7 +250,7 @@ impl DaemonSessionRuntimeRegistryV1 {
         self.rebind_project_session_sync(project_id, &lease).await?;
         drop(lease);
         self.remote_replay_transaction
-            .register_target(project_id.clone(), &issuer, binding, locator, path)
+            .register_target(project_id.clone(), issuer.clone(), binding, locator, path)
             .map_err(|error| session_registry_error("restore project replay target", error))?;
         replacement.restore_old_ready()?;
         self.registered_schema_convergence.resume_interrupted(
@@ -289,7 +289,7 @@ impl DaemonSessionRuntimeRegistryV1 {
         let binding = retirement.database()?.registered_binding().clone();
         let locator = retirement.database()?.registered_verified_locator().clone();
         self.remote_replay_transaction
-            .register_target(project_id.clone(), &issuer, binding, locator, path)
+            .register_target(project_id.clone(), issuer, binding, locator, path)
             .map_err(|error| session_registry_error("restore project replay target", error))?;
         retirement.restore_ready()
     }
