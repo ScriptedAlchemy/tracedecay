@@ -1058,12 +1058,13 @@ fn cancellable_artifact_apply_stops_rehash_before_quarantine_and_retries() {
     assert_eq!(plan.collectable_text_artifacts.len(), 1);
 
     let checks = std::sync::atomic::AtomicUsize::new(0);
-    let error = execute_code_generation_retention_cancellable(
+    let error = execute_code_generation_retention_with_admission(
         store.path(),
         plan.clone(),
         CodeGenerationRetentionModeV1::Apply,
         UtcMicros(15),
         None,
+        StoreLockAdmissionV1::TryOnce,
         &|| checks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 6,
     )
     .expect_err("cancellation must interrupt the under-lock artifact rehash");
@@ -1622,6 +1623,81 @@ fn receipt_count(store: &Path, directory: &str) -> usize {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
         Err(error) => panic!("list receipts: {error}"),
     }
+}
+
+fn store_file_snapshot(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    fn collect(directory: &Path, root: &Path, files: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        for entry in std::fs::read_dir(directory).expect("read store directory") {
+            let entry = entry.expect("read store entry");
+            let path = entry.path();
+            let file_type = entry.file_type().expect("read entry type");
+            if file_type.is_dir() {
+                collect(&path, root, files);
+            } else if file_type.is_file() {
+                let relative = path.strip_prefix(root).expect("store-relative path");
+                files.insert(
+                    relative.to_path_buf(),
+                    std::fs::read(&path).expect("read store file"),
+                );
+            }
+        }
+    }
+
+    let mut files = BTreeMap::new();
+    collect(root, root, &mut files);
+    files
+}
+
+#[test]
+fn dry_run_refuses_pending_generation_journal_without_mutating_store() {
+    let (store, _generations) = fixture_store(5);
+    let original = index_every_fixture_generation(&store, &generations);
+    let plan = prepare_next_code_generation_retention_cancellable(
+        store.path(),
+        &BTreeSet::new(),
+        &|| false,
+        None,
+    )
+    .expect("plan retention batch");
+    let collected = plan.collectable_generations.clone();
+    let receipt =
+        build_receipt(&plan, collected.clone(), UtcMicros(40)).expect("build retention receipt");
+    let transaction = CodeGenerationRetentionTransactionV1 {
+        schema: TRANSACTION_SCHEMA.to_owned(),
+        active_pointer: Some(original.clone()),
+        receipt,
+    };
+    journal::persist_journal(store.path(), &GENERATION_TRANSACTION_JOURNAL, &transaction)
+        .expect("journal the pending batch");
+    let mut partial = transaction.clone();
+    partial.receipt.deleted_generations.truncate(2);
+    stage_collectable_generations(store.path(), &partial).expect("stage a partial batch");
+    let before = store_file_snapshot(store.path());
+
+    let error = run_code_generation_retention(
+        store.path(),
+        &BTreeSet::new(),
+        CodeGenerationRetentionModeV1::DryRun,
+        UtcMicros(41),
+        None,
+    )
+    .expect_err("dry run must refuse a pending recovery journal");
+    assert!(matches!(
+        error,
+        CodeGenerationRetentionErrorV1::UnsafeState(message)
+            if message.contains("recovery is pending")
+    ));
+
+    assert_eq!(
+        store_file_snapshot(store.path()),
+        before,
+        "DryRun refusal must preserve the journal, pointer, staged rows, and every file"
+    );
+    assert_eq!(
+        receipt_count(store.path(), RECEIPTS_DIRECTORY),
+        0,
+        "dry run must not publish a receipt"
+    );
 }
 
 /// A generation receipt is read by pending-journal recovery and by the queued
@@ -4226,12 +4302,13 @@ fn abandoned_preparations_are_collected_only_after_shared_project_publication_le
         plan_code_generation_retention(&scope, &BTreeSet::new()).expect("orphan-only census");
     assert!(plan.has_collectable_work());
     assert!(plan.collectable_generations.is_empty());
-    let result = execute_code_generation_retention_cancellable(
+    let result = execute_code_generation_retention_with_admission(
         &scope,
         plan,
         CodeGenerationRetentionModeV1::Apply,
         UtcMicros(1),
         None,
+        StoreLockAdmissionV1::TryOnce,
         &|| false,
     );
     assert!(matches!(
@@ -4243,12 +4320,13 @@ fn abandoned_preparations_are_collected_only_after_shared_project_publication_le
     let plan =
         plan_code_generation_retention(&scope, &BTreeSet::new()).expect("protected orphan census");
     let prior_parks = locking::store_lock_park_count();
-    let result = execute_code_generation_retention_cancellable(
+    let result = execute_code_generation_retention_with_admission(
         &scope,
         plan,
         CodeGenerationRetentionModeV1::Apply,
         UtcMicros(1),
         None,
+        StoreLockAdmissionV1::TryOnce,
         &|| locking::store_lock_park_count() > prior_parks,
     );
     assert!(matches!(
