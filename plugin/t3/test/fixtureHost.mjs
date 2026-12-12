@@ -48,7 +48,7 @@ export function serverImports() {
   return { load, require };
 }
 
-export async function fixtureHost(t, projectId, packaged) {
+export async function fixtureHost(t, projectId, packaged, retainedRoot) {
   const { load, require } = serverImports();
   const platform = name => import(pathToFileURL(require.resolve('@effect/platform-node/' + name)));
   const NodeServices = await platform('NodeServices');
@@ -70,8 +70,9 @@ export async function fixtureHost(t, projectId, packaged) {
   const Evidence = await load('plugins/FeatureEvidenceHost');
   const { PullRequestService } = await load('pullRequest/PullRequestService');
   const Storage = await load('plugins/FeatureProjectStorageStore');
-  const root = await mkdtemp(join(tmpdir(), 'tracedecay-host-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  // A distribution test can own this directory across separate host processes.
+  const root = retainedRoot ?? await mkdtemp(join(tmpdir(), 'tracedecay-host-'));
+  if (!retainedRoot) t.after(() => rm(root, { recursive: true, force: true }));
   const workspaceRoot = join(root, 'repo');
   await mkdir(join(workspaceRoot, 'src'), { recursive: true });
   const resources = packaged?.projectWorkers[0].resources ?? JSON.parse(await readFile(join(dist, 'resources.json'), 'utf8'));
