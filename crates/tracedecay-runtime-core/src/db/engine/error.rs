@@ -235,6 +235,8 @@ const SQLITE_CANTOPEN: i32 = 14;
 
 #[cfg(test)]
 mod tests {
+    use tracedecay_domain::errors::TraceDecayError;
+
     use super::Error;
 
     fn sqlite(extended_code: i32) -> Error {

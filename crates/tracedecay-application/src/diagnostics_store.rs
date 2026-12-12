@@ -1263,7 +1263,8 @@ mod tests {
             TestDatabaseRuntimeMode::Existing,
         )
         .await
-        .expect_err("canonical runtime refuses a non-SQLite file");
+        .err()
+        .expect("canonical runtime refuses a non-SQLite file");
         let corruption_message = corruption.to_string().to_lowercase();
         assert!(
             corruption.is_store_reset_required()
