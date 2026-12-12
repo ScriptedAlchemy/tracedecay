@@ -2731,10 +2731,6 @@ pub struct DaemonSessionRuntimeRegistryV1 {
     /// session maintenance (background historical schema convergence) for the
     /// shards it attaches. Short-lived CLI/hook processes stay `false`.
     long_lived_session_maintenance: bool,
-    /// Test-only hold applied immediately after each session relation-graph
-    /// open task publishes its settled state.
-    #[cfg(any(test, feature = "test-helpers"))]
-    session_graph_publication_gate: StdMutex<Option<Arc<SessionGraphPublicationTestGateState>>>,
     /// Test-only hold after memory graph settlement, before session binding.
     #[cfg(any(test, feature = "test-helpers"))]
     memory_graph_binding_gate: StdMutex<Option<Arc<SessionGraphPublicationTestGateState>>>,
@@ -2778,8 +2774,6 @@ const _: fn(&DaemonSessionRuntimeRegistryV1) = |value| {
         remote_recovery_project_lifecycle,
         long_lived_session_maintenance,
         #[cfg(any(test, feature = "test-helpers"))]
-        session_graph_publication_gate,
-        #[cfg(any(test, feature = "test-helpers"))]
         memory_graph_binding_gate,
     } = value;
     assert_send_sync(identity);
@@ -2810,8 +2804,6 @@ const _: fn(&DaemonSessionRuntimeRegistryV1) = |value| {
     assert_send_sync(session_sync_service);
     assert_send_sync(remote_recovery_project_lifecycle);
     assert_send_sync(long_lived_session_maintenance);
-    #[cfg(any(test, feature = "test-helpers"))]
-    assert_send_sync(session_graph_publication_gate);
     #[cfg(any(test, feature = "test-helpers"))]
     assert_send_sync(memory_graph_binding_gate);
 };

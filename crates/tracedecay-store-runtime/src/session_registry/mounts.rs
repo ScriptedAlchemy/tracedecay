@@ -43,14 +43,9 @@ use tracedecay_domain::errors::TraceDecayError;
 use tracedecay_global_db::register_registered_schema_installer;
 use tracedecay_global_db::schema_contract::registered_schema_admission_digest;
 
-/// Test-only hold installed immediately after the background session
-/// relation-graph open task publishes its settled state.
-///
-/// It exists so a fixture can pin that task in the exact window that used to
-/// leak a counted client lease past settlement: with the task parked here, any
-/// lease the task still owns is deterministically visible to a retirement
-/// reservation instead of depending on how quickly the task future happens to
-/// be dropped on another worker thread.
+/// Test-only hold installed immediately after the background memory-graph
+/// open task publishes its settled state and before it binds the project
+/// sessions authority.
 #[cfg(any(test, feature = "test-helpers"))]
 pub(super) struct SessionGraphPublicationTestGateState {
     blocked: AtomicBool,
@@ -66,13 +61,13 @@ impl SessionGraphPublicationTestGateState {
         self.release
             .acquire()
             .await
-            .expect("session graph settle test gate remains open")
+            .expect("memory graph binding test gate remains open")
             .forget();
     }
 }
 
 /// Handle returned by
-/// [`DaemonSessionRuntimeRegistryV1::block_session_graph_publication_for_test`].
+/// [`DaemonSessionRuntimeRegistryV1::block_memory_graph_binding_for_test`].
 #[cfg(any(test, feature = "test-helpers"))]
 pub struct SessionGraphPublicationTestGate {
     state: Arc<SessionGraphPublicationTestGateState>,
@@ -266,8 +261,6 @@ impl DaemonSessionRuntimeRegistryV1 {
             remote_recovery_project_lifecycle: Arc::new(std::sync::OnceLock::new()),
             long_lived_session_maintenance,
             #[cfg(any(test, feature = "test-helpers"))]
-            session_graph_publication_gate: std::sync::Mutex::new(None),
-            #[cfg(any(test, feature = "test-helpers"))]
             memory_graph_binding_gate: std::sync::Mutex::new(None),
         };
         let mounted_nodes: Pin<Box<dyn Future<Output = Result<()>> + Send + '_>> =
@@ -460,24 +453,6 @@ impl DaemonSessionRuntimeRegistryV1 {
 }
 
 impl DaemonSessionRuntimeRegistryV1 {
-    /// Holds every subsequently mounted session owner's relation-graph open
-    /// task immediately after its settled state becomes observable. Fixtures
-    /// use it to exercise the state fast path while the publishing task is
-    /// still parked.
-    #[cfg(any(test, feature = "test-helpers"))]
-    pub fn block_session_graph_publication_for_test(&self) -> SessionGraphPublicationTestGate {
-        let state = Arc::new(SessionGraphPublicationTestGateState {
-            blocked: AtomicBool::new(false),
-            blocked_notify: tokio::sync::Notify::new(),
-            release: tokio::sync::Semaphore::new(0),
-        });
-        *self
-            .session_graph_publication_gate
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::clone(&state));
-        SessionGraphPublicationTestGate { state }
-    }
-
     /// Hold the memory opener after it publishes settlement and before
     /// its asynchronous attempt to bind to the project sessions authority.
     #[cfg(any(test, feature = "test-helpers"))]
@@ -524,12 +499,6 @@ impl DaemonSessionRuntimeRegistryV1 {
         let graph_settled = Arc::new(tokio::sync::Notify::new());
         let task_graph_settled = Arc::clone(&graph_settled);
         let task_published_lease = published_lease.clone();
-        #[cfg(any(test, feature = "test-helpers"))]
-        let task_publication_gate = self
-            .session_graph_publication_gate
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
         let registry = self.registry.clone();
         let graph_registry = self.graph_registry.clone();
         let graph_lifecycle_cancelled = Arc::clone(&self.graph_lifecycle_cancelled);
@@ -581,10 +550,6 @@ impl DaemonSessionRuntimeRegistryV1 {
                 *task_relation_graph
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = state;
-                #[cfg(any(test, feature = "test-helpers"))]
-                if let Some(gate) = task_publication_gate {
-                    gate.block().await;
-                }
                 task_graph_settled.notify_waiters();
             },
         );

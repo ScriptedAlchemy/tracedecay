@@ -419,12 +419,6 @@ impl RegisteredSchemaConvergenceMaintenance {
             let mut first_attempt_gate = gate.clone();
             loop {
                 if first_target.is_none() {
-                    #[cfg(any(test, feature = "test-helpers"))]
-                    let delay = match &gate {
-                        Some(gate) => gate.pace_retry().await,
-                        None => WORKFLOW_RECOVERY_RETRY_DELAY,
-                    };
-                    #[cfg(not(any(test, feature = "test-helpers")))]
                     let delay = WORKFLOW_RECOVERY_RETRY_DELAY;
                     // Retirement and shutdown abort this wait with the task.
                     if let Err(error) = native_runtime::sleep_until(Instant::now() + delay).await {
@@ -721,7 +715,6 @@ impl RegisteredSchemaConvergenceMaintenance {
             started: AtomicBool::new(false),
             started_notify: Notify::new(),
             release: Semaphore::new(0),
-            retry_timer: StdMutex::new(None),
         });
         *self
             .gate
@@ -750,7 +743,6 @@ pub(super) struct RegisteredSchemaConvergenceTestGateState {
     started: AtomicBool,
     started_notify: Notify,
     release: Semaphore,
-    retry_timer: StdMutex<Option<Duration>>,
 }
 
 #[cfg(any(test, feature = "test-helpers"))]
@@ -763,20 +755,6 @@ impl RegisteredSchemaConvergenceTestGateState {
             .await
             .expect("registered schema convergence test gate remains open")
             .forget();
-    }
-
-    /// The first attempt parks at the gate. A retry parks here instead, with
-    /// its failure still on display, unless the test put retries on a timer.
-    async fn pace_retry(&self) -> Duration {
-        let timer = *self
-            .retry_timer
-            .lock()
-            .expect("registered schema convergence retry timer lock remains healthy");
-        if let Some(delay) = timer {
-            return delay;
-        }
-        self.block().await;
-        Duration::ZERO
     }
 }
 
@@ -799,15 +777,6 @@ impl RegisteredSchemaConvergenceTestGate {
 
     pub fn release(&self) {
         self.state.release.add_permits(1);
-    }
-
-    /// Retries wait out `delay` as production does, instead of `release`.
-    pub fn retry_on_timer(&self, delay: Duration) {
-        *self
-            .state
-            .retry_timer
-            .lock()
-            .expect("registered schema convergence retry timer lock remains healthy") = Some(delay);
     }
 }
 
@@ -1066,13 +1035,6 @@ impl DaemonSessionRuntimeRegistryV1 {
         &self,
     ) -> RegisteredSchemaConvergenceTestGate {
         self.registered_schema_convergence.install_gate()
-    }
-
-    /// Closes the session-graph open task's admission, so every store mounted
-    /// after this settles detached, the state a failed graph open leaves behind.
-    #[cfg(any(test, feature = "test-helpers"))]
-    pub fn detach_session_graphs_for_test(&self) {
-        self.retained_hook_tasks.begin_shutdown();
     }
 
     #[cfg(any(test, feature = "test-helpers"))]
