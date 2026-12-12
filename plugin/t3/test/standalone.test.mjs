@@ -145,6 +145,46 @@ test('the native reader switches only between worktrees of the same repository',
   assert.deepEqual(returned.callers.map(row => row.name), ['caller']);
 });
 
+test('linked worktrees share decisions without claiming each other’s files, even after removal', options, async t => {
+  const root = await repository(t);
+  const git = (...args) => execFileSync('git', args, { cwd: root,
+    env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
+  git('add', 'lib.rs');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture');
+  const directory = await mkdtemp(join(tmpdir(), 'tracedecay-shared-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const linked = join(directory, 'linked checkout');
+  git('worktree', 'add', '-q', '-b', 'topic', linked);
+  const query = { root, path: 'lib.rs', history: join(directory, 'decisions.sqlite') };
+  const first = await standalone({ ...query, note: 'Main decision' });
+  const second = await standalone({ ...query, root: linked, note: 'Topic decision' });
+  assert.equal(second.projectRevision, 2);
+  assert.equal(second.analysis.digest, first.analysis.digest);
+  assert.notEqual(second.analysis.worktree, first.analysis.worktree);
+  assert.deepEqual(second.decisions[1], { ...first.decisions[0], source: 'other-worktree' });
+  const db = new DatabaseSync(query.history);
+  try {
+    // The earlier standalone writer used each checkout as a separate project starting at 1.
+    const { source, ...old } = second.decisions[0];
+    const prior = JSON.stringify({ ...old, revision: 1, note: 'Previously independent' });
+    db.prepare('INSERT INTO tracedecay_decisions VALUES (?,1,?,?)').run(old.worktree, query.path, prior);
+    await assert.rejects(standalone({ ...query, root: linked, note: 'Do not overwrite' }),
+      { _tag: 'FeatureProjectStorageError', reason: 'incompatible' });
+    assert.equal(db.prepare('SELECT record FROM tracedecay_decisions WHERE project=?').get(old.worktree).record, prior);
+  } finally {
+    db.close();
+  }
+  git('worktree', 'remove', linked);
+  git('branch', '-d', 'topic');
+  const reopened = await standalone(query);
+  assert.deepEqual(reopened.decisions, [
+    { ...second.decisions[0], source: 'other-worktree' }, first.decisions[0],
+  ]);
+  assert.equal(reopened.projectRevision, 2);
+  const unrelated = await standalone({ ...query, root: await repository(t) });
+  assert.deepEqual(unrelated.decisions, []);
+});
+
 test('an edit to a caller during indexing invalidates the impact snapshot', async t => {
   const root = await repository(t);
   await writeFile(join(root, 'use.rs'), 'pub fn caller() { target(); }');

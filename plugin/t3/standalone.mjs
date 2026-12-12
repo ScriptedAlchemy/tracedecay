@@ -1,9 +1,10 @@
 #!/usr/bin/env node
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { parseArgs } from 'node:util';
+import { parseArgs, promisify } from 'node:util';
 import { FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
@@ -14,11 +15,31 @@ import { Analysis, CodeAnalysis, Decision, DecisionHistory, inspect, readImpact,
 const parseDecision = Schema.decodeUnknownSync(Decision);
 const decodeRecord = Schema.decodeUnknownEffect(Schema.fromJsonString(Decision));
 
+const execute = promisify(execFile);
+const identity = root => createHash('sha256').update(root).digest('hex');
+
+// Git lists the main checkout first, including when called from a detached worktree.
+// Keep the main checkout's existing project key and the reader's exact source identity.
+async function projectRoot(workspaceRoot, signal) {
+  const { stdout } = await execute('git', [
+    '--no-optional-locks', '-c', 'core.fsmonitor=false', 'worktree', 'list', '--porcelain', '-z',
+  ], {
+    cwd: workspaceRoot, signal, timeout: 5000,
+    env: { SystemRoot: process.env.SystemRoot, GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null' },
+  });
+  const paths = stdout.split('\0').filter(line => line.startsWith('worktree ')).map(line => line.slice(9));
+  if (!paths[0] || !paths.includes(workspaceRoot))
+    throw new FeatureProjectStorageError({ reason: 'invalid-input' });
+  return realpath(paths[0]);
+}
+
 export async function standalone({ root, history, path, symbol, note, signal }) {
   signal?.throwIfAborted();
   const request = Schema.decodeUnknownSync(readImpact.input)({ path, ...(symbol && { symbol }) });
   const workspaceRoot = await realpath(root);
-  const projectId = createHash('sha256').update(workspaceRoot).digest('hex');
+  const primary = history ? await projectRoot(workspaceRoot, signal) : workspaceRoot;
+  const projectId = identity(primary);
   const addon = resolve(import.meta.dirname, '../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node');
   signal?.throwIfAborted();
   const db = new DatabaseSync(history ?? ':memory:');
@@ -27,6 +48,12 @@ export async function standalone({ root, history, path, symbol, note, signal }) 
       project TEXT NOT NULL, revision INTEGER NOT NULL, path TEXT NOT NULL, record TEXT NOT NULL,
       PRIMARY KEY (project, revision)
     ) STRICT`);
+    if (primary !== workspaceRoot && db.prepare(
+      'SELECT 1 FROM tracedecay_decisions WHERE project=? LIMIT 1',
+    ).get(identity(workspaceRoot))) {
+      // An older checkout-local history can have conflicting revisions. Never silently shadow it.
+      throw new FeatureProjectStorageError({ reason: 'incompatible' });
+    }
     // The collection revision and the path's records must come from the same SQLite snapshot.
     const list = db.prepare(`SELECT latest.revision AS projectRevision, recent.revision, recent.record
       FROM (SELECT coalesce(max(revision), 0) AS revision FROM tracedecay_decisions WHERE project=?) latest
@@ -72,8 +99,10 @@ export async function standalone({ root, history, path, symbol, note, signal }) 
       const record = parseDecision({ ...input, revision: result.projectRevision + 1,
         threadId: null, authoredAt: new Date().toISOString() });
       signal?.throwIfAborted();
-      db.prepare('INSERT INTO tracedecay_decisions (project,revision,path,record) VALUES (?,?,?,?)')
-        .run(projectId, record.revision, path, JSON.stringify(record));
+      const saved = db.prepare(`INSERT INTO tracedecay_decisions (project,revision,path,record)
+        SELECT ?,?,?,? WHERE (SELECT coalesce(max(revision), 0) FROM tracedecay_decisions WHERE project=?)=?`)
+        .run(projectId, record.revision, path, JSON.stringify(record), projectId, result.projectRevision);
+      if (!saved.changes) return yield* new FeatureProjectStorageError({ reason: 'conflict' });
       return yield* read;
     });
     return await Effect.runPromise(Effect.scoped(program), { signal });
