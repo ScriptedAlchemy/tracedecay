@@ -9,7 +9,6 @@ use crate::common::{ExtractionState, local_node_id};
 use crate::complexity::ComplexityMetrics;
 use crate::types::{
     ComplexityAnalysisV1, Edge, EdgeKind, Node, NodeKind, UnresolvedRef, Visibility,
-    generate_node_id,
 };
 
 /// Extracts code graph nodes and edges from Batch/CMD source files using tree-sitter.
@@ -44,32 +43,7 @@ impl BatchExtractor {
         let start = Instant::now();
         let mut state = ExtractionState::new(file_path, source);
 
-        let file_node = Node {
-            id: generate_node_id(file_path, &NodeKind::File, file_path, 0),
-            kind: NodeKind::File,
-            name: file_path.to_string(),
-            qualified_name: file_path.to_string(),
-            file_path: file_path.to_string(),
-            start_line: 0,
-            attrs_start_line: 0,
-            end_line: crate::common::file_end_line(source, tree),
-            start_column: 0,
-            end_column: 0,
-            signature: None,
-            docstring: None,
-            visibility: Visibility::Pub,
-            is_async: false,
-            branches: 0,
-            loops: 0,
-            returns: 0,
-            max_nesting: 0,
-            unsafe_blocks: 0,
-            unchecked_calls: 0,
-            assertions: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            updated_at: state.timestamp,
-            parent_id: None,
-        };
+        let file_node = crate::common::file_node(file_path, source, tree, state.timestamp);
         let file_node_id = file_node.id.clone();
         state.nodes.push(file_node);
         state.node_stack.push((file_path.to_string(), file_node_id));

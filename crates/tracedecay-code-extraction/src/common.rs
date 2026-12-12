@@ -411,8 +411,17 @@ mod tests {
 
     use tree_sitter::{Parser, Tree};
 
-    use super::{file_end_line, unparsed_file_end_line};
-    use crate::{LanguageRegistry, ts_provider};
+    use super::{
+        ExtractionState, extract_root_children, file_end_line, file_node, unparsed_file_end_line,
+    };
+    use crate::{
+        LanguageRegistry,
+        parsed_extraction::{
+            ParsedExtractionDisposition, ParsedExtractionResetReason, ParsedExtractionScope,
+        },
+        ts_provider,
+    };
+    use tracedecay_domain::NodeKind;
 
     /// Sources on which a raw newline count and `str::lines` disagree: empty,
     /// terminated, unterminated, blank-only, repeated trailing blank lines,
