@@ -908,8 +908,8 @@ impl ProjectRuntimeOwnerStateV1 {
 
 /// Terminal or abandoned replacement state retains the exact old owners until
 /// a recovery authority can resolve their typed outcome. This deliberately
-/// preserves the paired graph Store target rather than inventing replacement
-/// can restore the old identity.
+/// preserves the paired graph Store target rather than inventing a replacement
+/// that can restore the old identity.
 struct ProjectSessionRecoveryRequiredV1 {
     sessions: Option<ProjectSessionRetirementOwnerV1>,
     candidate_sessions: Option<RegisteredSessionOwnerV1>,
@@ -1871,7 +1871,6 @@ impl ProjectSessionReplacementReservationV1 {
             project_id: self.project_id.clone(),
             memory: self.memory.take(),
             proof: Some(Box::new(proof)),
-            armed: true,
         })
     }
 }
@@ -1910,7 +1909,6 @@ struct ProjectSessionReplacementVacancyV1 {
     project_id: ProjectId,
     memory: Option<MemoryStoreOwnerV1>,
     proof: Option<Box<ProjectSessionClosedRetirementProofV1>>,
-    armed: bool,
 }
 
 impl ProjectSessionReplacementVacancyV1 {
@@ -1955,17 +1953,18 @@ impl ProjectSessionReplacementVacancyV1 {
                 memory: self.memory.take(),
             }),
         );
+        // The live proof is the sole disarm indicator. Taking it after the
+        // successful map commit means Drop must not overwrite Ready.
         self.proof.take();
-        self.armed = false;
         Ok(())
     }
 }
 
 impl Drop for ProjectSessionReplacementVacancyV1 {
     fn drop(&mut self) {
-        if !self.armed {
+        let Some(proof) = self.proof.take() else {
             return;
-        }
+        };
         let mut entries = self
             .owners
             .lock()
@@ -1974,21 +1973,16 @@ impl Drop for ProjectSessionReplacementVacancyV1 {
             entries.get(&self.project_id),
             Some(ProjectRuntimeOwnerStateV1::ReplacingSessions)
         ) {
-            let phase = match self.proof.take() {
-                Some(proof) => ProjectSessionRecoveryPhaseV1::Terminal(proof),
-                None => ProjectSessionRecoveryPhaseV1::ReservationAbandoned,
-            };
             entries.insert(
                 self.project_id.clone(),
                 ProjectRuntimeOwnerStateV1::RecoveryRequired(ProjectSessionRecoveryRequiredV1 {
                     sessions: None,
                     candidate_sessions: None,
                     memory: self.memory.take(),
-                    phase,
+                    phase: ProjectSessionRecoveryPhaseV1::Terminal(proof),
                 }),
             );
         }
-        self.armed = false;
     }
 }
 
