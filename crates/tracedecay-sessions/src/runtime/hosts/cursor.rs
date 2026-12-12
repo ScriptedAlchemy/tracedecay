@@ -52,7 +52,6 @@ pub(super) use projection::drain_cursor_observation_projections;
 pub use projection::{
     CursorTranscriptIngestStats, try_ingest_cursor_project_sweep_capped,
     try_ingest_cursor_project_sweep_capped_with_admission,
-    try_ingest_cursor_user_sweep_capped_with_admission,
 };
 pub(in crate::runtime) use sweep_page::CursorSweepCoverage;
 use sweep_page::{CURSOR_SWEEP_FRONTIER_KEY, CursorSweepPage, list_cursor_sweep_corpus};
@@ -588,13 +587,11 @@ pub(in crate::runtime) fn try_ingest_cursor_project_sweep_capped_with_session_id
     })
 }
 
-pub(in crate::runtime) async fn try_ingest_cursor_user_sweep_capped_with_session_ids<
-    S: BuildHasher,
->(
+pub(in crate::runtime) async fn try_ingest_cursor_user_sweep_capped_with_session_ids(
     registered_roots: &[PathBuf],
     admission: &dyn HostAdmission,
     max_new_bytes: Option<u64>,
-    skip_session_ids: std::collections::HashSet<String, S>,
+    skip_session_ids: std::collections::HashSet<String>,
     cancellation: &ObservationCancellation,
     sweep: &mut SourceSweep,
 ) -> TranscriptIngestResult<CursorSweepIngestOutcome> {
@@ -603,7 +600,7 @@ pub(in crate::runtime) async fn try_ingest_cursor_user_sweep_capped_with_session
     };
     admit_cursor_sweep_observations_with_session_ids(
         &source
-            .with_skip_session_ids(skip_session_ids.into_iter().collect())
+            .with_skip_session_ids(skip_session_ids)
             .for_user_scope(registered_roots),
         Path::new(""),
         admission,
@@ -887,8 +884,7 @@ impl CursorSweepSource {
             |path| {
                 // Composer-owned sessions are ingested (richer) by the composer
                 // sweep; skip the JSONL copy so neither path double-ingests.
-                user_scope
-                    || self.skip_session_ids.is_empty()
+                self.skip_session_ids.is_empty()
                     || path
                         .file_stem()
                         .and_then(std::ffi::OsStr::to_str)
@@ -954,18 +950,6 @@ impl CursorSweepSource {
                 Vec::new()
             }
         }
-    }
-}
-
-impl TranscriptSource for CursorSweepSource {
-    fn provider(&self) -> &'static str {
-        "cursor"
-    }
-
-    /// The first sweep page; production passes resume from their durable
-    /// frontier through [`CursorSweepSource::sweep_page`].
-    fn transcript_paths(&self, project_root: &Path) -> Vec<PathBuf> {
-        self.sweep_page(project_root, 0).into_paths()
     }
 }
 

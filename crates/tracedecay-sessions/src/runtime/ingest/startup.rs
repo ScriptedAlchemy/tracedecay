@@ -13,11 +13,11 @@ use crate::runtime::hosts::codex::CodexDiscoveryHub;
 use crate::runtime::jsonl_observation_admission::shared_jsonl_memory_headroom;
 use crate::runtime::shared::TranscriptIngestStats;
 use tracedecay_domain::{BrainId, UserProfileId};
+use tracedecay_store::StoreShardScopeV1;
 
 use super::failure::{IngestPassCoverage, IngestPassOutcome, TranscriptCatchUpFailure};
 use super::scheduler::default_ingest_pass_bounds;
 use super::user::{
-    ingest_user_global_sources_for_provider_with_roots_and_cancellation,
     ingest_user_global_sources_for_provider_with_roots_bounded_and_codex_state,
     registered_project_roots_from,
 };
@@ -182,23 +182,6 @@ pub async fn ingest_user_global_sources_for_startup_with_db_and_codex_state<
     cancellation: &ObservationCancellation,
     codex_state: (&crate::runtime::hosts::codex::CodexDiscoveryHub, &str),
 ) -> TranscriptIngestOutcome {
-    ingest_user_global_sources_for_startup_inner(
-        (brain_id, profile_id, registered),
-        registry_db,
-        profile_root,
-        cancellation,
-        Some(codex_state),
-    )
-    .await
-}
-
-async fn ingest_user_global_sources_for_startup_inner<A: SessionIngestAuthority>(
-    registered: (&BrainId, &UserProfileId, &A),
-    registry_db: &A,
-    profile_root: &Path,
-    cancellation: &ObservationCancellation,
-    codex_discovery: Option<(&crate::runtime::hosts::codex::CodexDiscoveryHub, &str)>,
-) -> TranscriptIngestOutcome {
     if cancellation.is_cancelled() {
         return TranscriptIngestOutcome::new(
             TranscriptIngestStats::default(),
@@ -227,6 +210,24 @@ async fn ingest_user_global_sources_for_startup_inner<A: SessionIngestAuthority>
             vec![TranscriptCatchUpFailure::pass_cancelled()],
         );
     }
+    // The registry must be this profile's own authority. A foreign registry
+    // would exclude the wrong projects from user scope and copy project
+    // evidence into user memory, so refuse before reading any roots.
+    let registry_shard = &registry_db.shard_id();
+    if registry_shard.brain_id != *brain_id
+        || registry_shard.profile_id != *profile_id
+        || registry_shard.scope != StoreShardScopeV1::Profile
+    {
+        return TranscriptIngestOutcome::new(
+            TranscriptIngestStats::default(),
+            vec![TranscriptCatchUpFailure::new(
+                "all",
+                "project_registry",
+                "project_registry_authority_mismatch",
+                false,
+            )],
+        );
+    }
     let roots = erase_send!(
         registered_project_roots_from(registry_db),
         Option<Vec<PathBuf>>
@@ -248,39 +249,19 @@ async fn ingest_user_global_sources_for_startup_inner<A: SessionIngestAuthority>
             vec![TranscriptCatchUpFailure::pass_cancelled()],
         );
     }
-    let (brain_id, profile_id, registered) = registered;
-    let outcome = match codex_discovery {
-        Some((hub, consumer)) => {
-            let ingested = erase_send!(
-                ingest_user_global_sources_for_provider_with_roots_bounded_and_codex_state(
-                    (brain_id, profile_id, registered),
-                    profile_root,
-                    None,
-                    roots,
-                    default_ingest_pass_bounds(),
-                    cancellation,
-                    (hub, consumer),
-                ),
-                IngestPassOutcome
-            );
-            ingested.await.into_transcript_outcome()
-        }
-        None => {
-            let ingested = erase_send!(
-                ingest_user_global_sources_for_provider_with_roots_and_cancellation(
-                    brain_id,
-                    profile_id,
-                    registered,
-                    profile_root,
-                    None,
-                    roots,
-                    cancellation,
-                ),
-                TranscriptIngestOutcome
-            );
-            ingested.await
-        }
-    };
+    let ingested = erase_send!(
+        ingest_user_global_sources_for_provider_with_roots_bounded_and_codex_state(
+            (brain_id, profile_id, registered),
+            profile_root,
+            None,
+            roots,
+            default_ingest_pass_bounds(),
+            cancellation,
+            codex_state,
+        ),
+        IngestPassOutcome
+    );
+    let outcome = ingested.await.into_transcript_outcome();
     if !outcome.is_success() {
         return outcome;
     }

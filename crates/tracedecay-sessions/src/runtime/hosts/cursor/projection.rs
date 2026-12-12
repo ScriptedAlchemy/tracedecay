@@ -85,25 +85,6 @@ pub fn try_ingest_cursor_project_sweep_capped_with_admission<'a, S: BuildHasher>
     })
 }
 
-pub async fn try_ingest_cursor_user_sweep_capped_with_admission<S: BuildHasher>(
-    registered_roots: &[PathBuf],
-    admission: &dyn HostAdmission,
-    max_new_bytes: Option<u64>,
-    skip_session_ids: HashSet<String, S>,
-    cancellation: &ObservationCancellation,
-) -> TranscriptIngestResult<CursorTranscriptIngestStats> {
-    super::try_ingest_cursor_user_sweep_capped_with_session_ids(
-        registered_roots,
-        admission,
-        max_new_bytes,
-        skip_session_ids,
-        cancellation,
-        &mut SourceSweep::new("cursor", None),
-    )
-    .await
-    .map(|outcome| outcome.stats)
-}
-
 pub(in crate::runtime) struct CursorProjectionDrainStats {
     pub session_ids: Vec<String>,
     pub messages_upserted: u64,

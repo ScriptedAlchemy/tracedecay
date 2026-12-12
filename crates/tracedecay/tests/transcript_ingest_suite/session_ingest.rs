@@ -6,7 +6,9 @@ use tracedecay_domain::{BrainId, ProjectId};
 use tracedecay_global_db::RegisteredGlobalDbLeaseV1;
 
 use tracedecay_host_admission::session_ingest_authority::GlobalDbSessionIngestAuthority;
+use tracedecay_project::test_support::host_admission::HostAdmissionTestRuntimeV1;
 use tracedecay_runtime_core::config::ProfileRoot;
+use tracedecay_sessions::admission::HostAdmissionScope;
 use tracedecay_sessions::observation::ObservationCancellation;
 use tracedecay_sessions::runtime::ingest::test_support::{
     IngestPassBounds, PROJECT_INGEST_PROVIDER_FRONTIER_KEY, USER_INGEST_PROVIDER_FRONTIER_KEY,
@@ -397,6 +399,102 @@ async fn cancelled_startup_user_ingest_stops_before_registry_reads() {
             .failures
             .iter()
             .any(|failure| failure.reason_code == "ingest_pass_cancelled")
+    );
+}
+
+/// The registry decides which projects user scope excludes. A session-store
+/// authority in that slot is the wrong shard, so the startup sweep must refuse
+/// before it reads a single root rather than sweep against an unverified set.
+#[tokio::test]
+async fn startup_user_ingest_refuses_a_registry_that_is_not_the_profile_authority() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = profile_test_runtime().await;
+    let authority = runtime.authority();
+    let shard = &runtime.database.binding().shard_id;
+    assert_eq!(
+        shard.scope,
+        tracedecay_store::StoreShardScopeV1::ProfileSessions,
+        "the fixture must hand over the wrong shard on purpose"
+    );
+    let codex_discovery = tracedecay_sessions::runtime::hosts::codex::CodexDiscoveryHub::default();
+
+    let outcome = ingest_user_global_sources_for_startup_with_db_and_codex_state(
+        &shard.brain_id,
+        &shard.profile_id,
+        &authority,
+        &authority,
+        temp.path(),
+        &ObservationCancellation::default(),
+        (&codex_discovery, "session-ingest-registry-mismatch"),
+    )
+    .await;
+
+    assert_eq!(outcome.stats, TranscriptIngestStats::default());
+    assert_eq!(outcome.failures.len(), 1, "{:?}", outcome.failures);
+    assert_eq!(
+        outcome.failures[0].reason_code,
+        "project_registry_authority_mismatch"
+    );
+    assert!(!outcome.failures[0].retryable);
+    assert!(!outcome.scheduling_state_written);
+    assert_eq!(outcome.units_admitted, 0);
+    assert_eq!(
+        runtime
+            .database
+            .get_parse_offset(USER_INGEST_PROVIDER_FRONTIER_KEY)
+            .await
+            .unwrap(),
+        None,
+        "a refused registry must not advance the user-ingest frontier"
+    );
+}
+
+/// The daemon hands the startup sweep the profile's own `Profile`-scoped
+/// registry beside its `ProfileSessions` store. That pairing is the supported
+/// one and must run the pass instead of tripping the registry check.
+#[tokio::test]
+async fn startup_user_ingest_accepts_the_profile_scoped_registry() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = HostAdmissionTestRuntimeV1::profile(temp.path().join("profile"))
+        .await
+        .unwrap();
+    let registry = GlobalDbSessionIngestAuthority::new(runtime.profile_database_lease().clone())
+        .with_background_cpu(runtime.background_cpu());
+    let sessions = GlobalDbSessionIngestAuthority::new(
+        runtime
+            .registered_database_lease(HostAdmissionScope::Profile)
+            .unwrap()
+            .clone(),
+    )
+    .with_background_cpu(runtime.background_cpu());
+    assert_eq!(
+        registry.shard_id().scope,
+        tracedecay_store::StoreShardScopeV1::Profile
+    );
+    let codex_discovery = tracedecay_sessions::runtime::hosts::codex::CodexDiscoveryHub::default();
+
+    let outcome = ingest_user_global_sources_for_startup_with_db_and_codex_state(
+        registry.shard_id().brain_id(),
+        registry.shard_id().profile_id(),
+        &sessions,
+        &registry,
+        runtime.profile_root_for_test(),
+        &ObservationCancellation::default(),
+        (&codex_discovery, "session-ingest-registry-matches"),
+    )
+    .await;
+
+    assert!(
+        !outcome
+            .failures
+            .iter()
+            .any(|failure| failure.reason_code.starts_with("project_registry")),
+        "the profile-scoped registry must not be refused: {:?}",
+        outcome.failures
+    );
+    assert_eq!(
+        outcome.units_admitted, 0,
+        "an empty profile has no providers to run"
     );
 }
 
