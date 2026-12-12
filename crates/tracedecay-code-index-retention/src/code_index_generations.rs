@@ -1998,10 +1998,6 @@ pub fn execute_code_generation_retention(
 /// Apply a fully verified retention plan with the caller's lock admission and
 /// cancellation authority.
 ///
-/// Daemon maintenance passes [`StoreLockAdmissionV1::WaitUntil`] so a busy
-/// publisher delays collection instead of failing every tick; one-off callers
-/// pass [`StoreLockAdmissionV1::TryOnce`].
-///
 /// The plan is immutable evidence, but its content-addressed artifact files
 /// are verified again under the store lock immediately before quarantine. A
 /// shutdown must be able to stop that full-file read before any candidate is
@@ -2315,7 +2311,6 @@ pub fn run_code_generation_retention(
     graph_replay_pool_root: Option<&Path>,
 ) -> Result<CodeGenerationRetentionReportV1, CodeGenerationRetentionErrorV1> {
     let is_cancelled: &dyn Fn() -> bool = &|| false;
-    // Recovery writes to the store. A dry run must refuse a pending journal.
     if mode == CodeGenerationRetentionModeV1::Apply {
         recover_code_generation_retention_cancellable(
             store_root,

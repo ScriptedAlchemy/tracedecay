@@ -1559,9 +1559,6 @@ fn interrupted_retention_batch() -> (
     (store, original, collected)
 }
 
-/// A kill after part of a batch was quarantined leaves no half-collected
-/// batch: recovery restores every member and the durable index, and the next
-/// pass collects the whole batch again.
 #[test]
 fn a_batch_interrupted_mid_quarantine_recovers_whole_and_the_next_pass_converges() {
     let (store, original, collected) = interrupted_retention_batch();
