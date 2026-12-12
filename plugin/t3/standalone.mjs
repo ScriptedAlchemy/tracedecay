@@ -4,6 +4,7 @@ import { realpath } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { parseArgs } from 'node:util';
+import { FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 
@@ -11,6 +12,7 @@ import { createReader } from './engine.mjs';
 import { Analysis, CodeAnalysis, Decision, DecisionHistory, inspect, readImpact, remember } from './src/impact.ts';
 
 const parseDecision = Schema.decodeUnknownSync(Decision);
+const decodeRecord = Schema.decodeUnknownEffect(Schema.fromJsonString(Decision));
 
 export async function standalone({ root, history, path, symbol, note, signal }) {
   signal?.throwIfAborted();
@@ -25,14 +27,24 @@ export async function standalone({ root, history, path, symbol, note, signal }) 
       project TEXT NOT NULL, revision INTEGER NOT NULL, path TEXT NOT NULL, record TEXT NOT NULL,
       PRIMARY KEY (project, revision)
     ) STRICT`);
-    const list = db.prepare(`SELECT record FROM tracedecay_decisions WHERE project=? AND path=?
-      ORDER BY revision DESC LIMIT 5`);
-    const latest = db.prepare('SELECT coalesce(max(revision),0) revision FROM tracedecay_decisions WHERE project=?');
+    // The collection revision and the path's records must come from the same SQLite snapshot.
+    const list = db.prepare(`SELECT latest.revision AS projectRevision, recent.revision, recent.record
+      FROM (SELECT coalesce(max(revision), 0) AS revision FROM tracedecay_decisions WHERE project=?) latest
+      LEFT JOIN (SELECT revision, record FROM tracedecay_decisions WHERE project=? AND path=?
+        ORDER BY revision DESC LIMIT 5) recent ON true
+      ORDER BY recent.revision DESC`);
     const decisions = {
-      read: path => Effect.sync(() => {
-        const { revision } = latest.get(projectId);
-        const rows = list.all(projectId, path);
-        return { revision, more: rows.length > 4, items: rows.slice(0, 4).map(row => parseDecision(JSON.parse(row.record))) };
+      read: path => Effect.gen(function* () {
+        const rows = list.all(projectId, projectId, path);
+        const items = [];
+        const invalid = () => new FeatureProjectStorageError({ reason: 'invalid-record' });
+        for (const row of rows.slice(0, 4)) {
+          if (row.record === null) break;
+          const item = yield* decodeRecord(row.record).pipe(Effect.mapError(invalid));
+          if (row.revision !== item.revision) return yield* invalid();
+          items.push(item);
+        }
+        return { revision: rows[0].projectRevision, more: rows.length > 4, items };
       }),
     };
     const program = Effect.gen(function* () {

@@ -17,7 +17,7 @@ test('emitted T3 workspace serves project evidence and the selected analysis cap
   { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
     const { load } = serverImports();
     const projectId = 'fixture-project';
-    const { run, infrastructure, createProject, readRoster, workspaceRoot, resources,
+    const { run, infrastructure, createProject, threadCreated, inspectImpact, readRoster, workspaceRoot, resources,
       Sink, Domain, Runtime, Projection, Workers, principal, environmentId, linkKey, providerReads } =
       await fixtureHost(t, projectId);
     const Mcp = await load('mcp/McpHttpServer');
@@ -42,35 +42,24 @@ test('emitted T3 workspace serves project evidence and the selected analysis cap
     const seed = Effect.gen(function* () {
       const sink = yield* Sink.EventSinkV2;
       yield* createProject;
-      yield* sink.write({ events: [threadId, sibling.threadId, ...Object.keys(background)].map(threadId => ({
-        id: 'created-' + threadId, type: 'thread.created', threadId, occurredAt: now,
-        payload: { id: threadId, projectId, title: 'Fixture', createdBy: 'user', creationSource: 'web',
-          providerInstanceId: 'codex', modelSelection: { instanceId: 'codex', model: 'default' },
-          runtimeMode: 'approval-required', interactionMode: 'default', branch: 'main', worktreePath: null,
-          issues: threadId !== scope.threadId ? [] : [{
+      yield* sink.write({ events: [
+        threadCreated(scope, {
+          issues: [{
             tracker: 'github', host: 'github.com', projectId, scope: 'example/fixture', key: '7',
             title: 'Keep the orchard watered', displayKey: '#7', linkedAt: iso, source: 'manual',
             url: 'https://github.com/example/fixture/issues/7',
           }],
-          pullRequests: threadId !== scope.threadId ? [] : [{
+          pullRequests: [{
             ...linkKey, url: 'https://github.com/example/fixture/pull/7', source: 'manual',
             linkedAt: iso, snapshot: null, stack: null,
           }],
-          activeProviderThreadId: null, lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-          forkedFrom: null, createdAt: now, updatedAt: now, archivedAt: null, deletedAt: null,
-          settledOverride: null, settledAt: null, lastVisitedAt: null },
-      })) });
+        }),
+        threadCreated(sibling),
+        ...Object.keys(background).map(threadId => threadCreated({ projectId, threadId })),
+      ] });
     });
     const path = 'src/lib.rs';
-    let reads = 0;
-    const inspect = scope => Effect.gen(function* () {
-      const runtime = yield* Runtime.FeatureRuntime;
-      assert.equal(runtime.catalog[0]?.available, true);
-      const result = yield* runtime.invoke({ ...identity, generation: runtime.catalog[0].generation,
-        operationId: 'impact', operationVersion: '1', requestId: 'read-' + (++reads),
-        scope, input: { path, symbol: 'target' }, deadlineMs: 30000 }, principal);
-      return result.value;
-    });
+    const inspect = scope => inspectImpact(scope, { path, symbol: 'target' });
     const read = inspect(scope);
     const expectRoster = (names, links) => Effect.gen(function* () {
       const workers = yield* Workers.FeatureProjectWorkers;

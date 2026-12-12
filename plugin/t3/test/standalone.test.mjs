@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { standalone } from '../standalone.mjs';
 import { createReader } from '../engine.mjs';
@@ -37,6 +38,51 @@ test('standalone reads and saves cited evidence across an edit and deletion', op
   const deleted = await standalone(query);
   assert.equal(deleted.analysis.state, 'missing');
   assert.equal(deleted.decisions[0].source, 'unavailable');
+});
+
+test('shared SQLite history isolates projects and rejects misfiled citations', options, async t => {
+  const root = await repository(t);
+  const other = await repository(t);
+  const query = { root, path: 'lib.rs', history: join(root, 'decisions.sqlite') };
+  const first = await standalone({ ...query, note: 'Original decision' });
+  const second = await standalone({ ...query, root: other, note: 'Independent decision' });
+  assert.equal(second.projectRevision, 1);
+  assert.equal(second.analysis.digest, first.analysis.digest);
+  assert.deepEqual(second.decisions.map(item => item.note), ['Independent decision']);
+  assert.deepEqual((await standalone(query)).decisions, first.decisions);
+
+  const db = new DatabaseSync(query.history);
+  try {
+    const update = db.prepare('UPDATE tracedecay_decisions SET record=? WHERE project=?');
+    const { source, ...record } = first.decisions[0];
+    for (const invalid of [
+      JSON.stringify({ ...record, path: 'other.rs' }), JSON.stringify({ ...record, revision: 2 }), '{',
+    ]) {
+      assert.equal(update.run(invalid, record.worktree).changes, 1);
+      await assert.rejects(standalone(query), { _tag: 'FeatureProjectStorageError', reason: 'invalid-record' });
+    }
+    assert.deepEqual((await standalone({ ...query, root: other })).decisions, second.decisions);
+  } finally {
+    db.close();
+  }
+});
+
+test('a path retains its four newest notes and the current project revision across reopen', options, async t => {
+  const root = await repository(t);
+  const query = { root, path: 'lib.rs', history: join(root, 'decisions.sqlite') };
+  for (let i = 1; i <= 5; i++) await standalone({ ...query, note: 'Note ' + i });
+  const other = { ...query, path: 'other.rs' };
+  await writeFile(join(root, other.path), 'pub fn other() {}');
+  const empty = await standalone(other);
+  assert.equal(empty.projectRevision, 5);
+  assert.deepEqual(empty.decisions, []);
+  const saved = await standalone({ ...other, note: 'Different path' });
+  assert.equal(saved.more, false);
+  assert.equal(saved.decisions[0].revision, 6);
+  const reopened = await standalone(query);
+  assert.equal(reopened.projectRevision, 6);
+  assert.equal(reopened.more, true);
+  assert.deepEqual(reopened.decisions.map(item => item.note), ['Note 5', 'Note 4', 'Note 3', 'Note 2']);
 });
 
 test('retained reads reject other repositories, traversal and symlinks, and release on close', options, async t => {

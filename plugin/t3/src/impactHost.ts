@@ -12,6 +12,8 @@ import {
 } from './impact.ts';
 
 const prefix = (path: string) => `${path.length}/${path}/`;
+const decisionKey = (path: string, revision: number) =>
+  prefix(path) + String(Number.MAX_SAFE_INTEGER - revision).padStart(16, '0');
 const decodeDecision = Schema.decodeUnknownEffect(Decision);
 const decodeAnalysis = Schema.decodeUnknownEffect(Analysis);
 const unavailable = { state: 'unavailable' } as const;
@@ -22,7 +24,7 @@ export const knowledge: FeatureDomainImplementation = {
     const { projectRevision, ...citation } = command;
     const revision = projectRevision + 1;
     const value = { ...citation, threadId: snapshot.scope.threadId, authoredAt: logicalTime, revision };
-    const key = prefix(command.path) + String(Number.MAX_SAFE_INTEGER - revision).padStart(16, '0');
+    const key = decisionKey(command.path, revision);
     return Result.succeed({
       state: {}, events: [], intents: [], jobs: [], result: value,
       projectWrites: [{
@@ -83,9 +85,13 @@ export const impact = implementFeatureOperation(readImpact, Effect.fn('TraceDeca
         const page = yield* storage.list(decisions.localId, { prefix: prefix(path), limit: 4 }).pipe(
           Effect.provideService(FeatureServiceInvocation, invocation),
         );
-        const items = yield* Effect.forEach(page.records, record => decodeDecision(record.value)).pipe(
-          Effect.mapError(() => new FeatureProjectStorageError({ reason: 'invalid-record' })),
-        );
+        const items: Decision[] = [];
+        const invalid = () => new FeatureProjectStorageError({ reason: 'invalid-record' });
+        for (const record of page.records) {
+          const item = yield* decodeDecision(record.value).pipe(Effect.mapError(invalid));
+          if (record.key !== decisionKey(path, item.revision)) return yield* invalid();
+          items.push(item);
+        }
         return { revision: page.revision, items, more: !page.complete };
       }),
     }),

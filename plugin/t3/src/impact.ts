@@ -91,6 +91,8 @@ export class DecisionHistory extends Context.Service<DecisionHistory, {
 export const inspect = Effect.fn('TraceDecay.inspect')(function* (input: typeof query.Type) {
   const analysis = yield* (yield* CodeAnalysis).read(input);
   const page = yield* (yield* DecisionHistory).read(input.path);
+  if (page.items.some(item => item.path !== input.path || item.revision < 1 || item.revision > page.revision))
+    return yield* new FeatureProjectStorageError({ reason: 'invalid-record' });
   function source(item: Decision) {
     if (analysis.state !== 'ready') return 'unavailable';
     if (item.worktree !== analysis.worktree) return 'other-worktree';

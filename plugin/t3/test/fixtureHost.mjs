@@ -99,32 +99,54 @@ export async function fixtureHost(t, projectId) {
   const base = Layer.mergeAll(stores, provider, Layer.succeed(ServerEnvironmentIdentity, {
     getEnvironmentId: Effect.succeed(environmentId),
   }));
+  const cacheRoot = join(root, 'cache');
   const infrastructure = Layer.mergeAll(
     (await load('plugins/DomainRegistry')).layer, (await load('plugins/TaskRegistry')).layer,
     Storage.layer, Sink.layerFromStoresWithDomains, Evidence.layer,
-    Workers.layerFromCacheRoot(join(root, 'cache')).pipe(
+    Workers.layerFromCacheRoot(cacheRoot).pipe(
       Layer.provide(Resources.layerFromRoot(join(dist, 'resources')).pipe(Layer.provide(Processes.streamLayer)))),
   ).pipe(Layer.provideMerge(base));
-  const runtime = Runtime.layerFromSelectionWithDomains({ format: 1, plugins: [{ enabled: true, release }] },
+  const runtime = enabled => Runtime.layerFromSelectionWithDomains({ format: 1, plugins: [{ enabled, release }] },
     selected => loadNodePluginArtifact({ pluginId: selected.pluginId, releaseId: selected.releaseId,
       artifact: selected.artifacts.node }, featureNodeShares)).pipe(Layer.provideMerge(infrastructure));
   const platformServices = Layer.mergeAll(NodeServices.layer, NodeCrypto.layerDigest, SecureRandom.layerWebCrypto);
-  const host = Domain.layer.pipe(Layer.provideMerge(runtime));
+  const host = Domain.layer.pipe(Layer.provideMerge(runtime(true)));
   const run = (program, services = host) => Effect.runPromise(program.pipe(
     Effect.provide(Layer.fresh(services)), Effect.provide(platformServices), Effect.scoped));
   const now = DateTime.makeUnsafe('2026-12-01T00:00:00Z');
   const iso = DateTime.formatIso(now);
-  const createProject = Effect.gen(function* () {
+  const createProjectAt = (projectId, workspaceRoot) => Effect.gen(function* () {
+    const commandId = 'create-' + projectId;
     const sink = yield* Sink.EventSinkV2;
     yield* sink.commitProjectCommand({
-      commandId: 'create-project', projectId, commandType: 'project.create', acceptedAt: now,
+      commandId, projectId, commandType: 'project.create', acceptedAt: now,
       event: {
-        eventId: 'created-project', aggregateKind: 'project', aggregateId: projectId, commandId: 'create-project',
+        eventId: 'created-' + projectId, aggregateKind: 'project', aggregateId: projectId, commandId,
         causationEventId: null, correlationId: null, metadata: {}, occurredAt: iso, type: 'project.created',
         payload: { projectId, title: 'Fixture', workspaceRoot, defaultModelSelection: null, scripts: [],
           createdAt: iso, updatedAt: iso },
       },
     });
+  });
+  const createProject = createProjectAt(projectId, workspaceRoot);
+  const threadCreated = ({ projectId, threadId }, metadata = {}) => ({
+    id: 'created-' + threadId, type: 'thread.created', threadId, occurredAt: now,
+    payload: { id: threadId, projectId, title: 'Fixture', createdBy: 'user', creationSource: 'web',
+      providerInstanceId: 'codex', modelSelection: { instanceId: 'codex', model: 'default' },
+      runtimeMode: 'approval-required', interactionMode: 'default', branch: 'main', worktreePath: null,
+      issues: [], pullRequests: [], activeProviderThreadId: null,
+      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+      forkedFrom: null, createdAt: now, updatedAt: now, archivedAt: null, deletedAt: null,
+      settledOverride: null, settledAt: null, lastVisitedAt: null, ...metadata },
+  });
+  let inspections = 0;
+  const inspectImpact = (scope, input) => Effect.gen(function* () {
+    const runtime = yield* Runtime.FeatureRuntime;
+    assert.equal(runtime.catalog[0]?.available, true);
+    const result = yield* runtime.invoke({ ...identity, generation: runtime.catalog[0].generation,
+      operationId: 'impact', operationVersion: '1', requestId: 'read-' + (++inspections),
+      scope, input, deadlineMs: 30000 }, principal);
+    return result.value;
   });
   let reads = 0;
   const readRoster = firstPage => Effect.gen(function* () {
@@ -152,7 +174,8 @@ export async function fixtureHost(t, projectId) {
     }));
     return { outcome, first };
   });
-  return { run, infrastructure, createProject, readRoster, workspaceRoot, resources,
+  return { run, infrastructure, disabled: runtime(false), createProject, createProjectAt, threadCreated,
+    readRoster, inspectImpact, workspaceRoot, cacheRoot, resources, Storage,
     Sink, Domain, Runtime, Projection, Workers, principal, environmentId, linkKey,
     providerReads: () => providerReads };
 }
