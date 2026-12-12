@@ -1452,7 +1452,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn only_projects_a_generation_changed_are_rechecked() {
-        let project = monorepo();
+        let project = monorepo().await;
         project.log_compiler_runs();
         let mut state = TypeScriptProducerStateV1::new(
             TypeScriptProducerStatusHandleV1::default(),
@@ -1536,7 +1536,7 @@ mod tests {
     /// Two packages with one real finding each and one whose base config is
     /// missing.
     #[cfg(unix)]
-    fn monorepo() -> InstalledCompilerProject {
+    async fn monorepo() -> InstalledCompilerProject {
         InstalledCompilerProject::with_files(&[
             ("README.md", "# fixture\n"),
             ("packages/app/tsconfig.json", r#"{"include":["src"]}"#),
@@ -1555,6 +1555,7 @@ mod tests {
             ),
             ("packages/broken/src/index.ts", "export const broken = 1;\n"),
         ])
+        .await
     }
 
     #[cfg(unix)]
@@ -1562,7 +1563,7 @@ mod tests {
 
     /// The two checkable packages of [`monorepo`] alone.
     #[cfg(unix)]
-    fn clean_monorepo() -> InstalledCompilerProject {
+    async fn clean_monorepo() -> InstalledCompilerProject {
         InstalledCompilerProject::with_files(&[
             ("README.md", "# fixture\n"),
             ("packages/app/tsconfig.json", r#"{"include":["src"]}"#),
@@ -1576,6 +1577,7 @@ mod tests {
                 "export const lib: string = 1;\n",
             ),
         ])
+        .await
     }
 
     #[cfg(unix)]
@@ -1594,7 +1596,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn compiler_upgrade_or_missing_evidence_rechecks_unchanged_sources() {
-        let project = clean_monorepo();
+        let project = clean_monorepo().await;
         project.log_compiler_runs();
         let mut state = TypeScriptProducerStateV1::new(
             TypeScriptProducerStatusHandleV1::default(),
@@ -1643,7 +1645,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn compiler_launcher_replacement_invalidates_reuse() {
-        let project = clean_monorepo();
+        let project = clean_monorepo().await;
         project.log_compiler_runs();
         let mut state = TypeScriptProducerStateV1::new(
             TypeScriptProducerStatusHandleV1::default(),
@@ -1667,7 +1669,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_successor_owner_does_not_inherit_the_predecessors_status() {
-        let project = monorepo();
+        let project = monorepo().await;
         let predecessor = TypeScriptProducerStatusHandleV1::default();
         let mut state = TypeScriptProducerStateV1::new(predecessor.clone(), admission());
         let run = project.run("generation.successor.1", &mut state).await;
@@ -1708,7 +1710,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn isolated_producers_share_compiler_admission_and_keep_partial_findings() {
-        let projects = [monorepo(), monorepo(), monorepo()];
+        let projects = [monorepo().await, monorepo().await, monorepo().await];
         let counter = tempfile::tempdir().unwrap();
         for project in &projects {
             project.log_compiler_runs();

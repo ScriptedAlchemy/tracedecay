@@ -1141,11 +1141,12 @@ mod tests {
     #[tokio::test]
     async fn published_pillar_records_map_to_producer_specific_lsp_sources() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let conn = tracedecay_runtime_core::db::engine::TestConnection::open(
+        let database = crate::diagnostics_store::publish_test_database(
             &temp.path().join("diagnostics.db"),
-        );
-        let store = DiagnosticsStore::new_runtime(&conn);
-        store.ensure_schema().await.expect("ensure schema");
+            tracedecay_runtime_core::db::TestDatabaseRuntimeMode::Initialize,
+        )
+        .await;
+        let store = DiagnosticsStore::new(database);
 
         let expected = [
             (
@@ -1252,11 +1253,12 @@ mod tests {
         assert!(skipped.is_empty(), "unexpected skips: {skipped:?}");
         assert_eq!(resolved.len(), 1);
 
-        let conn = tracedecay_runtime_core::db::engine::TestConnection::open(
+        let database = crate::diagnostics_store::publish_test_database(
             &temp.path().join("diagnostics.db"),
-        );
-        let store = DiagnosticsStore::new_runtime(&conn);
-        store.ensure_schema().await.expect("ensure schema");
+            tracedecay_runtime_core::db::TestDatabaseRuntimeMode::Initialize,
+        )
+        .await;
+        let store = DiagnosticsStore::new(database);
 
         let scope = identity.publication_scope(
             id("analyzer.v1"),
@@ -1311,10 +1313,12 @@ mod tests {
         let parsed = crate::diagnose::parse_cargo_output(
             "error[E0425]: cannot find value `missing` in this scope\n  --> src/lib.rs:2:18\n",
         );
-        let conn = tracedecay_runtime_core::db::engine::TestConnection::open(
+        let database = crate::diagnostics_store::publish_test_database(
             &temp.path().join("diagnostics.db"),
-        );
-        let store = DiagnosticsStore::new_runtime(&conn);
+            tracedecay_runtime_core::db::TestDatabaseRuntimeMode::Initialize,
+        )
+        .await;
+        let store = DiagnosticsStore::new(database);
 
         let empty = publish_compiler_diagnostics_through_code_index_v1(
             &project_root,
@@ -1428,10 +1432,12 @@ mod tests {
         let parsed = crate::diagnose::parse_cargo_output(
             "error[E0308]: mismatched types\n  --> src/lib.rs:2:18\n",
         );
-        let conn = tracedecay_runtime_core::db::engine::TestConnection::open(
+        let database = crate::diagnostics_store::publish_test_database(
             &temp.path().join("diagnostics.db"),
-        );
-        let store = DiagnosticsStore::new_runtime(&conn);
+            tracedecay_runtime_core::db::TestDatabaseRuntimeMode::Initialize,
+        )
+        .await;
+        let store = DiagnosticsStore::new(database);
 
         let first = StaticCodeIndexIdentity(code_index_identity(
             "generation.clean.1",
@@ -1641,11 +1647,12 @@ mod tests {
     #[tokio::test]
     async fn aggregated_snapshot_publishes_and_reads_back_by_anchor() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let conn = tracedecay_runtime_core::db::engine::TestConnection::open(
+        let database = crate::diagnostics_store::publish_test_database(
             &temp.path().join("diagnostics.db"),
-        );
-        let store = DiagnosticsStore::new_runtime(&conn);
-        store.ensure_schema().await.expect("ensure schema");
+            tracedecay_runtime_core::db::TestDatabaseRuntimeMode::Initialize,
+        )
+        .await;
+        let store = DiagnosticsStore::new(database);
 
         let mut builder = CleanGenerationDiagnosticSnapshotBuilderV1::new(scope("generation.p.4"));
         builder

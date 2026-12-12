@@ -13,7 +13,7 @@ use tracedecay_domain::UtcMicros;
 use tracedecay_domain::test_fixtures::id;
 use tracedecay_lsp::typescript_projects;
 use tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1;
-use tracedecay_runtime_core::db::engine::TestConnection;
+use tracedecay_runtime_core::db::Database;
 use tracedecay_runtime_core::test_executable::write_executable_script;
 
 use super::{
@@ -163,26 +163,27 @@ pub(super) struct InstalledCompilerProject {
     pub(super) root: PathBuf,
     pub(super) typescript: PathBuf,
     pub(super) build_info_dir: PathBuf,
-    connection: TestConnection,
+    database: Database,
 }
 
 impl InstalledCompilerProject {
-    fn new() -> Self {
+    async fn new() -> Self {
         Self::with_files(&[
             ("tsconfig.json", r#"{"include":["src/**/*.ts"]}"#),
             ("src/index.ts", SOURCE),
             ("README.md", "# first\n"),
         ])
+        .await
     }
 
     /// A project of `files` (relative path, contents) beside the installed
     /// pinned typescript@7.
-    pub(super) fn with_files(files: &[(&str, &str)]) -> Self {
-        Self::installing(PinnedTypeScript::Seven, files)
+    pub(super) async fn with_files(files: &[(&str, &str)]) -> Self {
+        Self::installing(PinnedTypeScript::Seven, files).await
     }
 
     /// A project of `files` (relative path, contents) beside `release`.
-    pub(super) fn installing(release: PinnedTypeScript, files: &[(&str, &str)]) -> Self {
+    pub(super) async fn installing(release: PinnedTypeScript, files: &[(&str, &str)]) -> Self {
         let temp = tempfile::tempdir().expect("isolated compiler project");
         let root = temp.path().join("project");
         std::fs::create_dir_all(&root).unwrap();
@@ -193,9 +194,14 @@ impl InstalledCompilerProject {
             std::fs::write(path, contents).unwrap();
         }
         let typescript = Self::install_release(&root, release);
+        let database = crate::diagnostics_store::publish_test_database(
+            &temp.path().join("diagnostics.db"),
+            tracedecay_runtime_core::db::TestDatabaseRuntimeMode::Initialize,
+        )
+        .await;
         Self {
             build_info_dir: temp.path().join("store/typescript-build-info"),
-            connection: TestConnection::open(&temp.path().join("diagnostics.db")),
+            database,
             _temp: temp,
             root,
             typescript,
@@ -377,7 +383,7 @@ impl InstalledCompilerProject {
             &self.root,
             &typescript_projects(&self.root).expect("tsconfig discovery"),
             &self.identity(generation),
-            &DiagnosticsStore::new_runtime(&self.connection),
+            &DiagnosticsStore::new(self.database.clone()),
             &self.build_info_dir,
             state,
             UtcMicros(1_700_000_000_000_000),
@@ -386,7 +392,7 @@ impl InstalledCompilerProject {
     }
 
     pub(super) async fn findings(&self, generation: &str) -> Vec<(String, String)> {
-        DiagnosticsStore::new_runtime(&self.connection)
+        DiagnosticsStore::new(self.database.clone())
             .current_records(&id(generation))
             .await
             .unwrap()
@@ -397,7 +403,7 @@ impl InstalledCompilerProject {
 
     /// Each published finding as the logical path it is on and its code.
     pub(super) async fn located_findings(&self, generation: &str) -> Vec<(String, String)> {
-        let mut findings = DiagnosticsStore::new_runtime(&self.connection)
+        let mut findings = DiagnosticsStore::new(self.database.clone())
             .current_records(&id(generation))
             .await
             .unwrap()
@@ -446,7 +452,8 @@ async fn a_compiler_major_upgrade_rechecks_an_unchanged_source_generation() {
             ("tsconfig.json", r#"{"include":["src"]}"#),
             ("src/index.ts", SOURCE),
         ],
-    );
+    )
+    .await;
     let mut state = producer_state();
     assert_eq!(
         project.run("generation.tsc5", &mut state).await,
@@ -488,7 +495,8 @@ async fn same_version_compiler_change(release: PinnedTypeScript) {
             ("src/index.ts", SOURCE),
             ("README.md", "# first\n"),
         ],
-    );
+    )
+    .await;
     let mut state = producer_state();
     assert_eq!(
         project.run("generation.installed.1", &mut state).await,
@@ -537,7 +545,7 @@ async fn same_version_compiler_change(release: PinnedTypeScript) {
 /// worktree's build-info in the same store directory is left alone.
 #[tokio::test]
 async fn a_restarted_producer_does_not_replay_a_replaced_compilers_build_info() {
-    let project = InstalledCompilerProject::new();
+    let project = InstalledCompilerProject::new().await;
     let mut state = producer_state();
     assert_eq!(
         project.run("generation.restart.1", &mut state).await,
@@ -629,7 +637,7 @@ impl InstalledCompilerProject {
             &self.root,
             &typescript_projects(&self.root).expect("tsconfig discovery"),
             &self.identity_without_unsealed(generation),
-            &DiagnosticsStore::new_runtime(&self.connection),
+            &DiagnosticsStore::new(self.database.clone()),
             &self.build_info_dir,
             state,
             UtcMicros(1_700_000_000_000_000),
@@ -654,7 +662,8 @@ async fn an_added_source_the_index_does_not_seal_rechecks_a_clean_project() {
             ("tsconfig.json", r#"{"include":["src/**/*.ts"]}"#),
             ("src/index.ts", "export const index: number = 1;\n"),
         ],
-    );
+    )
+    .await;
     let absolute = project.root.join("src/**/*.ts");
     std::fs::write(
         project.root.join("tsconfig.json"),
@@ -713,7 +722,7 @@ async fn an_added_source_the_index_does_not_seal_rechecks_a_clean_project() {
 /// and its findings are published; only reuse is refused.
 #[tokio::test]
 async fn a_program_the_compiler_cannot_list_is_never_reused() {
-    let project = InstalledCompilerProject::new();
+    let project = InstalledCompilerProject::new().await;
     project.log_compiler_runs();
     // Install the refusal before the first check so the second generation
     // changes neither the launcher fingerprint nor any sealed input.

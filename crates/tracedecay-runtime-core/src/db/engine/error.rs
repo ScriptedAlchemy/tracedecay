@@ -1,5 +1,7 @@
 use std::fmt;
 
+use tracedecay_domain::errors::{SqliteDriverError, TraceDecayError};
+
 pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,6 +39,18 @@ pub enum Error {
     /// A write job's body awaited something other than its own statements,
     /// so the job rolled back instead of holding the writer across the wait.
     JobAwaitedForeignFuture,
+}
+
+impl From<Error> for SqliteDriverError {
+    fn from(error: Error) -> Self {
+        Self::new(error.to_string())
+    }
+}
+
+impl From<Error> for TraceDecayError {
+    fn from(error: Error) -> Self {
+        Self::Sqlite(error.into())
+    }
 }
 
 impl fmt::Display for Error {
@@ -230,6 +244,15 @@ mod tests {
             extended_code: Some(extended_code),
             message: "fixture".to_owned(),
         }
+    }
+
+    #[test]
+    fn engine_error_converts_without_exposing_the_private_engine_type() {
+        let error: Error = Error::Runtime("writer unavailable".to_owned());
+        let domain: TraceDecayError = error.into();
+
+        assert!(matches!(domain, TraceDecayError::Sqlite(_)));
+        assert!(domain.to_string().contains("writer unavailable"));
     }
 
     #[test]

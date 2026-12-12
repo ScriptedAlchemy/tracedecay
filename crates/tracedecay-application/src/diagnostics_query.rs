@@ -15,8 +15,6 @@ use tracedecay_domain::{
 
 use crate::diagnostics_store::DiagnosticsStore;
 use tracedecay_runtime_core::db::Database;
-#[cfg(test)]
-use tracedecay_runtime_core::db::engine::Connection;
 
 /// Default page limit when a request carries `limit: 0`.
 pub const DEFAULT_DIAGNOSTIC_PAGE_LIMIT: usize = 200;
@@ -156,13 +154,6 @@ impl DiagnosticsQuery<'static> {
 }
 
 impl<'a> DiagnosticsQuery<'a> {
-    #[cfg(test)]
-    pub fn new_runtime(conn: &'a Connection) -> Self {
-        Self {
-            store: DiagnosticsStore::new_runtime(conn),
-        }
-    }
-
     /// Reads the clean-generation publication pointer. A completed empty
     /// publication returns `Some(generation)` even when it contains no
     /// findings; no pointer is distinct from a clean result.
@@ -285,13 +276,11 @@ fn page_from_bounded_records(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tracedecay_domain::test_fixtures::id;
     use tracedecay_domain::{
         DiagnosticEvidenceClassV1, DiagnosticProducerKindV1, DiagnosticProvenanceV1,
         DiagnosticRecordStateV1, DiagnosticSeverityV1, SourceSpan, UtcMicros,
     };
-    use tracedecay_runtime_core::db::engine::TestConnection;
-
-    use tracedecay_domain::test_fixtures::id;
 
     use tracedecay_domain::test_fixtures::repeated_sha256_text as digest;
 
@@ -347,13 +336,12 @@ mod tests {
         record
     }
 
-    async fn open_store(path: &std::path::Path) -> TestConnection {
-        let conn = TestConnection::open(path);
-        DiagnosticsStore::new_runtime(&conn)
-            .ensure_schema()
-            .await
-            .expect("ensure diagnostics schema");
-        conn
+    async fn open_database(path: &std::path::Path) -> Database {
+        crate::diagnostics_store::publish_test_database(
+            path,
+            tracedecay_runtime_core::db::TestDatabaseRuntimeMode::Initialize,
+        )
+        .await
     }
 
     const GEN1: &str = "generation.clean.1";
@@ -363,8 +351,8 @@ mod tests {
     /// (anchor.2, `dead_code`); gen2 republishes A1's logical finding as A2
     /// (anchor.3) and adds the new finding C2 (anchor.4, `unused_variables`).
     /// Publishing gen2 clears both gen1 records.
-    async fn seed_two_generations(conn: &Connection) {
-        let store = DiagnosticsStore::new_runtime(conn);
+    async fn seed_two_generations(database: &Database) {
+        let store = DiagnosticsStore::new(database.clone());
         store
             .publish_clean_generation(
                 &id(GEN1),
@@ -405,9 +393,9 @@ mod tests {
     #[tokio::test]
     async fn current_by_generation_lane_paginates_deterministically() {
         let temp = tempfile::tempdir().unwrap();
-        let conn = open_store(&temp.path().join("diagnostics.db")).await;
-        seed_two_generations(&conn).await;
-        let query = DiagnosticsQuery::new_runtime(&conn);
+        let database = open_database(&temp.path().join("diagnostics.db")).await;
+        seed_two_generations(&database).await;
+        let query = DiagnosticsQuery::new(database.clone());
 
         let first = query
             .current_by_generation(&id(GEN2), &DiagnosticPageRequest::new(1, None))
@@ -457,20 +445,26 @@ mod tests {
     #[tokio::test]
     async fn current_generation_distinguishes_clean_empty_from_unavailable() {
         let temp = tempfile::tempdir().unwrap();
-        let conn = open_store(&temp.path().join("diagnostics.db")).await;
-        DiagnosticsStore::new_runtime(&conn)
+        let database = open_database(&temp.path().join("diagnostics.db")).await;
+        DiagnosticsStore::new(database.clone())
             .publish_clean_generation(&id(GEN1), &[])
             .await
             .expect("publish clean empty generation");
-        let query = DiagnosticsQuery::new_runtime(&conn);
+        let query = DiagnosticsQuery::new(database.clone());
         let current = query.current_generation().await;
         assert_eq!(current.generation, Some(id(GEN1)));
         assert_eq!(current.coverage, DiagnosticQueryCoverage::Complete);
 
-        conn.execute_batch("DROP TABLE diagnostic_generation_publications;")
+        database
+            .execute_write_batch(
+                "drop current-generation authority",
+                "DROP TABLE diagnostic_generation_publications;",
+            )
             .await
             .expect("drop current-generation authority");
-        let unavailable = query.current_generation().await;
+        let unavailable = DiagnosticsQuery::new(database.clone())
+            .current_generation()
+            .await;
         assert!(unavailable.generation.is_none());
         assert!(matches!(
             unavailable.coverage,
@@ -481,9 +475,9 @@ mod tests {
     #[tokio::test]
     async fn current_file_lane_filters_by_file() {
         let temp = tempfile::tempdir().unwrap();
-        let conn = open_store(&temp.path().join("diagnostics.db")).await;
-        seed_two_generations(&conn).await;
-        let query = DiagnosticsQuery::new_runtime(&conn);
+        let database = open_database(&temp.path().join("diagnostics.db")).await;
+        seed_two_generations(&database).await;
+        let query = DiagnosticsQuery::new(database.clone());
 
         let current = query
             .current_by_file(
@@ -520,17 +514,19 @@ mod tests {
     #[tokio::test]
     async fn store_unavailable_is_typed_never_silent() {
         let temp = tempfile::tempdir().unwrap();
-        let conn = open_store(&temp.path().join("diagnostics.db")).await;
-        seed_two_generations(&conn).await;
+        let database = open_database(&temp.path().join("diagnostics.db")).await;
+        seed_two_generations(&database).await;
         // Drive the store-error path by dropping the schema out from under
         // the reader: every store query now fails.
-        conn.execute_batch(
-            "DROP TABLE generation_diagnostics;
+        database
+            .execute_write_batch(
+                "drop diagnostics schema for unavailable-store test",
+                "DROP TABLE generation_diagnostics;
              DROP TABLE diagnostic_generation_publications;",
-        )
-        .await
-        .expect("drop schema to simulate an unavailable store");
-        let query = DiagnosticsQuery::new_runtime(&conn);
+            )
+            .await
+            .expect("drop schema to simulate an unavailable store");
+        let query = DiagnosticsQuery::new(database);
 
         let is_unavailable = |coverage: &DiagnosticQueryCoverage| {
             matches!(coverage, DiagnosticQueryCoverage::StoreUnavailable { .. })

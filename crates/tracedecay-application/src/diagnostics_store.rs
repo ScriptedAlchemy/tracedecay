@@ -26,10 +26,6 @@ use tracedecay_store::{
 };
 
 use tracedecay_domain::errors::{Result, TraceDecayError};
-#[cfg(test)]
-use tracedecay_runtime_core::db::MemoryConnection;
-#[cfg(test)]
-use tracedecay_runtime_core::db::engine::TransactionBehavior;
 use tracedecay_runtime_core::db::engine::{IntoParams, Row, Rows, Value, params};
 use tracedecay_runtime_core::db::{Database, DatabaseMemoryTransaction};
 use tracedecay_runtime_core::tracedecay::current_timestamp;
@@ -70,10 +66,6 @@ enum DiagnosticsConnection<'a> {
     /// facade for exactly the query lifetime; writes must first acquire a
     /// canonical memory write transaction.
     Database(Database),
-    /// Test-only direct engine fixture support. Production callers must use
-    /// `Database` so runtime retirement remains guarded.
-    #[cfg(test)]
-    Runtime(MemoryConnection<'a>),
     /// An already-authorized production write transaction. The transaction
     /// remains owned by `with_immediate_tx`, which commits or rolls it back
     /// after the callback completes.
@@ -156,10 +148,6 @@ impl DiagnosticsConnection<'_> {
                         .query(sql, params)
                         .await
                         .map_err(|error| db_error("diagnostics guarded query", error)),
-                    #[cfg(test)]
-                    Self::Runtime(connection) => MemoryConnection::query(connection, sql, params)
-                        .await
-                        .map_err(|error| db_error("diagnostics runtime query", error)),
                     Self::Transaction(transaction) => transaction.query_values(sql, params).await,
                 }
             },
@@ -182,10 +170,6 @@ impl DiagnosticsConnection<'_> {
                         "diagnostics guarded write",
                         "diagnostics writes require a canonical memory write transaction",
                     )),
-                    #[cfg(test)]
-                    Self::Runtime(connection) => MemoryConnection::execute(connection, sql, params)
-                        .await
-                        .map_err(|error| db_error("diagnostics runtime write", error)),
                     Self::Transaction(transaction) => transaction.execute_values(sql, params).await,
                 }
             },
@@ -202,10 +186,6 @@ impl DiagnosticsConnection<'_> {
                         "diagnostics guarded write",
                         "diagnostics writes require a canonical memory write transaction",
                     )),
-                    #[cfg(test)]
-                    Self::Runtime(connection) => MemoryConnection::execute_batch(connection, sql)
-                        .await
-                        .map_err(|error| db_error("diagnostics runtime write", error)),
                     Self::Transaction(transaction) => transaction.execute_batch(sql).await,
                 }
             },
@@ -228,21 +208,12 @@ impl DiagnosticsStore<'static> {
     pub(crate) fn cloned_database(&self) -> Option<Database> {
         match &self.conn {
             DiagnosticsConnection::Database(database) => Some(database.clone()),
-            #[cfg(test)]
-            DiagnosticsConnection::Runtime(_) => None,
             DiagnosticsConnection::Transaction(_) => None,
         }
     }
 }
 
 impl<'a> DiagnosticsStore<'a> {
-    #[cfg(test)]
-    pub const fn new_runtime(conn: &'a tracedecay_runtime_core::db::engine::Connection) -> Self {
-        Self {
-            conn: DiagnosticsConnection::Runtime(MemoryConnection::runtime(conn)),
-        }
-    }
-
     /// Creates the diagnostics schema idempotently. Safe to call on every
     /// open; existing rows are never touched.
     pub async fn ensure_schema(&self) -> Result<()> {
@@ -334,33 +305,6 @@ impl<'a> DiagnosticsStore<'a> {
                 match result {
                     Ok(value) => {
                         transaction.commit().await?;
-                        Ok(value)
-                    }
-                    Err(error) => {
-                        let _ = transaction.rollback().await;
-                        Err(error)
-                    }
-                }
-            }
-            #[cfg(test)]
-            DiagnosticsConnection::Runtime(connection) => {
-                let transaction = connection
-                    .transaction_with_behavior(TransactionBehavior::Immediate)
-                    .await
-                    .map_err(|error| db_error(operation, error))?;
-                let transactional_store = DiagnosticsStore {
-                    conn: DiagnosticsConnection::Runtime(MemoryConnection::transaction(
-                        &transaction,
-                    )),
-                };
-                let result = work(&transactional_store).await;
-                drop(transactional_store);
-                match result {
-                    Ok(value) => {
-                        transaction
-                            .commit()
-                            .await
-                            .map_err(|error| db_error(operation, error))?;
                         Ok(value)
                     }
                     Err(error) => {
@@ -1120,8 +1064,36 @@ fn db_message(operation: &str, message: impl Into<String>) -> TraceDecayError {
 }
 
 #[cfg(test)]
+pub(crate) async fn publish_test_database(
+    path: &std::path::Path,
+    mode: tracedecay_runtime_core::db::TestDatabaseRuntimeMode,
+) -> Database {
+    crate::register_test_schema_installer();
+    let authority = tracedecay_runtime_core::db::DatabaseAuthority::acquire_test(
+        path,
+        "diagnostics test database",
+    )
+    .expect("isolated diagnostics test authority");
+    let (database, _) = Database::publish_test_runtime(path, &authority, mode)
+        .await
+        .expect("canonical diagnostics test database");
+    if matches!(
+        mode,
+        tracedecay_runtime_core::db::TestDatabaseRuntimeMode::Initialize
+    ) {
+        DiagnosticsStore::new(database.clone())
+            .ensure_schema()
+            .await
+            .expect("ensure diagnostics schema");
+    }
+    database
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    use tracedecay_runtime_core::db::{DatabaseAuthority, TestDatabaseRuntimeMode};
 
     use tracedecay_domain::test_fixtures::id;
 
@@ -1179,15 +1151,8 @@ mod tests {
         record
     }
 
-    async fn open_store(
-        path: &std::path::Path,
-    ) -> tracedecay_runtime_core::db::engine::TestConnection {
-        let conn = tracedecay_runtime_core::db::engine::TestConnection::open(path);
-        DiagnosticsStore::new_runtime(&conn)
-            .ensure_schema()
-            .await
-            .expect("ensure diagnostics schema");
-        conn
+    async fn open_database(path: &std::path::Path) -> Database {
+        publish_test_database(path, TestDatabaseRuntimeMode::Initialize).await
     }
 
     fn assert_database_refusal(error: TraceDecayError, operation: &str, message: impl AsRef<str>) {
@@ -1206,8 +1171,9 @@ mod tests {
     #[tokio::test]
     async fn current_generation_lookup_searches_its_partial_index() {
         let temp = tempfile::tempdir().unwrap();
-        let conn = open_store(&temp.path().join("diagnostics.db")).await;
-        let mut rows = conn
+        let database = open_database(&temp.path().join("diagnostics.db")).await;
+        let read_connection = database.read_connection();
+        let mut rows = read_connection
             .query(&format!("EXPLAIN QUERY PLAN {CURRENT_GENERATION_SQL}"), ())
             .await
             .expect("explain current-generation lookup");
@@ -1238,8 +1204,8 @@ mod tests {
         };
 
         {
-            let conn = open_store(&path).await;
-            let store = DiagnosticsStore::new_runtime(&conn);
+            let database = open_database(&path).await;
+            let store = DiagnosticsStore::new(database);
             let (inserted, cleared) = store
                 .publish_clean_generation(&id(gen1), &[first.clone(), second.clone()])
                 .await
@@ -1247,10 +1213,9 @@ mod tests {
             assert_eq!((inserted, cleared), (2, 0));
         }
 
-        // Simulate a restart: new database handle and connection on the same
-        // file, with the schema ensured again idempotently.
-        let conn = open_store(&path).await;
-        let store = DiagnosticsStore::new_runtime(&conn);
+        // Simulate a restart: a fresh canonical runtime opens the same file.
+        let database = publish_test_database(&path, TestDatabaseRuntimeMode::Existing).await;
+        let store = DiagnosticsStore::new(database);
         let records = store
             .records_for_generation(&id(gen1))
             .await
@@ -1266,11 +1231,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cold_reopen_preserves_physical_identity_and_corruption_is_refused() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("diagnostics.db");
+        let database = open_database(&path).await;
+        DiagnosticsStore::new(database.clone())
+            .publish_clean_generation(&id("generation.clean.identity"), &[])
+            .await
+            .expect("publish identity generation");
+        let identity = database.opened_file_identity();
+        database.close();
+
+        let reopened = publish_test_database(&path, TestDatabaseRuntimeMode::Existing).await;
+        assert_eq!(reopened.opened_file_identity(), identity);
+        assert_eq!(
+            DiagnosticsStore::new(reopened)
+                .current_generation()
+                .await
+                .expect("cold reopen reads publication"),
+            Some(id("generation.clean.identity"))
+        );
+
+        let corrupt_path = temp.path().join("corrupt-diagnostics.db");
+        std::fs::write(&corrupt_path, b"not a SQLite database").unwrap();
+        let authority =
+            DatabaseAuthority::acquire_test(&corrupt_path, "corrupt diagnostics refusal")
+                .expect("corrupt test authority");
+        let corruption = Database::publish_test_runtime(
+            &corrupt_path,
+            &authority,
+            TestDatabaseRuntimeMode::Existing,
+        )
+        .await
+        .expect_err("canonical runtime refuses a non-SQLite file");
+        let corruption_message = corruption.to_string().to_lowercase();
+        assert!(
+            corruption.is_store_reset_required()
+                || corruption_message.contains("invalid header")
+                || corruption_message.contains("invalidheader")
+                || corruption_message.contains("not a database")
+                || corruption_message.contains("database disk image"),
+            "unexpected corruption refusal: {corruption}"
+        );
+    }
+
+    #[tokio::test]
     async fn clean_generation_clears_prior_diagnostics() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("diagnostics.db");
-        let conn = open_store(&path).await;
-        let store = DiagnosticsStore::new_runtime(&conn);
+        let database = publish_test_database(&path, TestDatabaseRuntimeMode::Initialize).await;
+        let store = DiagnosticsStore::new(database);
         let gen1 = "generation.clean.1";
         let gen2 = "generation.clean.2";
 
@@ -1309,8 +1319,8 @@ mod tests {
     async fn queries_filter_by_generation() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("diagnostics.db");
-        let conn = open_store(&path).await;
-        let store = DiagnosticsStore::new_runtime(&conn);
+        let database = publish_test_database(&path, TestDatabaseRuntimeMode::Initialize).await;
+        let store = DiagnosticsStore::new(database);
         let gen1 = "generation.clean.1";
         let gen2 = "generation.clean.2";
 
@@ -1365,8 +1375,8 @@ mod tests {
     async fn publication_rejects_stale_or_mixed_generation_records() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("diagnostics.db");
-        let conn = open_store(&path).await;
-        let store = DiagnosticsStore::new_runtime(&conn);
+        let database = publish_test_database(&path, TestDatabaseRuntimeMode::Initialize).await;
+        let store = DiagnosticsStore::new(database);
         let gen1 = "generation.clean.1";
         let gen2 = "generation.clean.2";
 
@@ -1422,16 +1432,16 @@ mod tests {
         let gen1 = id("generation.clean.empty");
 
         {
-            let conn = open_store(&path).await;
-            let store = DiagnosticsStore::new_runtime(&conn);
+            let database = open_database(&path).await;
+            let store = DiagnosticsStore::new(database);
             assert_eq!(
                 store.publish_clean_generation(&gen1, &[]).await.unwrap(),
                 (0, 0)
             );
         }
 
-        let conn = open_store(&path).await;
-        let store = DiagnosticsStore::new_runtime(&conn);
+        let database = publish_test_database(&path, TestDatabaseRuntimeMode::Existing).await;
+        let store = DiagnosticsStore::new(database);
         assert_eq!(
             store.current_generation().await.unwrap(),
             Some(gen1.clone())
@@ -1446,8 +1456,8 @@ mod tests {
     async fn unchanged_clean_generation_republication_is_idempotent() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("diagnostics.db");
-        let conn = open_store(&path).await;
-        let store = DiagnosticsStore::new_runtime(&conn);
+        let database = publish_test_database(&path, TestDatabaseRuntimeMode::Initialize).await;
+        let store = DiagnosticsStore::new(database);
         let gen1 = "generation.clean.1";
         let record = fixture_record(gen1, "anchor.diagnostic.1");
 
@@ -1475,8 +1485,8 @@ mod tests {
     async fn anchor_read_follows_current_publication_when_newer_observation_time_is_older() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("diagnostics.db");
-        let conn = open_store(&path).await;
-        let store = DiagnosticsStore::new_runtime(&conn);
+        let database = publish_test_database(&path, TestDatabaseRuntimeMode::Initialize).await;
+        let store = DiagnosticsStore::new(database);
         let generation = id("generation.clean.revised");
         let first = fixture_record("generation.clean.revised", "anchor.diagnostic.revised");
         let mut second = first.clone();
@@ -1506,8 +1516,8 @@ mod tests {
     async fn immutable_anchor_collision_rolls_back_current_generation() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("diagnostics.db");
-        let conn = open_store(&path).await;
-        let store = DiagnosticsStore::new_runtime(&conn);
+        let database = publish_test_database(&path, TestDatabaseRuntimeMode::Initialize).await;
+        let store = DiagnosticsStore::new(database);
         let gen1 = "generation.clean.1";
         let gen2 = "generation.clean.2";
         let original = fixture_record(gen1, "anchor.diagnostic.shared");
@@ -1546,8 +1556,8 @@ mod tests {
     async fn cleared_generation_cannot_be_reactivated() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("diagnostics.db");
-        let conn = open_store(&path).await;
-        let store = DiagnosticsStore::new_runtime(&conn);
+        let database = publish_test_database(&path, TestDatabaseRuntimeMode::Initialize).await;
+        let store = DiagnosticsStore::new(database);
         let gen1 = "generation.clean.1";
         let gen2 = "generation.clean.2";
         let cleared = fixture_record(gen1, "anchor.diagnostic.cleared");

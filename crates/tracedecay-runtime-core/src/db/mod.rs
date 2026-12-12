@@ -6,7 +6,6 @@ pub use row_codec::{decode_stored_json, encode_stored_json, optional_text_column
 mod external_source;
 mod file_identity;
 mod graph_publication;
-mod memory_connection;
 mod memory_v2;
 mod metadata;
 pub mod migrations;
@@ -64,7 +63,6 @@ pub use file_identity::{
     SqliteFileIdentityError, SqliteFileIdentityErrorCategory, SqliteFileIdentityOperation,
     sqlite_generation_identity,
 };
-pub use memory_connection::MemoryConnection;
 pub use metadata::BoundedMetadataValue;
 pub use retrieval_anchor_authority::{
     publish_fact_feedback_finding_tx, tombstone_fact_derivatives_tx,

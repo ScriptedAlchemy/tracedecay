@@ -91,7 +91,8 @@ async fn config_dir_base(release: PinnedTypeScript) {
                 "export const value: number = 1;\n",
             ),
         ],
-    );
+    )
+    .await;
     let status = TypeScriptProducerStatusHandleV1::default();
     let mut state = producer(&status);
     let run = project.run("generation.config-dir.1", &mut state).await;
@@ -151,7 +152,8 @@ async fn program_membership(release: PinnedTypeScript) {
             ),
             ("tools/helper.ts", "export function helper() {}\n"),
         ],
-    );
+    )
+    .await;
     let status = TypeScriptProducerStatusHandleV1::default();
     let mut state = producer(&status);
     project.run("generation.membership.1", &mut state).await;
@@ -223,7 +225,7 @@ async fn package_and_multiple_extends(release: PinnedTypeScript) {
                 "/** @type {string} */\nexport const generated = 9;\n",
             ),
         ],
-    );
+    ).await;
     project.log_compiler_runs();
     let status = TypeScriptProducerStatusHandleV1::default();
     let mut state = producer(&status);
@@ -364,7 +366,8 @@ async fn an_unindexed_dependency_edit_invalidates_clean_diagnostics() {
                     "import { value } from 'fixture';\nexport const label: string = value;\n",
                 ),
             ],
-        );
+        )
+        .await;
         let status = TypeScriptProducerStatusHandleV1::default();
         let mut state = producer(&status);
         let run = project.run("generation.dependency.1", &mut state).await;
@@ -441,7 +444,7 @@ async fn unbuilt_references_are_not_published_as_the_referencing_projects_findin
 }
 
 async fn unbuilt_references(release: PinnedTypeScript) {
-    let project = InstalledCompilerProject::installing(release, SOLUTION);
+    let project = InstalledCompilerProject::installing(release, SOLUTION).await;
     let status = TypeScriptProducerStatusHandleV1::default();
     let mut state = producer(&status);
     project.run("generation.references.1", &mut state).await;
@@ -470,7 +473,7 @@ async fn out_of_date_references_invalidate_the_referencing_projects_check() {
 }
 
 async fn out_of_date_references(release: PinnedTypeScript) {
-    let project = InstalledCompilerProject::installing(release, SOLUTION);
+    let project = InstalledCompilerProject::installing(release, SOLUTION).await;
     build_solution(&project);
     let lib = project.root.join("packages/lib/src/index.ts");
     let built = std::fs::read_to_string(&lib).unwrap();
@@ -526,7 +529,7 @@ async fn out_of_date_references(release: PinnedTypeScript) {
 #[tokio::test]
 async fn an_added_source_in_a_reference_invalidates_dependents() {
     for release in RELEASES {
-        let project = InstalledCompilerProject::installing(release, SOLUTION);
+        let project = InstalledCompilerProject::installing(release, SOLUTION).await;
         std::fs::write(
             project.root.join("packages/app/src/main.ts"),
             "import { size } from \"../../lib/src/index\";\nexport const label: number = size(\"abc\");\n",
@@ -576,7 +579,7 @@ async fn an_added_source_in_a_reference_invalidates_dependents() {
 /// Keep the declarations in the sealed file set so an unchanged consumer
 /// can actually reuse its result. The usual `dist` fixture is unsealed and
 /// therefore always rechecks consumers, masking reference invalidation bugs.
-fn covered_reference_solution(release: PinnedTypeScript) -> InstalledCompilerProject {
+async fn covered_reference_solution(release: PinnedTypeScript) -> InstalledCompilerProject {
     let mut files = SOLUTION
         .iter()
         .map(|(path, contents)| (*path, contents.replace("\"dist\"", "\"emitted\"")))
@@ -601,7 +604,7 @@ fn covered_reference_solution(release: PinnedTypeScript) -> InstalledCompilerPro
         .iter()
         .map(|(path, contents)| (*path, contents.as_str()))
         .collect::<Vec<_>>();
-    InstalledCompilerProject::installing(release, &files)
+    InstalledCompilerProject::installing(release, &files).await
 }
 
 /// Adding a source to a transitive reference leaves app's own listing and
@@ -610,7 +613,7 @@ fn covered_reference_solution(release: PinnedTypeScript) -> InstalledCompilerPro
 #[tokio::test]
 async fn a_transitive_reference_source_addition_invalidates_a_reused_check() {
     for release in RELEASES {
-        let project = covered_reference_solution(release);
+        let project = covered_reference_solution(release).await;
         build_solution(&project);
         project.log_compiler_runs();
         let status = TypeScriptProducerStatusHandleV1::default();
@@ -679,7 +682,7 @@ async fn a_transitive_reference_source_addition_invalidates_a_reused_check() {
 #[tokio::test]
 async fn a_transitive_reference_configuration_change_invalidates_a_reused_check() {
     for release in RELEASES {
-        let project = covered_reference_solution(release);
+        let project = covered_reference_solution(release).await;
         build_solution(&project);
         let status = TypeScriptProducerStatusHandleV1::default();
         let mut state = producer(&status);
@@ -751,7 +754,8 @@ async fn unreadable_configuration(release: PinnedTypeScript) {
             ),
             ("src/index.ts", "export const value: string = 1;\n"),
         ],
-    );
+    )
+    .await;
     let status = TypeScriptProducerStatusHandleV1::default();
     let mut state = producer(&status);
     let run = project.run("generation.unreadable.1", &mut state).await;
@@ -796,7 +800,8 @@ async fn a_malformed_unindexed_configuration_cannot_republish_clean_diagnostics(
                 ),
                 ("src/index.ts", CLEAN_SOURCE),
             ],
-        );
+        )
+        .await;
         project.log_compiler_runs();
         let status = TypeScriptProducerStatusHandleV1::default();
         let mut state = producer(&status);
@@ -963,7 +968,7 @@ async fn preparation_and_reuse_cost() {
         .map(|(path, contents)| (path.as_str(), contents.as_str()))
         .collect();
     for release in RELEASES {
-        let project = InstalledCompilerProject::installing(release, &files);
+        let project = InstalledCompilerProject::installing(release, &files).await;
         let status = TypeScriptProducerStatusHandleV1::default();
         let mut state = producer(&status);
         let started = Instant::now();
