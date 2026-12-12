@@ -663,11 +663,6 @@ fn scope_matches(context: &RequestContext, scope: &FeedbackScopeV1) -> bool {
     authorized.project_id == scope.project_id
         && authorized.repository_id == scope.repository_id
         && authorized.worktree_id == scope.worktree_id
-        && authorized
-            .reference
-            .as_ref()
-            .map(|reference| reference.as_str())
-            == Some(scope.branch_ref.as_str())
 }
 
 fn invalid_request<T>(

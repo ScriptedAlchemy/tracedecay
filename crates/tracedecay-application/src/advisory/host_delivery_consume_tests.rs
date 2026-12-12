@@ -867,6 +867,79 @@ async fn hook_notice_names_the_tool_and_handle_that_list_its_findings() {
     assert_eq!(listed.findings.len() as u64, notice.returned_findings);
 }
 
+/// An agent's authorized list read is the observable acknowledgement. The
+/// same stable finding in a later publication must not produce another
+/// Stop notice.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_authorized_list_read_suppresses_the_unchanged_finding_next_notice() {
+    let fixture = consume_fixture().await;
+    let scope = resolved_scope();
+    let (hook_project, hook_worktree) = (
+        tracedecay_hooks::envelope_identity_hash16("project", scope.project_id.as_str()),
+        tracedecay_hooks::envelope_identity_hash16("worktree", scope.worktree_id.as_str()),
+    );
+    assert!(super::register_advisory_hook_notice_queue(
+        hook_project,
+        hook_worktree,
+        &fixture.queue
+    ));
+    let first = record_cycle(
+        &fixture.runtime,
+        &fixture.context,
+        FIXTURE_FILE,
+        1,
+        FeedbackBaselineStateV1::Unavailable,
+    )
+    .await;
+    fixture
+        .registration
+        .consume_completed_publication(HostKindV1::ClaudeCode, &first, rollback())
+        .expect("first publication is delivered");
+    let notice = fixture
+        .queue
+        .peek(now_micros())
+        .expect("first notice is visible");
+
+    let listed = fixture
+        .registration
+        .feedback_owner
+        .invoke(
+            crate::feedback::owner::FeedbackReadOperationV1::List,
+            &notice.lookup.request_handle,
+            now_micros(),
+        )
+        .await
+        .expect("notice handle resolves");
+    let crate::feedback::owner::FeedbackReadInvocationResultV1::List(Ok(envelope)) = listed else {
+        panic!("notice handle must return a list envelope");
+    };
+    let ApplicationOutcome::Evidence(evidence) = envelope.outcome else {
+        panic!("list must return evidence");
+    };
+    assert_eq!(evidence.payload.expect("list payload").findings.len(), 1);
+    assert_eq!(fixture.queue.peek(now_micros()), None);
+
+    // The next cycle has a new result identity but the same diagnostic anchor
+    // and therefore the same stable finding identity.
+    let next = record_cycle(
+        &fixture.runtime,
+        &fixture.context,
+        FIXTURE_FILE,
+        1,
+        FeedbackBaselineStateV1::Complete,
+    )
+    .await;
+    fixture
+        .registration
+        .consume_completed_publication(HostKindV1::ClaudeCode, &next, rollback())
+        .expect("next publication is consumed");
+    assert_eq!(
+        fixture.queue.peek(now_micros()),
+        None,
+        "an unchanged read finding must not be announced again"
+    );
+}
+
 /// Another document's findings at the same head belong to that document's
 /// own notice. The handle in this notice lists exactly the findings it
 /// counts, so an agent never reads more, or fewer, than it was told.

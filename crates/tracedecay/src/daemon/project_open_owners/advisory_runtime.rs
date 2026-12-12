@@ -927,19 +927,23 @@ async fn selected_feedback_generation(
         .await
 }
 
-/// The checkout's current feedback scope when it can still be served by this
-/// owner: the head moved along the branch the project opened on. A detached,
-/// unborn, or switched branch keeps the pinned scope, which hook delivery
-/// already reports as an older checkout.
+/// The checkout's current feedback scope when HEAD is attached and readable.
+/// Project, repository, and worktree identities stay fixed; the branch label
+/// is mutable and follows a switch within the same worktree.
 fn followable_checkout_scope(producer: &ProjectOpenScoutProducerV1) -> Option<FeedbackScopeV1> {
-    let live = resolve_project_feedback_scope_v1(&producer.project_root, &producer.scope).ok()?;
-    (producer
-        .scope
-        .reference
-        .as_ref()
-        .map(tracedecay_domain::RefId::as_str)
-        == Some(live.branch_ref.as_str()))
-    .then_some(live)
+    followable_checkout_scope_at(&producer.project_root, &producer.scope)
+}
+
+fn followable_checkout_scope_at(
+    project_root: &Path,
+    scope: &tracedecay_contracts::ResolvedScope,
+) -> Option<FeedbackScopeV1> {
+    // The resolved scope identifies the physical project/repository/worktree.
+    // Its branch label is deliberately not identity: `ResolvedScope` itself
+    // documents that a branch switch moves the label under the same checkout.
+    // Refreshing to the live HEAD lets a switched branch be served by the
+    // current checkout instead of leaving the hook pinned to the old branch.
+    resolve_project_feedback_scope_v1(project_root, scope).ok()
 }
 
 /// Moves the feedback pin to the checkout's current head commit before a

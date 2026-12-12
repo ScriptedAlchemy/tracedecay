@@ -144,7 +144,7 @@ fn daemon_admission_response_rejects_open_or_incoherent_actions() {
 
 #[test]
 fn daemon_feedback_notice_survives_into_host_delivery() {
-    let notice = tracedecay_application::advisory::AdvisoryHookLookupNoticeV1 {
+    let mut notice = tracedecay_application::advisory::AdvisoryHookLookupNoticeV1 {
         lookup: tracedecay_application::advisory::AdvisoryHookFeedbackLookupV1 {
             tool: "tracedecay_feedback_list".to_owned(),
             request_handle: "rh_hook-dispatch-test".to_owned(),
@@ -163,7 +163,10 @@ fn daemon_feedback_notice_survives_into_host_delivery() {
         generation_digest: ManifestDigest::new(format!("sha256:{}", "b".repeat(64))).unwrap(),
         returned_findings: 2,
         omitted_findings: 1,
+        pre_existing_findings: None,
     };
+    let checkout = tempfile::tempdir().unwrap();
+    init_feedback_checkout(checkout.path(), &mut notice);
     let current_envelope = HookEventEnvelopeV2 {
         schema_version: tracedecay_hooks::HOOK_EVENT_SCHEMA_VERSION,
         event_id: [1; 16],
@@ -205,7 +208,7 @@ fn daemon_feedback_notice_survives_into_host_delivery() {
     ));
     assert_eq!(admitted.feedback_notice, Some(notice.clone()));
 
-    let rendered = render_host_delivery(None, None, Some(&notice), false, None)
+    let rendered = render_host_delivery(None, None, Some(&notice), false, checkout.path())
         .expect("feedback notice serializes")
         .expect("feedback notice renders");
     let encoded = rendered.strip_prefix(FEEDBACK_NOTICE_PREFIX).unwrap();
@@ -235,8 +238,18 @@ fn run_git(root: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
+fn init_feedback_checkout(
+    root: &Path,
+    notice: &mut tracedecay_application::advisory::AdvisoryHookLookupNoticeV1,
+) {
+    run_git(root, &["init", "-q", "-b", "main"]);
+    run_git(root, &["commit", "-q", "--allow-empty", "-m", "initial"]);
+    notice.scope.branch_ref = "refs/heads/main".to_owned();
+    notice.scope.head_commit_id = CommitId::new(run_git(root, &["rev-parse", "HEAD"])).unwrap();
+}
+
 #[test]
-fn stop_feedback_identifies_the_current_head_after_the_old_branch_is_deleted() {
+fn stop_feedback_withholds_the_old_lookup_after_switching_branches() {
     let project = tempfile::tempdir().unwrap();
     let git = |args: &[&str]| run_git(project.path(), args);
     git(&["init", "-q", "-b", "old"]);
@@ -246,7 +259,7 @@ fn stop_feedback_identifies_the_current_head_after_the_old_branch_is_deleted() {
     notice.scope.branch_ref = "refs/heads/old".to_owned();
     notice.scope.head_commit_id = CommitId::new(old_head.clone()).unwrap();
     let render = |notice: &tracedecay_application::advisory::AdvisoryHookLookupNoticeV1| {
-        render_host_delivery(None, None, Some(notice), false, Some(project.path()))
+        render_host_delivery(None, None, Some(notice), false, project.path())
             .unwrap()
             .unwrap()
     };
@@ -255,8 +268,6 @@ fn stop_feedback_identifies_the_current_head_after_the_old_branch_is_deleted() {
     git(&["commit", "-q", "--allow-empty", "-m", "new head"]);
     git(&["branch", "-d", "old"]);
     let current_head = git(&["rev-parse", "HEAD"]);
-    notice.generation_id = CodeGenerationId::new("generation.after-branch-change").unwrap();
-
     let rendered = render(&notice);
     assert!(
         rendered.contains(&format!(
@@ -264,10 +275,15 @@ fn stop_feedback_identifies_the_current_head_after_the_old_branch_is_deleted() {
         )),
         "{rendered}"
     );
+    assert!(rendered.contains("feedback lookup withheld"), "{rendered}");
     assert!(
-        rendered.contains("feedback lookup uses an older checkout scope"),
+        !rendered.contains(&notice.lookup.request_handle),
         "{rendered}"
     );
+    assert!(!rendered.contains(FEEDBACK_NOTICE_PREFIX), "{rendered}");
+    notice.scope.branch_ref = "refs/heads/current".to_owned();
+    notice.scope.head_commit_id = CommitId::new(current_head).unwrap();
+    let rendered = render(&notice);
     let encoded = rendered
         .lines()
         .find_map(|line| line.strip_prefix(FEEDBACK_NOTICE_PREFIX))
@@ -282,7 +298,46 @@ fn stop_feedback_identifies_the_current_head_after_the_old_branch_is_deleted() {
 }
 
 #[test]
-fn session_start_feedback_reports_an_older_checkout_scope_like_stop() {
+fn feedback_withholds_the_lookup_when_checkout_cannot_be_verified() {
+    let checkout = tempfile::tempdir().unwrap();
+    let notice = sample_notice();
+    let rendered = render_host_delivery(
+        None,
+        None,
+        Some(&notice),
+        false,
+        &checkout.path().join("missing"),
+    )
+    .unwrap()
+    .unwrap();
+
+    assert!(rendered.contains("current checkout could not be verified"));
+    assert!(!rendered.contains(&notice.lookup.request_handle));
+    assert!(!rendered.contains(FEEDBACK_NOTICE_PREFIX));
+}
+
+#[test]
+fn stop_notice_names_pre_existing_findings_from_the_baseline_classification() {
+    let mut notice = sample_notice();
+    let checkout = tempfile::tempdir().unwrap();
+    init_feedback_checkout(checkout.path(), &mut notice);
+    notice.returned_findings = 2;
+    notice.pre_existing_findings = Some(1);
+
+    let rendered = render_host_delivery(None, None, Some(&notice), false, checkout.path())
+        .unwrap()
+        .unwrap();
+
+    assert!(
+        rendered.contains(
+            "1 of 2 finding(s) are classified pre-existing by the authoritative feedback baseline."
+        ),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn feedback_withholds_the_old_lookup_after_a_commit_on_the_same_branch() {
     let project = tempfile::tempdir().unwrap();
     let git = |args: &[&str]| run_git(project.path(), args);
     git(&["init", "-q", "-b", "main"]);
@@ -299,27 +354,12 @@ fn session_start_feedback_reports_an_older_checkout_scope_like_stop() {
     ]);
     let current_head = git(&["rev-parse", "HEAD"]);
 
-    for boundary in [
-        tracedecay_hooks::HookBoundaryV1::Start,
-        tracedecay_hooks::HookBoundaryV1::TurnComplete,
-        tracedecay_hooks::HookBoundaryV1::End,
-    ] {
-        let event = tracedecay_hooks::HookEventV2::SessionBoundary { boundary };
-        let checkout = claude_session_boundary_checkout(
-            NativeHostIdentityV1::ClaudeCode,
-            &event,
-            project.path(),
-        );
-        let rendered = render_host_delivery(None, None, Some(&notice), false, checkout)
-            .unwrap()
-            .unwrap();
-        assert!(
-            rendered.contains(&format!(
-                "Current checkout is refs/heads/main at {current_head}. The feedback lookup uses an older checkout scope below."
-            )),
-            "{boundary:?}: {rendered}"
-        );
-    }
+    let rendered = render_host_delivery(None, None, Some(&notice), false, project.path())
+        .unwrap()
+        .unwrap();
+    assert!(rendered.contains(&format!("refs/heads/main at {current_head}")));
+    assert!(!rendered.contains(&notice.lookup.request_handle));
+    assert!(!rendered.contains(FEEDBACK_NOTICE_PREFIX));
 }
 
 #[test]
@@ -334,7 +374,7 @@ fn context_scout_address_is_rendered_for_the_admitted_host() {
         logical_message_id: [7; 16],
         project_id: [8; 16],
     };
-    let rendered = render_host_delivery(None, Some(&address), None, false, None)
+    let rendered = render_host_delivery(None, Some(&address), None, false, Path::new("."))
         .expect("authorized Scout address serializes")
         .expect("authorized Scout address renders");
     let encoded = rendered
@@ -361,7 +401,7 @@ fn github_stack_wakeup_is_content_free() {
     let admitted = daemon_admission_response(&response);
     assert!(admitted.github_stack_signal_available);
 
-    let rendered = render_host_delivery(None, None, None, true, None)
+    let rendered = render_host_delivery(None, None, None, true, Path::new("."))
         .expect("stack wakeup serialization succeeds")
         .expect("stack wakeup renders");
 
@@ -417,6 +457,7 @@ fn sample_notice() -> tracedecay_application::advisory::AdvisoryHookLookupNotice
         generation_digest: ManifestDigest::new(format!("sha256:{}", "b".repeat(64))).unwrap(),
         returned_findings: 2,
         omitted_findings: 1,
+        pre_existing_findings: None,
     }
 }
 

@@ -316,12 +316,6 @@ impl FeedbackPublicationV1 {
             || self.authorized_scope.project_id != self.input.request.scope.project_id
             || self.authorized_scope.repository_id != self.input.request.scope.repository_id
             || self.authorized_scope.worktree_id != self.input.request.scope.worktree_id
-            || self
-                .authorized_scope
-                .reference
-                .as_ref()
-                .map(|reference| reference.as_str())
-                != Some(self.input.request.scope.branch_ref.as_str())
             || self.result.durability != FeedbackDurabilityV1::Durable
             || self.result.cycle_id != self.input.request.cycle_id
             || self.result.scope != self.input.request.scope

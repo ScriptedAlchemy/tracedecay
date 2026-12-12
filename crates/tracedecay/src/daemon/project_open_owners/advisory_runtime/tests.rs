@@ -14,6 +14,49 @@ fn feedback_scope() -> FeedbackScopeV1 {
 }
 
 #[test]
+fn followable_checkout_scope_follows_a_branch_switch_in_the_same_worktree() {
+    let project = tempfile::tempdir().expect("project");
+    let git = |args: &[&str]| {
+        let output =
+            std::process::Command::new(tracedecay_runtime_core::git::try_git_program().unwrap())
+                .args([
+                    "-c",
+                    "user.name=TraceDecay",
+                    "-c",
+                    "user.email=test@tracedecay.dev",
+                ])
+                .args(args)
+                .current_dir(project.path())
+                .output()
+                .expect("git command");
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "main"]);
+    let project_id = ProjectId::new("project.scope-follow").expect("project");
+    let repository_id = RepositoryId::new("repository.scope-follow").expect("repository");
+    let worktree_id = WorktreeId::new("worktree.scope-follow").expect("worktree");
+    let resolved = tracedecay_contracts::ResolvedScope::new(
+        project_id,
+        repository_id,
+        worktree_id,
+        Some(RefId::new("refs/heads/main").expect("ref")),
+    )
+    .expect("scope");
+
+    let main = followable_checkout_scope_at(project.path(), &resolved).expect("main scope");
+    assert_eq!(main.branch_ref, "refs/heads/main");
+    assert_eq!(main.head_commit_id.as_str(), git(&["rev-parse", "HEAD"]));
+
+    git(&["switch", "-q", "-c", "feature"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "feature"]);
+    let feature = followable_checkout_scope_at(project.path(), &resolved).expect("feature scope");
+    assert_eq!(feature.branch_ref, "refs/heads/feature");
+    assert_eq!(feature.head_commit_id.as_str(), git(&["rev-parse", "HEAD"]));
+}
+
+#[test]
 fn hook_notice_registration_is_released_with_the_published_owner() {
     let scope = feedback_scope();
     let resolved = tracedecay_contracts::ResolvedScope::new(

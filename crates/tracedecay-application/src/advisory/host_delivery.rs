@@ -12,7 +12,8 @@ use thiserror::Error;
 use tracedecay_contracts::feedback::FeedbackHandleRequestV1;
 use tracedecay_contracts::{ApplicationContractError, ResolvedScope};
 use tracedecay_domain::feedback::{
-    FeedbackContentIdentityV1, FeedbackCycleId, FeedbackResultId, FeedbackScopeV1,
+    FeedbackContentIdentityV1, FeedbackCycleId, FeedbackDiagnosticClassificationV1,
+    FeedbackFindingId, FeedbackResultId, FeedbackScopeV1,
 };
 use tracedecay_domain::{CodeGenerationId, DomainError, ManifestDigest, UtcMicros};
 use tracedecay_global_db::configuration::contracts::ports::ConfigurationControlStore;
@@ -37,6 +38,7 @@ use tracedecay_host_integration::{
     HostRegistrationRouteV1, stock_host_registration_evidence,
 };
 
+use super::resolved_scope_matches_feedback_scope;
 use super::runtime::{
     AdvisoryCycleOutcome, AdvisoryDaemonRegistrationV1, AdvisoryProviderAuthoritiesV1,
     AdvisoryRuntimeOpenErrorV1, AdvisoryRuntimeOpenV1, open_advisory_daemon_registration,
@@ -57,6 +59,8 @@ pub struct AdvisoryHookLookupNoticeV1 {
     pub generation_digest: ManifestDigest,
     pub returned_findings: u64,
     pub omitted_findings: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_existing_findings: Option<u64>,
 }
 
 /// The read call an agent makes, verbatim, to list the announced findings: the
@@ -110,6 +114,14 @@ impl AdvisoryHookLookupNoticeV1 {
             .ok_or(DomainError::NonCanonical {
                 field: "advisory hook finding counts",
             })?;
+        if self
+            .pre_existing_findings
+            .is_some_and(|count| count > self.returned_findings)
+        {
+            return Err(DomainError::NonCanonical {
+                field: "advisory hook finding summary counts",
+            });
+        }
         Ok(())
     }
 }
@@ -131,6 +143,33 @@ pub type AdvisoryHookNoticeSinkV1 =
 
 const MAX_PENDING_ADVISORY_HOOK_NOTICES_V1: usize = 32;
 
+/// Stable finding identities the agent has already read in this checkout.
+/// The hook queue keeps only the bounded identity set needed to suppress
+/// unchanged re-announcements; durable publication history remains the
+/// canonical finding authority.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct AdvisoryHookSeenFindingsV1 {
+    identities: VecDeque<FeedbackFindingId>,
+}
+
+const MAX_SEEN_ADVISORY_HOOK_FINDINGS_V1: usize = 256;
+
+impl AdvisoryHookSeenFindingsV1 {
+    fn is_seen(&self, finding_id: &FeedbackFindingId) -> bool {
+        self.identities.contains(finding_id)
+    }
+
+    fn mark_read(&mut self, finding_id: FeedbackFindingId) {
+        if self.identities.contains(&finding_id) {
+            return;
+        }
+        if self.identities.len() >= MAX_SEEN_ADVISORY_HOOK_FINDINGS_V1 {
+            self.identities.pop_front();
+        }
+        self.identities.push_back(finding_id);
+    }
+}
+
 /// Bounded daemon-owned handoff between asynchronous advisory publication and
 /// the next synchronous Hook V2 lookup. The queue stores only content-free
 /// publication identities and rejects scope drift instead of acknowledging a
@@ -140,6 +179,8 @@ pub struct AdvisoryHookNoticeQueueV1 {
     scope: Mutex<FeedbackScopeV1>,
     pending: Mutex<VecDeque<AdvisoryHookLookupNoticeV1>>,
     recent_results: Mutex<VecDeque<String>>,
+    seen_findings: Mutex<AdvisoryHookSeenFindingsV1>,
+    notice_findings: Mutex<BTreeMap<String, Vec<FeedbackFindingId>>>,
 }
 
 impl AdvisoryHookNoticeQueueV1 {
@@ -148,6 +189,8 @@ impl AdvisoryHookNoticeQueueV1 {
             scope: Mutex::new(scope),
             pending: Mutex::new(VecDeque::new()),
             recent_results: Mutex::new(VecDeque::new()),
+            seen_findings: Mutex::new(AdvisoryHookSeenFindingsV1::default()),
+            notice_findings: Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -158,7 +201,9 @@ impl AdvisoryHookNoticeQueueV1 {
 
     /// Moves the queue to the checkout's current scope. Pending notices for
     /// any other scope describe a commit that is no longer checked out, so
-    /// they are dropped rather than handed to the next hook.
+    /// they are dropped rather than handed to the next hook. Seen identities
+    /// are checkout-local and remain useful across branch labels in the same
+    /// worktree; the canonical finding ID converges unchanged diagnostics.
     pub fn rebind(&self, scope: FeedbackScopeV1) -> bool {
         let (Ok(mut current), Ok(mut pending)) = (self.scope.lock(), self.pending.lock()) else {
             return false;
@@ -198,11 +243,34 @@ impl AdvisoryHookNoticeQueueV1 {
 
     /// Returns the oldest notice whose lookup handle still resolves at
     /// `observed_at`. Notices whose handle expired can never be read, so they
-    /// are dropped instead of announced.
+    /// are dropped instead of announced. A notice consisting entirely of
+    /// already-read unchanged findings is suppressed.
     pub fn peek(&self, observed_at: UtcMicros) -> Option<AdvisoryHookLookupNoticeV1> {
-        let mut pending = self.pending.lock().ok()?;
-        pending.retain(|notice| notice.lookup.expires_at > observed_at);
-        pending.front().cloned()
+        let notice = {
+            let Ok(mut pending) = self.pending.lock() else {
+                return None;
+            };
+            pending.retain(|notice| notice.lookup.expires_at > observed_at);
+            pending.front().cloned()?
+        };
+        let all_read = {
+            let Ok(seen) = self.seen_findings.lock() else {
+                return Some(notice);
+            };
+            let Ok(notice_findings) = self.notice_findings.lock() else {
+                return Some(notice);
+            };
+            notice_findings
+                .get(notice.result_id.as_str())
+                .is_some_and(|ids| !ids.is_empty() && ids.iter().all(|id| seen.is_seen(id)))
+        };
+        if all_read {
+            if let Ok(mut pending) = self.pending.lock() {
+                pending.retain(|stored| stored.result_id != notice.result_id);
+            }
+            return None;
+        }
+        Some(notice)
     }
 
     pub fn acknowledge(&self, notice: &AdvisoryHookLookupNoticeV1) -> bool {
@@ -215,6 +283,67 @@ impl AdvisoryHookNoticeQueueV1 {
         pending.remove(index);
         true
     }
+
+    /// Records that the authoritative feedback list returned the supplied
+    /// findings. The queue is intentionally session/checkout-local memory:
+    /// durable read receipts are not duplicated into a second store.
+    fn remember_notice_findings(
+        &self,
+        result_id: &FeedbackResultId,
+        finding_ids: Vec<FeedbackFindingId>,
+    ) {
+        let Ok(mut notice_findings) = self.notice_findings.lock() else {
+            return;
+        };
+        if notice_findings.len() >= MAX_PENDING_ADVISORY_HOOK_NOTICES_V1 {
+            let oldest = notice_findings.keys().next().cloned();
+            if let Some(oldest) = oldest {
+                notice_findings.remove(&oldest);
+            }
+        }
+        notice_findings.insert(result_id.as_str().to_owned(), finding_ids);
+    }
+
+    fn mark_findings_read(&self, finding_ids: impl IntoIterator<Item = FeedbackFindingId>) {
+        let ids = finding_ids.into_iter().collect::<Vec<_>>();
+        let Ok(mut seen) = self.seen_findings.lock() else {
+            return;
+        };
+        for finding_id in ids {
+            seen.mark_read(finding_id);
+        }
+        let Ok(notice_findings) = self.notice_findings.lock() else {
+            return;
+        };
+        let read_results: Vec<String> = notice_findings
+            .iter()
+            .filter(|(_, finding_ids)| {
+                !finding_ids.is_empty() && finding_ids.iter().all(|id| seen.is_seen(id))
+            })
+            .map(|(result_id, _)| result_id.clone())
+            .collect();
+        drop(seen);
+        drop(notice_findings);
+        if read_results.is_empty() {
+            return;
+        }
+        let Ok(mut pending) = self.pending.lock() else {
+            return;
+        };
+        pending.retain(|notice| {
+            !read_results
+                .iter()
+                .any(|result_id| result_id == notice.result_id.as_str())
+        });
+    }
+}
+
+/// Counts pre-existing classifications in the canonical publication.
+fn pre_existing_finding_count(findings: &[tracedecay_domain::feedback::FeedbackFindingV1]) -> u64 {
+    findings
+        .iter()
+        .filter(|finding| finding.classification == FeedbackDiagnosticClassificationV1::PreExisting)
+        .count() as u64
 }
 
 type AdvisoryHookNoticeQueueMapV1 = BTreeMap<([u8; 16], [u8; 16]), Weak<AdvisoryHookNoticeQueueV1>>;
@@ -297,6 +426,47 @@ pub fn acknowledge_advisory_hook_notice(
         return false;
     };
     queue.acknowledge(notice)
+}
+
+/// Marks the exact finding IDs an authorized feedback list returned as read.
+/// The next unchanged publication/notice can suppress or summarize them.
+pub(crate) fn mark_advisory_hook_findings_read(
+    project_id: [u8; 16],
+    worktree_id: [u8; 16],
+    finding_ids: impl IntoIterator<Item = FeedbackFindingId>,
+) -> bool {
+    let Some(queue) = registered_hook_notice_queues()
+        .lock()
+        .ok()
+        .and_then(|queues| {
+            queues
+                .get(&(project_id, worktree_id))
+                .and_then(Weak::upgrade)
+        })
+    else {
+        return false;
+    };
+    queue.mark_findings_read(finding_ids);
+    true
+}
+
+fn remember_advisory_hook_notice_findings(
+    project_id: [u8; 16],
+    worktree_id: [u8; 16],
+    result_id: &FeedbackResultId,
+    finding_ids: Vec<FeedbackFindingId>,
+) {
+    if let Some(queue) = registered_hook_notice_queues()
+        .lock()
+        .ok()
+        .and_then(|queues| {
+            queues
+                .get(&(project_id, worktree_id))
+                .and_then(Weak::upgrade)
+        })
+    {
+        queue.remember_notice_findings(result_id, finding_ids);
+    }
 }
 
 /// Concrete Hook V2 delivery port. Finding content remains in the canonical
@@ -536,6 +706,10 @@ impl AdvisoryHostDeliveryRegistrationV1 {
             generation_digest: generation_digest.clone(),
             returned_findings: publication.result.returned_findings,
             omitted_findings: publication.result.omitted_findings,
+            pre_existing_findings: {
+                let count = pre_existing_finding_count(&publication.result.findings);
+                (count > 0).then_some(count)
+            },
         })
     }
 
@@ -604,6 +778,23 @@ impl AdvisoryHostDeliveryRegistrationV1 {
             .is_some_and(|publication| publication.input != *observation_input)
         {
             return Ok(AdvisoryHookDeliveryV1::Reused);
+        }
+        if let Some(publication) = outcome.publication() {
+            let (project_id, worktree_id) = (
+                envelope_identity_hash16("project", self.scope.project_id.as_str()),
+                envelope_identity_hash16("worktree", self.scope.worktree_id.as_str()),
+            );
+            remember_advisory_hook_notice_findings(
+                project_id,
+                worktree_id,
+                &notice.result_id,
+                publication
+                    .result
+                    .findings
+                    .iter()
+                    .map(|finding| finding.finding_id.clone())
+                    .collect(),
+            );
         }
         self.observe_hook_delivery(
             observation_input,
@@ -771,20 +962,6 @@ fn path_for_registration(route: HostRegistrationRouteV1) -> AdvisoryHostDelivery
     }
 }
 
-fn resolved_scope_matches_feedback_scope(
-    scope: &ResolvedScope,
-    feedback_scope: &FeedbackScopeV1,
-) -> bool {
-    scope.project_id == feedback_scope.project_id
-        && scope.repository_id == feedback_scope.repository_id
-        && scope.worktree_id == feedback_scope.worktree_id
-        && scope
-            .reference
-            .as_ref()
-            .map(tracedecay_domain::RefId::as_str)
-            == Some(feedback_scope.branch_ref.as_str())
-}
-
 #[cfg(test)]
 #[path = "host_delivery_consume_tests.rs"]
 mod consume_tests;
@@ -822,6 +999,7 @@ mod tests {
             generation_digest: ManifestDigest::new(format!("sha256:{}", "a".repeat(64))).unwrap(),
             returned_findings: 1,
             omitted_findings: 0,
+            pre_existing_findings: None,
         }
     }
 
@@ -836,6 +1014,9 @@ mod tests {
         assert_eq!(sink(&accepted), HookFeedbackDeliveryOutcomeV1::Duplicate);
         assert_eq!(queue.peek(NOW), Some(accepted.clone()));
         assert_eq!(queue.peek(NOW), Some(accepted.clone()));
+        let mut different_lookup = accepted.clone();
+        different_lookup.lookup.request_handle = "rh_different".to_owned();
+        assert!(!queue.acknowledge(&different_lookup));
         assert!(queue.acknowledge(&accepted));
         assert_eq!(queue.peek(NOW), None);
         assert!(!queue.acknowledge(&accepted));
@@ -915,6 +1096,54 @@ mod tests {
         let current = notice(moved, "current");
         assert_eq!(sink(&current), HookFeedbackDeliveryOutcomeV1::Delivered);
         assert_eq!(queue.peek(NOW), Some(current));
+    }
+
+    #[test]
+    fn unchanged_findings_read_through_the_canonical_list_are_not_announced_again() {
+        let scope = scope("refs/heads/main");
+        let queue = AdvisoryHookNoticeQueueV1::new(scope.clone());
+        let sink = queue.sink();
+        let mut first_notice = notice(scope.clone(), "read-once");
+        first_notice.returned_findings = 1;
+        first_notice.pre_existing_findings = Some(1);
+        let finding_id = FeedbackFindingId::new("feedback.finding.read-once").expect("finding");
+        queue.remember_notice_findings(&first_notice.result_id, vec![finding_id.clone()]);
+        assert_eq!(
+            sink(&first_notice),
+            HookFeedbackDeliveryOutcomeV1::Delivered
+        );
+        queue.mark_findings_read([finding_id.clone()]);
+        assert_eq!(queue.peek(NOW), None);
+
+        // A later cycle with a fresh result ID but the same stable finding is
+        // also suppressed because identity is unchanged.
+        let mut later_notice = notice(scope, "later-cycle");
+        later_notice.returned_findings = 1;
+        later_notice.pre_existing_findings = Some(1);
+        queue.remember_notice_findings(&later_notice.result_id, vec![finding_id]);
+        assert_eq!(
+            sink(&later_notice),
+            HookFeedbackDeliveryOutcomeV1::Delivered
+        );
+        assert_eq!(queue.peek(NOW), None);
+    }
+
+    #[test]
+    fn branch_switch_keeps_the_same_checkout_queue_and_its_seen_findings() {
+        let opened = scope("refs/heads/main");
+        let switched = scope("refs/heads/feature");
+        let queue = AdvisoryHookNoticeQueueV1::new(opened.clone());
+        assert!(queue.rebind(switched.clone()));
+        let mut notice = notice(switched, "switched");
+        notice.returned_findings = 1;
+        let finding_id = FeedbackFindingId::new("feedback.finding.branch-switch").expect("finding");
+        queue.remember_notice_findings(&notice.result_id, vec![finding_id.clone()]);
+        assert_eq!(
+            queue.sink()(&notice),
+            HookFeedbackDeliveryOutcomeV1::Delivered
+        );
+        queue.mark_findings_read([finding_id.clone()]);
+        assert_eq!(queue.peek(NOW), None);
     }
 
     #[test]

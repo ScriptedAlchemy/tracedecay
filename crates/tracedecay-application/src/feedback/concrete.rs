@@ -2241,9 +2241,6 @@ fn publication_matches_context(
         && publication.result.scope.project_id == scope.project_id
         && publication.result.scope.repository_id == scope.repository_id
         && publication.result.scope.worktree_id == scope.worktree_id
-        && scope.reference.as_ref().is_some_and(|reference| {
-            reference.as_str() == publication.result.scope.branch_ref.as_str()
-        })
 }
 
 /// Whether `newer`, recorded after `older` in ledger order, replaces it:
