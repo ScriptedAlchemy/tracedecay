@@ -1,4 +1,4 @@
-import type { Actor, LinkedWork, PullRequest } from '../model.ts';
+import type { Actor, Issue, LinkedWork, PullRequest } from '../model.ts';
 import type { Resident } from './residents.ts';
 
 export interface Destination {
@@ -6,7 +6,7 @@ export interface Destination {
   residents: Actor[];
 }
 
-export function destinations(streets: readonly (readonly Resident[])[]) {
+export function destinations(streets: readonly (readonly Resident[])[], issues: readonly Issue[] = []) {
   const places = new Map<string, Destination>();
   for (const street of streets) {
     for (const { actor } of street) {
@@ -34,8 +34,15 @@ export function destinations(streets: readonly (readonly Resident[])[]) {
       }
     }
   }
+  for (const item of issues) {
+    const linked = places.get(item.id);
+    places.set(item.id, { item, residents: linked?.residents ?? [] });
+  }
   return places;
 }
+
+export const failedCI = (item: LinkedWork) =>
+  item.kind === 'pr' && item.snapshot?.state === 'open' && item.snapshot.checks === 'failing';
 
 export function boatState({ snapshot }: PullRequest) {
   if (!snapshot) return 'unknown';
@@ -51,7 +58,12 @@ export function workName(item: LinkedWork) {
 }
 
 export function workStatus(item: LinkedWork) {
-  if (item.kind === 'issue') return 'Linked issue · status unavailable';
+  if (item.kind === 'issue')
+    return item.stateName
+      ? item.stateName.toLowerCase() === 'open'
+        ? 'Open'
+        : 'Open · ' + item.stateName
+      : 'Linked issue · status unavailable';
   if (!item.snapshot) return 'Linked PR · status unavailable';
   const { state, draft, checks, review } = item.snapshot;
   if (state !== 'open') return state === 'merged' ? 'Merged' : 'Closed';

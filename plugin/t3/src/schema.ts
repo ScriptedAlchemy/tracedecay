@@ -7,13 +7,21 @@ const nullable = Schema.NullOr(Schema.String);
 const checkout = Schema.Struct({ id: Schema.String, name: Schema.String, branch: nullable });
 const workIdentity = { id: Schema.String, scope: Schema.String, key: Schema.String, title: nullable };
 const linkedWork = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal('pr'), ...workIdentity, snapshot: Schema.NullOr(Schema.Struct({
+  Schema.Struct({ kind: Schema.Literal('pr'), ...workIdentity,
+    linkKey: Schema.optionalKey(Schema.Struct({ host: Schema.String, repository: Schema.String, number: Schema.Int })),
+    snapshot: Schema.NullOr(Schema.Struct({
     state: PullRequestState, draft: Schema.Boolean, checks: Schema.NullOr(PullRequestChecksState),
     review: Schema.NullOr(PullRequestReviewDecision), syncedAt: Schema.String,
   })) }),
   Schema.Struct({ kind: Schema.Literal('issue'), ...workIdentity }),
 ]);
 const actor = Schema.Struct({
+  settled: Schema.optionalKey(Schema.Boolean), quiet: Schema.optionalKey(Schema.Boolean),
+  files: Schema.optionalKey(Schema.Array(Schema.Struct({
+    id: Schema.String, kind: Schema.Literals(['file_change', 'checkpoint']), path: Schema.String,
+    status: Schema.String, at: Schema.String, checkoutId: nullable,
+    revision: Schema.optionalKey(Schema.String), action: Schema.optionalKey(Schema.String),
+  }))),
   checkout: Schema.optionalKey(checkout), work: Schema.optionalKey(Schema.Array(linkedWork)),
   id: Schema.String, name: Schema.String, provider: Schema.String, parentId: nullable,
   link: Schema.Literals(['root', 'linked', 'missing_parent', 'cycle']),
@@ -57,6 +65,16 @@ export const Checkpoint = Schema.Struct({
 export const identity = {
   pluginId: 'tracedecay/workspace', releaseId: 'tracedecay-v1', hostApiVersion: '1',
 } as const;
+
+export const openIssues = defineFeatureOperation({
+  localId: 'open-issues', version: '1', scope: 'project', access: 'read',
+  input: Schema.Struct({}),
+  output: Schema.Struct({
+    observedAt: Schema.String, partial: Schema.Boolean,
+    issues: Schema.Array(Schema.Struct({ kind: Schema.Literal('issue'), ...workIdentity, stateName: Schema.String })),
+  }),
+  error: FeatureProjectStorageError,
+});
 
 export const readSquad = defineFeatureOperation({
   localId: 'squad', version: '1', scope: 'project', access: 'read',

@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { Actor, LinkedWork, PullRequest } from '../model.ts';
-import { boatState, destinations, workStatus } from './work.ts';
+import { boatState, destinations, failedCI, workStatus } from './work.ts';
 import { assignDistricts, streets } from './residents.ts';
 
 const pr: PullRequest = {
@@ -58,4 +58,34 @@ it('shows one boat for linked residents across checkouts and keeps equally numbe
   expect(boatState(merged)).toBe('merged');
   expect(boatState({ ...pr, snapshot: null })).toBe('unknown');
   expect(boatState({ ...pr, snapshot: { ...pr.snapshot!, checks: 'failing' } })).toBe('repair');
+});
+it('keeps one home garden when an open issue is linked and leaves other open issues independent', () => {
+  const issue = { kind: 'issue' as const, id: 'issue:1', scope: 'mill', key: '#1', title: 'Old title' };
+  const current = { ...issue, title: 'New title', stateName: 'In progress' };
+  const other = { ...current, id: 'garden:1', scope: 'garden' };
+  const rows = streets(
+    [row('a', [issue]), row('b', [issue])],
+    new Map([
+      ['a', 0],
+      ['b', 1],
+    ]),
+  );
+  const all = destinations(rows, [current, other, current]);
+  expect(all.size).toBe(2);
+  expect(all.get(issue.id)?.residents.map((a) => a.id)).toEqual(['a', 'b']);
+  expect(all.get(other.id)?.residents).toEqual([]);
+  expect(workStatus(all.get(issue.id)!.item)).toBe('Open · In progress');
+  expect(workStatus(destinations(rows).get(issue.id)!.item)).toContain('status unavailable');
+});
+
+it('keeps review requests separate from CI failures and clears old flags on merge', () => {
+  const pending = {
+    ...pr,
+    snapshot: { ...pr.snapshot!, checks: 'pending' as const, review: 'changes-requested' as const },
+  };
+  const failed = { ...pr, snapshot: { ...pr.snapshot!, checks: 'failing' as const } };
+  expect(boatState(pending)).toBe('repair');
+  expect(failedCI(pending)).toBe(false);
+  expect(failedCI(failed)).toBe(true);
+  expect(failedCI({ ...failed, snapshot: { ...failed.snapshot, state: 'merged' } })).toBe(false);
 });

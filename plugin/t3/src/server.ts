@@ -14,12 +14,15 @@ import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
 import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
+import type { FileObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 
 import { readThread } from './evidence.ts';
 import { Decision, decisions } from './impact.ts';
-import { impact, knowledge } from './impactHost.ts';
+import { issueWork } from './threadWork.ts';
+import { impact, inspectBoat, knowledge } from './impactHost.ts';
+import { fileOrder } from './projection.ts';
 import { collection, worker } from './release.ts';
-import { Checkpoint, ThreadSummary, identity, readSquad } from './schema.ts';
+import { Checkpoint, ThreadSummary, identity, openIssues, readSquad } from './schema.ts';
 
 const PREFIX = 'thread/';
 const CHECKPOINT_KEY = 'checkpoint';
@@ -28,6 +31,7 @@ const decodeCheckpoint = Schema.decodeUnknownEffect(Checkpoint);
 const decodeThread = Schema.decodeUnknownEffect(ThreadSummary);
 const encodeThread = Schema.encodeSync(ThreadSummary);
 const byteLength = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
+const threadDisplayBudget = 48000;
 
 const isEvidenceError = Schema.is(FeatureEvidenceError);
 const isWorkerError = Schema.is(FeatureProjectWorkerError);
@@ -50,8 +54,14 @@ function bounded(thread: ThreadSummary) {
   const requests = [...thread.requests];
   const gaps = [...thread.gaps];
   const value = { ...thread, actors, operations, requests, gaps };
-  if (byteLength(value) > 48000) {
+  if (byteLength(value) > threadDisplayBudget) {
     gaps.push('Some records exceeded the thread display budget.');
+    const history = actors.flatMap(({ id, files }) => (files ?? []).map(file => ({ id, file })));
+    const fileGap = 'Some file history exceeded the thread display budget.';
+    if (history.length) {
+      gaps.push(fileGap);
+      actors.splice(0, actors.length, ...actors.map(({ files: _files, ...actor }) => actor));
+    }
     const root = actors[0];
     const work = [...(root?.work ?? [])];
     if (root?.work) actors[0] = { ...root, work };
@@ -66,10 +76,29 @@ function bounded(thread: ThreadSummary) {
     for (const [list, minimum] of [
       [actors, essential.length], [work, 0], [operations, 0], [actors, 1], [requests, 0],
     ] as const) {
-      if (list === work && work.length > 0 && byteLength(value) > 48000)
+      if (list === work && work.length > 0 && byteLength(value) > threadDisplayBudget)
         gaps.push('Some linked work exceeded the thread display budget.');
-      while (list.length > minimum && byteLength(value) > 48000)
+      while (list.length > minimum && byteLength(value) > threadDisplayBudget)
         list.length = Math.max(minimum, Math.floor(list.length * 0.8));
+    }
+    if (history.length) {
+      const byActor = new Map(actors.map((actor, index) => [actor.id, index]));
+      const filesByActor = new Map<number, FileObservation[]>();
+      let remaining = threadDisplayBudget - byteLength(value);
+      let retained = 0;
+      for (const { id, file } of history.sort((a, b) => fileOrder(b.file, a.file))) {
+        const index = byActor.get(id);
+        if (index === undefined) continue;
+        const files = filesByActor.get(index);
+        const bytes = files ? 1 + byteLength(file) : byteLength({ files: [file] }) - 1;
+        if (bytes > remaining) continue;
+        remaining -= bytes;
+        retained++;
+        if (files) files.push(file);
+        else filesByActor.set(index, [file]);
+      }
+      for (const [index, files] of filesByActor) actors[index] = { ...actors[index]!, files: files.reverse() };
+      if (retained === history.length) gaps.splice(gaps.indexOf(fileGap), 1);
     }
   }
   return encodeThread(value);
@@ -230,6 +259,16 @@ const read = implementFeatureOperation(readSquad, Effect.fn('TraceDecay.squad')(
   return { revision, state: 'ready' as const, threads, next };
 }));
 
+const orchard = implementFeatureOperation(openIssues, Effect.fn('TraceDecay.orchard')(function* () {
+  const { readOpenIssues } = yield* FeatureServiceInvocation;
+  if (!readOpenIssues) return yield* new FeatureEvidenceError({ reason: 'unavailable' });
+  const page = yield* readOpenIssues.pipe(Effect.mapError(() => new FeatureEvidenceError({ reason: 'unavailable' })));
+  return {
+    observedAt: page.observedAt, partial: page.partial,
+    issues: page.issues.map(issue => ({ ...issueWork(issue), stateName: issue.stateName })),
+  };
+}));
+
 export const featurePlugin = {
   ...identity, target: 'node',
   domains: [knowledge],
@@ -238,5 +277,5 @@ export const featurePlugin = {
     { declaration: decisions, schema: Decision, migrations: [] },
   ],
   projectWorkers: [{ declaration: worker, run: synchronize }],
-  activate: Effect.succeed([read, impact]),
+  activate: Effect.succeed([read, impact, orchard, inspectBoat]),
 } satisfies ServerFeaturePlugin;

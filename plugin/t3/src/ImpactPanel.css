@@ -18,7 +18,7 @@
   border: none;
 }
 .td-impact label { display: grid; gap: 0.25rem; flex: 1 1 9rem; min-width: 0; }
-.td-impact :is(input, textarea, button) {
+.td-impact :is(input, textarea, button, select) {
   color: inherit;
   background: color-mix(in srgb, currentColor 5%, transparent);
   border: 1px solid color-mix(in srgb, currentColor 25%, transparent);

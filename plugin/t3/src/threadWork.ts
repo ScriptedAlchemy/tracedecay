@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { basename, isAbsolute, resolve } from 'node:path';
 import {
-  threadIssueKeyOf, type OrchestrationV2AppThreadJson, type ThreadLinkedPullRequest,
+  threadIssueKeyOf, type ThreadIssueKey, type OrchestrationV2AppThreadJson, type ThreadLinkedPullRequest,
   type ThreadPullRequestLink,
 } from '@t3tools/contracts';
 import type { FeatureEvidenceWorkspace } from '@t3tools/plugin-api/feature-evidence';
@@ -59,6 +59,7 @@ function pullRequest(link: ThreadPullRequestLink | ThreadLinkedPullRequest): Pul
   return {
     id: digest(['pr', identity, link.number]),
     kind: 'pr',
+    ...(host !== 'unknown' && { linkKey: { host, repository, number: link.number } }),
     scope,
     key: '#' + link.number,
     title: snapshot?.title ?? null,
@@ -66,6 +67,14 @@ function pullRequest(link: ThreadPullRequestLink | ThreadLinkedPullRequest): Pul
       state: snapshot.state, draft: snapshot.isDraft, checks: snapshot.checksState ?? null,
       review: snapshot.reviewDecision ?? null, syncedAt: snapshot.syncedAt,
     },
+  };
+}
+
+export function issueWork(issue: ThreadIssueKey & { displayKey: string; title: string }) {
+  return {
+    id: digest(['issue', threadIssueKeyOf(issue)]), kind: 'issue' as const,
+    scope: displayScope(issue.host.trim().toLowerCase(), issue.scope.trim()),
+    key: issue.displayKey, title: issue.title,
   };
 }
 
@@ -90,12 +99,8 @@ export function threadLinkedWork(thread: OrchestrationV2AppThreadJson): readonly
     if (!dismissed.has(work.id) && !dismissedUrls.has(fallback.url.toLowerCase())) byId.set(work.id, work);
   }
   for (const issue of thread.issues ?? []) {
-    const id = digest(['issue', threadIssueKeyOf(issue)]);
-    if (byId.has(id)) continue;
-    byId.set(id, {
-      id, kind: 'issue', scope: displayScope(issue.host.trim().toLowerCase(), issue.scope.trim()),
-      key: issue.displayKey, title: issue.title,
-    });
+    const work = issueWork(issue);
+    if (!byId.has(work.id)) byId.set(work.id, work);
   }
   return [...byId.values()];
 }

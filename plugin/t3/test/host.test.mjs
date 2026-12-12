@@ -18,7 +18,7 @@ test('emitted T3 workspace serves project evidence and the selected analysis cap
     const { load } = serverImports();
     const projectId = 'fixture-project';
     const { run, infrastructure, createProject, threadCreated, inspectImpact, readRoster, workspaceRoot, resources,
-      Sink, Domain, Runtime, Projection, Workers, principal, environmentId, linkKey, providerReads } =
+      Sink, Domain, Runtime, Projection, Workers, principal, environmentId, linkKey, providerReads, issueReads } =
       await fixtureHost(t, projectId);
     const Mcp = await load('mcp/McpHttpServer');
     const { McpInvocationContext } = await load('mcp/McpInvocationContext');
@@ -153,9 +153,24 @@ test('emitted T3 workspace serves project evidence and the selected analysis cap
       assert.equal(checked.linkedChecks.state, 'observed');
       assert.equal(checked.linkedChecks.comparedToLocalCommit, 'unknown');
       assert.equal(checked.linkedChecks.incomplete, true);
-      assert.deepEqual(checked.linkedChecks.counts, [{ status: 'pending', count: 1 }]);
+      assert.deepEqual(checked.linkedChecks.counts, [
+        { status: 'failure', count: 1 }, { status: 'action-required', count: 1 }, { status: 'pending', count: 1 },
+      ]);
       assert.equal(checked.linkedChecks.observedAt, 123);
       assert.equal(providerReads(), 1);
+      const invokeRead = (operationId, scope, input) => runtime.invoke({
+        ...identity, generation: runtime.catalog[0].generation, operationId,
+        operationVersion: '1', requestId: 'check-' + operationId, scope, input,
+      }, principal).pipe(Effect.map(r => r.value));
+      const checks = yield* invokeRead('boat-checks', scope, linkKey);
+      assert.deepEqual(checks.attention, [
+        { name: 'unit', status: 'failure' }, { name: 'publish', status: 'action-required' },
+      ]);
+      assert.equal(checks.approvals, 1);
+      assert.ok(!JSON.stringify(checks).includes('private details'));
+      assert.equal(checks.incomplete, true);
+      assert.equal((yield* invokeRead('boat-checks', sibling, linkKey)).state, 'unlinked');
+      assert.equal(providerReads(), 2);
       const { worktree, digest } = initial.analysis;
       const command = { ...identity, generation: runtime.catalog[0].generation, domainId: 'knowledge',
         scope, commandName: 'remember', commandVersion: '1', commandId: 'remember-1', requestId: 'save-1',
@@ -185,6 +200,14 @@ test('emitted T3 workspace serves project evidence and the selected analysis cap
       const beforeArchive = yield* expectRoster({ [threadId]: 'Fixture', sibling: 'Fixture' },
         [['pr', 'example/fixture', '#7'], ['issue', 'example/fixture', '#7']]);
       assert.ok(beforeArchive.value.next);
+      assert.equal(issueReads(), 0);
+      const orchard = yield* invokeRead('open-issues', { type: 'project', projectId, environmentId }, {});
+      assert.equal(issueReads(), 1);
+      assert.equal(orchard.partial, true);
+      assert.deepEqual(orchard.issues.map(i => i.key), ['#7', '#8']);
+      const actor = (yield* readRoster()).outcome.threads.find(t => t.threadId === threadId).actors[0];
+      assert.equal(orchard.issues[0].id, actor.work.find(w => w.kind === 'issue').id);
+      assert.ok(!JSON.stringify(orchard).includes('private'));
       yield* sink.write({ events: [{
         id: 'archive', type: 'thread.archived', threadId, occurredAt: now, payload: { ...source, archivedAt: now },
       }] });
@@ -204,7 +227,8 @@ test('emitted T3 workspace serves project evidence and the selected analysis cap
       }] });
       yield* expectRoster({ [threadId]: 'Fixture', sibling: 'Fixture' }, []);
       assert.equal((yield* withChecks()).linkedChecks.state, 'unlinked');
-      assert.equal(providerReads(), 1);
+      assert.equal((yield* invokeRead('boat-checks', scope, linkKey)).state, 'unlinked');
+      assert.equal(providerReads(), 2);
       yield* sink.write({ events: [{
         id: 'source-removed', type: 'thread.deleted', threadId, occurredAt: now,
         payload: { ...source, pullRequests: [], deletedAt: now },

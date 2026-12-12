@@ -84,3 +84,20 @@ it('keeps the neighboring squad on its lot when thirty workers join and depart',
     expect(pages.filter((s) => s[0]?.district === 'a')).toHaveLength(people.length === 4 ? 1 : 8);
   }
 });
+it('lets a new delegate join a reserved home district and moves only the changed checkout', () => {
+  const first = agent('a').actor;
+  const root = { ...first, checkout: { id: 'one', name: 'First', branch: null } };
+  const guest = { ...agent('child').actor, parentId: 'a', link: 'linked' as const };
+  const neighbor = agent('b').actor;
+  const old = assignDistricts([root, neighbor], new Map());
+  const joined = assignDistricts([guest, neighbor, root], old);
+  expect(joined.get(guest.id)?.district).toBe(old.get(root.id)?.district);
+  expect(joined.get(root.id)).toEqual(old.get(root.id));
+  const moved = assignDistricts(
+    [{ ...root, checkout: { ...root.checkout, id: 'two' } }, guest, neighbor],
+    joined,
+  );
+  expect(moved.get(root.id)?.district).not.toBe(joined.get(root.id)?.district);
+  expect(moved.get(neighbor.id)).toEqual(old.get(neighbor.id));
+  expect(moved.get(guest.id)).toEqual(joined.get(guest.id));
+});

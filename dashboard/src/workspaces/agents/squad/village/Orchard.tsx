@@ -1,0 +1,185 @@
+import { useEffect, useRef, useState } from 'react';
+import type { BoatReport, OpenIssues, ProjectWork, PullRequest } from '../model.ts';
+import { failedCI, workName, type Destination } from './work.ts';
+
+function useRead<T>(stale: boolean) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(false);
+  const [value, setValue] = useState<T>();
+  const active = useRef<AbortController | null>(null);
+  useEffect(() => {
+    if (stale) {
+      setValue(undefined);
+      setBusy(false);
+      setError(false);
+    }
+    return () => active.current?.abort();
+  }, [stale]);
+  async function request(load: (signal: AbortSignal) => Promise<T>, onLoad?: (fresh: T) => void) {
+    active.current?.abort();
+    const task = (active.current = new AbortController());
+    setBusy(true);
+    setError(false);
+    try {
+      const fresh = await load(task.signal);
+      if (!task.signal.aborted) {
+        setValue(fresh);
+        onLoad?.(fresh);
+      }
+    } catch {
+      if (!task.signal.aborted) {
+        setError(true);
+        setValue(undefined);
+      }
+    } finally {
+      if (!task.signal.aborted) setBusy(false);
+    }
+  }
+  return { value, busy, error, request };
+}
+
+export const useOrchard = (stale: boolean) => useRead<OpenIssues>(stale);
+
+export function Excursions({
+  places,
+  visit,
+  selected,
+  source,
+  orchard,
+  stale,
+  explore,
+}: {
+  explore: () => void;
+  places: ReadonlyMap<string, Destination>;
+  visit: (id: string) => void;
+  selected: string | null;
+  source: ProjectWork | undefined;
+  orchard: ReturnType<typeof useOrchard>;
+  stale: boolean;
+}) {
+  if (!places.size && !source) return null;
+  const list = [...places.values()];
+  const failed = list.filter((d) => failedCI(d.item));
+  const next = failed.length
+    ? failed[(failed.findIndex((d) => d.item.id === selected) + 1) % failed.length]
+    : undefined;
+  const page = orchard.value;
+  const open = page?.issues.length ?? 0;
+  const linked = page?.issues.filter((i) => places.get(i.id)?.residents.length).length ?? 0;
+  const groups = [
+    { title: 'Harbor · pull requests', entries: list.filter((d) => d.item.kind === 'pr') },
+    {
+      title: 'Gardens · linked issues',
+      entries: list.filter((d) => d.item.kind === 'issue' && d.residents.length),
+    },
+    { title: 'Orchard · no link in this squad', entries: list.filter((d) => !d.residents.length) },
+  ];
+  return (
+    <nav className="td-town-work-nav" aria-label="Issues and pull requests">
+      {next && (
+        <button
+          className="td-town-failure"
+          type="button"
+          onClick={() => visit(next.item.id)}
+          title={next.item.scope + ' · ' + workName(next.item)}
+        >
+          {stale ? 'Last seen · ' : ''}✕ CI failed · {next.item.key}
+          {failed.length > 1 ? ' · ' + failed.length + ' PRs' : ''}
+        </button>
+      )}
+      {list.length > 0 && (
+        <select
+          aria-label="Visit issue or pull request"
+          value={selected ?? ''}
+          onChange={(e) => visit(e.target.value)}
+        >
+          <option disabled value="">
+            Visit work · {list.length}
+          </option>
+          {groups.map(
+            ({ title, entries }) =>
+              entries.length > 0 && (
+                <optgroup key={title} label={title}>
+                  {entries.map(({ item }) => (
+                    <option key={item.id} value={item.id}>
+                      {failedCI(item) ? '✕ ' : ''}
+                      {item.key} · {item.title ? item.title + ' · ' : ''}
+                      {item.scope}
+                    </option>
+                  ))}
+                </optgroup>
+              ),
+          )}
+        </select>
+      )}
+      {source && (
+        <button type="button" disabled={orchard.busy || stale} onClick={explore}>
+          {orchard.busy ? 'Reading issues…' : page ? 'Refresh issues' : 'Explore open issues'}
+        </button>
+      )}
+      <span role="status">
+        {orchard.error ? (
+          'Open issues unavailable. Linked work is still shown.'
+        ) : page ? (
+          <>
+            {page.partial ? 'Partial list · ' : ''}
+            {open} open · {linked} linked here ·{' '}
+            <time dateTime={page.observedAt}>{new Date(page.observedAt).toLocaleString()}</time>
+          </>
+        ) : null}
+      </span>
+    </nav>
+  );
+}
+
+export function CheckDetails({
+  source,
+  item,
+  stale,
+}: {
+  source: ProjectWork;
+  item: PullRequest;
+  stale: boolean;
+}) {
+  const { value, busy, error, request } = useRead<BoatReport>(stale);
+  const read = source.readChecks;
+  if (stale) return null;
+  if (!read || !source.linkedHere?.includes(item.id))
+    return <small>Open a linked thread’s workspace to inspect individual checks.</small>;
+  return (
+    <section className="td-town-checks">
+      <button type="button" disabled={busy} onClick={() => void request((signal) => read(item, signal))}>
+        {busy ? 'Reading checks…' : value ? 'Refresh checks' : 'Inspect checks'}
+      </button>
+      <div role="status">
+        {error ? (
+          'Checks unavailable'
+        ) : value?.state === 'observed' ? (
+          <>
+            <strong>
+              Provider report · {value.pullRequestState} ·{' '}
+              {value.counts.map((c) => c.count + ' ' + c.status).join(' · ') || 'No checks reported'}
+            </strong>
+            {value.approvals ? (
+              <span>
+                {value.approvals} workflow {value.approvals === 1 ? 'approval' : 'approvals'} required
+              </span>
+            ) : null}
+            {value.attention.map((c, i) => (
+              <span key={i}>
+                {c.name} · {c.status.replaceAll('-', ' ')}
+              </span>
+            ))}
+            <small>
+              Head {value.headSha ?? 'unknown'} ·{' '}
+              {value.observedAt !== null ? new Date(value.observedAt).toLocaleString() : 'Time unavailable'} ·{' '}
+              {value.incomplete ? 'Incomplete results' : 'Partial coverage'}
+            </small>
+          </>
+        ) : value ? (
+          'Checks ' + value.state
+        ) : null}
+      </div>
+    </section>
+  );
+}

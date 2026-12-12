@@ -6,9 +6,17 @@ Standalone users can open `/agents` in the TraceDecay dashboard. Its session tre
 
 ## Explore the squad
 
-Village shows up to four agents on each street. Use the roster to find someone on another street. Selecting a creature, its name or a roster entry opens the same inspector. Drag to orbit, use the zoom controls to look closer and press Escape inside the village to return. Delegation links connect visible residents on the same street. The inspector lists the recorded parent and delegates across streets.
+Bramblewick groups homes by checkout and the first observed code area, with families and a town square for residents without file history. Each street holds up to four homes. Addresses are reserved while the view stays mounted. Drag to explore, zoom out to see neighborhoods or select a home, a creature or a roster entry. Escape returns to the overview. Map remains available without WebGL 2.
 
-The number beside a name counts active operations. A separate exclamation mark flags a pending request. Check Attention for its owner, attribution and response capability. Map gives a project overview and remains available when WebGL 2 cannot run. The village respects reduced motion, pauses when hidden and stops drawing when work settles.
+Homes take their shape from the earliest completed file change in the available history. The first file, more distinct files and a second code area add successive details. The books in the yard represent up to four paths. Scrub a home’s history to see the source observations. This measures observed work, which can include deletions and superseded changes. The history cannot establish lines of surviving code or a verified revision. Shared paths require the same known checkout.
+
+An active resident visits the workbench or the common path. The operation count and inspector show concurrent activity. The post handles messages and delegation, a telescope represents web research and a magnifier represents file searches. A parcel marks a newly observed running child. A quiet resident stays home. Explicitly settled residents sleep when no work or request is active. Archived threads leave on catch-up. Movement illustrates the recorded activity. It cannot identify a message recipient or prove a test result. An exclamation mark leads to Attention for the exact request. Motion respects reduced motion and freezes on stale observations.
+
+## Visit the orchard and harbor
+
+**Explore open issues** reads up to 24 recently updated open issues from the current project's configured trackers. The project operation requires the host's version 3 open issue capability. It runs on demand and returns a timestamp and a partial-list indicator. The orchard displays up to three spirits at once. Choose any other issue in the menu to bring it into view. A thread link moves the same spirit to a shared garden with routes to the linked homes. A link establishes an association. An issue missing from the snapshot has unknown status and may still be open.
+
+A boat represents one linked pull request. Crossed flags on the boat, affected homes and distant landmarks reflect the latest saved open PR snapshot with failing checks. Changes requested also put the sail under repair. **Inspect checks** in a linked thread’s workspace reads a separate provider report for that PR. It includes check counts, up to eight failed, cancelled or action-required check names, and the checked head and time when available. The host verifies the link before and after the read. The report does not update the saved snapshot or verify local edits. A change to the saved state updates the town on the next refresh. The village never retries CI, assigns issues or starts agents.
 
 ## Build and check a development release
 

@@ -1,4 +1,5 @@
 import { useMemo } from 'react';
+import { homeFor, houseNames } from './history.ts';
 import { checkoutLabel } from './work.ts';
 import { actorLabel } from '../model.ts';
 import { working, type Resident } from './residents.ts';
@@ -23,9 +24,13 @@ function directory(streets: readonly Street[], discriminators: ReadonlyMap<strin
     if (!area) {
       const lead = rows.find((r) => r.actor.link === 'root' && key !== null);
       const location = rows.find((r) => r.actor.checkout)?.actor;
-      const home = location ? checkoutLabel(location) + ' · ' + location.checkout!.id.slice(0, 6) : '';
+      const home = location ? checkoutLabel(location) : '';
       area = {
-        name: [home, lead ? actorLabel(lead.actor, discriminators) : !home && 'Town square']
+        name: [
+          home,
+          homeFor(rows[0]!.actor).area ??
+            (lead ? actorLabel(lead.actor, discriminators) : !home && 'Town square'),
+        ]
           .filter(Boolean)
           .join(' · '),
         first: index,
@@ -45,39 +50,23 @@ function directory(streets: readonly Street[], discriminators: ReadonlyMap<strin
   return { areas: [...areas.values()], pages };
 }
 
-const roofs = ['#d47c51', '#83aaa0', '#a984a6', '#d6a34d'];
-
-function Cottage({ rows, index }: { rows: Street; index: number }) {
-  const roof = roofs[index % roofs.length];
+function StreetSign({ rows }: { rows: Street }) {
   return (
-    <svg viewBox="0 0 58 39" aria-hidden="true">
-      <path fill="#a77854" d="M39 5h6v12h-6z" />
-      <path fill="#ae8357" d="M8 16h42v20H8z" />
-      <path fill="#4e382c" d="M10 19h38v15H10z" />
-      <path fill={roof} d="M3 20Q10 15 13 6L27 3l17 3q4 9 11 14l-13-1-15 2-18-2Z" />
-      <path stroke="#ffe1a5" strokeWidth="1.5" d="M5 18l10-11 12-3 16 3 9 11" fill="none" />
-      <path d="M19 18l9-11 10 11" fill="#704a35" stroke="#ecc993" strokeWidth="1.6" />
-      <circle cx="28.5" cy="15" r="2.1" fill="#ffd178" />
-      {[0, 1, 2, 3].map((place) => {
-        const resident = rows.find((r) => r.place === place);
-        if (!resident) return null;
+    <span aria-hidden="true" className="td-street-books">
+      {rows.map((r) => {
+        const home = homeFor(r.actor);
         return (
-          <rect
-            key={place}
-            x={13 + place * 9}
-            y="23"
-            width="5.5"
-            height="8.5"
-            rx="2.5"
-            fill={resident.requests ? '#ff995c' : working(resident) ? '#fff098' : '#a6aaa6'}
+          <i
+            key={r.actor.id}
+            data-house={home.style}
+            title={houseNames[home.style]}
+            style={{ height: 11 + home.stage * 4, opacity: working(r) || r.requests ? 1 : 0.57 }}
           />
         );
       })}
-      <path d="M4 36h50" stroke="#9baf77" strokeWidth="2" strokeLinecap="round" />
-    </svg>
+    </span>
   );
 }
-
 export function StreetGuide({
   streets,
   index,
@@ -145,7 +134,7 @@ export function StreetGuide({
               title={label + ' · ' + page.rows.map((r) => actorLabel(r.actor, discriminators)).join(', ')}
               onClick={() => walk(page.index)}
             >
-              <Cottage rows={page.rows} index={page.index} />
+              <StreetSign rows={page.rows} />
               <span>{page.index + 1}</span>
               {page.requests > 0 && <b>!</b>}
             </button>

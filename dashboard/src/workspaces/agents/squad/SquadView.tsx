@@ -372,7 +372,7 @@ function SelectedAgent({ agent, parent, children, coverage, onSelect, locate, di
   );
 }
 
-function SquadBoard({ model, selectedId, onSelect, onOpenRequest, slots, returnToRequest }: SquadViewProps & {
+function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, onInspectFile, slots, returnToRequest }: SquadViewProps & {
   slots: ReadonlyMap<string, number>;
 }) {
   const headingId = useId();
@@ -422,7 +422,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, slots, returnT
     };
   }, [model, slots, planned]);
 
-  const showVillage = mode === 'village' && neighborhoods.length > 0;
+  const showVillage = mode === 'village' && (neighborhoods.length > 0 || !!projectWork);
   const folded = agents.some(({ position }) => position.page > 0);
   const sectors = SECTORS.map((sector, index) => ({
     ...sector,
@@ -472,6 +472,9 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, slots, returnT
             {showVillage ? (
               <Village
                 streets={neighborhoods}
+                scope={model.scope}
+                projectWork={projectWork}
+                inspect={onInspectFile}
                 selectedId={selectedId}
                 onSelect={onSelect}
                 onUnavailable={() => setMode('fallback')}

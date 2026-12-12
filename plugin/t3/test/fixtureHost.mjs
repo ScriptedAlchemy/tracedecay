@@ -89,14 +89,28 @@ export async function fixtureHost(t, projectId) {
       assert.deepEqual(request, { ...linkKey, projectId, allowStale: false });
       providerReads++;
       return {
-        state: 'open', observedAt: 123, checks: [
+        state: 'open', observedAt: 123, workflowApprovalsRequired: 1, checks: [
+          { name: 'unit', status: 'failure', description: 'private details', url: null },
+          { name: 'publish', status: 'action-required', description: null, url: null },
           { name: 'build', status: 'pending', description: null, url: null },
           { name: 'unknown', status: 'failure', description: null, url: null, placeholder: true },
         ],
       };
     }),
   });
-  const base = Layer.mergeAll(stores, provider, Layer.succeed(ServerEnvironmentIdentity, {
+  let issueReads = 0;
+  const { IssueService } = await load('issue/IssueService');
+  const issues = Layer.mock(IssueService)({
+    list: request => Effect.sync(() => {
+      assert.deepEqual(request, { projectId, state: 'open', sort: 'updated', limit: 24 });
+      issueReads++;
+      const entry = { projectId, tracker: 'github', host: 'github.com', scope: 'example/fixture',
+        key: '7', displayKey: '#7', title: 'Orchard', state: { category: 'open', name: 'Open' } };
+      return { entries: [entry, { ...entry, key: '8', displayKey: '#8' }],
+        errors: [], nextCursors: { orchard: 'private' }, trackers: [{ configured: true }] };
+    }),
+  });
+  const base = Layer.mergeAll(stores, provider, issues, Layer.succeed(ServerEnvironmentIdentity, {
     getEnvironmentId: Effect.succeed(environmentId),
   }));
   const cacheRoot = join(root, 'cache');
@@ -177,5 +191,5 @@ export async function fixtureHost(t, projectId) {
   return { run, infrastructure, disabled: runtime(false), createProject, createProjectAt, threadCreated,
     readRoster, inspectImpact, workspaceRoot, cacheRoot, resources, Storage,
     Sink, Domain, Runtime, Projection, Workers, principal, environmentId, linkKey,
-    providerReads: () => providerReads };
+    issueReads: () => issueReads, providerReads: () => providerReads };
 }

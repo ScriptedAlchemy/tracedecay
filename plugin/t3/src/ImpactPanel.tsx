@@ -1,6 +1,7 @@
+import type { LinkedWork } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { useFeatureClient } from '@t3tools/plugin-api/feature-client';
 import type { WorkspacePanelProps } from '@t3tools/plugin-api/ui';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
 import { decisionDomain, readImpact, remember } from './impact.ts';
 import { identity } from './schema.ts';
 import './ImpactPanel.css';
@@ -56,7 +57,15 @@ function Candidates({ analysis, open }: { analysis: Ready; open: OpenFile }) {
   </>;
 }
 
-export function ImpactPanel({ scope, actions }: Pick<WorkspacePanelProps, 'scope' | 'actions'>) {
+export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<WorkspacePanelProps, 'scope' | 'actions'> & {
+  inspectFile: Ref<(path: string) => void>;
+  work: readonly LinkedWork[];
+}) {
+  const container = useRef<HTMLDetailsElement>(null);
+  const [link, setLink] = useState('');
+  const prs = work.filter(item => item.kind === 'pr').filter(item => item.linkKey);
+  const pr = prs.find(item => item.id === link)?.linkKey;
+
   const client = useFeatureClient();
   const [path, setPath] = useState('');
   const [symbol, setSymbol] = useState('');
@@ -78,7 +87,22 @@ export function ImpactPanel({ scope, actions }: Pick<WorkspacePanelProps, 'scope
     if (result.status !== 'completed') setMessage('This file is unavailable in the current conversation.');
   }
 
-  async function inspect() {
+  useImperativeHandle(inspectFile, () => (file) => {
+    if (!container.current) return;
+    container.current.open = true;
+    container.current.querySelector('summary')?.focus();
+    container.current.scrollIntoView({ block: 'start' });
+    if (active.current || pending) return;
+    if (note.trim()) {
+      setMessage('Finish the current decision or clear the draft before switching files.');
+      return;
+    }
+    setPath(file);
+    setSymbol('');
+    void inspect(file, '');
+  });
+
+  async function inspect(file = path, query = symbol) {
     if (active.current || pending) return;
     const controller = new AbortController();
     active.current = controller;
@@ -87,7 +111,7 @@ export function ImpactPanel({ scope, actions }: Pick<WorkspacePanelProps, 'scope
     setMessage('Inspecting the current worktree…');
     try {
       const response = await client.invoke(identity, readImpact,
-        { path: path.trim(), ...(symbol.trim() && { symbol: symbol.trim() }) },
+        { path: file.trim(), ...(query.trim() && { symbol: query.trim() }), ...(pr && { linkedPullRequest: pr }) },
         { scope, signal: controller.signal, deadlineMs: 30000 });
       if (controller.signal.aborted) return;
       if (response.ok) {
@@ -140,7 +164,8 @@ export function ImpactPanel({ scope, actions }: Pick<WorkspacePanelProps, 'scope
     }
   }
 
-  return <details className="td-impact">
+  const checks = report?.linkedChecks;
+  return <details ref={container} className="td-impact">
     <summary>Code impact and decisions</summary>
     <form onSubmit={event => { event.preventDefault(); void inspect(); }}>
       <fieldset disabled={!!busy || !!pending}>
@@ -148,12 +173,25 @@ export function ImpactPanel({ scope, actions }: Pick<WorkspacePanelProps, 'scope
           onChange={event => { setPath(event.target.value); setReport(undefined); setNote(''); setMessage(''); }} /></label>
         <label>Symbol (optional)<input maxLength={256} value={symbol}
           onChange={event => { setSymbol(event.target.value); setReport(undefined); setMessage(''); }} /></label>
+        {prs.length > 0 && <label>Compare checks
+          <select value={pr ? link : ''} onChange={e => { setLink(e.target.value); setReport(undefined); setMessage(''); }}>
+            <option value="">No comparison</option>
+            {prs.map(item => <option key={item.id} value={item.id}>{item.scope} {item.key}</option>)}
+          </select></label>}
         <button disabled={!path.trim()}>Inspect</button>
       </fieldset>
       {busy === 'read' && <button type="button" onClick={() => { active.current?.abort(); setMessage('Cancelled.'); }}>Cancel</button>}
     </form>
     {message && <p role="status">{message}</p>}
     {analysis && (analysis.state === 'ready' ? <Candidates analysis={analysis} open={open} /> : <p>{status[analysis.state]}</p>)}
+    {checks && <section>
+      <strong>Linked pull request checks</strong>
+      {checks.state === 'observed' ? <>
+        <p>{checks.linkKey.repository} #{checks.linkKey.number} · {checks.pullRequestState} · {checks.counts.map(c => c.count + ' ' + c.status).join(' · ') || 'No checks reported'}</p>
+        <p>Checked head <code>{checks.headSha ?? 'Unknown'}</code> · Local commit comparison {checks.comparedToLocalCommit}</p>
+        <small>{checks.observedAt !== null ? new Date(checks.observedAt).toLocaleString() : 'Observation time unavailable'} · {checks.incomplete ? 'Incomplete results' : 'Partial coverage'}. Uncommitted edits are outside this comparison.</small>
+      </> : <p>Checks {checks.state}</p>}
+    </section>}
     {report && <section>
       <strong>Project decisions</strong>
       {report.decisions.length === 0 && <p>No saved decisions for this path.</p>}

@@ -1,7 +1,9 @@
-import type { Actor, AttentionRequest, Operation, Squad } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
+import type { Actor, AttentionRequest, FileObservation, Operation, Squad } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import type { ThreadSummary } from './schema.ts';
 
 export const threadKey = (id: string) => JSON.stringify(['thread', id]);
+export const fileOrder = (a: FileObservation, b: FileObservation) =>
+  a.at.localeCompare(b.at) || a.id.localeCompare(b.id) || a.path.localeCompare(b.path);
 
 interface Observation {
   actor: Actor;
@@ -23,6 +25,7 @@ export function squadForProject(scope: string, threads: readonly ThreadSummary[]
   const profiles = new Map<string, Observation>();
   const statuses = new Map<string, Observation>();
   const threadOwners = new Map<string, Observation>();
+  const filesByActor = new Map<string, Map<string, { file: FileObservation; source: Observation }>>();
   const operations = new Map<string, Operation>();
   const requests: AttentionRequest[] = [];
   const reasons = new Set<string>();
@@ -39,6 +42,16 @@ export function squadForProject(scope: string, threads: readonly ThreadSummary[]
         profiles.set(actor.id, row);
       const status = statuses.get(actor.id);
       if (actor.status !== null && (!status || newer(row, status))) statuses.set(actor.id, row);
+      if (actor.files?.length) {
+        const files = filesByActor.get(actor.id) ?? new Map();
+        filesByActor.set(actor.id, files);
+        for (const file of actor.files) {
+          const key = JSON.stringify([file.id, file.path]);
+          const previous = files.get(key);
+          if (!previous || file.at > previous.file.at || (file.at === previous.file.at && newer(row, previous.source)))
+            files.set(key, { file, source: row });
+        }
+      }
     }
     for (const operation of thread.operations) operations.set(operation.id, operation);
     requests.push(...thread.requests);
@@ -46,12 +59,14 @@ export function squadForProject(scope: string, threads: readonly ThreadSummary[]
   const actors: Actor[] = [];
   for (const [id, { actor }] of profiles) {
     const current = statuses.get(id)?.actor ?? actor;
-    const { checkout: _checkout, work: _work, ...profile } = actor;
-    const { checkout, work } = threadOwners.get(id)?.actor ?? {};
+    const { checkout: _checkout, work: _work, files: _files, ...profile } = actor;
+    const { checkout, work, settled, quiet } = threadOwners.get(id)?.actor ?? {};
+    const observations = filesByActor.get(id);
+    const files = observations && Array.from(observations.values(), ({ file }) => file).sort(fileOrder);
     const missing = actor.parentId !== null && !profiles.has(actor.parentId);
     if (missing) reasons.add('A parent is outside the loaded project.');
     actors.push({
-      ...profile, ...(checkout && { checkout }), ...(work && { work }),
+      ...profile, ...(quiet && !current.status && { quiet }), ...(settled && { settled }), ...(checkout && { checkout }), ...(work && { work }), ...(files && { files }),
       link: missing ? 'missing_parent' : actor.link,
       status: current.status, startedAt: current.startedAt, endedAt: current.endedAt,
     });

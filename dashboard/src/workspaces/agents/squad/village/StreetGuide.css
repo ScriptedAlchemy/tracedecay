@@ -75,11 +75,6 @@
   font-variant-numeric: tabular-nums;
   padding: 2px 1px;
 }
-.td-streets-row svg {
-  width: 100%;
-  max-width: 55px;
-  display: block;
-}
 .td-streets button:enabled:hover {
   background: #415342;
 }
@@ -117,4 +112,31 @@
   .td-streets .td-streets-row button {
     min-height: 42px;
   }
+}
+.td-street-books {
+  display: flex;
+  gap: 3px;
+  height: 25px;
+  align-items: end;
+  justify-content: center;
+}
+.td-street-books i {
+  width: 5px;
+  background: #ffa45f;
+  border-radius: 2px 2px 0 0;
+}
+.td-street-books i[data-house='glasshouse'] {
+  background: #75d4ba;
+}
+.td-street-books i[data-house='library'] {
+  background: #e49aba;
+}
+.td-street-books i[data-house='forge'] {
+  background: #e66c46;
+}
+.td-street-books i[data-house='observatory'] {
+  background: #b4afed;
+}
+.td-street-books i[data-house='cottage'] {
+  background: #efd575;
 }

@@ -36,7 +36,9 @@ function hat(p: T.Object3D) {
 }
 
 export function creature(index: number, variant: number) {
-  const [coat, scarf, trim] = styles[index % 4]!;
+  const [primary, kerchief, trim] = styles[index % 4]!;
+  const coat = variant % 3 === 0 ? ['#ac5035', '#56a182', '#f0ba75', '#497699'][index]! : primary;
+  const scarf = variant % 5 === 0 ? '#e3a331' : variant % 7 === 0 ? '#228899' : kerchief;
   const root = new T.Group();
   const body = group(root),
     head = group(root, 0, 1.448, 0);
@@ -44,8 +46,18 @@ export function creature(index: number, variant: number) {
     eyes = group(head, 0, 0.013, 0);
   const ears = group(head, 0, 0.391, 0);
   const tail = group(root, 0, 0.515, -0.306);
+  // A small personal detail follows the resident through a move to another checkout.
+  if (index !== 3 && variant % 3 === 1) {
+    const flower = group(head, -0.52, 0.51, 0.44);
+    for (let i = 0; i < 5; i++)
+      ball(flower, scarf, 0.123 * Math.cos((i * tau) / 5), 0.123 * Math.sin((i * tau) / 5), 0, 0.092);
+    ball(flower, '#ffda68', 0, 0, 0.044, 0.091);
+  }
   for (const side of [-1, 1]) {
-    ball(body, trim, side * 0.254, 0.167, 0.103, 0.228, 0.168, 0.288);
+    const foot = group(root, side * 0.254, 0.167, 0.103);
+    foot.name = side < 0 ? 'left-foot' : 'right-foot';
+    ball(foot, trim, 0, 0, 0, 0.228, 0.168, 0.288);
+    batch(foot);
     ball(paws, coat, side * 0.435, -0.052, 0.054, 0.157, 0.223, 0.158).rotation.z = side * 0.37;
     ball(paws, fur, side * 0.478, -0.158, 0.121, 0.145, 0.139, 0.137);
   }
@@ -66,16 +78,8 @@ export function creature(index: number, variant: number) {
       point(head, fur, side * 0.724, -0.149, 0.384, 0.162, 0.4).rotation.z = -side * 1.19;
     } else if (index === 1) {
       ball(ears, trim, 0.237 * side, 0.448, 0, 0.171, 0.414, 0.128).rotation.z = -side * 0.96;
-      ball(
-        ears,
-        side > 0 ? '#ffe769' : '#d1eb54',
-        0.25 * side,
-        0.483,
-        0.018,
-        0.152,
-        0.402,
-        0.142,
-      ).rotation.z = -side * 0.96;
+      ball(ears, side > 0 ? '#ffe769' : '#d1eb54', 0.25 * side, 0.483, 0.018, 0.152, 0.402, 0.142).rotation.z =
+        -side * 0.96;
       if (side === 1) ball(head, fur, 0, -0.034, 0.303, 0.751, 0.599, 0.494);
       ball(head, coat, side * 0.715, -0.081, 0.037, 0.161, 0.234, 0.227);
     } else if (index === 2) {
@@ -104,14 +108,7 @@ export function creature(index: number, variant: number) {
     ball(eyes, '!#ad7055', x + 0.016, -0.068, faceDepth + 0.061, 0.043, 0.021, 0.014);
     ball(head, blush, side * 0.49, -0.146, faceDepth - 0.022, 0.103, 0.043, 0.035).rotation.y = side * 0.312;
     if (index === 3) {
-      const rim = shape(
-        head,
-        new T.TorusGeometry(0.225, 0.017, 6, 32),
-        '#df9d32',
-        side * 0.297,
-        0.005,
-        0.774,
-      );
+      const rim = shape(head, new T.TorusGeometry(0.225, 0.017, 6, 32), '#df9d32', side * 0.297, 0.005, 0.774);
       rim.rotation.y = side * 0.043;
     }
   }
@@ -159,17 +156,22 @@ export function creature(index: number, variant: number) {
   shade.rotation.x = -Math.PI / 2;
   shade.position.set(0.065, 0.022, 0.012);
   root.add(shade);
-  function pose(t: number, active: boolean, focus: boolean, waiting: boolean) {
+  function pose(t: number, active: boolean, focus: boolean, waiting: boolean, asleep = false) {
+    if (asleep) t = 0;
     task.visible = active;
     signal.visible = waiting;
     glow.visible = focus;
     const beat = t * 2.67 + phase;
     const blink = (t + phase + 1.42) % 4.43;
-    eyes.scale.y = active && !focus && blink < 0.155 ? Math.max(0.09, Math.abs(blink - 0.077) / 0.077) : 1;
+    eyes.scale.y = asleep
+      ? 0.08
+      : active && !focus && blink < 0.155
+        ? Math.max(0.09, Math.abs(blink - 0.077) / 0.077)
+        : 1;
     head.position.y = 1.448 + 0.031 * Math.sin(beat);
     head.rotation.y = 0.095 * Math.sin(beat * 0.452);
     head.rotation.z = waiting ? 0.116 : Math.sin(beat * 0.69) * 0.058;
-    head.rotation.x = active && !focus ? -0.15 : -0.229;
+    head.rotation.x = asleep ? 0.15 : active && !focus ? -0.15 : -0.229;
     paws.rotation.x = active ? -0.32 + Math.cos(beat * 2.65) * 0.23 : Math.sin(beat) * 0.063;
     ears.rotation.z = Math.sin(beat) * 0.059;
     tail.rotation.y = Math.sin(beat) * 0.24;

@@ -8,7 +8,7 @@ import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import {
-  Analysis, CodeAnalysis, Decision, DecisionHistory, decisionDomain, decisions, inspect, readImpact, remember,
+  Analysis, boatChecks, CodeAnalysis, Decision, DecisionHistory, decisionDomain, decisions, inspect, readImpact, remember,
 } from './impact.ts';
 
 const prefix = (path: string) => `${path.length}/${path}/`;
@@ -48,18 +48,36 @@ const readChecks = Effect.fn('TraceDecay.readChecks')(function* (
   const part = observed.success;
   if (part.part !== 'checks' || !part.value) return unavailable;
   const { checks, state, headSha, observedAt } = part.value;
+  const attention = [];
   const counts = new Map<PullRequestCheckStatus, number>();
   for (const check of checks) {
-    if (!check.placeholder) counts.set(check.status, (counts.get(check.status) ?? 0) + 1);
+    if (check.placeholder) continue;
+    if (check.status === 'failure' || check.status === 'action-required' || check.status === 'cancelled')
+      attention.push({ name: check.name.slice(0, 160), status: check.status });
+    counts.set(check.status, (counts.get(check.status) ?? 0) + 1);
   }
   return {
     state: 'observed', linkKey: part.linkKey, revision: part.revision, pullRequestState: state,
     headSha: headSha ?? null, observedAt: observedAt ?? null,
     comparedToLocalCommit: !localCommit || !headSha ? 'unknown' : localCommit === headSha ? 'same' : 'different',
     counts: [...counts].map(([status, count]) => ({ status, count })),
-    incomplete: checks.some(check => check.placeholder), coverage: 'partial',
+    attention: attention.slice(0, 8), approvals: part.value.workflowApprovalsRequired ?? null,
+    incomplete: attention.length > 8 || checks.some(check => check.placeholder), coverage: 'partial',
   } as const;
 });
+
+export const inspectBoat = implementFeatureOperation(boatChecks, Effect.fn('TraceDecay.boat')(function* (key) {
+  const evidence = yield* FeatureEvidence;
+  const before = yield* evidence.readWorkspace;
+  if (before.threadArchived || before.projectArchived || before.threadDeleted || before.projectDeleted)
+    return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
+  const result = yield* readChecks(evidence, key, null);
+  const after = yield* evidence.readWorkspace;
+  if (after.threadArchived || after.projectArchived || after.threadDeleted || after.projectDeleted ||
+    before.workspaceRoot !== after.workspaceRoot || before.worktreePath !== after.worktreePath)
+    return yield* new FeatureEvidenceError({ reason: 'stale' });
+  return result;
+}));
 
 export const impact = implementFeatureOperation(readImpact, Effect.fn('TraceDecay.impact')(function* (input) {
   const { queryProjectWorker } = yield* FeatureInvocation;

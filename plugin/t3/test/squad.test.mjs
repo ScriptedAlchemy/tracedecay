@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { OrchestrationV2TurnItemJson } from '@t3tools/contracts';
 import {
   FeatureEvidenceError, FeatureEvidenceWorkspace, FeatureProjectEvidence,
 } from '@t3tools/plugin-api/feature-evidence';
@@ -73,10 +74,25 @@ function executionNode(id, kind, parentNodeId) {
   };
 }
 
-function sourceFor(threadId, records = {}, archived = false, oversizedThread = false) {
+const turnItemPayload = Schema.fromJsonString(OrchestrationV2TurnItemJson);
+const decodeTurnItem = Schema.decodeUnknownSync(OrchestrationV2TurnItemJson);
+const encodeTurnItem = Schema.encodeSync(turnItemPayload);
+
+function fileItem(id, nodeId, details = {}) {
+  return decodeTurnItem({
+    id, threadId: 'lead', runId: 'run', nodeId, providerThreadId: null, providerTurnId: null,
+    nativeItemRef: null, parentItemId: null, ordinal: 1, status: 'completed', title: null,
+    startedAt: timestamp, completedAt: timestamp, updatedAt: timestamp,
+    type: 'file_change', fileName: 'src/index.ts', ...details,
+  });
+}
+
+function sourceFor(threadId, records = {}, archived = false, oversizedThread = false, options = {}) {
   const scope = { environmentId: 'environment', projectId: 'project', threadId };
   const thread = records.thread?.find(row => row.id === threadId);
   const recordsOf = kind => (records[kind] ?? []).filter(row => !row.threadId || row.threadId === threadId);
+  const json = (kind, row) => kind === 'turn-item' && row.updatedAt?._tag === 'Utc'
+    ? encodeTurnItem(row) : JSON.stringify(row);
   return {
     readWorkspace: Effect.succeed(Schema.decodeUnknownSync(FeatureEvidenceWorkspace)({
       scope, revision: 'opaque', watermark: 1, projectTitle: 'Trace', threadTitle: thread?.title ?? threadId,
@@ -84,25 +100,34 @@ function sourceFor(threadId, records = {}, archived = false, oversizedThread = f
       worktreePath: thread?.worktreePath ?? null, branch: thread?.branch ?? null,
       projectArchived: false, projectDeleted: false, threadDeleted: false, threadArchived: archived,
     })),
-    query({ kind, revision, activeOnly, cursor, limit }) {
+    query({ kind, revision, activeOnly, turnItemFilter, cursor, limit }) {
       assert.equal(revision, 'opaque');
+      options.queries?.push({ kind, turnItemFilter, cursor, limit });
       if (kind === 'thread') {
         const items = oversizedThread ? [{ id: threadId, characters: 150000 }]
           : thread ? [{ id: threadId, characters: [...JSON.stringify(thread)].length }] : [];
         return Effect.succeed({ items, nextCursor: null });
       }
-      const items = recordsOf(kind).filter((item) => !activeOnly || item.status !== 'completed');
+      if (turnItemFilter === 'file-changes' && options.fileFilter === 'reject')
+        return Effect.fail(new FeatureEvidenceError({ reason: 'invalid-input' }));
+      const items = recordsOf(kind).filter((item) =>
+        (!activeOnly || item.status !== 'completed') &&
+        (turnItemFilter !== 'active-tools' || ['pending','waiting','running'].includes(item.status)) &&
+        (turnItemFilter !== 'file-changes' || options.fileFilter === 'ignore' || ['file_change', 'checkpoint'].includes(item.type)));
       const offset = Number(cursor ?? 0);
       return Effect.succeed({
-        items: items.slice(offset, offset + limit).map(({ id }) => ({ id, characters: 800 })),
+        items: items.slice(offset, offset + limit).map(row => ({
+          id: row.id, runId: row.runId ?? null, characters: [...json(kind, row)].length,
+        })),
         nextCursor: offset + limit < items.length ? String(offset + limit) : null,
       });
     },
     readRecord({ kind, id, revision, offset, limit }) {
       assert.equal(revision, 'opaque');
+      options.reads?.push({ kind, id, offset, limit });
       const record = recordsOf(kind).find((item) => item.id === id);
       if (!record) return Effect.fail(new FeatureEvidenceError({ reason: 'not-found' }));
-      const characters = [...JSON.stringify(record)];
+      const characters = [...json(kind, record)];
       const nextOffset = offset + limit < characters.length ? offset + limit : null;
       return Effect.succeed({ json: characters.slice(offset, offset + limit).join(''),
         characters: characters.length, nextOffset });
@@ -149,6 +174,128 @@ test('joining a delegate and child thread is independent of page order', async (
     const squad = squadForProject('project', pages, false);
     assert.equal(squad.actors.length, 2);
     assert.deepEqual(squad.actors.find((actor) => actor.id === delegate.id), delegate);
+  }
+});
+
+test('persisted turn-item files reach the exact actor through the Squads operation and project projection', async () => {
+  const store = workerStore();
+  const childPath = '/fixtures/private-worktree/child';
+  const later = '2026-12-11T01:00:00.000Z';
+  const thread = [appThread('lead'), appThread('child', { worktreePath: childPath,
+    lineage: { parentThreadId: 'lead', relationshipToParent: 'subagent', rootThreadId: 'lead' },
+  })];
+  const node = [
+    executionNode('root', 'root_turn', null),
+    { ...executionNode('edit', 'tool_call', 'root'), status: 'completed' },
+    executionNode('delegate-edit', 'tool_call', 'child-0'),
+    executionNode('missing-delegate', 'subagent', 'root'),
+    executionNode('ambiguous-edit', 'tool_call', 'missing-delegate'),
+    { ...executionNode('other-run', 'tool_call', 'root'), runId: 'other' },
+    { ...executionNode('other-root', 'tool_call', 'root'), rootNodeId: 'unknown-root' },
+    { ...executionNode('child-root', 'root_turn', null), rootNodeId: 'child-root', threadId: 'child', runId: null },
+    { ...executionNode('child-edit', 'tool_call', 'child-root'), rootNodeId: 'child-root', threadId: 'child', runId: null },
+  ];
+  const items = [
+    fileItem('first-id-is-later', 'root', { type: 'checkpoint', checkpointId: 'internal-checkpoint',
+      scopeId: 'internal-scope', completedAt: later, updatedAt: later, files: [
+        { path: 'src/index.ts', kind: 'modified', additions: 1, deletions: 0 },
+        { path: ' src with spaces.ts ', kind: 'modified', additions: 2, deletions: 0 },
+      ] }),
+    fileItem('second-id-is-earlier', 'edit', { updatedAt: later, diffStr: 'private edit body', changes: [
+      { operation: 'update', path: workspaceRoot + '/src/./index.ts' },
+      { operation: 'update', path: './src/index.ts' },
+      { operation: 'update', path: 'src/renamed.ts', oldPath: 'src/old.ts' },
+      { operation: 'delete', path: 'src/deleted.ts' },
+      { operation: 'unknown command payload', path: 'docs/example.md' },
+      { operation: 'update', path: '../private-traversal' },
+      { operation: 'update', path: '/etc/private-absolute' },
+      { operation: 'update', path: workspaceRoot + '-other/private-sibling' },
+      { operation: 'update', path: 'file:///private-url' },
+      { operation: 'update', path: './file:///private-url' },
+      { operation: 'update', path: 'C:' + String.fromCharCode(92) + 'private-drive' },
+      { operation: 'update', path: 'src/private' + String.fromCharCode(92) + 'escape' },
+      { operation: 'update', path: 'src/private' + String.fromCharCode(1) + 'path' },
+    ] }),
+    fileItem('running', 'edit', { fileName: 'pending.ts', status: 'running', completedAt: null, updatedAt: later }),
+    fileItem('failed', 'edit', { fileName: 'failed.ts', status: 'failed' }),
+    fileItem('repeat-path', 'edit', { completedAt: later, updatedAt: later }),
+    fileItem('native-delegate', 'delegate-edit', { fileName: 'delegate.ts' }),
+    fileItem('unknown-delegate', 'ambiguous-edit', { fileName: 'never-lead.ts' }),
+    fileItem('no-node', null, { fileName: 'never-lead.ts' }),
+    fileItem('mismatched-run', 'other-run', { fileName: 'never-lead.ts' }),
+    fileItem('mismatched-root', 'other-root', { fileName: 'never-lead.ts' }),
+    fileItem('child-edit-record', 'child-edit', { threadId: 'child', runId: null, fileName: childPath + '/src/child.ts' }),
+    fileItem('placeholder', 'edit', { fileName: 'Write result',
+      nativeItemRef: { driver: 'claudeAgent', nativeId: 'internal-native-id', strength: 'strong' } }),
+    fileItem('command', 'edit', { type: 'command_execution', input: 'private command', output: 'x'.repeat(150000) }),
+  ];
+  await store.run(['lead', 'child'], undefined, {
+    records: { thread, node, subagent: [subagentRecord(0, 'completed', 'child')], 'turn-item': items },
+    onReady: async () => {
+      const { threads } = await readSquadPage(store);
+      assert.ok(threads.every(summary => summary.requests.length === 0));
+      for (const pages of [threads, [...threads].reverse()]) {
+        const { actors, coverage } = squadForProject('project', pages, false);
+        const lead = actors.find(actor => actor.id === '["thread","lead"]');
+        const child = actors.find(actor => actor.id === '["thread","child"]');
+        const completedEdits = lead.files.filter(file => file.kind === 'file_change' && file.status === 'completed');
+        const original = completedEdits.find(file => file.path === 'src/index.ts' && file.at === timestamp);
+        assert.deepEqual(original, {
+          id: original.id, kind: 'file_change', path: 'src/index.ts', status: 'completed',
+          at: timestamp, checkoutId: lead.checkout.id, action: 'update',
+        });
+        assert.match(original.id, /^[0-9a-f]{64}$/);
+        assert.deepEqual(completedEdits.filter(file => file.id === original.id).map(file => [file.path, file.action]), [
+          ['docs/example.md', undefined], ['src/deleted.ts', 'delete'], ['src/index.ts', 'update'], ['src/renamed.ts', 'rename'],
+        ]);
+        assert.equal(completedEdits.filter(file => file.path === 'src/index.ts').length, 2);
+        assert.equal(lead.files.find(file => file.path === 'pending.ts').at, later);
+        assert.equal(lead.files.find(file => file.path === 'failed.ts').status, 'failed');
+        assert.deepEqual(lead.files.filter(file => file.kind === 'checkpoint').map(file => [file.path, file.action, file.at]), [
+          [' src with spaces.ts ', 'modified', later], ['src/index.ts', 'modified', later],
+        ]);
+        assert.deepEqual(lead.files.map(file => file.at), lead.files.map(file => file.at).sort());
+        assert.equal(child.parentId, lead.id);
+        assert.deepEqual(child.files.map(file => [file.path, file.checkoutId]).sort(), [
+          ['delegate.ts', null], ['src/child.ts', child.checkout.id],
+        ]);
+        assert.match(coverage.reasons.join(' '), /no known actor/);
+        assert.match(coverage.reasons.join(' '), /no safe workspace-relative path/);
+        assert.doesNotMatch(JSON.stringify(actors), /private|never-lead|internal-|Write result|"revision"/);
+        assert.equal(squadForProject('project', [...pages, ...pages], false).actors
+          .find(actor => actor.id === child.id).files.length, 2);
+      }
+    },
+  });
+});
+
+test('a host ignoring or rejecting the file filter leaves pending request details available', async () => {
+  const records = {
+    node: [executionNode('root', 'root_turn', null)],
+    'runtime-request': [{ id: 'approval', nodeId: 'root', providerTurnId: null, nativeRequestRef: null,
+      kind: 'command', status: 'pending', responseCapability: { type: 'live', providerSessionId: 'session' },
+      createdAt: timestamp, resolvedAt: null }],
+    'turn-item': [
+      fileItem('command', 'root', { type: 'command_execution', input: 'private command', output: 'x'.repeat(120000) }),
+      fileItem('request', 'root', { type: 'approval_request', requestId: 'approval', requestKind: 'command',
+        reason: 'Needs permission', prompt: 'y'.repeat(5000) }),
+      fileItem('edit', 'root'),
+    ],
+  };
+  for (const fileFilter of ['ignore', 'reject']) {
+    const reads = [];
+    const queries = [];
+    const summary = await Effect.runPromise(readThread(sourceFor('lead', records, false, false, {
+      fileFilter, reads, queries,
+    }), 'lead'));
+    assert.equal(summary.requests[0].reason, 'Needs permission');
+    assert.deepEqual(summary.actors[0].files?.map(item => item.path), fileFilter === 'ignore' ? ['src/index.ts'] : undefined);
+    assert.equal(queries.filter(query => query.kind === 'turn-item' && query.turnItemFilter === 'file-changes').length, 1);
+    assert.equal(queries.filter(query => query.kind === 'turn-item' && query.turnItemFilter === undefined).length, 1);
+    const command = reads.filter(read => read.id === 'command');
+    assert.equal(command.length, fileFilter === 'ignore' ? 2 : 1);
+    assert.ok(command.every(read => read.offset === 0 && read.limit === 2048));
+    assert.match(summary.gaps.join(' '), /file history/);
   }
 });
 
@@ -388,12 +535,12 @@ test('saved thread links and checkout identity reach the owning actor through st
         assert.equal(actor('title-only').checkout.branch, null);
         assert.equal(actor('title-only').work, undefined);
         assert.deepEqual(lead.work.map(({ id, ...work }) => work), [
-          { kind: 'pr', scope: 'Team/Repo', key: '#123', title: 'Project search update',
+          { kind: 'pr', scope: 'Team/Repo', key: '#123', linkKey: { host: 'github.com', repository: 'Team/Repo', number: 123 }, title: 'Project search update',
             snapshot: { state: 'open', draft: true, review: 'changes-requested', checks: 'pending', syncedAt: timestamp } },
           { kind: 'issue', scope: 'ENG', key: 'ENG-123', title: 'Improve discovery' },
         ]);
         assert.deepEqual(child.work.map(({ id, ...work }) => work), [
-          { kind: 'pr', scope: 'Team/Repo', key: '#124', title: 'Delegate work',
+          { kind: 'pr', scope: 'Team/Repo', key: '#124', linkKey: { host: 'github.com', repository: 'Team/Repo', number: 124 }, title: 'Delegate work',
             snapshot: { state: 'open', draft: false, review: null, checks: null, syncedAt: timestamp } },
         ]);
         const native = actors.find(row => row.id === JSON.stringify(['node', 'lead', 'child-1']));
@@ -438,7 +585,7 @@ test('thread work deduplicates canonical link keys and honors saved dismissals a
   assert.equal(work[0].snapshot.checks, 'passing');
   assert.equal(work[2].title, 'Synced title');
   const legacy = await workOf(appThread('legacy', { linkedPullRequest: legacyPr(123) }));
-  assert.deepEqual(legacy, [{ ...work[0], title: null, snapshot: null }]);
+  assert.deepEqual(legacy, [{ ...work[0], linkKey: { ...work[0].linkKey, repository: 'team/repo' }, title: null, snapshot: null }]);
   const branch = await workOf(appThread('branch', { branchPullRequest: legacyPr(123, { url: enterprise.url }) }));
   assert.equal(branch, undefined);
   assert.equal(await workOf(appThread('unlinked', { pullRequests: [], linkedPullRequest: legacyPr(123) })), undefined);
@@ -474,7 +621,7 @@ test('a changed worker cache refreshes older summaries with optional metadata fi
   };
   assert.deepEqual(Schema.decodeUnknownSync(ThreadSummary)(old), old);
   store.records.set('thread/lead', old);
-  store.records.set('checkpoint', { type: 'checkpoint', cache: 'workspace-2', cursor: 'old-cursor' });
+  store.records.set('checkpoint', { type: 'checkpoint', cache: 'workspace-3', cursor: 'old-cursor' });
   const thread = [appThread('lead', { issues: [issueLink()] })];
   await store.run(['lead'], undefined, { records: { thread } });
   assert.deepEqual(store.cursors, [undefined]);
@@ -540,4 +687,100 @@ test('a busy lead keeps all 30 live delegates when 200 older delegations fill th
   assert.equal(summary.actors.filter(a => a.status === 'running').length, 30);
   assert.equal(summary.operations.filter(o => o.kind === 'subagent').length, 30);
   assert.ok(summary.operations.every(o => o.actorId === summary.actors[0].id));
+});
+
+test('file history yields the thread budget to active delegates and pending requests', async () => {
+  const store = workerStore();
+  const subagent = Array.from({ length: 30 }, (_, i) => subagentRecord(i, 'running'));
+  const items = Array.from({ length: 225 }, (_, i) => fileItem('edit-' + i, 'root', {
+    fileName: 'src/' + '🔎'.repeat(130) + i + '.ts',
+    completedAt: new Date(Date.parse(timestamp) + i * 1000).toISOString(),
+  }));
+  const oversized = fileItem('oversized', 'root', { diffStr: 'x'.repeat(150000) });
+  await store.run(['lead'], undefined, {
+    records: { node: [executionNode('root', 'root_turn', null)], subagent,
+      'turn-item': [oversized, ...items],
+      'runtime-request': [{ id: 'approval', nodeId: 'child-29', providerTurnId: null, nativeRequestRef: null,
+        kind: 'command', status: 'pending', responseCapability: { type: 'live', providerSessionId: 'session' },
+        createdAt: timestamp, resolvedAt: null }],
+    },
+    onReady: async () => {
+      const { threads: [summary] } = await readSquadPage(store);
+      assert.ok(Buffer.byteLength(JSON.stringify(summary)) <= 48000);
+      assert.match(summary.gaps.join(' '), /file records exceeded the source record limit/);
+      assert.match(summary.gaps.join(' '), /additional file history beyond the display limit/);
+      assert.match(summary.gaps.join(' '), /file history exceeded the thread display budget/);
+      assert.equal(summary.actors.filter(a => a.status === 'running').length, 30);
+      assert.equal(summary.operations.filter(o => o.kind === 'subagent').length, 30);
+      assert.equal(summary.requests[0].owner.requestId, 'approval');
+      assert.ok(summary.actors.some(actor => actor.id === summary.requests[0].implicated.actorId));
+      const files = summary.actors[0].files;
+      assert.ok(files.length > 0 && files.length < 199);
+      assert.ok(files.at(-1).path.endsWith('198.ts'));
+      assert.deepEqual(files.map(file => file.at), files.map(file => file.at).sort());
+    },
+  });
+});
+
+test('large file item bodies are omitted after a bounded source read', async () => {
+  const reads = [];
+  const items = Array.from({ length: 7 }, (_, i) => fileItem('large-edit-' + i, 'root', {
+    fileName: 'src/' + i + '.ts', diffStr: 'x'.repeat(120000),
+  }));
+  const summary = await Effect.runPromise(readThread(sourceFor('lead', {
+    node: [executionNode('root', 'root_turn', null)], 'turn-item': items,
+  }, false, false, { reads }), 'lead'));
+  assert.equal(summary.actors[0].files.length, 4);
+  assert.match(summary.gaps.join(' '), /file history exceeded the source read limit/);
+  assert.ok(reads.filter(read => read.kind === 'turn-item').reduce((sum, read) => sum + read.limit, 0) < 524288);
+  for (const item of items.slice(4))
+    assert.deepEqual(reads.filter(read => read.id === item.id).map(read => read.offset), [0]);
+});
+
+test('only exact active tool items animate a call and input bodies stay out of the projection', async () => {
+  const details = [
+    { type: 'command_execution', input: 'pnpm test private-path' },
+    { type: 'web_search', patterns: ['private-query'] },
+    { type: 'file_search', pattern: 'private-query' },
+    { type: 'file_change', fileName: 'src/lib.ts' },
+    { type: 'dynamic_tool', toolName: 'send_message', input: { body: 'private-note' } },
+    { type: 'command_execution', input: 'echo pnpm test' },
+    { type: 'web_search', runId: 'other-run' },
+  ];
+  const tool = index => 'tool-' + index;
+  const summary = await Effect.runPromise(readThread(sourceFor('lead', {
+    thread: [appThread('lead')],
+    node: [executionNode('root', 'root_turn', null),
+      ...details.map((_,i) => executionNode(tool(i), 'tool_call', 'root'))],
+    'turn-item': details.map((entry,i) => fileItem('it-' + i, tool(i), {
+      ...entry, status: 'running', completedAt: null,
+    })),
+  }), 'lead'));
+  assert.deepEqual(summary.operations.map(o => o.kind),
+    ['test','web_search','file_search','file_change','message','command','tool_call']);
+  assert.doesNotMatch(JSON.stringify(summary), /private-|pnpm test/);
+});
+
+test('a settled child keeps the owning thread settlement when merged with a delegation', async () => {
+  const parent = await Effect.runPromise(readThread(sourceFor('lead', {
+    thread: [appThread('lead')], subagent: [subagentRecord(1, 'completed', 'child')],
+    node: [executionNode('root', 'root_turn', null)],
+  }), 'lead'));
+  const child = await Effect.runPromise(readThread(sourceFor('child', {
+    thread: [appThread('child', { settledOverride: 'settled', settledAt: timestamp })],
+  }), 'child'));
+  const result = squadForProject('project', [parent, child], false);
+  assert.equal(result.actors.find(a => a.id === child.actors[0].id).settled, true);
+  assert.equal(result.actors.find(a => a.id === parent.actors[0].id).settled, undefined);
+});
+
+test('distinguishes a quiet thread from explicit settlement, missing evidence and a run without nodes', async () => {
+  const observed = async (records) => (await Effect.runPromise(readThread(sourceFor('lead',records),'lead'))).actors[0];
+  const thread = [appThread('lead', {})];
+  assert.equal((await observed({ thread })).quiet, true);
+  assert.equal((await observed({ thread, run:[{id:'run1',status:'queued'}] })).quiet, undefined);
+  assert.equal((await observed({})).quiet, undefined);
+  const settled = await observed({thread:[appThread('lead',{settledOverride:'settled',settledAt:timestamp})]});
+  assert.equal(settled.settled, true);
+  assert.equal(settled.quiet, undefined);
 });

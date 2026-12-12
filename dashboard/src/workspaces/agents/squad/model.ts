@@ -13,6 +13,7 @@ interface WorkIdentity {
 
 export interface PullRequest extends WorkIdentity {
   readonly kind: 'pr';
+  readonly linkKey?: { readonly host: string; readonly repository: string; readonly number: number };
   readonly snapshot: {
     readonly state: 'open' | 'closed' | 'merged';
     readonly draft: boolean;
@@ -22,9 +23,46 @@ export interface PullRequest extends WorkIdentity {
   } | null;
 }
 
-export type LinkedWork = PullRequest | (WorkIdentity & { readonly kind: 'issue' });
+export type Issue = WorkIdentity & { readonly kind: 'issue'; readonly stateName?: string };
+export type LinkedWork = PullRequest | Issue;
+
+export interface OpenIssues {
+  readonly issues: readonly Issue[];
+  readonly observedAt: string;
+  readonly partial: boolean;
+}
+export type BoatReport = { readonly state: 'unavailable' | 'unlinked' | 'stale' } | {
+  readonly state: 'observed';
+  readonly headSha: string | null;
+  readonly observedAt: number | null;
+  readonly pullRequestState: string;
+  readonly counts: readonly { readonly status: string; readonly count: number }[];
+  readonly attention: readonly { readonly name: string; readonly status: string }[];
+  readonly approvals: number | null;
+  readonly incomplete: boolean;
+};
+export interface ProjectWork {
+  readIssues(signal: AbortSignal): Promise<OpenIssues>;
+  readChecks?: (item: PullRequest, signal: AbortSignal) => Promise<BoatReport>;
+  linkedHere?: readonly string[];
+}
+
+/** An observed turn item, not proof the file still contains this change. */
+export interface FileObservation {
+  readonly id: string;
+  readonly kind: 'file_change' | 'checkpoint';
+  readonly path: string;
+  readonly status: string;
+  readonly at: string;
+  readonly checkoutId: string | null;
+  readonly revision?: string;
+  readonly action?: string;
+}
 
 export interface Actor {
+  readonly settled?: boolean;
+  readonly quiet?: boolean;
+  readonly files?: readonly FileObservation[];
   readonly checkout?: Checkout;
   readonly work?: readonly LinkedWork[];
   readonly id: string;
@@ -82,10 +120,15 @@ export interface SquadViewProps {
   readonly selectedId: string | null;
   readonly onSelect: (id: string) => void;
   readonly returnToRequest?: RequestOwner;
+  readonly projectWork?: ProjectWork;
+  readonly onInspectFile?: (actor: Actor, path: string) => void;
   readonly onOpenRequest?: (owner: RequestOwner) => Promise<void>;
 }
 
 export function actorStatus(actor: Actor): string {
+  if (actor.settled && !['running', 'waiting', 'pending', 'starting', 'in_progress', 'active'].includes(actor.status ?? ''))
+    return 'Settled';
+  if (!actor.status && actor.quiet) return 'No active run';
   return actor.status?.replaceAll('_', ' ') || (actor.retained ? 'Retained session' : 'Status unavailable');
 }
 

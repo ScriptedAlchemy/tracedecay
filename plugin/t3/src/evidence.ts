@@ -1,3 +1,4 @@
+import { toolActivity } from './toolActivity.ts';
 import {
   OrchestrationV2AppThreadJson, OrchestrationV2ExecutionNodeJson,
   OrchestrationV2ProviderThreadJson, OrchestrationV2RuntimeRequestJson,
@@ -11,9 +12,10 @@ import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import * as Result from 'effect/Result';
-import type { Actor, Operation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
+import type { Actor, FileObservation, Operation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
+import { decodeFileItem, fileObservations, turnItemType, type FileItem } from './fileEvidence.ts';
 import type { ThreadSummary } from './schema.ts';
-import { threadKey } from './projection.ts';
+import { fileOrder, threadKey } from './projection.ts';
 import { threadCheckout, threadLinkedWork } from './threadWork.ts';
 
 const itemInfo = Schema.Union([Schema.Struct({
@@ -29,6 +31,9 @@ const itemInfo = Schema.Union([Schema.Struct({
   type: Schema.String,
 })]);
 const stamp = (date: DateTime.Utc | null) => date === null ? null : DateTime.formatIso(date);
+const maxRecordCharacters = 131072;
+const itemHeaderCharacters = 2048;
+const fileHistoryCharacters = 524288;
 
 export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   source: FeatureEvidence['Service'], threadId: ThreadId,
@@ -39,14 +44,22 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
   }
   const gaps = new Set<string>();
-  const jsonFor = Effect.fn('TraceDecay.jsonFor')(function* (kind: FeatureEvidenceKind, id: string) {
+  const requestItemType = (item: FeatureEvidenceRecord) => {
+    if (item.nextOffset === null) return true;
+    const type = turnItemType(item.json);
+    return type === undefined || type === 'approval_request' || type === 'user_input_request';
+  };
+  const jsonFor = Effect.fn('TraceDecay.jsonFor')(function* (
+    kind: FeatureEvidenceKind, id: string, select?: (prefix: FeatureEvidenceRecord) => boolean,
+  ) {
     let offset: number | null = 0;
     let json = '';
     do {
       const chunk: FeatureEvidenceRecord = yield* source.readRecord({
-        kind, id, revision, offset, limit: 8192,
+        kind, id, revision, offset, limit: offset === 0 && select ? itemHeaderCharacters : 8192,
       });
-      if (chunk.characters > 131072) {
+      if (offset === 0 && select && !select(chunk)) return null;
+      if (chunk.characters > maxRecordCharacters) {
         gaps.add('An oversized source record was omitted.');
         return null;
       }
@@ -69,11 +82,11 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
         ...(cursor === null ? {} : { cursor }),
       });
       for (const item of page.items) {
-        if (item.characters > 131072) {
+        if (item.characters > maxRecordCharacters) {
           gaps.add('An oversized source record was omitted.');
           continue;
         }
-        const json = yield* jsonFor(kind, item.id);
+        const json = yield* jsonFor(kind, item.id, kind === 'turn-item' ? requestItemType : undefined);
         if (json !== null) records.push(yield* decode(json));
       }
       cursor = page.nextCursor;
@@ -83,6 +96,65 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
       gaps.add('A thread has additional records beyond the display limit.');
       if (kind === 'subagent' && !activeOnly) truncatedChildren = true;
     }
+    return records;
+  });
+  const readFiles = Effect.fn('TraceDecay.readFiles')(function* () {
+    const records: FileItem[] = [];
+    let cursor: string | null = null;
+    let remaining = 200;
+    let characters = fileHistoryCharacters;
+    do {
+      const result = yield* source.query({
+        kind: 'turn-item', turnItemFilter: 'file-changes', revision, limit: Math.min(100, remaining),
+        ...(cursor === null ? {} : { cursor }),
+      }).pipe(Effect.result);
+      if (Result.isFailure(result)) {
+        if (result.failure.reason !== 'undeclared' && result.failure.reason !== 'invalid-input')
+          return yield* result.failure;
+        gaps.add('The host did not provide a filtered file history.');
+        break;
+      }
+      const page: FeatureEvidencePage = result.success;
+      for (const entry of page.items) {
+        if (characters < itemHeaderCharacters) {
+          gaps.add('Some file history exceeded the source read limit.');
+          return records;
+        }
+        if (entry.characters > maxRecordCharacters) {
+          gaps.add('Some file records exceeded the source record limit.');
+          continue;
+        }
+        const json = yield* jsonFor('turn-item', entry.id, (chunk) => {
+          characters -= Math.min(itemHeaderCharacters, chunk.characters);
+          const type = turnItemType(chunk.json);
+          if (type !== 'file_change' && type !== 'checkpoint') {
+            gaps.add('Some file history records were unavailable from the host filter.');
+            return false;
+          }
+          const rest = Math.max(0, chunk.characters - itemHeaderCharacters);
+          if (rest > characters) {
+            gaps.add('Some file history exceeded the source read limit.');
+            return false;
+          }
+          characters -= rest;
+          return true;
+        });
+        if (json === null) continue;
+        const item = decodeFileItem(json);
+        if (Result.isFailure(item)) {
+          gaps.add('Some file history records could not be decoded.');
+          continue;
+        }
+        if (item.success.id !== entry.id || item.success.threadId !== threadId || item.success.runId !== entry.runId) {
+          gaps.add('Some file history records did not match their source identity.');
+          continue;
+        }
+        records.push(item.success);
+      }
+      cursor = page.nextCursor;
+      remaining -= page.items.length;
+    } while (cursor !== null && remaining > 0 && characters > 0);
+    if (cursor !== null) gaps.add('A thread has additional file history beyond the display limit.');
     return records;
   });
 
@@ -100,57 +172,101 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   }
   const providers = yield* read('provider-thread', OrchestrationV2ProviderThreadJson, true);
   const items = pending.length === 0 ? [] : yield* read('turn-item', itemInfo, false);
+  const files = yield* readFiles();
   const root = threadKey(threadId);
   const byNode = new Map(nodes.map((node) => [node.id, node]));
+  const byChild = new Map(children.map((child) => [child.id, child]));
   const aliases = new Map(children.map((child) => [
     child.id, child.childThreadId === null ? JSON.stringify(['node', threadId, child.id]) : threadKey(child.childThreadId),
   ]));
-  const ancestors = new Set([
-    ...children.map((child) => child.parentNodeId),
-    ...nodes.map((node) => node.parentNodeId),
-    ...providers.map((provider) => provider.ownerNodeId),
-    ...pending.map((request) => request.nodeId),
-  ]);
   const decodeNode = Schema.decodeEffect(Schema.fromJsonString(OrchestrationV2ExecutionNodeJson));
-  let budget = 200;
-  for (const id of ancestors) {
-    if (id === null || aliases.has(id) || byNode.has(id)) continue;
-    if (budget-- === 0) {
-      gaps.add('Some ancestors exceed the display limit.');
-      break;
+  const visited = new Set<string>();
+  const readAncestors = Effect.fn('TraceDecay.readAncestors')(function* (
+    ids: readonly (typeof nodes[number]['parentNodeId'])[],
+  ) {
+    let budget = 200;
+    for (const start of ids) {
+      let id = start;
+      while (id !== null && !aliases.has(id) && !byNode.has(id) && !visited.has(id)) {
+        if (budget-- === 0) {
+          gaps.add('Some ancestors exceed the display limit.');
+          return;
+        }
+        visited.add(id);
+        const result = yield* jsonFor('node', id).pipe(Effect.result);
+        if (Result.isFailure(result)) {
+          if (result.failure.reason === 'not-found') break;
+          return yield* result.failure;
+        }
+        if (result.success === null) break;
+        const node = yield* decodeNode(result.success);
+        if (node.id !== id || node.threadId !== threadId) break;
+        byNode.set(id, node);
+        id = node.parentNodeId;
+      }
     }
-    const result = yield* jsonFor('node', id).pipe(Effect.result);
-    if (Result.isFailure(result)) {
-      if (result.failure.reason === 'not-found') continue;
-      return yield* result.failure;
-    }
-    if (result.success === null) continue;
-    const node = yield* decodeNode(result.success);
-    byNode.set(id, node);
-    ancestors.add(node.parentNodeId);
-  }
-  function owner(nodeId: typeof nodes[number]['parentNodeId']): string | null {
+  });
+  yield* readAncestors([
+    ...pending.map((request) => request.nodeId),
+    ...providers.map((provider) => provider.ownerNodeId),
+    ...nodes.map((node) => node.parentNodeId),
+    ...children.map((child) => child.parentNodeId),
+  ]);
+  const fileNodes = files.map(({ nodeId }) => {
+    const node = nodeId === null ? undefined : byNode.get(nodeId);
+    return node ? node.parentNodeId : nodeId;
+  });
+  yield* readAncestors(fileNodes);
+  function owner(nodeId: typeof nodes[number]['parentNodeId'], file?: FileItem): string | null {
     const seen = new Set<string>();
+    const fileRoot = file && nodeId !== null ? byNode.get(nodeId)?.rootNodeId : undefined;
     while (nodeId !== null && !seen.has(nodeId)) {
       seen.add(nodeId);
       const actor = aliases.get(nodeId);
-      if (actor) return actor;
+      if (actor) {
+        const child = byChild.get(nodeId);
+        return !file || (child?.threadId === threadId && child.runId === file.runId) ? actor : null;
+      }
       const node = byNode.get(nodeId);
-      if (!node) return null;
-      if (node.kind === 'root_turn') return root;
+      if (!node || (file && (node.threadId !== threadId || node.runId !== file.runId ||
+        node.kind === 'subagent' || node.rootNodeId !== fileRoot)))
+        return null;
+      if (node.kind === 'root_turn') return !file || (node.rootNodeId === node.id && node.parentNodeId === null) ? root : null;
       nodeId = node.parentNodeId;
     }
     return null;
   }
   const rootParent = thread?.lineage.relationshipToParent === 'subagent' ? thread.lineage.parentThreadId : null;
   const current = nodes.filter((node) => node.kind === 'root_turn');
+  // No current node alone cannot establish idleness. A queued or preparing run can
+  // exist before its first node. Check only the active-run header in this case.
+  const quiet = !!thread && thread.settledOverride !== 'settled' && nodes.length === 0 &&
+    pending.length === 0 && !gaps.size &&
+    (yield* source.query({ kind: 'run', activeOnly: true, limit: 1, revision })).items.length === 0;
   const checkout = threadCheckout(workspace);
+  const filesByActor = new Map<string, FileObservation[]>();
+  for (const item of files) {
+    if (item.type === 'checkpoint' && item.files.length === 0) continue;
+    const actorId = owner(item.nodeId, item);
+    if (actorId === null) {
+      gaps.add('Some file observations had no known actor.');
+      continue;
+    }
+    const observations = fileObservations(item, workspace, actorId === root ? checkout?.id ?? null : null, gaps);
+    if (observations.length === 0) continue;
+    const previous = filesByActor.get(actorId);
+    if (previous) previous.push(...observations);
+    else filesByActor.set(actorId, observations);
+  }
+  for (const observations of filesByActor.values()) observations.sort(fileOrder);
+  const rootFiles = filesByActor.get(root);
   const work = thread && threadLinkedWork(thread);
   const actors: Actor[] = [{
-    ...(checkout && { checkout }), ...(work?.length && { work }),
+    ...(checkout && { checkout }), ...(work?.length && { work }), ...(rootFiles && { files: rootFiles }),
     id: root, name: threadTitle.slice(0, 120) || threadId, provider: thread?.providerInstanceId ?? 'Unknown provider',
     parentId: rootParent === null ? null : threadKey(rootParent),
     link: rootParent === null ? 'root' : 'linked',
+    ...(thread?.settledOverride === 'settled' && { settled: true }), ...(quiet && { quiet }),
     status: current.length === 1 ? current[0]!.status : null,
     startedAt: current.length === 1 ? stamp(current[0]!.startedAt) : null, endedAt: null,
   }];
@@ -158,7 +274,9 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   for (const child of children) {
     const id = aliases.get(child.id)!;
     const parentId = owner(child.parentNodeId);
+    const observations = filesByActor.get(id);
     actors.push({
+      ...(observations && { files: observations }),
       id, parentId, name: child.title?.slice(0, 120) || child.driver,
       provider: child.providerInstanceId, link: parentId === null ? 'missing_parent' : 'linked',
       status: child.status, startedAt: stamp(child.startedAt), endedAt: stamp(child.completedAt),
@@ -168,10 +286,11 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
         kind: 'subagent', label: child.title?.slice(0, 120) || 'Delegation', status: child.status });
     }
   }
+  const activity = yield* toolActivity(source, threadId, revision, nodes, gaps);
   for (const node of nodes) {
     if (node.kind !== 'tool_call' && node.kind !== 'hook') continue;
     operations.push({ id: JSON.stringify([threadId, 'call', node.id]), actorId: owner(node.parentNodeId),
-      kind: node.kind, label: node.kind === 'hook' ? 'Hook' : 'Tool call', status: node.status });
+      ...(activity.get(node.id) ?? { kind: node.kind, label: node.kind === 'hook' ? 'Hook' : 'Tool call' }), status: node.status });
   }
   for (const provider of providers) {
     for (const task of provider.pendingBackgroundTasks ?? []) {

@@ -61,9 +61,16 @@ const checks = Schema.Union([
     observedAt: Schema.NullOr(Schema.Finite),
     comparedToLocalCommit: Schema.Literals(['same', 'different', 'unknown']),
     counts: Schema.Array(Schema.Struct({ status: PullRequestCheckStatus, count: Schema.Int })),
+    attention: Schema.Array(Schema.Struct({ name: Schema.String, status: PullRequestCheckStatus })),
+    approvals: Schema.NullOr(Schema.Int),
     incomplete: Schema.Boolean, coverage: Schema.Literal('partial'),
   }),
 ]);
+
+export const boatChecks = defineFeatureOperation({
+  localId: 'boat-checks', version: '1', scope: 'thread', access: 'read',
+  input: ThreadPullRequestKey, output: checks, error: FeatureProjectStorageError,
+});
 
 export const readImpact = defineFeatureOperation({
   localId: 'impact', version: '1', scope: 'thread', access: 'read',

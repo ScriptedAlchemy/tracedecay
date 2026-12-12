@@ -80,6 +80,16 @@ test('emitted workspace panel retries an uncertain decision with its original co
         async invoke(identity, operation, input, options) {
           window.reads.push({ operation: operation.localId, scope: options.scope, input });
           if (window.state === 'denied') return { ok: false, code: 'forbidden', retryable: false };
+          if (operation.localId === 'open-issues') return { ok: true, value: {
+            partial:true, observedAt:'2026-12-12T00:00:00Z', issues: [
+              {id:'issue-2',kind:'issue',scope:'demo/mill',key:'#2',title:'Communal orchard',stateName:'Open'},
+              {id:'issue-3',kind:'issue',scope:'demo/mill',key:'#3',title:'Greenhouse',stateName:'In progress'},
+            ],
+          } };
+          if (operation.localId === 'boat-checks') return {ok:true, value:{
+            state:'observed',headSha:'89abcde',observedAt:123,pullRequestState:'open',
+            counts:[{count:1,status:'failure'}],attention:[{name:'Bridge tests',status:'failure'}],approvals:1,incomplete:true,
+          }};
           if (operation.localId === 'squad' && window.state === 'offline')
             return { ok: false, code: 'unavailable', retryable: true };
           if (operation.localId === 'squad' && window.state === 'retrying')
@@ -90,9 +100,15 @@ test('emitted workspace panel retries an uncertain decision with its original co
             revision: 1, state: 'ready', next: null, threads: [{
               type: 'thread', threadId: 'thread', revision: 'opaque', watermark: 1, gaps: [], operations: [],
               requests: [{ kind: 'command', reason: 'Check the proposal', owner: { ...scope, requestId: 'proposal' },
-                implicated: { actorId: 'scout', precision: 'exact' }, response: { type: 'live' } }],
-              actors: [{ id: 'scout', name: 'Scout', provider: 'codex', status: 'running', parentId: null,
-                link: 'root', startedAt: null, endedAt: null }],
+                implicated: { actorId: JSON.stringify(['thread','thread']), precision: 'exact' }, response: { type: 'live' } }],
+              actors: [{ id: JSON.stringify(['thread','thread']), name: 'Scout', provider: 'codex', status: 'running', parentId: null,
+                link: 'root', startedAt: null, endedAt: null,
+                checkout:{id:'one',name:'Mill',branch:'main'},
+                files:[{id:'patch-1',checkoutId:'one',kind:'file_change',path:'src/lib.rs',status:'completed',at:'2026-12-12T00:00:00Z'}],
+                work:[{id:'pr-1',kind:'pr',scope:'demo/mill',key:'#1',title:'Repair the bridge',
+                  linkKey:{host:'github.com',repository:'demo/mill',number:1},
+                  snapshot:{state:'open',draft:false,checks:'failing',review:null,syncedAt:'2026-12-12T00:00:00Z'}},
+                  {id:'issue-3',kind:'issue',scope:'demo/mill',key:'#3',title:'Greenhouse'}] }],
             }],
           } };
           const entry = { path: 'src/lib.rs', name: 'caller', line: 2 };
@@ -113,7 +129,26 @@ test('emitted workspace panel retries an uncertain decision with its original co
       });
     });
     await page.getByText('Scout', { exact: true }).first().waitFor();
-    await page.getByText('Code impact and decisions').click();
+    const visit = page.getByLabel('Visit issue or pull request');
+    const button = name => page.getByRole('button', { name, exact: true });
+    await visit.waitFor();
+    assert.deepEqual(await page.evaluate(() => window.reads.map(r=>r.operation)), ['squad']);
+    await button('Explore open issues').click();
+    await page.getByText(/Partial list · 2 open · 1 linked here/).waitFor();
+    await visit.selectOption('issue-2');
+    await page.locator('.td-town-caption').getByText(/No link in this squad/).waitFor();
+    await visit.selectOption('issue-3');
+    await page.getByText('Open · In progress').waitFor();
+    await button('✕ CI failed · #1').click();
+    await button('Inspect checks').click();
+    await page.getByText('Bridge tests · failure').waitFor();
+    const providerReads = await page.evaluate(()=>window.reads.filter(r=>r.operation!=='squad'));
+    assert.deepEqual(providerReads[0].scope, {type:'project',environmentId:'env',projectId:'project'});
+    assert.equal(providerReads[1].scope.threadId,'thread');
+    assert.deepEqual(providerReads[1].input,{host:'github.com',repository:'demo/mill',number:1});
+    await page.locator('.td-town-caption').getByRole('button',{name:'Scout'}).click();
+    await button('Inspect current file').click();
+    await page.getByText('src/lib.rs:2').waitFor();
     await page.getByLabel('Repository path').fill('src/lib.rs');
     await page.getByLabel('Symbol (optional)').fill('target');
     await page.getByRole('button', { name: 'Inspect', exact: true }).click();

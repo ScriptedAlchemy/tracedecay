@@ -1,19 +1,37 @@
 import * as T from 'three';
+import { atlas } from './atlas.ts';
+import { parcels } from './parcels.ts';
 import { journeys } from './journeys.ts';
-import type { Destination } from './work.ts';
+import { distress } from './signals.ts';
+import { failedCI, type Destination } from './work.ts';
 import { creature } from './creatures.ts';
-import { homes, landscape, lots } from './landscape.ts';
+import { landscape, landmark } from './landscape.ts';
+import { addressOf, lots, orchardCenter, type Street } from './geography.ts';
 import { ball, batch, dispose, group, v } from './models.ts';
-import { working, type Resident } from './residents.ts';
+import { working, neighborhoods, type Resident } from './residents.ts';
+import { buildHome } from './architecture.ts';
+import { homeFor } from './history.ts';
+import { occupations, walkCycle } from './activity.ts';
+import { yard } from './workshops.ts';
 
-type Street = readonly Resident[];
-type Citizen = { row: Resident; at: T.Vector3; street: number };
-
+type Citizen = ReturnType<typeof addressOf> & {
+  row: Resident;
+  street: number;
+  home: ReturnType<typeof homeFor>;
+  tasks: ReturnType<typeof occupations>;
+};
+export interface Tag {
+  key: string;
+  x: number;
+  y: number;
+}
 export function mountWorld(
   canvas: HTMLCanvasElement,
-  label: (id: string) => HTMLElement | undefined,
+  show: (snapshot: { tags: Tag[]; far: boolean }) => void,
   select: (id: string) => void,
   visitWork: (id: string) => void,
+  walk: (street: number, district: boolean) => void,
+  seed: number,
 ) {
   const renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: 'low-power' });
   renderer.shadowMap.enabled = true;
@@ -21,7 +39,9 @@ export function mountWorld(
   renderer.shadowMap.autoUpdate = false;
   const gl = renderer.getContext() as WebGL2RenderingContext;
   const scene = new T.Scene();
-  const harbor = journeys(scene);
+  const port = group(scene);
+  const harbor = journeys(port);
+  const post = parcels(scene);
   let visiting: string | null = null;
   scene.background = new T.Color('#446954');
   const camera = new T.OrthographicCamera(-20, 20, 15, -15, 0.1, 2000);
@@ -35,8 +55,24 @@ export function mountWorld(
   let centers: T.Vector3[] = [];
   let citizens: Citizen[] = [];
   const paths = group(scene);
-  const pulse = group(scene);
-  const templates = homes.map((_, i) => creature(i, i * 11 + 1));
+  let affected = new Set<string>();
+  const distant = group(scene);
+  let pages: ReturnType<typeof neighborhoods> = [];
+  let level: 'district' | 'street' | 'home' = 'home';
+  const detailed = new Map<
+    string,
+    { rig: ReturnType<typeof creature>; building: T.Group; key: string; location: T.Vector3 }
+  >();
+  let lastTags = '';
+  let markerKey = '';
+  let chart: ReturnType<typeof atlas> | undefined;
+  let chartKey = '';
+  let districtCount = 0;
+  let linksVisible = false;
+
+  let closeUp: T.Vector3 | null = null;
+  let scale = 10;
+
   const crowd = group(scene);
   const aim = v(),
     target = v(),
@@ -62,54 +98,197 @@ export function mountWorld(
   let work = false;
   let animateUntil = 0;
 
-  // Reuse the four animated rigs across the neighborhood, one instanced draw per part.
-  const motion: Array<() => void> = [];
-  function population() {
-    for (const draw of crowd.children) if (draw instanceof T.InstancedMesh) draw.dispose();
-    crowd.clear();
-    motion.length = 0;
-    for (const [place, rig] of templates.entries()) {
-      const rows = citizens.flatMap((c, i) => (c.row.place === place ? [i] : []));
-      if (!rows.length) continue;
-      rig.pose(0, false, false, false);
-      rig.root.updateMatrixWorld();
-      rig.root.traverse((part) => {
-        if (!(part instanceof T.InstancedMesh)) return;
-        const draw = new T.InstancedMesh(part.geometry, part.material, part.count * rows.length);
-        draw.frustumCulled = false;
-        draw.castShadow = part.castShadow;
-        const mat = new T.Matrix4(),
-          local = new T.Matrix4(),
-          color = new T.Color();
-        const offset = rows.map((i) =>
-          new T.Matrix4().makeTranslation(citizens[i]!.at.x, 0, citizens[i]!.at.z),
-        );
-        for (let i = 0; i < draw.count; i++) {
-          part.getColorAt(i % part.count, color);
-          draw.setColorAt(i, color);
-        }
-        motion.push(() => {
-          let n = 0;
-          for (const [i, index] of rows.entries()) {
-            const { row } = citizens[index]!;
-            const mode = part.parent?.name;
-            if (
-              (mode === 'task' && !working(row)) ||
-              (mode === 'signal' && !row.requests) ||
-              (mode === 'selection' && chosen !== row.actor.id)
+  const pins = new Map<number, T.Vector3>();
+  const centerAt = (i: number) => centers[pages[i]!.rows[0]!.lot ?? i]!;
+  function clearGroup(g: T.Group) {
+    for (const part of g.children) if (part instanceof T.InstancedMesh) part.dispose();
+    g.clear();
+  }
+  function lod() {
+    const tall = (span * h) / w;
+    level =
+      districtCount > 1 && (span > 145 || tall > 150) && span >= fit * 0.69
+        ? 'district'
+        : span > 56 || tall > 48
+          ? 'street'
+          : 'home';
+    const dimensions = [districtCount, middle.x, middle.z, fit, w, h].join('/');
+    if (scenery) scenery.visible = level !== 'district';
+    port.visible = level !== 'district';
+    if (level === 'district' && chartKey !== dimensions) {
+      if (chart) dispose(chart.surface);
+      chart = atlas(districtCount, seed, middle, fit, (fit * h) / w / 0.78);
+      scene.add(chart.surface);
+      chartKey = dimensions;
+      markerKey = '';
+    }
+    if (chart) chart.surface.visible = level === 'district';
+    const key = level + ':' + (chosen ?? '');
+    if (key !== markerKey) {
+      const hazards = new Set(
+        pages
+          .filter((p) => p.rows.some((r) => affected.has(r.actor.id)))
+          .map((p) => (level === 'district' ? p.area.first : p.index)),
+      );
+      markerKey = key;
+      clearGroup(distant);
+      pins.clear();
+      for (const page of pages) {
+        if (level === 'home' || (level === 'district' && page.area.first !== page.index)) continue;
+        const base = level === 'district' ? chart!.positions[pins.size]! : centerAt(page.index);
+        pins.set(page.index, base);
+        const marker = group(distant, base.x, 0, base.z);
+        const summary = level === 'district' ? page.area : page;
+        const home = homeFor(page.rows[0]!.actor);
+        const ratio = level === 'district' ? chart!.scale : 1.59;
+        marker.scale.setScalar(ratio);
+        landmark(marker, home.style, home.seed);
+        if (hazards.has(page.index)) distress(marker, 2.3, 5.56, 0.48, 2.16);
+        if (summary.active > 0) ball(marker, '!#95f9c1', -1, 5.42, 0, 0.43);
+        if (summary.requests > 0) ball(marker, '!#ff7028', 1, 5.42, 0, 0.57);
+      }
+      batch(distant);
+    }
+    const visible =
+      level === 'home'
+        ? citizens
+            .filter(
+              (c) =>
+                Math.abs(c.house.x - aim.x) < span * 0.5 + 4 && Math.abs(c.house.z - aim.z) < tall * 0.79 + 7,
             )
-              continue;
-            mat.multiplyMatrices(offset[i]!, part.matrixWorld);
-            for (let k = 0; k < part.count; k++) {
-              part.getMatrixAt(k, local);
-              draw.setMatrixAt(n++, local.premultiply(mat));
-            }
-          }
-          draw.count = n;
-          draw.instanceMatrix.needsUpdate = true;
-        });
-        crowd.add(draw);
-      });
+            .sort((a, b) => a.at.distanceToSquared(aim) - b.at.distanceToSquared(aim))
+            .slice(0, 16)
+        : [];
+    const ids = new Set(visible.map((c) => c.row.actor.id));
+    for (const [id, d] of detailed)
+      if (!ids.has(id)) {
+        dispose(d.rig.root);
+        dispose(d.building);
+        detailed.delete(id);
+      }
+    for (const c of visible) {
+      const { row, house, home, tasks } = c;
+      const id = row.actor.id;
+      const current = detailed.get(id);
+      const key = JSON.stringify([
+        house.x,
+        house.z,
+        row.place,
+        affected.has(id),
+        home.style,
+        home.stage,
+        [...home.paths].slice(0, 4),
+        tasks[0],
+      ]);
+      if (current?.key === key) continue;
+      if (current) dispose(current.building);
+      const building = group(scene, house.x, 0, house.z);
+      const model = buildHome(building, home.style, home.seed, home.stage, false);
+      model.rotation.y = c.angle;
+      yard(building, home.seed, tasks[0]!, [...home.paths], -Math.sign(c.angle));
+      if (affected.has(id)) distress(building, Math.sign(c.angle) * 1.86, 2.67, 1.71, 1.19);
+      batch(building);
+      const rig = current?.rig ?? creature(home.seed % 4, home.seed);
+      crowd.add(rig.root);
+      detailed.set(id, { key, building, rig, location: c.at.clone() });
+      renderer.shadowMap.needsUpdate = true;
+    }
+    work = visible.some((c) => working(c.row));
+    canvas.dataset.detail = String(detailed.size);
+    canvas.dataset.level = level;
+    paths.visible = linksVisible && level === 'home';
+
+    const tags: Tag[] = [];
+    const rects: { x: number; y: number; half: number }[] = [];
+    function tag(key: string, at: T.Vector3, offset: number, half: number) {
+      temp.copy(at);
+      temp.z += offset;
+      temp.project(camera);
+      const x = Math.round(((1 + temp.x) * w) / 2),
+        y = Math.round(((1 - temp.y) * h) / 2);
+      if (
+        x < half + 3 ||
+        x > w - half - 3 ||
+        y < 53 ||
+        y > h - 67 ||
+        rects.some((r) => Math.abs(x - r.x) < r.half + half + 6 && Math.abs(y - r.y) < 41)
+      )
+        return;
+      tags.push({ key, x, y });
+      rects.push({ x, y, half });
+    }
+    if (!visiting) {
+      for (const c of visible)
+        if (!chosen || chosen === c.row.actor.id) {
+          const pin = c.at.clone();
+          pin.x -= Math.sign(c.angle) * 0.7;
+          tag(c.row.actor.id, pin, 1.4, Math.min(w * 0.109, 72));
+        }
+      if (!chosen)
+        for (const [id, pier] of harbor.places)
+          if (level !== 'district') tag('work:' + id, pier.base, 1.95, 39);
+      for (const [index, base] of pins)
+        tag(
+          'street:' + index,
+          base,
+          level === 'district' ? chart!.scale * 2.5 : 4.7,
+          level === 'district' ? 20 : 47,
+        );
+    }
+    const stamp = level + JSON.stringify(tags);
+    if (lastTags !== stamp) {
+      lastTags = stamp;
+      show({ tags, far: level === 'district' });
+    }
+    sun.position.copy(aim).add(v(-21, 36, 16));
+    sun.target.position.copy(aim);
+    const bound = Math.max(13, span, tall);
+    Object.assign(sun.shadow.camera, {
+      left: -bound,
+      right: bound,
+      top: bound,
+      bottom: -bound,
+      near: 0.1,
+      far: bound + 80,
+    });
+    sun.shadow.camera.updateProjectionMatrix();
+    renderer.shadowMap.enabled = level === 'home';
+    renderer.shadowMap.needsUpdate = true;
+  }
+  function pose() {
+    for (const c of citizens) {
+      const d = detailed.get(c.row.actor.id);
+      if (!d) continue;
+      const { rig, location } = d;
+      const focused = c.row.actor.id === chosen;
+      const task = c.tasks[0]!;
+      const state = walkCycle(task, paused || stale ? 0 : time, c.home.seed);
+      const inward = -Math.sign(c.angle);
+      location.copy(c.at);
+      location.x += state.x * inward;
+      const travel = task === 'message' || task === 'subagent' || task === 'file_search';
+      if (travel && !focused) {
+        const u = (state.x + 1.84) / 3.03;
+        const green = centerAt(c.street);
+        // Leave from the gate, keeping to this side of the lane on the way to the common.
+        const cross = (1 - u) ** 2;
+        const lane = green.x - inward * 1.86;
+        location.x = lane + (c.at.x - lane) * u * u;
+        location.z = c.at.z + (green.z - c.at.z - (c.row.place < 2 ? 1.99 : -1.99)) * cross;
+        location.z += Math.sin(u * Math.PI) * 0.67;
+      } else location.z += state.z;
+      location.y = 0.105 * Math.abs(state.step);
+      rig.root.position.copy(location);
+      rig.root.rotation.y = state.turn * inward;
+      rig.root.scale.setScalar(task === 'settled' ? 0.74 : 1);
+      rig.pose(time, working(c.row), focused, !!c.row.requests, task === 'settled');
+      for (const part of rig.root.children) {
+        if (part.name === 'left-foot' || part.name === 'right-foot') {
+          const phase = (part.name === 'left-foot' ? 1 : -1) * state.step;
+          part.position.z = 0.103 + 0.21 * phase;
+          part.position.y = 0.167 + 0.16 * Math.max(0, phase);
+        }
+      }
     }
   }
   function wake() {
@@ -125,42 +304,12 @@ export function mountWorld(
     camera.right = span / 2;
     camera.top = span / ratio / 2;
     camera.bottom = -camera.top;
-    const pitch = 0.735 + 0.105 * T.MathUtils.smoothstep(span, 8, 34);
+    const pitch = 0.59 + 0.31 * T.MathUtils.smoothstep(span, 9, 34);
     camera.position.set(aim.x, aim.y + Math.sin(pitch) * 640, aim.z + Math.cos(pitch) * 640);
     camera.lookAt(aim);
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
-    for (const { row, at } of citizens) {
-      const el = label(row.actor.id);
-      if (!el) continue;
-      temp.copy(at);
-      temp.z += 0.56;
-      temp.project(camera);
-      const x = (temp.x + 1) * w * 0.5,
-        y = (1 - temp.y) * h * 0.5;
-      el.hidden =
-        !!visiting ||
-        span > 16.5 ||
-        (chosen !== null && row.actor.id !== chosen && span < 9) ||
-        x < 10 ||
-        x > w - 10 ||
-        y < 18 ||
-        y > h - 42;
-      el.style.left = Math.min(w - 36, Math.max(36, x)) + 'px';
-      el.style.top = y + 'px';
-    }
-    for (const [id, { base }] of harbor.places) {
-      const el = label('work:' + id);
-      if (!el) continue;
-      temp.copy(base);
-      temp.z += 1.52;
-      temp.project(camera);
-      const x = (temp.x + 1) * w * 0.5,
-        y = (1 - temp.y) * h * 0.5;
-      el.hidden = x < 12 || x > w - 12 || y < 0 || y > h - 30 || !!chosen || !!visiting;
-      el.style.left = Math.min(w - 45, Math.max(45, x)) + 'px';
-      el.style.top = y + 'px';
-    }
+    lod();
     canvas.dataset.span = span.toFixed(2);
   }
   function draw(now: number) {
@@ -187,14 +336,10 @@ export function mountWorld(
     if (changed || moving) view();
     const animate = (work || time < animateUntil) && !paused && !stale;
     if (animate) time += dt;
-    if (animate || changed) {
-      for (const [i, rig] of templates.entries()) {
-        rig.pose(time, animate && citizens.some((c) => c.row.place === i && working(c.row)), false, false);
-        rig.root.updateMatrixWorld();
-      }
-      for (const place of motion) place();
+    if (animate || changed || moving) {
+      pose();
       harbor.tick(time);
-      pulse.position.y = 0.09 * Math.sin(3.1 * time);
+      post.tick(time);
     }
     renderer.render(scene, camera);
     changed = false;
@@ -204,29 +349,51 @@ export function mountWorld(
     }
   }
   function resizeFit() {
-    const bounds = new T.Box3().setFromPoints([v(3, 0, 3), v(), ...centers]);
+    const bounds = new T.Box3().setFromPoints([
+      ...citizens.flatMap((c) => [c.at, c.house]),
+      ...[...harbor.places.values()].map((p) => p.base),
+    ]);
+    if (bounds.isEmpty()) {
+      if (!centers.length) return;
+      bounds.expandByPoint(orchardCenter(centers));
+    }
     const size = bounds.getSize(v());
     bounds.getCenter(middle);
-    middle.y = 1.25;
-    fit = Math.max(size.x + 14, (((size.z + 15) * 0.74 + 3) * w) / Math.max(1, h));
-    limit = Math.max(size.x, size.z) / 2 + 6;
+    middle.y = 1.2;
+    fit = Math.max(12, size.x + 11, ((size.z * 0.79 + 11.6) * w) / Math.max(1, h));
+    limit = Math.max(size.x, size.z) / 2 + 10;
     if (whole) {
       width = fit;
       target.copy(middle);
-    }
+    } else if (closeUp) focus(closeUp, scale);
   }
   function reset() {
     whole = true;
+    closeUp = null;
     target.copy(middle);
     width = fit;
     wake();
   }
-  function focus(pos: T.Vector3, scale: number) {
+  function focus(pos: T.Vector3, amount: number) {
     whole = false;
+    closeUp = pos;
+    scale = amount;
     target.copy(pos);
-    target.y = 0.93;
-    width = scale * Math.max(1, w / Math.max(1, h) / 1.75);
+    target.y = 1.16;
+    width = Math.min(fit, amount * Math.max(0.86, w / Math.max(1, h)));
     wake();
+  }
+  function visit(index: number, district = false): void {
+    if (!pages[index]) return;
+
+    const group = pages.filter((p) => (district ? p.area === pages[index]!.area : p.index === index));
+    const box = new T.Box3().setFromPoints(group.map((p) => centerAt(p.index)));
+    const size = box.getSize(v());
+    const center = box.getCenter(v());
+    center.z -= 0.5;
+    const amount = Math.max(size.x + 19.5, size.z * 0.8 + 25.5);
+    if (district && amount * Math.max(0.86, w / Math.max(h, 1)) >= fit * 0.69) return visit(index, false);
+    focus(center, amount);
   }
   function update(
     streets: readonly Street[],
@@ -237,63 +404,35 @@ export function mountWorld(
     places: ReadonlyMap<string, Destination>,
     destination: string | null,
   ) {
-    const capacity = Math.max(...streets.map((rows, i) => (rows[0]?.lot ?? i) + 1));
-    const rebuild = centers.length < capacity;
-    if (rebuild) {
-      const initial = !scenery;
+    const initial = !scenery;
+    const capacity = Math.max(1, ...streets.map((rows, i) => (rows[0]?.lot ?? i) + 1));
+    if (centers.length < capacity) {
       if (scenery) dispose(scenery);
       centers = lots(capacity);
-      scenery = landscape(centers);
+      scenery = landscape(centers, seed);
       scene.add(scenery);
-      resizeFit();
-      if (initial) {
-        span = fit;
-        aim.copy(middle);
-      }
-      const bound = limit * 1.58;
-      sun.position.copy(middle).add(v(-bound, bound * 1.7, bound * 0.66));
-      sun.target.position.copy(middle);
-      Object.assign(sun.shadow.camera, {
-        left: -bound,
-        right: bound,
-        top: bound,
-        bottom: -bound,
-        near: 1,
-        far: bound * 5,
-      });
-      sun.shadow.camera.updateProjectionMatrix();
     }
-    const next = streets.flatMap((rows, street) =>
+    pages = neighborhoods(streets);
+    districtCount = pages.filter((p) => p.area.first === p.index).length;
+    markerKey = '';
+    citizens = streets.flatMap((rows, street) =>
       rows.map((row) => ({
         row,
         street,
-        at: centers[row.lot ?? street]!.clone().add(homes[row.place]!),
+        home: homeFor(row.actor),
+        tasks: occupations(row),
+        ...addressOf(row, centers[row.lot ?? street]!),
       })),
     );
-    const moved =
-      rebuild ||
-      citizens.length !== next.length ||
-      next.some(({ row, street }, i) => {
-        const old = citizens[i]!;
-        return (
-          row.actor.id !== old.row.actor.id ||
-          row.place !== old.row.place ||
-          street !== old.street ||
-          row.lot !== old.row.lot
-        );
-      });
-    citizens = next;
     paused = freeze;
     stale = outdated;
-    work = citizens.some((c) => working(c.row));
-    if (moved) population();
-    for (const g of [pulse, paths]) {
-      for (const part of g.children) if (part instanceof T.InstancedMesh) part.dispose();
-      g.clear();
-    }
+    linksVisible = links;
+    clearGroup(paths);
+    affected = new Set(
+      [...places.values()].flatMap((d) => (failedCI(d.item) ? d.residents.map((r) => r.id) : [])),
+    );
     const positions = new Map(citizens.map((c) => [c.row.actor.id, c.at]));
     for (const { at, row } of citizens) {
-      if (row.requests) ball(pulse, '!#ffcc58', at.x + 1.04, 2.99, at.z, 0.16);
       const parent = row.actor.parentId && positions.get(row.actor.parentId);
       if (!links || !parent || (id && row.actor.id !== id && row.actor.parentId !== id)) continue;
       const mid = at.clone().lerp(parent, 0.5);
@@ -302,22 +441,41 @@ export function mountWorld(
       for (const p of path.getPoints(21)) ball(paths, '!#fff6ad', p.x, p.y + 1, p.z, 0.084);
     }
     batch(paths);
-    batch(pulse);
-    for (const key of harbor.places.keys()) {
-      const tag = label('work:' + key);
-      if (tag) tag.hidden = true;
-    }
+
+    if (
+      post.update(
+        citizens.map((c) => c.row),
+        positions,
+        time,
+        paused || stale,
+      )
+    )
+      animateUntil = Math.max(animateUntil, time + 2.5);
     const sites = harbor.update(places, destination, id, positions, centers, time, paused || stale);
-    if (visiting !== destination || chosen !== id) animateUntil = time + 1.4;
+    resizeFit();
+    if (visiting !== destination || chosen !== id) animateUntil = Math.max(animateUntil, time + 1.4);
     for (const site of sites.values()) animateUntil = Math.max(animateUntil, site.launch + 3);
-    if (destination && destination !== visiting) {
-      const site = sites.get(destination);
-      if (site) focus(site.base, 8.6);
+    const site = destination ? sites.get(destination) : undefined;
+    if (site && (destination !== visiting || (closeUp && !closeUp.equals(site.base)))) {
+      focus(site.base, 8.6);
     } else if (visiting && !destination && !id) reset();
     visiting = destination;
-    if (id && (id !== chosen || moved)) {
-      const at = positions.get(id);
-      if (at) focus(at, 6.8);
+    if (id && id !== chosen) {
+      const c = citizens.find((x) => x.row.actor.id === id);
+      if (c) {
+        const center = c.house.clone().lerp(c.at, 0.41);
+        focus(center, 10.8);
+      }
+    } else if (initial && !destination && streets.length > 1 && streets.length <= 12) {
+      const startStreet = Math.max(
+        0,
+        streets.findIndex((rows) => rows.some((r) => r.requests > 0)),
+      );
+      visit(startStreet);
+    }
+    if (initial) {
+      aim.copy(target);
+      span = width;
     }
     chosen = id;
     renderer.shadowMap.needsUpdate = true;
@@ -330,6 +488,7 @@ export function mountWorld(
       return;
     }
     whole = false;
+    closeUp = null;
     target.x += (width - next) * x;
     target.z += (width - next) * y;
     width = next;
@@ -361,6 +520,7 @@ export function mountWorld(
     else if (drag) {
       const delta = groundAt(prev.x, prev.y)!.sub(groundAt(point.x, point.y)!);
       whole = false;
+      closeUp = null;
       target.add(delta);
       target.x = T.MathUtils.clamp(target.x, middle.x - limit, middle.x + limit);
       target.z = T.MathUtils.clamp(target.z, middle.z - limit, middle.z + limit);
@@ -376,16 +536,30 @@ export function mountWorld(
     let closest: Citizen | undefined;
     let distance = Infinity;
     for (const citizen of citizens) {
-      const d = Math.hypot(point.x - citizen.at.x, (point.z - citizen.at.z) * 0.73);
+      const d0 = detailed.get(citizen.row.actor.id);
+      if (!d0) continue;
+      const actor = d0.location;
+      const d = Math.min(
+        Math.hypot(point.x - actor.x, (point.z - actor.z) * 0.73),
+        Math.hypot((point.x - citizen.house.x) * 0.49, (point.z - citizen.house.z + 1) * 0.39),
+      );
       if (d < distance) {
         distance = d;
         closest = citizen;
       }
     }
-    for (const [id, { base }] of harbor.places) {
-      const d = Math.hypot(point.x - base.x, (point.z - base.z) * 0.73);
-      if (d < distance && d < Math.max(1.35, (span * 8) / w)) {
-        visitWork(id);
+    if (port.visible)
+      for (const [id, { base }] of harbor.places) {
+        const d = Math.hypot(point.x - base.x, (point.z - base.z) * 0.73);
+        if (d < distance && d < Math.max(1.35, (span * 8) / w)) {
+          visitWork(id);
+          return;
+        }
+      }
+    if (level !== 'home') {
+      const pin = [...pins].sort((a, b) => a[1].distanceToSquared(point) - b[1].distanceToSquared(point))[0];
+      if (pin && pin[1].distanceTo(point) < Math.max(10, (span * 22) / w)) {
+        walk(pin[0], level === 'district');
         return;
       }
     }
@@ -430,23 +604,7 @@ export function mountWorld(
     update,
     zoom,
     reset,
-    visit(index: number, district = false) {
-      const home = citizens.find((c) => c.street === index);
-      if (!home) return;
-      if (!district) {
-        focus(centers[home.row.lot ?? index]!, 13.5);
-        return;
-      }
-      const key = home.row.district;
-      const area = citizens.filter((c) => c.row.district === key).map((c) => centers[c.row.lot ?? c.street]!);
-      const bounds = new T.Box3().setFromPoints(area);
-      const size = bounds.getSize(v());
-      whole = false;
-      target.copy(bounds.getCenter(v()));
-      target.y = 1.25;
-      width = Math.min(fit, Math.max(size.x + 13, (((size.z + 13) * 0.74 + 3) * w) / Math.max(1, h)));
-      wake();
-    },
+    visit,
     close() {
       closed = true;
       cancelAnimationFrame(frame);
@@ -457,7 +615,7 @@ export function mountWorld(
       canvas.onpointerdown = canvas.onpointermove = canvas.onpointerup = canvas.onpointercancel = null;
       if (fence) gl.deleteSync(fence);
       dispose(scene);
-      for (const rig of templates) dispose(rig.root);
+
       renderer.dispose();
       sun.shadow.dispose();
     },

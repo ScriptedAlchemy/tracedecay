@@ -1,12 +1,13 @@
 import { useFeatureClient } from '@t3tools/plugin-api/feature-client';
 import type { PluginPageProps, UiPlugin, WorkspacePanelProps } from '@t3tools/plugin-api/ui';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { RequestOwner, Squad } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { SquadView } from '../../../dashboard/src/workspaces/agents/squad/SquadView.tsx';
 import { ImpactPanel } from './ImpactPanel.tsx';
-import { squadForProject } from './projection.ts';
+import { squadForProject, threadKey } from './projection.ts';
 import { readPages } from './readPages.ts';
-import { identity, readSquad } from './schema.ts';
+import { boatChecks } from './impact.ts';
+import { identity, openIssues, readSquad } from './schema.ts';
 
 let handoff: { panel: string; selectedId: string | null; owner: RequestOwner } | null = null;
 
@@ -17,8 +18,10 @@ function ProjectPanel({ environmentId, projectId, workspace }: {
 }) {
   const client = useFeatureClient();
   const activity = workspace?.activity;
+  const inspect = useRef<((path: string) => void) | null>(null);
   const [model, setModel] = useState<Squad | null>(null);
   const [notice, setNotice] = useState<string | null>('Reading project evidence…');
+  const current = workspace && model?.actors.find(actor => actor.id === threadKey(workspace.scope.threadId));
   const [canInspect, setCanInspect] = useState(false);
   const panel = JSON.stringify([environmentId, projectId, workspace?.scope.threadId]);
   const [returning, setReturning] = useState(() => handoff?.panel === panel ? handoff : null);
@@ -129,11 +132,34 @@ function ProjectPanel({ environmentId, projectId, workspace }: {
   }
 
   return <div style={{ minHeight: 0, minWidth: 0, height: '100%', overflow: 'auto', flex: 1 }}>
-    {workspace && canInspect && <ImpactPanel scope={workspace.scope} actions={workspace.actions} />}
+    {workspace && canInspect && <ImpactPanel scope={workspace.scope} actions={workspace.actions} inspectFile={inspect} work={current?.work ?? []} />}
     {notice && <p role="status">{notice}</p>}
     {model && <SquadView
       model={notice ? { ...model, coverage: { ...model.coverage, stale: true } } : model}
       selectedId={selectedId}
+      projectWork={{
+        async readIssues(signal) {
+          const result = await client.invoke(identity, openIssues, {}, {
+            scope: { type: 'project', environmentId, projectId }, signal, deadlineMs: 20000,
+          });
+          if (!result.ok) throw new Error('Project issues unavailable');
+          return result.value;
+        },
+        ...(workspace && current && {
+          linkedHere: (current.work ?? []).filter(w => w.kind === 'pr' && w.linkKey).map(w => w.id),
+          async readChecks(item, signal) {
+            const link = current.work?.find(w => w.id === item.id);
+            if (link?.kind !== 'pr' || !link.linkKey) return { state: 'unlinked' } as const;
+            const result = await client.invoke(identity, boatChecks, link.linkKey, {
+              scope: workspace.scope, signal, deadlineMs: 20000,
+            });
+            return result.ok ? result.value : { state: 'unavailable' } as const;
+          },
+        }),
+      }}
+      {...(current && selectedId === current.id && canInspect && !notice && !model.coverage.stale && {
+        onInspectFile: (actor, path) => { if (actor.id === current.id) inspect.current?.(path); },
+      })}
       {...(returning && { returnToRequest: returning.owner })}
       onSelect={(id) => select((current) => current === id ? null : id)}
       {...(workspace && !notice && !model.coverage.stale && { onOpenRequest: openRequest })}

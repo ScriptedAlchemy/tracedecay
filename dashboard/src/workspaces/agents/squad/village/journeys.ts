@@ -1,9 +1,10 @@
 import * as T from 'three';
 import { squadHash } from '../layout.ts';
 import { riverboat, gardenSpirit } from './crafts.ts';
-import { stream } from './landscape.ts';
+import { appleTree, distress } from './signals.ts';
+import { orchardCenter, stream } from './geography.ts';
 import { ball, batch, dispose, group, v } from './models.ts';
-import { boatState, type Destination } from './work.ts';
+import { boatState, failedCI, type Destination } from './work.ts';
 
 interface Pier {
   root: T.Group;
@@ -11,11 +12,15 @@ interface Pier {
   state: string;
   seed: number;
   launch: number;
+  failed: boolean;
 }
 
-export function journeys(scene: T.Scene) {
+export function journeys(scene: T.Object3D) {
+  let orchard: T.Group | undefined;
   const places = new Map<string, Pier>();
   const mail = new T.Group();
+  let focus: string | undefined;
+  let departed = -Infinity;
   const couriers: { body: T.Group; route: T.QuadraticBezierCurve3; wings: T.Mesh[] }[] = [];
   function update(
     all: ReadonlyMap<string, Destination>,
@@ -26,19 +31,45 @@ export function journeys(scene: T.Scene) {
     time: number,
     still: boolean,
   ) {
+    const nextFocus = JSON.stringify([selected, resident]);
+    if (focus !== nextFocus) departed = still ? -Infinity : time;
+    focus = nextFocus;
     // A boat uses the pool between two bridges. Bring an overflow link into view on demand.
-    const maxBoats = Math.max(2, Math.round(Math.max(...centers.map((p) => Math.abs(p.z))) / 10.5) * 2);
+    const maxBoats = Math.max(2, Math.round(Math.max(...centers.map((p) => Math.abs(p.z))) / 29) * 4);
     let boats = 0;
     const entries = [...all.values()];
-    const wanted = entries
-      .filter(({ item }) => item.kind === 'pr')
-      .slice(0, maxBoats)
-      .concat(entries.filter(({ item }) => item.kind === 'issue').slice(0, centers.length));
-    const chosen = selected && all.get(selected);
-    if (chosen && !wanted.includes(chosen)) {
-      const i = wanted.map((d) => d.item.kind).lastIndexOf(chosen.item.kind);
-      if (i >= 0) wanted[i] = chosen;
+    const wanted: Destination[] = [];
+    function add(candidates: Destination[], cap: number) {
+      const shown = candidates.slice(0, cap);
+      const chosen = selected && all.get(selected);
+      if (chosen && candidates.includes(chosen) && !shown.includes(chosen)) shown[cap - 1] = chosen;
+      wanted.push(...shown);
     }
+    add(
+      entries.filter((d) => d.item.kind === 'pr'),
+      maxBoats,
+    );
+    add(
+      entries.filter((d) => d.item.kind === 'issue' && d.residents.length),
+      centers.length,
+    );
+    const wild = entries.filter((d) => !d.residents.length);
+    const grove = orchardCenter(centers);
+    const showGrove = wild.length > 0 || homes.size === 0;
+    if (orchard && (!showGrove || !orchard.position.equals(grove))) {
+      dispose(orchard);
+      orchard = undefined;
+    }
+    if (showGrove && !orchard) {
+      orchard = group(scene, grove.x, grove.y, grove.z);
+      for (const x of [-4.2, -1.58, 1.58, 4.2]) appleTree(orchard, x, -2.39 + 0.64 * Math.cos(x));
+      for (const side of [-1, 1]) appleTree(orchard, side * 5.21, 1.03);
+      for (let j = -12; j <= 12; j++)
+        ball(orchard, j % 2 ? '#dfb569' : '#e7ce91', j * 0.38, 0.06, 2.13 + j * j * 0.009, 0.23, 0.068, 0.2);
+      batch(orchard);
+    }
+    add(wild, 3);
+    let bud = 0;
     const retain = new Set(wanted.map((d) => d.item.id));
     for (const [key, place] of places)
       if (!retain.has(key)) {
@@ -49,9 +80,14 @@ export function journeys(scene: T.Scene) {
     for (const { item, residents } of wanted) {
       let base: T.Vector3;
       if (item.kind === 'pr') {
-        const z = (boats % 2 ? -1 : 1) * (Math.floor(boats / 2) + 0.5) * 10.5;
+        const slot = Math.floor(boats / 2);
+        const z = (boats % 2 ? -1 : 1) * (Math.floor(slot / 2) * 29 + (slot % 2 ? 19 : 7));
         boats++;
         base = v(stream(z), 0.12, z);
+      } else if (!residents.length) {
+        base = grove.clone();
+        base.x = [0, -3, 3][bud++]! + grove.x;
+        base.z = bud === 1 ? 1 : 0.19;
       } else {
         const home = homes.get(residents[0]!.id)!;
         let i = 0,
@@ -69,10 +105,12 @@ export function journeys(scene: T.Scene) {
       }
       const state = item.kind === 'pr' ? boatState(item) : 'garden';
       const last = places.get(item.id);
-      if (last?.state === state && last.base.equals(base)) continue;
+      const failed = failedCI(item);
+      if (last?.state === state && last.failed === failed && last.base.equals(base)) continue;
       if (last) dispose(last.root);
       const seed = squadHash(item.id);
       const root = state === 'garden' ? gardenSpirit(scene, seed) : riverboat(scene, state, seed);
+      if (failed) distress(root, 0.28, 3.37, 0.28, 1.07);
       root.position.copy(base);
       batch(root);
       places.set(item.id, {
@@ -80,6 +118,7 @@ export function journeys(scene: T.Scene) {
         base,
         state,
         seed: seed % 31,
+        failed,
         launch: state === 'merged' && last && last.state !== 'merged' && !still ? time : -Infinity,
       });
     }
@@ -91,9 +130,22 @@ export function journeys(scene: T.Scene) {
     for (const [id, place] of places) {
       const members = all.get(id)!.residents;
       if (target ? target.item.id !== id : !resident) continue;
+      if (target && !members.length) {
+        for (let j = 0; j < 32; j++) {
+          const a = (j * Math.PI) / 16;
+          ball(
+            mail,
+            '!#fff1a8',
+            place.base.x + 1.31 * Math.cos(a),
+            0.11,
+            place.base.z + 1.31 * Math.sin(a),
+            0.055,
+          );
+        }
+      }
       const color = place.state === 'garden' ? '!#ffb9db' : '!#fff9a4';
       const senders = target ? members : members.filter((a) => a.id === resident);
-      for (const sender of senders) {
+      for (const sender of senders.slice(0, 8)) {
         const source = homes.get(sender.id)!.clone();
         source.y = 1.8;
         const end = place.base.clone();
@@ -133,13 +185,15 @@ export function journeys(scene: T.Scene) {
       root.position.set(stream(z), base.y + 0.052 * Math.cos(u), z);
       root.rotation.y = Math.atan((stream(z + 0.4) - stream(z - 0.4)) / 0.8) + 0.14;
     }
-    for (const [i, { body, route, wings }] of couriers.entries()) {
-      const at = 0.5 + 0.46 * Math.sin(t * 0.64 + i * 2.1);
+    for (const { body, route, wings } of couriers) {
+      const at = T.MathUtils.smoothstep(t - departed, 0, 1.35);
+      body.visible = at < 1;
+      if (!body.visible) continue;
       route.getPoint(at, body.position);
-      body.lookAt(route.getPoint((at + 0.01) % 1));
+      body.lookAt(route.getPoint(Math.min(at + 0.01, 1)));
       body.scale.setScalar(0.4 + Math.sin(at * Math.PI) * 0.94);
       for (const [side, wing] of wings.entries())
-        wing.rotation.z = (side ? 1 : -1) * (0.42 + 0.76 * Math.sin(t * 14 + i));
+        wing.rotation.z = (side ? 1 : -1) * (0.42 + 0.76 * Math.sin(t * 14));
     }
   }
   return { places, update, tick };
