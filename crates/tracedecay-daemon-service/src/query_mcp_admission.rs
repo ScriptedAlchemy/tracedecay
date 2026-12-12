@@ -77,22 +77,6 @@ impl QueryMcpReadAdmissionProviderV1 {
             route_registered,
         }
     }
-
-    pub fn admit_current(
-        &self,
-        scope: &ResolvedScope,
-    ) -> Result<QueryMcpReadAdmissionV1, CodeIndexMcpAdmissionUnavailableV1> {
-        admit_query_mcp_read(
-            Some(&self.identity),
-            &self.project_id,
-            scope,
-            Arc::clone(&self.route_registered),
-        )
-    }
-
-    pub fn route_is_registered(&self) -> bool {
-        self.route_registered.load(Ordering::Acquire)
-    }
 }
 
 #[tracing::instrument(name = "daemon.query_mcp.admit", level = "trace", skip_all)]
@@ -161,11 +145,14 @@ impl CodeIndexMcpReadGrantV1 for QueryMcpReadAdmissionV1 {
         scope: &ResolvedScope,
         authority: Option<&code_search::CodeIndexSearchAuthorityV1>,
     ) -> Result<code_search::CodeIndexSearchAuthorityV1, CodeIndexMcpAdmissionUnavailableV1> {
-        QueryMcpReadAdmissionV1::authorize(self, scope, authority)
+        self.authorize_at(scope, authority, QUERY_MCP_READ_CAPABILITY_V1, now_micros())
     }
 
     fn search_authority(&self) -> code_search::CodeIndexSearchAuthorityV1 {
-        QueryMcpReadAdmissionV1::search_authority(self)
+        code_search::CodeIndexSearchAuthorityV1 {
+            principal: self.principal.clone(),
+            authorization_revision: self.authorization_revision.clone(),
+        }
     }
 }
 
@@ -173,33 +160,23 @@ impl CodeIndexMcpReadAdmissionV1 for QueryMcpReadAdmissionProviderV1 {
     type Grant = QueryMcpReadAdmissionV1;
 
     fn route_is_registered(&self) -> bool {
-        QueryMcpReadAdmissionProviderV1::route_is_registered(self)
+        self.route_registered.load(Ordering::Acquire)
     }
 
     fn admit_current(
         &self,
         scope: &ResolvedScope,
     ) -> Result<Self::Grant, CodeIndexMcpAdmissionUnavailableV1> {
-        QueryMcpReadAdmissionProviderV1::admit_current(self, scope)
+        admit_query_mcp_read(
+            Some(&self.identity),
+            &self.project_id,
+            scope,
+            Arc::clone(&self.route_registered),
+        )
     }
 }
 
 impl QueryMcpReadAdmissionV1 {
-    pub fn search_authority(&self) -> code_search::CodeIndexSearchAuthorityV1 {
-        code_search::CodeIndexSearchAuthorityV1 {
-            principal: self.principal.clone(),
-            authorization_revision: self.authorization_revision.clone(),
-        }
-    }
-
-    pub fn authorize(
-        &self,
-        scope: &ResolvedScope,
-        supplied: Option<&code_search::CodeIndexSearchAuthorityV1>,
-    ) -> Result<code_search::CodeIndexSearchAuthorityV1, CodeIndexMcpAdmissionUnavailableV1> {
-        self.authorize_at(scope, supplied, QUERY_MCP_READ_CAPABILITY_V1, now_micros())
-    }
-
     #[tracing::instrument(name = "daemon.query_mcp.authorize", level = "trace", skip_all)]
     fn authorize_at(
         &self,
@@ -247,6 +224,8 @@ mod tests {
         WorktreeId,
     };
     use tracedecay_query::code_search;
+
+    use tracedecay_code_index_runtime::mcp_admission::CodeIndexMcpReadGrantV1;
 
     use super::{CodeIndexMcpAdmissionUnavailableV1, admit_query_mcp_read_at};
 
@@ -448,14 +427,19 @@ mod tests {
     #[test]
     fn absent_authenticated_actor_is_unavailable() {
         let scope = scope("project.one", "worktree.one");
-        assert!(matches!(
-            super::admit_query_mcp_read(
-                None,
-                &scope.project_id,
-                &scope,
-                Arc::new(AtomicBool::new(true)),
-            ),
-            Err(CodeIndexMcpAdmissionUnavailableV1::Unauthenticated)
-        ));
+        let refusal = super::admit_query_mcp_read(
+            None,
+            &scope.project_id,
+            &scope,
+            Arc::new(AtomicBool::new(true)),
+        )
+        .expect_err("an absent actor must not be admitted");
+
+        assert_eq!(refusal, CodeIndexMcpAdmissionUnavailableV1::Unauthenticated);
+        assert_eq!(refusal.reason(), "mcp_route_unauthenticated");
+        assert_eq!(
+            refusal.to_string(),
+            "the MCP route has no daemon-authenticated profile actor"
+        );
     }
 }

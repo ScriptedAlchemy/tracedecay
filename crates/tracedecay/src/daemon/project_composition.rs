@@ -2145,7 +2145,10 @@ fn project_code_index_authorities(
     .map_err(|error| TraceDecayError::Config {
         message: format!("project search admission is unavailable: {error}"),
     })?;
-    let search_authority = search_admission.search_authority();
+    let search_authority =
+        tracedecay_code_index_runtime::mcp_admission::CodeIndexMcpReadGrantV1::search_authority(
+            &search_admission,
+        );
     let read_admission_provider = tracedecay_daemon_service::QueryMcpReadAdmissionProviderV1::new(
         profile_identity.clone(),
         project_id.clone(),
