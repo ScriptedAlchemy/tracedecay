@@ -357,8 +357,9 @@ WHERE n.provider = ?1 AND n.session_id = ?2
   )
 "#;
 
-/// Recursive UNION visits each descendant once per root, even for cycles
-/// or shared descendants. The distinct set preserves the earliest raw id.
+/// Recursive UNION deduplicates (root, kind, id) before queueing each step.
+/// This bounds the walk even for cyclic lineage. MIN over the distinct raw
+/// sources gives the same earliest store id as following every path.
 fn uncondensed_lineage_sql(select: &str) -> String {
     format!(
         "WITH RECURSIVE unparented AS (
@@ -412,9 +413,6 @@ fn uncondensed_summary_nodes_sql() -> String {
 /// a higher-depth node. Mirrors hermes-lcm `SummaryDAG.get_uncondensed_at_depth`
 /// collapsed across all depths in one query; replay assembly consumes the
 /// result ordered by lineage position (then depth, highest first).
-// The recursive-CTE summary-DAG build: the dominant candidate when replay
-// assembly is slow on deep DAGs, so it gets its own label under the
-// assembly span.
 #[tracing::instrument(name = "sessions.lcm.dag.load_uncondensed", level = "trace", skip_all)]
 pub async fn load_uncondensed_summary_nodes(
     conn: &(impl QueryExecutor + ?Sized),
