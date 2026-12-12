@@ -1,3 +1,4 @@
+import { summaryPlanToken } from '@t3tools/plugin-api/feature-services';
 import type { FeatureProjectWorkerResource } from '@t3tools/plugin-api/feature-project-workers';
 import type { FeaturePluginRelease } from '@t3tools/plugin-api/feature-release';
 import { featureHostCompatibility } from '@t3tools/plugin-api/feature-sharing';
@@ -28,6 +29,7 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
     evidence: { version: '3', openIssues: true },
     projectWorkers: [projectWorker(resources)], projectStorage: [collection, decisions],
     domains: [decisionDomain], contexts: [recall],
+    providedServices: [{ localId: 'summary-plan', token: summaryPlanToken }],
     tools: [{
       localId: 'impact', access: 'read', operationId: readImpact.localId,
       title: 'Inspect code impact',

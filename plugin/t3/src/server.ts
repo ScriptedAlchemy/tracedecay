@@ -1,3 +1,4 @@
+import { summaryPlanner } from './summaryPlan.ts';
 import type { ThreadId } from '@t3tools/contracts';
 import { FeatureEvidenceError, FeatureProjectEvidence } from '@t3tools/plugin-api/feature-evidence';
 import {
@@ -272,6 +273,7 @@ const orchard = implementFeatureOperation(openIssues, Effect.fn('TraceDecay.orch
 
 export const featurePlugin = {
   ...identity, target: 'node',
+  providedServices: [summaryPlanner],
   domains: [knowledge], contexts: [decisionContext],
   projectStorage: [
     { declaration: collection, schema: Schema.Union([Checkpoint, ThreadSummary]), migrations: [] },
