@@ -6287,6 +6287,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "tracedecay-engine-node"
+version = "0.1.0"
+dependencies = [
+ "napi",
+ "napi-build",
+ "napi-derive",
+ "serde_json",
+ "tracedecay-code-index",
+ "tracedecay-domain",
+ "tracedecay-privacy",
+ "tracedecay-runtime-core",
+]
+
+[[package]]
 name = "tracedecay-framing"
 version = "0.1.0"
 dependencies = [

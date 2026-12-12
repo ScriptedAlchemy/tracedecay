@@ -1,0 +1,142 @@
+const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
+const { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const { join, resolve } = require('node:path');
+const { test } = require('node:test');
+
+const addon = process.env.TRACEDECAY_ENGINE_ADDON;
+assert.ok(addon, 'Set TRACEDECAY_ENGINE_ADDON to the Bazel-built .node file');
+const { CodeEngine } = require(resolve(addon));
+
+const digest = source => 'sha256:' + createHash('sha256').update(source).digest('hex');
+
+test('sealed impact follows a saved worktree edit while HEAD stays fixed', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'tracedecay-engine-node-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, {
+    cwd: root,
+    encoding: 'utf8',
+    env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
+  }).trim();
+  git('init', '-q', '-b', 'main');
+  mkdirSync(join(root, 'src'));
+  const original = [
+    'pub fn target() -> i32 { 1 }',
+    'pub fn unrelated() -> i32 { 2 }',
+    '',
+  ].join('\n');
+  const caller = [
+    'use crate::target;',
+    'pub fn caller() -> i32 { target() }',
+    '#[test]',
+    'fn reaches_target() { assert_eq!(caller(), 1); }',
+    '#[test]',
+    'fn unrelated_test() { assert_eq!(crate::unrelated(), 2); }',
+    '',
+  ].join('\n');
+  writeFileSync(join(root, 'src/lib.rs'), 'mod consumer;\n' + original);
+  writeFileSync(join(root, 'src/consumer.rs'), caller);
+  writeFileSync(join(root, 'src/notes.unknown'), 'unsupported');
+  writeFileSync(join(root, 'src/broken.json'), '{"broken":');
+  git('add', '.');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture');
+  const head = git('rev-parse', 'HEAD');
+  const read = () => ['src/lib.rs', 'src/consumer.rs', 'src/notes.unknown', 'src/broken.json'].map(path => ({
+    path,
+    source: readFileSync(join(root, path), 'utf8'),
+  }));
+  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
+  t.after(() => engine.close());
+
+  await assert.rejects(engine.impact('src/lib.rs'), /no indexed generation/);
+  const first = await engine.index(read(), head);
+  assert.equal(first.headCommit, head);
+  assert.equal(first.coverage.state, 'partial');
+  assert.equal(first.coverage.scope, 'supplied_files');
+  assert.equal(first.coverage.relationSemantics, 'static_candidates');
+  assert.equal(first.coverage.filesListed, 4);
+  assert.equal(first.coverage.filesIndexed, 2);
+  assert.equal(first.coverage.filesUnsupported, 1);
+  assert.equal(first.coverage.filesWithheld, 1);
+  const impact = await engine.impact('src/lib.rs', 'target');
+  assert.equal(impact.selection, 'symbol');
+  assert.equal(impact.generation, first.generation);
+  assert.equal(impact.sourceDigest, digest(read()[0].source));
+  assert.deepEqual(impact.symbols, [{ path: 'src/lib.rs', name: 'target', line: 2 }]);
+  assert.deepEqual(impact.callers, [{ path: 'src/consumer.rs', name: 'caller', line: 2 }]);
+  assert.deepEqual(impact.tests, [{ path: 'src/consumer.rs', name: 'reaches_target', line: 4 }]);
+  assert.deepEqual(await engine.impact('src/lib.rs', 'target'), impact);
+  assert.deepEqual(JSON.parse(JSON.stringify(impact)), impact);
+  assert.equal((await engine.impact('src/lib.rs', 'missing')).selection, 'symbol_not_found');
+  assert.equal((await engine.impact('src/broken.json')).selection, 'file_not_indexed');
+
+  writeFileSync(join(root, 'src/lib.rs'), 'mod consumer;\n' + original.replace('{ 1 }', '{ 7 }'));
+  assert.equal(git('rev-parse', 'HEAD'), head);
+  assert.equal(git('status', '--porcelain'), 'M src/lib.rs');
+  assert.deepEqual(await engine.impact('src/lib.rs', 'target'), impact);
+
+  const extraRows = Array.from({ length: 64 }, (_, i) => ({
+    path: 'generated/file' + i + '.rs',
+    source: 'pub fn fixture() {}\n'.repeat(1024),
+  }));
+  const cancelling = engine.index([...read(), ...extraRows], head);
+  assert.throws(() => engine.impact('src/lib.rs'), /in-flight/);
+  assert.equal(engine.cancel(), true);
+  assert.equal(engine.cancel(), false);
+  await assert.rejects(cancelling, { code: 'Cancelled' });
+  assert.deepEqual(await engine.impact('src/lib.rs', 'target'), impact);
+
+  const second = await engine.index(read(), head);
+  assert.notEqual(second.generation, first.generation);
+  assert.equal(second.headCommit, head);
+  const updated = await engine.impact('src/lib.rs', 'target');
+  assert.equal(updated.generation, second.generation);
+  assert.notEqual(updated.sourceDigest, impact.sourceDigest);
+  assert.equal(updated.sourceDigest, digest(read()[0].source));
+  assert.deepEqual(updated.callers, impact.callers);
+  assert.deepEqual(updated.tests, impact.tests);
+
+  const closing = engine.index([...read(), ...extraRows], head);
+  engine.close();
+  await assert.rejects(closing, { code: 'Cancelled' });
+  assert.throws(() => engine.impact('src/lib.rs'), { code: 'Closing' });
+  assert.throws(() => engine.index(read()), { code: 'Closing' });
+  assert.equal(engine.cancel(), false);
+  engine.close();
+});
+
+test('admission rejects invalid and oversized source rosters', async t => {
+  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
+  t.after(() => engine.close());
+  for (const path of ['../escape.rs', '/abs.rs', 'C:/abs.rs', 'src\\escape.rs', 'src//escape.rs']) {
+    assert.throws(() => engine.index([{ path, source: '' }]), { code: 'InvalidArg' });
+  }
+  assert.throws(() => engine.index(new Array(513)), { code: 'InvalidArg' });
+  assert.throws(() => engine.index([{ path: 'src/lib.rs', source: 'a'.repeat(1_048_577) }]), { code: 'InvalidArg' });
+  assert.throws(() => engine.index([
+    { path: 'src/lib.rs', source: 'fn first() {}' },
+    { path: 'src/lib.rs', source: 'fn second() {}' },
+  ]), { code: 'InvalidArg' });
+  await assert.rejects(engine.index([]), /no admissible files/);
+  const indexed = await engine.index([{ path: 'src/lib.rs', source: 'fn first() {}' }]);
+  assert.equal(indexed.coverage.filesIndexed, 1);
+  assert.equal((await engine.impact('src/lib.rs')).selection, 'file');
+});
+
+test('impact keeps symbol evidence when attribution exceeds the work budget', async t => {
+  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
+  t.after(() => engine.close());
+  const source = ['pub fn target() {}', ...Array.from({ length: 520 }, (_, i) => (
+    'fn candidate_' + i + '() { target(); }'
+  ))].join('\n');
+  const indexed = await engine.index([{ path: 'tests/dense.rs', source }]);
+  assert.equal(indexed.coverage.testAttributionLimited, true);
+  const impact = await engine.impact('tests/dense.rs', 'target');
+  assert.deepEqual(impact.symbols, [{ path: 'tests/dense.rs', name: 'target', line: 1 }]);
+  assert.equal(impact.coverage.testAttributionLimited, true);
+  assert.deepEqual(impact.tests, []);
+  assert.equal(impact.callers.length, 256);
+  assert.equal(impact.coverage.resultLimitReached, true);
+});
