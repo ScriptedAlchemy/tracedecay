@@ -56,11 +56,11 @@ mod verified_sealed_segments;
 
 use maintenance::RegisteredSchemaConvergenceMaintenance;
 #[cfg(any(test, feature = "test-helpers"))]
-use mounts::SessionGraphPublicationTestGateState;
+use mounts::MemoryGraphBindingTestGateState;
 use retained_hook_tasks::RetainedHookTasks;
 
 #[cfg(any(test, feature = "test-helpers"))]
-pub use mounts::SessionGraphPublicationTestGate;
+pub use mounts::MemoryGraphBindingTestGate;
 
 /// RAII hold for a root-owned remote-recovery writer admission.
 ///
@@ -2733,7 +2733,7 @@ pub struct DaemonSessionRuntimeRegistryV1 {
     long_lived_session_maintenance: bool,
     /// Test-only hold after memory graph settlement, before session binding.
     #[cfg(any(test, feature = "test-helpers"))]
-    memory_graph_binding_gate: StdMutex<Option<Arc<SessionGraphPublicationTestGateState>>>,
+    memory_graph_binding_gate: StdMutex<Option<Arc<MemoryGraphBindingTestGateState>>>,
 }
 
 // Each field is `Send + Sync`, but proving the registry walks those fields

@@ -47,14 +47,14 @@ use tracedecay_global_db::schema_contract::registered_schema_admission_digest;
 /// open task publishes its settled state and before it binds the project
 /// sessions authority.
 #[cfg(any(test, feature = "test-helpers"))]
-pub(super) struct SessionGraphPublicationTestGateState {
+pub(super) struct MemoryGraphBindingTestGateState {
     blocked: AtomicBool,
     blocked_notify: tokio::sync::Notify,
     release: tokio::sync::Semaphore,
 }
 
 #[cfg(any(test, feature = "test-helpers"))]
-impl SessionGraphPublicationTestGateState {
+impl MemoryGraphBindingTestGateState {
     async fn block(&self) {
         self.blocked.store(true, Ordering::Release);
         self.blocked_notify.notify_waiters();
@@ -69,13 +69,13 @@ impl SessionGraphPublicationTestGateState {
 /// Handle returned by
 /// [`DaemonSessionRuntimeRegistryV1::block_memory_graph_binding_for_test`].
 #[cfg(any(test, feature = "test-helpers"))]
-pub struct SessionGraphPublicationTestGate {
-    state: Arc<SessionGraphPublicationTestGateState>,
+pub struct MemoryGraphBindingTestGate {
+    state: Arc<MemoryGraphBindingTestGateState>,
 }
 
 #[cfg(any(test, feature = "test-helpers"))]
-impl SessionGraphPublicationTestGate {
-    /// Awaits the graph-open task reaching the post-publication hold.
+impl MemoryGraphBindingTestGate {
+    /// Waits until the memory graph is published but not yet bound to sessions.
     pub async fn wait_until_blocked(&self) {
         loop {
             let mut notified = Box::pin(self.state.blocked_notify.notified());
@@ -87,7 +87,7 @@ impl SessionGraphPublicationTestGate {
         }
     }
 
-    /// Lets one held graph-open task finish and drop.
+    /// Releases one pending memory graph binding.
     pub fn release(&self) {
         self.state.release.add_permits(1);
     }
@@ -456,8 +456,8 @@ impl DaemonSessionRuntimeRegistryV1 {
     /// Hold the memory opener after it publishes settlement and before
     /// its asynchronous attempt to bind to the project sessions authority.
     #[cfg(any(test, feature = "test-helpers"))]
-    pub fn block_memory_graph_binding_for_test(&self) -> SessionGraphPublicationTestGate {
-        let state = Arc::new(SessionGraphPublicationTestGateState {
+    pub fn block_memory_graph_binding_for_test(&self) -> MemoryGraphBindingTestGate {
+        let state = Arc::new(MemoryGraphBindingTestGateState {
             blocked: AtomicBool::new(false),
             blocked_notify: tokio::sync::Notify::new(),
             release: tokio::sync::Semaphore::new(0),
@@ -466,7 +466,7 @@ impl DaemonSessionRuntimeRegistryV1 {
             .memory_graph_binding_gate
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::clone(&state));
-        SessionGraphPublicationTestGate { state }
+        MemoryGraphBindingTestGate { state }
     }
 
     /// Mints one independently counted registered-session client and its
