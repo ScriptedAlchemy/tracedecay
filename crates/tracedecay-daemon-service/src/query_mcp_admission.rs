@@ -218,14 +218,13 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    use tracedecay_code_index_runtime::mcp_admission::CodeIndexMcpReadGrantV1;
     use tracedecay_contracts::ResolvedScope;
     use tracedecay_domain::{
         AuthorizationRevision, BrainId, ProjectId, RefId, RepositoryId, UserProfileId, UtcMicros,
         WorktreeId,
     };
     use tracedecay_query::code_search;
-
-    use tracedecay_code_index_runtime::mcp_admission::CodeIndexMcpReadGrantV1;
 
     use super::{CodeIndexMcpAdmissionUnavailableV1, admit_query_mcp_read_at};
 
@@ -433,7 +432,8 @@ mod tests {
             &scope,
             Arc::new(AtomicBool::new(true)),
         )
-        .expect_err("an absent actor must not be admitted");
+        .err()
+        .expect("an absent actor must not be admitted");
 
         assert_eq!(refusal, CodeIndexMcpAdmissionUnavailableV1::Unauthenticated);
         assert_eq!(refusal.reason(), "mcp_route_unauthenticated");

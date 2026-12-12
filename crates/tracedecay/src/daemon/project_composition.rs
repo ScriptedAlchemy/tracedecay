@@ -45,6 +45,7 @@ use tracedecay_code_index_runtime::code_index_executor::{
     code_index_redundancy_executor, code_index_search_executor, code_index_similar_executor,
 };
 use tracedecay_code_index_runtime::code_index_scheduler;
+use tracedecay_code_index_runtime::mcp_admission::CodeIndexMcpReadGrantV1;
 use tracedecay_daemon_identity::profile_identity;
 use tracedecay_daemon_protocol::DaemonHandshake;
 use tracedecay_daemon_service::daemon_owned_project_source_access_at;
@@ -2145,10 +2146,7 @@ fn project_code_index_authorities(
     .map_err(|error| TraceDecayError::Config {
         message: format!("project search admission is unavailable: {error}"),
     })?;
-    let search_authority =
-        tracedecay_code_index_runtime::mcp_admission::CodeIndexMcpReadGrantV1::search_authority(
-            &search_admission,
-        );
+    let search_authority = search_admission.search_authority();
     let read_admission_provider = tracedecay_daemon_service::QueryMcpReadAdmissionProviderV1::new(
         profile_identity.clone(),
         project_id.clone(),
