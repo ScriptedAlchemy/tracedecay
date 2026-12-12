@@ -4,12 +4,15 @@ import { constants, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { gunzipSync } from 'node:zlib';
 import { open, realpath } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { dirname, extname, isAbsolute, join } from 'node:path';
+import { dirname, extname, isAbsolute, join, posix } from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 
 const execute = promisify(execFile);
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+const unavailable = Object.freeze({ state: 'unavailable' });
+const frameBytes = 65_536;
+const resultBytes = frameBytes - 64; // Reserve the query-v1 envelope and numeric request ID.
 const maxFile = 1024 * 1024;
 const interactiveBytes = 512 * 1024;
 const interactiveFiles = 64;
@@ -58,15 +61,23 @@ async function readSource(root, path) {
   }
 }
 
-async function capture(root, path, signal) {
+async function capture(root, path, signal, other, compare = false) {
   const names = await git(root, ['ls-files', '--cached', '--others', '--exclude-standard', '-z'], signal);
-  const paths = new Set(names.split('\0').filter(name => logicalPath(name) && source.test(name)));
-  if (!paths.has(path)) return null;
-  const head = await git(root, ['rev-parse', '--verify', 'HEAD'], signal).then(value => value.trim(), () => undefined);
-  const directory = dirname(path).split('/');
-  const language = extname(path);
+  const listed = new Set(names.split('\0').filter(Boolean));
+  const paths = new Set([...listed].filter(name => logicalPath(name) && source.test(name)));
+  if (!compare && ((path && !paths.has(path)) || (other && !paths.has(other)))) return null;
+  let head;
+  try {
+    head = (await git(root, ['rev-parse', '--quiet', '--verify', 'HEAD'], signal)).trim();
+  } catch (error) {
+    if (error.code !== 1) throw error; // An unborn checkout has no HEAD.
+  }
+  const directory = path ? dirname(path).split('/') : [];
+  const language = path && extname(path);
   const rank = name => {
-    if (name === path) return -1;
+    if (name === path) return -2;
+    if (name === other) return -1;
+    if (!path) return 0;
     const parts = dirname(name).split('/');
     let common = 0;
     while (common < directory.length && directory[common] === parts[common]) common++;
@@ -76,20 +87,21 @@ async function capture(root, path, signal) {
   const candidates = [...paths].map(name => ({ name, rank: rank(name) }))
     .sort((a, b) => a.rank - b.rank || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   const files = [];
-  let size = 0;
+  let size = 0, failed = 0;
   for (const { name } of candidates.slice(0, interactiveFiles)) {
     if (size >= interactiveBytes) break;
     signal.throwIfAborted();
     const file = await readSource(root, name).catch(() => null);
+    if (!file) failed++;
     if (!file || (files.length && file.size + size > interactiveBytes)) {
-      if (name === path) return null;
+      if (!compare && (name === path || name === other)) return null;
       continue;
     }
     size += file.size;
     files.push(file);
   }
   const fingerprint = digest(JSON.stringify([root, head, files.map(file => [file.path, file.sha]).sort()]));
-  return { files, head, fingerprint, omitted: paths.size - files.length };
+  return { files, head, fingerprint, omitted: paths.size - files.length, listed: listed.size, failed };
 }
 
 function bounded(value) {
@@ -118,7 +130,9 @@ function loadStagedEngine() {
 }
 
 export function createReader(project, addon) {
-  const { CodeEngine } = addon ? require(addon) : loadStagedEngine();
+  const { CodeEngine, catalog } = addon ? require(addon) : loadStagedEngine();
+  let languages;
+  let generation = 0;
   const stop = new AbortController();
   let current;
   function close() {
@@ -127,26 +141,70 @@ export function createReader(project, addon) {
     current?.engine.close();
     current = undefined;
   }
+  let busy = false;
   async function query(worktreePath, input) {
-    if (!logicalPath(input?.path) || (input.symbol !== undefined && (typeof input.symbol !== 'string' || !input.symbol.trim() || input.symbol.length > 256)))
+    if (busy) return unavailable;
+    busy = true;
+    try {
+      return await read(worktreePath, input);
+    } catch (error) {
+      if (!input?.projectCode || stop.signal.aborted) throw error;
+      return unavailable;
+    } finally {
+      busy = false;
+    }
+  }
+  async function read(worktreePath, input) {
+    const code = input?.projectCode;
+    if (code !== undefined) {
+      if (!validQuery(code)) return unavailable;
+    } else if (!logicalPath(input?.path) || (input.symbol !== undefined && (typeof input.symbol !== 'string' || !input.symbol.trim() || input.symbol.length > 256))) {
       return { state: 'invalid-path' };
+    }
     const { signal } = stop;
     const main = await repository(project.workspaceRoot, signal);
     const checkout = worktreePath === null ? main : await repository(worktreePath, signal);
-    if (checkout.common !== main.common) return { state: 'unavailable' };
-    const snapshot = await capture(checkout.root, input.path, signal);
-    signal.throwIfAborted();
-    if (!snapshot) return { state: 'missing' };
+    if (checkout.common !== main.common || checkout.root.length > 4096) return unavailable;
     const worktree = digest(checkout.root);
-    if (current?.worktree !== worktree) {
+    const retained = current?.worktree === worktree ? current : undefined;
+    if (code && !languages) {
+      const { revision, languages: descriptors } = catalog();
+      languages = { catalogRevision: revision, languages: descriptors
+        .filter(row => row.extensions.some(ext => source.test('.' + ext))).map(row => row.name) };
+    }
+    const compare = code?.operation === 'freshness';
+    const focus = code ? code.filePath ?? code.symbol?.filePath ?? code.from?.filePath ?? code.to?.filePath : input.path;
+    const path = compare ? retained?.path : focus;
+    const other = compare ? retained?.other : code?.to?.filePath;
+    const snapshot = await capture(checkout.root, path, signal, other, compare);
+    signal.throwIfAborted();
+    if (compare) return projectReport(checkout.root, code.operation, languages, snapshot, retained);
+    if (!snapshot || !snapshot.files.length) return code ? unavailable : { state: 'missing' };
+    if (!retained) {
       current?.engine.close();
       current = { worktree, engine: new CodeEngine(project.projectId, worktree) };
     }
     const reused = current.fingerprint === snapshot.fingerprint;
     if (!reused) {
-      await current.engine.index(snapshot.files, snapshot.head);
+      const indexed = await current.engine.index(snapshot.files, snapshot.head);
       signal.throwIfAborted();
-      current.fingerprint = snapshot.fingerprint;
+      current = { worktree, engine: current.engine, path, other, indexed, indexedAt: Date.now(),
+        generation: ++generation, fingerprint: snapshot.fingerprint, roster: roster(snapshot),
+        listed: snapshot.listed, failed: snapshot.failed };
+    }
+    if (code) {
+      if (code.operation === 'tests' && current.indexed.coverage.testAttributionLimited) return unavailable;
+      const facts = await current.engine.facts();
+      signal.throwIfAborted();
+      const latest = await capture(checkout.root, path, signal, other);
+      signal.throwIfAborted();
+      if (latest?.fingerprint !== snapshot.fingerprint) return unavailable;
+      current.stats = { nodes: facts.symbols.length, edges: facts.relations.length,
+        files: facts.files.length, lastUpdated: current.indexedAt };
+      current.indexedLanguages = [...new Set(facts.files.map(file => file.language))].sort();
+      current.pending = facts.unresolved.length;
+      const report = projectReport(checkout.root, code.operation, languages, latest, current);
+      return projectQuery(code, report, facts, latest);
     }
     const impact = await current.engine.impact(input.path, input.symbol);
     signal.throwIfAborted();
@@ -178,10 +236,380 @@ async function serve() {
         continue;
       }
       const value = await reader.query(frame.worktreePath, frame.input).catch(() => ({ state: 'unavailable' }));
-      process.stdout.write(JSON.stringify({ id: frame.id, value }) + '\n');
+      const reply = JSON.stringify({ id: frame.id, value });
+      process.stdout.write((Buffer.byteLength(reply) <= frameBytes ? reply :
+        JSON.stringify({ id: frame.id, value: unavailable })) + '\n');
     }
   } finally {
     shutdown();
   }
 }
+
+function validQuery(query) {
+  const positive = value => Number.isSafeInteger(value) && value > 0;
+  const text = (value, length) => typeof value === 'string' && value.length > 0 && value.length <= length;
+  const selector = value => text(value?.name, 512) &&
+    (value.filePath === undefined || logicalPath(value.filePath)) &&
+    (value.line === undefined || positive(value.line));
+  if (!query || (query.limit !== undefined && (!positive(query.limit) || query.limit > 200)) ||
+    (query.depth !== undefined && (!positive(query.depth) || query.depth > (query.operation === 'path' ? 8 : 4)))) return false;
+  switch (query.operation) {
+    case 'status': case 'freshness': return true;
+    case 'symbols': return (query.filePath === undefined || logicalPath(query.filePath)) &&
+      (query.name === undefined ? !!query.filePath : text(query.name, 512));
+    case 'search': return text(query.text, 2048);
+    case 'dependencies': return logicalPath(query.filePath) && ['imports', 'imported-by'].includes(query.direction);
+    case 'affected': return logicalPath(query.filePath) && (query.lineRanges === undefined ||
+      (Array.isArray(query.lineRanges) && query.lineRanges.length <= 200 &&
+        query.lineRanges.every(range => positive(range?.start) && positive(range.end) && range.start <= range.end)));
+    case 'callers': case 'callees': case 'references': case 'impact': case 'tests': return selector(query.symbol);
+    case 'path': return selector(query.from) && selector(query.to);
+    default: return false;
+  }
+}
+
+function roster(snapshot) {
+  return new Map(snapshot.files.map(file => [file.path, file.sha]));
+}
+
+function projectReport(checkoutPath, operation, languages, snapshot, current) {
+  const indexed = current?.indexed;
+  const coverage = indexed?.coverage;
+  const changed = [];
+  if (indexed && snapshot.fingerprint !== current.fingerprint) {
+    const fresh = roster(snapshot);
+    for (const path of new Set([...fresh.keys(), ...current.roster.keys()])) {
+      if (fresh.get(path) !== current.roster.get(path)) changed.push(path);
+    }
+  }
+  const stale = indexed && snapshot.fingerprint !== current.fingerprint;
+  const limitations = [
+    'Only a bounded sample of Git-listed source files is analyzed. Freshness compares the sampled roster and HEAD.',
+    'Static relations may miss or misresolve shadowed names. Test reachability does not establish execution.',
+    'Declaration spans use TraceDecay symbol anchors. Export flags reflect extractor public visibility.',
+  ];
+  if (!indexed) limitations.push('This worker has no retained generation for this checkout.');
+  if (stale) limitations.push('The checkout differs from the retained generation.');
+  if (coverage?.filesWithheld) limitations.push(coverage.filesWithheld + ' files were withheld by source sanitization.');
+  if (coverage?.filesPartial) limitations.push(coverage.filesPartial + ' files have partial extraction.');
+  if (coverage?.edgeAbstentions) limitations.push(coverage.edgeAbstentions + ' parser relations could not be bound.');
+  if (coverage?.testAttributionLimited) limitations.push('Native test attribution exceeded its work budget.');
+  const filesListed = stale ? current.listed : snapshot.listed;
+  const filesFailed = stale ? current.failed : snapshot.failed;
+  const filesIndexed = coverage?.filesIndexed ?? 0;
+  const filesUnsupported = coverage?.filesUnsupported ?? 0;
+  return {
+    operation, checkoutPath, matches: [], nodes: [], edges: [], files: [], unresolvedReferences: [],
+    selection: { state: 'not-required', candidates: [] }, sourceDigests: [], stats: current?.stats ?? null,
+    coverage: {
+      ...languages, ...(current?.indexedLanguages && { indexedLanguages: current.indexedLanguages }),
+      state: !indexed ? 'unavailable' : stale ? 'stale' : 'partial',
+      columnEncoding: 'utf16-code-units', relationSemantics: 'static-candidates',
+      filesListed, filesIndexed, filesUnsupported, filesFailed,
+      filesSkipped: Math.max(0, filesListed - filesIndexed - filesUnsupported - filesFailed),
+      pendingReferences: current?.pending ?? 0, resultLimitReached: false, limitations,
+    },
+    index: {
+      state: !indexed ? 'unindexed' : stale ? 'stale' : 'partial',
+      indexedCommit: indexed?.headCommit ?? null, headCommit: snapshot.head ?? null,
+      generation: current?.generation ?? 0, indexedAt: current?.indexedAt ?? null,
+      changedFiles: changed.length, changedPaths: changed.sort().slice(0, 20),
+    },
+  };
+}
+
+// Convert only offsets attested by the generation, against identical source bytes.
+function coordinates(file) {
+  const bytes = Buffer.from(file.source);
+  const lines = [0];
+  for (let i = 0; i < bytes.length; i++) if (bytes[i] === 10) lines.push(i + 1);
+  function position(offset) {
+    let low = 0, high = lines.length;
+    while (low + 1 < high) {
+      const mid = (low + high) >>> 1;
+      if (lines[mid] <= offset) low = mid;
+      else high = mid;
+    }
+    return { line: low + 1, column: bytes.toString('utf8', lines[low], offset).length };
+  }
+  function declaration(row) {
+    // Published chunks can absorb neighboring whitespace windows.
+    let startByte = Math.max(row.startByte, lines[row.startLine - 1]);
+    let endByte = Math.min(row.endByte, lines[row.endLine] ?? bytes.length);
+    const space = byte => byte === 32 || (byte >= 9 && byte <= 13);
+    while (startByte < endByte && space(bytes[startByte])) startByte++;
+    while (endByte > startByte && space(bytes[endByte - 1])) endByte--;
+    const start = position(startByte), end = position(endByte);
+    if (!(startByte < endByte) || start.line !== row.startLine || end.line !== row.endLine) return null;
+    return { startColumn: start.column, endColumn: end.column };
+  }
+  return { declaration, position };
+}
+
+// Breadth-first traversal over the sealed edges. A predecessor is retained
+// only for the first visit, so routes are shortest within the visit budget.
+function walk(start, adjacency, next, depth, accepts, stop) {
+  const via = new Map([[start, null]]);
+  const edges = [];
+  let frontier = [start];
+  for (let hop = 0; hop < depth && frontier.length && !via.has(stop); hop++) {
+    const following = [];
+    for (const id of frontier) {
+      for (const edge of adjacency.get(id) ?? []) {
+        if (!accepts(edge)) continue;
+        const neighbor = edge[next];
+        edges.push(edge);
+        if (via.has(neighbor)) continue;
+        if (via.size >= 2000) return { via, edges, truncated: true };
+        via.set(neighbor, edge);
+        if (neighbor === stop) return { via, edges, truncated: false };
+        following.push(neighbor);
+      }
+    }
+    frontier = following;
+  }
+  return { via, edges, truncated: false };
+}
+
+function projectQuery(query, report, facts, snapshot) {
+  const { operation } = query;
+  const { limitations } = report.coverage;
+  const sources = new Map(snapshot.files.map(file => [file.path, file]));
+  const indexed = new Map();
+  for (const file of facts.files) {
+    const captured = sources.get(file.path);
+    if (!captured || file.digest !== 'sha256:' + captured.sha) {
+      continue;
+    }
+    indexed.set(file.path, { ...coordinates(captured), language: file.language, digest: captured.sha });
+  }
+  if (indexed.size < facts.files.length)
+    limitations.push('Sanitized source differs from checkout bytes. Its coordinates are unavailable.');
+  if ([query.filePath, query.symbol?.filePath, query.from?.filePath, query.to?.filePath]
+    .some(path => path && !indexed.has(path))) return unavailable;
+  if (operation === 'status') return report;
+  if (!indexed.size) return unavailable;
+  const symbols = new Map(facts.symbols.filter(row => indexed.has(row.path)).map(row => [row.id, row]));
+  const incoming = new Map(), outgoing = new Map();
+  for (const edge of facts.relations) {
+    if (!symbols.has(edge.source) || !symbols.has(edge.target)) continue;
+    if (!incoming.has(edge.target)) incoming.set(edge.target, []);
+    if (!outgoing.has(edge.source)) outgoing.set(edge.source, []);
+    incoming.get(edge.target).push(edge);
+    outgoing.get(edge.source).push(edge);
+  }
+  const declarations = [...symbols.values()].filter(row =>
+    !['file', 'use', 'annotation_usage', 'include', 'decorator', 'export'].includes(row.kind))
+    .sort((a, b) => a.path.localeCompare(b.path) || a.startLine - b.startLine || a.startByte - b.startByte);
+  const candidates = selector => declarations.filter(row =>
+    (!selector.name || row.name === selector.name || row.qualifiedName === selector.name) &&
+    (!selector.filePath || row.path === selector.filePath) &&
+    (!selector.line || (row.startLine <= selector.line && selector.line <= row.endLine)));
+  const calls = edge => edge.kind === 'calls';
+  const depends = edge => edge.kind !== 'contains' && edge.kind !== 'annotates';
+  const display = new Map();
+  function symbol(id) {
+    if (display.has(id)) return display.get(id);
+    const row = symbols.get(id);
+    const file = indexed.get(row.path);
+    const span = file.declaration(row);
+    if (!span || row.name.length > 512 || row.qualifiedName.length > 2048) return null;
+    const { name, qualifiedName, kind, path, startLine, endLine } = row;
+    const value = { id, name, qualifiedName, kind, language: file.language, path, startLine, endLine, ...span,
+      signature: row.signature?.length <= 2048 ? row.signature : null, isExported: row.visibility === 'public' };
+    display.set(id, value);
+    return value;
+  }
+  function site(edge) {
+    const row = symbols.get(edge.source);
+    // Extractors can fall back to the entire source declaration. It is
+    // evidence for a relation but cannot locate a reference token.
+    if (edge.startByte <= row.startByte || edge.endByte >= row.endByte) return null;
+    const location = indexed.get(row.path).position(edge.startByte);
+    const node = symbol(row.id);
+    if (!node || location.line < node.startLine || location.line > node.endLine ||
+      (location.line === node.startLine && location.column <= node.startColumn)) return null;
+    return location;
+  }
+  function relation(edge) {
+    const location = site(edge);
+    const heuristic = edge.authority === 'heuristic_candidate';
+    return {
+      source: edge.source, target: edge.target, kind: edge.kind, confidence: null,
+      resolvedBy: edge.authority, provenance: heuristic ? 'heuristic' : null,
+      evidenceGrade: heuristic ? 'heuristic-candidate' : 'static-candidate',
+      line: location?.line ?? null, column: location?.column ?? null, referenceName: null, candidateTargets: [],
+    };
+  }
+  // Admit whole rows and their identifiers together. Never sever an edge
+  // from its endpoints or split a route to meet the worker's frame budget.
+  function render(limit) {
+    const result = { ...report, coverage: { ...report.coverage }, nodes: [], matches: [], edges: [],
+      files: [], sourceDigests: [], unresolvedReferences: [] };
+    const ids = new Set(), paths = new Set(), edges = new Set();
+    const limited = () => { result.coverage.resultLimitReached = true; };
+    function add(id) {
+      if (ids.has(id)) return true;
+      if (ids.size >= limit) return limited();
+      const node = symbol(id);
+      if (!node) return limited();
+      ids.add(id);
+      paths.add(node.path);
+      result.nodes.push(node);
+      return true;
+    }
+    function connect(edge) {
+      if (edges.has(edge)) return true;
+      if (edges.size >= limit) return limited();
+      if (!add(edge.source) || !add(edge.target)) return false;
+      result.edges.push(relation(edge));
+      edges.add(edge);
+      return true;
+    }
+    function select(selector) {
+      const rows = candidates(selector);
+      if (rows.length > limit) limited();
+      const selected = rows.slice(0, limit).map(row => symbol(row.id));
+      if (selected.includes(null)) return null;
+      for (const row of selected) paths.add(row.path);
+      result.selection = { state: rows.length === 1 ? 'matched' : rows.length ? 'ambiguous' : 'not-found',
+        candidates: selected };
+      return rows.length === 1 ? rows[0].id : undefined;
+    }
+    function group(id) {
+      const callers = new Set(), tests = [];
+      const { via, truncated } = walk(id, incoming, 'source', query.depth ?? 3, calls);
+      if (truncated) limited();
+      if (operation === 'affected') {
+        for (const edge of incoming.get(id) ?? []) if (calls(edge) && connect(edge)) callers.add(edge.source);
+      }
+      for (const candidate of via.keys()) {
+        if (candidate === id || !symbols.get(candidate).test) continue;
+        const chain = [];
+        for (let cursor = candidate; cursor !== id;) {
+          const edge = via.get(cursor);
+          chain.push(edge);
+          cursor = edge.target;
+        }
+        if (chain.reverse().every(connect)) tests.push(candidate);
+      }
+      (result.symbolGroups ??= []).push({ symbol: id, callers: [...callers], tests });
+    }
+
+    if (operation === 'symbols' || operation === 'affected') {
+      if (query.filePath) paths.add(query.filePath);
+      const rows = candidates(query).filter(row => !query.lineRanges ||
+        query.lineRanges.some(range => row.startLine <= range.end && row.endLine >= range.start));
+      const count = operation === 'affected' ? Math.min(limit, 20) : limit;
+      if (rows.length > count) limited();
+      for (const row of rows.slice(0, count)) if (add(row.id) && operation === 'affected') group(row.id);
+    } else if (operation === 'search') {
+      const text = query.text.toLowerCase();
+      const ranked = [];
+      for (const row of declarations) {
+        const name = row.name.toLowerCase();
+        const score = name === text ? 4 : name.startsWith(text) ? 3 : name.includes(text) ? 2 :
+          row.qualifiedName.toLowerCase().includes(text) ? 1 : 0;
+        if (score) ranked.push({ id: row.id, score });
+      }
+      ranked.sort((a, b) => b.score - a.score);
+      if (ranked.length > limit) limited();
+      for (const { id, score } of ranked.slice(0, limit)) {
+        if (add(id)) result.matches.push({ symbol: symbol(id), score, highlights: [] });
+      }
+    } else if (operation === 'dependencies') {
+      paths.add(query.filePath);
+      const related = new Set();
+      function dependency(from, to) {
+        if (from === to) return;
+        if (query.direction === 'imports' && from === query.filePath) related.add(to);
+        if (query.direction === 'imported-by' && to === query.filePath) related.add(from);
+      }
+      for (const { path, specifier } of facts.imports) {
+        if (!indexed.has(path) || !/^\.\.?\//.test(specifier)) continue;
+        const target = posix.join(posix.dirname(path), specifier);
+        const matches = [...indexed.keys()].filter(file => file === target ||
+          file.slice(0, -extname(file).length) === target || file.slice(0, -extname(file).length) === target + '/index');
+        if (matches.length === 1) dependency(path, matches[0]);
+      }
+      for (const edge of facts.relations) {
+        if (!['calls', 'uses'].includes(edge.kind)) continue;
+        const from = symbols.get(edge.source), to = symbols.get(edge.target);
+        if (from && to) dependency(from.path, to.path);
+      }
+      if (related.size > limit) limited();
+      for (const path of [...related].slice(0, limit)) paths.add(path);
+      for (const row of declarations) if (related.has(row.path) && paths.has(row.path)) add(row.id);
+    } else if (operation === 'path') {
+      const from = select(query.from);
+      if (from === null) return unavailable;
+      const to = from && select(query.to);
+      if (to === null) return unavailable;
+      const maxDepth = query.depth ?? 6;
+      const search = result.pathSearch = { found: false, maxDepth, visitedSymbols: 0, walkTruncated: false,
+        unresolvedEndpoint: !from ? 'from' : !to ? 'to' : null };
+      if (from && to) {
+        result.selection.candidates = [symbol(from), symbol(to)];
+        const { via, truncated } = walk(from, outgoing, 'target', maxDepth, calls, to);
+        search.visitedSymbols = via.size;
+        search.walkTruncated = truncated;
+        if (truncated) limited();
+        if (via.has(to)) {
+          const route = [];
+          for (let cursor = to; cursor !== from;) {
+            const edge = via.get(cursor);
+            route.push(edge);
+            cursor = edge.source;
+          }
+          if (!add(from) || !route.reverse().every(connect)) return unavailable;
+          search.found = true;
+        }
+      }
+    } else {
+      const id = select(query.symbol);
+      if (id === null) return unavailable;
+      if (id) {
+        add(id);
+        if (operation === 'tests') group(id);
+        else {
+          const forward = operation === 'callees';
+          const accepts = operation === 'references' ? () => true : operation === 'impact' ? depends : calls;
+          const depth = query.depth ?? (operation === 'impact' ? 3 : 1);
+          const found = walk(id, forward ? outgoing : incoming, forward ? 'target' : 'source', depth, accepts);
+          if (found.truncated) limited();
+          for (const edge of found.edges) connect(edge);
+        }
+        for (const row of facts.unresolved) {
+          if (!ids.has(row.source)) continue;
+          if (result.unresolvedReferences.length >= limit) { limited(); break; }
+          const position = site(row);
+          if (!position || row.name.length > 512) continue;
+          const node = symbol(row.source);
+          result.unresolvedReferences.push({ from: node.id, name: row.name, kind: row.kind,
+            filePath: node.path, language: node.language, ...position, candidates: [] });
+        }
+      }
+    }
+    for (const path of paths) {
+      result.files.push({ path });
+      if (result.sourceDigests.length < 50)
+        result.sourceDigests.push({ path, digest: indexed.get(path).digest, verified: true });
+      else limited();
+    }
+    return result;
+  }
+
+  if (operation === 'dependencies') limitations.push('Dependencies include unique relative imports and cross-file call or use candidates.');
+  if (operation === 'search') limitations.push('Search ranks exact names, prefixes, substrings and qualified names in that order.');
+  let limit = query.limit ?? 50;
+  while (limit > 0) {
+    const result = render(limit);
+    const size = Buffer.byteLength(JSON.stringify(result));
+    if (size <= resultBytes) return result;
+    if (result.pathSearch?.found) return unavailable;
+    limit = Math.floor(limit * resultBytes / size);
+  }
+  return unavailable;
+}
+
 if (import.meta.main) await serve();

@@ -140,3 +140,30 @@ test('impact keeps symbol evidence when attribution exceeds the work budget', as
   assert.equal(impact.callers.length, 256);
   assert.equal(impact.coverage.resultLimitReached, true);
 });
+
+test('sealed facts keep occurrence identities, byte spans and evidence tied to one generation', async t => {
+  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
+  t.after(() => engine.close());
+  await assert.rejects(engine.facts(), /no indexed generation/);
+  const source = 'pub fn target() {}\n#[test]\nfn reaches() { let _label = "😀"; target(); unbound(); }\n';
+  const path = 'lib.rs';
+  await engine.index([{ path, source }]);
+  const facts = await engine.facts();
+  assert.deepEqual(facts.files, [{ path, digest: digest(source), language: 'rust' }]);
+  const target = facts.symbols.find(row => row.name === 'target');
+  const testCase = facts.symbols.find(row => row.name === 'reaches');
+  assert.equal(testCase.test, true);
+  assert.equal(testCase.startLine, 3);
+  const call = facts.relations.find(edge => edge.kind === 'calls' && edge.source === testCase.id);
+  assert.equal(call.target, target.id);
+  assert.equal(Buffer.from(source).subarray(call.startByte, call.endByte).toString(), 'target');
+  const missing = facts.unresolved.find(row => row.source === testCase.id);
+  assert.equal(missing.name, 'unbound');
+  assert.equal(Buffer.from(source).subarray(missing.startByte, missing.endByte).toString(), 'unbound');
+  await assert.rejects(engine.index([]), /no admissible files/);
+  assert.deepEqual(await engine.facts(), facts);
+  await engine.index([{ path, source: 'pub fn replaced() {}' }]);
+  assert.deepEqual((await engine.facts()).symbols.map(row => row.name), ['replaced']);
+  engine.close();
+  assert.throws(() => engine.facts(), { code: 'Closing' });
+});

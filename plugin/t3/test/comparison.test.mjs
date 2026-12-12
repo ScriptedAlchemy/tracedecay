@@ -20,6 +20,7 @@ test('compare the fork and native static evidence before and after the same save
     const require = createRequire(join(app, 'package.json'));
     const NodeServices = await import(pathToFileURL(require.resolve('@effect/platform-node/NodeServices')));
     const Intelligence = await load('project/knowledge/CodeIntelligence');
+    const { ProjectCodeWorker } = await load('project/knowledge/ProjectCodeWorker');
     const { WorkspacePaths } = await load('workspace/WorkspacePaths');
     const { WorkspaceEntries } = await load('workspace/WorkspaceEntries');
     const { VcsDriver } = await load('vcs/VcsDriver');
@@ -48,6 +49,7 @@ test('compare the fork and native static evidence before and after the same save
     t.after(() => reader.close());
 
     const dependencies = Layer.mergeAll(
+      Layer.succeed(ProjectCodeWorker, null),
       Layer.mock(ProjectStoreV2)({ get: () => Effect.succeedSome({ projectId, workspaceRoot: root, deletedAt: null }) }),
       Layer.mock(ProjectionStoreV2)({}),
       Layer.mock(WorkspacePaths)({

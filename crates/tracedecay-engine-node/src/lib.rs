@@ -18,9 +18,11 @@ use tracedecay_runtime_core::resident_memory::{
 };
 
 mod capture;
+mod facts;
 mod generation;
 
 use capture::{MAX_PATH_BYTES, SourceFile, owned_string, source_files, validate_path};
+use facts::Facts;
 use generation::{Generation, Impact, Indexed, build_generation};
 
 const RUNNING: u8 = 0;
@@ -233,6 +235,11 @@ impl CodeEngine {
     }
 
     #[napi]
+    pub fn facts(&self) -> Result<AsyncTask<FactsJob>> {
+        Ok(AsyncTask::new(FactsJob(self.start()?)))
+    }
+
+    #[napi]
     pub fn cancel(&self) -> Result<bool> {
         let lifecycle = self.lifecycle.lock().map_err(native_error)?;
         Ok(lifecycle
@@ -318,6 +325,29 @@ impl Task for ImpactJob {
             .ok_or_else(|| native_error("code engine has no indexed generation"))?;
         let result = generation.impact(&self.path, self.symbol.as_deref(), &self.job.control)?;
         self.job.control.finish()?;
+        Ok(result)
+    }
+
+    fn resolve(&mut self, _: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+pub struct FactsJob(Job);
+
+impl Task for FactsJob {
+    type Output = Facts;
+    type JsValue = Facts;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        self.0.control.checkpoint()?;
+        let engine = self.0.engine.lock().map_err(native_error)?;
+        let generation = engine
+            .generation
+            .as_ref()
+            .ok_or_else(|| native_error("code engine has no indexed generation"))?;
+        let result = facts::read(generation.sealed(), &self.0.control)?;
+        self.0.control.finish()?;
         Ok(result)
     }
 

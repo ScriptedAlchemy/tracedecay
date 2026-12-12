@@ -232,6 +232,10 @@ fn attribution_exceeds_budget(
 }
 
 impl Generation {
+    pub(crate) fn sealed(&self) -> &CodeIndexPublishedGenerationV1 {
+        &self.sealed
+    }
+
     pub(crate) fn indexed(&self) -> Indexed {
         Indexed {
             generation: self.sealed.manifest().generation_id.to_string(),
