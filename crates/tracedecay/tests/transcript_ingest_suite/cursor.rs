@@ -14,7 +14,7 @@ use tracedecay_sessions::runtime::hosts::cursor::{
     try_ingest_cursor_transcript_event_capped_with_admission,
     try_ingest_cursor_user_transcript_event_capped_with_admission,
 };
-use tracedecay_sessions::runtime::source::{TranscriptIngestResult, TranscriptSource};
+use tracedecay_sessions::runtime::source::TranscriptIngestResult;
 use tracedecay_sessions::runtime::with_transcript_source_profile;
 
 #[cfg(unix)]
@@ -1556,6 +1556,8 @@ async fn cursor_sweep_skips_toplevel_duplicate_whose_subagent_copy_is_past_the_w
     let hook = ingest_cursor_transcript_event(&event.to_string(), &db).await;
     assert_eq!(hook.messages_upserted, 4);
 
+    // The fixture spans more than one sweep page, so the first pass stops at
+    // the durable frontier and only the next pass completes the lap.
     let first_page = try_ingest_cursor_project_sweep_capped(
         &project,
         &db,
@@ -1567,6 +1569,18 @@ async fn cursor_sweep_skips_toplevel_duplicate_whose_subagent_copy_is_past_the_w
     assert!(
         first_page.source_deferred,
         "the fixture must span more than one sweep page"
+    );
+    let second_page = try_ingest_cursor_project_sweep_capped(
+        &project,
+        &db,
+        None,
+        std::collections::HashSet::new(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        !second_page.source_deferred,
+        "the next pass must finish the lap the first one started"
     );
 
     let census = db

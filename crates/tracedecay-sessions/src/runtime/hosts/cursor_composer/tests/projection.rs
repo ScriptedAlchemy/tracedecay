@@ -522,3 +522,91 @@ async fn capture_admission_failure_defers_owned_session_before_jsonl_handoff() {
     .expect("Cursor JSONL handoff");
     assert_eq!(jsonl.messages_upserted, 0);
 }
+
+/// User scope pairs the two Cursor sources the same way project scope does:
+/// the composer sweep runs first and hands its owned session ids to the JSONL
+/// sweep. A composer session the admission authority deferred is still owned,
+/// so the JSONL copy must stand down for it rather than file a lesser copy of a
+/// session the richer store ingests once admission recovers.
+#[tokio::test]
+async fn user_scope_deferred_composer_session_stands_down_before_jsonl_handoff() {
+    let home = tempfile::tempdir().expect("Cursor home tempdir");
+    let workspace = home.path().join("unregistered-workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    write_composer_state(
+        home.path(),
+        &workspace,
+        "user-deferred-composer",
+        &[("bubble-0", "retry after admission recovers")],
+    );
+    let transcripts = home
+        .path()
+        .join(".cursor")
+        .join("projects")
+        .join("unregistered-workspace")
+        .join("agent-transcripts");
+    std::fs::create_dir_all(&transcripts).expect("Cursor transcript directory");
+    std::fs::write(
+        transcripts.join("user-deferred-composer.jsonl"),
+        "{\"role\":\"user\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"JSONL fallback\"}]}}\n",
+    )
+    .expect("Cursor JSONL transcript");
+    let admission = MemoryHostAdmission::default();
+    admission.fail_next_capture();
+
+    let composer = CursorComposerSource::with_home(home.path())
+        .ingest_user_capped_with_cancellation(
+            &admission,
+            &[],
+            DEFAULT_COMPOSER_ENVELOPE_CAP,
+            None,
+            &ObservationCancellation::default(),
+            &mut SourceSweep::new(PROVIDER, None),
+        )
+        .await
+        .expect("retryable capture failure remains a deferred user sweep");
+    assert!(composer.deferred_by_byte_cap);
+    assert_eq!(composer.messages_upserted, 0);
+    assert!(
+        composer
+            .owned_session_ids
+            .contains("user-deferred-composer")
+    );
+
+    let jsonl = crate::runtime::with_transcript_source_profile(
+        tracedecay_runtime_core::config::ProfileRoot::under_home(home.path()),
+        crate::runtime::hosts::cursor::try_ingest_cursor_user_sweep_capped_with_session_ids(
+            &[],
+            &admission,
+            None,
+            composer.jsonl_skip_session_ids(),
+            &ObservationCancellation::default(),
+            &mut SourceSweep::new(PROVIDER, None),
+        ),
+    )
+    .await
+    .expect("Cursor user JSONL handoff");
+    assert_eq!(jsonl.stats.messages_upserted, 0);
+    assert!(jsonl.session_ids.is_empty());
+
+    // Control: the same transcript without the composer's skip set is
+    // admitted, so its silence above is the handoff and not an unreadable file.
+    let control = crate::runtime::with_transcript_source_profile(
+        tracedecay_runtime_core::config::ProfileRoot::under_home(home.path()),
+        crate::runtime::hosts::cursor::try_ingest_cursor_user_sweep_capped_with_session_ids(
+            &[],
+            &admission,
+            None,
+            std::collections::HashSet::new(),
+            &ObservationCancellation::default(),
+            &mut SourceSweep::new(PROVIDER, None),
+        ),
+    )
+    .await
+    .expect("Cursor user JSONL control");
+    assert_eq!(control.stats.messages_upserted, 1);
+    assert_eq!(
+        control.session_ids,
+        std::collections::BTreeSet::from(["user-deferred-composer".to_string()])
+    );
+}

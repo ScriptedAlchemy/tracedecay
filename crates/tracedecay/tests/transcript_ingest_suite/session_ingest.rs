@@ -447,6 +447,25 @@ async fn startup_user_ingest_refuses_a_registry_that_is_not_the_profile_authorit
         None,
         "a refused registry must not advance the user-ingest frontier"
     );
+
+    // Only a completed pass arms the startup cooldown. A refusal is not a
+    // completion, so the next call must run and be refused again rather than
+    // return the empty outcome a cooldown would hand back.
+    let again = ingest_user_global_sources_for_startup_with_db_and_codex_state(
+        &shard.brain_id,
+        &shard.profile_id,
+        &authority,
+        &authority,
+        temp.path(),
+        &ObservationCancellation::default(),
+        (&codex_discovery, "session-ingest-registry-mismatch-again"),
+    )
+    .await;
+    assert_eq!(again.failures.len(), 1, "{:?}", again.failures);
+    assert_eq!(
+        again.failures[0].reason_code,
+        "project_registry_authority_mismatch"
+    );
 }
 
 /// The daemon hands the startup sweep the profile's own `Profile`-scoped
@@ -485,16 +504,105 @@ async fn startup_user_ingest_accepts_the_profile_scoped_registry() {
     .await;
 
     assert!(
-        !outcome
-            .failures
-            .iter()
-            .any(|failure| failure.reason_code.starts_with("project_registry")),
-        "the profile-scoped registry must not be refused: {:?}",
+        outcome.failures.is_empty(),
+        "the profile-scoped registry must pass validation and the pass must run: {:?}",
         outcome.failures
     );
     assert_eq!(
-        outcome.units_admitted, 0,
-        "an empty profile has no providers to run"
+        outcome.coverage,
+        IngestPassCoverage::Complete,
+        "an empty profile is swept to completion"
+    );
+    assert!(
+        !outcome.provider_units.is_empty(),
+        "the pass must reach its providers: {:?}",
+        outcome.provider_units
+    );
+
+    // A completed pass arms the per-profile cooldown, so an immediate second
+    // call is turned away as recently completed instead of sweeping again.
+    let again = ingest_user_global_sources_for_startup_with_db_and_codex_state(
+        registry.shard_id().brain_id(),
+        registry.shard_id().profile_id(),
+        &sessions,
+        &registry,
+        runtime.profile_root_for_test(),
+        &ObservationCancellation::default(),
+        (&codex_discovery, "session-ingest-registry-matches-again"),
+    )
+    .await;
+    assert_eq!(again.coverage, IngestPassCoverage::Complete);
+    assert!(again.failures.is_empty(), "{:?}", again.failures);
+    assert!(
+        again.provider_units.is_empty(),
+        "a cooldown turn-away must not run any provider: {:?}",
+        again.provider_units
+    );
+}
+
+/// Validation precedes cooldown success on one profile. A refused registry
+/// must neither arm the cooldown nor poison the profile, so the very next
+/// call with the profile's own registry still runs and completes.
+#[tokio::test]
+async fn startup_user_ingest_refusal_does_not_count_as_cooldown_success() {
+    let temp = tempfile::tempdir().unwrap();
+    let runtime = HostAdmissionTestRuntimeV1::profile(temp.path().join("profile"))
+        .await
+        .unwrap();
+    let registry = GlobalDbSessionIngestAuthority::new(runtime.profile_database_lease().clone())
+        .with_background_cpu(runtime.background_cpu());
+    let sessions = GlobalDbSessionIngestAuthority::new(
+        runtime
+            .registered_database_lease(HostAdmissionScope::Profile)
+            .unwrap()
+            .clone(),
+    )
+    .with_background_cpu(runtime.background_cpu());
+    let codex_discovery = tracedecay_sessions::runtime::hosts::codex::CodexDiscoveryHub::default();
+    let profile_root = runtime.profile_root_for_test();
+
+    let refused = ingest_user_global_sources_for_startup_with_db_and_codex_state(
+        registry.shard_id().brain_id(),
+        registry.shard_id().profile_id(),
+        &sessions,
+        // The session store in the registry slot is the wrong shard.
+        &sessions,
+        profile_root,
+        &ObservationCancellation::default(),
+        (&codex_discovery, "session-ingest-refusal-then-accept"),
+    )
+    .await;
+    assert_eq!(
+        refused.failures.len(),
+        1,
+        "the wrong registry must be refused: {:?}",
+        refused.failures
+    );
+    assert_eq!(
+        refused.failures[0].reason_code,
+        "project_registry_authority_mismatch"
+    );
+
+    let accepted = ingest_user_global_sources_for_startup_with_db_and_codex_state(
+        registry.shard_id().brain_id(),
+        registry.shard_id().profile_id(),
+        &sessions,
+        &registry,
+        profile_root,
+        &ObservationCancellation::default(),
+        (&codex_discovery, "session-ingest-refusal-then-accept"),
+    )
+    .await;
+    assert!(
+        accepted.failures.is_empty(),
+        "a refusal must not arm the cooldown: the valid pass must run: {:?}",
+        accepted.failures
+    );
+    assert_eq!(accepted.coverage, IngestPassCoverage::Complete);
+    assert!(
+        !accepted.provider_units.is_empty(),
+        "the valid pass must reach its providers: {:?}",
+        accepted.provider_units
     );
 }
 
