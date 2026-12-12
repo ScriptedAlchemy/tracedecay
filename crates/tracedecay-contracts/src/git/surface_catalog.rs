@@ -35,17 +35,143 @@ use crate::result::ResultContractRef;
 use crate::retrieval::catalog::APPLICATION_DEFAULT_PROFILE_ID;
 use crate::schema_bodies::{SchemaBodyMaterialization, attach_schema_bodies};
 
-struct SurfaceSpec {
-    capability: &'static str,
-    use_case: &'static str,
-    request_schema: &'static str,
-    result_schema: &'static str,
-    operation: &'static str,
-    effect: EffectClass,
-    summary: &'static str,
-    description: &'static str,
-    example: &'static str,
-    surfaces: &'static [BindingSurface],
+pub(super) struct SurfaceSpec {
+    pub(super) operation: &'static str,
+    pub(super) capability: &'static str,
+    pub(super) use_case: &'static str,
+    pub(super) request_schema: &'static str,
+    pub(super) result_schema: &'static str,
+    pub(super) effect: EffectClass,
+    pub(super) summary: &'static str,
+    pub(super) description: &'static str,
+    pub(super) example: &'static str,
+    pub(super) surfaces: &'static [BindingSurface],
+}
+
+pub(super) fn surface_capability(
+    spec: &SurfaceSpec,
+    capability_id: CapabilityId,
+    binding_ids: Vec<BindingId>,
+) -> Result<CapabilityManifestV1, ApplicationContractError> {
+    Ok(application_capability_manifest(
+        ApplicationCapabilityManifestInput {
+            capability_id,
+            use_case_id: UseCaseId::new(spec.use_case)?,
+            routing: RoutingContractV1::new(
+                1,
+                spec.summary,
+                spec.description,
+                vec![spec.example.to_owned()],
+            )?,
+            request_schema: surface_schema(spec.request_schema)?,
+            result_schema: surface_schema(spec.result_schema)?,
+            effect: spec.effect,
+            scope: ScopeRequirement::new(vec![
+                ScopeDimension::Project,
+                ScopeDimension::Repository,
+                ScopeDimension::Worktree,
+            ])?,
+            denied_disclosure: DeniedDisclosurePolicy::Indistinguishable,
+            privacy: PrivacyClass::ScopedMetadata,
+            lifecycle: LifecycleClass::Resumable,
+            streaming: StreamingContract::Unsupported,
+            cancellation: CancellationContract::cooperative(cancellation_points(spec.effect))?,
+            deadline: DeadlineContract::new(30_000, deadline_behavior(spec.effect))?,
+            pagination: None,
+            inverse: None,
+            // Each spec remains a separate capability; sharing this manifest
+            // construction never merges grants or effects between operations.
+            authority_revalidation: RevalidationContract::required(vec![
+                RevalidationPoint::Authority,
+                RevalidationPoint::Scope,
+                RevalidationPoint::Policy,
+                RevalidationPoint::Configuration,
+                RevalidationPoint::ExpectedState,
+            ])?,
+            terminal_states: TerminalStateContract::new(terminal_states(spec.effect))?,
+            availability: AvailabilityContract::Available,
+            binding_ids,
+            profile_eligibility: vec![ProfileId::new(APPLICATION_DEFAULT_PROFILE_ID)?],
+            required_features: Vec::new(),
+        },
+    )?)
+}
+
+pub(super) fn surface_handler_descriptor(
+    spec: &SurfaceSpec,
+    service_id: &'static str,
+) -> Result<ApplicationHandlerDescriptor, ApplicationContractError> {
+    let result_schema = surface_schema(spec.result_schema)?;
+    ApplicationHandlerDescriptor::for_catalog_operation(
+        spec.operation,
+        service_id,
+        ApplicationOperation::new(
+            CapabilityId::new(spec.capability)?,
+            UseCaseId::new(spec.use_case)?,
+            ResultContractRef::from_schema(&result_schema),
+            true,
+        ),
+        surface_schema(spec.request_schema)?,
+        result_schema,
+    )
+}
+
+pub(super) fn surface_operation(
+    specs: &[SurfaceSpec],
+    name: &str,
+) -> Result<Option<ApplicationOperation>, ApplicationContractError> {
+    specs
+        .iter()
+        .find(|spec| spec.operation == name)
+        .map(|spec| {
+            let result_schema = surface_schema(spec.result_schema)?;
+            Ok(ApplicationOperation::new(
+                CapabilityId::new(spec.capability)?,
+                UseCaseId::new(spec.use_case)?,
+                ResultContractRef::from_schema(&result_schema),
+                true,
+            ))
+        })
+        .transpose()
+}
+
+pub(super) fn surface_schema(id: &str) -> Result<SchemaRef, ApplicationContractError> {
+    Ok(SchemaRef::new(SchemaId::new(id)?, 1)?)
+}
+
+pub(super) fn surface_spec<'a>(
+    specs: &'a [SurfaceSpec],
+    operation: &str,
+    missing_field: &'static str,
+) -> Result<&'a SurfaceSpec, ApplicationContractError> {
+    specs.iter().find(|spec| spec.operation == operation).ok_or(
+        ApplicationContractError::Inconsistent {
+            field: missing_field,
+        },
+    )
+}
+
+pub(super) fn surface_executable_schema<Request, Response>(
+    specs: &[SurfaceSpec],
+    contribution: &CatalogContributionV1,
+    operation: &str,
+    missing_field: &'static str,
+    capability_field: &'static str,
+    request_rust_type_path: &'static str,
+    result_rust_type_path: &'static str,
+) -> Result<ExecutableSchemaAuthority, ApplicationContractError>
+where
+    Request: JsonSchema,
+    Response: JsonSchema,
+{
+    let spec = surface_spec(specs, operation, missing_field)?;
+    capability_executable_schema::<Request, Response>(
+        contribution,
+        &CapabilityId::new(spec.capability)?,
+        capability_field,
+        request_rust_type_path,
+        result_rust_type_path,
+    )
 }
 
 const CLI_MCP_SURFACES: [BindingSurface; 2] = [BindingSurface::Cli, BindingSurface::Mcp];
@@ -177,7 +303,7 @@ pub(crate) fn git_surface_catalog_contribution_with(
         let (spec_bindings, binding_ids) =
             current_application_bindings(&capability_id, operation, spec.surfaces.iter().copied())?;
         bindings.extend(spec_bindings);
-        capabilities.push(capability(spec, capability_id, binding_ids)?);
+        capabilities.push(surface_capability(spec, capability_id, binding_ids)?);
     }
 
     let contribution = CatalogContributionV1::new(CatalogContributionInputV1::new(
@@ -200,28 +326,37 @@ fn git_executable_schemas(
     let mut schemas = Vec::with_capacity(SURFACE_SPECS.len());
     macro_rules! add {
         ($operation:literal, $request:ty, GitIndexPreviewV1) => {
-            schemas.push(git_executable_schema::<$request, GitIndexPreviewV1>(
+            schemas.push(surface_executable_schema::<$request, GitIndexPreviewV1>(
+                &SURFACE_SPECS,
                 contribution,
                 $operation,
+                "git schema operation",
+                "git schema capability",
                 concat!("tracedecay_contracts::git::", stringify!($request)),
                 "tracedecay_domain::GitIndexPreviewV1",
             )?)
         };
         ($operation:literal, $request:ty, GitIndexTransactionReceiptV1) => {
-            schemas.push(git_executable_schema::<
+            schemas.push(surface_executable_schema::<
                 $request,
                 GitIndexTransactionReceiptV1,
             >(
+                &SURFACE_SPECS,
                 contribution,
                 $operation,
+                "git schema operation",
+                "git schema capability",
                 concat!("tracedecay_contracts::git::", stringify!($request)),
                 "tracedecay_domain::GitIndexTransactionReceiptV1",
             )?)
         };
         ($operation:literal, $request:ty, $result:ty) => {
-            schemas.push(git_executable_schema::<$request, $result>(
+            schemas.push(surface_executable_schema::<$request, $result>(
+                &SURFACE_SPECS,
                 contribution,
                 $operation,
+                "git schema operation",
+                "git schema capability",
                 concat!("tracedecay_contracts::git::", stringify!($request)),
                 concat!("tracedecay_contracts::git::", stringify!($result)),
             )?)
@@ -246,122 +381,19 @@ fn git_executable_schemas(
     Ok(schemas)
 }
 
-fn git_executable_schema<Request, Response>(
-    contribution: &CatalogContributionV1,
-    operation: &str,
-    request_rust_type_path: &'static str,
-    result_rust_type_path: &'static str,
-) -> Result<ExecutableSchemaAuthority, ApplicationContractError>
-where
-    Request: JsonSchema,
-    Response: JsonSchema,
-{
-    let spec = SURFACE_SPECS
-        .iter()
-        .find(|spec| spec.operation == operation)
-        .ok_or(ApplicationContractError::Inconsistent {
-            field: "git schema operation",
-        })?;
-    capability_executable_schema::<Request, Response>(
-        contribution,
-        &CapabilityId::new(spec.capability)?,
-        "git schema capability",
-        request_rust_type_path,
-        result_rust_type_path,
-    )
-}
-
 pub fn git_surface_handler_descriptors()
 -> Result<Vec<ApplicationHandlerDescriptor>, ApplicationContractError> {
-    SURFACE_SPECS.iter().map(handler_descriptor).collect()
+    SURFACE_SPECS
+        .iter()
+        .map(|spec| surface_handler_descriptor(spec, "service.application.git"))
+        .collect()
 }
 /// Resolve one public Git-surface operation to the exact capability and use
 /// case a daemon-minted request grant must name.
 pub fn git_surface_operation(
     name: &str,
 ) -> Result<Option<ApplicationOperation>, ApplicationContractError> {
-    SURFACE_SPECS
-        .iter()
-        .find(|spec| spec.operation == name)
-        .map(|spec| {
-            let result_schema = schema(spec.result_schema)?;
-            Ok(ApplicationOperation::new(
-                CapabilityId::new(spec.capability)?,
-                UseCaseId::new(spec.use_case)?,
-                ResultContractRef::from_schema(&result_schema),
-                true,
-            ))
-        })
-        .transpose()
-}
-
-fn capability(
-    spec: &SurfaceSpec,
-    capability_id: CapabilityId,
-    binding_ids: Vec<BindingId>,
-) -> Result<CapabilityManifestV1, ApplicationContractError> {
-    Ok(application_capability_manifest(
-        ApplicationCapabilityManifestInput {
-            capability_id,
-            use_case_id: UseCaseId::new(spec.use_case)?,
-            routing: RoutingContractV1::new(
-                1,
-                spec.summary,
-                spec.description,
-                vec![spec.example.to_owned()],
-            )?,
-            request_schema: schema(spec.request_schema)?,
-            result_schema: schema(spec.result_schema)?,
-            effect: spec.effect,
-            scope: ScopeRequirement::new(vec![
-                ScopeDimension::Project,
-                ScopeDimension::Repository,
-                ScopeDimension::Worktree,
-            ])?,
-            denied_disclosure: DeniedDisclosurePolicy::Indistinguishable,
-            privacy: PrivacyClass::ScopedMetadata,
-            lifecycle: LifecycleClass::Resumable,
-            streaming: StreamingContract::Unsupported,
-            cancellation: CancellationContract::cooperative(cancellation_points(spec.effect))?,
-            deadline: DeadlineContract::new(30_000, deadline_behavior(spec.effect))?,
-            pagination: None,
-            inverse: None,
-            authority_revalidation: RevalidationContract::required(vec![
-                RevalidationPoint::Authority,
-                RevalidationPoint::Scope,
-                RevalidationPoint::Policy,
-                RevalidationPoint::Configuration,
-                RevalidationPoint::ExpectedState,
-            ])?,
-            terminal_states: TerminalStateContract::new(terminal_states(spec.effect))?,
-            availability: AvailabilityContract::Available,
-            binding_ids,
-            profile_eligibility: vec![ProfileId::new(APPLICATION_DEFAULT_PROFILE_ID)?],
-            required_features: Vec::new(),
-        },
-    )?)
-}
-
-fn handler_descriptor(
-    spec: &SurfaceSpec,
-) -> Result<ApplicationHandlerDescriptor, ApplicationContractError> {
-    let result_schema = schema(spec.result_schema)?;
-    ApplicationHandlerDescriptor::for_catalog_operation(
-        spec.operation,
-        "service.application.git",
-        ApplicationOperation::new(
-            CapabilityId::new(spec.capability)?,
-            UseCaseId::new(spec.use_case)?,
-            ResultContractRef::from_schema(&result_schema),
-            true,
-        ),
-        schema(spec.request_schema)?,
-        result_schema,
-    )
-}
-
-fn schema(id: &str) -> Result<SchemaRef, ApplicationContractError> {
-    Ok(SchemaRef::new(SchemaId::new(id)?, 1)?)
+    surface_operation(&SURFACE_SPECS, name)
 }
 
 #[cfg(test)]
@@ -407,6 +439,33 @@ mod tests {
                 binding.operation().as_str() == operation
                     && binding.surface() == BindingSurface::Http
             }));
+        }
+    }
+
+    #[test]
+    fn handler_descriptors_keep_git_service_and_declaration_order() {
+        let contribution = git_surface_catalog_contribution().expect("contribution");
+        let descriptors = git_surface_handler_descriptors().expect("descriptors");
+        assert_eq!(descriptors.len(), SURFACE_SPECS.len());
+        assert_eq!(contribution.capabilities().len(), SURFACE_SPECS.len());
+
+        for (descriptor, spec) in descriptors.iter().zip(SURFACE_SPECS.iter()) {
+            assert_eq!(
+                descriptor.service_id().expect("service id").as_str(),
+                "service.application.git"
+            );
+            assert_eq!(
+                descriptor.operation().capability_id().as_str(),
+                spec.capability
+            );
+            let capability_id = CapabilityId::new(spec.capability).expect("capability id");
+            let capability = contribution
+                .capabilities()
+                .iter()
+                .find(|capability| capability.capability_id() == &capability_id)
+                .expect("catalog capability");
+            assert_eq!(capability.effect(), spec.effect);
+            assert!(capability.availability().is_callable());
         }
     }
 }
