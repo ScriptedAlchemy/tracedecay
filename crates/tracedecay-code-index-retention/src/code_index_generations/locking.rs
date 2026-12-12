@@ -455,8 +455,27 @@ fn park_until_retry(
 #[cfg(test)]
 thread_local! {
     static STORE_LOCK_PARKS: Cell<usize> = const { Cell::new(0) };
-    #[cfg(unix)]
-    static STORE_LOCK_OPENS: Cell<usize> = const { Cell::new(0) };
+}
+
+#[cfg(any(all(test, unix), all(feature = "test-helpers", target_os = "linux")))]
+thread_local! {
+    static STORE_LOCK_OPENS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
+/// Number of canonical store-lock pathname opens on this thread.
+///
+/// inotify can coalesce repeated identical `IN_OPEN` records, so Linux tests
+/// use this deterministic counter.
+#[cfg(all(any(test, feature = "test-helpers"), target_os = "linux"))]
+pub fn store_lock_open_count() -> usize {
+    STORE_LOCK_OPENS.with(std::cell::Cell::get)
+}
+
+/// Reset the thread-local canonical store-lock open counter.
+#[cfg(all(any(test, feature = "test-helpers"), target_os = "linux"))]
+pub fn reset_store_lock_open_count() {
+    STORE_LOCK_OPENS.with(|opens| opens.set(0));
 }
 
 /// Park slices [`park_until_retry`] has taken on this thread.
@@ -470,7 +489,7 @@ fn canonical_store_root(store_root: &Path) -> Result<PathBuf, CodeGenerationRete
 }
 
 fn open_lock_file(path: &Path) -> Result<File, CodeGenerationRetentionErrorV1> {
-    #[cfg(all(test, unix))]
+    #[cfg(any(all(test, unix), all(feature = "test-helpers", target_os = "linux")))]
     STORE_LOCK_OPENS.with(|opens| opens.set(opens.get() + 1));
     OpenOptions::new()
         .create(true)
