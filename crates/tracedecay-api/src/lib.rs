@@ -44,8 +44,8 @@ pub use http::{
     http_route_documents, is_http_application_operation_exposed,
 };
 pub use multi_root::{
-    MultiRootApplicationOwner, MultiRootHttpOperation, MultiRootHttpRequest,
-    MultiRootInvocationFuture, multi_root_application_router,
+    MultiRootApplicationOwner, MultiRootHttpRequest, MultiRootInvocationFuture,
+    multi_root_application_router,
 };
 pub use retained::{retained_invalid_request_response, retained_route_path};
 pub use sse::sse_response;
@@ -344,9 +344,11 @@ mod tests {
         });
 
         for path in [
-            "/multi-root/scope-set/read",
-            "/multi-root/scope-set/compare-and-swap",
-            "/multi-root/execute",
+            tracedecay_contracts::multi_root::MultiRootApplicationOperation::ScopeSetRead
+                .route_path(),
+            tracedecay_contracts::multi_root::MultiRootApplicationOperation::ScopeSetCompareAndSwap
+                .route_path(),
+            tracedecay_contracts::multi_root::MultiRootApplicationOperation::Execute.route_path(),
         ] {
             let response = app
                 .clone()

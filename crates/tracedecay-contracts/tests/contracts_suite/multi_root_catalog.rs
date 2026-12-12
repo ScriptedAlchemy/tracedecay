@@ -32,3 +32,35 @@ fn multi_root_catalog_binds_every_canonical_http_route() {
         assert_eq!(route_path, expected_route);
     }
 }
+
+#[test]
+fn multi_root_route_identities_share_one_relative_authority() {
+    for (operation, relative_route, application_route) in [
+        (
+            MultiRootApplicationOperation::ScopeSetRead,
+            "/multi-root/scope-set/read",
+            "/application/multi-root/scope-set/read",
+        ),
+        (
+            MultiRootApplicationOperation::ScopeSetCompareAndSwap,
+            "/multi-root/scope-set/compare-and-swap",
+            "/application/multi-root/scope-set/compare-and-swap",
+        ),
+        (
+            MultiRootApplicationOperation::Execute,
+            "/multi-root/execute",
+            "/application/multi-root/execute",
+        ),
+    ] {
+        assert_eq!(operation.route_path(), relative_route);
+        assert_eq!(operation.application_route_path(), application_route);
+        assert_eq!(
+            format!("/application{}", operation.route_path()),
+            operation.application_route_path()
+        );
+        assert_eq!(
+            operation.operation_id(),
+            format!("operation.multi_root.{}", operation.operation_key())
+        );
+    }
+}
