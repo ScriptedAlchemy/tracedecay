@@ -1,0 +1,61 @@
+import { expect, it } from 'vitest';
+import { assignSlots } from '../layout.ts';
+import { streets } from './residents.ts';
+
+function agent(id: string) {
+  return {
+    actor: {
+      id,
+      name: id,
+      link: 'root' as const,
+      provider: 'codex',
+      parentId: null,
+      status: 'running',
+      startedAt: null,
+      endedAt: null,
+    },
+    active: [],
+    requests: 0,
+  };
+}
+it('keeps a resident in the same place through arrivals, disappearances and resume', () => {
+  const rows = ['a', 'b', 'c', 'd', 'e', 'f'].map(agent);
+  const first = assignSlots(
+    'project',
+    rows.map((r) => r.actor.id),
+    new Map(),
+  );
+  const next = assignSlots('project', ['0'], first);
+  const guests = [agent('0'), ...rows.slice(1).reverse()];
+  const street = streets(guests, next);
+  expect(street[0]?.map((r) => [r.actor.id, r.place])).toEqual([
+    ['b', 1],
+    ['c', 2],
+    ['d', 3],
+  ]);
+  expect(street[1]?.map((r) => [r.actor.id, r.place])).toEqual([
+    ['e', 0],
+    ['f', 1],
+    ['0', 2],
+  ]);
+  expect(streets([agent('a'), ...guests], next)[0]?.[0]).toMatchObject({ actor: { id: 'a' }, place: 0 });
+  expect(streets([agent('f')], next)).toHaveLength(1);
+});
+it('bounds rendering while retaining the whole roster and distinct operation and request counts', () => {
+  const ids = Array.from({ length: 200 }, (_, i) => String(i));
+  const roster = ids.map(agent);
+  const calls = ['Read', 'Build'].map((label) => ({
+    id: label,
+    actorId: '99',
+    kind: 'tool',
+    label,
+    status: 'running',
+  }));
+  const pages = streets(
+    [...roster.slice(0, 99), { ...agent('99'), requests: 1, active: calls }, ...roster.slice(100)],
+    assignSlots('project', ids, new Map()),
+  );
+  expect(pages).toHaveLength(50);
+  expect(pages.every((rows) => new Set(rows.map((r) => r.place)).size === 4)).toBe(true);
+  expect(pages.flat().find((r) => r.actor.id === '99')).toMatchObject({ requests: 1, active: calls });
+});

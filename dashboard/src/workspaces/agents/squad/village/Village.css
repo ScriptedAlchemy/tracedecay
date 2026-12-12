@@ -1,0 +1,217 @@
+.td-town {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  container: town / inline-size;
+  background: #344f45;
+  color: #fff5d4;
+  height: clamp(390px, 74cqi, 730px);
+  border-radius: inherit;
+  font:
+    500 13px/1.4 system-ui,
+    sans-serif;
+}
+.td-town canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: pan-y;
+  cursor: grab;
+}
+.td-town canvas:active {
+  cursor: grabbing;
+}
+.td-town:after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    linear-gradient(#20292f63, transparent 20%, transparent 79%, #142b3580),
+    radial-gradient(ellipse at 28% 9%, #ffe28e26, transparent 53%);
+  box-shadow: inset 0 0 50px #451c292e;
+}
+.td-town [hidden],
+.td-town[data-ready='false'] .td-town-label {
+  display: none !important;
+}
+.td-town-title,
+.td-town-tools,
+.td-town-camera,
+.td-town-caption,
+.td-town-pages,
+.td-town-hint,
+.td-town-loading {
+  position: absolute;
+  z-index: 2;
+}
+.td-town-title {
+  left: 19px;
+  top: 14px;
+  display: grid;
+  gap: 4px;
+  text-shadow:
+    0 1px 5px #222a2f,
+    0 2px 15px #222a2fab;
+  pointer-events: none;
+}
+.td-town-title strong {
+  font:
+    700 clamp(22px, 4cqi, 36px)/1.1 Georgia,
+    serif;
+  letter-spacing: -0.038em;
+}
+.td-town-title span {
+  font:
+    700 10px/1.2 system-ui,
+    sans-serif;
+  text-transform: uppercase;
+  letter-spacing: 0.19em;
+}
+.td-town-tools,
+.td-town-camera,
+.td-town-pages {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  right: 15px;
+  top: 15px;
+}
+.td-town-camera {
+  top: auto;
+  bottom: 15px;
+}
+.td-town button,
+.td-town-caption,
+.td-town-pages {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  color: #fff5da;
+  background: #2d2423ec;
+  border: 1px solid #ffd78d99;
+  box-shadow:
+    0 2px 4px #26192036,
+    0 0 0 2px #361f1c9c;
+  border-radius: 9px;
+  min-height: 34px;
+  min-width: 34px;
+  padding: 0 7px;
+  cursor: pointer;
+}
+.td-town button:hover,
+.td-town button[aria-pressed='true'] {
+  color: #351e18;
+  background: #fff0c5;
+  border-color: #e89d52;
+}
+.td-town button:focus-visible {
+  outline: 3px solid #ffb136;
+  outline-offset: 3px;
+}
+.td-town .td-town-label {
+  position: absolute;
+  transform: translateX(-50%);
+  max-width: min(18%, 146px);
+  padding: 4px 10px;
+  min-height: 24px;
+  min-width: 0;
+  border-radius: 14px;
+  font:
+    600 13px/1.1 Georgia,
+    serif;
+  z-index: 1;
+}
+.td-town-label:before {
+  content: '';
+  position: absolute;
+  inset: -6px 0;
+}
+.td-town-label span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.td-town-label b,
+.td-town-label i {
+  font:
+    700 11px/16px system-ui,
+    sans-serif;
+  border-radius: 50%;
+  min-width: 16px;
+  background: #7cd3b9;
+  color: #1d292d;
+}
+.td-town-label i {
+  background: #ffb440;
+}
+.td-town .td-town-caption {
+  bottom: 15px;
+  left: 15px;
+  display: grid;
+  justify-content: start;
+  gap: 0;
+  max-width: calc(100% - 162px);
+  padding: 8px 12px;
+  cursor: default;
+}
+.td-town-caption strong,
+.td-town-caption span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.td-town-caption span {
+  font-size: 12px;
+}
+.td-town-pages {
+  top: auto;
+  bottom: 15px;
+  left: 15px;
+  right: auto;
+  padding: 0;
+  gap: 5px;
+}
+.td-town-pages button {
+  font-size: 22px;
+  background: transparent;
+  box-shadow: none;
+  border: none;
+}
+.td-town-pages button:disabled {
+  opacity: 0.55;
+}
+.td-town-hint {
+  bottom: 22px;
+  left: 18px;
+  text-shadow:
+    0 1px 4px #20192b,
+    0 1px 8px #20192b;
+  pointer-events: none;
+}
+.td-town-loading {
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+}
+@container town (width<500px) {
+  .td-town .td-town-caption {
+    bottom: 61px;
+    max-width: calc(100% - 30px);
+  }
+  .td-town .td-town-label {
+    font-size: 11px;
+    padding: 3px 5px;
+    gap: 2px;
+    min-height: 20px;
+  }
+  .td-town-title {
+    left: 13px;
+    top: 11px;
+  }
+  .td-town-tools {
+    right: 12px;
+    top: 12px;
+  }
+}

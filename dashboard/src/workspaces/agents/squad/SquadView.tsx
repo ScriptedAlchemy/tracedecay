@@ -1,20 +1,18 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, RefObject } from 'react';
-import { assignSlots, SECTORS, slotPosition, squadHash } from './layout.ts';
+import { assignSlots, SECTORS, slotPosition } from './layout.ts';
 import type { Actor, AttentionRequest, Operation, Squad, SquadViewProps } from './model.ts';
 import './SquadView.css';
+import { Village } from './village/Village.tsx';
+import { streets, type Resident } from './village/residents.ts';
 
 const EMPTY_SLOTS: ReadonlyMap<string, number> = new Map();
 const ROSTER_PAGE_SIZE = 8;
 
 type Point = { readonly x: number; readonly y: number };
-type AgentOnBoard = {
-  readonly actor: Actor;
+type AgentOnBoard = Resident & {
   readonly position: ReturnType<typeof slotPosition>;
   readonly operations: readonly Operation[];
-  readonly active: readonly Operation[];
-  readonly requests: number;
-  readonly appearance: number;
 };
 
 function groupByActor<T>(items: readonly T[], actorId: (item: T) => string | null) {
@@ -71,12 +69,25 @@ function Observation({ label, count, coverage }: {
   );
 }
 
-function Portrait({ appearance }: { appearance: number }) {
+function Portrait({ place }: { place: number }) {
+  const coat = ['#ee863b', '#a7c75c', '#ffd9ce', '#82619a'][place];
   return (
-    <span className="td-squad-portrait" data-palette={appearance % 5} data-silhouette={Math.floor(appearance / 5) % 4} aria-hidden="true">
-      <span className="td-squad-portrait-body" />
-      <span className="td-squad-portrait-helmet"><span /></span>
-    </span>
+    <svg className="td-squad-portrait" viewBox="0 0 40 40" fill={coat} aria-hidden="true">
+      {place === 0 && <path d="M4 21 5 5 18 13h4L35 5l1 16Z" />}
+      {place === 1 && <path d="M20 15Q7 13 8 3q11 0 12 10Q21 3 32 2q1 10-12 13Z" />}
+      {place === 2 && <path d="M11 19Q2 1 10 1q5 0 8 16h5Q24 1 30 1q7 0-1 18Z" />}
+      <ellipse cx="20" cy="24" rx="16" ry="13" />
+      {place === 0 && <path fill="#fff0ca" d="M4 24q10-2 16 6 6-8 16-6c0 16-32 16-32 0" />}
+      {place === 1 && <ellipse cx="20" cy="25" rx="13" ry="10" fill="#fff0ca" />}
+      {place === 3 && <>
+        <path fill="#534c89" d="M1 19 8 15 18 1l14 13 7 4Z" />
+        <path fill="#ffc14b" d="m17 12 3-3 3 3-3 3Z" />
+        <circle fill="#ffe4a9" cx="13" cy="25" r="6" />
+        <circle fill="#ffe4a9" cx="27" cy="25" r="6" />
+      </>}
+      <g fill="#382232"><circle cx="13" cy="24" r="2.6" /><circle cx="27" cy="24" r="2.6" /></g>
+      <path stroke="#382232" strokeWidth="1.6" d="M17 28q3 4 6 0" fill="none" />
+    </svg>
   );
 }
 
@@ -117,7 +128,7 @@ function AgentMarker({ agent, selected, onSelect }: {
         title={actor.name}
         onClick={() => onSelect(actor.id)}
       >
-        <span className="td-squad-pedestal"><Portrait appearance={agent.appearance} /></span>
+        <span className="td-squad-pedestal"><Portrait place={agent.place} /></span>
         <span className="td-squad-call-sign">{actor.name}</span>
       </button>
       {active.length > 0 && (
@@ -286,7 +297,7 @@ function Roster({ agents, selectedId, onSelect, coverage }: {
               aria-pressed={agent.actor.id === selectedId}
               onClick={() => onSelect(agent.actor.id)}
             >
-              <Portrait appearance={agent.appearance} />
+              <Portrait place={agent.place} />
               <span><strong>{agent.actor.name}</strong><small>{agent.actor.provider}</small></span>
               <span className="td-squad-roster-status">{statusText(agent.actor.status)}</span>
             </button>
@@ -306,11 +317,11 @@ function SelectedAgent({ agent, parent, children, coverage, onSelect, locate }: 
   onSelect: SquadViewProps['onSelect'];
   locate: (() => void) | undefined;
 }) {
-  const { actor, appearance, operations } = agent;
+  const { actor, place, operations } = agent;
   return (
     <section className="td-squad-card td-squad-inspector" aria-label="Selected agent">
       <header>
-        <Portrait appearance={appearance} />
+        <Portrait place={place} />
         <div><h3>{actor.name}</h3><p>{actor.provider} · {statusText(actor.status)}</p></div>
         {locate && <button type="button" className="td-squad-control" onClick={locate}>Locate on map</button>}
       </header>
@@ -351,6 +362,10 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, slots, returnT
     if (returnToRequest) (returnButton.current ?? attentionHeading.current)?.focus();
   }, [returnToRequest]);
   const [drilldown, setDrilldown] = useState<{ sector: number; page: number } | null>(null);
+  const [mode, setMode] = useState<'village' | 'map' | 'fallback'>(() =>
+    typeof WebGL2RenderingContext === 'function' && typeof IntersectionObserver === 'function'
+      && typeof ResizeObserver === 'function' ? 'village' : 'fallback',
+  );
   const { coverage } = model;
   const requestsBlocked = coverage.stale || coverage.requests === 'unavailable';
 
@@ -358,10 +373,10 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, slots, returnT
     setDrilldown(position);
     mapHeading.current?.focus();
   }
-  const { agents, byId, childrenByParent, unattributed } = useMemo(() => {
+  const { agents, neighborhoods, byId, childrenByParent, unattributed } = useMemo(() => {
     const operations = groupByActor(model.operations, (operation) => operation.actorId);
     const requests = groupByActor(model.requests, (request) => request.implicated?.actorId ?? null);
-    const agents = model.actors.map((actor): AgentOnBoard => {
+    const neighborhoods = streets(model.actors.map((actor) => {
       const observed = operations.get(actor.id) ?? [];
       return {
         actor,
@@ -369,18 +384,20 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, slots, returnT
         operations: observed,
         active: observed.filter((operation) => isActive(operation.status)),
         requests: requests.get(actor.id)?.length ?? 0,
-        appearance: squadHash(actor.id),
       };
-    });
-    const byId = new Map(agents.map((agent) => [agent.actor.id, agent]));
+    }), slots);
+    const byId = new Map(neighborhoods.flat().map((agent) => [agent.actor.id, agent]));
+    const agents = model.actors.map((actor) => byId.get(actor.id)!);
     return {
       agents,
+      neighborhoods,
       byId,
       childrenByParent: groupByActor(model.actors.filter((actor) => actor.link === 'linked'), (actor) => actor.parentId),
       unattributed: model.operations.filter((operation) => operation.actorId === null || !byId.has(operation.actorId)),
     };
   }, [model, slots]);
 
+  const showVillage = mode === 'village' && neighborhoods.length > 0;
   const folded = agents.some(({ position }) => position.page > 0);
   const sectors = SECTORS.map((sector, index) => ({
     ...sector,
@@ -398,6 +415,20 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, slots, returnT
     <section className="td-squad" aria-labelledby={headingId}>
       <header className="td-squad-header">
         <h2 id={headingId}>Squad</h2>
+        {agents.length > 0 && mode !== 'fallback' && (
+          <div role="group" aria-label="Squad display" className="td-squad-display">
+            {(['village', 'map'] as const).map((next) => (
+              <button
+                type="button" key={next}
+                className="td-squad-control"
+                aria-pressed={mode === next}
+                onClick={() => setMode(next)}
+              >
+                {next === 'village' ? 'Village' : 'Map'}
+              </button>
+            ))}
+          </div>
+        )}
         <dl className="td-squad-observations" aria-label="Squad observations">
           <Observation label="Agents" count={agents.length} coverage={coverage.actors} />
           <Observation label="Active operations" count={model.operations.filter(({ status }) => isActive(status)).length} coverage={coverage.operations} />
@@ -413,61 +444,73 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, slots, returnT
       <div className="td-squad-panels">
         <div className="td-squad-main">
           <section className="td-squad-board" aria-label="Squad map">
-            <div className="td-squad-board-bar">
-              <h3 ref={mapHeading} tabIndex={-1}>{opened ? opened.name : 'Deployment map'}</h3>
-              {opened && (
-                <>
-                  <Paging
-                    index={pageIndex}
-                    count={pages.length}
-                    label="Sector pages"
-                    onChange={(index) => setDrilldown({ sector: drilldown!.sector, page: pages[index]! })}
-                  />
-                  <button type="button" className="td-squad-control" onClick={() => showSector(null)}>All sectors</button>
-                </>
-              )}
-            </div>
-            <div className="td-squad-field">
-              <div className="td-squad-terrain" aria-hidden="true" />
-              {agents.length === 0 && (
-                <p className="td-squad-empty-map">
-                  {coverage.actors === 'unavailable' ? 'Agent observations unavailable' : 'No agents observed'}
-                </p>
-              )}
-              {folded && sectors.map((sector, index) => {
-                if (sector === opened || sector.agents.length === 0) return null;
-                const attention = sector.agents.reduce((count, agent) => count + agent.requests, 0);
-                const active = sector.agents.filter((agent) => isActive(agent.actor.status) || agent.active.length > 0).length;
-                const exceptions = sector.agents.filter(({ actor }) => actor.status === 'failed' || hasDelegationIssue(actor)).length;
-                const count = `${sector.agents.length} agents`;
-                const details = [
-                  active && `${active} active`,
-                  attention && `${attention} ${attention === 1 ? 'request' : 'requests'}`,
-                  exceptions && `${exceptions} unresolved or failed`,
-                ].filter(Boolean).join(' · ');
-                return (
-                  <button
-                    type="button"
-                    key={sector.name}
-                    className="td-squad-sector"
-                    aria-label={`${sector.name}, ${count}${details ? `, ${details}` : ''}`}
-                    data-selected={sector.agents.some(({ actor }) => actor.id === selectedId)}
-                    data-tone={attention ? 'attention' : exceptions ? 'failure' : active ? 'active' : 'quiet'}
-                    style={positionStyle(sector)}
-                    onClick={() => showSector({ sector: index, page: 0 })}
-                  >
-                    <strong>{sector.name}</strong>
-                    <span>{count}</span>
-                    {details && <small>{details}</small>}
-                  </button>
-                );
-              })}
-              {visible.map(({ actor, position }) => {
-                const from = actor.link === 'linked' && actor.parentId ? visibleById.get(actor.parentId) : undefined;
-                return from && <DelegationLine key={actor.id} from={from.position} to={position} />;
-              })}
-              {visible.map((agent) => <AgentMarker key={agent.actor.id} agent={agent} selected={agent.actor.id === selectedId} onSelect={onSelect} />)}
-            </div>
+            {showVillage ? (
+              <Village
+                streets={neighborhoods}
+                selectedId={selectedId}
+                onSelect={onSelect}
+                onUnavailable={() => setMode('fallback')}
+                stale={coverage.stale}
+              />
+            ) : (
+              <>
+                <div className="td-squad-board-bar">
+                  <h3 ref={mapHeading} tabIndex={-1}>{opened ? opened.name : 'Deployment map'}</h3>
+                  {opened && (
+                    <>
+                      <Paging
+                        index={pageIndex}
+                        count={pages.length}
+                        label="Sector pages"
+                        onChange={(index) => setDrilldown({ sector: drilldown!.sector, page: pages[index]! })}
+                      />
+                      <button type="button" className="td-squad-control" onClick={() => showSector(null)}>All sectors</button>
+                    </>
+                  )}
+                </div>
+                <div className="td-squad-field">
+                  <div className="td-squad-terrain" aria-hidden="true" />
+                  {agents.length === 0 && (
+                    <p className="td-squad-empty-map">
+                      {coverage.actors === 'unavailable' ? 'Agent observations unavailable' : 'No agents observed'}
+                    </p>
+                  )}
+                  {folded && sectors.map((sector, index) => {
+                    if (sector === opened || sector.agents.length === 0) return null;
+                    const attention = sector.agents.reduce((count, agent) => count + agent.requests, 0);
+                    const active = sector.agents.filter((agent) => isActive(agent.actor.status) || agent.active.length > 0).length;
+                    const exceptions = sector.agents.filter(({ actor }) => actor.status === 'failed' || hasDelegationIssue(actor)).length;
+                    const count = `${sector.agents.length} agents`;
+                    const details = [
+                      active && `${active} active`,
+                      attention && `${attention} ${attention === 1 ? 'request' : 'requests'}`,
+                      exceptions && `${exceptions} unresolved or failed`,
+                    ].filter(Boolean).join(' · ');
+                    return (
+                      <button
+                        type="button"
+                        key={sector.name}
+                        className="td-squad-sector"
+                        aria-label={`${sector.name}, ${count}${details ? `, ${details}` : ''}`}
+                        data-selected={sector.agents.some(({ actor }) => actor.id === selectedId)}
+                        data-tone={attention ? 'attention' : exceptions ? 'failure' : active ? 'active' : 'quiet'}
+                        style={positionStyle(sector)}
+                        onClick={() => showSector({ sector: index, page: 0 })}
+                      >
+                        <strong>{sector.name}</strong>
+                        <span>{count}</span>
+                        {details && <small>{details}</small>}
+                      </button>
+                    );
+                  })}
+                  {visible.map(({ actor, position }) => {
+                    const from = actor.link === 'linked' && actor.parentId ? visibleById.get(actor.parentId) : undefined;
+                    return from && <DelegationLine key={actor.id} from={from.position} to={position} />;
+                  })}
+                  {visible.map((agent) => <AgentMarker key={agent.actor.id} agent={agent} selected={agent.actor.id === selectedId} onSelect={onSelect} />)}
+                </div>
+              </>
+            )}
           </section>
           {selected ? (
             <SelectedAgent
@@ -477,7 +520,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, slots, returnT
               children={childrenByParent.get(selected.actor.id) ?? []}
               coverage={coverage.operations}
               onSelect={onSelect}
-              locate={folded && !visibleById.has(selected.actor.id) ? () => showSector(selected.position) : undefined}
+              locate={!showVillage && folded && !visibleById.has(selected.actor.id) ? () => showSector(selected.position) : undefined}
             />
           ) : selectedId !== null && (
             <section className="td-squad-card" aria-label="Selected agent">
