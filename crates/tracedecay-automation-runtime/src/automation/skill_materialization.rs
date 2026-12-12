@@ -1372,13 +1372,6 @@ fn managed_slugs_in_scope(scope: &MaterializationScope) -> Result<Vec<(String, S
 
 // Scope detection + profile-driven reconcile
 
-/// Loads the active managed skills for materialization. Only `Active` skills
-/// that target Claude are materialized to Claude scopes, Codex to Codex, the
-/// same target filtering the overlay/prompt-index export applies.
-fn load_active_managed_skills(profile_root: &Path) -> Result<Vec<ManagedSkill>> {
-    crate::automation::skill_targets::load_active_managed_skills(profile_root)
-}
-
 fn skills_for_host(skills: &[ManagedSkill], host: MaterializationHost) -> Vec<ManagedSkill> {
     let target = match host {
         MaterializationHost::Claude => crate::automation::skill_targets::SkillInstallTarget::Claude,
@@ -1459,7 +1452,9 @@ pub fn reconcile_detected_scopes(
     }
     let mut results = Vec::new();
     let mut errors = Vec::new();
-    let skills = match load_active_managed_skills(profile_root) {
+    let skills = match crate::automation::managed_skills::load_active_managed_skills_snapshot(
+        profile_root,
+    ) {
         Ok(skills) => skills,
         Err(err) => {
             errors.push(format!("load active managed skills: {err}"));

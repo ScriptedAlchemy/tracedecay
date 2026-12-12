@@ -8,8 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::config_error;
 use super::host_io::HostIo;
 use crate::automation::managed_skills::{
-    ManagedSkill, ManagedSkillExt, load_active_managed_skills_snapshot,
-    validate_managed_support_files,
+    ManagedSkill, ManagedSkillExt, validate_managed_support_files,
 };
 use tracedecay_domain::errors::{Result, TraceDecayError};
 
@@ -265,18 +264,16 @@ pub fn remove_prompt_skill_index_for_target(
     Ok(())
 }
 
-pub fn load_active_managed_skills(profile_root: &Path) -> Result<Vec<ManagedSkill>> {
-    load_active_managed_skills_snapshot(profile_root)
-}
-
 pub fn load_active_managed_skills_for_target(
     profile_root: &Path,
     target: SkillInstallTarget,
 ) -> Result<Vec<ManagedSkill>> {
-    Ok(load_active_managed_skills(profile_root)?
-        .into_iter()
-        .filter(|skill| skill.metadata.targets.contains(&target))
-        .collect())
+    Ok(
+        crate::automation::managed_skills::load_active_managed_skills_snapshot(profile_root)?
+            .into_iter()
+            .filter(|skill| skill.metadata.targets.contains(&target))
+            .collect(),
+    )
 }
 
 /// Managed-skill ids a host's prompt index still advertises that the profile's
@@ -717,5 +714,85 @@ mod overlay_residue_tests {
             "live"
         );
         assert!(!renamed.exists());
+    }
+}
+
+#[cfg(test)]
+mod target_filter_tests {
+    use super::*;
+    use crate::automation::managed_skills::{
+        ManagedSkillDraft, ManagedSkillProvenance, ManagedSkillSource, create_managed_skill,
+        set_managed_skill_state,
+    };
+
+    fn draft(id: &str, targets: Vec<SkillInstallTarget>) -> ManagedSkillDraft {
+        ManagedSkillDraft {
+            id: id.to_owned(),
+            title: id.to_owned(),
+            summary: format!("{id} summary"),
+            routing_description: format!("Use {id} when its workflow repeats."),
+            category: "testing".to_owned(),
+            targets,
+            body_markdown: format!("# {id}\n"),
+            support_files: Vec::new(),
+            provenance: ManagedSkillProvenance {
+                source: ManagedSkillSource::User,
+                actor: "target-filter-test".to_owned(),
+                run_id: None,
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn snapshot_and_target_filters_keep_state_and_host_boundaries() {
+        let temp = tempfile::tempdir().unwrap();
+        let profile = temp.path().to_path_buf();
+        create_managed_skill(
+            &profile,
+            draft("claude-only", vec![SkillInstallTarget::Claude]),
+        )
+        .await
+        .unwrap();
+        create_managed_skill(
+            &profile,
+            draft("codex-only", vec![SkillInstallTarget::Codex]),
+        )
+        .await
+        .unwrap();
+        let archived = create_managed_skill(
+            &profile,
+            draft("archived-claude", vec![SkillInstallTarget::Claude]),
+        )
+        .await
+        .unwrap();
+        set_managed_skill_state(
+            &profile,
+            &archived.metadata.id,
+            crate::automation::managed_skills::ManagedSkillState::Archived,
+        )
+        .await
+        .unwrap();
+
+        let active =
+            crate::automation::managed_skills::load_active_managed_skills_snapshot(&profile)
+                .unwrap()
+                .into_iter()
+                .map(|skill| skill.metadata.id)
+                .collect::<Vec<_>>();
+        assert_eq!(active, vec!["claude-only", "codex-only"]);
+
+        let claude = load_active_managed_skills_for_target(&profile, SkillInstallTarget::Claude)
+            .unwrap()
+            .into_iter()
+            .map(|skill| skill.metadata.id)
+            .collect::<Vec<_>>();
+        assert_eq!(claude, vec!["claude-only"]);
+
+        let codex = load_active_managed_skills_for_target(&profile, SkillInstallTarget::Codex)
+            .unwrap()
+            .into_iter()
+            .map(|skill| skill.metadata.id)
+            .collect::<Vec<_>>();
+        assert_eq!(codex, vec!["codex-only"]);
     }
 }

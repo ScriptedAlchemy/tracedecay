@@ -319,7 +319,7 @@ async fn materialization_writes_its_manifest_through_the_given_bundle() {
     let profile_root = profile_with_skill(temp.path(), "code-slop-cleanup").await;
     let _serial = serial();
     let skills =
-        tracedecay_automation_runtime::automation::skill_targets::load_active_managed_skills(
+        tracedecay_automation_runtime::automation::managed_skills::load_active_managed_skills_snapshot(
             &profile_root,
         )
         .unwrap();

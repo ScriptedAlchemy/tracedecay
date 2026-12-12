@@ -607,9 +607,7 @@ pub async fn list_managed_skills(profile_root: &Path) -> Result<Vec<ManagedSkill
     list_managed_skills_unlocked(profile_root)
 }
 
-pub(crate) fn load_active_managed_skills_snapshot(
-    profile_root: &Path,
-) -> Result<Vec<ManagedSkill>> {
+pub fn load_active_managed_skills_snapshot(profile_root: &Path) -> Result<Vec<ManagedSkill>> {
     let _lock = lock_skill_store(profile_root)?;
     Ok(list_managed_skills_unlocked(profile_root)?
         .into_iter()
@@ -1267,7 +1265,8 @@ mod transaction_tests {
         let thread_profile = profile.clone();
         let exporter = std::thread::spawn(move || {
             thread_barrier.wait();
-            crate::automation::skill_targets::load_active_managed_skills(&thread_profile).unwrap()
+            crate::automation::managed_skills::load_active_managed_skills_snapshot(&thread_profile)
+                .unwrap()
         });
         barrier.wait();
         drop(lock);
