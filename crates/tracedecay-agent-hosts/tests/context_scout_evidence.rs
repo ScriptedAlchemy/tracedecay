@@ -3,14 +3,15 @@ use std::collections::BTreeSet;
 use tracedecay_agent_hosts::agents::context_scout::address_registry::context_scout_candidates_from_publication;
 use tracedecay_agent_hosts::agents::context_scout::{
     ContextScoutControlV1, ContextScoutDecisionV1, ContextScoutEvidenceEnvelopeExt,
-    ContextScoutLimitsV1, ContextScoutRuntimeModeV1, ContextScoutSelectionInputV1,
-    ContextScoutServiceStateV1, ContextScoutSuppressionV1, select_deterministic_context_scout,
+    ContextScoutLimitsExt, ContextScoutRuntimeModeV1, ContextScoutSelectionInputV1,
+    ContextScoutServiceStateV1, select_deterministic_context_scout,
 };
 use tracedecay_contracts::context_scout::{
     ContextScoutAddressV1, ContextScoutCandidateV1, ContextScoutCategoryV1,
     ContextScoutDeliveryWindowV1, ContextScoutEvidenceAvailabilityV1,
     ContextScoutEvidenceEnvelopeV1, ContextScoutEvidenceSourceKindV1,
-    ContextScoutEvidenceSourceReceiptV1, ContextScoutRedactionReceiptV1,
+    ContextScoutEvidenceSourceReceiptV1, ContextScoutLimitsV1, ContextScoutRedactionReceiptV1,
+    ContextScoutSuppressionV1,
 };
 use tracedecay_contracts::feedback::{FeedbackPublicationV1, FeedbackRuntimeStateV1};
 use tracedecay_contracts::{

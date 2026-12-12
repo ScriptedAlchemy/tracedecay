@@ -5,7 +5,7 @@ use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tracedecay_agent_hosts::agents::context_scout::{
-    ContextScoutDecisionV1, ContextScoutEvidenceEnvelopeExt, ContextScoutLimitsV1,
+    ContextScoutDecisionV1, ContextScoutEvidenceEnvelopeExt, ContextScoutLimitsExt,
     ContextScoutSelectionInputV1, select_deterministic_context_scout,
 };
 use tracedecay_agent_hosts::agents::host_bundle::{
@@ -14,7 +14,7 @@ use tracedecay_agent_hosts::agents::host_bundle::{
 use tracedecay_contracts::context_scout::{
     ContextScoutAddressV1, ContextScoutCandidateV1, ContextScoutCategoryV1,
     ContextScoutDeliveryWindowV1, ContextScoutEvidenceEnvelopeV1, ContextScoutEvidenceSourceKindV1,
-    ContextScoutEvidenceSourceReceiptV1, ContextScoutRedactionReceiptV1,
+    ContextScoutEvidenceSourceReceiptV1, ContextScoutLimitsV1, ContextScoutRedactionReceiptV1,
 };
 use tracedecay_contracts::{
     AuthorityReceipt, CoverageCompleteness, CoverageDomainState, DisclosureClass, EvidenceCoverage,

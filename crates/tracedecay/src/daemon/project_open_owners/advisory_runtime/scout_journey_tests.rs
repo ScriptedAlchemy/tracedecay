@@ -1351,8 +1351,7 @@ async fn intent_pass_enqueues_one_session_suggestion_claimed_at_stop_and_settled
     assert_eq!(
         fixture.pass(&next_boundary, sessions, project_key).await,
         ContextScoutIntentPassOutcomeV1::Suppressed {
-            reason:
-                tracedecay_agent_hosts::agents::context_scout::ContextScoutSuppressionV1::Duplicate,
+            reason: tracedecay_contracts::context_scout::ContextScoutSuppressionV1::Duplicate,
         }
     );
     let withheld = sessions

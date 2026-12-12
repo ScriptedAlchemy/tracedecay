@@ -19,9 +19,9 @@ use tracedecay_contracts::context_scout::{
     ContextScoutCategoryV1, ContextScoutDeliveryOutcomeV1, ContextScoutDeliveryReceiptV1,
     ContextScoutDeliveryWindowV1, ContextScoutDurableClaimV1, ContextScoutDurableQueueEntryV1,
     ContextScoutEvidenceAvailabilityV1, ContextScoutFeedbackKindV1, ContextScoutFeedbackV1,
-    ContextScoutLeaseV1, ContextScoutModelBackendV1, ContextScoutModelOutcomeV1,
-    ContextScoutModelReceiptV1, ContextScoutRouteV1, ContextScoutSuggestionEnvelopeV1,
-    ContextScoutWorkV1,
+    ContextScoutLeaseV1, ContextScoutLimitsV1, ContextScoutModelBackendV1,
+    ContextScoutModelOutcomeV1, ContextScoutModelReceiptV1, ContextScoutRouteV1,
+    ContextScoutSuggestionEnvelopeV1, ContextScoutSuppressionV1, ContextScoutWorkV1,
 };
 use tracedecay_contracts::{IdempotencyKey, ResolvedScope};
 use tracedecay_domain::{ActorId, ManifestDigest, RetrievalAnchorId, UtcMicros};
@@ -114,19 +114,14 @@ impl ContextScoutCandidateExt for ContextScoutCandidateV1 {
     }
 }
 
-/// Bounded limits supplied from typed configuration. There is no source-code
-/// default model/provider or delivery timing policy.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ContextScoutLimitsV1 {
-    pub max_candidates: usize,
-    pub max_evidence: usize,
-    pub max_text_bytes: usize,
-    pub max_model_input_tokens: usize,
-    pub max_model_output_tokens: usize,
+/// Agent-host policy for the canonical Context Scout wire limits.
+pub trait ContextScoutLimitsExt {
+    fn bounded_defaults() -> Self;
+    fn validate_bounds(self) -> Result<(), ContextScoutErrorV1>;
 }
 
-impl ContextScoutLimitsV1 {
-    pub const fn bounded_defaults() -> Self {
+impl ContextScoutLimitsExt for ContextScoutLimitsV1 {
+    fn bounded_defaults() -> Self {
         Self {
             max_candidates: MAX_SCOUT_CANDIDATES,
             max_evidence: MAX_SCOUT_EVIDENCE,
@@ -136,7 +131,7 @@ impl ContextScoutLimitsV1 {
         }
     }
 
-    fn validate(self) -> Result<(), ContextScoutErrorV1> {
+    fn validate_bounds(self) -> Result<(), ContextScoutErrorV1> {
         if self.max_candidates == 0
             || self.max_candidates > MAX_SCOUT_CANDIDATES
             || self.max_evidence == 0
@@ -202,25 +197,6 @@ pub const fn select_context_scout_delivery_window(
         }
         ContextScoutTriggerV1::ExplicitRequest => ContextScoutDeliveryWindowV1::OnRequest,
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ContextScoutSuppressionV1 {
-    Disabled,
-    Paused,
-    DirtyOverlay,
-    QuietOrUnreceptive,
-    NoEligibleCandidate,
-    Expired,
-    Duplicate,
-    Cancelled,
-    ModelOutputInvalid,
-    EvidencePartial,
-    EvidenceStale,
-    EvidenceUnavailable,
-    /// A suggestion for the same session is already pending delivery.
-    PendingSibling,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -372,7 +348,7 @@ pub fn select_deterministic_context_scout(
     input: &ContextScoutSelectionInputV1,
     limits: ContextScoutLimitsV1,
 ) -> Result<ContextScoutDecisionV1, ContextScoutErrorV1> {
-    limits.validate()?;
+    limits.validate_bounds()?;
     input.address.validate()?;
     if input.input_watermark == [0; 32]
         || input.configuration_revision == [0; 32]
@@ -556,7 +532,7 @@ impl ContextScoutModelExecutionV1 {
         cancellation: CancellationToken,
         limits: ContextScoutLimitsV1,
     ) -> Result<Self, ContextScoutErrorV1> {
-        limits.validate()?;
+        limits.validate_bounds()?;
         Ok(Self {
             deadline,
             cancellation,
@@ -1399,7 +1375,7 @@ impl ContextScoutControlV1 {
         {
             return Err(ContextScoutErrorV1::InvalidLimits);
         }
-        self.limits.validate()
+        self.limits.validate_bounds()
     }
 }
 
@@ -2338,6 +2314,89 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(selection.route, ContextScoutRouteV1::DeterministicFallback);
+    }
+
+    #[test]
+    fn canonical_suppression_keeps_all_wire_denial_outcomes() {
+        let cases = [
+            (ContextScoutSuppressionV1::Disabled, r#""disabled""#),
+            (ContextScoutSuppressionV1::Paused, r#""paused""#),
+            (
+                ContextScoutSuppressionV1::DirtyOverlay,
+                r#""dirty_overlay""#,
+            ),
+            (
+                ContextScoutSuppressionV1::QuietOrUnreceptive,
+                r#""quiet_or_unreceptive""#,
+            ),
+            (
+                ContextScoutSuppressionV1::NoEligibleCandidate,
+                r#""no_eligible_candidate""#,
+            ),
+            (ContextScoutSuppressionV1::Expired, r#""expired""#),
+            (ContextScoutSuppressionV1::Duplicate, r#""duplicate""#),
+            (ContextScoutSuppressionV1::Cancelled, r#""cancelled""#),
+            (
+                ContextScoutSuppressionV1::ModelOutputInvalid,
+                r#""model_output_invalid""#,
+            ),
+            (
+                ContextScoutSuppressionV1::EvidencePartial,
+                r#""evidence_partial""#,
+            ),
+            (
+                ContextScoutSuppressionV1::EvidenceStale,
+                r#""evidence_stale""#,
+            ),
+            (
+                ContextScoutSuppressionV1::EvidenceUnavailable,
+                r#""evidence_unavailable""#,
+            ),
+            (
+                ContextScoutSuppressionV1::PendingSibling,
+                r#""pending_sibling""#,
+            ),
+        ];
+        for (reason, wire) in cases {
+            assert_eq!(serde_json::to_string(reason).unwrap(), wire);
+            assert_eq!(
+                serde_json::from_str::<ContextScoutSuppressionV1>(wire).unwrap(),
+                reason
+            );
+        }
+        assert!(serde_json::from_str::<ContextScoutSuppressionV1>(r#""unknown_outcome""#).is_err());
+    }
+
+    #[test]
+    fn canonical_limits_reject_unknown_fields_while_retaining_bounds() {
+        let defaults = ContextScoutLimitsV1::bounded_defaults();
+        let encoded = serde_json::to_value(defaults).unwrap();
+        assert_eq!(
+            encoded,
+            serde_json::json!({
+                "max_candidates": 32,
+                "max_evidence": 16,
+                "max_text_bytes": 4096,
+                "max_model_input_tokens": 2048,
+                "max_model_output_tokens": 256,
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<ContextScoutLimitsV1>(encoded.clone()).unwrap(),
+            defaults
+        );
+
+        let mut unknown = encoded.clone();
+        unknown["unexpected_policy_field"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<ContextScoutLimitsV1>(unknown).is_err());
+
+        let mut too_wide = encoded;
+        too_wide["max_candidates"] = serde_json::json!(MAX_SCOUT_CANDIDATES + 1);
+        let limits = serde_json::from_value::<ContextScoutLimitsV1>(too_wide).unwrap();
+        assert_eq!(
+            limits.validate_bounds(),
+            Err(ContextScoutErrorV1::InvalidLimits)
+        );
     }
 
     #[tokio::test]

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use tracedecay_contracts::context_scout::{
     ContextScoutAddressV1, ContextScoutCandidateV1, ContextScoutCategoryV1,
     ContextScoutEvidenceEnvelopeV1, ContextScoutEvidenceSourceKindV1,
-    ContextScoutEvidenceSourceReceiptV1, ContextScoutModelBackendV1,
+    ContextScoutEvidenceSourceReceiptV1, ContextScoutLimitsV1, ContextScoutModelBackendV1,
     ContextScoutRedactionReceiptV1,
 };
 use tracedecay_contracts::feedback::{FeedbackPublicationReadPort, FeedbackPublicationV1};
@@ -37,8 +37,8 @@ use tracedecay_hooks::{HookEventEnvelopeV2, HookScopeBindingV1};
 
 use super::{
     ContextScoutControlV1, ContextScoutDeliverySelectionInputV1, ContextScoutEvidenceEnvelopeExt,
-    ContextScoutIntentControlV1, ContextScoutLimitsV1, ContextScoutRuntimeModeV1,
-    ContextScoutSelectionInputV1, ContextScoutServiceStateV1, select_context_scout_delivery_window,
+    ContextScoutIntentControlV1, ContextScoutRuntimeModeV1, ContextScoutSelectionInputV1,
+    ContextScoutServiceStateV1, select_context_scout_delivery_window,
 };
 use tracedecay_runtime_core::db::Database;
 use tracedecay_runtime_core::db::engine::params;
