@@ -88,6 +88,12 @@ node plugin/t3/standalone.mjs "$CHECKOUT" src/lib.rs target --history "$HISTORY"
 node plugin/t3/standalone.mjs "$CHECKOUT" src/lib.rs target --history "$HISTORY"
 ```
 
-With the same history file, registered Git worktrees share decisions under the main checkout’s canonical path. A citation keeps the identity of the checkout that supplied it. Removing a linked worktree leaves the decision available from the main checkout. If a linked checkout already has an independent decision history from an earlier development build, the command reports `incompatible` and leaves both histories intact. It does not import existing session memory.
+With the same history file, registered Git worktrees share decisions under the main checkout’s canonical path. A citation keeps the identity of the checkout that supplied it. Removing a linked worktree leaves the decision available from the main checkout. If a linked checkout already has an independent decision history from an earlier development build, the command reports `incompatible` and leaves both histories intact. To adopt an earlier checkout's decisions, run the following command while that checkout is still registered. Use the same history file for both checkouts.
+
+```sh
+node plugin/t3/standalone.mjs "$LINKED_CHECKOUT" --history "$HISTORY" --adopt-history
+```
+
+Adoption validates the source path, checkout identity and revision sequence before moving any rows. It appends the decisions to the main history in one SQLite transaction and retains each original revision as `checkoutRevision`. A repeat run moves zero records. This command only handles standalone file decisions. It does not import session memory or modify T3’s database.
 
 The host test uses an emitted remote with temporary Git and SQLite data and an in-process MCP client. Its PR provider is simulated. The replay tests run recorded Codex, Claude and Cursor events through the host and the emitted Node remote. They check nested approval ownership, concurrent delegates and completion after a parent goes idle. The web test needs the T3 web workspace’s Playwright Chromium installation and loads the emitted panel with a simulated feature client. The comparison test uses the fork's code service and native engine with the same three-file edit and a fixed inventory. These checks do not establish full repository parity or justify retiring the fork's code or memory services.

@@ -38,6 +38,7 @@ const citation = {
 };
 export const Decision = Schema.Struct({
   ...citation, threadId: Schema.NullOr(Schema.String), authoredAt: Schema.String, revision,
+  checkoutRevision: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
 });
 export type Decision = typeof Decision.Type;
 export const remember = defineFeatureCommand({

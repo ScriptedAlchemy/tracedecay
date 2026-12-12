@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { standalone } from '../standalone.mjs';
+import { adoptHistory, standalone } from '../standalone.mjs';
 import { createReader } from '../engine.mjs';
 
 const addon = resolve(import.meta.dirname, '../../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node');
@@ -170,7 +170,25 @@ test('linked worktrees share decisions without claiming each other’s files, ev
     db.prepare('INSERT INTO tracedecay_decisions VALUES (?,1,?,?)').run(old.worktree, query.path, prior);
     await assert.rejects(standalone({ ...query, root: linked, note: 'Do not overwrite' }),
       { _tag: 'FeatureProjectStorageError', reason: 'incompatible' });
-    assert.equal(db.prepare('SELECT record FROM tracedecay_decisions WHERE project=?').get(old.worktree).record, prior);
+    const adopt = () => adoptHistory({ root: linked, history: query.history });
+    const existing = db.prepare('SELECT * FROM tracedecay_decisions ORDER BY project, revision');
+    db.prepare('INSERT INTO tracedecay_decisions VALUES (?,2,?,?)').run(old.worktree, 'mismatch.rs', prior);
+    const malformed = existing.all();
+    await assert.rejects(adopt(), { _tag: 'FeatureProjectStorageError', reason: 'invalid-record' });
+    assert.deepEqual(existing.all(), malformed);
+    db.prepare('UPDATE tracedecay_decisions SET path=?, record=? WHERE project=? AND revision=2')
+      .run(query.path, JSON.stringify({ ...old, revision: 2, note: 'Second note' }), old.worktree);
+    const valid = existing.all();
+    db.exec(`CREATE TRIGGER interrupt_move BEFORE UPDATE ON tracedecay_decisions WHEN old.revision=2
+      BEGIN SELECT RAISE(ABORT, 'interrupted'); END`);
+    await assert.rejects(adopt(), /interrupted/);
+    db.exec('DROP TRIGGER interrupt_move');
+    assert.deepEqual(existing.all(), valid);
+    assert.deepEqual(await adopt(), { moved: 2, projectRevision: 4 });
+    assert.deepEqual(await adopt(), { moved: 0, projectRevision: 4 });
+    const fromTopic = await standalone({ ...query, root: linked });
+    assert.equal(fromTopic.decisions[0].source, 'matching');
+    assert.equal(fromTopic.decisions[1].authoredAt, old.authoredAt);
   } finally {
     db.close();
   }
@@ -178,9 +196,11 @@ test('linked worktrees share decisions without claiming each other’s files, ev
   git('branch', '-d', 'topic');
   const reopened = await standalone(query);
   assert.deepEqual(reopened.decisions, [
+    { ...second.decisions[0], revision: 4, checkoutRevision: 2, note: 'Second note', source: 'other-worktree' },
+    { ...second.decisions[0], revision: 3, checkoutRevision: 1, note: 'Previously independent', source: 'other-worktree' },
     { ...second.decisions[0], source: 'other-worktree' }, first.decisions[0],
   ]);
-  assert.equal(reopened.projectRevision, 2);
+  assert.equal(reopened.projectRevision, 4);
   const unrelated = await standalone({ ...query, root: await repository(t) });
   assert.deepEqual(unrelated.decisions, []);
 });

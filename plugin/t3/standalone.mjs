@@ -34,6 +34,51 @@ async function projectRoot(workspaceRoot, signal) {
   return realpath(paths[0]);
 }
 
+// Explicit adoption is separate from an inspection. A checkout's old revision is
+// preserved alongside the new shared sequence, even when both started at one.
+export async function adoptHistory({ root, history, signal }) {
+  signal?.throwIfAborted();
+  if (!history || history === ':memory:') throw new FeatureProjectStorageError({ reason: 'invalid-input' });
+  const workspaceRoot = await realpath(root);
+  const project = identity(await projectRoot(workspaceRoot, signal));
+  const checkout = identity(workspaceRoot);
+  if (checkout === project) throw new FeatureProjectStorageError({ reason: 'invalid-input' });
+  const db = new DatabaseSync(await realpath(history));
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    const { latest } = db.prepare(`SELECT coalesce(max(revision), 0) AS latest
+      FROM tracedecay_decisions WHERE project=?`).get(project);
+    const old = db.prepare(`SELECT revision, path, record FROM tracedecay_decisions
+      WHERE project=? ORDER BY revision`);
+    let count = 0;
+    const invalid = () => new FeatureProjectStorageError({ reason: 'invalid-record' });
+    for (const row of old.iterate(checkout)) {
+      signal?.throwIfAborted();
+      let decision;
+      try {
+        decision = parseDecision(JSON.parse(row.record), { onExcessProperty: 'error' });
+      } catch {
+        throw invalid();
+      }
+      count++;
+      if (decision.threadId !== null || decision.worktree !== checkout || decision.path !== row.path ||
+          decision.checkoutRevision !== undefined || decision.revision !== row.revision ||
+          row.revision !== count || !Number.isSafeInteger(latest + count)) throw invalid();
+    }
+    signal?.throwIfAborted();
+    const moved = db.prepare(`UPDATE tracedecay_decisions
+      SET project=?, revision=revision+?,
+          record=json_set(record, '$.checkoutRevision', revision, '$.revision', revision+?)
+      WHERE project=?`).run(project, latest, latest, checkout);
+    if (moved.changes !== count) throw invalid();
+    db.exec('COMMIT');
+    return { moved: count, projectRevision: latest + count };
+  } finally {
+    // Closing an uncommitted SQLite transaction rolls back the entire adoption.
+    db.close();
+  }
+}
+
 export async function standalone({ root, history, path, symbol, note, signal }) {
   signal?.throwIfAborted();
   const request = Schema.decodeUnknownSync(readImpact.input)({ path, ...(symbol && { symbol }) });
@@ -113,13 +158,17 @@ export async function standalone({ root, history, path, symbol, note, signal }) 
 
 if (import.meta.main) {
   const { positionals, values } = parseArgs({
-    allowPositionals: true, options: { history: { type: 'string' }, remember: { type: 'string' } },
+    allowPositionals: true, options: { history: { type: 'string' }, remember: { type: 'string' }, 'adopt-history': { type: 'boolean' } },
   });
-  if (positionals.length < 2 || positionals.length > 3)
+  const adopt = values['adopt-history'];
+  if (adopt && (positionals.length !== 1 || !values.history || values.remember !== undefined))
+    throw new Error('Usage: standalone.mjs <linked checkout> --history file --adopt-history');
+  if (!adopt && (positionals.length < 2 || positionals.length > 3))
     throw new Error('Usage: standalone.mjs <checkout> <relative path> [symbol] [--history file] [--remember text]');
   const [root, path, symbol] = positionals;
   const controller = new AbortController();
   process.once('SIGINT', () => controller.abort());
-  const result = await standalone({ root, path, symbol, history: values.history, note: values.remember, signal: controller.signal });
+  const options = { root, history: values.history, signal: controller.signal };
+  const result = adopt ? await adoptHistory(options) : await standalone({ ...options, path, symbol, note: values.remember });
   process.stdout.write(JSON.stringify(result) + '\n');
 }
