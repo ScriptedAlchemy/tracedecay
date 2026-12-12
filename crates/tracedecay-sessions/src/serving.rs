@@ -54,6 +54,16 @@ pub enum SessionProjectionWorkerRetryClass {
     Deadline,
 }
 
+impl From<SessionProjectionWorkerRetryClass> for SessionProjectionWorkerBlocker {
+    fn from(value: SessionProjectionWorkerRetryClass) -> Self {
+        match value {
+            SessionProjectionWorkerRetryClass::Storage => Self::Storage,
+            SessionProjectionWorkerRetryClass::Projector => Self::Projector,
+            SessionProjectionWorkerRetryClass::Deadline => Self::Deadline,
+        }
+    }
+}
+
 /// Whether the worker has settled historical discovery, projection
 /// publication, and summary convergence for everything its sources hold.
 #[derive(Clone, Debug, PartialEq, Eq)]

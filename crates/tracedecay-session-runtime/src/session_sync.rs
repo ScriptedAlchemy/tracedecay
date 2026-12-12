@@ -987,9 +987,7 @@ pub mod test_harness {
     use crate::session_temporal_refresh_scheduler::registry::{
         SessionTemporalRefreshSchedulerRegistry, session_refresh_retry_delay as retry_delay,
     };
-    use crate::session_temporal_refresh_scheduler::wake::{
-        RecoverySelectionGuard, SessionTemporalRefreshRetryClass,
-    };
+    use crate::session_temporal_refresh_scheduler::wake::RecoverySelectionGuard;
     use tokio::sync::Semaphore;
     use tracedecay_contracts::session_sync::{
         SessionSyncJournalV1, SessionSyncRequestV1, SessionSyncScopeV1, SessionSyncStatsV1,
@@ -997,6 +995,7 @@ pub mod test_harness {
     use tracedecay_contracts::{
         CancellationSignal, Deadline, IdempotencyKey, OperationTermination,
     };
+    use tracedecay_sessions::serving::SessionProjectionWorkerRetryClass;
 
     pub use crate::session_temporal_refresh_scheduler::registry::SessionTemporalRefreshPassReport;
     pub use crate::session_temporal_refresh_scheduler::wake::SessionTemporalRefreshWakeState;
@@ -1094,7 +1093,7 @@ pub mod test_harness {
     }
 
     pub fn session_refresh_retry_delay(
-        class: SessionTemporalRefreshRetryClass,
+        class: SessionProjectionWorkerRetryClass,
         attempt: u32,
     ) -> Duration {
         retry_delay(class, attempt)
