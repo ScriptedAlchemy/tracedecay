@@ -4,7 +4,7 @@ use std::io::{self, Write};
 use std::pin::Pin;
 
 use serde::Serialize;
-use tracedecay_domain::{LogicalCopyRecordV1, SessionSummaryRecordV1, TemporalCandidateChannelV1};
+use tracedecay_domain::{LogicalCopyRecordV1, SessionSummaryRecordV1};
 
 use super::{
     BoundedPage, CANDIDATE_READ_BUDGET, CandidateFieldCaps, CandidatePageSink, CandidateReadState,
@@ -237,56 +237,9 @@ pub trait MeasuredTemporalValue {
     }
 }
 
-#[derive(Serialize)]
-struct CandidateWire<'a> {
-    stable_id: &'a str,
-    anchor_id: &'a tracedecay_domain::RetrievalAnchorId,
-    retriever_record_id: &'a str,
-    channel: &'static str,
-    raw_score: i64,
-    knowledge_at_micros: i64,
-    logical_message: &'a Option<String>,
-    turn: &'a Option<String>,
-    session: &'a Option<String>,
-    source: &'a Option<String>,
-    evidence_role: &'a Option<String>,
-    exact_ranges: &'a [tracedecay_domain::ByteRangeV1],
-    participant_generation: u64,
-}
-
 impl MeasuredTemporalValue for RankingCandidate {
     fn measured_encoded_bytes(&self) -> Result<usize, TemporalPortError> {
-        let channel = match self.channel {
-            TemporalCandidateChannelV1::Scope => "scope",
-            TemporalCandidateChannelV1::Anchor => "anchor",
-            TemporalCandidateChannelV1::ExactMessage => "exact_message",
-            TemporalCandidateChannelV1::Phrase => "phrase",
-            TemporalCandidateChannelV1::Entity => "entity",
-            TemporalCandidateChannelV1::Time => "time",
-            TemporalCandidateChannelV1::Lexical => "lexical",
-            TemporalCandidateChannelV1::LexicalRelaxed => "lexical_relaxed",
-            TemporalCandidateChannelV1::Summary => "summary",
-            TemporalCandidateChannelV1::Span => "span",
-            TemporalCandidateChannelV1::Burst => "burst",
-        };
-        measured_json_bytes(
-            "encode candidate",
-            &CandidateWire {
-                stable_id: &self.stable_id,
-                anchor_id: &self.anchor_id,
-                retriever_record_id: &self.retriever_record_id,
-                channel,
-                raw_score: self.raw_score,
-                knowledge_at_micros: self.knowledge_at_micros,
-                logical_message: &self.logical_message,
-                turn: &self.turn,
-                session: &self.session,
-                source: &self.source,
-                evidence_role: &self.evidence_role,
-                exact_ranges: &self.exact_ranges,
-                participant_generation: self.participant_generation,
-            },
-        )
+        measured_json_bytes("encode candidate", self)
     }
 
     fn validate_candidate_fields(

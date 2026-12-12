@@ -6,8 +6,7 @@ use tracedecay_domain::{
     SESSION_TEMPORAL_CURSOR_MAX_PARTICIPANTS, SessionContractError, SessionId,
     SessionSourceCoverageReasonV1, SessionSourceCoverageReceiptV1, SessionSourceCoverageStateV1,
     SessionSourceCoverageV1, SessionSourceFrontierV1, SessionSourceIdV1,
-    SessionTemporalCoverageRequestV1, SignedCursorKeyRefV1, TemporalCandidateChannelV1,
-    TemporalModeV1,
+    SessionTemporalCoverageRequestV1, SignedCursorKeyRefV1, TemporalModeV1,
 };
 
 use crate::execution::{
@@ -28,23 +27,6 @@ pub use request::{
 pub const MAX_TEMPORAL_PARTICIPANTS: usize = SESSION_TEMPORAL_CURSOR_MAX_PARTICIPANTS;
 pub const MAX_TEMPORAL_PARTICIPANT_MANIFEST_BYTES: usize =
     SESSION_TEMPORAL_CURSOR_MAX_CANONICAL_BYTES;
-
-#[derive(Serialize)]
-struct CandidateCohortWire<'a> {
-    stable_id: &'a str,
-    anchor_id: &'a tracedecay_domain::RetrievalAnchorId,
-    retriever_record_id: &'a str,
-    channel: &'static str,
-    raw_score: i64,
-    knowledge_at_micros: i64,
-    logical_message: &'a Option<String>,
-    turn: &'a Option<String>,
-    session: &'a Option<String>,
-    source: &'a Option<String>,
-    evidence_role: &'a Option<String>,
-    exact_ranges: &'a [tracedecay_domain::ByteRangeV1],
-    participant_generation: u64,
-}
 
 /// Exact bounded candidate cohort admitted before a root-wide participant freeze.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,25 +91,7 @@ fn candidate_cohort_digest(
     {
         return Err(TemporalPortError::ZeroGeneration);
     }
-    let wire = candidates
-        .iter()
-        .map(|candidate| CandidateCohortWire {
-            stable_id: &candidate.stable_id,
-            anchor_id: &candidate.anchor_id,
-            retriever_record_id: &candidate.retriever_record_id,
-            channel: candidate_channel_name(candidate.channel),
-            raw_score: candidate.raw_score,
-            knowledge_at_micros: candidate.knowledge_at_micros,
-            logical_message: &candidate.logical_message,
-            turn: &candidate.turn,
-            session: &candidate.session,
-            source: &candidate.source,
-            evidence_role: &candidate.evidence_role,
-            exact_ranges: &candidate.exact_ranges,
-            participant_generation: candidate.participant_generation,
-        })
-        .collect::<Vec<_>>();
-    let canonical = serde_json::to_vec(&wire).map_err(|error| TemporalPortError::Read {
+    let canonical = serde_json::to_vec(candidates).map_err(|error| TemporalPortError::Read {
         operation: "encode temporal candidate cohort",
         message: error.to_string(),
     })?;
@@ -135,22 +99,6 @@ fn candidate_cohort_digest(
         "candidate_cohort_digest",
         encode_tagged_lowercase_hex("sha256:", &Sha256::digest(canonical)),
     )
-}
-
-const fn candidate_channel_name(channel: TemporalCandidateChannelV1) -> &'static str {
-    match channel {
-        TemporalCandidateChannelV1::Scope => "scope",
-        TemporalCandidateChannelV1::Anchor => "anchor",
-        TemporalCandidateChannelV1::ExactMessage => "exact_message",
-        TemporalCandidateChannelV1::Phrase => "phrase",
-        TemporalCandidateChannelV1::Entity => "entity",
-        TemporalCandidateChannelV1::Time => "time",
-        TemporalCandidateChannelV1::Lexical => "lexical",
-        TemporalCandidateChannelV1::LexicalRelaxed => "lexical_relaxed",
-        TemporalCandidateChannelV1::Summary => "summary",
-        TemporalCandidateChannelV1::Span => "span",
-        TemporalCandidateChannelV1::Burst => "burst",
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

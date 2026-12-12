@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
 
+use serde::Serialize;
 use thiserror::Error;
 use tracedecay_domain::{ByteRangeV1, RetrievalAnchorId, TemporalCandidateChannelV1};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct RankingCandidate {
     pub stable_id: String,
     pub anchor_id: RetrievalAnchorId,

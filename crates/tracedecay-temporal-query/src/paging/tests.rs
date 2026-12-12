@@ -5,7 +5,7 @@ use std::sync::{
 use std::time::Instant;
 
 use tracedecay_domain::{
-    RetrievalAnchorId, RetrievalGrainV1, SessionId, SessionSourceCoverageStateV1,
+    ByteRangeV1, RetrievalAnchorId, RetrievalGrainV1, SessionId, SessionSourceCoverageStateV1,
     SignedCursorKeyRefV1, TemporalCandidateChannelV1, TemporalModeV1,
 };
 
@@ -413,6 +413,88 @@ fn prepared_candidate_cohort_digest_binds_order_and_generation() {
 
     assert_ne!(original.ordered_digest(), reordered.ordered_digest());
     assert_ne!(original.ordered_digest(), changed.ordered_digest());
+}
+
+#[test]
+fn candidate_wire_matches_pre_cutover_json_digest_and_measured_length() {
+    let anchor_id = RetrievalAnchorId::new(
+        "retrieval.v2.sha256:ecb7ffbc9bcb6fb83fd1369256279abc26b336edb9febf75f14cdfb752696e25",
+    )
+    .expect("canonical retrieval anchor");
+    let candidate = RankingCandidate {
+        stable_id: "occ-billing-pipeline-0001".to_string(),
+        anchor_id,
+        retriever_record_id: "rec-billing-pipeline-0001".to_string(),
+        channel: TemporalCandidateChannelV1::ExactMessage,
+        raw_score: 1_000,
+        knowledge_at_micros: 1_765_432_109_876_543,
+        logical_message: Some("The billing pipeline regression is fixed.".to_string()),
+        turn: None,
+        session: Some("session-billing-20261212".to_string()),
+        source: Some("claude-code".to_string()),
+        evidence_role: None,
+        exact_ranges: vec![
+            ByteRangeV1::new(4, 18).expect("valid range"),
+            ByteRangeV1::new(31, 47).expect("valid range"),
+        ],
+        participant_generation: 42,
+    };
+
+    // Independently calculated from the pre-cutover 13-field CandidateWire /
+    // CandidateCohortWire shape. `turn` and `evidence_role` are null to cover
+    // absent optional fields, while exact_ranges remains a two-element array.
+    let expected_candidate_json = r#"{"stable_id":"occ-billing-pipeline-0001","anchor_id":"retrieval.v2.sha256:ecb7ffbc9bcb6fb83fd1369256279abc26b336edb9febf75f14cdfb752696e25","retriever_record_id":"rec-billing-pipeline-0001","channel":"exact_message","raw_score":1000,"knowledge_at_micros":1765432109876543,"logical_message":"The billing pipeline regression is fixed.","turn":null,"session":"session-billing-20261212","source":"claude-code","evidence_role":null,"exact_ranges":[{"start":4,"end":18},{"start":31,"end":47}],"participant_generation":42}"#;
+    let expected_cohort_json = format!("[{expected_candidate_json}]");
+    let expected_cohort_sha256 =
+        "sha256:1cada54031e7cf5692f21cffd8152d567a9b3aa0f93dc74c2f2ab06390c65360";
+    assert_eq!(
+        tracedecay_domain::canonical_text::encode_tagged_lowercase_hex(
+            "sha256:",
+            &sha2::Sha256::digest(expected_cohort_json.as_bytes())
+        ),
+        expected_cohort_sha256
+    );
+
+    for (channel, expected) in [
+        (TemporalCandidateChannelV1::Scope, "scope"),
+        (TemporalCandidateChannelV1::Anchor, "anchor"),
+        (TemporalCandidateChannelV1::ExactMessage, "exact_message"),
+        (TemporalCandidateChannelV1::Phrase, "phrase"),
+        (TemporalCandidateChannelV1::Entity, "entity"),
+        (TemporalCandidateChannelV1::Time, "time"),
+        (TemporalCandidateChannelV1::Lexical, "lexical"),
+        (
+            TemporalCandidateChannelV1::LexicalRelaxed,
+            "lexical_relaxed",
+        ),
+        (TemporalCandidateChannelV1::Summary, "summary"),
+        (TemporalCandidateChannelV1::Span, "span"),
+        (TemporalCandidateChannelV1::Burst, "burst"),
+    ] {
+        assert_eq!(
+            serde_json::to_string(&channel).expect("channel serializes"),
+            format!("\"{expected}\"")
+        );
+    }
+
+    let encoded = serde_json::to_vec(&candidate).expect("candidate serializes");
+    assert_eq!(encoded, expected_candidate_json.as_bytes());
+    assert_eq!(encoded.len(), 515);
+    assert_eq!(
+        candidate.measured_encoded_bytes().expect("measurement"),
+        encoded.len()
+    );
+
+    let cohort =
+        TemporalPreparedCandidateCohort::new(vec![candidate]).expect("generation is admitted");
+    assert_eq!(cohort.ordered_digest().as_str(), expected_cohort_sha256);
+
+    let mut zero_generation = cohort.candidates()[0].clone();
+    zero_generation.participant_generation = 0;
+    assert_eq!(
+        TemporalPreparedCandidateCohort::new(vec![zero_generation]),
+        Err(TemporalPortError::ZeroGeneration)
+    );
 }
 
 fn snapshot_with_control(control: ExecutionControl) -> TemporalExecutionSnapshot {
