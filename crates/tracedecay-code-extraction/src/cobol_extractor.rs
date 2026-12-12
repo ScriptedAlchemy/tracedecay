@@ -4,8 +4,6 @@
 /// COBOL programs have a fixed structure: IDENTIFICATION, ENVIRONMENT, DATA,
 /// and PROCEDURE divisions. Paragraphs in the PROCEDURE DIVISION act as
 /// subroutines, and PERFORM statements are the primary call mechanism.
-use std::time::Instant;
-
 use tree_sitter::{Node as TsNode, Tree};
 
 use crate::common::{ExtractionState, local_node_id};
@@ -42,17 +40,7 @@ impl CobolExtractor {
         tree: &Tree,
         scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
     ) -> crate::parsed_extraction::ParsedExtraction {
-        let start = Instant::now();
-        let mut state = ExtractionState::new(file_path, source);
-        crate::common::extract_root_children(
-            &mut state,
-            file_path,
-            source,
-            tree,
-            scope,
-            |state, child| Self::visit_node(state, child),
-            start,
-        )
+        crate::common::extract_root_children(file_path, source, tree, scope, Self::visit_node)
     }
 
     fn visit_node(state: &mut ExtractionState, node: TsNode<'_>) {

@@ -352,8 +352,7 @@ fn test_c_shared_root_span_and_changed_region_containment() {
     let edited = root
         .children(&mut root.walk())
         .find(|node| {
-            node.kind() == "function_definition"
-                && source[node.start_byte()..node.end_byte()].contains("edited")
+            node.kind() == "function_definition" && source[node.byte_range()].contains("edited")
         })
         .expect("edited declaration");
     let range = tracedecay_code_extraction::incremental::ParseChangedRange {
@@ -374,8 +373,7 @@ fn test_c_shared_root_span_and_changed_region_containment() {
         generate_node_id("root.c", &NodeKind::File, "root.c", 0)
     );
     assert_eq!((file.start_line, file.start_column), (0, 0));
-    assert_eq!(file.end_line, 2);
-    assert_eq!(file.end_column, 0);
+    assert_eq!((file.end_line, file.end_column), (2, 0));
     assert_eq!(
         edge_pairs(&full, EdgeKind::Contains),
         [("root.c", "untouched"), ("root.c", "edited")]
@@ -399,7 +397,20 @@ fn test_c_shared_root_span_and_changed_region_containment() {
         .find(|node| node.kind == NodeKind::File)
         .expect("changed delta file root");
     assert_eq!(changed_file.id, file.id);
-    assert_eq!(changed_file.end_line, file.end_line);
+    assert_eq!(
+        (
+            changed_file.start_line,
+            changed_file.start_column,
+            changed_file.end_line,
+            changed_file.end_column
+        ),
+        (
+            file.start_line,
+            file.start_column,
+            file.end_line,
+            file.end_column
+        )
+    );
     assert_eq!(
         edge_pairs(&changed, EdgeKind::Contains),
         [("root.c", "edited")]

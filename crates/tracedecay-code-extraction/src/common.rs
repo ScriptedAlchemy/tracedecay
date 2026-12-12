@@ -53,11 +53,6 @@ impl<'s> ExtractionState<'s> {
 
     /// Builds the final `ExtractionResult` from the accumulated state.
     pub(crate) fn into_result(mut self, start: Instant) -> ExtractionResult {
-        self.take_result(start)
-    }
-
-    /// Builds the result from a borrowed state for the shared root pipeline.
-    pub(crate) fn take_result(&mut self, start: Instant) -> ExtractionResult {
         ExtractionResult {
             nodes: std::mem::take(&mut self.nodes),
             edges: std::mem::take(&mut self.edges),
@@ -134,30 +129,27 @@ pub(crate) fn file_node(file_path: &str, source: &str, tree: &Tree, updated_at: 
 /// matching the per-language pipeline this replaces. Child selection, metrics,
 /// disposition, and canonical result ordering remain owned by
 /// [`crate::parsed_extraction`].
-pub(crate) fn extract_root_children<'source, 'tree, F>(
-    state: &mut ExtractionState<'source>,
+pub(crate) fn extract_root_children(
     file_path: &str,
     source: &str,
-    tree: &'tree Tree,
+    tree: &Tree,
     scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
-    mut visit: F,
-    start: Instant,
-) -> crate::parsed_extraction::ParsedExtraction
-where
-    F: FnMut(&mut ExtractionState<'source>, TsNode<'tree>),
-{
+    mut visit: impl FnMut(&mut ExtractionState<'_>, TsNode<'_>),
+) -> crate::parsed_extraction::ParsedExtraction {
+    let start = Instant::now();
+    let mut state = ExtractionState::new(file_path, source);
     let file_node = file_node(file_path, source, tree, state.timestamp);
     let file_node_id = file_node.id.clone();
     state.nodes.push(file_node);
     state.node_stack.push((file_path.to_string(), file_node_id));
 
     let metrics = crate::parsed_extraction::visit_root_children(tree, scope, |child| {
-        visit(state, child);
+        visit(&mut state, child);
     });
 
     state.node_stack.pop();
 
-    crate::parsed_extraction::ParsedExtraction::complete(state.take_result(start), scope, metrics)
+    crate::parsed_extraction::ParsedExtraction::complete(state.into_result(start), scope, metrics)
 }
 
 /// Gets the text of a tree-sitter node from the source.
@@ -482,13 +474,10 @@ pub(crate) fn extract_call_expression_sites(
 #[cfg(test)]
 mod tests {
     use std::path::Path;
-    use std::time::Instant;
 
     use tree_sitter::{Parser, Tree};
 
-    use super::{
-        ExtractionState, extract_root_children, file_end_line, file_node, unparsed_file_end_line,
-    };
+    use super::{extract_root_children, file_end_line, file_node, unparsed_file_end_line};
     use crate::{
         LanguageRegistry,
         incremental::ParseChangedRange,
@@ -549,11 +538,8 @@ mod tests {
     }
 
     fn rust_tree(source: &str) -> Option<Tree> {
-        let mut parser = Parser::new();
-        parser
-            .set_language(&ts_provider::try_language("rust").ok()?)
-            .ok()?;
-        parser.parse(source, None)
+        ts_provider::try_language("rust").ok()?;
+        Some(parse("rust", source))
     }
 
     #[test]
@@ -587,16 +573,15 @@ mod tests {
         let Some(tree) = rust_tree(source) else {
             return;
         };
-        let mut state = ExtractionState::new("root.rs", source);
         let mut seen = Vec::new();
 
         let extracted = extract_root_children(
-            &mut state,
             "root.rs",
             source,
             &tree,
             ParsedExtractionScope::FullDocument,
             |state, child| {
+                assert_eq!(state.node_stack.len(), 1);
                 seen.push((
                     state.parent_node_id().map(str::to_owned),
                     state.qualified_prefix(),
@@ -604,23 +589,21 @@ mod tests {
                     child.byte_range(),
                 ));
             },
-            Instant::now(),
         );
 
-        assert_eq!(state.node_stack.len(), 0);
+        let file = extracted
+            .result
+            .nodes
+            .first()
+            .expect("file root is canonicalized first");
+        assert_eq!(file.parent_id, None);
+        let file_id = file.id.clone();
         assert_eq!(
             extracted.disposition,
             ParsedExtractionDisposition::FullDocument
         );
         assert_eq!(extracted.metrics.visited_top_level_nodes, 2);
         assert_eq!(seen.len(), 2);
-        let file_id = extracted
-            .result
-            .nodes
-            .first()
-            .expect("file root is canonicalized first")
-            .id
-            .clone();
         assert!(seen.iter().all(|(parent, prefix, kind, _)| {
             parent.as_deref() == Some(file_id.as_str())
                 && prefix == "root.rs"
@@ -661,13 +644,11 @@ mod tests {
         let mut visited = Vec::new();
 
         let extracted = extract_root_children(
-            &mut ExtractionState::new("root.rs", source),
             "root.rs",
             source,
             &tree,
             ParsedExtractionScope::ChangedRegions(&[region]),
             |_, child| visited.push(child.byte_range()),
-            Instant::now(),
         );
 
         assert_eq!(
@@ -692,13 +673,11 @@ mod tests {
         };
 
         let extracted = extract_root_children(
-            &mut ExtractionState::new("root.rs", source),
             "root.rs",
             source,
             &tree,
             ParsedExtractionScope::FullDocument,
             |_, _| {},
-            Instant::now(),
         );
 
         assert_eq!(

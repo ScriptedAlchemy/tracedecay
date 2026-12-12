@@ -2,8 +2,6 @@
 ///
 /// Parses C source files and emits nodes and edges for the code graph.
 /// Handles `.c` and `.h` files.
-use std::time::Instant;
-
 use tree_sitter::{Node as TsNode, Tree};
 
 use crate::common::{ExtractionState, local_node_id};
@@ -46,17 +44,7 @@ impl CExtractor {
         tree: &Tree,
         scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
     ) -> crate::parsed_extraction::ParsedExtraction {
-        let start = Instant::now();
-        let mut state = ExtractionState::new(file_path, source);
-        crate::common::extract_root_children(
-            &mut state,
-            file_path,
-            source,
-            tree,
-            scope,
-            |state, child| Self::visit_node(state, child),
-            start,
-        )
+        crate::common::extract_root_children(file_path, source, tree, scope, Self::visit_node)
     }
 
     fn visit_children(state: &mut ExtractionState, node: TsNode<'_>) {
