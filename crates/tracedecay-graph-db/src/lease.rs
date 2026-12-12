@@ -512,38 +512,25 @@ impl VerifiedGraphSnapshot {
 
     /// The row the sealed base this head layers over holds for `reference`,
     /// whether or not the head hides or shadows it. `Ok(None)` when the head
-    /// is cold or the base never held the row.
-    pub fn base_entity(
-        &self,
-        reference: &GraphEntityRef,
-        cancellation: Arc<dyn GraphCancellation>,
-    ) -> Result<Option<GraphEntity>, GraphDbError> {
-        self.base_entity_admitted(reference, cancellation, &mut None)
-    }
-
+    /// is cold, has no layered base, or the base never held the row.
+    ///
+    /// This is a carry-only authority over the pinned base, not the head's
+    /// visible point read. The admission callback receives the native lookup
+    /// and hydrated row demand before the row is cloned; it runs under the
+    /// snapshot fence and must not reenter graph leases.
     pub fn base_entity_with_allocation_admission(
         &self,
         reference: &GraphEntityRef,
         cancellation: Arc<dyn GraphCancellation>,
         admit: &mut dyn FnMut(usize) -> Result<(), GraphDbError>,
     ) -> Result<Option<GraphEntity>, GraphDbError> {
-        self.base_entity_admitted(reference, cancellation, &mut Some(admit))
-    }
-
-    fn base_entity_admitted(
-        &self,
-        reference: &GraphEntityRef,
-        cancellation: Arc<dyn GraphCancellation>,
-        admit: &mut crate::state::ReadAllocationAdmission<'_>,
-    ) -> Result<Option<GraphEntity>, GraphDbError> {
+        let mut admission = Some(admit);
         let Some(sealed) = self.sealed_head() else {
             return Ok(None);
         };
         self.with_operation(|| match sealed.layered_reads() {
             Some(reads) => {
-                reads
-                    .layer
-                    .base_entity_admitted(&reference.identity, cancellation, admit)
+                reads.base_entity_admitted(&reference.identity, cancellation, &mut admission)
             }
             None => Ok(None),
         })
@@ -551,39 +538,29 @@ impl VerifiedGraphSnapshot {
 
     /// The relation the sealed base this head layers over holds for
     /// `reference`, whether or not the head hides or shadows it. `Ok(None)`
-    /// when the head is cold or the base never held the row.
-    pub fn base_relation(
-        &self,
-        reference: &GraphRelationRef,
-        cancellation: Arc<dyn GraphCancellation>,
-    ) -> Result<Option<GraphGenerationRelation>, GraphDbError> {
-        self.base_relation_admitted(reference, cancellation, &mut None)
-    }
-
+    /// when the head is cold, has no layered base, or the base never held
+    /// the relation.
+    ///
+    /// This is a carry-only authority over the pinned base, not the head's
+    /// visible point read. The admission callback receives the native
+    /// relation, edge, and endpoint demand before the generation relation is
+    /// returned; it runs under the snapshot fence and must not reenter graph
+    /// leases.
     pub fn base_relation_with_allocation_admission(
         &self,
         reference: &GraphRelationRef,
         cancellation: Arc<dyn GraphCancellation>,
         admit: &mut dyn FnMut(usize) -> Result<(), GraphDbError>,
     ) -> Result<Option<GraphGenerationRelation>, GraphDbError> {
-        self.base_relation_admitted(reference, cancellation, &mut Some(admit))
-    }
-
-    fn base_relation_admitted(
-        &self,
-        reference: &GraphRelationRef,
-        cancellation: Arc<dyn GraphCancellation>,
-        admit: &mut crate::state::ReadAllocationAdmission<'_>,
-    ) -> Result<Option<GraphGenerationRelation>, GraphDbError> {
+        let mut admission = Some(admit);
         let Some(sealed) = self.sealed_head() else {
             return Ok(None);
         };
         self.with_operation(|| match sealed.layered_reads() {
-            Some(reads) => reads.layer.base_relation_admitted(
-                reads.projection,
+            Some(reads) => reads.base_relation_admitted(
                 &reference.identity,
                 cancellation.as_ref(),
-                admit,
+                &mut admission,
             ),
             None => Ok(None),
         })

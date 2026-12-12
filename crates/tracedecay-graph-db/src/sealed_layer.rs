@@ -1041,35 +1041,6 @@ impl SealedLayer {
             .saturating_add(ids(&self.delta_relations, |id| id.as_str().len()))
     }
 
-    /// The base's own row for `identity`, whether or not this layer hides
-    /// or shadows it; `None` when the base never held it.
-    pub(crate) fn base_entity_admitted(
-        &self,
-        identity: &GraphEntityId,
-        cancellation: Arc<dyn GraphCancellation>,
-        admit: &mut crate::state::ReadAllocationAdmission<'_>,
-    ) -> Result<Option<GraphEntity>, GraphDbError> {
-        self.proven_base()?
-            .entity_admitted(&self.base_namespace, identity, cancellation, admit)
-    }
-
-    /// The base's own relation for `identity`, whether or not this layer
-    /// hides or shadows it; `None` when the base never held it.
-    pub(crate) fn base_relation_admitted(
-        &self,
-        projection: &GraphProjectionIdentity,
-        identity: &GraphRelationId,
-        cancellation: &dyn GraphCancellation,
-        admit: &mut crate::state::ReadAllocationAdmission<'_>,
-    ) -> Result<Option<GraphGenerationRelation>, GraphDbError> {
-        self.proven_base()?
-            .read_intact(cancellation, |native| {
-                crate::state::load_relation_admitted(native, &self.base_namespace, identity, admit)
-            })?
-            .map(|stored| generation_relation(projection, stored.relation))
-            .transpose()
-    }
-
     /// Rows a base read may return that the layer then drops, the headroom a
     /// per-layer budget needs so filtering cannot starve an exact answer.
     fn filtered_relation_bound(&self) -> usize {
@@ -1108,6 +1079,44 @@ fn read_budget(max: usize) -> GraphDbError {
 }
 
 impl LayeredReads<'_> {
+    /// The base's own entity for `identity`, independent of whether this
+    /// layer hides or shadows it. `None` means the base never held it.
+    pub(crate) fn base_entity_admitted(
+        &self,
+        identity: &GraphEntityId,
+        cancellation: Arc<dyn GraphCancellation>,
+        admit: &mut crate::state::ReadAllocationAdmission<'_>,
+    ) -> Result<Option<GraphEntity>, GraphDbError> {
+        self.layer.proven_base()?.entity_admitted(
+            &self.layer.base_namespace,
+            identity,
+            cancellation,
+            admit,
+        )
+    }
+
+    /// The base's own relation for `identity`, independent of whether this
+    /// layer hides or shadows it. `None` means the base never held it.
+    pub(crate) fn base_relation_admitted(
+        &self,
+        identity: &GraphRelationId,
+        cancellation: &dyn GraphCancellation,
+        admit: &mut crate::state::ReadAllocationAdmission<'_>,
+    ) -> Result<Option<GraphGenerationRelation>, GraphDbError> {
+        self.layer
+            .proven_base()?
+            .read_intact(cancellation, |native| {
+                crate::state::load_relation_admitted(
+                    native,
+                    &self.layer.base_namespace,
+                    identity,
+                    admit,
+                )
+            })?
+            .map(|stored| generation_relation(self.projection, stored.relation))
+            .transpose()
+    }
+
     pub(crate) fn entity(
         &self,
         identity: &GraphEntityId,
