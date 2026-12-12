@@ -266,3 +266,29 @@ test('status revalidates the generation without copying its native graph on ever
   assert.deepEqual(await run({ operation: 'status' }), next);
   assert.equal(read.mock.callCount(), 2);
 });
+
+test('name-only Rust receiver evidence stays heuristic, direct and separate from test reachability', async t => {
+  const { run, root } = await fixture(t);
+  await writeFile(join(root, 'chunk.rs'), 'pub struct Chunk;\nimpl Chunk {\n  pub fn set_prevent_integration(&mut self, value: bool) {}\n}\n');
+  await writeFile(join(root, 'link.rs'), 'pub fn connect(new_chunk: &mut Chunk) { new_chunk.set_prevent_integration(true); }\n' +
+    'pub fn unrelated(component: &mut Widget) { component.set_prevent_integration(true); }\n');
+  const symbol = { filePath: 'chunk.rs', name: 'set_prevent_integration' };
+  const answer = await run({ operation: 'callers', symbol });
+  assert.deepEqual(names(answer), [symbol.name, 'connect']);
+  assert.equal(answer.edges[0].evidenceGrade, 'heuristic-candidate');
+  assert.equal(answer.edges[0].referenceName, 'new_chunk.set_prevent_integration');
+  assert.equal(answer.edges[0].line, 1);
+  assert.equal(answer.edges[0].column, 'pub fn connect(new_chunk: &mut Chunk) { new_chunk.'.length);
+  assert.deepEqual(answer.unresolvedReferences[0].candidates, [answer.nodes[0].id]);
+  assert.equal((await run({ operation: 'path', from: {name:'connect'}, to:symbol })).pathSearch.found, false);
+  await writeFile(join(root, 'elsewhere.rs'), 'pub struct Other;\nimpl Other {\n  pub fn set_prevent_integration(&mut self, value: bool) {}\n}\n');
+  assert.deepEqual(names(await run({ operation: 'callers', symbol })), [symbol.name]);
+});
+
+test('imported-by resolves nearby relative modules before unrelated same-name paths fill the sample', async t => {
+  const { run, root } = await fixture(t);
+  await Promise.all(Array.from({ length: 75 }, (_, i) => writeFile(join(root, 'a' + i + '.ts'),
+    'import { different } from "./elsewhere/defs";\nexport const unrelated' + i + ' = different;\n')));
+  const result = await run({ operation: 'dependencies', filePath: symbol.filePath, direction: 'imported-by' });
+  assert.deepEqual(result.files.map(f => f.path).sort(), ['src/defs.ts', 'src/use.ts']);
+});

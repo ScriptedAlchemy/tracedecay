@@ -118,16 +118,18 @@ async function capture(root, path, signal, other, compare = false, terms, knownH
   const rank = name => {
     if (name === path) return -3;
     if (name === other) return -2;
-    if (hints.has(name)) return -1;
-    if (!path) return 1;
+    if (!path) return 0;
     const parts = dirname(name).split('/');
     let common = 0;
     while (common < directory.length && directory[common] === parts[common]) common++;
     const distance = directory.length + parts.length - 2 * common;
     return distance * 4 + (extname(name) === language ? 0 : 2) + (/(?:test|spec)/i.test(name) ? 0 : 1);
   };
-  const candidates = [...paths].map(name => ({ name, rank: rank(name) }))
-    .sort((a, b) => a.rank - b.rank || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  // Nearby matches for a common basename (e.g. ./history) would otherwise
+  // lose every slot to alphabetically earlier but unrelated packages.
+  const candidates = [...paths].map(name => ({
+    name, priority: name === path || name === other ? 0 : hints.has(name) ? 1 : 2, rank: rank(name),
+  })).sort((a, b) => a.priority - b.priority || a.rank - b.rank || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   const files = [];
   let size = 0, failed = 0;
   for (const { name } of candidates.slice(0, interactiveFiles)) {
@@ -790,8 +792,24 @@ function projectQuery(query, report, facts, snapshot) {
       source: edge.source, target: edge.target, kind: edge.kind, confidence: null,
       resolvedBy: edge.authority, provenance: heuristic ? 'heuristic' : null,
       evidenceGrade: heuristic ? 'heuristic-candidate' : 'static-candidate',
-      line: location?.line ?? null, column: location?.column ?? null, referenceName: null, candidateTargets: [],
+      line: location?.line ?? null, column: location?.column ?? null, referenceName: edge.name ?? null, candidateTargets: [],
     };
+  }
+  // An unbound Rust method call can be a useful lead without proving the
+  // receiver type. Never add these guesses to the graph used for traversal.
+  function receiverCandidates(id) {
+    const method = symbols.get(id);
+    if (method.kind !== 'method' || indexed.get(method.path).language !== 'rust' ||
+        declarations.some(row => row.id !== id && row.kind === 'method' && row.name === method.name)) return [];
+    const owner = method.qualifiedName.split('::').at(-2)?.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
+    if (!owner || !/^[a-z][a-z0-9_]*$/.test(owner)) return [];
+    return facts.unresolved.filter(row => {
+      const source = symbols.get(row.source);
+      if (row.kind !== 'calls' || !source || indexed.get(source.path).language !== 'rust' ||
+          row.name.length > 512 || !row.name.endsWith('.' + method.name)) return false;
+      const receiver = row.name.slice(0, -method.name.length - 1);
+      return (receiver === owner || receiver.endsWith('_' + owner)) && site(row);
+    });
   }
   // Admit whole rows and their identifiers together. Never sever an edge
   // from its endpoints or split a route to meet the worker's frame budget.
@@ -931,14 +949,23 @@ function projectQuery(query, report, facts, snapshot) {
           if (found.truncated) limited();
           for (const edge of found.edges) connect(edge);
         }
-        for (const row of facts.unresolved) {
+        const guesses = operation === 'callers' || operation === 'references' ? receiverCandidates(id) : [];
+        const possible = new Set(guesses);
+        if (guesses.length) {
+          result.coverage.limitations = [...limitations,
+            'Rust receiver names suggest possible direct calls. The receiver types are unresolved.'];
+          for (const row of guesses) {
+            if (!connect({ ...row, target: id, authority: 'heuristic_candidate' })) break;
+          }
+        }
+        for (const row of guesses.length ? [...guesses, ...facts.unresolved.filter(r => !possible.has(r))] : facts.unresolved) {
           if (!ids.has(row.source)) continue;
           if (result.unresolvedReferences.length >= limit) { limited(); break; }
           const position = site(row);
           if (!position || row.name.length > 512) continue;
           const node = symbol(row.source);
           result.unresolvedReferences.push({ from: node.id, name: row.name, kind: row.kind,
-            filePath: node.path, language: node.language, ...position, candidates: [] });
+            filePath: node.path, language: node.language, ...position, candidates: possible.has(row) ? [id] : [] });
         }
       }
     }
