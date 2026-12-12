@@ -15,15 +15,6 @@ use tracedecay_policy::hint_delivery::{
 use tracedecay_policy::intent_action_facts::{ActionFactInputV1, first_action_fact};
 use tracedecay_policy::intent_catalog;
 
-/// A hook hint category is a Context Scout intent: one vocabulary for hints,
-/// hint analytics, hint settlement, and Scout suggestions. The catalog text
-/// lives in [`tracedecay_policy::intent_catalog`].
-// Machine-readable expected-tool list for a hint-category `key` (the value
-// stored in `analytics_events.hint_category`), or `None` when the key is
-// unknown. Lets the hint-outcome correlator map an emitted hint to the tools
-// that would satisfy it without re-parsing hint prose.
-pub(crate) use tracedecay_policy::intent_catalog::expected_tools_for_key;
-
 #[cfg(test)]
 use tracedecay_policy::intent_catalog::INTENT_CATALOG as CATEGORY_SPECS;
 

@@ -328,7 +328,7 @@ fn prepare_native_capture(
 }
 
 /// `hook_name` is the host event the subcommand names, when it names one.
-pub(crate) fn run_native_capture(
+fn run_native_capture(
     profile: &ProfileRoot,
     source: NativeHookCaptureSourceV1,
     hook_name: Option<&str>,
