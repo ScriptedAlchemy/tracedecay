@@ -1,12 +1,15 @@
 use super::{
     AnalyticsAction, Cli, CommandFamily, Commands, DAEMON_CPU_THREADS_ENV,
-    DEFAULT_MAX_DAEMON_CPU_THREADS, HostBundleCliOptions, PackageHookAction, RAYON_NUM_THREADS_ENV,
-    ScoopPackageHookAction, StderrTracingDefault, async_worker_threads, command_profile_label,
-    daemon_cpu_threads_from, is_one_shot_daemon_client, normalize_tool_reserved_global_flags,
-    should_skip_agent_install_check, should_skip_startup_maintenance, stderr_tracing_default,
-    try_print_cli_version, validate_host_bundle_options,
+    DEFAULT_MAX_DAEMON_CPU_THREADS, HookResponseCommand, HostBundleCliOptions, PackageHookAction,
+    RAYON_NUM_THREADS_ENV, ScoopPackageHookAction, StderrTracingDefault, async_worker_threads,
+    command_profile_label, daemon_cpu_threads_from, is_one_shot_daemon_client,
+    normalize_tool_reserved_global_flags, should_skip_agent_install_check,
+    should_skip_startup_maintenance, stderr_tracing_default, try_print_cli_version,
+    validate_host_bundle_options,
 };
+use crate::hook_capture_cmd;
 use clap::{CommandFactory, Parser};
+use std::ffi::OsString;
 use std::iter;
 use std::path::PathBuf;
 use tracedecay_session_memory::user_config::UserConfig;
@@ -288,7 +291,10 @@ fn representative_commands_route_to_their_dispatch_family() {
             },
             CommandFamily::Agent,
         ),
-        (Commands::HookStop, CommandFamily::Hook),
+        (
+            Commands::HookResponse(HookResponseCommand::Stop),
+            CommandFamily::Hook,
+        ),
         (
             Commands::PackageHook {
                 action: PackageHookAction::Scoop {
@@ -321,9 +327,9 @@ fn representative_commands_route_to_their_dispatch_family() {
 #[test]
 fn hook_commands_default_to_a_silent_stderr_subscriber() {
     for command in [
-        Commands::HookStop,
-        Commands::HookCursorPostToolUse,
-        Commands::HookCodexSessionStart,
+        Commands::HookResponse(HookResponseCommand::Stop),
+        Commands::HookResponse(HookResponseCommand::CursorPostToolUse),
+        Commands::HookResponse(HookResponseCommand::CodexSessionStart),
     ] {
         assert_eq!(
             stderr_tracing_default(Some(&command)),
@@ -672,28 +678,133 @@ fn claude_and_kiro_hooks_skip_startup_maintenance() {
     // commands, exactly like the Cursor/Codex hooks already in the
     // skip-list. They must skip the pre-command startup maintenance so they
     // stay fast on every tool-use/prompt/stop event (#84).
-    assert!(should_skip_startup_maintenance(&Commands::HookStop));
-    assert!(should_skip_startup_maintenance(
-        &Commands::HookKiroPromptSubmit
-    ));
+    assert!(should_skip_startup_maintenance(&Commands::HookResponse(
+        HookResponseCommand::Stop
+    )));
+    assert!(should_skip_startup_maintenance(&Commands::HookResponse(
+        HookResponseCommand::KiroPromptSubmit
+    )));
 }
 
 #[test]
-fn every_hook_subcommand_skips_startup_maintenance() {
-    // Hooks run on the host's hot path and their stderr reaches the host. A
-    // hook outside the native-capture table (the PostCompact pressure probes)
-    // must still skip the counter flush, first-run note and install check.
-    let hooks: Vec<String> = Cli::command()
+fn every_supported_hook_token_has_exact_typed_routing_and_skips_startup() {
+    const CAPTURE_ONLY: [&str; 9] = [
+        "hook-claude-subagent-start",
+        "hook-cursor-pre-compact",
+        "hook-cursor-after-file-edit",
+        "hook-cursor-session-end",
+        "hook-cursor-after-shell",
+        "hook-cursor-workspace-open",
+        "hook-cursor-stop",
+        "hook-codex-subagent-start",
+        "hook-codex-stop",
+    ];
+    let command = Cli::command();
+    for hook in CAPTURE_ONLY {
+        assert!(
+            Cli::command().find_subcommand(hook).is_none(),
+            "{hook} must not be duplicated as a Clap response route"
+        );
+        // Extra argv reaches the boundary's no-argument refusal before
+        // ProfileRoot resolution, making this a deterministic routing seam.
+        for argument in ["unexpected-argument", "--help"] {
+            let code = hook_capture_cmd::try_run(&[
+                OsString::from("tracedecay"),
+                OsString::from(hook),
+                OsString::from(argument),
+            ]);
+            assert_eq!(
+                code,
+                Some(1),
+                "{hook} must retain pre-main no-argument handling for {argument}"
+            );
+        }
+    }
+    let expected_routes = [
+        ("hook-stop", HookResponseCommand::Stop),
+        (
+            "hook-claude-session-start",
+            HookResponseCommand::ClaudeSessionStart,
+        ),
+        (
+            "hook-claude-post-tool-use",
+            HookResponseCommand::ClaudePostToolUse,
+        ),
+        (
+            "hook-claude-post-compact",
+            HookResponseCommand::ClaudePostCompact,
+        ),
+        (
+            "hook-kiro-prompt-submit",
+            HookResponseCommand::KiroPromptSubmit,
+        ),
+        (
+            "hook-cursor-post-tool-use",
+            HookResponseCommand::CursorPostToolUse,
+        ),
+        (
+            "hook-cursor-session-start",
+            HookResponseCommand::CursorSessionStart,
+        ),
+        (
+            "hook-codex-session-start",
+            HookResponseCommand::CodexSessionStart,
+        ),
+        (
+            "hook-codex-user-prompt-submit",
+            HookResponseCommand::CodexUserPromptSubmit,
+        ),
+        (
+            "hook-codex-post-tool-use",
+            HookResponseCommand::CodexPostToolUse,
+        ),
+        (
+            "hook-codex-post-compact",
+            HookResponseCommand::CodexPostCompact,
+        ),
+        (
+            "hook-hermes-terminal-receipt",
+            HookResponseCommand::HermesTerminalReceipt,
+        ),
+        ("hook-kimi-event", HookResponseCommand::KimiEvent),
+        ("hook-opencode-event", HookResponseCommand::OpenCodeEvent),
+        (
+            "hook-opencode-tool-after",
+            HookResponseCommand::OpenCodeToolAfter,
+        ),
+        ("hook-pi-event", HookResponseCommand::PiEvent),
+        ("hook-droid-event", HookResponseCommand::DroidEvent),
+    ];
+    let clap_hooks: Vec<String> = command
         .get_subcommands()
         .map(|subcommand| subcommand.get_name().to_owned())
         .filter(|name| name.starts_with("hook-"))
         .collect();
-    assert!(
-        hooks.len() > 20,
-        "hook subcommands were not enumerated: {hooks:?}"
-    );
-    for hook in &hooks {
-        let command = parse_command(&[hook.as_str()]);
+    let mut expected_response = expected_routes
+        .iter()
+        .map(|(name, _)| *name)
+        .collect::<Vec<_>>();
+    expected_response.sort();
+    let mut actual_response = clap_hooks.clone();
+    actual_response.sort();
+    assert_eq!(actual_response, expected_response);
+    assert_eq!(clap_hooks.len(), 17);
+    for (name, _) in expected_routes {
+        let subcommand = command
+            .find_subcommand(name)
+            .unwrap_or_else(|| panic!("{name} must remain a hidden Clap route"));
+        assert!(subcommand.is_hide_set(), "{name} must stay hidden");
+    }
+
+    for (hook, expected) in expected_routes {
+        let command = parse_command(&[hook]);
+        assert!(
+            matches!(
+                &command,
+                Commands::HookResponse(actual) if *actual == expected
+            ),
+            "{hook} must parse to its exhaustive typed response route: {command:?}"
+        );
         assert!(
             should_skip_startup_maintenance(&command),
             "{hook} runs startup maintenance"
@@ -701,6 +812,27 @@ fn every_hook_subcommand_skips_startup_maintenance() {
         assert!(
             should_skip_agent_install_check(&command),
             "{hook} runs the agent install check"
+        );
+        assert_eq!(
+            hook_capture_cmd::try_run(&[OsString::from("tracedecay"), OsString::from(hook)]),
+            None,
+            "{hook} must bypass pre-main capture and reach Clap"
+        );
+        let unexpected_arg =
+            Cli::try_parse_from(["tracedecay", hook, "--unexpected-hook-argument"])
+                .err()
+                .expect("unit hook routes reject arguments");
+        assert_eq!(
+            unexpected_arg.kind(),
+            clap::error::ErrorKind::UnknownArgument,
+            "{hook} must retain strict no-argument validation"
+        );
+        let help = Cli::try_parse_from(["tracedecay", hook, "--help"])
+            .expect_err("hidden hook routes still own their help output");
+        assert_eq!(
+            help.kind(),
+            clap::error::ErrorKind::DisplayHelp,
+            "{hook} must retain Clap help behavior"
         );
     }
 }

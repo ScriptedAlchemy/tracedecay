@@ -15,38 +15,13 @@ use tracedecay_hooks::delivery_spool::{
 };
 use tracedecay_hooks::{NativeHookCaptureOutcomeV1, NativeHookCaptureSourceV1};
 
-/// Every native hook subcommand, the source it captures from, and the host
-/// event it answers when that subcommand is specific to one event.
+/// Capture-only native hook tokens, their capture source, and the host event
+/// they name when that token is event-specific.
 const NATIVE_CAPTURE_COMMANDS: &[(&str, NativeHookCaptureSourceV1, Option<&str>)] = &[
-    (
-        "hook-stop",
-        NativeHookCaptureSourceV1::Host(NativeHostIdentityV1::ClaudeCode),
-        Some("Stop"),
-    ),
-    (
-        "hook-claude-session-start",
-        NativeHookCaptureSourceV1::Host(NativeHostIdentityV1::ClaudeCode),
-        Some("SessionStart"),
-    ),
-    (
-        "hook-claude-post-tool-use",
-        NativeHookCaptureSourceV1::Host(NativeHostIdentityV1::ClaudeCode),
-        Some("PostToolUse"),
-    ),
     (
         "hook-claude-subagent-start",
         NativeHookCaptureSourceV1::Host(NativeHostIdentityV1::ClaudeCode),
         Some("SubagentStart"),
-    ),
-    (
-        "hook-kiro-prompt-submit",
-        NativeHookCaptureSourceV1::Host(NativeHostIdentityV1::Kiro),
-        Some("userPromptSubmit"),
-    ),
-    (
-        "hook-cursor-post-tool-use",
-        NativeHookCaptureSourceV1::Host(NativeHostIdentityV1::CursorDesktop),
-        Some("postToolUse"),
     ),
     (
         "hook-cursor-pre-compact",
@@ -57,11 +32,6 @@ const NATIVE_CAPTURE_COMMANDS: &[(&str, NativeHookCaptureSourceV1, Option<&str>)
         "hook-cursor-after-file-edit",
         NativeHookCaptureSourceV1::Host(NativeHostIdentityV1::CursorDesktop),
         Some("afterFileEdit"),
-    ),
-    (
-        "hook-cursor-session-start",
-        NativeHookCaptureSourceV1::Host(NativeHostIdentityV1::CursorDesktop),
-        Some("sessionStart"),
     ),
     (
         "hook-cursor-session-end",
@@ -84,59 +54,14 @@ const NATIVE_CAPTURE_COMMANDS: &[(&str, NativeHookCaptureSourceV1, Option<&str>)
         Some("stop"),
     ),
     (
-        "hook-codex-session-start",
-        NativeHookCaptureSourceV1::Host(NativeHostIdentityV1::Codex),
-        Some("SessionStart"),
-    ),
-    (
-        "hook-codex-user-prompt-submit",
-        NativeHookCaptureSourceV1::Host(NativeHostIdentityV1::Codex),
-        Some("UserPromptSubmit"),
-    ),
-    (
         "hook-codex-subagent-start",
         NativeHookCaptureSourceV1::Host(NativeHostIdentityV1::Codex),
         Some("SubagentStart"),
     ),
     (
-        "hook-codex-post-tool-use",
-        NativeHookCaptureSourceV1::Host(NativeHostIdentityV1::Codex),
-        Some("PostToolUse"),
-    ),
-    (
         "hook-codex-stop",
         NativeHookCaptureSourceV1::Host(NativeHostIdentityV1::Codex),
         Some("Stop"),
-    ),
-    (
-        "hook-hermes-terminal-receipt",
-        NativeHookCaptureSourceV1::Host(NativeHostIdentityV1::Hermes),
-        None,
-    ),
-    (
-        "hook-kimi-event",
-        NativeHookCaptureSourceV1::Host(NativeHostIdentityV1::KimiCode),
-        None,
-    ),
-    (
-        "hook-opencode-event",
-        NativeHookCaptureSourceV1::Host(NativeHostIdentityV1::OpenCode),
-        None,
-    ),
-    (
-        "hook-opencode-tool-after",
-        NativeHookCaptureSourceV1::OpenCodeToolExecuteAfter,
-        Some(tracedecay_agent_hosts::hooks::OPENCODE_TOOL_EXECUTE_AFTER_HOOK_NAME),
-    ),
-    (
-        "hook-pi-event",
-        NativeHookCaptureSourceV1::Host(NativeHostIdentityV1::Pi),
-        None,
-    ),
-    (
-        "hook-droid-event",
-        NativeHookCaptureSourceV1::Host(NativeHostIdentityV1::FactoryDroid),
-        None,
     ),
 ];
 
@@ -146,14 +71,9 @@ pub(crate) fn try_run(args: &[OsString]) -> Option<i32> {
     let command = args.get(1)?.to_str()?;
     // Native callbacks must never enter normal CLI startup: that path owns
     // lifecycle maintenance and may open product state before the daemon has
-    // admitted the observation.
-    // Hooks with a provider-supported synchronous response must enter the
-    // async composition root: their existing handlers perform the canonical
-    // V2 admission/replay journey and render only daemon-approved guidance.
-    // The remaining native callbacks stay on the capture-only fast path.
-    if native_response_command_from_name(command) {
-        return None;
-    }
+    // admitted the observation. The table contains exactly the nine
+    // capture-only tokens; response tokens return `None` here and are typed by
+    // `HookResponseCommand` through Clap.
     let (source, hook_name) = capture_command_from_name(command)?;
     // Native capture returns before normal CLI startup installs its logger.
     // Keep host stderr quiet by default while honoring operator trace filters.
@@ -174,27 +94,6 @@ fn capture_command_from_name(
     NATIVE_CAPTURE_COMMANDS
         .iter()
         .find_map(|(name, source, event)| (*name == command).then_some((*source, *event)))
-}
-
-fn native_response_command_from_name(command: &str) -> bool {
-    matches!(
-        command,
-        "hook-stop"
-            | "hook-claude-session-start"
-            | "hook-claude-post-tool-use"
-            | "hook-cursor-session-start"
-            | "hook-cursor-post-tool-use"
-            | "hook-codex-session-start"
-            | "hook-codex-user-prompt-submit"
-            | "hook-codex-post-tool-use"
-            | "hook-hermes-terminal-receipt"
-            | "hook-kiro-prompt-submit"
-            | "hook-kimi-event"
-            | "hook-opencode-event"
-            | "hook-opencode-tool-after"
-            | "hook-pi-event"
-            | "hook-droid-event"
-    )
 }
 
 /// Every bounded lock wait on the capture path gets one synchronous budget
@@ -510,9 +409,66 @@ fn current_time() -> Option<UtcMicros> {
 
 #[cfg(test)]
 mod tests {
-    use super::{NativeHookCaptureOutcomeV1, NativeHookCaptureSourceV1, prepare_native_capture};
+    use std::ffi::OsString;
+
+    use super::{
+        NativeHookCaptureOutcomeV1, NativeHookCaptureSourceV1, prepare_native_capture, try_run,
+    };
     use tracedecay_domain::NativeHostIdentityV1;
     use tracedecay_runtime_core::config::ProfileRoot;
+
+    #[test]
+    fn pre_main_boundary_owns_exact_capture_tokens_and_rejects_arguments() {
+        assert_eq!(try_run(&[]), None);
+        assert_eq!(try_run(&[OsString::from("tracedecay")]), None);
+        assert_eq!(
+            try_run(&[OsString::from("tracedecay"), OsString::from("not-a-hook")]),
+            None
+        );
+        for response in [
+            "hook-stop",
+            "hook-claude-session-start",
+            "hook-claude-post-tool-use",
+            "hook-claude-post-compact",
+            "hook-kiro-prompt-submit",
+            "hook-cursor-post-tool-use",
+            "hook-cursor-session-start",
+            "hook-codex-session-start",
+            "hook-codex-user-prompt-submit",
+            "hook-codex-post-tool-use",
+            "hook-codex-post-compact",
+            "hook-hermes-terminal-receipt",
+            "hook-kimi-event",
+            "hook-opencode-event",
+            "hook-opencode-tool-after",
+            "hook-pi-event",
+            "hook-droid-event",
+        ] {
+            assert_eq!(
+                try_run(&[OsString::from("tracedecay"), OsString::from(response)]),
+                None,
+                "{response} must bypass pre-main capture and reach Clap"
+            );
+        }
+        for capture in [
+            "hook-claude-subagent-start",
+            "hook-cursor-pre-compact",
+            "hook-cursor-after-file-edit",
+            "hook-cursor-session-end",
+            "hook-cursor-after-shell",
+            "hook-cursor-workspace-open",
+            "hook-cursor-stop",
+            "hook-codex-subagent-start",
+            "hook-codex-stop",
+        ] {
+            let code = try_run(&[
+                OsString::from("tracedecay"),
+                OsString::from(capture),
+                OsString::from("unexpected"),
+            ]);
+            assert_eq!(code, Some(1), "{capture} must retain no-argument refusal");
+        }
+    }
 
     #[test]
     fn capture_distinguishes_missing_and_invalid_profile_paths() {

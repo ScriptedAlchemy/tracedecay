@@ -2,8 +2,8 @@
 
 Use deterministic evals for pure classifier/dedupe behavior:
 
-- prompt text maps to the expected `HintCategory`
-- shell/tool event maps to the expected `HintCategory`
+- prompt text maps to the expected `ContextScoutIntentKindV1`
+- shell/tool event maps to the expected `ContextScoutIntentKindV1`
 - no hint should be emitted for generic or already-covered situations
 - emitted hint text must stay compact and avoid static availability boilerplate
 - repeated categories rotate out through `ToolHintDedupe`

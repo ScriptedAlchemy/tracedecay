@@ -810,32 +810,7 @@ impl CommandFamily {
             | Commands::Reinstall { .. }
             | Commands::UpdatePlugin { .. }
             | Commands::Uninstall { .. } => Self::Agent,
-            Commands::HookStop
-            | Commands::HookClaudeSessionStart
-            | Commands::HookClaudePostToolUse
-            | Commands::HookClaudePostCompact
-            | Commands::HookClaudeSubagentStart
-            | Commands::HookKiroPromptSubmit
-            | Commands::HookCursorPostToolUse
-            | Commands::HookCursorPreCompact
-            | Commands::HookCursorAfterFileEdit
-            | Commands::HookCursorSessionStart
-            | Commands::HookCursorSessionEnd
-            | Commands::HookCursorAfterShell
-            | Commands::HookCursorWorkspaceOpen
-            | Commands::HookCursorStop
-            | Commands::HookCodexSessionStart
-            | Commands::HookCodexUserPromptSubmit
-            | Commands::HookCodexSubagentStart
-            | Commands::HookCodexPostToolUse
-            | Commands::HookCodexPostCompact
-            | Commands::HookCodexStop
-            | Commands::HookHermesTerminalReceipt
-            | Commands::HookKimiEvent
-            | Commands::HookOpenCodeEvent
-            | Commands::HookOpenCodeToolAfter
-            | Commands::HookPiEvent
-            | Commands::HookDroidEvent => Self::Hook,
+            Commands::HookResponse(_) => Self::Hook,
             Commands::Upgrade { .. }
             | Commands::Update { .. }
             | Commands::PostUpdate { .. }
@@ -1527,37 +1502,12 @@ async fn dispatch_hook_command(
     profile: &ProfileRoot,
     command: Commands,
 ) -> tracedecay_domain::errors::Result<CommandOutcome> {
-    let code = match command {
-        hook_command @ (Commands::HookStop
-        | Commands::HookClaudeSessionStart
-        | Commands::HookClaudePostToolUse
-        | Commands::HookClaudePostCompact
-        | Commands::HookClaudeSubagentStart
-        | Commands::HookKiroPromptSubmit
-        | Commands::HookCursorPostToolUse
-        | Commands::HookCursorPreCompact
-        | Commands::HookCursorAfterFileEdit
-        | Commands::HookCursorSessionStart
-        | Commands::HookCursorSessionEnd
-        | Commands::HookCursorAfterShell
-        | Commands::HookCursorWorkspaceOpen
-        | Commands::HookCursorStop
-        | Commands::HookCodexSessionStart
-        | Commands::HookCodexUserPromptSubmit
-        | Commands::HookCodexSubagentStart
-        | Commands::HookCodexPostToolUse
-        | Commands::HookCodexPostCompact
-        | Commands::HookCodexStop
-        | Commands::HookHermesTerminalReceipt
-        | Commands::HookKimiEvent
-        | Commands::HookOpenCodeEvent
-        | Commands::HookOpenCodeToolAfter
-        | Commands::HookPiEvent
-        | Commands::HookDroidEvent) => {
-            hook_cmd::handle_hook_command(profile.clone(), hook_command).await?
-        }
-        _ => unreachable!("non-hook command passed to hook dispatcher"),
+    let Commands::HookResponse(hook_command) = command else {
+        return Err(tracedecay_domain::errors::TraceDecayError::Config {
+            message: "non-hook command passed to hook dispatcher".to_owned(),
+        });
     };
+    let code = hook_cmd::handle_hook_command(profile.clone(), hook_command).await?;
     Ok(CommandOutcome::Exit(code))
 }
 

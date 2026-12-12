@@ -260,84 +260,11 @@ pub enum Commands {
         #[arg(long, requires = "agent")]
         local: bool,
     },
-    /// Stop hook handler (prints session token savings)
-    #[command(name = "hook-stop", hide = true)]
-    HookStop,
-    /// Claude Code SessionStart hook handler (called by Claude Code, not by users directly)
-    #[command(name = "hook-claude-session-start", hide = true)]
-    HookClaudeSessionStart,
-    /// Claude Code PostToolUse hook handler for incremental sync (called by Claude Code)
-    #[command(name = "hook-claude-post-tool-use", hide = true)]
-    HookClaudePostToolUse,
-    /// Claude Code PostCompact hook handler for typed native-payload availability.
-    #[command(name = "hook-claude-post-compact", hide = true)]
-    HookClaudePostCompact,
-    /// Claude Code SubagentStart hook handler (called by Claude Code, not by users directly)
-    #[command(name = "hook-claude-subagent-start", hide = true)]
-    HookClaudeSubagentStart,
-    /// Kiro UserPromptSubmit hook handler (called by Kiro, not by users directly)
-    #[command(name = "hook-kiro-prompt-submit", hide = true)]
-    HookKiroPromptSubmit,
-    /// Cursor postToolUse hook handler (called by Cursor, not by users directly)
-    #[command(name = "hook-cursor-post-tool-use", hide = true)]
-    HookCursorPostToolUse,
-    /// Cursor preCompact hook handler (called by Cursor, not by users directly)
-    #[command(name = "hook-cursor-pre-compact", hide = true)]
-    HookCursorPreCompact,
-    /// Cursor afterFileEdit hook handler (called by Cursor, not by users directly)
-    #[command(name = "hook-cursor-after-file-edit", hide = true)]
-    HookCursorAfterFileEdit,
-    /// Cursor sessionStart hook handler (called by Cursor, not by users directly)
-    #[command(name = "hook-cursor-session-start", hide = true)]
-    HookCursorSessionStart,
-    /// Cursor sessionEnd hook handler (called by Cursor, not by users directly)
-    #[command(name = "hook-cursor-session-end", hide = true)]
-    HookCursorSessionEnd,
-    /// Cursor afterShellExecution hook handler (called by Cursor, not by users directly)
-    #[command(name = "hook-cursor-after-shell", hide = true)]
-    HookCursorAfterShell,
-    /// Cursor workspaceOpen hook handler (called by Cursor, not by users directly)
-    #[command(name = "hook-cursor-workspace-open", hide = true)]
-    HookCursorWorkspaceOpen,
-    /// Cursor stop hook handler (called by Cursor, not by users directly)
-    #[command(name = "hook-cursor-stop", hide = true)]
-    HookCursorStop,
-    /// Codex SessionStart hook handler (called by Codex, not by users directly)
-    #[command(name = "hook-codex-session-start", hide = true)]
-    HookCodexSessionStart,
-    /// Codex UserPromptSubmit hook handler (called by Codex, not by users directly)
-    #[command(name = "hook-codex-user-prompt-submit", hide = true)]
-    HookCodexUserPromptSubmit,
-    /// Codex SubagentStart hook handler (called by Codex, not by users directly)
-    #[command(name = "hook-codex-subagent-start", hide = true)]
-    HookCodexSubagentStart,
-    /// Codex PostToolUse hook handler for incremental sync (called by Codex)
-    #[command(name = "hook-codex-post-tool-use", hide = true)]
-    HookCodexPostToolUse,
-    /// Codex PostCompact hook handler for typed native-payload availability
-    #[command(name = "hook-codex-post-compact", hide = true)]
-    HookCodexPostCompact,
-    /// Codex Stop hook handler for final-turn user-session ingestion (called by Codex)
-    #[command(name = "hook-codex-stop", hide = true)]
-    HookCodexStop,
-    /// Hermes terminal receipt handler (called by the TraceDecay plugin)
-    #[command(name = "hook-hermes-terminal-receipt", hide = true)]
-    HookHermesTerminalReceipt,
-    /// Kimi Code native Hook V2 event handler.
-    #[command(name = "hook-kimi-event", hide = true)]
-    HookKimiEvent,
-    /// OpenCode event-bus Hook V2 handler.
-    #[command(name = "hook-opencode-event", hide = true)]
-    HookOpenCodeEvent,
-    /// OpenCode direct tool.execute.after Hook V2 handler.
-    #[command(name = "hook-opencode-tool-after", hide = true)]
-    HookOpenCodeToolAfter,
-    /// Pi extension lifecycle (`session_start`, `agent_end`) Hook V2 handler.
-    #[command(name = "hook-pi-event", hide = true)]
-    HookPiEvent,
-    /// Factory Droid lifecycle (`SessionStart`, `Stop`) Hook V2 handler.
-    #[command(name = "hook-droid-event", hide = true)]
-    HookDroidEvent,
+    /// Exact typed routes for host hook callbacks that return synchronous
+    /// provider guidance or daemon-owned pressure results.
+    #[command(flatten)]
+    HookResponse(HookResponseCommand),
+
     /// Serve the local dashboard UI (holographic memory + LCM + code graph explorers)
     #[command(long_about = DASHBOARD_LONG_ABOUT, after_help = DASHBOARD_AFTER_HELP)]
     Dashboard {
@@ -548,6 +475,64 @@ pub enum Commands {
         #[arg(short, long)]
         all: bool,
     },
+}
+
+/// The exhaustive async hook-response surface. Every token here has a real
+/// composition-root handler; capture-only tokens are owned by the pre-main
+/// table and deliberately absent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Subcommand)]
+pub(crate) enum HookResponseCommand {
+    /// Stop hook handler (prints session token savings)
+    #[command(name = "hook-stop", hide = true)]
+    Stop,
+    /// Claude Code SessionStart hook handler (called by Claude Code, not by users directly)
+    #[command(name = "hook-claude-session-start", hide = true)]
+    ClaudeSessionStart,
+    /// Claude Code PostToolUse hook handler for incremental sync (called by Claude Code)
+    #[command(name = "hook-claude-post-tool-use", hide = true)]
+    ClaudePostToolUse,
+    /// Claude Code PostCompact hook handler for typed native-payload availability.
+    #[command(name = "hook-claude-post-compact", hide = true)]
+    ClaudePostCompact,
+    /// Kiro UserPromptSubmit hook handler (called by Kiro, not by users directly)
+    #[command(name = "hook-kiro-prompt-submit", hide = true)]
+    KiroPromptSubmit,
+    /// Cursor postToolUse hook handler (called by Cursor, not by users directly)
+    #[command(name = "hook-cursor-post-tool-use", hide = true)]
+    CursorPostToolUse,
+    /// Cursor sessionStart hook handler (called by Cursor, not by users directly)
+    #[command(name = "hook-cursor-session-start", hide = true)]
+    CursorSessionStart,
+    /// Codex SessionStart hook handler (called by Codex, not by users directly)
+    #[command(name = "hook-codex-session-start", hide = true)]
+    CodexSessionStart,
+    /// Codex UserPromptSubmit hook handler (called by Codex, not by users directly)
+    #[command(name = "hook-codex-user-prompt-submit", hide = true)]
+    CodexUserPromptSubmit,
+    /// Codex PostToolUse hook handler for incremental sync (called by Codex)
+    #[command(name = "hook-codex-post-tool-use", hide = true)]
+    CodexPostToolUse,
+    /// Codex PostCompact hook handler for typed native-payload availability
+    #[command(name = "hook-codex-post-compact", hide = true)]
+    CodexPostCompact,
+    /// Hermes terminal receipt handler (called by the TraceDecay plugin)
+    #[command(name = "hook-hermes-terminal-receipt", hide = true)]
+    HermesTerminalReceipt,
+    /// Kimi Code native Hook V2 event handler.
+    #[command(name = "hook-kimi-event", hide = true)]
+    KimiEvent,
+    /// OpenCode event-bus Hook V2 handler.
+    #[command(name = "hook-opencode-event", hide = true)]
+    OpenCodeEvent,
+    /// OpenCode direct tool.execute.after Hook V2 handler.
+    #[command(name = "hook-opencode-tool-after", hide = true)]
+    OpenCodeToolAfter,
+    /// Pi extension lifecycle (`session_start`, `agent_end`) Hook V2 handler.
+    #[command(name = "hook-pi-event", hide = true)]
+    PiEvent,
+    /// Factory Droid lifecycle (`SessionStart`, `Stop`) Hook V2 handler.
+    #[command(name = "hook-droid-event", hide = true)]
+    DroidEvent,
 }
 
 #[derive(Subcommand)]
