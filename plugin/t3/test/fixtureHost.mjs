@@ -59,6 +59,9 @@ export async function fixtureHost(t, projectId) {
   const Sqlite = await load('persistence/Sqlite');
   const Projection = await load('orchestration-v2/ProjectionStore');
   const Sink = await load('orchestration-v2/EventSink');
+  const { ContextCoordinator, layer: coordinator } = await load('plugins/ContextCoordinator');
+  const { ContextDeliveryStore, layer: deliveries } = await load('plugins/ContextDeliveryStore');
+  const { layer: registry } = await load('plugins/ContextRegistry');
   const Domain = await load('plugins/DomainCommit');
   const Runtime = await load('plugins/FeatureRuntime');
   const Resources = await load('plugins/FeatureWorkerResources');
@@ -110,13 +113,13 @@ export async function fixtureHost(t, projectId) {
         errors: [], nextCursors: { orchard: 'private' }, trackers: [{ configured: true }] };
     }),
   });
-  const base = Layer.mergeAll(stores, provider, issues, Layer.succeed(ServerEnvironmentIdentity, {
+  const base = Layer.mergeAll(deliveries, registry, provider, issues, Layer.succeed(ServerEnvironmentIdentity, {
     getEnvironmentId: Effect.succeed(environmentId),
-  }));
+  })).pipe(Layer.provideMerge(stores));
   const cacheRoot = join(root, 'cache');
   const infrastructure = Layer.mergeAll(
     (await load('plugins/DomainRegistry')).layer, (await load('plugins/TaskRegistry')).layer,
-    Storage.layer, Sink.layerFromStoresWithDomains, Evidence.layer,
+    Storage.layer, Sink.layerFromStoresWithDomains, Evidence.layer, coordinator,
     Workers.layerFromCacheRoot(cacheRoot).pipe(
       Layer.provide(Resources.layerFromRoot(join(dist, 'resources')).pipe(Layer.provide(Processes.streamLayer)))),
   ).pipe(Layer.provideMerge(base));
@@ -190,6 +193,7 @@ export async function fixtureHost(t, projectId) {
   });
   return { run, infrastructure, disabled: runtime(false), createProject, createProjectAt, threadCreated,
     readRoster, inspectImpact, workspaceRoot, cacheRoot, resources, Storage,
-    Sink, Domain, Runtime, Projection, Workers, principal, environmentId, linkKey,
+    Sink, Domain, Runtime, Projection, Workers, ContextCoordinator, ContextDeliveryStore,
+    principal, environmentId, linkKey,
     issueReads: () => issueReads, providerReads: () => providerReads };
 }

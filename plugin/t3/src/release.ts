@@ -4,6 +4,11 @@ import { featureHostCompatibility } from '@t3tools/plugin-api/feature-sharing';
 import { boatChecks, decisionDomain, decisions, readImpact } from './impact.ts';
 import { identity, openIssues, readSquad } from './schema.ts';
 
+export const recall = {
+  localId: 'recall', version: 1, order: 30, policy: 'optional', maxTokens: 1024,
+  phases: ['start', 'steer'],
+} as const;
+
 export const collection = {
   localId: 'execution', schemaVersion: 1, minimumReaderVersion: 1, migrations: [],
 } as const;
@@ -22,7 +27,7 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
     ...identity, ...featureHostCompatibility, format: 29,
     evidence: { version: '3', openIssues: true },
     projectWorkers: [projectWorker(resources)], projectStorage: [collection, decisions],
-    domains: [decisionDomain],
+    domains: [decisionDomain], contexts: [recall],
     tools: [{
       localId: 'impact', access: 'read', operationId: readImpact.localId,
       title: 'Inspect code impact',

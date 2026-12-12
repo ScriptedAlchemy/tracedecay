@@ -16,6 +16,7 @@ import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import type { FileObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 
+import { decisionContext } from './context.ts';
 import { readThread } from './evidence.ts';
 import { Decision, decisions } from './impact.ts';
 import { issueWork } from './threadWork.ts';
@@ -271,7 +272,7 @@ const orchard = implementFeatureOperation(openIssues, Effect.fn('TraceDecay.orch
 
 export const featurePlugin = {
   ...identity, target: 'node',
-  domains: [knowledge],
+  domains: [knowledge], contexts: [decisionContext],
   projectStorage: [
     { declaration: collection, schema: Schema.Union([Checkpoint, ThreadSummary]), migrations: [] },
     { declaration: decisions, schema: Decision, migrations: [] },

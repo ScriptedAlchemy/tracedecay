@@ -79,11 +79,29 @@ export const inspectBoat = implementFeatureOperation(boatChecks, Effect.fn('Trac
   return result;
 }));
 
+export const projectDecisionHistory = Effect.gen(function* () {
+  const storage = yield* FeatureProjectStorage;
+  const invocation = yield* FeatureServiceInvocation;
+  return DecisionHistory.of({
+    read: Effect.fn('TraceDecay.decisions')(function* (path: string) {
+      const page = yield* storage.list(decisions.localId, { prefix: prefix(path), limit: 4 }).pipe(
+        Effect.provideService(FeatureServiceInvocation, invocation),
+      );
+      const items: Decision[] = [];
+      const invalid = () => new FeatureProjectStorageError({ reason: 'invalid-record' });
+      for (const record of page.records) {
+        const item = yield* decodeDecision(record.value).pipe(Effect.mapError(invalid));
+        if (record.key !== decisionKey(path, item.revision)) return yield* invalid();
+        items.push(item);
+      }
+      return { revision: page.revision, items, more: !page.complete };
+    }),
+  });
+});
+
 export const impact = implementFeatureOperation(readImpact, Effect.fn('TraceDecay.impact')(function* (input) {
   const { queryProjectWorker } = yield* FeatureInvocation;
   const evidence = yield* FeatureEvidence;
-  const storage = yield* FeatureProjectStorage;
-  const invocation = yield* FeatureServiceInvocation;
   const before = yield* evidence.readWorkspace;
   if (before.projectArchived || before.threadArchived || before.projectDeleted || before.threadDeleted)
     return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
@@ -98,21 +116,7 @@ export const impact = implementFeatureOperation(readImpact, Effect.fn('TraceDeca
         )
         : Effect.succeed(unavailable),
     }),
-    Effect.provideService(DecisionHistory, {
-      read: Effect.fn('TraceDecay.decisions')(function* (path: string) {
-        const page = yield* storage.list(decisions.localId, { prefix: prefix(path), limit: 4 }).pipe(
-          Effect.provideService(FeatureServiceInvocation, invocation),
-        );
-        const items: Decision[] = [];
-        const invalid = () => new FeatureProjectStorageError({ reason: 'invalid-record' });
-        for (const record of page.records) {
-          const item = yield* decodeDecision(record.value).pipe(Effect.mapError(invalid));
-          if (record.key !== decisionKey(path, item.revision)) return yield* invalid();
-          items.push(item);
-        }
-        return { revision: page.revision, items, more: !page.complete };
-      }),
-    }),
+    Effect.provideService(DecisionHistory, yield* projectDecisionHistory),
   );
   const linkedChecks = linkedPullRequest && (yield* readChecks(evidence, linkedPullRequest,
     result.analysis.state === 'ready' ? result.analysis.head : null));
