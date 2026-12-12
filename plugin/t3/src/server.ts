@@ -1,0 +1,170 @@
+import type { ThreadId } from '@t3tools/contracts';
+import { FeatureProjectEvidence } from '@t3tools/plugin-api/feature-evidence';
+import {
+  FeatureProjectStorage, FeatureProjectStorageWriter, FeatureProjectStorageError,
+  type FeatureProjectStorageCommit,
+} from '@t3tools/plugin-api/feature-project-storage';
+import { FeatureProjectWorker } from '@t3tools/plugin-api/feature-project-workers';
+import {
+  implementFeatureOperation, type ServerFeaturePlugin,
+} from '@t3tools/plugin-api/feature-server';
+import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
+import * as Effect from 'effect/Effect';
+import * as Result from 'effect/Result';
+import * as Schema from 'effect/Schema';
+import * as Schedule from 'effect/Schedule';
+
+import { readThread } from './evidence.ts';
+import { collection, worker } from './release.ts';
+import { Checkpoint, ThreadSummary, identity, readSquad } from './schema.ts';
+
+const PREFIX = 'thread/';
+const CHECKPOINT_KEY = 'checkpoint';
+type Change = FeatureProjectStorageCommit['changes'][number];
+const decodeCheckpoint = Schema.decodeUnknownEffect(Checkpoint);
+const decodeThread = Schema.decodeUnknownEffect(ThreadSummary);
+const encodeThread = Schema.encodeSync(ThreadSummary);
+const byteLength = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
+
+function bounded(thread: ThreadSummary) {
+  const actors = [...thread.actors];
+  const operations = [...thread.operations];
+  const requests = [...thread.requests];
+  const gaps = [...thread.gaps];
+  const value = { ...thread, actors, operations, requests, gaps };
+  if (byteLength(value) > 48000) {
+    gaps.push('Some records exceeded the thread display budget.');
+    for (const [list, minimum] of [[operations, 0], [actors, 1], [requests, 0]] as const) {
+      while (list.length > minimum && byteLength(value) > 48000)
+        list.length = Math.max(minimum, Math.floor(list.length * 0.8));
+    }
+  }
+  return encodeThread(value);
+}
+
+export const synchronize = Effect.gen(function* () {
+  const context = yield* FeatureProjectWorker;
+  const evidence = yield* FeatureProjectEvidence;
+  const storage = yield* FeatureProjectStorage;
+  const writer = yield* FeatureProjectStorageWriter;
+  const initial = yield* storage.read(collection.localId, CHECKPOINT_KEY);
+  const checkpoint = initial.record && (yield* decodeCheckpoint(initial.record.value));
+  const cache = context.cache.revision;
+  let cursor = checkpoint?.cache === cache ? checkpoint.cursor : null;
+  let revision = initial.revision;
+  const publish = Effect.fn('TraceDecay.publish')(function* (
+    checkpoint: Change, updates: Change[], reset: boolean,
+  ) {
+    const committed = yield* writer.commit(collection.localId, {
+      mutationId: `${context.generation}.${revision}`, expectedRevision: revision,
+      changes: reset ? [{ type: 'clear' }, checkpoint, ...updates] : [checkpoint, ...updates],
+    });
+    revision = committed.revision;
+  });
+  const checkpointChange = (cursor: string | null) => ({
+    type: 'put', key: CHECKPOINT_KEY, value: { type: 'checkpoint', cache, cursor },
+  }) as const;
+
+  const replayPending = checkpointChange(null);
+
+  while (true) {
+    const members = new Map<ThreadId, 'present' | 'removed'>();
+    let page = yield* evidence.readChanges({ limit: 100, ...(cursor ? { cursor } : {}) }).pipe(
+      Effect.catchIf(
+        (error) => cursor !== null && error.reason === 'invalid-input',
+        () => evidence.readChanges({ limit: 100 }),
+      ),
+    );
+    while (true) {
+      for (const change of page.items) {
+        if (change.threadId !== null) members.set(change.threadId, change.membership);
+      }
+      if (page.completeness !== 'more') break;
+      page = yield* evidence.readChanges({ limit: 100, cursor: page.cursor });
+    }
+    const rebuild = page.completeness === 'resync-required';
+    if (rebuild) {
+      members.clear();
+      let batch = yield* context.worktrees({ limit: 64 });
+      while (true) {
+        for (const row of batch.items) members.set(row.threadId, 'present');
+        if (batch.complete) break;
+        batch = yield* context.worktrees({ limit: 64, afterThreadId: batch.nextThreadId! });
+      }
+    }
+    if (rebuild || members.size > 0) {
+      let changes: Change[] = [];
+      let reset = rebuild;
+      let bytes = 0;
+      for (const [id, membership] of members) {
+        const key = PREFIX + id;
+        let change: Change = { type: 'delete', key };
+        if (membership === 'present') {
+          const source = yield* evidence.thread(id).pipe(
+            Effect.flatMap((thread) => readThread(thread, id)),
+            Effect.retry({
+              schedule: Schedule.exponential('50 millis'),
+              times: 4,
+              while: (error) => error._tag === 'FeatureEvidenceError' && error.reason === 'stale',
+            }),
+            Effect.result,
+          );
+          if (Result.isSuccess(source)) {
+            change = { type: 'put', key, value: bounded(source.success) };
+          } else if (source.failure._tag !== 'FeatureEvidenceError' || source.failure.reason !== 'invalid-scope') {
+            return yield* source.failure;
+          }
+        }
+        const size = byteLength(change);
+        if (changes.length >= (reset ? 62 : 63) || bytes + size > 230000) {
+          yield* publish(replayPending, changes, reset);
+          reset = false;
+          changes = [];
+          bytes = 0;
+        }
+        changes.push(change);
+        bytes += size;
+      }
+      yield* publish(checkpointChange(page.cursor), changes, reset);
+    }
+    cursor = page.cursor;
+    yield* evidence.awaitChange(cursor);
+  }
+});
+
+const read = implementFeatureOperation(readSquad, Effect.fn('TraceDecay.squad')(function* (input) {
+  const storage = yield* FeatureProjectStorage;
+  const { scope } = yield* FeatureServiceInvocation;
+  if (scope.type !== 'project') return yield* new FeatureProjectStorageError({ reason: 'unavailable' });
+  const { revision, record } = yield* storage.read(collection.localId, CHECKPOINT_KEY);
+  const invalid = () => new FeatureProjectStorageError({ reason: 'invalid-record' });
+  const checkpoint = record && (yield* decodeCheckpoint(record.value).pipe(Effect.mapError(invalid)));
+  if (!checkpoint?.cursor) return { revision, state: 'updating' as const, threads: [], next: null };
+  if (input.knownRevision === revision && !input.cursor)
+    return { revision, state: 'unchanged' as const, threads: [], next: null };
+  const page = yield* storage.list(collection.localId, {
+    prefix: PREFIX, limit: 32, ...(input.cursor ? { cursor: input.cursor } : {}),
+  });
+  if (revision !== page.revision) return yield* new FeatureProjectStorageError({ reason: 'conflict' });
+  const threads: ThreadSummary[] = [];
+  let next = page.nextCursor ?? null;
+  let bytes = 0;
+  for (const entry of page.records) {
+    bytes += byteLength(entry.value);
+    if (bytes > 56000) {
+      const afterKey = PREFIX + threads[threads.length - 1]!.threadId;
+      next = { pluginId: identity.pluginId, collectionId: collection.localId, environmentId: scope.environmentId,
+        projectId: scope.projectId, revision, afterKey, prefix: PREFIX };
+      break;
+    }
+    threads.push(yield* decodeThread(entry.value).pipe(Effect.mapError(invalid)));
+  }
+  return { revision, state: 'ready' as const, threads, next };
+}));
+
+export const featurePlugin = {
+  ...identity, target: 'node',
+  projectStorage: [{ declaration: collection, schema: Schema.Union([Checkpoint, ThreadSummary]), migrations: [] }],
+  projectWorkers: [{ declaration: worker, run: synchronize }],
+  activate: Effect.succeed([read]),
+} satisfies ServerFeaturePlugin;

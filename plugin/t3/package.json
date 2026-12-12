@@ -1,0 +1,13 @@
+{
+  "name": "@tracedecay/plugin-t3",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "TraceDecay as a T3 federation feature: a Node feature remote and a web UI remote.",
+  "license": "MIT",
+  "scripts": {
+    "build": "node build.mjs",
+    "prepare:t3": "node build.mjs --prepare",
+    "test": "node --test test/squad.test.mjs"
+  }
+}

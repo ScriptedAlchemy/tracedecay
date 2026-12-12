@@ -1,6 +1,6 @@
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse, type JsonBodyType } from 'msw';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -71,14 +71,11 @@ describe('session investigation journey', () => {
     await userEvent.click(within(pivots()).getByRole('link', { name: /Open in Agents/ }));
     expect(address.pathname).toBe('/agents');
     expectScoped();
-    await waitFor(() =>
-      expect(
-        document.querySelector('[data-agent-inspector]')?.getAttribute('data-agent-inspector-id'),
-      ).toBe('codex:session.codex.child'),
-    );
-    expect(document.querySelector('[data-agent-inspector]')?.getAttribute('data-agent-inspector-mode')).toBe(
-      'selected',
-    );
+    const inAgents = await screen.findByRole('navigation', { name: 'Open this session in' });
+    const sessionLink = within(inAgents).getByRole('link', { name: /Open in Sessions/ });
+    const selected = new URL(sessionLink.getAttribute('href')!, 'https://dashboard.test');
+    expect(selected.searchParams.get('sessionId')).toBe('session.codex.child');
+    expect(selected.searchParams.get('sessionProvider')).toBe('codex');
 
     await userEvent.click(within(pivots()).getByRole('link', { name: /Open in Loom/ }));
     expect(address.pathname).toBe('/loom');

@@ -165,7 +165,7 @@ function renderAgents() {
   });
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter>
+      <MemoryRouter initialEntries={['/agents?view=topology']}>
         <AgentsPage />
       </MemoryRouter>
     </QueryClientProvider>,

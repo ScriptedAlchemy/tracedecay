@@ -10,9 +10,11 @@ import {
   AnalyticsUnderusedPayloadV1Schema,
   AnalyticsUsageSummaryV1Schema,
   type AnalyticsAgentUsageV1,
+  type AnalyticsSubagentNodeV1,
   type AnalyticsSubagentTreePayloadV1,
 } from '../../contracts/generated.ts';
 import { useSubagentTree } from '../../data/query/sessionReads.ts';
+import { scopeKey, useScope, type DashboardScope } from '../../data/scope/store.ts';
 import type { SessionSelection } from '../sessions/model.ts';
 import { SessionPivots } from '../sessions/SessionPivots.tsx';
 import { envelopePayload, useEnvelope } from '../../data/query/useEnvelope.ts';
@@ -24,41 +26,148 @@ import { AgentTelemetryRegister } from './AgentTelemetryRegister.tsx';
 import { DelegationTimeline } from './DelegationTimeline.tsx';
 import { DelegationTopology, type TopologyInteraction } from './DelegationTopology.tsx';
 import { SubagentTree } from './SubagentTree.tsx';
-import { resolveSubject } from './agentInspector.ts';
+import { resolveSubject, retainFoldedSelection } from './agentInspector.ts';
 import {
   failureAuthority,
   hierarchyAuthority,
   usageAuthority,
 } from './authorityRegister.ts';
 import { fitDelegationTopology, markId, type FittedTopology } from './delegationTopology.ts';
+import { SquadView } from './squad/SquadView.tsx';
+import { standaloneActorId, standaloneSquad } from './squad/standalone.ts';
 import {
   AgentsViewSwitcher,
   agentsViewNote,
   useAgentsSelection,
   useAgentsView,
+  type AgentsSelection,
   type AgentsView,
 } from './agentsView.tsx';
 
 const BASE = '/api/plugins/analytics';
 
-/**
- * Agents: who delegated to whom, read from the authorities that record it.
- *
- * The composition is the V2 Agents plate. A register of three independent
- * authorities leads: usage, hierarchy and failure, each with its own state
- * and never a total over them. The hero aperture is the delegation
- * topology: the daemon's subagent tree laid out left to right by generation,
- * hover inspecting and click selecting, with the exact tree beneath it as the
- * synchronized fallback. A workspace-owned inspector reads the inspected or
- * selected session across those authorities, and the failure context
- * and telemetry ledgers remain beneath as the exact evidence the field
- * summarizes.
- *
- * Selection only changes the inspector's subject and the synchronized
- * topology selection; every read is page-level and scoped to the admitted
- * project.
- */
 export function AgentsPage() {
+  const scope = useScope((state) => state.scope);
+  return <ScopedAgents key={scopeKey(scope)} scope={scope} />;
+}
+
+function ScopedAgents({ scope }: { scope: DashboardScope }) {
+  const [view, setView] = useAgentsView();
+  const [inspectedId, setInspectedId] = useState<string | null>(null);
+  const tree = useSubagentTree();
+  const payload = envelopePayload(tree.data);
+  const available = payload?.available ? payload : null;
+  const [selection, setSelection] = useAgentsSelection(
+    available ?? (tree.isPending ? 'pending' : 'unavailable'),
+  );
+  const selectedNode = selection.kind === 'node' ? selection.node : null;
+  const selectNode = (node: AnalyticsSubagentNodeV1 | null) =>
+    setSelection(node === selectedNode ? null : node);
+
+  return (
+    <div
+      className="flex h-full flex-col overflow-auto"
+      tabIndex={0}
+      role="region"
+      aria-label="Agents content"
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') setInspectedId(null);
+      }}
+    >
+      <WorkspaceHeader path="agents" title="Agents" note={agentsViewNote(view)} />
+      <div className="flex flex-wrap items-center gap-2 border-b border-edge-subtle bg-surface-1 pr-2">
+        <AgentsViewSwitcher
+          active={view}
+          onSelect={(next) => {
+            setInspectedId(null);
+            setView(next);
+          }}
+        />
+      </div>
+      {selection.kind === 'unresolved' ? (
+        <UnresolvedLink
+          selection={selection.selection}
+          reason={selection.reason}
+          truncated={available?.truncated ?? false}
+        />
+      ) : null}
+      {view === 'squad' ? (
+        <StandaloneSquad scope={scope} tree={tree} selectedNode={selectedNode} selectNode={selectNode} />
+      ) : (
+        <ClassicAgents
+          tree={tree}
+          treeAvailable={available}
+          view={view}
+          selectedNode={selectedNode}
+          selectNode={selectNode}
+          inspectedId={inspectedId}
+          onInspect={setInspectedId}
+        />
+      )}
+    </div>
+  );
+}
+
+type ClassicView = Exclude<AgentsView, 'squad'>;
+
+interface AgentsTreeProps {
+  tree: ReturnType<typeof useSubagentTree>;
+  selectedNode: AnalyticsSubagentNodeV1 | null;
+  selectNode: (node: AnalyticsSubagentNodeV1 | null) => void;
+}
+
+const TREE_READ_DETAILS = {
+  loading: 'reading subagent tree',
+  transport: 'subagent tree could not be read',
+};
+
+function StandaloneSquad({ scope, tree, selectedNode, selectNode }: AgentsTreeProps & {
+  scope: DashboardScope;
+}) {
+  const reading = tree.data?.outcome === 'envelope' ? tree.data.envelope : null;
+  const model = useMemo(
+    () => reading === null ? null : standaloneSquad(scope, reading),
+    [scope, reading],
+  );
+  const selectedId = selectedNode === null ? null : standaloneActorId(scope, selectedNode);
+
+  return (
+    <ReadSection title="Squad" chrome="centered" state={envelopeReadState(tree.isPending, tree.data, TREE_READ_DETAILS)}>
+      {({ payload, coverage }) => model === null ? (
+        <ReadFailure label="Subagent tree unavailable" detail={payload.error ?? coverage.omission_reasons[0]} />
+      ) : (
+        <>
+          {selectedNode !== null ? (
+            <section className="flex flex-wrap items-center gap-2 px-2 py-1" aria-label="Selected session">
+              <SessionPivots session={{ provider: selectedNode.provider, sessionId: selectedNode.session_id }} from="agents" />
+              <button type="button" className="td-hit px-2 text-sm" onClick={() => selectNode(null)}>
+                Clear selection
+              </button>
+            </section>
+          ) : null}
+          <SquadView
+            model={model}
+            selectedId={selectedId}
+            onSelect={(id) => {
+              const node = payload.nodes.find((candidate) => standaloneActorId(scope, candidate) === id);
+              if (node) selectNode(node);
+            }}
+          />
+          <ExactTree payload={payload} selectedNode={selectedNode} onSelect={selectNode} />
+        </>
+      )}
+    </ReadSection>
+  );
+}
+
+function ClassicAgents({
+  tree: subagentTree, treeAvailable, selectedNode, selectNode, view, inspectedId, onInspect,
+}: AgentsTreeProps & {
+  treeAvailable: AnalyticsSubagentTreePayloadV1 | null;
+  view: ClassicView;
+  inspectedId: string | null;
+  onInspect: (id: string | null) => void;
+}) {
   // The analytics family is envelope-only; every payload decodes with its
   // generated contract schema.
   const usage = useEnvelope(
@@ -93,14 +202,7 @@ export function AgentsPage() {
     `${BASE}/agents`,
     AnalyticsAgentsPayloadV1Schema,
   );
-  // The delegation EDGES, which the rollup above cannot carry: it counts
-  // sessions per agent, and a count of two islands never recovers the arrow
-  // between them. Served on its own route for the same reason.
-  const subagentTree = useSubagentTree();
-
-  const [inspectedId, setInspectedId] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
-  const [view, setView] = useAgentsView();
   const toggleExpanded = useCallback((id: string) => {
     setExpanded((current) => {
       const next = new Set(current);
@@ -111,25 +213,23 @@ export function AgentsPage() {
   }, []);
 
   const treePayload = envelopePayload(subagentTree.data) ?? null;
-  const treeAvailable: AnalyticsSubagentTreePayloadV1 | null =
-    treePayload !== null && treePayload.available ? treePayload : null;
   // With no hover or selection the inspector defaults to the newest root of
   // the delegation tree, the same leading edge the topology draws first.
-  const newestSession = newestRootSession(treePayload);
+  const newestId = newestRootId(treeAvailable);
   const fit = useMemo(
     () => (treeAvailable === null ? null : fitDelegationTopology(treeAvailable, expanded)),
     [treeAvailable, expanded],
   );
-  // The selected session by identity, looked up in the reading rather than in
-  // the drawing: a bundle closing over it or a depth fold must not unselect it.
-  const [selection, setSelection] = useAgentsSelection(
-    treeAvailable ?? (subagentTree.isPending ? 'pending' : 'unavailable'),
+  const inspectorModel = useMemo(
+    () => fit === null || treeAvailable === null || selectedNode === null
+      ? fit?.model ?? EMPTY_MODEL
+      : retainFoldedSelection(fit.model, treeAvailable.nodes, selectedNode),
+    [fit, treeAvailable, selectedNode],
   );
-  const selectedNode = selection.kind === 'node' ? selection.node : null;
   const selectedId = selectedNode === null ? null : markId(selectedNode);
   const select = (id: string) => {
-    const node = treeAvailable?.nodes.find((candidate) => markId(candidate) === id) ?? null;
-    setSelection(id === selectedId ? null : node);
+    const node = treeAvailable?.nodes.find((candidate) => markId(candidate) === id);
+    if (node) selectNode(node);
   };
 
   const authorities = [
@@ -152,7 +252,7 @@ export function AgentsPage() {
               ? `the session store declared itself unavailable${treePayload.error ? `: ${treePayload.error}` : ''}`
               : 'the delegation tree could not be read',
         } as const)
-      : resolveSubject(fit.model, inspectedId, selectedId, newestSession);
+      : resolveSubject(inspectorModel, inspectedId, selectedId, newestId);
   const diagnosticsPayload = envelopePayload(diagnostics.data);
   const diagnosticsForInspector: DiagnosticsForInspector = diagnostics.isPending
     ? { state: 'pending' }
@@ -173,24 +273,7 @@ export function AgentsPage() {
           };
 
   return (
-    <div
-      className="flex h-full flex-col overflow-auto"
-      tabIndex={0}
-      role="region"
-      aria-label="Agents content"
-      onKeyDown={(event) => {
-        if (event.key === 'Escape') setInspectedId(null);
-      }}
-    >
-      <WorkspaceHeader
-        path="agents"
-        title="Agents"
-        note={`${view} · ${agentsViewNote(view)} · delegation, usage and failures from their own authorities`}
-      />
-      <div className="flex flex-wrap items-center gap-2 border-b border-edge-subtle bg-surface-1 pr-2">
-        <AgentsViewSwitcher active={view} onSelect={setView} />
-      </div>
-
+    <>
       <AgentAuthorityRegister authorities={authorities} />
 
       {/* The hero is the topology: who delegated to whom, by generation. The
@@ -198,13 +281,6 @@ export function AgentsPage() {
         * focus or selection in the field asked for. */}
       <section aria-label="Delegation topology" className="flex shrink-0 flex-col lg:flex-row">
         <div className="flex min-w-0 flex-1 flex-col gap-2 p-2">
-          {selection.kind === 'unresolved' && selection.reason !== 'pending' ? (
-            <UnresolvedLink
-              selection={selection.selection}
-              reason={selection.reason}
-              truncated={treeAvailable?.truncated ?? false}
-            />
-          ) : null}
           <Panel
             legend={view === 'timeline' ? 'Delegation timeline · read-only' : 'Delegation topology · read-only'}
             // Withdrawn below `sm`: the register above already prints this
@@ -219,10 +295,7 @@ export function AgentsPage() {
             <ReadSection
               title="Delegation edges"
               chrome="centered"
-              state={envelopeReadState(subagentTree.isPending, subagentTree.data, {
-                loading: 'reading subagent tree',
-                transport: 'subagent tree could not be read',
-              })}
+              state={envelopeReadState(subagentTree.isPending, subagentTree.data, TREE_READ_DETAILS)}
             >
               {(envelope) => {
                 const payload = envelope.payload;
@@ -244,7 +317,7 @@ export function AgentsPage() {
                           interaction={{
                             inspectedId,
                             selectedId,
-                            onInspect: setInspectedId,
+                            onInspect,
                             onSelect: select,
                             expanded,
                             onToggleExpanded: toggleExpanded,
@@ -252,23 +325,7 @@ export function AgentsPage() {
                         />
                       </>
                     ) : null}
-                    <details
-                      className="border-t border-edge-subtle pt-2"
-                      open={payload.nodes.length === 0}
-                      data-agent-exact-tree={payload.nodes.length}
-                    >
-                      <summary className="td-legend min-h-[var(--touch-target-min)] cursor-pointer content-center text-text-secondary hover:text-text-primary">
-                        exact tree · {payload.sessions_read.toLocaleString()} sessions · keyboard
-                        fallback
-                      </summary>
-                      <div className="pt-2">
-                        <SubagentTree
-                          payload={payload}
-                          selectedId={selectedId}
-                          onSelect={(node) => select(markId(node))}
-                        />
-                      </div>
-                    </details>
+                    <ExactTree payload={payload} selectedNode={selectedNode} onSelect={selectNode} />
                   </div>
                 );
               }}
@@ -296,10 +353,10 @@ export function AgentsPage() {
           </div>
           <AgentInspector
             subject={subject}
-            model={fit?.model ?? EMPTY_MODEL}
+            model={inspectorModel}
             source={treeAvailable?.source ?? 'session store'}
             diagnostics={diagnosticsForInspector}
-            onClearSelection={() => setSelection(null)}
+            onClearSelection={() => selectNode(null)}
             onToggleExpanded={toggleExpanded}
           />
         </aside>
@@ -362,7 +419,32 @@ export function AgentsPage() {
         diagnostics={diagnostics}
         underused={underused}
       />
-    </div>
+    </>
+  );
+}
+
+function ExactTree({ payload, selectedNode, onSelect }: {
+  payload: AnalyticsSubagentTreePayloadV1;
+  selectedNode: AnalyticsSubagentNodeV1 | null;
+  onSelect: (node: AnalyticsSubagentNodeV1) => void;
+}) {
+  return (
+    <details
+      className="border-t border-edge-subtle pt-2"
+      open={payload.nodes.length === 0}
+      data-agent-exact-tree={payload.nodes.length}
+    >
+      <summary className="td-legend min-h-[var(--touch-target-min)] cursor-pointer content-center text-text-secondary hover:text-text-primary">
+        exact tree · {payload.sessions_read.toLocaleString()} sessions · keyboard fallback
+      </summary>
+      <div className="pt-2">
+        <SubagentTree
+          payload={payload}
+          selectedId={selectedNode === null ? null : markId(selectedNode)}
+          onSelect={onSelect}
+        />
+      </div>
+    </details>
   );
 }
 
@@ -371,7 +453,7 @@ function TopologyRenderer({
   fit,
   interaction,
 }: {
-  view: AgentsView;
+  view: ClassicView;
   fit: FittedTopology;
   interaction: TopologyInteraction;
 }) {
@@ -387,19 +469,17 @@ function TopologyRenderer({
   }
 }
 
-/** The newest root session in the delegation tree, or null when the tree
- * named no root with a start. The inspector's default subject uses it. */
-function newestRootSession(payload: AnalyticsSubagentTreePayloadV1 | null): string | null {
-  if (payload == null || payload.available === false) return null;
-  let newest: { sessionId: string; startedAt: number } | null = null;
+function newestRootId(payload: AnalyticsSubagentTreePayloadV1 | null): string | null {
+  if (payload === null) return null;
+  let newest: { id: string; startedAt: number } | null = null;
   for (const node of payload.nodes) {
     if (node.depth !== 0) continue;
     const startedAt = node.started_at ?? Number.NEGATIVE_INFINITY;
     if (newest === null || startedAt > newest.startedAt) {
-      newest = { sessionId: node.session_id, startedAt };
+      newest = { id: markId(node), startedAt };
     }
   }
-  return newest?.sessionId ?? null;
+  return newest?.id ?? null;
 }
 
 function UnresolvedLink({
@@ -420,19 +500,23 @@ function UnresolvedLink({
   );
 }
 
-type UnresolvedReason = 'unavailable' | 'absent' | 'ambiguous';
+type UnresolvedReason = Extract<AgentsSelection, { kind: 'unresolved' }>['reason'];
 
 const UNRESOLVED: Record<
   UnresolvedReason,
   (sessionId: string, truncated: boolean) => { kind: DomainStateKind; detail: string }
 > = {
+  pending: (sessionId) => ({
+    kind: 'loading',
+    detail: `Looking for linked session ${sessionId} in the delegation tree.`,
+  }),
   unavailable: (sessionId) => ({
     kind: 'unavailable',
-    detail: `Linked session ${sessionId} cannot be placed: the delegation tree is unavailable.`,
+    detail: `Linked session ${sessionId} cannot be placed because the delegation tree is unavailable.`,
   }),
   absent: (sessionId, truncated) => ({
     kind: 'unavailable',
-    detail: `Linked session ${sessionId} is not in the delegation tree${truncated ? ' · tree truncated' : ''}; the inspector shows the newest root.`,
+    detail: `Linked session ${sessionId} is not in the delegation tree${truncated ? ' · tree truncated' : ''}.`,
   }),
   ambiguous: (sessionId) => ({
     kind: 'conflicting',

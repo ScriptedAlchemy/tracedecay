@@ -1,0 +1,62 @@
+import { defineFeatureOperation } from '@t3tools/plugin-api/feature';
+import { FeatureProjectStorageCursor, FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
+import * as Schema from 'effect/Schema';
+
+const nullable = Schema.NullOr(Schema.String);
+const actor = Schema.Struct({
+  id: Schema.String, name: Schema.String, provider: Schema.String, parentId: nullable,
+  link: Schema.Literals(['root', 'linked', 'missing_parent', 'cycle']),
+  status: nullable, startedAt: nullable, endedAt: nullable,
+});
+const operation = Schema.Struct({
+  id: Schema.String, actorId: nullable, kind: Schema.String, label: Schema.String, status: Schema.String,
+});
+const request = Schema.Struct({
+  owner: Schema.Struct({
+    environmentId: Schema.String, projectId: Schema.String, threadId: Schema.String, requestId: Schema.String,
+  }),
+  implicated: Schema.NullOr(Schema.Struct({
+    actorId: Schema.String, precision: Schema.Literals(['exact', 'ancestor']),
+  })),
+  kind: Schema.String, reason: nullable,
+  response: Schema.Union([
+    Schema.Struct({ type: Schema.Literals(['live', 'message']) }),
+    Schema.Struct({ type: Schema.Literal('not_resumable'), reason: Schema.String }),
+  ]),
+});
+
+export const ThreadSummary = Schema.Struct({
+  type: Schema.Literal('thread'),
+  threadId: Schema.String,
+  revision: Schema.String,
+  actors: Schema.Array(actor),
+  operations: Schema.Array(operation),
+  requests: Schema.Array(request),
+  gaps: Schema.Array(Schema.String),
+});
+export type ThreadSummary = typeof ThreadSummary.Type;
+
+export const Checkpoint = Schema.Struct({
+  type: Schema.Literal('checkpoint'),
+  cache: Schema.String,
+  cursor: Schema.NullOr(Schema.String),
+});
+
+export const identity = {
+  pluginId: 'tracedecay/workspace', releaseId: 'tracedecay-v1', hostApiVersion: '1',
+} as const;
+
+export const readSquad = defineFeatureOperation({
+  localId: 'squad', version: '1', scope: 'project', access: 'read',
+  input: Schema.Struct({
+    cursor: Schema.optionalKey(FeatureProjectStorageCursor),
+    knownRevision: Schema.optionalKey(Schema.Int),
+  }),
+  output: Schema.Struct({
+    revision: Schema.Int,
+    state: Schema.Literals(['ready', 'updating', 'unchanged']),
+    threads: Schema.Array(ThreadSummary),
+    next: Schema.NullOr(FeatureProjectStorageCursor),
+  }),
+  error: FeatureProjectStorageError,
+});

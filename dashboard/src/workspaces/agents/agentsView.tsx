@@ -15,19 +15,12 @@ import {
 import type { TopologyMark } from './delegationTopology.ts';
 import type { TopologyInteraction } from './DelegationTopology.tsx';
 
-/**
- * The Agents views. Both read the same fitted topology and hand the page the
- * same inspect/select acts; they differ in which dimension carries the
- * reading. Topology lays generations across and sizes rings by sessions
- * beneath; Timeline lays the store's recorded start and end across and keeps
- * the hierarchy down. The view lives in `?view` the way Code's lens and
- * Work's camera do, replaced rather than pushed.
- */
-export type AgentsView = 'topology' | 'timeline';
+export type AgentsView = 'squad' | 'topology' | 'timeline';
 
 const AGENTS_VIEW_PARAM = 'view';
 
 const AGENTS_VIEWS: readonly { readonly value: AgentsView; readonly label: string; readonly note: string }[] = [
+  { value: 'squad', label: 'Squad', note: 'retained sessions and delegation' },
   { value: 'topology', label: 'Topology', note: 'generations across · rings sized by sessions beneath' },
   { value: 'timeline', label: 'Timeline', note: 'recorded start → end across · hierarchy down' },
 ];
@@ -38,11 +31,11 @@ export function agentsViewNote(view: AgentsView): string {
 
 export function useAgentsView(): [AgentsView, (next: AgentsView) => void] {
   const [params, setParams] = useSearchParams();
-  const active: AgentsView = params.get(AGENTS_VIEW_PARAM) === 'timeline' ? 'timeline' : 'topology';
+  const active = AGENTS_VIEWS.find((view) => view.value === params.get(AGENTS_VIEW_PARAM))?.value ?? 'squad';
   const select = useCallback(
     (next: AgentsView) => {
       const updated = new URLSearchParams(params);
-      if (next === 'topology') updated.delete(AGENTS_VIEW_PARAM);
+      if (next === 'squad') updated.delete(AGENTS_VIEW_PARAM);
       else updated.set(AGENTS_VIEW_PARAM, next);
       setParams(updated, { replace: true });
     },
