@@ -43,9 +43,6 @@ use tracedecay_domain::errors::TraceDecayError;
 use tracedecay_global_db::register_registered_schema_installer;
 use tracedecay_global_db::schema_contract::registered_schema_admission_digest;
 
-/// Test-only hold installed immediately after the background memory-graph
-/// open task publishes its settled state and before it binds the project
-/// sessions authority.
 #[cfg(any(test, feature = "test-helpers"))]
 pub(super) struct MemoryGraphBindingTestGateState {
     blocked: AtomicBool,
@@ -66,8 +63,6 @@ impl MemoryGraphBindingTestGateState {
     }
 }
 
-/// Handle returned by
-/// [`DaemonSessionRuntimeRegistryV1::block_memory_graph_binding_for_test`].
 #[cfg(any(test, feature = "test-helpers"))]
 pub struct MemoryGraphBindingTestGate {
     state: Arc<MemoryGraphBindingTestGateState>,
