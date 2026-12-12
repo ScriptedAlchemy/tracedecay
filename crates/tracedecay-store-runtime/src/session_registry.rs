@@ -158,21 +158,6 @@ struct RegisteredSessionOwnerV1 {
 }
 
 impl RegisteredSessionOwnerV1 {
-    fn with_attached_graph(
-        database: RegisteredGlobalDbOwnerV1,
-        relation_graph: SessionGraphOwnerV1,
-        graph_open_task_key: String,
-    ) -> Self {
-        Self {
-            database,
-            relation_graph: Arc::new(StdMutex::new(SessionGraphAttachmentStateV1::Attached {
-                owner: Some(Box::new(relation_graph)),
-            })),
-            graph_settled: Arc::new(tokio::sync::Notify::new()),
-            graph_open_task_key,
-        }
-    }
-
     fn issue_lease(&self, scope: SessionRelationScope) -> Result<RegisteredGlobalDbLeaseV1> {
         let database = self.database.issue_lease().map_err(|error| {
             session_registry_error(
@@ -580,7 +565,6 @@ impl ProjectRuntimeOwnerRegistryV1 {
             project_id: project_id.clone(),
             sessions: Some(sessions),
             memory: owners.memory,
-            recovery_proof: None,
             armed: true,
         }))
     }
@@ -1618,10 +1602,6 @@ struct ProjectSessionReplacementReservationV1 {
     project_id: ProjectId,
     sessions: Option<ProjectSessionRetirementOwnerV1>,
     memory: Option<MemoryStoreOwnerV1>,
-    /// A candidate is only retried after the previous owner has exact paired
-    /// terminal proofs. Reversible retirement must keep both this proof and
-    /// the candidate in `RecoveryRequired`; it must never reopen the candidate.
-    recovery_proof: Option<Box<ProjectSessionClosedRetirementProofV1>>,
     armed: bool,
 }
 
@@ -1647,10 +1627,6 @@ impl ProjectSessionReplacementReservationV1 {
             session.database.registered_verified_locator().clone(),
             path,
         ))
-    }
-
-    fn is_recovered_candidate(&self) -> bool {
-        self.recovery_proof.is_some()
     }
 
     fn issue_old_lease(&self) -> Result<RegisteredGlobalDbLeaseV1> {
@@ -1846,87 +1822,6 @@ impl ProjectSessionReplacementReservationV1 {
         Ok(())
     }
 
-    /// Restores a previously activated-but-unpublished candidate to its
-    /// terminal recovery record after a reversible retirement refusal. The
-    /// candidate is deliberately not converted back to a serving owner.
-    fn commit_recovered_candidate_required(&mut self) -> Result<()> {
-        let mut entries = self.owners.lock().map_err(|_| {
-            session_registry_error(
-                "retain recovered project session candidate",
-                "project runtime owner map lock is poisoned".to_owned(),
-            )
-        })?;
-        if !matches!(
-            entries.get(&self.project_id),
-            Some(ProjectRuntimeOwnerStateV1::ReplacingSessions)
-        ) {
-            return Err(session_registry_error(
-                "retain recovered project session candidate",
-                "project session replacement map fence disappeared".to_owned(),
-            ));
-        }
-        let Some(proof) = self.recovery_proof.as_ref() else {
-            return Err(session_registry_error(
-                "retain recovered project session candidate",
-                "replacement did not retain its prior terminal proof".to_owned(),
-            ));
-        };
-        if !proof.verify() {
-            return Err(session_registry_error(
-                "retain recovered project session candidate",
-                "replacement prior terminal proof is not exact and closed".to_owned(),
-            ));
-        }
-        let session = self.sessions.take().ok_or_else(|| {
-            session_registry_error(
-                "retain recovered project session candidate",
-                "replacement lost the candidate owner".to_owned(),
-            )
-        })?;
-        let ProjectSessionRetirementOwnerV1 {
-            database,
-            graph,
-            store_target,
-            graph_open_task_key,
-        } = session;
-        let Some(store_target) = store_target else {
-            self.sessions = Some(ProjectSessionRetirementOwnerV1 {
-                database,
-                graph,
-                store_target: None,
-                graph_open_task_key,
-            });
-            return Err(session_registry_error(
-                "retain recovered project session candidate",
-                "candidate Store target reached an irreversible boundary".to_owned(),
-            ));
-        };
-        let proof = self.recovery_proof.take().ok_or_else(|| {
-            session_registry_error(
-                "retain recovered project session candidate",
-                "replacement lost its prior terminal proof".to_owned(),
-            )
-        })?;
-        entries.insert(
-            self.project_id.clone(),
-            ProjectRuntimeOwnerStateV1::RecoveryRequired(ProjectSessionRecoveryRequiredV1 {
-                sessions: None,
-                candidate_sessions: Some(RegisteredSessionOwnerV1::with_attached_graph(
-                    database,
-                    SessionGraphOwnerV1 {
-                        graph,
-                        store_target,
-                    },
-                    graph_open_task_key,
-                )),
-                memory: self.memory.take(),
-                phase: ProjectSessionRecoveryPhaseV1::Terminal(proof),
-            }),
-        );
-        self.armed = false;
-        Ok(())
-    }
-
     fn into_vacancy(
         mut self,
         graph: GraphDbRetirementCommit,
@@ -1970,9 +1865,6 @@ impl ProjectSessionReplacementReservationV1 {
         }
         drop(entries);
         self.sessions.take();
-        // The new exact proof supersedes the proof which admitted this
-        // candidate into recovery.
-        self.recovery_proof.take();
         self.armed = false;
         Ok(ProjectSessionReplacementVacancyV1 {
             owners: self.owners.clone(),
@@ -1989,9 +1881,6 @@ impl Drop for ProjectSessionReplacementReservationV1 {
         if !self.armed {
             return;
         }
-        if self.recovery_proof.is_some() && self.commit_recovered_candidate_required().is_ok() {
-            return;
-        }
         let mut entries = self
             .owners
             .lock()
@@ -2000,17 +1889,13 @@ impl Drop for ProjectSessionReplacementReservationV1 {
             entries.get(&self.project_id),
             Some(ProjectRuntimeOwnerStateV1::ReplacingSessions)
         ) {
-            let phase = match self.recovery_proof.take() {
-                Some(proof) => ProjectSessionRecoveryPhaseV1::Terminal(proof),
-                None => ProjectSessionRecoveryPhaseV1::ReservationAbandoned,
-            };
             entries.insert(
                 self.project_id.clone(),
                 ProjectRuntimeOwnerStateV1::RecoveryRequired(ProjectSessionRecoveryRequiredV1 {
                     sessions: self.sessions.take(),
                     candidate_sessions: None,
                     memory: self.memory.take(),
-                    phase,
+                    phase: ProjectSessionRecoveryPhaseV1::ReservationAbandoned,
                 }),
             );
         }
@@ -2303,15 +2188,12 @@ impl Drop for ProjectSessionNativeRetirementV1 {
         } else {
             ProjectSessionRecoveryPhaseV1::ReservationAbandoned
         };
-        let recovered_candidate = replacement.is_recovered_candidate();
         let recovered = if !restored {
             Err(session_registry_error(
                 "retain recovered project session candidate",
                 "project session native retirement could not restore the exact Store target"
                     .to_owned(),
             ))
-        } else if !self.graph_native_boundary && recovered_candidate {
-            replacement.commit_recovered_candidate_required()
         } else {
             replacement.commit_recovery_required(phase)
         };
