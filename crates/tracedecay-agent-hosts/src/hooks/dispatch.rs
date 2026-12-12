@@ -916,14 +916,12 @@ async fn dispatch_decoded(
                 feedback: None,
                 outcome: None,
             });
-            let claude_boundary_checkout =
-                claude_session_boundary_checkout(host, &envelope.event, project_root);
             let guidance = match render_host_delivery(
                 result.rendered_guidance,
                 context_scout_address.as_ref(),
                 delivered.feedback.as_ref(),
                 github_stack_signal_available,
-                claude_boundary_checkout,
+                project_root,
             ) {
                 Ok(guidance) => guidance,
                 Err(_) => return unavailable(),
@@ -937,19 +935,6 @@ async fn dispatch_decoded(
     }
 }
 
-/// The checkout a Claude session-boundary notice is compared against. Session
-/// start, turn completion, and session end can each carry a feedback notice,
-/// so each states whether that notice's scope is the live checkout.
-fn claude_session_boundary_checkout<'a>(
-    host: NativeHostIdentityV1,
-    event: &tracedecay_hooks::HookEventV2,
-    project_root: &'a Path,
-) -> Option<&'a Path> {
-    (host == NativeHostIdentityV1::ClaudeCode
-        && matches!(event, tracedecay_hooks::HookEventV2::SessionBoundary { .. }))
-    .then_some(project_root)
-}
-
 /// Precedes the notice JSON in host-visible output. It names the notice
 /// fields an agent copies, verbatim, into its one feedback read call.
 const FEEDBACK_NOTICE_PREFIX: &str = "TraceDecay feedback ready; read it by calling lookup.tool with request_handle set to lookup.request_handle: ";
@@ -959,7 +944,7 @@ fn render_host_delivery(
     context_scout_address: Option<&ContextScoutAddressV1>,
     feedback_notice: Option<&tracedecay_application::advisory::AdvisoryHookLookupNoticeV1>,
     github_stack_signal_available: bool,
-    claude_boundary_checkout: Option<&Path>,
+    checkout: &Path,
 ) -> Result<Option<String>, serde_json::Error> {
     let scout_address = context_scout_address
         .map(serde_json::to_string)
@@ -968,9 +953,8 @@ fn render_host_delivery(
             format!("TraceDecay Context Scout address for authorized operations: {address}")
         });
     let checkout_status = feedback_notice
-        .zip(claude_boundary_checkout)
-        .and_then(|(notice, root)| {
-            let head = GitRepositoryAuthority::discover(root).and_then(|repo| repo.head());
+        .and_then(|notice| {
+            let head = GitRepositoryAuthority::discover(checkout).and_then(|repo| repo.head());
             let current = match head {
                 Ok(GitHeadStateV1::Attached { branch, commit }) => {
                     let branch = format!("refs/heads/{branch}");
@@ -988,21 +972,20 @@ fn render_host_delivery(
                     format!("Current checkout is refs/heads/{branch} with no commit")
                 }
                 Err(_) => return Some(
-                    "Current checkout could not be verified. The feedback lookup uses the recorded scope below."
+                    "TraceDecay feedback lookup withheld because the current checkout could not be verified."
                         .to_owned(),
                 ),
             };
-            Some(format!("{current}. The feedback lookup uses an older checkout scope below."))
+            Some(format!("{current}. TraceDecay feedback lookup withheld because it does not match this checkout."))
         });
+    let feedback_notice = feedback_notice.filter(|_| checkout_status.is_none());
     let feedback_status = feedback_notice.and_then(|notice| {
-        let mut messages = Vec::new();
-        if let Some(count) = notice.pre_existing_findings.filter(|count| *count > 0) {
-            messages.push(format!(
+        notice.pre_existing_findings.filter(|count| *count > 0).map(|count| {
+            format!(
                 "{count} of {total} finding(s) are classified pre-existing by the authoritative feedback baseline.",
                 total = notice.returned_findings
-            ));
-        }
-        (!messages.is_empty()).then(|| messages.join(" "))
+            )
+        })
     });
     let notice = feedback_notice
         .map(serde_json::to_string)

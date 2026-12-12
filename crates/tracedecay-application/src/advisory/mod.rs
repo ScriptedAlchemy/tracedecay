@@ -3,7 +3,7 @@
 //! These adapters own no daemon trigger, host transport, GitHub write client,
 //! CI runner, scheduler, lock, or agent continuation.
 
-use tracedecay_contracts::{RequestAdmission, RequestContext, now_micros};
+use tracedecay_contracts::{RequestAdmission, RequestContext, ResolvedScope, now_micros};
 use tracedecay_domain::feedback::FeedbackScopeV1;
 use tracedecay_tool_catalog::{CapabilityId, UseCaseId};
 
@@ -83,6 +83,7 @@ pub use github_runtime::{
     unregister_github_read_only_credential_authority_v1,
     unregister_profile_github_read_only_credential_authority_v1,
 };
+pub(crate) use host_delivery::mark_advisory_hook_findings_read;
 pub use host_delivery::{
     AdvisoryCompletedDeliveryV1, AdvisoryDaemonStartupErrorV1, AdvisoryDaemonStartupRegistrationV1,
     AdvisoryHookDeliveryPortV1, AdvisoryHookDeliveryV1, AdvisoryHookFeedbackLookupV1,
@@ -92,9 +93,8 @@ pub use host_delivery::{
     register_advisory_daemon_startup,
 };
 pub use host_delivery::{
-    AdvisoryHookSeenFindingsV1, acknowledge_advisory_hook_notice, mark_advisory_hook_findings_read,
-    peek_advisory_hook_notice, pre_existing_finding_count, register_advisory_hook_notice_queue,
-    remember_advisory_hook_notice_findings, unregister_advisory_hook_notice_queue,
+    acknowledge_advisory_hook_notice, peek_advisory_hook_notice,
+    register_advisory_hook_notice_queue, unregister_advisory_hook_notice_queue,
 };
 pub use production::{
     AdvisoryProductionAuthoritiesV1, AdvisoryProductionOpenErrorV1, AdvisoryProductionOpenV1,
@@ -115,6 +115,15 @@ pub use runtime::{
     AdvisoryProviderV1, AdvisoryRemoteEvidenceV1, AdvisoryRuntime, AdvisoryRuntimeOpenErrorV1,
     AdvisoryRuntimeOpenV1, open_advisory_daemon_registration,
 };
+
+fn resolved_scope_matches_feedback_scope(
+    resolved: &ResolvedScope,
+    feedback: &FeedbackScopeV1,
+) -> bool {
+    resolved.project_id == feedback.project_id
+        && resolved.repository_id == feedback.repository_id
+        && resolved.worktree_id == feedback.worktree_id
+}
 
 /// Every adapter preserves the already-admitted project/repository/worktree/
 /// branch root. A path or mutable label never substitutes for this comparison.

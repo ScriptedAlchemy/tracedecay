@@ -4,6 +4,8 @@ use std::task::Poll;
 
 use tracedecay_runtime_core::native_runtime;
 
+use crate::advisory::resolved_scope_matches_feedback_scope;
+
 use super::*;
 
 pub struct AdvisoryRuntime<GR, GA, CS, CE, PE, PC> {
@@ -917,15 +919,6 @@ pub(super) async fn await_provider<T>(
         future.as_mut().poll(task).map(Ok)
     })
     .await
-}
-
-pub(super) fn resolved_scope_matches_feedback_scope(
-    resolved_scope: &ResolvedScope,
-    feedback_scope: &FeedbackScopeV1,
-) -> bool {
-    resolved_scope.project_id == feedback_scope.project_id
-        && resolved_scope.repository_id == feedback_scope.repository_id
-        && resolved_scope.worktree_id == feedback_scope.worktree_id
 }
 
 pub(super) fn saturating_u32(value: u64) -> u32 {

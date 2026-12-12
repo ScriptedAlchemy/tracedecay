@@ -38,6 +38,7 @@ use tracedecay_host_integration::{
     HostRegistrationRouteV1, stock_host_registration_evidence,
 };
 
+use super::resolved_scope_matches_feedback_scope;
 use super::runtime::{
     AdvisoryCycleOutcome, AdvisoryDaemonRegistrationV1, AdvisoryProviderAuthoritiesV1,
     AdvisoryRuntimeOpenErrorV1, AdvisoryRuntimeOpenV1, open_advisory_daemon_registration,
@@ -147,18 +148,18 @@ const MAX_PENDING_ADVISORY_HOOK_NOTICES_V1: usize = 32;
 /// unchanged re-announcements; durable publication history remains the
 /// canonical finding authority.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct AdvisoryHookSeenFindingsV1 {
+struct AdvisoryHookSeenFindingsV1 {
     identities: VecDeque<FeedbackFindingId>,
 }
 
 const MAX_SEEN_ADVISORY_HOOK_FINDINGS_V1: usize = 256;
 
 impl AdvisoryHookSeenFindingsV1 {
-    pub fn is_seen(&self, finding_id: &FeedbackFindingId) -> bool {
+    fn is_seen(&self, finding_id: &FeedbackFindingId) -> bool {
         self.identities.contains(finding_id)
     }
 
-    pub fn mark_read(&mut self, finding_id: FeedbackFindingId) {
+    fn mark_read(&mut self, finding_id: FeedbackFindingId) {
         if self.identities.contains(&finding_id) {
             return;
         }
@@ -243,8 +244,7 @@ impl AdvisoryHookNoticeQueueV1 {
     /// Returns the oldest notice whose lookup handle still resolves at
     /// `observed_at`. Notices whose handle expired can never be read, so they
     /// are dropped instead of announced. A notice consisting entirely of
-    /// already-read unchanged findings is suppressed; partial overlap is
-    /// retained with its seen count so the agent can ignore the old items.
+    /// already-read unchanged findings is suppressed.
     pub fn peek(&self, observed_at: UtcMicros) -> Option<AdvisoryHookLookupNoticeV1> {
         let notice = {
             let Ok(mut pending) = self.pending.lock() else {
@@ -277,10 +277,7 @@ impl AdvisoryHookNoticeQueueV1 {
         let Ok(mut pending) = self.pending.lock() else {
             return false;
         };
-        let Some(index) = pending
-            .iter()
-            .position(|pending| pending.result_id == notice.result_id)
-        else {
+        let Some(index) = pending.iter().position(|pending| pending == notice) else {
             return false;
         };
         pending.remove(index);
@@ -290,7 +287,7 @@ impl AdvisoryHookNoticeQueueV1 {
     /// Records that the authoritative feedback list returned the supplied
     /// findings. The queue is intentionally session/checkout-local memory:
     /// durable read receipts are not duplicated into a second store.
-    pub fn remember_notice_findings(
+    fn remember_notice_findings(
         &self,
         result_id: &FeedbackResultId,
         finding_ids: Vec<FeedbackFindingId>,
@@ -307,7 +304,7 @@ impl AdvisoryHookNoticeQueueV1 {
         notice_findings.insert(result_id.as_str().to_owned(), finding_ids);
     }
 
-    pub fn mark_findings_read(&self, finding_ids: impl IntoIterator<Item = FeedbackFindingId>) {
+    fn mark_findings_read(&self, finding_ids: impl IntoIterator<Item = FeedbackFindingId>) {
         let ids = finding_ids.into_iter().collect::<Vec<_>>();
         let Ok(mut seen) = self.seen_findings.lock() else {
             return;
@@ -342,9 +339,7 @@ impl AdvisoryHookNoticeQueueV1 {
 }
 
 /// Counts pre-existing classifications in the canonical publication.
-pub fn pre_existing_finding_count(
-    findings: &[tracedecay_domain::feedback::FeedbackFindingV1],
-) -> u64 {
+fn pre_existing_finding_count(findings: &[tracedecay_domain::feedback::FeedbackFindingV1]) -> u64 {
     findings
         .iter()
         .filter(|finding| finding.classification == FeedbackDiagnosticClassificationV1::PreExisting)
@@ -435,7 +430,7 @@ pub fn acknowledge_advisory_hook_notice(
 
 /// Marks the exact finding IDs an authorized feedback list returned as read.
 /// The next unchanged publication/notice can suppress or summarize them.
-pub fn mark_advisory_hook_findings_read(
+pub(crate) fn mark_advisory_hook_findings_read(
     project_id: [u8; 16],
     worktree_id: [u8; 16],
     finding_ids: impl IntoIterator<Item = FeedbackFindingId>,
@@ -455,7 +450,7 @@ pub fn mark_advisory_hook_findings_read(
     true
 }
 
-pub fn remember_advisory_hook_notice_findings(
+fn remember_advisory_hook_notice_findings(
     project_id: [u8; 16],
     worktree_id: [u8; 16],
     result_id: &FeedbackResultId,
@@ -967,24 +962,6 @@ fn path_for_registration(route: HostRegistrationRouteV1) -> AdvisoryHostDelivery
     }
 }
 
-fn resolved_scope_matches_feedback_scope(
-    scope: &ResolvedScope,
-    feedback_scope: &FeedbackScopeV1,
-) -> bool {
-    // The branch label is mutable HEAD state in one physical worktree. Scope
-    // authority follows project/repository/worktree identity, matching
-    // `ResolvedScope::identifies_same_checkout`.
-    scope.identifies_same_checkout(
-        &ResolvedScope::new(
-            feedback_scope.project_id.clone(),
-            feedback_scope.repository_id.clone(),
-            feedback_scope.worktree_id.clone(),
-            None,
-        )
-        .unwrap_or_else(|_| scope.clone()),
-    )
-}
-
 #[cfg(test)]
 #[path = "host_delivery_consume_tests.rs"]
 mod consume_tests;
@@ -1037,6 +1014,9 @@ mod tests {
         assert_eq!(sink(&accepted), HookFeedbackDeliveryOutcomeV1::Duplicate);
         assert_eq!(queue.peek(NOW), Some(accepted.clone()));
         assert_eq!(queue.peek(NOW), Some(accepted.clone()));
+        let mut different_lookup = accepted.clone();
+        different_lookup.lookup.request_handle = "rh_different".to_owned();
+        assert!(!queue.acknowledge(&different_lookup));
         assert!(queue.acknowledge(&accepted));
         assert_eq!(queue.peek(NOW), None);
         assert!(!queue.acknowledge(&accepted));
