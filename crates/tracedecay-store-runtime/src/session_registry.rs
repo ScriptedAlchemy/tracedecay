@@ -937,7 +937,7 @@ enum ProjectSessionRecoveryPhaseV1 {
     ReservationAbandoned,
     GraphNativeBoundary,
     GraphTerminal(GraphDbRetirementCommit),
-    Terminal(ProjectSessionTerminalProofV1),
+    Terminal(Box<ProjectSessionClosedRetirementProofV1>),
 }
 
 #[derive(Debug)]
@@ -1010,20 +1010,6 @@ impl ProjectSessionClosedRetirementProofV1 {
     }
 }
 
-/// A terminal vacancy is proven by the live, non-cloneable Graph/Store
-/// receipts.
-enum ProjectSessionTerminalProofV1 {
-    Live(Box<ProjectSessionClosedRetirementProofV1>),
-}
-
-impl ProjectSessionTerminalProofV1 {
-    fn verify(&self) -> bool {
-        match self {
-            Self::Live(proof) => proof.verify(),
-        }
-    }
-}
-
 // These owner states nest a `BTreeMap` witness into retirement receipts. One
 // combined `Send` proof exceeds the recursion limit (rust-lang/rust#159228);
 // each field below is checked on its own.
@@ -1041,15 +1027,6 @@ const _: fn(&ProjectSessionClosedRetirementProofV1) = |value| {
     assert_send(locator);
     assert_send(graph);
     assert_send(store);
-};
-
-unsafe impl Send for ProjectSessionTerminalProofV1 {}
-
-const _: fn(&ProjectSessionTerminalProofV1) = |value| {
-    fn assert_send<T: Send>(_: &T) {}
-    match value {
-        ProjectSessionTerminalProofV1::Live(proof) => assert_send(proof),
-    }
 };
 
 unsafe impl Send for ProjectSessionRecoveryPhaseV1 {}
@@ -1644,7 +1621,7 @@ struct ProjectSessionReplacementReservationV1 {
     /// A candidate is only retried after the previous owner has exact paired
     /// terminal proofs. Reversible retirement must keep both this proof and
     /// the candidate in `RecoveryRequired`; it must never reopen the candidate.
-    recovery_proof: Option<ProjectSessionTerminalProofV1>,
+    recovery_proof: Option<Box<ProjectSessionClosedRetirementProofV1>>,
     armed: bool,
 }
 
@@ -1968,9 +1945,9 @@ impl ProjectSessionReplacementReservationV1 {
             store,
         };
         if !proof.verify() {
-            self.commit_recovery_required(ProjectSessionRecoveryPhaseV1::Terminal(
-                ProjectSessionTerminalProofV1::Live(Box::new(proof)),
-            ))?;
+            self.commit_recovery_required(ProjectSessionRecoveryPhaseV1::Terminal(Box::new(
+                proof,
+            )))?;
             return Err(session_registry_error(
                 "vacate replacing project session owner",
                 "project graph and Store retirement must both close before replacement".to_owned(),
@@ -2001,7 +1978,7 @@ impl ProjectSessionReplacementReservationV1 {
             owners: self.owners.clone(),
             project_id: self.project_id.clone(),
             memory: self.memory.take(),
-            proof: Some(ProjectSessionTerminalProofV1::Live(Box::new(proof))),
+            proof: Some(Box::new(proof)),
             armed: true,
         })
     }
@@ -2047,7 +2024,7 @@ struct ProjectSessionReplacementVacancyV1 {
     owners: ProjectRuntimeOwnerRegistryV1,
     project_id: ProjectId,
     memory: Option<MemoryStoreOwnerV1>,
-    proof: Option<ProjectSessionTerminalProofV1>,
+    proof: Option<Box<ProjectSessionClosedRetirementProofV1>>,
     armed: bool,
 }
 
