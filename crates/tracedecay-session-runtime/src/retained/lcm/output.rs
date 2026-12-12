@@ -28,7 +28,7 @@ use tracedecay_temporal_query::context::OrderedTextContextAssembler;
 
 use crate::session_retrieval::SessionTemporalMetadataView;
 
-use super::super::wire::{coverage, source_coverage, temporal_watermarks};
+use super::super::wire::{coverage, source_coverage};
 
 #[tracing::instrument(
     name = "daemon.retained.lcm.hydrate_temporal",
@@ -42,7 +42,7 @@ pub(super) fn temporal_fields(value: SessionTemporalMetadataView) -> LcmTemporal
             .into_iter()
             .map(|anchor| anchor.as_str().to_owned())
             .collect(),
-        watermarks: temporal_watermarks(value.watermarks),
+        watermarks: value.watermarks,
         authorized_root: value.authorized_root,
         coverage: coverage(value.coverage),
         source_coverage: value

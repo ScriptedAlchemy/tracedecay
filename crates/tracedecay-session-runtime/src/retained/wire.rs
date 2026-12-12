@@ -3,8 +3,7 @@
 use tracedecay_contracts::retained_surfaces::{
     ClosedUtcIntervalV1, SessionCoverageIntervalV1, SessionCoverageReasonV1,
     SessionCoverageRequestV1, SessionCoverageStateV1,
-    SessionSourceCoverageV1 as WireSourceCoverageV1, TemporalCoverageV1, TemporalWatermarksV1,
-    ValidCoverageIntervalV1,
+    SessionSourceCoverageV1 as WireSourceCoverageV1, TemporalCoverageV1, ValidCoverageIntervalV1,
 };
 use tracedecay_domain::{
     ClosedUtcIntervalV1 as DomainClosedUtcIntervalV1, SessionSourceCoverageIntervalV1,
@@ -12,26 +11,12 @@ use tracedecay_domain::{
     TemporalCoverageCountsV1, ValidCoverageIntervalV1 as DomainValidCoverageIntervalV1,
 };
 
-use crate::session_retrieval::SessionTemporalWatermarksView;
-
 pub(super) const fn coverage(value: TemporalCoverageCountsV1) -> TemporalCoverageV1 {
     TemporalCoverageV1 {
         visible: value.visible,
         hidden: value.hidden,
         unknown: value.unknown,
         redacted: value.redacted,
-    }
-}
-
-pub(super) const fn temporal_watermarks(
-    value: SessionTemporalWatermarksView,
-) -> TemporalWatermarksV1 {
-    TemporalWatermarksV1 {
-        generation: value.generation,
-        source: value.source,
-        projection: value.projection,
-        index: value.index,
-        summary: value.summary,
     }
 }
 
