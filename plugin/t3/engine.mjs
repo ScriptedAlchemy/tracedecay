@@ -542,15 +542,24 @@ export function createReader(project, addon) {
     Object.assign(current, { path, other, terms, hints: snapshot.hints });
     if (code) {
       if (code.operation === 'tests' && current.indexed.coverage.testAttributionLimited) return unavailable;
-      const facts = await current.engine.facts();
+      // The native facts include every edge and symbol. A status refresh only
+      // needs the small counters for this generation, even on large projects.
+      const facts = code.operation === 'status' && current.stats ? null : await current.engine.facts();
       signal.throwIfAborted();
       if (!await verified(checkout.root, snapshot, signal) || !await stillBound()) return unavailable;
       signal.throwIfAborted();
-      current.stats = { nodes: facts.symbols.length, edges: facts.relations.length,
-        files: facts.files.length, lastUpdated: current.indexedAt };
-      current.indexedLanguages = [...new Set(facts.files.map(file => file.language))].sort();
-      current.pending = facts.unresolved.length;
+      if (facts) {
+        current.stats = { nodes: facts.symbols.length, edges: facts.relations.length,
+          files: facts.files.length, lastUpdated: current.indexedAt };
+        current.indexedLanguages = [...new Set(facts.files.map(file => file.language))].sort();
+        current.pending = facts.unresolved.length;
+        current.unverified = facts.files.some(file => !current.roster.has(file.path) ||
+          file.digest !== 'sha256:' + current.roster.get(file.path));
+      }
       const report = projectReport(checkoutPath, code.operation, languages, snapshot, current);
+      if (current.unverified)
+        report.coverage.limitations.push('Sanitized source differs from checkout bytes. Its coordinates are unavailable.');
+      if (code.operation === 'status') return report;
       return projectQuery(code, report, facts, snapshot);
     }
     const impact = await current.engine.impact(input.path, input.symbol);
@@ -729,11 +738,8 @@ function projectQuery(query, report, facts, snapshot) {
     }
     indexed.set(file.path, { ...coordinates(captured), language: file.language, digest: captured.sha });
   }
-  if (indexed.size < facts.files.length)
-    limitations.push('Sanitized source differs from checkout bytes. Its coordinates are unavailable.');
   if ([query.filePath, query.symbol?.filePath, query.from?.filePath, query.to?.filePath]
     .some(path => path && !indexed.has(path))) return unavailable;
-  if (operation === 'status') return report;
   if (!indexed.size) return unavailable;
   const symbols = new Map(facts.symbols.filter(row => indexed.has(row.path)).map(row => [row.id, row]));
   const incoming = new Map(), outgoing = new Map();

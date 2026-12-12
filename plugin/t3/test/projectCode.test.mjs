@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -248,4 +249,20 @@ test('changing the destination of a registered symlink cannot redirect a retaine
   assert.deepEqual(await reader.query(null, { survey: {
     directory: '', branches: false, environmentId: 'fixture', offset: 0,
   }}), { state: 'unavailable' });
+});
+
+test('status revalidates the generation without copying its native graph on every read', async t => {
+  const { root, run } = await fixture(t);
+  const { CodeEngine } = createRequire(import.meta.url)(addon);
+  const read = t.mock.method(CodeEngine.prototype, 'facts');
+  const first = await run({ operation: 'status' });
+  assert.equal(read.mock.callCount(), 1);
+  assert.deepEqual(await run({ operation: 'status' }), first);
+  assert.equal(read.mock.callCount(), 1);
+  await writeFile(join(root, symbol.filePath), 'export function edited() {}');
+  const next = await run({ operation: 'status' });
+  assert.equal(next.index.generation, first.index.generation + 1);
+  assert.equal(read.mock.callCount(), 2);
+  assert.deepEqual(await run({ operation: 'status' }), next);
+  assert.equal(read.mock.callCount(), 2);
 });
