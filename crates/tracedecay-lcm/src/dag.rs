@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::future::Future;
 
 #[cfg(test)]
@@ -317,81 +318,91 @@ pub struct LcmUncondensedSummaryNode {
     pub first_source_store_id: Option<i64>,
 }
 
-/// CTE prefix shared by [`load_uncondensed_summary_nodes`] and its work
-/// measurement: the available unparented roots of one session and, per root,
-/// the descendants reachable through `session_summary_sources`.
+/// Active-generation and available-node join shared by root reads.
+/// Consumers alias the candidate node as `n`; provider/session remain `?1/?2`.
+pub(crate) const SUMMARY_ROOT_FROM_SQL: &str = r#"
+FROM session_summary_nodes n
+JOIN session_temporal_generations generation
+  ON generation.session_id = n.session_id
+ AND generation.state = 'active'
+JOIN session_summary_availability availability
+  ON availability.session_id = generation.session_id
+ AND availability.generation = generation.generation
+ AND availability.summary_id = n.summary_id
+ AND availability.availability = 'available'
+"#;
+
+/// Eligibility predicates shared by replay and condensation root selection.
 ///
-/// `lineage` holds one `(root_id, source_kind, source_id)` row per *distinct*
-/// descendant. The recursive `UNION` (not `UNION ALL`) makes SQLite's queue a
-/// visited set, so a descendant shared by many routes is expanded once per
-/// root and the walk costs O(reachable nodes + edges), never O(paths). The
-/// replay consumer only needs `MIN(raw store id)` per root, which the distinct
-/// set answers exactly. The visited set is also the termination bound: a
-/// corrupted cyclic lineage revisits nothing and still yields the complete
-/// reachable minimum instead of a depth-truncated one.
-const UNCONDENSED_LINEAGE_CTE: &str = "WITH RECURSIVE unparented AS (
-       SELECT n.summary_id, n.provider, n.conversation_id, n.session_id, n.depth,
-              n.summary_text, n.summary_hash, n.summary_token_count,
-              n.source_token_count, n.source_time_start, n.source_time_end,
-              n.expand_hint, n.metadata_json, n.created_at
-       FROM session_summary_nodes n
-       JOIN session_temporal_generations generation
-         ON generation.session_id = n.session_id
-        AND generation.state = 'active'
-       JOIN session_summary_availability availability
-         ON availability.session_id = generation.session_id
-        AND availability.generation = generation.generation
-        AND availability.summary_id = n.summary_id
-        AND availability.availability = 'available'
-       WHERE n.provider = ?1 AND n.session_id = ?2
-         -- Fail closed only while a raw revision's invalidation
-         -- closure is partially applied: the walk enqueues
-         -- `summary_node` work exactly when it has already staled at
-         -- least one summary and has more to visit. Queued-but-
-         -- unstarted work (only `raw_message` rows, which every
-         -- protection revision seeds) leaves a consistent view.
-         AND NOT EXISTS (
-           SELECT 1
-           FROM lcm_summary_convergence_invalidation_work partial
-           WHERE partial.provider = n.provider
-             AND partial.session_id = n.session_id
-             AND partial.source_kind = 'summary_node'
-             AND partial.state = 'pending'
-         )
-         AND NOT EXISTS (
-           SELECT 1
+/// Pending `summary_node` work marks a partially applied invalidation closure:
+/// at least one summary was already stale and more descendants remain. Raw-only
+/// pending work is the seeded, unstarted revision and still has a consistent
+/// view. A node is parented when an available active-generation summary sources
+/// it as a child.
+pub(crate) const SUMMARY_ROOT_ELIGIBLE_SQL: &str = r#"
+WHERE n.provider = ?1 AND n.session_id = ?2
+  AND NOT EXISTS (
+    SELECT 1
+    FROM lcm_summary_convergence_invalidation_work partial
+    WHERE partial.provider = n.provider
+      AND partial.session_id = n.session_id
+      AND partial.source_kind = 'summary_node'
+      AND partial.state = 'pending'
+  )
+  AND NOT EXISTS (
+    SELECT 1
+    FROM session_summary_sources s
+    JOIN session_summary_availability parent_availability
+      ON parent_availability.session_id = generation.session_id
+     AND parent_availability.generation = generation.generation
+     AND parent_availability.summary_id = s.summary_id
+     AND parent_availability.availability = 'available'
+    WHERE s.source_kind = 'summary_node'
+      AND s.source_id = n.summary_id
+  )
+"#;
+
+/// Appends the recursive lineage CTE shared by replay and lineage-work count.
+/// Writing into the caller's buffer avoids assembling the CTE into a temporary
+/// `String` and then copying it into the final statement.
+fn push_uncondensed_lineage_cte(sql: &mut String) {
+    let _ = write!(
+        sql,
+        "WITH RECURSIVE unparented AS (
+           SELECT n.summary_id, n.provider, n.conversation_id, n.session_id, n.depth,
+                  n.summary_text, n.summary_hash, n.summary_token_count,
+                  n.source_token_count, n.source_time_start, n.source_time_end,
+                  n.expand_hint, n.metadata_json, n.created_at
+           {SUMMARY_ROOT_FROM_SQL}
+           {SUMMARY_ROOT_ELIGIBLE_SQL}
+         ),
+         lineage(root_id, source_kind, source_id) AS (
+           SELECT s.summary_id, s.source_kind, s.source_id
            FROM session_summary_sources s
-           JOIN session_summary_availability parent_availability
-             ON parent_availability.session_id = generation.session_id
-            AND parent_availability.generation = generation.generation
-            AND parent_availability.summary_id = s.summary_id
-            AND parent_availability.availability = 'available'
-           WHERE s.source_kind = 'summary_node'
-             AND s.source_id = n.summary_id
-         )
-     ),
-     lineage(root_id, source_kind, source_id) AS (
-       SELECT s.summary_id, s.source_kind, s.source_id
-       FROM session_summary_sources s
-       JOIN unparented u ON u.summary_id = s.summary_id
-       UNION
-       SELECT l.root_id, s.source_kind, s.source_id
-       FROM lineage l
-       JOIN session_summary_sources s
-         ON l.source_kind = 'summary_node' AND s.summary_id = l.source_id
-     ),
-     first_raw AS (
-       SELECT root_id, MIN(CAST(source_id AS INTEGER)) AS first_source_store_id
-       FROM lineage
-       WHERE source_kind = 'raw_message'
-       GROUP BY root_id
-     )";
+           JOIN unparented u ON u.summary_id = s.summary_id
+           UNION
+           SELECT l.root_id, s.source_kind, s.source_id
+           FROM lineage l
+           JOIN session_summary_sources s
+             ON l.source_kind = 'summary_node' AND s.summary_id = l.source_id
+         ),
+         first_raw AS (
+           SELECT root_id, MIN(CAST(source_id AS INTEGER)) AS first_source_store_id
+           FROM lineage
+           WHERE source_kind = 'raw_message'
+           GROUP BY root_id
+         )"
+    );
+}
 
 /// The replay query: every unparented root with its earliest reachable raw
 /// store id, in replay order. Parameters: `?1` provider, `?2` session id.
 fn uncondensed_summary_nodes_sql() -> String {
-    format!(
-        "{UNCONDENSED_LINEAGE_CTE}
+    let mut sql = String::with_capacity(4_096);
+    push_uncondensed_lineage_cte(&mut sql);
+    let _ = write!(
+        sql,
+        "
          SELECT u.summary_id, u.provider, u.conversation_id, u.session_id, u.depth,
                 u.summary_text, u.summary_hash, u.summary_token_count,
                 u.source_token_count, u.source_time_start, u.source_time_end,
@@ -404,7 +415,16 @@ fn uncondensed_summary_nodes_sql() -> String {
                   u.depth DESC,
                   u.source_time_start IS NULL, u.source_time_start,
                   u.created_at, u.summary_id"
-    )
+    );
+    sql
+}
+
+#[cfg(test)]
+fn uncondensed_lineage_count_sql() -> String {
+    let mut sql = String::with_capacity(4_096);
+    push_uncondensed_lineage_cte(&mut sql);
+    let _ = write!(sql, " SELECT COUNT(*) FROM lineage");
+    sql
 }
 
 /// Loads every summary node for the session that has not been condensed into
@@ -420,11 +440,9 @@ pub async fn load_uncondensed_summary_nodes(
     provider: &str,
     session_id: &str,
 ) -> Result<Vec<LcmUncondensedSummaryNode>, LcmError> {
+    let sql = uncondensed_summary_nodes_sql();
     let mut rows = conn
-        .query(
-            &uncondensed_summary_nodes_sql(),
-            params![provider, session_id],
-        )
+        .query(sql.as_str(), params![provider, session_id])
         .await?;
     let mut nodes = Vec::new();
     while let Some(row) = rows.next().await? {
@@ -898,11 +916,9 @@ mod lineage_tests {
     /// Rows the recursive lineage walk materializes: the work SQLite performs
     /// to answer the query, measured separately from the final result.
     async fn lineage_rows(conn: &TestConnection, session_id: &str) -> i64 {
+        let sql = uncondensed_lineage_count_sql();
         let mut rows = conn
-            .query(
-                &format!("{UNCONDENSED_LINEAGE_CTE} SELECT COUNT(*) FROM lineage"),
-                params![PROVIDER, session_id],
-            )
+            .query(sql.as_str(), params![PROVIDER, session_id])
             .await
             .expect("lineage row count");
         rows.next()
@@ -932,9 +948,10 @@ mod lineage_tests {
                 rows, distinct_descendants,
                 "{layers} layers: the lineage walk must materialize one row per distinct descendant, not one per route"
             );
+            let sql = uncondensed_summary_nodes_sql();
             let steps = sqlite_vm_steps(
                 &temp.path().join("sessions.db"),
-                &uncondensed_summary_nodes_sql(),
+                sql.as_str(),
                 &[
                     Value::Text(PROVIDER.to_string()),
                     Value::Text(session_id.clone()),
@@ -996,6 +1013,77 @@ mod lineage_tests {
         // left/right each reach {shared, 40|30, 20, 25}; cycle-root reaches
         // {cycle-a, cycle-b, 90, 80}; rawless reaches {missing-child}.
         assert_eq!(lineage_rows(&conn, session_id).await, 4 + 4 + 4 + 1);
+    }
+
+    #[tokio::test]
+    async fn partial_invalidation_and_available_parent_share_root_authority() {
+        let session_id = "shared-root-authority";
+        let (_temp, conn) = lineage_store(session_id).await;
+        seed(
+            &conn,
+            session_id,
+            &[
+                node(
+                    "available-parent",
+                    1,
+                    1,
+                    true,
+                    vec![child("available-child"), raw(10)],
+                ),
+                node("available-child", 0, 2, true, vec![raw(11)]),
+                node("independent-root", 0, 3, true, vec![raw(20)]),
+            ],
+        )
+        .await;
+
+        assert_eq!(
+            replay(&conn, session_id).await,
+            vec![
+                ("available-parent".to_string(), Some(10)),
+                ("independent-root".to_string(), Some(20)),
+            ]
+        );
+
+        conn.execute(
+            "INSERT INTO lcm_summary_convergence_dirty_raw(
+                provider, session_id, store_id, rewind_frontier_store_id
+             ) VALUES (?1, ?2, 5001, 0)",
+            params![PROVIDER, session_id],
+        )
+        .await
+        .expect("dirty raw revision");
+        assert_eq!(
+            replay(&conn, session_id).await,
+            vec![
+                ("available-parent".to_string(), Some(10)),
+                ("independent-root".to_string(), Some(20)),
+            ],
+            "raw-only work is the unstarted revision state"
+        );
+
+        conn.execute(
+            "INSERT INTO lcm_summary_convergence_invalidation_work(
+                provider, session_id, raw_store_id, source_kind, source_id, depth, state
+             ) VALUES (?1, ?2, 5001, 'summary_node', 'available-child', 1, 'pending')",
+            params![PROVIDER, session_id],
+        )
+        .await
+        .expect("partial invalidation work");
+        assert!(replay(&conn, session_id).await.is_empty());
+
+        conn.execute(
+            "UPDATE lcm_summary_convergence_invalidation_work SET state = 'drained'",
+            (),
+        )
+        .await
+        .expect("drain invalidation work");
+        assert_eq!(
+            replay(&conn, session_id).await,
+            vec![
+                ("available-parent".to_string(), Some(10)),
+                ("independent-root".to_string(), Some(20)),
+            ]
+        );
     }
 }
 
