@@ -57,6 +57,8 @@ export interface FileObservation {
   readonly checkoutId: string | null;
   readonly revision?: string;
   readonly action?: string;
+  readonly additions?: number;
+  readonly deletions?: number;
 }
 
 export interface Actor {

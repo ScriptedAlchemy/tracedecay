@@ -45,6 +45,13 @@ export function observations(actor: Actor) {
     );
 }
 
+export function lineCounts(file: FileObservation) {
+  return [
+    file.additions === undefined ? '' : '+' + file.additions,
+    file.deletions === undefined ? '' : '−' + file.deletions,
+  ].filter(Boolean).join(' ');
+}
+
 export const completed = (item: FileObservation) => item.kind === 'file_change' && item.status === 'completed';
 
 export function homeFor(actor: Actor, history = observations(actor)) {

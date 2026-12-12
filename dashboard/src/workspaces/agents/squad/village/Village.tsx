@@ -2,10 +2,13 @@ import { useEffect, useMemo, useLayoutEffect, useRef, useState } from 'react';
 import { actorLabel, actorStatus } from '../model.ts';
 import { StreetGuide } from './StreetGuide.tsx';
 import { neighborhoods, working, type Resident } from './residents.ts';
-import { destinations, workName, workStatus, checkoutLabel } from './work.ts';
+import { destinations, workName, workStatus, checkoutLabel, type Destination } from './work.ts';
 import type { mountWorld } from './world.ts';
 import { Doorstep } from './Doorstep.tsx';
 import { observations } from './history.ts';
+import { PlaybackBar, type Replay } from './PlaybackBar.tsx';
+import { reconstruct, retained, timeline } from './playback.ts';
+import { useWatch } from './useWatch.ts';
 import { CheckDetails, Excursions, useOrchard } from './Orchard.tsx';
 import { squadHash } from '../layout.ts';
 import type { Actor, ProjectWork } from '../model.ts';
@@ -69,11 +72,30 @@ export function Village({
   const graphics = useRef<Scene | null>(null);
   const [{ tags, far }, show] = useState<{ tags: Tag[]; far: boolean }>({ tags: [], far: false });
   const people = useMemo(() => streets.flat(), [streets]);
-  const pages = useMemo(() => neighborhoods(streets), [streets]);
+  const [recording, setRecording] = useState<Replay | null>(null);
+  const actors = useMemo(() => new Map(people.map(({ actor }) => [actor.id, actor])), [people]);
+  const hasFiles = people.some(({ actor }) => actor.files?.length);
+  const moments = useMemo(() => (recording ? timeline(people) : []), [!!recording, people]);
+  const replay = useMemo(
+    () => (recording && retained(recording.moments, moments) ? recording : null),
+    [recording, moments],
+  );
+  useEffect(() => {
+    if (recording && !replay) setRecording(null);
+  }, [recording, replay]);
+  useEffect(() => setRecording(null), [selectedId, scope]);
+  const sceneStreets = useMemo(
+    () => (replay ? reconstruct(streets, replay.moments, replay.index) : streets),
+    [replay, streets],
+  );
+  const pages = useMemo(() => neighborhoods(sceneStreets), [sceneStreets]);
   const pins = new Map(tags.map((t) => [t.key, { left: t.x, top: t.y }]));
   const [historyAt, rewind] = useState<{ actor: string; id: string | null; path: string | null } | null>(null);
   const orchard = useOrchard(stale);
-  const places = useMemo(() => destinations(streets, orchard.value?.issues), [streets, orchard.value]);
+  const places = useMemo(
+    () => (replay ? new Map<string, Destination>() : destinations(streets, orchard.value?.issues)),
+    [replay, streets, orchard.value],
+  );
   const areaCount = pages.filter((p) => p.area.first === p.index).length;
   const [visiting, setVisiting] = useState<string | null>(null);
   const spot = visiting === null ? undefined : places.get(visiting);
@@ -106,10 +128,13 @@ export function Village({
         : history.findIndex((f) => f.id === historyAt.id && f.path === historyAt.path) + 1
       : history.length;
   const count = position === 0 && historyAt?.id ? history.length : position;
-  const replay = count < history.length;
+  const scrubbing = count < history.length;
+  const watch = useWatch(people, paused || stale || !!replay || scrubbing || !ready, selectedId, host);
+  const frame =
+    replay?.moments[replay.index]?.records[0]?.actor ?? watch.shot?.actor ?? chosen?.actor.id ?? null;
   const visible = useMemo(
     () =>
-      replay
+      scrubbing && !replay
         ? streets.map((rows) =>
             rows.map((r) =>
               r === chosen
@@ -128,15 +153,29 @@ export function Village({
                 : r,
             ),
           )
-        : streets,
-    [replay, streets, chosen, history, count],
+        : sceneStreets,
+    [replay, scrubbing, sceneStreets, streets, chosen, history, count],
   );
   useEffect(() => rewind(null), [selectedId]);
   const travelStreet = useRef<(index: number, fit: boolean) => void>(() => {});
   const navigation = useRef(0);
   const select = useRef(onSelect);
+  function seek(index: number | null) {
+    watch.stop();
+    navigation.current++;
+    rewind(null);
+    setVisiting(null);
+    if (index === null) {
+      setRecording(null);
+      if (!chosen) graphics.current?.reset();
+      return;
+    }
+    const window = replay?.moments ?? timeline(people);
+    if (window[index]) setRecording({ moments: window, index });
+  }
   const unavailable = useRef(onUnavailable);
   function follow(id: string) {
+    setRecording(null);
     navigation.current++;
     setVisiting(null);
     setAnchor(id);
@@ -165,9 +204,8 @@ export function Village({
   });
   useLayoutEffect(() => {
     if (!loaded || !ready) return;
-    const id = chosen?.actor.id ?? null;
-    loaded.update(visible, id, links, paused || replay, stale, places, spot?.item.id ?? null);
-  }, [visible, chosen, links, paused, replay, stale, ready, loaded, places, spot]);
+    loaded.update(visible, frame, links, paused || !!replay || scrubbing, stale, places, spot?.item.id ?? null);
+  }, [visible, frame, links, paused, replay, scrubbing, stale, ready, loaded, places, spot]);
   useEffect(() => {
     const canvas = host.current!;
     const media = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -203,6 +241,7 @@ export function Village({
     };
   }, [scope]);
   function walk(next: number, fit = false) {
+    setRecording(null);
     navigation.current++;
     setVisiting(null);
     graphics.current?.visit(next, fit);
@@ -210,6 +249,8 @@ export function Village({
     if (chosen) onSelect(chosen.actor.id);
   }
   function reset() {
+    watch.stop();
+    setRecording(null);
     navigation.current++;
     if (chosen) onSelect(chosen.actor.id);
     setVisiting(null);
@@ -239,19 +280,23 @@ export function Village({
           <div className="td-town-title">
             <strong>Bramblewick</strong>
             <span>
-              {subtitle
-                ? subtitle
-                : far
-                  ? areaCount + ' neighborhoods · ' + people.length + ' homes'
-                  : !people.length || spot?.residents.length === 0
-                    ? 'The orchard'
-                    : spot?.item.kind === 'pr'
-                      ? 'The harbor'
-                      : spot
-                        ? 'Linked garden'
-                        : streets.length === 1
-                          ? 'Squad village'
-                          : 'Street ' + (index + 1) + ' of ' + streets.length}
+              {replay
+                ? 'File replay'
+                : watch.watching
+                  ? 'Watching live'
+                  : subtitle
+                    ? subtitle
+                    : far
+                      ? areaCount + ' neighborhoods · ' + people.length + ' homes'
+                      : !people.length || spot?.residents.length === 0
+                        ? 'The orchard'
+                        : spot?.item.kind === 'pr'
+                          ? 'The harbor'
+                          : spot
+                            ? 'Linked garden'
+                            : streets.length === 1
+                              ? 'Squad village'
+                              : 'Street ' + (index + 1) + ' of ' + streets.length}
             </span>
           </div>
           <div className="td-town-tools">
@@ -273,7 +318,8 @@ export function Village({
               <Icon name={paused ? 'play' : 'pause'} />
             </button>
           </div>
-          {people
+          {visible
+            .flat()
             .filter((r) => pins.has(r.actor.id))
             .map(({ actor, active, requests }) => {
               const label = actorLabel(actor, discriminators);
@@ -286,7 +332,7 @@ export function Village({
                   title={[label, ...active.map((o) => o.label)].join(' · ')}
                   aria-label={[
                     label,
-                    actorStatus(actor),
+                    replay ? 'File replay' : actorStatus(actor),
                     ...(active.length ? [active.length + ' active operations'] : []),
                     ...(requests ? [requests + ' pending requests'] : []),
                   ].join(', ')}
@@ -364,16 +410,38 @@ export function Village({
             </span>
           )}
         </div>
-        <Excursions
-          explore={explore}
-          places={places}
-          visit={visit}
-          selected={spot?.item.id ?? null}
-          source={projectWork}
-          orchard={orchard}
-          stale={stale}
-        />
-        {spot ? (
+        {people.length > 0 && (
+          <PlaybackBar
+            replay={replay}
+            seek={seek}
+            watching={watch.watching}
+            shot={watch.shot}
+            toggle={() => {
+              if (watch.watching) watch.stop();
+              else {
+                navigation.current++;
+                setVisiting(null);
+                watch.start();
+              }
+            }}
+            disabled={paused || stale || scrubbing || !ready}
+            actors={actors}
+            discriminators={discriminators}
+            available={hasFiles}
+          />
+        )}
+        {!replay && (
+          <Excursions
+            explore={explore}
+            places={places}
+            visit={visit}
+            selected={spot?.item.id ?? null}
+            source={projectWork}
+            orchard={orchard}
+            stale={stale}
+          />
+        )}
+        {replay || watch.watching ? null : spot ? (
           <div className="td-town-caption td-town-destination" aria-live="polite">
             <strong title={spot.item.title ?? spot.item.scope}>
               {spot.item.scope} · {workName(spot.item)}
@@ -429,7 +497,7 @@ export function Village({
               {actorLabel(chosen.actor, discriminators)} · {chosen.actor.provider}
             </strong>
             {chosen.actor.checkout && <span>{checkoutLabel(chosen.actor)}</span>}
-            {!replay && chosen.actor.work?.length ? (
+            {!scrubbing && chosen.actor.work?.length ? (
               <div>
                 {chosen.actor.work.map((item) => (
                   <button key={item.id} type="button" title={item.scope} onClick={() => visit(item.id)}>
@@ -438,15 +506,17 @@ export function Village({
                 ))}
               </div>
             ) : null}
-            {!replay && chosen.active.length > 0 && (
+            {!scrubbing && chosen.active.length > 0 && (
               <span>{chosen.active.map((o) => o.label).join(' · ')}</span>
             )}
-            {!replay && chosen.requests > 0 && (
+            {!scrubbing && chosen.requests > 0 && (
               <span>
                 {chosen.requests} pending {chosen.requests === 1 ? 'request' : 'requests'} · See Attention
               </span>
             )}
-            {!replay && !chosen.requests && !chosen.active.length && <span>{actorStatus(chosen.actor)}</span>}
+            {!scrubbing && !chosen.requests && !chosen.active.length && (
+              <span>{actorStatus(chosen.actor)}</span>
+            )}
             <Doorstep
               row={chosen}
               people={people}
@@ -493,7 +563,7 @@ export function Village({
           </div>
         ) : null}
       </div>
-      {streets.length > 1 && (
+      {!replay && streets.length > 1 && (
         <StreetGuide
           streets={streets}
           index={index}

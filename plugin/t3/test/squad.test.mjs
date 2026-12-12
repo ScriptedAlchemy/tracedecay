@@ -201,7 +201,7 @@ test('persisted turn-item files reach the exact actor through the Squads operati
         { path: 'src/index.ts', kind: 'modified', additions: 1, deletions: 0 },
         { path: ' src with spaces.ts ', kind: 'modified', additions: 2, deletions: 0 },
       ] }),
-    fileItem('second-id-is-earlier', 'edit', { updatedAt: later, diffStr: 'private edit body', changes: [
+    fileItem('second-id-is-earlier', 'edit', { updatedAt: later, additions: 32, deletions: 12, diffStr: 'private edit body', changes: [
       { operation: 'update', path: workspaceRoot + '/src/./index.ts' },
       { operation: 'update', path: './src/index.ts' },
       { operation: 'update', path: 'src/renamed.ts', oldPath: 'src/old.ts' },
@@ -218,7 +218,7 @@ test('persisted turn-item files reach the exact actor through the Squads operati
     ] }),
     fileItem('running', 'edit', { fileName: 'pending.ts', status: 'running', completedAt: null, updatedAt: later }),
     fileItem('failed', 'edit', { fileName: 'failed.ts', status: 'failed' }),
-    fileItem('repeat-path', 'edit', { completedAt: later, updatedAt: later }),
+    fileItem('repeat-path', 'edit', { completedAt: later, updatedAt: later, additions: 18, deletions: 0 }),
     fileItem('native-delegate', 'delegate-edit', { fileName: 'delegate.ts' }),
     fileItem('unknown-delegate', 'ambiguous-edit', { fileName: 'never-lead.ts' }),
     fileItem('no-node', null, { fileName: 'never-lead.ts' }),
@@ -245,6 +245,9 @@ test('persisted turn-item files reach the exact actor through the Squads operati
           at: timestamp, checkoutId: lead.checkout.id, action: 'update',
         });
         assert.match(original.id, /^[0-9a-f]{64}$/);
+        const repeat = completedEdits.find(file => file.path === 'src/index.ts' && file.at === later);
+        assert.deepEqual([repeat.additions, repeat.deletions], [18, 0]);
+        assert.equal(lead.files.find(file => file.kind === 'checkpoint' && file.path === 'src/index.ts').additions, 1);
         assert.deepEqual(completedEdits.filter(file => file.id === original.id).map(file => [file.path, file.action]), [
           ['docs/example.md', undefined], ['src/deleted.ts', 'delete'], ['src/index.ts', 'update'], ['src/renamed.ts', 'rename'],
         ]);

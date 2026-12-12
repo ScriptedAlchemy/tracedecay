@@ -21,6 +21,7 @@ const actor = Schema.Struct({
     id: Schema.String, kind: Schema.Literals(['file_change', 'checkpoint']), path: Schema.String,
     status: Schema.String, at: Schema.String, checkoutId: nullable,
     revision: Schema.optionalKey(Schema.String), action: Schema.optionalKey(Schema.String),
+    additions: Schema.optionalKey(Schema.Int), deletions: Schema.optionalKey(Schema.Int),
   }))),
   checkout: Schema.optionalKey(checkout), work: Schema.optionalKey(Schema.Array(linkedWork)),
   id: Schema.String, name: Schema.String, provider: Schema.String, parentId: nullable,

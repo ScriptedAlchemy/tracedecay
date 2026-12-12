@@ -421,3 +421,64 @@
 .td-town-checks small {
   color: #d4c7b9;
 }
+
+.td-town-playback {
+  display: grid;
+  gap: 10px;
+  padding: 10px 15px;
+  background: #152c26;
+  border-top: 1px solid #99805b;
+  overflow-wrap: anywhere;
+}
+.td-town-modes,
+.td-town-seek {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.td-town-modes {
+  flex-wrap: wrap;
+}
+.td-town-modes span {
+  flex: 1 1 10em;
+}
+.td-town-playback button {
+  box-shadow: none;
+  background: #33473b;
+  border-color: #a6b28e;
+  padding: 0 12px;
+  min-height: 38px;
+  font: inherit;
+}
+.td-town-playback button:disabled {
+  opacity: 0.56;
+  cursor: default;
+}
+.td-town-seek button {
+  min-width: 40px;
+  font-size: 22px;
+}
+.td-town-seek input {
+  min-width: 0;
+  flex: 1;
+  accent-color: #ffc979;
+}
+.td-town-playback ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow: auto;
+  max-height: 10rem;
+}
+.td-town-playback li + li {
+  margin-top: 8px;
+}
+.td-town-playback code {
+  display: block;
+  color: #9fe0cd;
+  white-space: normal;
+}
+.td-town-playback small {
+  color: #c4cebd;
+}

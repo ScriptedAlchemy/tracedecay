@@ -409,6 +409,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
         operations: observed,
         active: observed.filter((operation) => isActive(operation.status)),
         requests: requests.get(actor.id)?.length ?? 0,
+        requestIds: (requests.get(actor.id) ?? []).map(ownerKey),
       };
     }), slots, planned);
     const byId = new Map(neighborhoods.flat().map((agent) => [agent.actor.id, agent]));

@@ -5,6 +5,7 @@ export interface Resident {
   readonly actor: Actor;
   readonly active: readonly Operation[];
   readonly requests: number;
+  readonly requestIds?: readonly string[];
   readonly place: number;
   readonly district?: string | null;
   readonly lot?: number;

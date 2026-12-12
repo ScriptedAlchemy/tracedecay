@@ -10,7 +10,7 @@ import type { FileObservation } from '../../../dashboard/src/workspaces/agents/s
 const { cases } = Schema.Union(OrchestrationV2TurnItemJson.members).pipe(Schema.toTaggedUnion('type'));
 const itemFields = ['type', 'id', 'threadId', 'runId', 'nodeId', 'status', 'completedAt', 'updatedAt'] as const;
 const fileItem = Schema.Union([
-  cases.file_change.mapFields(Struct.pick([...itemFields, 'fileName', 'changes', 'nativeItemRef'])),
+  cases.file_change.mapFields(Struct.pick([...itemFields, 'fileName', 'changes', 'nativeItemRef', 'additions', 'deletions'])),
   cases.checkpoint.mapFields(Struct.pick([...itemFields, 'files'])),
 ]);
 export type FileItem = typeof fileItem.Type;
@@ -61,12 +61,15 @@ export function fileObservations(
   const paths =
     item.type === 'checkpoint'
       ? item.files.map((file) => ({
-          path: file.path,
+          path: file.path, additions: file.additions, deletions: file.deletions,
           action: checkpointActions.has(file.kind) ? file.kind : null,
         }))
       : item.changes?.length
         ? item.changes.map((change) => ({
             path: change.path,
+            // Per-turn totals cannot be assigned to each path of a multi-file edit.
+            additions: item.changes?.length === 1 ? item.additions : undefined,
+            deletions: item.changes?.length === 1 ? item.deletions : undefined,
             action:
               change.oldPath && change.oldPath !== change.path && change.operation === 'update'
                 ? 'rename'
@@ -74,7 +77,7 @@ export function fileObservations(
                   ? change.operation
                   : null,
           }))
-        : [{ path: item.fileName, action: null }];
+        : [{ path: item.fileName, action: null, additions: item.additions, deletions: item.deletions }];
   const observations = new Map<string, FileObservation>();
   for (const entry of paths) {
     // Claude's file-name fallback describes a tool result when the provider supplied no path.
@@ -97,6 +100,8 @@ export function fileObservations(
         at,
         checkoutId,
         ...(entry.action && { action: entry.action }),
+        ...(entry.additions !== undefined && { additions: entry.additions }),
+        ...(entry.deletions !== undefined && { deletions: entry.deletions }),
       });
   }
   return [...observations.values()];

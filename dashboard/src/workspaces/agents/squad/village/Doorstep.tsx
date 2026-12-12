@@ -1,6 +1,6 @@
 import { actorLabel, type Actor, type FileObservation } from '../model.ts';
 import { activities, occupations } from './activity.ts';
-import { homeFor, houseNames, neighbors } from './history.ts';
+import { homeFor, houseNames, neighbors, lineCounts } from './history.ts';
 import type { Resident } from './residents.ts';
 
 export function Doorstep({
@@ -80,6 +80,7 @@ export function Doorstep({
           {file ? (
             <div className="td-town-file">
               <code>{file.path}</code>
+              {lineCounts(file) && <span>{lineCounts(file)}</span>}
               <span>
                 {file.kind === 'checkpoint' ? 'Checkpoint' : (file.action ?? 'File change')} · {file.status} ·{' '}
                 <time dateTime={file.at}>{new Date(file.at).toLocaleString()}</time>
