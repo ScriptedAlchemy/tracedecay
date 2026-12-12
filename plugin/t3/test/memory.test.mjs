@@ -131,3 +131,57 @@ test('emitted planner selects canonical facts for recall and protects helpful fe
     assert.equal(closed.reason, 'unavailable');
     assert.equal(started, false);
   });
+
+test('selected curation stays reversible after disabling the remote, and explicit forgetting still scrubs',
+  options, async t => {
+    const projectId = 'retained-curation';
+    const { runWithMemory, createProject, save, ProjectKnowledge, MemoryCuration, disabled, run, infrastructure } =
+      await memoryFixture(t, projectId);
+    await run(createProject,infrastructure);
+    await runWithMemory(Effect.gen(function* () {
+      const knowledge = yield* ProjectKnowledge;
+      const facts = [];
+      for (const [id,content] of [['prior','Tenant isolation is by key.'],['current','Tenant isolation uses the region and key.'],
+        ['task','Wait for the unit tests in this task.']]) {
+        const { revision } = yield* save(id,content,false);
+        facts.push({id,revision});
+      }
+      assert.deepEqual(yield* knowledge.applyCuration({projectId,facts,reviewedSources:[],decisions:[
+        {action:'set_aside',factId:'task',expectedRevision:1,verdict:'task',confidence:0.95,reason:'Limited to this task.'},
+        {action:'supersede',factId:'prior',expectedRevision:1,replacementFactId:'current',replacementRevision:1,
+          confidence:0.97,reason:'A more recent decision applies.'},
+      ]}),{changed:2,skipped:0});
+      const task = yield* knowledge.readFact({projectId,factId:'task'});
+      assert.equal(task.fact.status,'saved');
+      assert.equal(task.history.at(-1).memoryAction,'curated');
+      assert.equal(task.history.at(-1).actor.retention,'restorable');
+      assert.equal(task.fact.verdict.value,'task');
+      yield* knowledge.mutate({action:'feedback',commandId:'helpful',projectId,factId:'task',expectedRevision:2,
+        helpful:true},{kind:'user'});
+    }));
+    await runWithMemory(Effect.gen(function* () {
+      const knowledge = yield* ProjectKnowledge;
+      yield* (yield* MemoryCuration).drainDue;
+      const task = yield* knowledge.readFact({projectId,factId:'task'});
+      assert.equal(task.fact.content,'Wait for the unit tests in this task.');
+      assert.equal(task.history.at(-1).event,'feedback');
+      assert.equal((yield* knowledge.readFact({projectId,factId:'prior'})).fact.supersededBy,'current');
+      assert.deepEqual((yield* knowledge.list({projectId})).facts.map(f=>f.id),['current']);
+      for(const [id,expectedRevision] of [['prior',2],['task',3]]) {
+        const restored = yield* knowledge.mutate({action:'restore',projectId,factId:id,
+          commandId:'restore-'+id,expectedRevision},{kind:'user'});
+        assert.equal(restored.supersededBy,null);
+        assert.equal(restored.verdict.value,'standing');
+        assert.ok(restored.content);
+      }
+      yield* knowledge.mutate({action:'forget',commandId:'forget-task',projectId,factId:'task',
+        expectedRevision:4},{kind:'user'});
+    }),disabled);
+    await runWithMemory(Effect.gen(function* () {
+      const knowledge = yield* ProjectKnowledge;
+      const task = yield* knowledge.readFact({projectId,factId:'task'});
+      assert.equal(task.fact.status,'forgotten');
+      assert.ok(task.history.every(row=>row.content===null && !row.reason));
+      assert.equal((yield* knowledge.readFact({projectId,factId:'prior'})).fact.content,'Tenant isolation is by key.');
+    }));
+  });
