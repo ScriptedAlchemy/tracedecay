@@ -21,7 +21,8 @@ use tracedecay_contracts::context_scout::{
     ContextScoutEvidenceAvailabilityV1, ContextScoutFeedbackKindV1, ContextScoutFeedbackV1,
     ContextScoutLeaseV1, ContextScoutLimitsV1, ContextScoutModelBackendV1,
     ContextScoutModelOutcomeV1, ContextScoutModelReceiptV1, ContextScoutRouteV1,
-    ContextScoutSuggestionEnvelopeV1, ContextScoutSuppressionV1, ContextScoutWorkV1,
+    ContextScoutRuntimeModeV1, ContextScoutServiceStateV1, ContextScoutSuggestionEnvelopeV1,
+    ContextScoutSuppressionV1, ContextScoutWorkV1,
 };
 use tracedecay_contracts::{IdempotencyKey, ResolvedScope};
 use tracedecay_domain::{ActorId, ManifestDigest, RetrievalAnchorId, UtcMicros};
@@ -1320,23 +1321,6 @@ pub enum ContextScoutDurableStartupOutcomeV1 {
     Unavailable,
 }
 
-/// Selected only by the daemon's typed configuration. There is no built-in
-/// model name, route, retry, or timing default in this host-facing runtime.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ContextScoutRuntimeModeV1 {
-    Deterministic,
-    ConfiguredModel,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ContextScoutServiceStateV1 {
-    Active,
-    Paused,
-    Disabled,
-}
-
 /// Typed configuration selected by the daemon configuration authority. The
 /// Scout can report and obey this state, but cannot persist or change it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2358,7 +2342,7 @@ mod tests {
             ),
         ];
         for (reason, wire) in cases {
-            assert_eq!(serde_json::to_string(reason).unwrap(), wire);
+            assert_eq!(serde_json::to_string(&reason).unwrap(), wire);
             assert_eq!(
                 serde_json::from_str::<ContextScoutSuppressionV1>(wire).unwrap(),
                 reason

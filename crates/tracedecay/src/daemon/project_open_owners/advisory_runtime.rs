@@ -50,7 +50,7 @@ use tracedecay_application::operation_stream::OperationKind;
 use tracedecay_code_index_runtime::code_index_scheduler::CodeIndexSchedulerRegistryV1;
 use tracedecay_code_index_runtime::project_reads::code_index_disabled_for_scope;
 use tracedecay_contracts::context_scout::{
-    ContextScoutDeliveryOutcomeV1, ContextScoutSuppressionV1,
+    ContextScoutDeliveryOutcomeV1, ContextScoutServiceStateV1, ContextScoutSuppressionV1,
 };
 use tracedecay_contracts::feedback::observations::{
     FeedbackDeliveryRouteV1, FeedbackOperationV1, FeedbackOutcomeV1, FeedbackSourceEventV1,
@@ -99,8 +99,7 @@ use tracedecay_agent_hosts::agents::context_scout::intent_pass::{
 };
 use tracedecay_agent_hosts::agents::context_scout::owner::ProjectContextScoutOwnerV1;
 use tracedecay_agent_hosts::agents::context_scout::{
-    ContextScoutDeliverySelectionInputV1, ContextScoutRuntimeOutcomeV1, ContextScoutServiceStateV1,
-    ContextScoutTriggerV1,
+    ContextScoutDeliverySelectionInputV1, ContextScoutRuntimeOutcomeV1, ContextScoutTriggerV1,
 };
 use tracedecay_daemon_service::RegisteredDeliveryReadAuthorityV1;
 use tracedecay_daemon_service::context_scout_lifecycle::{

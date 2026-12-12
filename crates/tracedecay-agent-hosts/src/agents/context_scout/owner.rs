@@ -10,7 +10,8 @@ use tracedecay_contracts::context_scout::{
     ContextScoutAddressV1, ContextScoutClaimRequestV1, ContextScoutClaimWindowV1,
     ContextScoutDeliveryReceiptV1, ContextScoutDeliveryWindowV1, ContextScoutDurableClaimV1,
     ContextScoutDurableQueueEntryV1, ContextScoutLeaseV1, ContextScoutModelBackendV1,
-    ContextScoutModelOutcomeV1, ContextScoutSuppressionV1, ContextScoutWorkV1,
+    ContextScoutModelOutcomeV1, ContextScoutServiceStateV1, ContextScoutSuppressionV1,
+    ContextScoutWorkV1,
 };
 use tracedecay_domain::configuration::ContextScoutIntentKindV1;
 use tracedecay_domain::{UtcMicros, canonical_sha256};
@@ -35,7 +36,7 @@ use super::{
     ContextScoutMutationSettlementOutcomeV1, ContextScoutPublicMutationV1,
     ContextScoutRecentDeliveryV1, ContextScoutRecentReadOutcomeV1, ContextScoutRecentStateV1,
     ContextScoutRouteV1, ContextScoutRuntimeOutcomeV1, ContextScoutSelectionInputV1,
-    ContextScoutServiceStateV1, ContextScoutStatusV1, ProjectContextScoutDurableStoreV1,
+    ContextScoutStatusV1, ProjectContextScoutDurableStoreV1,
 };
 use tracedecay_runtime_core::db::Database;
 
@@ -1142,7 +1143,7 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use tracedecay_contracts::context_scout::{
         ContextScoutCandidateV1, ContextScoutCategoryV1, ContextScoutLimitsV1,
-        ContextScoutModelReceiptV1,
+        ContextScoutModelReceiptV1, ContextScoutRuntimeModeV1,
     };
     use tracedecay_contracts::{
         CancellationContext, CapabilityGrantId, CapabilityGrantSnapshot, Deadline, DisclosureClass,
@@ -1170,15 +1171,15 @@ mod tests {
     fn state_transition_rejects_model_route_or_limit_drift() {
         let current = ContextScoutControlV1 {
             configuration_revision: [1; 32],
-            state: super::super::ContextScoutServiceStateV1::Active,
-            mode: super::super::ContextScoutRuntimeModeV1::ConfiguredModel,
+            state: super::ContextScoutServiceStateV1::Active,
+            mode: ContextScoutRuntimeModeV1::ConfiguredModel,
             model_path: Some(ContextScoutModelBackendV1::CodexAppServer),
             limits: ContextScoutLimitsV1::bounded_defaults(),
             intent: None,
         };
         let paused = ContextScoutControlV1 {
             configuration_revision: [2; 32],
-            state: super::super::ContextScoutServiceStateV1::Paused,
+            state: super::ContextScoutServiceStateV1::Paused,
             ..current
         };
         assert!(context_scout_state_transition_is_exact(current, paused));
