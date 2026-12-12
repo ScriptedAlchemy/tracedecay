@@ -1151,7 +1151,7 @@ fn disk_artifact_resume_and_reopen_serve_lexical_results() {
         hex::encode(Sha256::digest(&artifact_bytes))
     ))
     .expect("artifact content digest");
-    let reader = CodeLexicalArtifactReaderV1::open_content_addressed(
+    let reader = CodeLexicalArtifactReaderV1::open_content_addressed_fully_verified(
         &artifact_path,
         &artifact_digest,
         u64::try_from(artifact_bytes.len()).expect("artifact length fits u64"),
@@ -2317,7 +2317,7 @@ fn content_addressed_reader_rejects_atomic_same_size_replacement() {
         ReplaceArtifactAtObservation::new(artifact_path.clone(), replacement_path, 2);
 
     assert!(matches!(
-        CodeLexicalArtifactReaderV1::open_content_addressed(
+        CodeLexicalArtifactReaderV1::open_content_addressed_fully_verified(
             &artifact_path,
             &original_digest,
             u64::try_from(original_bytes.len()).expect("artifact length fits u64"),
@@ -2758,7 +2758,7 @@ fn reader_refuses_historical_v10_writer_artifact_as_incompatible() {
     let digest = ManifestDigest::new(format!("sha256:{}", hex::encode(Sha256::digest(&bytes))))
         .expect("v10 fixture digest");
 
-    let Err(error) = CodeLexicalArtifactReaderV1::open_content_addressed(
+    let Err(error) = CodeLexicalArtifactReaderV1::open_content_addressed_fully_verified(
         &artifact_path,
         &digest,
         file_size_bytes,
