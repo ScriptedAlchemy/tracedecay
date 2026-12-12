@@ -30,7 +30,6 @@ use super::{TraceDecay, TraceDecayOpenOptions};
 
 mod branches;
 mod identity;
-mod registry;
 
 pub use tracedecay_daemon_protocol::MovedStoreAdoption;
 
@@ -417,7 +416,12 @@ impl TraceDecay {
             )
             .await;
         }
-        ts.register_project_store_in_global_registry().await?;
+        tracedecay_global_db::register_project_store(
+            ts.profile_database.as_ref(),
+            &ts.project_root,
+            &ts.store_layout,
+        )
+        .await?;
         Ok(ts)
     }
 
@@ -625,7 +629,12 @@ impl TraceDecay {
             .await;
         }
 
-        ts.register_project_store_in_global_registry().await?;
+        tracedecay_global_db::register_project_store(
+            ts.profile_database.as_ref(),
+            &ts.project_root,
+            &ts.store_layout,
+        )
+        .await?;
         Ok(ts)
     }
 
