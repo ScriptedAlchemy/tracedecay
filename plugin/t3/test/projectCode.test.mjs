@@ -194,3 +194,33 @@ test('literal queries can find late paths and status preserves the focused gener
   assert.deepEqual((await run({ operation: 'freshness' })).index.changedPaths, ['zz.ts']);
   assert.equal((await run({ operation: 'status' })).index.generation, focused.index.generation + 1);
 });
+
+test('path-qualified queries and the impact inspector retain distant callers beyond a crowded directory', async t => {
+  const { root, run, reader } = await fixture(t);
+  await Promise.all(Array.from({ length: 80 }, (_, i) =>
+    writeFile(join(root, 'src', 'b' + i + '.ts'), 'export function spacer' + i + '() {}\n')));
+  await mkdir(join(root, 'external'));
+  await writeFile(join(root, 'external', 'late.test.ts'),
+    'import { greet } from "../src/defs";\nexport function distantTest() { greet(); }\n');
+  const callers = await run({ operation: 'callers', symbol });
+  assert.ok(names(callers).includes('distantTest'));
+  assert.ok(names(callers).includes('caller'));
+  const tests = await run({ operation: 'tests', symbol });
+  assert.ok(groupNames(tests, 'tests').includes('distantTest'));
+  const affected = await run({ operation: 'affected', filePath: symbol.filePath, lineRanges: [{ start: 2, end: 2 }] });
+  assert.ok(groupNames(affected, 'tests').includes('distantTest'));
+  const impact = await reader.query(null, { path: symbol.filePath, symbol: symbol.name });
+  assert.ok(impact.tests.some(row => row.name === 'distantTest'));
+  assert.equal(impact.coverage.state, 'partial');
+});
+
+test('imported Effect.fn definitions retain their cross-file callers', async t => {
+  const { root, run } = await fixture(t);
+  await writeFile(join(root, 'src/plan.ts'), 'import * as Effect from "effect/Effect";\n' +
+    'export const plan = Effect.fn("plan")(function* () { return 42; });');
+  await writeFile(join(root, 'src/entry.ts'), 'import { plan } from "./plan";\n' +
+    'export function compute() { return plan(); }');
+  const result = await run({ operation: 'callers', symbol: { name: 'plan', filePath: 'src/plan.ts' } });
+  assert.deepEqual(names(result), ['plan', 'compute']);
+  assert.equal(result.edges[0].kind, 'calls');
+});

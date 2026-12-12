@@ -1833,3 +1833,41 @@ module.exports = (siteId) => {
         result.unresolved_refs
     );
 }
+
+#[test]
+fn callable_bindings_require_function_expressions_or_a_known_constructor() {
+    let source = r#"
+import * as Fx from "effect/Effect";
+import { Effect as Runtime } from "effect";
+import * as Other from "./other";
+import type * as Types from "effect/Effect";
+export const plan = Fx.fn("plan")(function* () { return yield* read(); });
+export const rank = Runtime.fn(() => 42);
+export const direct = function() { return 42; };
+export const generator = function*() { yield 1; };
+export const arbitrary = Other.fn("label")(function* () { yield 1; });
+export const typeOnly = Types.fn(() => 1);
+export const value = Fx.gen(function* () { yield 1; });
+export const result = Fx.fn("label")(123);
+export let mutable = Fx.fn(() => 1);
+"#;
+    let artifact = TypeScriptExtractor.extract_artifact("policy.ts", source);
+    assert!(artifact.result.errors.is_empty());
+    let kind = |name: &str| {
+        artifact
+            .result
+            .nodes
+            .iter()
+            .find(|node| node.name == name)
+            .unwrap()
+            .kind
+            .clone()
+    };
+    for name in ["plan", "rank", "direct", "generator"] {
+        assert_eq!(kind(name), NodeKind::Function, "{name}");
+    }
+    for name in ["arbitrary", "typeOnly", "value", "result"] {
+        assert_eq!(kind(name), NodeKind::Const, "{name}");
+    }
+    assert_eq!(kind("mutable"), NodeKind::VarField);
+}
