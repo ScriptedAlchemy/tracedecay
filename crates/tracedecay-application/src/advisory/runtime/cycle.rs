@@ -926,11 +926,6 @@ pub(super) fn resolved_scope_matches_feedback_scope(
     resolved_scope.project_id == feedback_scope.project_id
         && resolved_scope.repository_id == feedback_scope.repository_id
         && resolved_scope.worktree_id == feedback_scope.worktree_id
-        && resolved_scope
-            .reference
-            .as_ref()
-            .map(tracedecay_domain::RefId::as_str)
-            == Some(feedback_scope.branch_ref.as_str())
 }
 
 pub(super) fn saturating_u32(value: u64) -> u32 {

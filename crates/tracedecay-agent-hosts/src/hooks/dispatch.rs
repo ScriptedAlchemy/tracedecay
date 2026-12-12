@@ -994,6 +994,16 @@ fn render_host_delivery(
             };
             Some(format!("{current}. The feedback lookup uses an older checkout scope below."))
         });
+    let feedback_status = feedback_notice.and_then(|notice| {
+        let mut messages = Vec::new();
+        if let Some(count) = notice.pre_existing_findings.filter(|count| *count > 0) {
+            messages.push(format!(
+                "{count} of {total} finding(s) are classified pre-existing by the authoritative feedback baseline.",
+                total = notice.returned_findings
+            ));
+        }
+        (!messages.is_empty()).then(|| messages.join(" "))
+    });
     let notice = feedback_notice
         .map(serde_json::to_string)
         .transpose()?
@@ -1004,6 +1014,7 @@ fn render_host_delivery(
         guidance,
         scout_address,
         checkout_status,
+        feedback_status,
         notice,
         stack_wakeup.map(str::to_owned),
     ]

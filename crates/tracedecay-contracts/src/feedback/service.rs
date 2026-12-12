@@ -1554,10 +1554,6 @@ fn scope_matches(context: &RequestContext, input: &FeedbackEvaluationInputV1) ->
     scope.project_id == input.request.scope.project_id
         && scope.repository_id == input.request.scope.repository_id
         && scope.worktree_id == input.request.scope.worktree_id
-        && scope
-            .reference
-            .as_ref()
-            .is_some_and(|reference| reference.as_str() == input.request.scope.branch_ref)
 }
 
 fn provider_matches_input(
@@ -1568,12 +1564,9 @@ fn provider_matches_input(
         || identity.scope.project_id != input.request.scope.project_id
         || identity.scope.repository_id != input.request.scope.repository_id
         || identity.scope.worktree_id != input.request.scope.worktree_id
-        || identity
-            .scope
-            .reference
-            .as_ref()
-            .map(|reference| reference.as_str())
-            != Some(input.request.scope.branch_ref.as_str())
+        // The provider identity and feedback request are bound to the same
+        // physical worktree. A branch switch changes the mutable HEAD label
+        // without changing that checkout's diagnostic identity.
         || identity.document.file != input.target.file
         || identity.configuration.digest != input.request.configuration_digest
         || identity.policy.digest != input.request.policy_digest

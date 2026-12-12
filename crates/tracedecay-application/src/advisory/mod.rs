@@ -92,8 +92,9 @@ pub use host_delivery::{
     register_advisory_daemon_startup,
 };
 pub use host_delivery::{
-    acknowledge_advisory_hook_notice, peek_advisory_hook_notice,
-    register_advisory_hook_notice_queue, unregister_advisory_hook_notice_queue,
+    AdvisoryHookSeenFindingsV1, acknowledge_advisory_hook_notice, mark_advisory_hook_findings_read,
+    peek_advisory_hook_notice, pre_existing_finding_count, register_advisory_hook_notice_queue,
+    remember_advisory_hook_notice_findings, unregister_advisory_hook_notice_queue,
 };
 pub use production::{
     AdvisoryProductionAuthoritiesV1, AdvisoryProductionOpenErrorV1, AdvisoryProductionOpenV1,

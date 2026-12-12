@@ -163,6 +163,7 @@ fn daemon_feedback_notice_survives_into_host_delivery() {
         generation_digest: ManifestDigest::new(format!("sha256:{}", "b".repeat(64))).unwrap(),
         returned_findings: 2,
         omitted_findings: 1,
+        pre_existing_findings: None,
     };
     let current_envelope = HookEventEnvelopeV2 {
         schema_version: tracedecay_hooks::HOOK_EVENT_SCHEMA_VERSION,
@@ -278,6 +279,24 @@ fn stop_feedback_identifies_the_current_head_after_the_old_branch_is_deleted() {
         )
         .unwrap(),
         notice
+    );
+}
+
+#[test]
+fn stop_notice_names_pre_existing_findings_from_the_baseline_classification() {
+    let mut notice = sample_notice();
+    notice.returned_findings = 2;
+    notice.pre_existing_findings = Some(1);
+
+    let rendered = render_host_delivery(None, None, Some(&notice), false, None)
+        .unwrap()
+        .unwrap();
+
+    assert!(
+        rendered.contains(
+            "1 of 2 finding(s) are classified pre-existing by the authoritative feedback baseline."
+        ),
+        "{rendered}"
     );
 }
 
@@ -417,6 +436,7 @@ fn sample_notice() -> tracedecay_application::advisory::AdvisoryHookLookupNotice
         generation_digest: ManifestDigest::new(format!("sha256:{}", "b".repeat(64))).unwrap(),
         returned_findings: 2,
         omitted_findings: 1,
+        pre_existing_findings: None,
     }
 }
 

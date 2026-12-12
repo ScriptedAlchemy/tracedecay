@@ -322,12 +322,37 @@ where
                     .await
                     .map_err(FeedbackReadOwnerErrorV1::Contract)?,
             )),
-            FeedbackReadRequestV1::List(request) => Ok(FeedbackReadInvocationResultV1::List(
-                self.service
+            FeedbackReadRequestV1::List(request) => {
+                let result = self
+                    .service
                     .list(&context, request, observed_at)
                     .await
-                    .map_err(FeedbackReadOwnerErrorV1::Contract)?,
-            )),
+                    .map_err(FeedbackReadOwnerErrorV1::Contract)?;
+                if let Ok(envelope) = &result
+                    && let tracedecay_contracts::ApplicationOutcome::Evidence(packet) =
+                        &envelope.outcome
+                    && let Some(list) = &packet.payload
+                {
+                    let (project_id, worktree_id) = (
+                        tracedecay_hooks::envelope_identity_hash16(
+                            "project",
+                            context.scope().project_id.as_str(),
+                        ),
+                        tracedecay_hooks::envelope_identity_hash16(
+                            "worktree",
+                            context.scope().worktree_id.as_str(),
+                        ),
+                    );
+                    crate::advisory::mark_advisory_hook_findings_read(
+                        project_id,
+                        worktree_id,
+                        list.findings
+                            .iter()
+                            .map(|finding| finding.finding.finding_id.clone()),
+                    );
+                }
+                Ok(FeedbackReadInvocationResultV1::List(result))
+            }
         }
     }
 }
