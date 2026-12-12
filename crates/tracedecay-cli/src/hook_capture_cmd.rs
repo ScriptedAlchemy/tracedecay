@@ -15,8 +15,6 @@ use tracedecay_hooks::delivery_spool::{
 };
 use tracedecay_hooks::{NativeHookCaptureOutcomeV1, NativeHookCaptureSourceV1};
 
-use crate::cli::Commands;
-
 /// Every native hook subcommand, the source it captures from, and the host
 /// event it answers when that subcommand is specific to one event.
 const NATIVE_CAPTURE_COMMANDS: &[(&str, NativeHookCaptureSourceV1, Option<&str>)] = &[
@@ -170,14 +168,6 @@ pub(crate) fn try_run(args: &[OsString]) -> Option<i32> {
     })
 }
 
-/// The capture source of a native hook subcommand and the host event it
-/// names, when it names one.
-pub(crate) fn capture_command_for(
-    command: &Commands,
-) -> Option<(NativeHookCaptureSourceV1, Option<&'static str>)> {
-    capture_command_name(command).and_then(capture_command_from_name)
-}
-
 fn capture_command_from_name(
     command: &str,
 ) -> Option<(NativeHookCaptureSourceV1, Option<&'static str>)> {
@@ -205,36 +195,6 @@ fn native_response_command_from_name(command: &str) -> bool {
             | "hook-pi-event"
             | "hook-droid-event"
     )
-}
-
-fn capture_command_name(command: &Commands) -> Option<&'static str> {
-    match command {
-        Commands::HookStop => Some("hook-stop"),
-        Commands::HookClaudeSessionStart => Some("hook-claude-session-start"),
-        Commands::HookClaudePostToolUse => Some("hook-claude-post-tool-use"),
-        Commands::HookClaudeSubagentStart => Some("hook-claude-subagent-start"),
-        Commands::HookKiroPromptSubmit => Some("hook-kiro-prompt-submit"),
-        Commands::HookCursorPostToolUse => Some("hook-cursor-post-tool-use"),
-        Commands::HookCursorPreCompact => Some("hook-cursor-pre-compact"),
-        Commands::HookCursorAfterFileEdit => Some("hook-cursor-after-file-edit"),
-        Commands::HookCursorSessionStart => Some("hook-cursor-session-start"),
-        Commands::HookCursorSessionEnd => Some("hook-cursor-session-end"),
-        Commands::HookCursorAfterShell => Some("hook-cursor-after-shell"),
-        Commands::HookCursorWorkspaceOpen => Some("hook-cursor-workspace-open"),
-        Commands::HookCursorStop => Some("hook-cursor-stop"),
-        Commands::HookCodexSessionStart => Some("hook-codex-session-start"),
-        Commands::HookCodexUserPromptSubmit => Some("hook-codex-user-prompt-submit"),
-        Commands::HookCodexSubagentStart => Some("hook-codex-subagent-start"),
-        Commands::HookCodexPostToolUse => Some("hook-codex-post-tool-use"),
-        Commands::HookCodexStop => Some("hook-codex-stop"),
-        Commands::HookHermesTerminalReceipt => Some("hook-hermes-terminal-receipt"),
-        Commands::HookKimiEvent => Some("hook-kimi-event"),
-        Commands::HookOpenCodeEvent => Some("hook-opencode-event"),
-        Commands::HookOpenCodeToolAfter => Some("hook-opencode-tool-after"),
-        Commands::HookPiEvent => Some("hook-pi-event"),
-        Commands::HookDroidEvent => Some("hook-droid-event"),
-        _ => None,
-    }
 }
 
 /// Every bounded lock wait on the capture path gets one synchronous budget

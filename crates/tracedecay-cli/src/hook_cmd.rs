@@ -82,11 +82,34 @@ fn handle_hook_command_inner(
         if let Some(code) = native_response_code {
             return Ok(code);
         }
-        if let Some((source, hook_name)) = crate::hook_capture_cmd::capture_command_for(&command) {
-            return Ok(crate::hook_capture_cmd::run_native_capture(
-                &profile, source, hook_name,
-            ));
-        }
-        unreachable!("non-hook command passed to hook dispatcher")
+        // Capture-only hook commands are handled by
+        // `hook_capture_cmd::try_run` before normal CLI startup. Reaching this
+        // dispatcher means the process entry point changed or a response hook
+        // was removed from the explicit response table above.
+        Err(tracedecay_domain::errors::TraceDecayError::Config {
+            message: "capture-only hook command reached the async hook dispatcher".to_owned(),
+        })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn capture_only_command_is_owned_by_the_fast_path_not_async_dispatch() {
+        let temp = tempfile::tempdir().unwrap();
+        let profile = ProfileRoot::under_home(temp.path());
+        let error = handle_hook_command(profile, Commands::HookCursorStop)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                error,
+                tracedecay_domain::errors::TraceDecayError::Config { ref message }
+                    if message.contains("capture-only hook command reached the async hook dispatcher")
+            ),
+            "{error:?}"
+        );
+    }
 }
