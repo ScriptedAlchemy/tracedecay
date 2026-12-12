@@ -73,14 +73,18 @@ export interface RepositorySurvey {
   readonly observedAt: number;
   readonly tips: readonly BranchTip[];
   readonly entries: readonly RepositoryEntry[];
-  readonly changes: readonly { from: string; to: string | null }[];
+  readonly largest: readonly RepositoryEntry[];
+  readonly changes: readonly { from: string; to: string | null; before?: number | null }[];
 }
 export interface MapQuery {
+  filesOnly?: boolean;
+  search?: string;
   directory: string;
   offset: number;
   branches: boolean;
 }
 export interface ProjectWork {
+  inspectPath?: (path: string) => void;
   readMap?: (query: MapQuery, signal: AbortSignal) => Promise<RepositorySurvey>;
   readIssues(signal: AbortSignal): Promise<OpenIssues>;
   readChecks?: (item: PullRequest, signal: AbortSignal) => Promise<BoatReport>;

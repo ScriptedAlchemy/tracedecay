@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { squadHash } from '../layout.ts';
 import type { BranchTip, MapQuery, ProjectWork, RepositoryEntry, RepositorySurvey } from '../model.ts';
 import type { Resident } from './residents.ts';
+import { usePlotZoom } from './usePlotZoom.ts';
+import { currentHomes, fileWorkshop, houseNames } from './history.ts';
 import { region } from './region.ts';
 import { branchWear, tipLabel, wearGuide, wearNames, type Wear } from './wear.ts';
 import './Repository.css';
@@ -53,7 +55,7 @@ export function useSurvey(read: ProjectWork['readMap'], stale: boolean, files: s
           const value = await read!(query, controller.signal);
           if (!controller.signal.aborted) {
             save({ query, value });
-            if (!query.branches) saveRoot(value);
+            if (!query.branches && !query.search) saveRoot(value);
           }
         } catch {
           if (!controller.signal.aborted) {
@@ -91,12 +93,16 @@ export function useSurvey(read: ProjectWork['readMap'], stale: boolean, files: s
 }
 export function Repository({
   survey,
+  snapshot,
+  inspect,
   scope,
   people,
   visit,
   stale,
 }: {
   survey: ReturnType<typeof useSurvey>;
+  snapshot?: 'saved' | 'historical';
+  inspect?: ProjectWork['inspectPath'];
   scope: string;
   people: readonly Resident[];
   visit: (actor: string) => void;
@@ -104,14 +110,39 @@ export function Repository({
 }) {
   const { query, value, go, busy, error } = survey;
   const [first, start] = useState(0);
-  const [selected, choose] = useState<string | null>(null);
+  const [selected, choose] = useState<string | null>(query.search ?? null);
   const [fallback, flat] = useState(false);
+  const [draft, setDraft] = useState(query.search ?? '');
+  const [streets, list] = useState(false);
+  const hasAtlas =
+    !query.filesOnly && !query.branches && !query.search && !query.offset && (value?.largest.length ?? 0) > 4;
+  const overview = hasAtlas && !streets;
   const offset = query.offset + first;
-  function travel(directory: string, branches = false, at = 0) {
+  const trail = useRef<{ query: MapQuery; first: number; streets: boolean }[]>([]);
+  function travel(directory: string, branches = false, at = 0, search = '', filesOnly = false) {
+    if (directory !== query.directory || branches !== query.branches || search !== (query.search ?? ''))
+      trail.current = [];
+    setDraft(search);
+    list(
+      at > 0 ||
+        (directory === query.directory &&
+          streets &&
+          !query.filesOnly &&
+          !query.search &&
+          !branches &&
+          !query.branches),
+    );
     choose(null);
     start(at % 12);
-    if (directory !== query.directory || branches !== query.branches || at - (at % 12) !== query.offset)
-      go({ directory, branches, offset: at - (at % 12) });
+    const offset = at - (at % 12);
+    if (
+      directory !== query.directory ||
+      branches !== query.branches ||
+      offset !== query.offset ||
+      filesOnly !== !!query.filesOnly ||
+      search !== (query.search ?? '')
+    )
+      go({ directory, branches, offset, ...(search && { search }), ...(filesOnly && { filesOnly }) });
   }
   const plots = useMemo<Plot[]>(
     () =>
@@ -124,27 +155,38 @@ export function Repository({
               tip,
               level: branchWear(tip, value.observedAt),
             }))
-          : value.entries
-              .slice(first, first + 4)
-              .map((entry) => ({ key: entry.path, label: entry.path.split('/').at(-1)!, entry, level: 0 })),
-    [value, query.branches, first],
+          : (overview ? value.largest : value.entries.slice(first, first + 4)).map((entry) => ({
+              key: entry.path,
+              label: entry.path.split('/').at(-1)!,
+              entry,
+              level: 0,
+            })),
+    [value, query.branches, first, overview],
   );
+  const map = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const graphics = useRef<ReturnType<typeof import('./estate.ts').estate> | null>(null);
   const seed = squadHash(scope);
   const habitat = region(seed);
-  const latest = useRef(plots);
+  const spot = plots.find((p) => p.key === selected);
+  const latest = useRef({ plots, overview, focus: spot?.key ?? null });
   useEffect(() => {
-    latest.current = plots;
-    graphics.current?.paint(plots);
-  }, [plots]);
+    latest.current.plots = plots;
+    latest.current.overview = overview;
+    graphics.current?.paint(plots, overview);
+  }, [plots, overview]);
+  useEffect(() => {
+    latest.current.focus = spot?.key ?? null;
+    graphics.current?.focus(latest.current.focus);
+  }, [spot?.key]);
   useEffect(() => {
     let closed = false;
     void import('./estate.ts')
       .then(({ estate }) => {
         if (closed || !canvas.current) return;
         graphics.current = estate(canvas.current, seed);
-        graphics.current.paint(latest.current);
+        graphics.current.paint(latest.current.plots, latest.current.overview);
+        graphics.current.focus(latest.current.focus);
       })
       .catch(() => {
         if (!closed) flat(true);
@@ -155,7 +197,57 @@ export function Repository({
       graphics.current = null;
     };
   }, [seed]);
-  const spot = plots.find((p) => p.key === selected);
+  function enter(plot: Plot) {
+    if (!plot.entry?.folder) {
+      choose(plot.key);
+      return;
+    }
+    trail.current.push({ query, first, streets });
+    choose(null);
+    list(false);
+    start(0);
+    go({ ...root, directory: plot.key });
+  }
+  function up() {
+    if (query.filesOnly) {
+      travel(query.directory);
+      return;
+    }
+    const last = trail.current.pop();
+    if (!last) travel(query.directory.split('/').slice(0, -1).join('/'));
+    else {
+      choose(null);
+      list(last.streets);
+      start(last.first);
+      go(last.query);
+    }
+  }
+  function zoomIn(index: number) {
+    if (spot) {
+      if (!spot.entry?.folder) return false;
+      enter(spot);
+    } else if (plots[index]) choose(plots[index].key);
+    else return false;
+    return true;
+  }
+  function zoomOut() {
+    if (spot) choose(null);
+    else if (query.directory || query.filesOnly) up();
+    else return false;
+    return true;
+  }
+  usePlotZoom(map, zoomIn, zoomOut);
+  // A filtered survey can recover moves beyond the initial change window.
+  const searched = useMemo(
+    () =>
+      value && query.search && !query.branches
+        ? currentHomes(
+            people.map((p) => p.actor),
+            value,
+          )
+        : undefined,
+    [value, query.search, query.branches, people],
+  );
   const visitors =
     value && spot
       ? people.filter(({ actor, home }) => {
@@ -168,32 +260,89 @@ export function Repository({
           return (
             actor.checkout.id === value.checkoutId &&
             actor.checkout.branch === value.branch &&
-            [...(home?.resolved ?? [])].some(
-              ([file, path]) => file.checkoutId === value.checkoutId && path === spot.key,
+            [...((searched?.get(actor.id) ?? home)?.resolved ?? [])].some(
+              ([file, path]) =>
+                file.checkoutId === value.checkoutId &&
+                (spot.entry?.folder ? path?.startsWith(spot.key + '/') : path === spot.key),
             )
           );
         })
       : [];
-  const folder = query.directory.split('/');
-  const location = query.branches ? 'Local branches and worktrees' : query.directory || 'Project root';
+  const location = query.search
+    ? 'Results for “' + query.search + '”'
+    : query.branches
+      ? 'Local branches and worktrees'
+      : query.directory || 'Project root';
   return (
     <section className="td-estate" aria-label="Repository village">
       <nav aria-label="Explore repository">
-        <button type="button" aria-pressed={!query.branches} onClick={() => travel('')}>
-          Files
+        <button
+          type="button"
+          aria-pressed={!query.branches && !query.filesOnly && !query.search}
+          onClick={() => travel(query.filesOnly ? query.directory : '')}
+        >
+          {query.filesOnly ? 'Folders' : 'Project root'}
         </button>
-        <button type="button" aria-pressed={query.branches} onClick={() => travel('', true)}>
-          Branches
+        <button
+          type="button"
+          aria-pressed={!!query.filesOnly}
+          onClick={() => travel(query.directory, false, 0, '', true)}
+        >
+          File street
         </button>
-        {query.directory && (
-          <button type="button" onClick={() => travel(folder.slice(0, -1).join('/'))}>
+        {snapshot !== 'historical' && (
+          <button type="button" aria-pressed={query.branches} onClick={() => travel('', true)}>
+            Branches
+          </button>
+        )}
+        {hasAtlas && (
+          <button
+            type="button"
+            onClick={() => {
+              list(overview);
+              start(0);
+              choose(null);
+            }}
+          >
+            {overview ? 'All streets' : 'Largest folders'}
+          </button>
+        )}
+        {query.directory && !query.filesOnly && (
+          <button type="button" onClick={up}>
             ↑ Up
           </button>
         )}
-        <button type="button" onClick={survey.refresh} disabled={busy || stale}>
-          Refresh
-        </button>
+        {!snapshot && (
+          <button type="button" onClick={survey.refresh} disabled={busy || stale}>
+            Refresh
+          </button>
+        )}
       </nav>
+      <form
+        role="search"
+        aria-label="Repository"
+        onSubmit={(event) => {
+          event.preventDefault();
+          travel('', query.branches, 0, draft.trim());
+        }}
+      >
+        <input
+          type="search"
+          maxLength={360}
+          aria-label={query.branches ? 'Branch or worktree name' : 'File path'}
+          placeholder={query.branches ? 'Find a branch or worktree' : 'Find a file or its old path'}
+          value={draft}
+          onChange={(event) => setDraft(event.currentTarget.value)}
+        />
+        <button type="submit" disabled={stale}>
+          Find
+        </button>
+        {query.search && (
+          <button type="button" onClick={() => travel('', query.branches)}>
+            Clear
+          </button>
+        )}
+      </form>
       <header>
         <strong>{location}</strong>
         <span role="status">
@@ -207,7 +356,7 @@ export function Repository({
                     value.branch ?? 'Detached HEAD',
                     query.branches
                       ? value.total + ' local entries'
-                      : value.count + (value.count === 1 ? ' file' : ' files'),
+                      : value.count.toLocaleString() + (value.count === 1 ? ' file' : ' files'),
                     value.partial && 'Partial',
                     busy && 'Refreshing',
                   ]
@@ -215,33 +364,92 @@ export function Repository({
                     .join(' · ')}
         </span>
       </header>
+      <div className="td-estate-zoom">
+        <span>
+          {spot
+            ? spot.entry?.folder
+              ? 'Zoom in again to enter'
+              : 'Close view'
+            : 'Wheel or pinch over a place'}
+        </span>
+        <button
+          type="button"
+          aria-label="Zoom out"
+          disabled={!spot && !query.directory && !query.filesOnly}
+          onClick={zoomOut}
+        >
+          −
+        </button>
+        <button
+          type="button"
+          aria-label="Zoom in"
+          disabled={!plots.length || (!!spot && !spot.entry?.folder)}
+          onClick={() => zoomIn(0)}
+        >
+          +
+        </button>
+      </div>
       <div
+        ref={map}
         className="td-estate-map"
+        data-close={!!spot && !fallback}
+        onKeyDown={(event) => {
+          if (event.ctrlKey || event.metaKey || event.altKey) return;
+          if (event.key === 'Escape' || event.key === '-') {
+            if (zoomOut()) event.preventDefault();
+          } else if (event.key === '+' || event.key === '=') {
+            const index = Number((event.target as HTMLElement).closest('button')?.dataset.plot);
+            if (zoomIn(index)) event.preventDefault();
+          }
+        }}
+        data-overview={overview}
+        data-street={!overview && !query.branches ? plots.length : undefined}
         data-flat={fallback}
         style={{
           background:
-            'radial-gradient(ellipse at 35% 20%,' + habitat.water[0] + ',' + habitat.water[2] + ' 74%,#173846)',
+            'radial-gradient(ellipse at 35% 20%,' +
+            habitat.water[0] +
+            ',' +
+            habitat.water[2] +
+            ' 74%,#173846)',
         }}
       >
         <canvas ref={canvas} aria-hidden="true" />
-        {plots.map((plot) => (
+        {plots.map((plot, index) => (
           <button
             key={plot.key}
+            data-plot={index}
+            data-building={plot.entry && !plot.entry.folder ? fileWorkshop(plot.key) : undefined}
+            inert={!fallback && !!spot && spot !== plot}
+            aria-hidden={!fallback && !!spot && spot !== plot}
             type="button"
             aria-pressed={spot === plot}
-            title={plot.key}
-            onClick={() => (plot.entry?.folder ? travel(plot.key) : choose(plot.key))}
+            title={plot.entry?.path ?? plot.label}
+            onClick={() => enter(plot)}
           >
             <span>
               <strong>
                 {plot.label}
                 {plot.entry?.folder ? ' ›' : ''}
               </strong>
+              {(query.search || query.filesOnly) &&
+                plot.entry &&
+                plot.key.includes('/') &&
+                plot.key.slice(0, plot.key.lastIndexOf('/')) !== query.directory && (
+                  <small dir="rtl">
+                    <bdi>{plot.key.slice(0, plot.key.lastIndexOf('/'))}</bdi>
+                  </small>
+                )}
               <small>
                 {plot.entry
                   ? (plot.entry.folder
-                      ? plot.entry.files + (plot.entry.files === 1 ? ' file' : ' files')
-                      : 'File') + (plot.entry.changed ? ' · ' + plot.entry.changed + ' changed' : '')
+                      ? plot.entry.files.toLocaleString() + (plot.entry.files === 1 ? ' file' : ' files')
+                      : houseNames[fileWorkshop(plot.key)]) +
+                    (plot.entry.changed
+                      ? plot.entry.folder
+                        ? ' · ' + plot.entry.changed + ' changed'
+                        : ' · Changed'
+                      : '')
                   : [
                       wearNames[plot.level],
                       plot.tip?.worktree ? 'Worktree' : 'Branch',
@@ -257,65 +465,127 @@ export function Repository({
       </div>
       {value && (
         <>
-          <nav aria-label="Repository streets">
-            <button
-              type="button"
-              disabled={!offset}
-              onClick={() => travel(query.directory, query.branches, offset - 4)}
-            >
-              ‹ Previous
-            </button>
-            <select
-              aria-label="Repository street"
-              value={offset}
-              onChange={(e) => travel(query.directory, query.branches, Number(e.target.value))}
-            >
-              {streetOptions(offset, value.total).map((i) => (
-                <option key={i} value={i * 4}>
-                  {i * 4 + 1}–{Math.min(value.total, i * 4 + 4)} of {value.total}
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              disabled={offset + 4 >= value.total}
-              onClick={() => travel(query.directory, query.branches, offset + 4)}
-            >
-              Next ›
-            </button>
-          </nav>
+          {!overview && (offset > 0 || value.total > 0) && (
+            <nav aria-label="Repository streets">
+              <button
+                type="button"
+                disabled={!offset}
+                onClick={() =>
+                  travel(query.directory, query.branches, offset - 4, query.search, query.filesOnly)
+                }
+              >
+                ‹ Previous
+              </button>
+              <select
+                aria-label="Repository street"
+                value={offset}
+                onChange={(e) =>
+                  travel(
+                    query.directory,
+                    query.branches,
+                    Number(e.target.value),
+                    query.search,
+                    query.filesOnly,
+                  )
+                }
+              >
+                {streetOptions(offset, value.total).map((i) => (
+                  <option key={i} value={i * 4}>
+                    {i * 4 + 1}–{Math.min(value.total, i * 4 + 4)} of {value.total}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={offset + 4 >= value.total}
+                onClick={() =>
+                  travel(query.directory, query.branches, offset + 4, query.search, query.filesOnly)
+                }
+              >
+                Next ›
+              </button>
+            </nav>
+          )}
+          {overview && (
+            <div className="td-estate-note">
+              {habitat.title} · {plots.length} largest folders by file count. Choose File street for
+              individual buildings or All streets for the full directory.
+            </div>
+          )}
           {spot && (
             <div className="td-estate-note">
               <strong>
-                {spot.entry?.path ?? [...new Set([spot.tip?.worktree, spot.label].filter(Boolean))].join(' · ')}
+                {spot.entry?.path ??
+                  [...new Set([spot.tip?.worktree, spot.label].filter(Boolean))].join(' · ')}
               </strong>
+              {spot.entry?.folder && (
+                <button type="button" onClick={() => enter(spot)}>
+                  Enter folder
+                </button>
+              )}
               {spot.tip && <span>{tipLabel(spot.tip, value.observedAt, value.baseline)}</span>}
+              {spot.entry &&
+                !spot.entry.folder &&
+                !snapshot &&
+                !stale &&
+                inspect &&
+                spot.key.trim() === spot.key && (
+                  <button type="button" onClick={() => inspect(spot.key)}>
+                    Inspect file
+                  </button>
+                )}
+              {(query.search || query.filesOnly) && spot.entry && (
+                <button type="button" onClick={() => travel(spot.key.split('/').slice(0, -1).join('/'))}>
+                  Open folder
+                </button>
+              )}
               {visitors.map((r) => (
                 <button key={r.actor.id} type="button" onClick={() => visit(r.actor.id)}>
                   Visit {r.actor.name}
                 </button>
               ))}
-              {!visitors.length && <span>No matching resident in this view</span>}
+              {!snapshot && !spot.entry?.folder && !visitors.length && (
+                <span>No matching resident in this view</span>
+              )}
             </div>
           )}
           <div className="td-estate-note">
             {!query.branches && value.changes.length > 0 && (
-              <details>
+              <details key={query.search ?? ''} open={!!query.search && value.total === 0}>
                 <summary>Recent moves and removals · {value.changes.length}</summary>
-                {value.changes.map((c) => (
-                  <p key={c.from}>
-                    <code>{c.from}</code> → {c.to ? <code>{c.to}</code> : 'Removed'}
+                {value.changes.map((c, i) => (
+                  <p key={i}>
+                    <code>{c.from}</code> →{' '}
+                    {c.to ? (
+                      <button type="button" onClick={() => travel('', false, 0, c.to!)}>
+                        {c.to}
+                      </button>
+                    ) : (
+                      'Removed'
+                    )}
+                    {c.before !== undefined &&
+                      (c.before === null
+                        ? ' · Name reused'
+                        : ' · Name reused, moved by ' + new Date(c.before).toLocaleString())}
                   </p>
                 ))}
               </details>
             )}
             <span>
-              {query.branches
-                ? wearGuide
-                : 'Each block is a folder. Open it to see its streets and file ledgers. Gold flags mark changes in the last commit or tracked working files. Moves cover the working tree and up to 16 first-parent commits.'}
+              {query.branches ? (
+                wearGuide
+              ) : (
+                <>
+                  {query.filesOnly
+                    ? 'One workshop per file, starting with this folder and continuing into subfolders. '
+                    : 'Choose a folder to enter it or a workshop to see its file. '}
+                  {!snapshot &&
+                    'Gold flags mark changes in the last commit or tracked working files. Find searches paths and moves across the working tree and up to 16 first-parent commits.'}
+                </>
+              )}
             </span>
             <small>
-              Local Git · {new Date(value.observedAt).toLocaleString()}
+              {snapshot ? 'Saved Git snapshot' : 'Local Git'} · {new Date(value.observedAt).toLocaleString()}
               {value.shallow ? ' · Shallow history' : ''}
               {value.partial ? ' · Some evidence omitted' : ''}
             </small>

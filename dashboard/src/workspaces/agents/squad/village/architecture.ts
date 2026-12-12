@@ -195,10 +195,10 @@ function glasshouse(p: T.Group, accent: string, stage: Stage) {
   }
 }
 
-function mill(p: T.Group, accent: string, stage: Stage) {
+function mill(p: T.Group, accent: string, stage: Stage, tiles: 0 | 1 | 2 = 0) {
   box(p, ivory, 0, 1.5, 0, 3, 3, 2.35);
   for (let i = 0; i < 4; i++) box(p, wood, 0, 0.15 + 0.91 * i, 0, 3.2, 0.145, 2.49);
-  gable(p, 3.2, 2.72, 2.96, 1.82, '#ef9a52', roof(0));
+  gable(p, 3.2, 2.72, 2.96, 1.82, '#ef9a52', roof(tiles));
   for (const side of [-1, 1]) {
     for (const z of [-1.11, 1.155]) box(p, wood, side * 1.49, 1.59, z, 0.215, 3.18, 0.221);
     roundWindow(p, side * 0.957, 1.76, 1.255, 0.386);
@@ -242,7 +242,7 @@ function mill(p: T.Group, accent: string, stage: Stage) {
       box(p, accent, x, 1.03, 1.812, 0.118, 0.044, 0.031);
     }
   }
-  if (stage >= 2) annex(p, 1.87, -0.38, 1.93, '#ffcf8e', roof(0));
+  if (stage >= 2) annex(p, 1.87, -0.38, 1.93, '#ffcf8e', roof(tiles));
   if (stage >= 3) {
     const loft = group(p, 1.09, 3.22, 1.38);
     box(loft, ivory, 0, 0.39, 0, 0.83, 0.78, 0.62);
@@ -357,10 +357,10 @@ function library(p: T.Group, accent: string, stage: Stage) {
   }
 }
 
-function forge(p: T.Group, accent: string, stage: Stage) {
+function forge(p: T.Group, accent: string, stage: Stage, tiles: 0 | 1 | 2 = 0) {
   box(p, '#c38970', 0, 0.98, 0, 3.15, 1.96, 2.31);
   box(p, '#6e4c50', 0, 0.15, 0, 3.28, 0.3, 2.42);
-  gable(p, 3.15, 2.31, 1.96, 0.72, '#e9ad85', roof(0));
+  gable(p, 3.15, 2.31, 1.96, 0.72, '#e9ad85', roof(tiles));
   for (const side of [-1, 1]) box(p, '#895846', side * 1.55, 0.98, 1.13, 0.18, 1.96, 0.17);
   for (let i = 0; i < 5; i++) {
     const y = 2.0 + 0.37 * i;
@@ -436,12 +436,13 @@ export function buildHome(
   seed: number,
   stage: Stage,
   verified: boolean,
+  tiles: 0 | 1 | 2 = 0,
 ): T.Group {
   const home = group(parent);
   home.name = style;
   const { build, lamp } = homes[style];
   const random = brush(Math.imul(seed, 0x9e3779b1));
-  build(home, accents[Math.floor(random() * accents.length)]!, stage);
+  build(home, accents[Math.floor(random() * accents.length)]!, stage, tiles);
 
   const proof = group(home, lamp.x, lamp.y, lamp.z);
   proof.name = 'proof-lamp';

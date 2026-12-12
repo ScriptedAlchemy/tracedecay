@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { assignDistricts } from './residents.ts';
-import { currentHomes, homeFor, neighbors, observations } from './history.ts';
+import { currentHomes, fileWorkshop, homeFor, neighbors, observations } from './history.ts';
 import type { Actor, FileObservation } from '../model.ts';
 
 const file = (path: string, id = path): FileObservation => ({
@@ -72,7 +72,9 @@ it('moves a shared home through a refactor, keeping old observations and a reuse
   expect(neighbors(fresh, before.path, [owner, refactor, fresh, other], homes)).toEqual([]);
   expect(homeFor(actor([before, moved]))).toMatchObject({ stage: 1, area: 'packages/docs' });
   expect(
-    homeFor(actor([before, moved, { ...moved, id: 'deleted', at: '2026-12-12T10:00:00Z', action: 'delete' }])),
+    homeFor(
+      actor([before, moved, { ...moved, id: 'deleted', at: '2026-12-12T10:00:00Z', action: 'delete' }]),
+    ),
   ).toMatchObject({ stage: 0 });
   expect(observations(owner)[0]?.path).toBe(before.path);
   const removed = currentHomes([owner, refactor, fresh], {
@@ -99,4 +101,18 @@ it('replans an existing district after its first edit and Git move without reloc
   expect(moved.get('a')?.area).toBe('src/design');
   expect(moved.get('neighbor')).toEqual(start.get('neighbor'));
   expect(assignDistricts([adjacent, changed], moved, homes)).toBe(moved);
+});
+
+it('gives each file its own workshop even in mixed-language streets', () => {
+  expect(
+    [
+      'dashboard/guide.md',
+      'dashboard/view.tsx',
+      'dashboard/view.test.tsx',
+      'dashboard/atlas.ts',
+      'crates/graph/src/lib.rs',
+      'crates/graph/Cargo.toml',
+    ].map(fileWorkshop),
+  ).toEqual(['library', 'glasshouse', 'observatory', 'mill', 'forge', 'cottage']);
+  expect(fileWorkshop('tests/api/main.rs')).toBe('observatory');
 });

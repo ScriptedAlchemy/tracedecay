@@ -45,7 +45,10 @@ test('emitted workspace panel retries an uncertain decision with its original co
     const { chromium } = require('playwright');
     const host = await browserHost(t, web, require);
     const remote = resolve(import.meta.dirname, '../dist/web');
-    const browser = await chromium.launch({ headless: true, args: ['--enable-unsafe-swiftshader'] });
+    const browser = await chromium.launch({
+      headless: true,
+      args: process.platform === 'darwin' ? ['--enable-gpu', '--use-angle=metal'] : ['--enable-unsafe-swiftshader'],
+    });
     t.after(() => browser.close());
     const page = await browser.newPage({ reducedMotion: 'reduce', viewport: { width: 460, height: 840 } });
     const errors = [];
@@ -82,7 +85,7 @@ test('emitted workspace panel retries an uncertain decision with its original co
           if (window.state === 'denied') return { ok: false, code: 'forbidden', retryable: false };
           if (operation.localId === 'checkout-map') {
             const observedAt = Date.parse('2026-12-12T00:00:00Z');
-            const entries = input.directory ? [{ path:'src/lib.rs', files:1, folder:false, changed:1, extension:'.rs' }] :
+            const entries = input.directory || input.filesOnly || input.search ? [{ path:'src/lib.rs', files:1, folder:false, changed:1, extension:'.rs' }] :
               ['src','dashboard','tests','docs'].map((path,i)=>({path,files:[124,73,5,2][i],folder:true,changed:i===0?1:0,extension:['.rs','.tsx','.ts','.md'][i]}));
             const tips = ['main','feature','cleanup','old-work'].map((name,i)=>({
               name,checkoutId:'one'+(i||''),worktree:i===0?'Mill':name,current:!i,primary:!i,prunable:false,
@@ -90,7 +93,7 @@ test('emitted workspace panel retries an uncertain decision with its original co
             }));
             return {ok:true,value:{checkoutId:'one',branch:'main',head:'fixture',baseline:'origin/main',observedAt,
               count:204,total:input.branches?tips.length:entries.length,partial:false,shallow:false,entries:input.branches?[]:entries,
-              tips,changes:[{from:'old/lib.rs',to:'src/lib.rs'}]}};
+              tips,largest:[],changes:[{from:'old/lib.rs',to:'src/lib.rs'}]}};
           }
           if (operation.localId === 'open-issues') return { ok: true, value: {
             partial:true, observedAt:'2026-12-12T00:00:00Z', issues: [
@@ -199,8 +202,12 @@ test('emitted workspace panel retries an uncertain decision with its original co
     assert.deepEqual(reads.find(read => read.operation === 'impact').scope, saves[0].scope);
     const resources = JSON.parse(await readFile(join(remote, '../resources.json'), 'utf8'));
     if (resources.length) {
-      await button('Repository').click();
       const estate=page.locator('.td-estate');
+      await button('Visit workshop').click();
+      await estate.locator('button[data-building="forge"][aria-pressed="true"]').waitFor();
+      assert.equal(await estate.getByLabel('File path').inputValue(), 'src/lib.rs');
+      await button('Visit Scout').click();
+      await button('Repository').click();
       await estate.getByRole('button',{name:/src.*124/}).waitFor();
       assert.equal(await page.evaluate(()=>window.reads.find(r=>r.operation==='checkout-map').scope.threadId),'thread');
       for (const width of [375,728]) {
@@ -209,8 +216,21 @@ test('emitted workspace panel retries an uncertain decision with its original co
         assert.equal(await estate.evaluate(node=>node.scrollWidth<=node.clientWidth),true);
         if(process.env.TD_MAP_SHOTS) await estate.screenshot({path:join(process.env.TD_MAP_SHOTS,'folders-'+width+'.png')});
       }
-      await estate.getByRole('button',{name:/src.*124/}).click();
+      await button('File street').click();
+      await estate.getByRole('button',{name:/lib.rs.*Forge.*Changed/}).waitFor();
+      assert.equal(await page.evaluate(()=>window.reads.filter(r=>r.operation==='checkout-map').at(-1).input.filesOnly),true);
+      await button('Folders').click();
+      await estate.getByRole('button',{name:/src.*124/}).focus();
+      await page.keyboard.press('=');
+      await button('Enter folder').waitFor();
+      await button('Zoom in').click();
       await estate.getByRole('button',{name:/lib.rs/}).click();
+      const before = await page.evaluate(()=>window.reads.filter(r=>r.operation==='impact').length);
+      await button('Inspect file').click();
+      await page.waitForFunction(n => window.reads.filter(r=>r.operation==='impact').length > n, before);
+      const fileRead = await page.evaluate(()=>window.reads.filter(r=>r.operation==='impact').at(-1));
+      assert.equal(fileRead.input.path,'src/lib.rs');
+      assert.equal(fileRead.scope.threadId,'thread');
       await estate.getByRole('button',{name:'Visit Scout'}).waitFor();
       await button('Branches').click();
       await estate.getByRole('button',{name:/old-work/}).click();

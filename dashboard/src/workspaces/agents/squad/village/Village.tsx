@@ -26,6 +26,7 @@ interface VillageProps {
   subtitle?: string;
   scope?: string;
   projectWork?: ProjectWork | undefined;
+  visitFile?: ((path: string) => void) | undefined;
   inspect?: ((actor: Actor, path: string) => void) | undefined;
   discriminators: ReadonlyMap<string, string>;
 }
@@ -67,6 +68,7 @@ export function Village({
   subtitle,
   scope,
   inspect,
+  visitFile,
   projectWork,
   discriminators,
 }: VillageProps) {
@@ -561,6 +563,7 @@ export function Village({
               }
               follow={follow}
               inspect={inspect}
+              visitFile={replay ? undefined : visitFile}
             />
           </div>
         ) : streets.length === 2 ? (

@@ -12,6 +12,7 @@ export function Doorstep({
   seek,
   follow,
   inspect,
+  visitFile,
   stale,
 }: {
   row: Resident;
@@ -21,6 +22,7 @@ export function Doorstep({
   count: number;
   seek: (n: number) => void;
   follow: (id: string) => void;
+  visitFile?: ((path: string) => void) | undefined;
   inspect?: ((actor: Actor, path: string) => void) | undefined;
   stale: boolean;
 }) {
@@ -94,12 +96,27 @@ export function Doorstep({
                 <time dateTime={file.at}>{new Date(file.at).toLocaleString()}</time>
               </span>
               {file.revision && <code>{file.revision}</code>}
-              {address === null && <span>Removed from this checkout</span>}
+              {address === null && (
+                <span>
+                  {row.home?.uncertain?.has(file)
+                    ? 'This name was reused. The current file is uncertain.'
+                    : 'Removed from this checkout'}
+                </span>
+              )}
               {address && address !== file.path && (
                 <span>
                   Now at <code>{address}</code>
                 </span>
               )}
+              {visitFile &&
+                address &&
+                !stale &&
+                file.checkoutId &&
+                file.checkoutId === actor.checkout?.id && (
+                  <button type="button" onClick={() => visitFile(address)}>
+                    Visit workshop
+                  </button>
+                )}
               {inspect &&
                 inspectPath &&
                 !stale &&
@@ -124,7 +141,8 @@ export function Doorstep({
             <span>Before the first available record</span>
           )}
           <small>
-            Partial history of this home. File changes may have been superseded. Checkpoints record a snapshot.
+            Partial history of this home. File changes may have been superseded. Checkpoints record a
+            snapshot.
           </small>
         </>
       )}

@@ -1,10 +1,11 @@
 import * as T from 'three';
 import { squadHash } from '../layout.ts';
+import { atlas } from './atlas.ts';
 import { buildHome } from './architecture.ts';
 import { workshop } from './history.ts';
 import { brush } from './paint.ts';
-import { foliage } from './town.ts';
-import { ball, batch, box, disc, dispose, group, point, v } from './models.ts';
+import { fileStreet, flag, treeAt } from './fileStreet.ts';
+import { ball, batch, box, disc, dispose, group, v } from './models.ts';
 import { weather } from './overgrowth.ts';
 import { region } from './region.ts';
 import type { Plot } from './Repository.tsx';
@@ -12,7 +13,12 @@ import type { Plot } from './Repository.tsx';
 // Keep the camera orthographic and the four signs on a predictable grid, even
 // on a narrow split pane. Each cluster represents siblings in one directory.
 export function estate(canvas: HTMLCanvasElement, seed: number) {
-  const renderer = new T.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'low-power' });
+  const renderer = new T.WebGLRenderer({
+    canvas,
+    antialias: true,
+    alpha: true,
+    powerPreference: 'low-power',
+  });
   const light = new T.DirectionalLight(0xffe2ac, 2.3);
   light.position.set(-12, 26, 16);
   const scene = new T.Scene();
@@ -23,20 +29,98 @@ export function estate(canvas: HTMLCanvasElement, seed: number) {
   camera.lookAt(v());
   const land = region(seed);
   let plots: readonly Plot[] = [];
+  let overview = false;
   let prior: T.Group | undefined;
+  const anchors = new Map<string, { x: number; y: number; size: number }>();
+  let frame = 0;
+  let focus: string | null = null;
+  let view = { x: 0, y: 0, zoom: 1 };
+  let width = 0,
+    height = 0;
+  function settle(animate: boolean) {
+    cancelAnimationFrame(frame);
+    const anchor = focus && anchors.get(focus);
+    const target = anchor
+      ? { x: anchor.x, y: anchor.y, zoom: Math.max(1, Math.min(width, height) / (9.35 * anchor.size)) }
+      : { x: 0, y: 0, zoom: 1 };
+    const origin = view;
+    const start = performance.now();
+    const moving =
+      animate && !document.hidden && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    function step(now: number) {
+      const t = moving && !document.hidden ? Math.min(1, Math.max(0, (now - start) / 310)) : 1;
+      const k = t * t * (3 - 2 * t);
+      const x = origin.x + (target.x - origin.x) * k;
+      const y = origin.y + (target.y - origin.y) * k;
+      const zoom = origin.zoom + (target.zoom - origin.zoom) * k;
+      view = { x, y, zoom };
+      camera.left = x - width / (2 * zoom);
+      camera.right = x + width / (2 * zoom);
+      camera.top = y + height / (2 * zoom);
+      camera.bottom = y - height / (2 * zoom);
+      camera.updateProjectionMatrix();
+      renderer.render(scene, camera);
+      if (t < 1) frame = requestAnimationFrame(step);
+    }
+    step(start);
+  }
   function draw() {
     const w = canvas.clientWidth,
       h = canvas.clientHeight;
     if (!w || !h) return;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2, 1600 / Math.max(w, h)));
     renderer.setSize(w, h, false);
-    const width = Math.max(21.5, (24 * w) / h),
-      height = (width * h) / w;
-    Object.assign(camera, { left: -width / 2, right: width / 2, top: height / 2, bottom: -height / 2 });
-    camera.updateProjectionMatrix();
+    width = Math.max(21.5, (24 * w) / h);
+    height = (width * h) / w;
+    anchors.clear();
     if (prior) dispose(prior);
     const town = group(scene);
     prior = town;
+    if (overview) {
+      const chart = atlas(plots.length, seed, v(), width, height / Math.sin(pitch));
+      town.add(chart.surface);
+      const buildings = group(town);
+      const signs = canvas.parentElement!.querySelectorAll('button');
+      for (const [index, plot] of plots.entries()) {
+        const position = chart.positions[index]!;
+        const marker = group(buildings, position.x, 0, position.z);
+        const entry = plot.entry!;
+        const stamp = squadHash(plot.key) ^ seed;
+        const size = 0.82 + Math.min(0.62, Math.log2(entry.files + 1) / 22);
+        marker.scale.setScalar(chart.scale * size);
+        marker.rotation.y = position.x < 0 ? 0.38 : -0.38;
+        anchors.set(plot.key, {
+          x: position.x,
+          y: 1.14 * marker.scale.x - position.z * Math.sin(pitch),
+          size: marker.scale.x,
+        });
+        const style = workshop(entry.path + '/item' + entry.extension, stamp);
+        buildHome(marker, style, stamp, entry.files >= 1000 ? 3 : entry.files >= 100 ? 2 : 1, false);
+        if (entry.changed) flag(marker);
+        const sign = signs[index];
+        if (!sign) continue;
+        sign.style.setProperty('--plot-x', (0.5 + position.x / width) * 100 + '%');
+        sign.style.setProperty('--plot-y', (0.5 + (position.z * Math.sin(pitch)) / height) * 100 + '%');
+      }
+      batch(buildings);
+      settle(false);
+      return;
+    }
+    if (plots[0]?.entry) {
+      const sites = fileStreet(
+        town,
+        plots.map((plot) => plot.entry!),
+        seed,
+        width,
+        height / Math.sin(pitch),
+      );
+      for (const { entry, x, z, size } of sites) {
+        anchors.set(entry.path, { x, y: 1.19 * size - z * Math.sin(pitch), size });
+      }
+      batch(town);
+      settle(false);
+      return;
+    }
     const dx = width / 4,
       dz = height / 4 / Math.sin(pitch);
     const random = brush(seed);
@@ -64,6 +148,7 @@ export function estate(canvas: HTMLCanvasElement, seed: number) {
       const side = index % 2 ? 1 : -1;
       const x = side * dx,
         z = (index < 2 ? -dz : dz) + 0.23;
+      anchors.set(plot.key, { x, y: 1.14 - z * Math.sin(pitch), size: 1 });
       const hill = group(town, x, 0, z);
       for (const [color, y, r] of [
         ['#2a636d', -0.31, 4.26],
@@ -83,87 +168,34 @@ export function estate(canvas: HTMLCanvasElement, seed: number) {
       }
       const garden = group(hill, 0, 0.1, -0.32);
       garden.rotation.y = -side * 0.21;
-      if (plot.entry && !plot.entry.folder) {
-        // Individual files are vellum folios on reading stands.
-        box(garden, '#6b4438', 0, 0.62, 0, 3.65, 1.18, 1.96);
-        const book = group(garden, 0, 1.86, 0);
-        book.rotation.x = 0.72;
-        box(book, '#b35639', 0, 0, 0, 3.84, 0.32, 2.41);
-        for (const s of [-1, 1]) {
-          const leaf = group(book, s * 0.92, 0.24, 0);
-          leaf.rotation.z = s * 0.105;
-          box(leaf, '#ffe4a7', 0, 0, 0, 1.78, 0.26, 2.2);
-          for (let j = 0; j < 6; j++)
-            box(
-              leaf,
-              j < 1 ? '#ab5133' : '#795842',
-              0,
-              0.14,
-              -0.75 + j * 0.27,
-              j === 5 ? 0.8 : 1.33,
-              0.03,
-              0.055,
-            );
-        }
-      } else {
-        const style = plot.entry
-          ? workshop(plot.entry.path + '/item' + plot.entry.extension, stamp)
-          : plot.tip?.worktree
-            ? 'mill'
-            : 'cottage';
-        const files = plot.entry?.files ?? 1;
-        const building = buildHome(
-          garden,
-          style,
-          stamp,
-          files >= 100 ? 3 : files >= 25 ? 2 : files >= 5 ? 1 : 0,
-          false,
-        );
-        weather(building, plot.level, 'home');
-      }
-      if (plot.tip?.current || plot.entry?.changed) {
-        box(garden, '#714331', 2.31, 1.74, 1.26, 0.09, 3.48, 0.09);
-        box(garden, '!#ffcd47', 2.77, 3.06, 1.26, 0.93, 0.58, 0.08);
-      }
+      const building = buildHome(garden, plot.tip?.worktree ? 'mill' : 'cottage', stamp, 0, false);
+      weather(building, plot.level, 'home');
+      if (plot.tip?.current) flag(garden);
       for (const s of [-1, 1]) {
         const size = 0.8 + ((stamp >>> (s > 0 ? 5 : 10)) % 10) / 20;
-        const tree = group(hill, s * 2.57, 0, -1.5);
-        disc(tree, '#664130', 0, 0.72, 0, 0.14, 1.42);
-        const leaves = foliage[land.crowns[(stamp >>> 8) % 4]!]!;
-        if (land.tree === 1) {
-          for (let j = 0; j < 3; j++)
-            point(tree, leaves[j + 1]!, 0, (1.4 + j * 0.53) * size, 0, (1 - j * 0.18) * size, 1.68 * size);
-        } else {
-          for (let j = 0; j < 8; j++) {
-            const dx = Math.cos(j * 2.4) * 0.57,
-              dz = Math.sin(j * 2.4) * 0.57;
-            ball(
-              tree,
-              leaves[1 + Math.floor(j / 2)]!,
-              dx,
-              (1.31 + j * 0.19) * size,
-              dz,
-              0.72,
-              land.tree === 2 ? 1.08 : 0.81,
-              0.74,
-            );
-          }
-        }
+        treeAt(hill, land, s * 2.57, -1.5, stamp, size);
       }
       if (index % 2) bridge(0, z, dx - 3.42, true);
       if (index >= 2) bridge(x, 0.23, dz - 3.42, false);
     }
     batch(town);
-    renderer.render(scene, camera);
+    settle(false);
   }
   const resize = new ResizeObserver(draw);
   resize.observe(canvas);
   return {
-    paint(next: readonly Plot[]) {
+    paint(next: readonly Plot[], showOverview: boolean) {
       plots = next;
+      overview = showOverview;
       draw();
     },
+    focus(key: string | null) {
+      if (key === focus) return;
+      focus = key;
+      settle(true);
+    },
     close() {
+      cancelAnimationFrame(frame);
       resize.disconnect();
       dispose(scene);
       renderer.dispose();

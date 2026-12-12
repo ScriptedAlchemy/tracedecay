@@ -153,6 +153,9 @@ function ProjectPanel({ environmentId, projectId, workspace }: {
       selectedId={selectedId}
       projectWork={{
         ...(__TRACEDECAY_HAS_ENGINE__ && { readMap }),
+        ...(workspace && canInspect && !notice && !model.coverage.stale && {
+          inspectPath: (path: string) => inspect.current?.(path),
+        }),
         async readIssues(signal) {
           const result = await client.invoke(identity, openIssues, {}, {
             scope: { type: 'project', environmentId, projectId }, signal, deadlineMs: 20000,

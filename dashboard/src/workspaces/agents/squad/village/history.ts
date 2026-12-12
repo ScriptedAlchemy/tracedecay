@@ -1,5 +1,5 @@
 import { squadHash } from '../layout.ts';
-import type { Actor, FileObservation } from '../model.ts';
+import type { Actor, FileObservation, RepositorySurvey } from '../model.ts';
 import type { HomeStyle } from './architecture.ts';
 
 export const houseNames: Record<HomeStyle, string> = {
@@ -30,6 +30,16 @@ export function workshop(path: string, seed: number): HomeStyle {
   return path ? 'cottage' : (Object.keys(houseNames) as HomeStyle[])[((seed ^ (seed >>> 15)) >>> 0) % 6]!;
 }
 
+// Folders use their predominant language. A file gets its own role even
+// under a broad prefix like dashboard/ or crates/.
+export function fileWorkshop(path: string): HomeStyle {
+  const name = path.split('/').at(-1)!;
+  if (/^(readme|changelog|licen[cs]e|authors|contributing)(\.|$)|\.d\.[cm]?ts$/i.test(name)) return 'library';
+  if (/\.(jsonc?|toml|ya?ml|lock|ini|csv|xml|bazel)$/i.test(name)) return 'cottage';
+  if (workshop(path, 0) === 'observatory') return 'observatory';
+  return workshop(name, 0);
+}
+
 export function observations(actor: Actor) {
   const seen = new Set<string>();
   return (actor.files ?? [])
@@ -41,7 +51,8 @@ export function observations(actor: Actor) {
       return true;
     })
     .sort(
-      (a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id.localeCompare(b.id) || a.path.localeCompare(b.path),
+      (a, b) =>
+        Date.parse(a.at) - Date.parse(b.at) || a.id.localeCompare(b.id) || a.path.localeCompare(b.path),
     );
 }
 
@@ -54,7 +65,8 @@ export function lineCounts(file: FileObservation) {
     .join(' ');
 }
 
-export const completed = (item: FileObservation) => item.kind === 'file_change' && item.status === 'completed';
+export const completed = (item: FileObservation) =>
+  item.kind === 'file_change' && item.status === 'completed';
 
 function summarize(actor: Actor, history: readonly FileObservation[]) {
   const seed = squadHash(actor.id);
@@ -107,14 +119,11 @@ export function neighbors(
 // an unrelated file. Resolve the moves in time order, leaving the ledger intact.
 export type Home = ReturnType<typeof summarize> & {
   readonly resolved?: ReadonlyMap<FileObservation, string | null>;
+  readonly uncertain?: ReadonlySet<FileObservation>;
 };
-export interface ChangeSet {
-  checkoutId: string;
-  branch: string | null;
-  changes: readonly { from: string; to: string | null }[];
-}
+type ChangeSet = Pick<RepositorySurvey, 'checkoutId' | 'branch' | 'changes'>;
 export function currentHomes(actors: readonly Actor[], git?: ChangeSet) {
-  type Parcel = { path: string | null };
+  type Parcel = { path: string | null; movedAt?: number };
   const plots = new Map<string, Map<string, Parcel>>();
   const owners = new Map<string, Map<FileObservation, Parcel>>();
   const events = actors.flatMap((actor) =>
@@ -123,11 +132,12 @@ export function currentHomes(actors: readonly Actor[], git?: ChangeSet) {
       .map((file) => ({ actor, file })),
   );
   const address = (id: string, branch: string | null) => JSON.stringify([id, branch]);
-  function move(paths: Map<string, Parcel>, from: string, to: string | null) {
+  function move(paths: Map<string, Parcel>, from: string, to: string | null, at: string) {
     const plot = paths.get(from);
     if (!plot || from === to) return;
     paths.delete(from);
     plot.path = to;
+    plot.movedAt = Date.parse(at);
     if (to) paths.set(to, plot);
   }
   for (const { actor, file } of events.sort(
@@ -145,26 +155,46 @@ export function currentHomes(actors: readonly Actor[], git?: ChangeSet) {
     owners.set(actor.id, owned);
     if (file.action === 'delete') {
       owned.set(file, { path: null });
-      move(paths, file.path, null);
+      move(paths, file.path, null, file.at);
       continue;
     }
-    if (file.previousPath && file.action === 'rename') move(paths, file.previousPath, file.path);
+    if (file.previousPath && file.action === 'rename') move(paths, file.previousPath, file.path, file.at);
     const plot = paths.get(file.path) ?? { path: file.path };
     paths.set(file.path, plot);
     owned.set(file, plot);
   }
-  if (git) {
-    const paths = plots.get(address(git.checkoutId, git.branch));
-    if (paths) for (const change of git.changes) move(paths, change.from, change.to);
+  // Git sends final destinations newest first. Match each observation independently.
+  // Two residents can touch the same name on opposite sides of a move.
+  const moves = new Map<string, ChangeSet['changes'][number][]>();
+  for (const change of git?.changes ?? []) {
+    const list = moves.get(change.from) ?? [];
+    list.push(change);
+    moves.set(change.from, list);
   }
   return new Map(
     actors.map((actor) => {
       const resolved = new Map<FileObservation, string | null>();
+      const uncertain = new Set<FileObservation>();
       const files = [...(owners.get(actor.id) ?? [])].flatMap(([file, plot]) => {
-        resolved.set(file, plot.path);
-        return plot.path ? [{ ...file, path: plot.path }] : [];
+        let path = plot.path;
+        if (git && path && file.checkoutId === git.checkoutId && actor.checkout?.branch === git.branch) {
+          const at = Math.max(Date.parse(file.at), plot.movedAt ?? 0);
+          for (const change of moves.get(path) ?? []) {
+            if (change.before !== undefined) {
+              if (change.before === null || (at >= change.before && at < change.before + 1000)) {
+                uncertain.add(file);
+                path = null;
+                break;
+              }
+              if (at >= change.before) break;
+            }
+            path = change.to;
+          }
+        }
+        resolved.set(file, path);
+        return path ? [{ ...file, path }] : [];
       });
-      return [actor.id, { ...summarize(actor, files), resolved }];
+      return [actor.id, { ...summarize(actor, files), resolved, uncertain }];
     }),
   );
 }

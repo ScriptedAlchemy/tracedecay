@@ -176,10 +176,11 @@ function loadStagedEngine() {
 // Walk the working diff and then first-parent commits from newest to oldest.
 // A relocation sees the final address of its destination at *that* point in
 // history. Reusing an intermediate name later must not redirect an older move.
-function recentMoves(paths, working, history) {
+function recentMoves(paths, working, history, search) {
   const changed = new Set();
   const addresses = new Map();
-  const moves = new Map();
+  const changes = [];
+  let at = null;
   let partial = false;
   let commit = 0;
   for (const raw of [working, history]) {
@@ -187,8 +188,9 @@ function recentMoves(paths, working, history) {
     for (let i = 0; i < parts.length - 1; ) {
       const status = parts[i++].trim();
       if (!status) {
-        // A leading NUL and the hash mark each commit, including empty ones.
-        i++;
+        // Git records whole seconds. An edit in that second cannot identify
+        // which file occupied a name that has since been reused.
+        at = Number(parts[i++]) * 1000;
         commit++;
         continue;
       }
@@ -197,8 +199,9 @@ function recentMoves(paths, working, history) {
       if (commit <= 1 && to) changed.add(to);
       if (to === from) continue;
       const final = addresses.has(to) ? addresses.get(to) : to;
+      const reused = paths.has(from) || addresses.has(from);
       addresses.set(from, final);
-      if (paths.has(from) || moves.has(from)) continue;
+      if (search && !from.toLowerCase().includes(search) && !final?.toLowerCase().includes(search)) continue;
       if (
         !logicalPath(from) ||
         from.includes('\uFFFD') ||
@@ -207,27 +210,84 @@ function recentMoves(paths, working, history) {
         partial = true;
         continue;
       }
-      if (moves.size === 48) {
+      if (changes.length === 48) {
         partial = true;
         continue;
       }
-      moves.set(from, final);
+      changes.push({ from, to: final, ...(reused && { before: at }) });
     }
   }
-  return { changed, partial, changes: Array.from(moves, ([from, to]) => ({ from, to })) };
+  return { changed, partial, changes };
+}
+
+function directoryEntries(paths, directory, changed, search, offset, filesOnly) {
+  const children = new Map();
+  const files = [];
+  let partial = false, count = 0;
+  const prefix = directory ? directory + '/' : '';
+  for (const path of paths) {
+    if (search ? !path.toLowerCase().includes(search) : !path.startsWith(prefix)) continue;
+    if (!logicalPath(path) || path.includes('\uFFFD')) {
+      partial = true;
+      continue;
+    }
+    if (search || filesOnly) {
+      files.push(path);
+      continue;
+    }
+    const key = prefix + path.slice(prefix.length).split('/', 1)[0];
+    const child = children.get(key) ?? {
+      path: key,
+      folder: key !== path,
+      files: 0,
+      changed: 0,
+      types: new Map(),
+    };
+    child.files++;
+    count++;
+    if (changed.has(path)) child.changed++;
+    const ext = extname(path).toLowerCase().slice(0, 16);
+    child.types.set(ext, (child.types.get(ext) ?? 0) + 1);
+    children.set(key, child);
+  }
+  if (search || filesOnly) {
+    // Sort paths, building objects for just the requested window. In a mixed
+    // directory the first addresses on the street belong to this folder.
+    const rank = path => (search ? path.toLowerCase() === search ? -2 : 0 :
+      path.includes('/', prefix.length) ? 2 : 0) + Number(basename(path).startsWith('.'));
+    files.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+    const entries = files.slice(offset, offset + 12).map(path => ({
+      path, folder: false, files: 1, changed: Number(changed.has(path)), extension: extname(path).toLowerCase().slice(0, 16),
+    }));
+    return { partial, count: files.length, total: files.length, largest: [], entries };
+  }
+  const ordered = [...children.values()].sort(
+    (a, b) =>
+      Number(b.folder) - Number(a.folder) ||
+      Number(basename(a.path).startsWith('.')) - Number(basename(b.path).startsWith('.')) ||
+      a.path.localeCompare(b.path),
+  );
+  const entry = ({ types, ...item }) => ({
+    ...item, extension: [...types].sort((a, b) => b[1] - a[1])[0][0],
+  });
+  const largest = !offset ? ordered.filter(child => child.folder)
+    .sort((a, b) => b.files - a.files).slice(0, 6).map(entry) : [];
+  return { partial, count, total: ordered.length, largest, entries: ordered.slice(offset, offset + 12).map(entry) };
 }
 
 // A directory census uses Git's index and visible paths, independent of the
 // bounded symbol sample. No file bodies or checkout paths go into a map frame.
-async function survey(root, rawRoot, { directory, offset, branches, environmentId }, signal) {
+async function survey(root, rawRoot, { directory, offset, branches, environmentId, search = '', filesOnly = false }, signal) {
   if (
     (directory !== '' && !logicalPath(directory)) ||
     !Number.isSafeInteger(offset) ||
     offset < 0 ||
-    typeof branches !== 'boolean' ||
+    typeof branches !== 'boolean' || typeof filesOnly !== 'boolean' ||
+    typeof search !== 'string' || search.length > 360 ||
     typeof environmentId !== 'string'
   )
     return unavailable;
+  search = search.trim().toLowerCase();
   const run = (...args) => git(root, args, signal);
   const id = (path) => digest(JSON.stringify([environmentId, resolve(path)]));
   const checkoutId = id(rawRoot);
@@ -284,7 +344,8 @@ async function survey(root, rawRoot, { directory, offset, branches, environmentI
   }
   const visible = rows
     .filter((row) => {
-      if (!row.name || logicalPath(row.name)) return true;
+      if (!row.name || logicalPath(row.name))
+        return !branches || !search || [row.name, row.worktree].some(name => name?.toLowerCase().includes(search));
       partial = true;
       return false;
     })
@@ -333,7 +394,7 @@ async function survey(root, rawRoot, { directory, offset, branches, environmentI
     behind: null,
     ...delta.get(row.name),
   }));
-  const entries = [];
+  let entries = [], largest = [];
   const changes = [];
   let total = visible.length;
   let count = 0;
@@ -359,7 +420,7 @@ async function survey(root, rawRoot, { directory, offset, branches, environmentI
             '--first-parent',
             '--max-count=16',
             '--diff-merges=first-parent',
-            '--format=%x00%H',
+            '--format=%x00%ct',
             '--no-notes',
             '--no-show-signature',
             '--no-ext-diff',
@@ -381,44 +442,13 @@ async function survey(root, rawRoot, { directory, offset, branches, environmentI
     ]);
     const paths = new Set(listed.split('\0').filter(Boolean));
     for (const path of deleted.split('\0')) paths.delete(path);
-    const recent = recentMoves(paths, working, committed);
+    const recent = recentMoves(paths, working, committed, search);
     const { changed } = recent;
     partial ||= recent.partial;
     changes.push(...recent.changes);
-    const children = new Map();
-    const prefix = directory ? directory + '/' : '';
-    for (const path of paths) {
-      if (!path.startsWith(prefix)) continue;
-      if (!logicalPath(path) || path.includes('\uFFFD')) {
-        partial = true;
-        continue;
-      }
-      const name = path.slice(prefix.length).split('/')[0];
-      const key = prefix + name;
-      const child = children.get(key) ?? {
-        path: key,
-        folder: key !== path,
-        files: 0,
-        changed: 0,
-        types: new Map(),
-      };
-      child.files++;
-      count++;
-      if (changed.has(path)) child.changed++;
-      const ext = extname(path).toLowerCase().slice(0, 16);
-      child.types.set(ext, (child.types.get(ext) ?? 0) + 1);
-      children.set(key, child);
-    }
-    const ordered = [...children.values()].sort(
-      (a, b) =>
-        Number(b.folder) - Number(a.folder) ||
-        Number(basename(a.path).startsWith('.')) - Number(basename(b.path).startsWith('.')) ||
-        a.path.localeCompare(b.path),
-    );
-    total = ordered.length;
-    for (const { types, ...item } of ordered.slice(offset, offset + 12)) {
-      entries.push({ ...item, extension: [...types].sort((a, b) => b[1] - a[1])[0][0] });
-    }
+    const page = directoryEntries(paths, directory, changed, search, offset, filesOnly);
+    partial ||= page.partial;
+    ({ count, total, largest, entries } = page);
   }
   if (head !== (await headOf(root, signal)) || branch !== (await branchOf())) return unavailable;
   const result = {
@@ -426,6 +456,7 @@ async function survey(root, rawRoot, { directory, offset, branches, environmentI
     branch,
     baseline,
     tips,
+    largest,
     entries,
     count,
     total,

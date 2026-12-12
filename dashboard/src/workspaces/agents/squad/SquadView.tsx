@@ -481,7 +481,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
         <div className="td-squad-main">
           <section className="td-squad-board" aria-label="Squad map">
             {mode === 'repository' && projectWork?.readMap ? (
-              <Repository survey={survey} scope={model.scope} people={agents} stale={coverage.stale} visit={id=>{
+              <Repository survey={survey} inspect={projectWork.inspectPath} scope={model.scope} people={agents} stale={coverage.stale} visit={id=>{
                 survey.reset();
                 setMode('village');
                 if(selectedId!==id) onSelect(id);
@@ -492,6 +492,11 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
                 scope={model.scope}
                 projectWork={projectWork}
                 inspect={onInspectFile}
+                visitFile={snapshot && selected?.actor.checkout?.id === snapshot.checkoutId &&
+                  selected.actor.checkout.branch === snapshot.branch ? (path) => {
+                    survey.go({ directory: '', offset: 0, branches: false, search: path });
+                    setMode('repository');
+                  } : undefined}
                 selectedId={selectedId}
                 onSelect={onSelect}
                 onUnavailable={() => setMode('fallback')}

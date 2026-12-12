@@ -100,6 +100,11 @@ const relativePath = Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength
     part => part !== '' && part !== '.' && part !== '..' && part.toLowerCase() !== '.git')));
 const surveyInput = Schema.Struct({
   directory: Schema.Union([Schema.Literal(''), relativePath]), offset: nonnegative, branches: Schema.Boolean,
+  search: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(360))),
+  filesOnly: Schema.optionalKey(Schema.Boolean),
+});
+const repositoryEntry = Schema.Struct({
+  path: relativePath, folder: Schema.Boolean, files: nonnegative, changed: nonnegative, extension: Schema.String,
 });
 export const Survey = Schema.Struct({
   checkoutId: Schema.String, branch: nullable, head: nullable, baseline: nullable, shallow: Schema.Boolean,
@@ -109,10 +114,11 @@ export const Survey = Schema.Struct({
     at: Schema.NullOr(Schema.Int), primary: Schema.Boolean,
     ahead: Schema.NullOr(nonnegative), behind: Schema.NullOr(nonnegative),
   })),
-  entries: Schema.Array(Schema.Struct({
-    path: relativePath, folder: Schema.Boolean, files: nonnegative, changed: nonnegative, extension: Schema.String,
+  entries: Schema.Array(repositoryEntry),
+  largest: Schema.Array(repositoryEntry),
+  changes: Schema.Array(Schema.Struct({
+    from: relativePath, to: Schema.NullOr(relativePath), before: Schema.optionalKey(Schema.NullOr(Schema.Int)),
   })),
-  changes: Schema.Array(Schema.Struct({ from: relativePath, to: Schema.NullOr(relativePath) })),
 });
 const survey = {
   version: '1', access: 'read', input: surveyInput, output: Survey, error: FeatureProjectStorageError,
