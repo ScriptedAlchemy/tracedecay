@@ -23,12 +23,16 @@ function logicalPath(path) {
     && path.split('/').every(part => part && part !== '.' && part !== '..' && part.toLowerCase() !== '.git');
 }
 
-async function git(cwd, args, signal) {
-  const { stdout } = await execute('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', ...args], {
+async function git(cwd, args, signal, patterns) {
+  const result = execute('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', ...args], {
     cwd, signal, timeout: 5000, maxBuffer: 8 * maxFile,
     env: { SystemRoot: process.env.SystemRoot, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null' },
   });
-  return stdout;
+  if (patterns) {
+    result.child.stdin.on('error', () => {}); // A failed or interrupted Git may close stdin early.
+    result.child.stdin.end(patterns.join('\n') + '\n');
+  }
+  return (await result).stdout;
 }
 
 async function repository(path, signal) {
@@ -61,7 +65,22 @@ async function readSource(root, path) {
   }
 }
 
-async function capture(root, path, signal, other, compare = false) {
+// Matching filenames only steer extraction. Git never supplies symbol evidence.
+// Send literals over stdin and disable external conversions. Keep the normal
+// candidate ordering when the hint lookup is unavailable or too broad.
+async function matchingPaths(root, signal, terms) {
+  if (!terms?.length) return new Set();
+  try {
+    const names = await git(root, ['grep', '--no-textconv', '--untracked', '--exclude-standard',
+      '--threads=2', '-I', '-i', '-F', '-l', '-z', '-f', '-', '--'], signal, terms);
+    return new Set(names.split('\0'));
+  } catch {
+    signal.throwIfAborted();
+    return new Set();
+  }
+}
+
+async function capture(root, path, signal, other, compare = false, terms) {
   const names = await git(root, ['ls-files', '--cached', '--others', '--exclude-standard', '-z'], signal);
   const listed = new Set(names.split('\0').filter(Boolean));
   const paths = new Set([...listed].filter(name => logicalPath(name) && source.test(name)));
@@ -72,12 +91,14 @@ async function capture(root, path, signal, other, compare = false) {
   } catch (error) {
     if (error.code !== 1) throw error; // An unborn checkout has no HEAD.
   }
+  const hints = paths.size > interactiveFiles ? await matchingPaths(root, signal, terms) : new Set();
   const directory = path ? dirname(path).split('/') : [];
   const language = path && extname(path);
   const rank = name => {
     if (name === path) return -2;
     if (name === other) return -1;
-    if (!path) return 0;
+    if (hints.has(name)) return 0;
+    if (!path) return 1;
     const parts = dirname(name).split('/');
     let common = 0;
     while (common < directory.length && directory[common] === parts[common]) common++;
@@ -174,12 +195,17 @@ export function createReader(project, addon) {
     }
     const compare = code?.operation === 'freshness';
     const focus = code ? code.filePath ?? code.symbol?.filePath ?? code.from?.filePath ?? code.to?.filePath : input.path;
-    const path = compare ? retained?.path : focus;
-    const other = compare ? retained?.other : code?.to?.filePath;
-    const snapshot = await capture(checkout.root, path, signal, other, compare);
+    const inspect = compare || code?.operation === 'status';
+    const path = inspect ? retained?.path : focus;
+    const other = inspect ? retained?.other : code?.to?.filePath;
+    const terms = inspect ? retained?.terms : [
+      code?.text, !code?.filePath && code?.name, !code?.symbol?.filePath && code?.symbol?.name,
+      !code?.from?.filePath && code?.from?.name, !code?.to?.filePath && code?.to?.name,
+    ].filter(value => typeof value === 'string' && value.trim() && !/[\0\n\r]/.test(value));
+    const snapshot = await capture(checkout.root, path, signal, other, compare, terms);
     signal.throwIfAborted();
     if (compare) return projectReport(checkout.root, code.operation, languages, snapshot, retained);
-    if (!snapshot || !snapshot.files.length) return code ? unavailable : { state: 'missing' };
+    if (!snapshot || !snapshot.files.length || (other && !snapshot.files.some(file => file.path === other))) return code ? unavailable : { state: 'missing' };
     if (!retained) {
       current?.engine.close();
       current = { worktree, engine: new CodeEngine(project.projectId, worktree) };
@@ -192,11 +218,13 @@ export function createReader(project, addon) {
         generation: ++generation, fingerprint: snapshot.fingerprint, roster: roster(snapshot),
         listed: snapshot.listed, failed: snapshot.failed };
     }
+    // Identical samples can have distinct selectors. Refresh follows the most recent one.
+    Object.assign(current, { path, other, terms });
     if (code) {
       if (code.operation === 'tests' && current.indexed.coverage.testAttributionLimited) return unavailable;
       const facts = await current.engine.facts();
       signal.throwIfAborted();
-      const latest = await capture(checkout.root, path, signal, other);
+      const latest = await capture(checkout.root, path, signal, other, false, terms);
       signal.throwIfAborted();
       if (latest?.fingerprint !== snapshot.fingerprint) return unavailable;
       current.stats = { nodes: facts.symbols.length, edges: facts.relations.length,

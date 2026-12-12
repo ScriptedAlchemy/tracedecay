@@ -177,3 +177,20 @@ test('a linked checkout never borrows the main generation or its source evidence
   assert.equal((await run({ operation: 'freshness' })).index.state, 'unindexed');
   assert.deepEqual(names(await run({ operation: 'symbols', name: 'linked' })), []);
 });
+
+test('literal queries can find late paths and status preserves the focused generation', async t => {
+  const { root, run } = await fixture(t);
+  await Promise.all(Array.from({ length: 75 }, (_, i) =>
+    writeFile(join(root, 'a' + i + '.ts'), 'export function filler' + i + '() {}\n')));
+  await writeFile(join(root, 'zz.ts'), 'export function distinctZebra() {}\n');
+  const search = await run({ operation: 'search', text: 'DISTINCTzeb' });
+  assert.deepEqual(names(search), ['distinctZebra']);
+  assert.ok(search.coverage.filesSkipped > 0);
+  assert.deepEqual(names(await run({ operation: 'symbols', name: 'distinctZebra' })), ['distinctZebra']);
+  const focused = await run({ operation: 'symbols', filePath: 'zz.ts' });
+  const status = await run({ operation: 'status' });
+  assert.equal(status.index.generation, focused.index.generation);
+  await writeFile(join(root, 'zz.ts'), 'export function changed() {}\n');
+  assert.deepEqual((await run({ operation: 'freshness' })).index.changedPaths, ['zz.ts']);
+  assert.equal((await run({ operation: 'status' })).index.generation, focused.index.generation + 1);
+});
