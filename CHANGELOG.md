@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.139](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.138...v1.0.0-beta.139) (2026-12-12)
+
+
+### Bug Fixes
+
+* **feedback:** resolve finding files to repository path and line ([#5157](https://github.com/ScriptedAlchemy/tracedecay/issues/5157)) ([373f2e2](https://github.com/ScriptedAlchemy/tracedecay/commit/373f2e2488310d827fba326763fe5c952afc3941))
+* **feedback:** stop re-announcing read findings on branch switches ([#5159](https://github.com/ScriptedAlchemy/tracedecay/issues/5159)) ([c103e96](https://github.com/ScriptedAlchemy/tracedecay/commit/c103e9678a5ccef37fbc8bfe552380acadab79e2))
+
 ## [1.0.0-beta.138](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.137...v1.0.0-beta.138) (2026-12-11)
 
 
