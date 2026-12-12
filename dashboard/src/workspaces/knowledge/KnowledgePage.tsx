@@ -3,13 +3,13 @@ import {
   useEffect,
   useMemo,
   useState,
-  type KeyboardEvent,
   type ReactNode,
 } from 'react';
 import type { EChartsOption } from 'echarts';
 import { ReadModelState, ReadSection, envelopeReadState } from '../../ui/ReadSection.tsx';
 import { Corners, Meter, Readout } from '../../ui/instrument.tsx';
 import { SearchField } from '../../ui/search/SearchField.tsx';
+import { rovingRowsKeyDown } from '../../ui/rovingRows.ts';
 import { StateChip } from '../../ui/StateChip.tsx';
 import { EnvelopeTruth } from '../../ui/EnvelopeTruth.tsx';
 import { Chart } from '../../viz/chart/Chart.tsx';
@@ -489,7 +489,7 @@ function LedgerBay({
     <section
       aria-label="Fact ledger"
       className="flex min-w-0 flex-col overflow-hidden max-lg:h-[30rem] lg:min-h-[var(--pane-min-height)] lg:flex-1"
-      onKeyDown={onLedgerKeyDown}
+      onKeyDown={(event) => rovingRowsKeyDown(event.currentTarget, event, 'button[aria-pressed]')}
     >
       <div className="flex min-h-[var(--touch-target-min)] shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 border-b border-edge-subtle px-3">
         <span className="td-title">Fact ledger</span>
@@ -507,45 +507,6 @@ function LedgerBay({
       </div>
     </section>
   );
-}
-
-/** Roving arrows over the ledger rows: rows are native buttons, so Enter and
- * Space activate for free; arrows, Home, End and Page keys move focus, and
- * with it inspection, without a Tab through every row. */
-function onLedgerKeyDown(event: KeyboardEvent<HTMLElement>) {
-  const container = event.currentTarget;
-  const rows = [...container.querySelectorAll<HTMLButtonElement>('button[aria-pressed]')];
-  if (rows.length === 0) return;
-  const active = document.activeElement;
-  const current = active instanceof HTMLButtonElement ? rows.indexOf(active) : -1;
-  const last = rows.length - 1;
-  const from = current < 0 ? 0 : current;
-  let next: number;
-  switch (event.key) {
-    case 'Home':
-      next = 0;
-      break;
-    case 'End':
-      next = last;
-      break;
-    case 'PageDown':
-      next = Math.min(from + 10, last);
-      break;
-    case 'PageUp':
-      next = Math.max(from - 10, 0);
-      break;
-    case 'ArrowDown':
-      next = Math.min(current + 1, last);
-      break;
-    case 'ArrowUp':
-      next = Math.max(current - 1, 0);
-      break;
-    default:
-      return;
-  }
-  event.preventDefault();
-  rows[next]?.focus();
-  rows[next]?.scrollIntoView({ block: 'nearest' });
 }
 
 /** The store's headline counts and its encoding algebra, beside the search
