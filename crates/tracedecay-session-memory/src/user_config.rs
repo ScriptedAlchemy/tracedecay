@@ -325,24 +325,6 @@ impl UserConfig {
         })
     }
 
-    /// Saves only when the user-level config file already exists.
-    ///
-    /// This lets repo-local commands update an existing user profile without
-    /// creating one as an incidental side effect. A missing file is a no-op and
-    /// returns `Ok(())`; a present-but-corrupt file surfaces the same
-    /// [`ConfigSaveError::CorruptExisting`] as [`UserConfig::save`].
-    pub fn save_if_exists(&self, profile_root: &Path) -> std::result::Result<(), ConfigSaveError> {
-        if !Self::exists(profile_root) {
-            return Ok(());
-        }
-        self.save(profile_root)
-    }
-
-    /// Returns true when the user-level config file already exists.
-    pub fn exists(profile_root: &Path) -> bool {
-        config_path(profile_root).exists()
-    }
-
     /// Marks `running` as fully installed by advancing both version markers,
     /// returning whether anything changed. This is the single home of the
     /// marker-advancement protocol: only a completed full agent install pass
