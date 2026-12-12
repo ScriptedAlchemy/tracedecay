@@ -168,7 +168,11 @@ test('a linked checkout never borrows the main generation or its source evidence
   const main = await run({ operation: 'symbols', filePath: 'lib.rs' });
   assert.ok(names(main).includes('target'));
   assert.equal((await run({ operation: 'freshness' }, linked)).index.state, 'unindexed');
-  const result = await run({ operation: 'callees', symbol: { name: 'linked' } }, linked);
+  const alias = join(temp, 'linked-alias');
+  await symlink(linked, alias, 'dir');
+  const result = await run({ operation: 'callees', symbol: { name: 'linked' } }, alias);
+  const direct = await run({ operation: 'status' }, linked);
+  assert.equal(direct.index.generation, result.index.generation);
   assert.deepEqual(names(result), ['linked']);
   assert.notEqual(result.sourceDigests[0].digest, main.sourceDigests[0].digest);
   assert.equal(result.unresolvedReferences[0].name, 'missing');
@@ -223,4 +227,25 @@ test('imported Effect.fn definitions retain their cross-file callers', async t =
   const result = await run({ operation: 'callers', symbol: { name: 'plan', filePath: 'src/plan.ts' } });
   assert.deepEqual(names(result), ['plan', 'compute']);
   assert.equal(result.edges[0].kind, 'calls');
+});
+
+test('changing the destination of a registered symlink cannot redirect a retained project reader', async t => {
+  const { root, temp, git } = await fixture(t);
+  const alias = join(temp, 'alias');
+  await symlink(root, alias, 'dir');
+  const reader = createReader({ projectId: 'fixture', workspaceRoot: alias }, addon);
+  t.after(() => reader.close());
+  const input = { projectCode: { operation: 'symbols', filePath: 'lib.rs' } };
+  const first = await reader.query(null, input);
+  assert.equal(first.checkoutPath, alias);
+  assert.ok(names(first).includes('target'));
+  const foreign = join(temp, 'foreign');
+  git('init', '-q', foreign);
+  await writeFile(join(foreign, 'lib.rs'), 'pub fn elsewhere() {}');
+  await rm(alias);
+  await symlink(foreign, alias, 'dir');
+  assert.deepEqual(await reader.query(null, input), { state: 'unavailable' });
+  assert.deepEqual(await reader.query(null, { survey: {
+    directory: '', branches: false, environmentId: 'fixture', offset: 0,
+  }}), { state: 'unavailable' });
 });

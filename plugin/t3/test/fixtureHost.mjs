@@ -207,7 +207,7 @@ export async function fixtureHost(t, projectId, packaged) {
     }));
     return { outcome, first };
   });
-  return { run, infrastructure, disabled: runtime(false), createProject, createProjectAt, threadCreated,
+  return { run, infrastructure, selected, disabled: runtime(false), createProject, createProjectAt, threadCreated,
     readRoster, inspectImpact, workspaceRoot, cacheRoot, resources, Storage,
     Sink, Domain, Runtime, Projection, Workers, ContextCoordinator, ContextDeliveryStore,
     principal, environmentId, linkKey,

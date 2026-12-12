@@ -444,6 +444,7 @@ export function createReader(project, addon) {
   const { CodeEngine, catalog, rankBatch } = addon ? require(addon) : loadStagedEngine();
   let languages;
   let generation = 0;
+  let projectRoot;
   const stop = new AbortController();
   let current;
   function close() {
@@ -474,23 +475,32 @@ export function createReader(project, addon) {
       stop.signal.throwIfAborted();
       return scores;
     }
-    if (input?.survey) {
-      const { signal } = stop;
-      const main = await repository(project.workspaceRoot,signal);
-      const checkout = worktreePath === null ? main : await repository(worktreePath,signal);
-      if (checkout.common !== main.common) return unavailable;
-      return survey(checkout.root,worktreePath ?? project.workspaceRoot,input.survey,signal);
-    }
     const code = input?.projectCode;
     if (code !== undefined) {
       if (!validQuery(code)) return unavailable;
-    } else if (!logicalPath(input?.path) || (input.symbol !== undefined && (typeof input.symbol !== 'string' || !input.symbol.trim() || input.symbol.length > 256))) {
+    } else if (!input?.survey && (!logicalPath(input?.path) ||
+        (input.symbol !== undefined && (typeof input.symbol !== 'string' || !input.symbol.trim() || input.symbol.length > 256)))) {
       return { state: 'invalid-path' };
     }
     const { signal } = stop;
     const main = await repository(project.workspaceRoot, signal);
     const checkout = worktreePath === null ? main : await repository(worktreePath, signal);
-    if (checkout.common !== main.common || checkout.root.length > 4096) return unavailable;
+    // T3 keys responses by the registered path. Keep file access, generations
+    // and citations bound to the physical checkout, even through a symlink.
+    const checkoutPath = resolve(worktreePath ?? project.workspaceRoot);
+    projectRoot ??= main.root;
+    if (projectRoot !== main.root || checkout.common !== main.common ||
+        checkout.root.length > 4096 || checkoutPath.length > 4096) return unavailable;
+    async function stillBound() {
+      const root = await realpath(project.workspaceRoot);
+      const active = worktreePath === null ? root : await realpath(checkoutPath);
+      signal.throwIfAborted();
+      return root === main.root && active === checkout.root;
+    }
+    if (input.survey) {
+      const result = await survey(checkout.root, checkoutPath, input.survey, signal);
+      return await stillBound() ? result : unavailable;
+    }
     const worktree = digest(checkout.root);
     const retained = current?.worktree === worktree ? current : undefined;
     if (code && !languages) {
@@ -514,7 +524,7 @@ export function createReader(project, addon) {
     ].filter(value => typeof value === 'string' && value.trim() && !/[\0\n\r]/.test(value));
     const snapshot = await capture(checkout.root, path, signal, other, compare, terms, compare ? retained?.hints : undefined);
     signal.throwIfAborted();
-    if (compare) return projectReport(checkout.root, code.operation, languages, snapshot, retained);
+    if (compare) return await stillBound() ? projectReport(checkoutPath, code.operation, languages, snapshot, retained) : unavailable;
     if (!snapshot || !snapshot.files.length || (other && !snapshot.files.some(file => file.path === other))) return code ? unavailable : { state: 'missing' };
     if (!retained) {
       current?.engine.close();
@@ -534,19 +544,19 @@ export function createReader(project, addon) {
       if (code.operation === 'tests' && current.indexed.coverage.testAttributionLimited) return unavailable;
       const facts = await current.engine.facts();
       signal.throwIfAborted();
-      if (!await verified(checkout.root, snapshot, signal)) return unavailable;
+      if (!await verified(checkout.root, snapshot, signal) || !await stillBound()) return unavailable;
       signal.throwIfAborted();
       current.stats = { nodes: facts.symbols.length, edges: facts.relations.length,
         files: facts.files.length, lastUpdated: current.indexedAt };
       current.indexedLanguages = [...new Set(facts.files.map(file => file.language))].sort();
       current.pending = facts.unresolved.length;
-      const report = projectReport(checkout.root, code.operation, languages, snapshot, current);
+      const report = projectReport(checkoutPath, code.operation, languages, snapshot, current);
       return projectQuery(code, report, facts, snapshot);
     }
     const impact = await current.engine.impact(input.path, input.symbol);
     signal.throwIfAborted();
     if (!impact.sourceDigest) return { state: 'unindexed' };
-    if (!await verified(checkout.root, snapshot, signal)) return { state: 'changed' };
+    if (!await verified(checkout.root, snapshot, signal) || !await stillBound()) return { state: 'changed' };
     signal.throwIfAborted();
     return bounded({ state: 'ready', ...impact, worktree, digest: snapshot.files[0].sha,
       head: snapshot.head ?? null, omitted: snapshot.omitted, reused });
