@@ -11,7 +11,7 @@ use crate::complexity::{TYPESCRIPT_COMPLEXITY, count_complexity};
 use crate::extraction_artifact::{
     ExtractedImportEvidenceV1, ExtractedTypeScriptTypeRowV1, ExtractionArtifactV1,
 };
-use crate::traversal::find_direct_child_by_kind;
+use crate::traversal::{ShadowedCallNames, find_direct_child_by_kind, record_binding_pattern};
 use crate::types::{
     ComplexityAnalysisV1, Edge, EdgeKind, ExtractionResult, Node, NodeKind, UnresolvedRef,
     Visibility, generate_node_id,
@@ -32,11 +32,6 @@ pub use test_calls::is_test_framework_call_signature;
 /// Extracts code graph nodes and edges from TypeScript/JavaScript source files
 /// using tree-sitter.
 pub struct TypeScriptExtractor;
-
-#[derive(Default)]
-struct ShadowedCallNames {
-    names: Vec<String>,
-}
 
 /// Internal state used during AST traversal.
 ///
@@ -1773,11 +1768,7 @@ impl TypeScriptExtractor {
     ) {
         let mut shadows = ShadowedCallNames::default();
         Self::collect_shadowed_names(state, function, function, &mut shadows);
-        state.unresolved_refs.retain(|reference| {
-            reference.from_node_id != fn_node_id
-                || reference.reference_kind != EdgeKind::Calls
-                || !shadows.names.contains(&reference.reference_name)
-        });
+        shadows.retain_unshadowed_calls(&mut state.unresolved_refs, fn_node_id);
     }
 
     fn collect_shadowed_names(
@@ -1787,7 +1778,7 @@ impl TypeScriptExtractor {
         shadows: &mut ShadowedCallNames,
     ) {
         if let Some(binding) = Self::declared_binding(node, function) {
-            Self::record_binding_pattern(state, binding, shadows);
+            record_binding_pattern(binding, state.source, shadows);
         }
         if node.kind() == "formal_parameters" {
             Self::record_bare_parameters(state, node, shadows);
@@ -1819,7 +1810,7 @@ impl TypeScriptExtractor {
                 _ => None,
             };
             if let Some(binding) = binding {
-                Self::record_binding_pattern(state, binding, shadows);
+                record_binding_pattern(binding, state.source, shadows);
             }
         }
     }
@@ -1841,29 +1832,6 @@ impl TypeScriptExtractor {
                 node.child_by_field_name("name")
             }
             _ => None,
-        }
-    }
-
-    fn record_binding_pattern(
-        state: &ExtractionState<'_>,
-        pattern: TsNode<'_>,
-        shadows: &mut ShadowedCallNames,
-    ) {
-        if pattern.kind() == "identifier" {
-            shadows.names.push(state.node_text(pattern).to_owned());
-            return;
-        }
-        // Only walk the parser's binding field. Destructuring property and
-        // default-value subtrees may add names, deliberately withholding an
-        // ambiguous edge rather than inventing one.
-        let mut cursor = pattern.walk();
-        if cursor.goto_first_child() {
-            loop {
-                Self::record_binding_pattern(state, cursor.node(), shadows);
-                if !cursor.goto_next_sibling() {
-                    break;
-                }
-            }
         }
     }
 
