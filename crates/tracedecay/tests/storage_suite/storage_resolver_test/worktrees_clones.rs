@@ -177,9 +177,10 @@ async fn linked_worktree_refuses_retired_local_enrollment_until_reset() {
         global_db_path: Some(profile_root.join("global.db")),
     };
 
-    let layout = TraceDecay::resolve_store_layout_for_identity_with_options(&worktree, &options)
+    let layout = TraceDecay::try_initialized_store_layout_with_options(&worktree, &options)
         .await
-        .expect("linked worktree must resolve its repository's store");
+        .expect("local layout resolution must succeed")
+        .expect("linked worktree must resolve its initialized repository store");
 
     assert_eq!(
         layout.identity.project_id.as_deref(),
@@ -262,7 +263,7 @@ async fn registered_exact_root_ignores_sibling_worktree_manifests() {
     assert_eq!(registered.project.project_id, main_project_id);
 
     fs::remove_file(repository_identity_path(&project).unwrap()).unwrap();
-    let layout = TraceDecay::resolve_store_layout_for_identity_with_options(
+    let layout = TraceDecay::try_initialized_store_layout_with_options(
         &project,
         &TraceDecayOpenOptions {
             profile_root: Some(profile_root),
@@ -270,6 +271,7 @@ async fn registered_exact_root_ignores_sibling_worktree_manifests() {
         },
     )
     .await
+    .expect("local layout resolution must succeed")
     .expect("a registered exact-root shard must ignore sibling worktree manifests");
 
     assert_eq!(
