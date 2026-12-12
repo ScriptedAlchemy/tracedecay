@@ -667,11 +667,12 @@ impl TraceDecay {
         let graph_scope = active_branch.clone().or_else(|| {
             tracedecay_runtime_core::worktree::detached_worktree_graph_scope(project_root)
         });
-        let (serving_branch, fallback_warning) = Self::resolve_serving_branch(
-            project_root,
-            &store_layout.data_root,
-            graph_scope.as_deref(),
-        );
+        let (serving_branch, fallback_warning) =
+            tracedecay_application::tracedecay::resolve_serving_branch(
+                project_root,
+                &store_layout.data_root,
+                graph_scope.as_deref(),
+            );
         if active_branch.is_none() && graph_scope.is_some() {
             (None, None)
         } else {

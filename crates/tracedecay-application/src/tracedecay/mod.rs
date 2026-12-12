@@ -72,6 +72,7 @@ pub fn project_memory_owner_from_layout_id(project_id: Option<&str>) -> Result<F
 /// scope of the one project graph store; the branch argument only decides
 /// which tracked branch's provenance the open is scoped to and whether the
 /// caller must be warned about a fallback.
+#[tracing::instrument(name = "lifecycle.resolve_serving_branch", level = "trace", skip_all)]
 pub fn resolve_serving_branch(
     project_root: &Path,
     tracedecay_dir: &Path,
@@ -301,7 +302,75 @@ pub fn build_branch_diagnostics(
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
+    use tempfile::TempDir;
+    use tracedecay_runtime_core::branch_meta::BranchMeta;
+
     use super::project_memory_owner_from_layout_id;
+    use super::resolve_serving_branch;
+
+    fn branch_meta_fixture() -> (TempDir, std::path::PathBuf) {
+        let dir = TempDir::new().unwrap();
+        let data_root = dir.path().join("store");
+        fs::create_dir_all(&data_root).unwrap();
+        let meta = BranchMeta::new("main");
+        tracedecay_runtime_core::branch_meta::save_branch_meta(&data_root, &meta).unwrap();
+        (dir, data_root)
+    }
+
+    #[test]
+    fn exact_default_branch_resolves_without_warning() {
+        let (_dir, data_root) = branch_meta_fixture();
+
+        let (branch, warning) =
+            resolve_serving_branch(data_root.parent().unwrap(), &data_root, Some("main"));
+
+        assert_eq!(branch.as_deref(), Some("main"));
+        assert_eq!(warning, None);
+    }
+
+    #[test]
+    fn missing_meta_resolves_to_no_branch_and_no_warning() {
+        let dir = TempDir::new().unwrap();
+        let data_root = dir.path().join("missing-store");
+
+        let (branch, warning) = resolve_serving_branch(dir.path(), &data_root, Some("feature"));
+
+        assert_eq!(branch, None);
+        assert_eq!(warning, None);
+    }
+
+    #[test]
+    fn detached_head_uses_default_and_warns() {
+        let (_dir, data_root) = branch_meta_fixture();
+
+        let (branch, warning) =
+            resolve_serving_branch(data_root.parent().unwrap(), &data_root, None);
+
+        assert_eq!(branch.as_deref(), Some("main"));
+        assert_eq!(
+            warning.as_deref(),
+            Some("detached HEAD, using default branch index")
+        );
+    }
+
+    #[test]
+    fn unknown_branch_falls_back_to_default_with_actionable_warning() {
+        let (_dir, data_root) = branch_meta_fixture();
+
+        let (branch, warning) = resolve_serving_branch(
+            data_root.parent().unwrap(),
+            &data_root,
+            Some("unlogged-feature"),
+        );
+
+        assert_eq!(branch.as_deref(), Some("main"));
+        let warning = warning.expect("an unready branch must warn");
+        assert!(warning.contains("branch 'unlogged-feature' is not tracked"));
+        assert!(warning.contains("serving from 'main'"));
+        assert!(warning.contains("tracedecay branch add unlogged-feature"));
+    }
 
     #[test]
     fn project_memory_owner_requires_a_valid_authoritative_layout_id() {
