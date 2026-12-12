@@ -719,7 +719,7 @@ fn native_result_binds_record(
         GitIndexReceiptOutcomeV1::NeedsInspection => EffectTermination::EffectUnknown,
     };
     native.execution.validate().is_ok()
-        && native.execution.termination == operation_termination(expected_termination)
+        && native.execution.termination == OperationTermination::from(expected_termination)
         && receipt.transaction_id == *transaction_id
         && record.receipt_binds_preview(receipt)
 }
@@ -846,7 +846,7 @@ fn result_from_receipt(
             ReconciliationState::Pending,
         ),
     };
-    if execution.termination != operation_termination(termination) {
+    if execution.termination != OperationTermination::from(termination) {
         return Err(GitIndexTransactionPortError::NeedsInspection);
     }
     Ok(GitIndexApplyPortResultV1 {
@@ -874,18 +874,7 @@ fn terminal_execution(
             observed_at,
         }),
         budget: OperationBudgetUsage::default(),
-        termination: operation_termination(termination),
-    }
-}
-
-const fn operation_termination(termination: EffectTermination) -> OperationTermination {
-    match termination {
-        EffectTermination::Completed => OperationTermination::Completed,
-        EffectTermination::Cancelled => OperationTermination::Cancelled,
-        EffectTermination::TimedOut => OperationTermination::TimedOut,
-        EffectTermination::Failed => OperationTermination::Failed,
-        EffectTermination::Partial => OperationTermination::Partial,
-        EffectTermination::EffectUnknown => OperationTermination::EffectUnknown,
+        termination: termination.into(),
     }
 }
 

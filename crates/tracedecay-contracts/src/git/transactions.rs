@@ -343,7 +343,7 @@ impl GitIndexApplyPortResultV1 {
                     field: "git index apply terminal outcome",
                 },
             )?;
-        if self.execution.termination != expected_operation_termination(expected_termination)
+        if self.execution.termination != OperationTermination::from(expected_termination)
             || (expected_termination == EffectTermination::EffectUnknown
                 && self.reconciliation != ReconciliationState::Pending)
             || (expected_termination != EffectTermination::EffectUnknown
@@ -553,17 +553,6 @@ pub(super) fn scope_reference_matches_snapshot(
         }
         (None, tracedecay_domain::GitHeadStateV1::Detached { .. }) => true,
         (None, _) | (Some(_), tracedecay_domain::GitHeadStateV1::Detached { .. }) => false,
-    }
-}
-
-const fn expected_operation_termination(termination: EffectTermination) -> OperationTermination {
-    match termination {
-        EffectTermination::Completed => OperationTermination::Completed,
-        EffectTermination::Cancelled => OperationTermination::Cancelled,
-        EffectTermination::TimedOut => OperationTermination::TimedOut,
-        EffectTermination::Failed => OperationTermination::Failed,
-        EffectTermination::Partial => OperationTermination::Partial,
-        EffectTermination::EffectUnknown => OperationTermination::EffectUnknown,
     }
 }
 
