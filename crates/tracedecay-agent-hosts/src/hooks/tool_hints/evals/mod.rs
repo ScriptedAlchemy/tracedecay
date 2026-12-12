@@ -16,7 +16,7 @@ fn dedupe_scenario_cases() -> Vec<harness::HintEval> {
         "dedupe-repeated-search-trigger",
         "rg -n \"ToolHint\" src/hooks",
         "find literal matches, repeated later in the same session",
-        Some(HintCategory::Search),
+        Some(ContextScoutIntentKindV1::Search),
         &["tracedecay_grep"],
     )]
 }
@@ -36,14 +36,14 @@ fn session_stream_eval_rotates_repeated_hints() {
 
     let mut dedupe = ToolHintDedupe::default();
     let sequence = [
-        HintCategory::Search,
-        HintCategory::Search,
-        HintCategory::CallGraph,
-        HintCategory::Search,
-        HintCategory::Impact,
-        HintCategory::FileRead,
-        HintCategory::Search,
-        HintCategory::Search,
+        ContextScoutIntentKindV1::Search,
+        ContextScoutIntentKindV1::Search,
+        ContextScoutIntentKindV1::CallGraph,
+        ContextScoutIntentKindV1::Search,
+        ContextScoutIntentKindV1::Impact,
+        ContextScoutIntentKindV1::FileRead,
+        ContextScoutIntentKindV1::Search,
+        ContextScoutIntentKindV1::Search,
     ];
     let decisions: Vec<HintDeliveryDecisionV1> = sequence
         .into_iter()

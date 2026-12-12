@@ -4,7 +4,7 @@
 //! `tracedecay install --agent hermes`, keeping the installer flow in
 //! `super::write_plugin_files` focused on filesystem orchestration.
 
-use crate::ports::mcp_tools::{AdvertisedToolV1, format_capable_tool_names};
+use crate::ports::mcp_tools::AdvertisedToolV1;
 
 pub(super) fn plugin_manifest(
     generator_commit: &str,
@@ -50,7 +50,7 @@ with Path(__file__).with_name("schemas.json").open("r", encoding="utf-8") as sch
 pub(super) fn plugin_tools(tracedecay_bin: &str) -> String {
     let bin =
         serde_json::to_string(tracedecay_bin).unwrap_or_else(|_| "\"tracedecay\"".to_string());
-    let format_tools = format_capable_tool_names()
+    let format_tools = tracedecay_mcp_catalog::format_capable_tool_names()
         .iter()
         .map(|name| format!("    {name:?},"))
         .collect::<Vec<_>>()
@@ -315,3 +315,31 @@ pub(super) fn plugin_init(generator_commit: &str) -> String {
 pub(super) const PLUGIN_CLI_PY: &str = include_str!("templates/cli.py");
 
 pub(super) const HERMES_SKILL: &str = include_str!("templates/skill.md");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_format_tools_match_the_canonical_catalog() {
+        let tools_py = plugin_tools("tracedecay");
+        let format_block = tools_py
+            .split("JSON_FORMAT_TOOLS = frozenset((")
+            .nth(1)
+            .and_then(|rest| rest.split("))").next())
+            .expect("JSON_FORMAT_TOOLS block");
+        let mut rendered = format_block
+            .lines()
+            .filter_map(|line| {
+                let line = line.trim().trim_end_matches(',');
+                line.strip_prefix('"')
+                    .and_then(|rest| rest.strip_suffix('"'))
+            })
+            .collect::<Vec<_>>();
+        rendered.sort();
+
+        let mut canonical = tracedecay_mcp_catalog::format_capable_tool_names().to_vec();
+        canonical.sort_unstable();
+        assert_eq!(rendered, canonical);
+    }
+}

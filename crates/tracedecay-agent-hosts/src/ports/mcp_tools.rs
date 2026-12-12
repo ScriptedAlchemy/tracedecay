@@ -96,12 +96,6 @@ pub fn advertised_tool_schemas_json(advertised_tools: &[AdvertisedToolV1]) -> Re
         })
 }
 
-/// The tool names whose output honours a `format` argument.
-#[must_use]
-pub fn format_capable_tool_names() -> &'static [&'static str] {
-    tracedecay_mcp_catalog::format_capable_tool_names()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
