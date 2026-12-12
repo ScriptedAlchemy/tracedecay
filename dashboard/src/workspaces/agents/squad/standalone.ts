@@ -33,6 +33,7 @@ export function standaloneSquad(
       parentId: parentId !== null && actorIds.has(parentId) ? parentId : null,
       link: node.link,
       status: null,
+      retained: true as const,
       startedAt: observationStamp(node.started_at),
       endedAt: observationStamp(node.ended_at),
     };

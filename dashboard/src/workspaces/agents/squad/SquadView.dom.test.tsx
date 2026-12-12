@@ -197,7 +197,7 @@ describe('SquadView', () => {
   it('shows partial and unavailable observations without turning absent observations into zero', () => {
     const model = squad();
     render(<ControlledSquad model={squad({
-      actors: [actor('Artifact', { status: null, link: 'missing_parent', parentId: 'missing' })],
+      actors: [actor('Artifact', { status: null, retained: true, link: 'missing_parent', parentId: 'missing' })],
       coverage: {
         ...model.coverage,
         actors: 'partial',

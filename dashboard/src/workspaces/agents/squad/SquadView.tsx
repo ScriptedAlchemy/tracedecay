@@ -1,7 +1,7 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, RefObject } from 'react';
 import { assignSlots, SECTORS, slotPosition } from './layout.ts';
-import { actorLabel, sessionDiscriminators, type Actor, type AttentionRequest, type Operation, type Squad, type SquadViewProps } from './model.ts';
+import { actorLabel, actorStatus, sessionDiscriminators, type Actor, type AttentionRequest, type Operation, type Squad, type SquadViewProps } from './model.ts';
 import './SquadView.css';
 import { Village } from './village/Village.tsx';
 import { streets, type Resident } from './village/residents.ts';
@@ -39,10 +39,6 @@ function actorTone(agent: AgentOnBoard): string {
 
 function hasDelegationIssue({ link }: Actor): boolean {
   return link === 'missing_parent' || link === 'cycle';
-}
-
-function statusText(status: string | null): string {
-  return status?.replaceAll('_', ' ') || 'Retained session';
 }
 
 function ownerKey(request: AttentionRequest): string {
@@ -124,7 +120,7 @@ function AgentMarker({ agent, selected, onSelect, label }: {
       <button
         type="button"
         className="td-squad-marker-button"
-        aria-label={`${label}, ${statusText(actor.status)}${active.length ? `, ${active.length} active operations` : ''}`}
+        aria-label={`${label}, ${actorStatus(actor)}${active.length ? `, ${active.length} active operations` : ''}`}
         aria-pressed={selected}
         title={label}
         onClick={() => onSelect(actor.id)}
@@ -150,7 +146,7 @@ function OperationList({ operations }: { operations: readonly Operation[] }) {
       {operations.map((operation) => (
         <li key={operation.id}>
           <span><strong>{operation.label}</strong><small>{operation.kind}</small></span>
-          <span data-tone={isActive(operation.status) ? 'active' : 'quiet'}>{statusText(operation.status)}</span>
+          <span data-tone={isActive(operation.status) ? 'active' : 'quiet'}>{operation.status.replaceAll('_', ' ')}</span>
         </li>
       ))}
     </ul>
@@ -297,7 +293,7 @@ function Roster({ agents, selectedId, onSelect, coverage, discriminators }: {
             <button
               type="button"
               data-tone={actorTone(agent)}
-              aria-label={`${actorLabel(agent.actor, discriminators)}, ${agent.actor.provider}, ${statusText(agent.actor.status)}`}
+              aria-label={`${actorLabel(agent.actor, discriminators)}, ${agent.actor.provider}, ${actorStatus(agent.actor)}`}
               aria-pressed={agent.actor.id === selectedId}
               onClick={() => onSelect(agent.actor.id)}
             >
@@ -309,7 +305,7 @@ function Roster({ agents, selectedId, onSelect, coverage, discriminators }: {
                   {discriminators.has(agent.actor.id) && <> · {discriminators.get(agent.actor.id)}</>}
                 </small>
               </span>
-              <span className="td-squad-roster-status">{statusText(agent.actor.status)}</span>
+              <span className="td-squad-roster-status">{actorStatus(agent.actor)}</span>
             </button>
           </li>
         ))}
@@ -333,7 +329,7 @@ function SelectedAgent({ agent, parent, children, coverage, onSelect, locate, di
     <section className="td-squad-card td-squad-inspector" aria-label="Selected agent">
       <header>
         <Portrait place={place} />
-        <div><h3>{actorLabel(actor, discriminators)}</h3><p>{actor.provider} · {statusText(actor.status)}</p></div>
+        <div><h3>{actorLabel(actor, discriminators)}</h3><p>{actor.provider} · {actorStatus(actor)}</p></div>
         {locate && <button type="button" className="td-squad-control" onClick={locate}>Locate on map</button>}
       </header>
       <dl className="td-squad-metadata">

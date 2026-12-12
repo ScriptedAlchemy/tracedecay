@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { actorLabel, sessionDiscriminators, type Actor } from './model.ts';
+import { actorLabel, actorStatus, sessionDiscriminators, type Actor } from './model.ts';
 
 function actor(id: string, name: string): Actor {
   return {
@@ -61,4 +61,17 @@ it('reads a name with and without a discriminator', () => {
   const labels = sessionDiscriminators([worker, actor(session('session.c'), 'worker')]);
   expect(actorLabel(scout, labels)).toBe('Scout');
   expect(actorLabel(worker, labels)).toBe('worker · b');
+});
+
+it('distinguishes a retained session from an unavailable live status', () => {
+  const live = actor('thread', 'Agent');
+  expect(actorStatus(live)).toBe('Status unavailable');
+  expect(actorStatus({ ...live, retained: true })).toBe('Retained session');
+});
+
+it('distinguishes the same session identifier across providers', () => {
+  const first = actor(session('id'), 'Agent');
+  const second = { ...first, provider: 'claude', id: JSON.stringify(['project', 'claude', 'id']) };
+  const labels = sessionDiscriminators([first, second]);
+  expect(actorLabel(first, labels)).not.toEqual(actorLabel(second, labels));
 });

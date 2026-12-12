@@ -5,6 +5,7 @@ export interface Actor {
   readonly parentId: string | null;
   readonly link: 'root' | 'linked' | 'missing_parent' | 'cycle';
   readonly status: string | null;
+  readonly retained?: true;
   readonly startedAt: string | null;
   readonly endedAt: string | null;
 }
@@ -56,17 +57,10 @@ export interface SquadViewProps {
   readonly onOpenRequest?: (owner: RequestOwner) => Promise<void>;
 }
 
-/**
- * The part of the session id that tells apart agents recorded under one name.
- *
- * A name alone is not identity. Twelve delegates can all be recorded as
- * `ingest-worker`, so a surface that shows only the name gives a reader no
- * way to tell which creature, roster row or delegation link is which.
- *
- * Only agents that share a name get an entry. The value is the trailing
- * segments of the session id, because that is where sibling sessions differ:
- * `session.dense.ingest-01` and `session.dense.ingest-02` need one segment.
- */
+export function actorStatus(actor: Actor): string {
+  return actor.status?.replaceAll('_', ' ') || (actor.retained ? 'Retained session' : 'Status unavailable');
+}
+
 export function sessionDiscriminators(actors: readonly Actor[]): ReadonlyMap<string, string> {
   const byName = new Map<string, Actor[]>();
   for (const actor of actors) {
@@ -77,44 +71,27 @@ export function sessionDiscriminators(actors: readonly Actor[]): ReadonlyMap<str
   const discriminators = new Map<string, string>();
   for (const group of byName.values()) {
     if (group.length === 1) continue;
-    const ids = group.map(sessionIdOf);
-    for (const [index, actor] of group.entries()) {
-      const id = ids[index];
-      if (!id) continue;
-      let length = 1;
-      const segments = id.split('.');
-      // Take trailing segments until they separate this session from every
-      // other session that carries the same name and still has an id to show.
-      while (
-        length < segments.length &&
-        ids.some(
-          (other, i) =>
-            i !== index && other !== null && tail(other, length) === tail(id, length),
-        )
-      ) {
-        length += 1;
-      }
-      discriminators.set(actor.id, tail(id, length));
+    const suffixes = new Map<string, number>();
+    const records = group.map(actor => {
+      const parts = sessionIdOf(actor)?.split('.') ?? [];
+      const suffix = parts.slice(-8).map((_, index) => parts.slice(-index - 1).join('.'));
+      for (const key of suffix) suffixes.set(key, (suffixes.get(key) ?? 0) + 1);
+      return { actor, suffix };
+    });
+    for (const { actor, suffix } of records) {
+      if (!suffix.length) continue;
+      const label = suffix.find(key => suffixes.get(key) === 1);
+      discriminators.set(actor.id, label ?? `${actor.provider} · ${sessionIdOf(actor)}`);
     }
   }
   return discriminators;
 }
 
-/** An actor's name, followed by its discriminator when it has one. */
 export function actorLabel(actor: Actor, discriminators: ReadonlyMap<string, string>): string {
   const discriminator = discriminators.get(actor.id);
   return discriminator === undefined ? actor.name : `${actor.name} · ${discriminator}`;
 }
 
-function tail(id: string, segments: number): string {
-  return id.split('.').slice(-segments).join('.');
-}
-
-/**
- * The session id an actor id was built from. Both projections encode it as
- * the last element of a JSON array, so it is the one identity a reader can
- * match against a session they opened elsewhere.
- */
 function sessionIdOf(actor: Actor): string | null {
   try {
     const parts: unknown = JSON.parse(actor.id);

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { actorLabel } from '../model.ts';
+import { actorLabel, actorStatus } from '../model.ts';
 import type { Resident } from './residents.ts';
 import type { mountVillage } from './scene.ts';
 import './Village.css';
@@ -151,34 +151,34 @@ export function Village({ streets, selectedId, onSelect, onUnavailable, stale, s
       {residents.map(({ actor, active, requests }) => {
         const label = actorLabel(actor, discriminators);
         return (
-        <button
-          type="button"
-          key={actor.id}
-          className="td-town-label"
-          aria-pressed={actor.id === selectedId}
-          title={[label, ...active.map((o) => o.label)].join(' · ')}
-          aria-label={[
-            label,
-            actor.status?.replaceAll('_', ' ') ?? 'Retained session',
-            ...(active.length ? [active.length + ' active operations'] : []),
-            ...(requests ? [requests + ' pending requests'] : []),
-          ].join(', ')}
-          ref={(el) => {
-            if (el) labels.current.set(actor.id, el);
-            else labels.current.delete(actor.id);
-          }}
-          onClick={() => {
-            setPage(index);
-            onSelect(actor.id);
-          }}
-        >
-          <span>
-            <span>{actor.name}</span>
-            {active.length > 0 && <b>{active.length}</b>}
-            {requests > 0 && <i>!</i>}
-          </span>
-          {discriminators.has(actor.id) && <small>{discriminators.get(actor.id)}</small>}
-        </button>
+          <button
+            type="button"
+            key={actor.id}
+            className="td-town-label"
+            aria-pressed={actor.id === selectedId}
+            title={[label, ...active.map((o) => o.label)].join(' · ')}
+            aria-label={[
+              label,
+              actorStatus(actor),
+              ...(active.length ? [active.length + ' active operations'] : []),
+              ...(requests ? [requests + ' pending requests'] : []),
+            ].join(', ')}
+            ref={(el) => {
+              if (el) labels.current.set(actor.id, el);
+              else labels.current.delete(actor.id);
+            }}
+            onClick={() => {
+              setPage(index);
+              onSelect(actor.id);
+            }}
+          >
+            <span>
+              <span>{actor.name}</span>
+              {active.length > 0 && <b>{active.length}</b>}
+              {requests > 0 && <i>!</i>}
+            </span>
+            {discriminators.has(actor.id) && <small>{discriminators.get(actor.id)}</small>}
+          </button>
         );
       })}
       <div className="td-town-camera">
@@ -204,7 +204,7 @@ export function Village({ streets, selectedId, onSelect, onUnavailable, stale, s
             </span>
           )}
           {!chosen.requests && !chosen.active.length && (
-            <span>{chosen.actor.status?.replaceAll('_', ' ') ?? 'Retained session'}</span>
+            <span>{actorStatus(chosen.actor)}</span>
           )}
         </div>
       ) : streets.length > 1 ? (
