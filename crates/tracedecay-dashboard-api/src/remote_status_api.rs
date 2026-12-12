@@ -11,8 +11,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tracedecay_contracts::doctor::{DoctorCoverageCompletenessV1, RemoteListenerReadV1};
 use tracedecay_contracts::remote::status::{
-    RemoteOperationalReadinessV1, RemoteOperationalStatusReadV1, RemoteOperationalStatusV1,
-    RemoteSpoolOperationalStatusV1,
+    RemoteOperationalReadinessV1, RemoteOperationalStatusReadV1, RemoteOperationalStatusReaderV1,
+    RemoteOperationalStatusV1, RemoteSpoolOperationalStatusV1,
 };
 use tracedecay_domain::{
     CurrentRemoteAuthorityStateV1, RemoteAuthorityUnavailableReasonV1, RemoteWriterFenceV1,
@@ -41,7 +41,7 @@ pub async fn status(
 
 pub(crate) fn status_from_reader(
     scope: DashboardScopeV1,
-    reader: Option<crate::RemoteOperationalStatusReader>,
+    reader: Option<RemoteOperationalStatusReaderV1>,
 ) -> DashboardEnvelopeV1<RemoteOperationalStatusPayloadV1> {
     let envelope = {
         let _span = tracing::trace_span!("dashboard_api.status.projection").entered();
@@ -53,7 +53,7 @@ pub(crate) fn status_from_reader(
 
 fn project_remote_status(
     scope: DashboardScopeV1,
-    reader: Option<crate::RemoteOperationalStatusReader>,
+    reader: Option<RemoteOperationalStatusReaderV1>,
 ) -> DashboardEnvelopeV1<RemoteOperationalStatusPayloadV1> {
     match reader {
         None => envelope(
@@ -412,7 +412,7 @@ mod tests {
 
     #[test]
     fn present_reader_preserves_unconfigured_and_unavailable_kinds() {
-        let unconfigured: crate::RemoteOperationalStatusReader =
+        let unconfigured: RemoteOperationalStatusReaderV1 =
             Arc::new(|| RemoteOperationalStatusReadV1::Unconfigured);
         let envelope = status_from_reader(scope(), Some(unconfigured));
         assert_eq!(
@@ -421,7 +421,7 @@ mod tests {
         );
         assert_eq!(envelope.domain_state, DashboardDomainStateV1::Unknown);
 
-        let unavailable: crate::RemoteOperationalStatusReader =
+        let unavailable: RemoteOperationalStatusReaderV1 =
             Arc::new(|| RemoteOperationalStatusReadV1::Unavailable);
         let envelope = status_from_reader(scope(), Some(unavailable));
         assert_eq!(
