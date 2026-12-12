@@ -530,7 +530,9 @@ impl VerifiedGraphSnapshot {
         };
         self.with_operation(|| match sealed.layered_reads() {
             Some(reads) => {
-                reads.base_entity_admitted(&reference.identity, cancellation, &mut admission)
+                reads
+                    .layer
+                    .base_entity_admitted(&reference.identity, cancellation, &mut admission)
             }
             None => Ok(None),
         })
@@ -557,7 +559,8 @@ impl VerifiedGraphSnapshot {
             return Ok(None);
         };
         self.with_operation(|| match sealed.layered_reads() {
-            Some(reads) => reads.base_relation_admitted(
+            Some(reads) => reads.layer.base_relation_admitted(
+                reads.projection,
                 &reference.identity,
                 cancellation.as_ref(),
                 &mut admission,

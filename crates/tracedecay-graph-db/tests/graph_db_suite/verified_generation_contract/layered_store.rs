@@ -6,8 +6,8 @@
 use std::path::Path;
 
 use tracedecay_graph_db::{
-    GraphGenerationRows, GraphLabel, GraphSealedBaseAbsenceV1, GraphTraversalDirection,
-    TraversalRequest, VerifiedGraphCommit, VerifiedGraphSnapshot,
+    GraphBudgetKind, GraphGenerationRows, GraphLabel, GraphSealedBaseAbsenceV1,
+    GraphTraversalDirection, TraversalRequest, VerifiedGraphCommit, VerifiedGraphSnapshot,
 };
 
 use super::*;
@@ -581,20 +581,12 @@ fn assert_same_reads(
     assert_eq!(telemetry(layered), telemetry(cold));
 }
 
-struct BaseAccessorCancellation;
-
-impl GraphCancellation for BaseAccessorCancellation {
-    fn is_cancelled(&self) -> bool {
-        true
-    }
-}
-
 #[test]
-fn base_accessors_read_the_pinned_base_with_admission_and_cancellation() {
-    let identity = projection("sealed-store:base-accessors", "code");
+fn admitted_base_reads_see_hidden_and_shadowed_pinned_rows() {
+    let identity = projection("sealed-store:admitted-base-reads", "code");
     let parent = manifest(
         &identity,
-        "base-accessors-g1",
+        "admitted-base-g1",
         (
             vec![
                 symbol(1, "hidden-parent"),
@@ -604,24 +596,15 @@ fn base_accessors_read_the_pinned_base_with_admission_and_cancellation() {
             vec![
                 edge(&identity, "rel-hidden".to_owned(), 1, 2, "calls"),
                 edge(&identity, "rel-shadow".to_owned(), 2, 3, "calls"),
-                edge(&identity, "rel-unchanged".to_owned(), 2, 3, "references"),
             ],
         ),
     );
     let child = manifest(
         &identity,
-        "base-accessors-g2",
+        "admitted-base-g2",
         (
-            vec![
-                symbol(2, "shadow-child"),
-                symbol(3, "unchanged-parent"),
-                symbol(4, "new-child"),
-            ],
-            vec![
-                edge(&identity, "rel-shadow".to_owned(), 2, 3, "uses"),
-                edge(&identity, "rel-unchanged".to_owned(), 2, 3, "references"),
-                edge(&identity, "rel-new".to_owned(), 4, 3, "calls"),
-            ],
+            vec![symbol(2, "shadow-child"), symbol(3, "unchanged-parent")],
+            vec![edge(&identity, "rel-shadow".to_owned(), 2, 3, "uses")],
         ),
     );
 
@@ -635,9 +618,9 @@ fn base_accessors_read_the_pinned_base_with_admission_and_cancellation() {
         &parent,
         None,
         'b',
-        None,
+        Some(PRODUCER_INPUTS),
     );
-    let (child_commit, _) = publish_layered(
+    let (child_commit, delta) = publish_layered(
         &graph,
         root.path(),
         &mut authority,
@@ -646,169 +629,146 @@ fn base_accessors_read_the_pinned_base_with_admission_and_cancellation() {
         parent_commit.head.clone(),
         'c',
     );
+    assert_eq!(delta, (2, 1));
     let snapshot = &child_commit.snapshot;
     assert!(snapshot.serves_from_sealed_store());
 
-    let entity_reference =
-        |id: &str| GraphEntityRef::new(identity.clone(), GraphEntityId::new(id).unwrap());
-    let relation_reference =
+    let entity = |index: usize| {
+        GraphEntityRef::new(
+            identity.clone(),
+            GraphEntityId::new(format!("entity:{index:03}")).unwrap(),
+        )
+    };
+    let relation =
         |id: &str| GraphRelationRef::new(identity.clone(), GraphRelationId::new(id).unwrap());
-    let cancellation = Arc::new(TestCancellation);
-    let mut entity_bytes = Vec::new();
-    let mut relation_bytes = Vec::new();
+    let live: Arc<dyn GraphCancellation> = Arc::new(TestCancellation);
+    let mut entity_demands = Vec::new();
+    let mut relation_demands = Vec::new();
 
-    let hidden_entity = snapshot
-        .base_entity_with_allocation_admission(
-            &entity_reference("entity:001"),
-            Arc::clone(&cancellation),
-            &mut |bytes| {
-                entity_bytes.push(bytes);
-                Ok(())
-            },
-        )
-        .unwrap()
-        .expect("hidden base entity remains readable through the base authority");
-    assert_eq!(hidden_entity, symbol(1, "hidden-parent"));
     assert_eq!(
         snapshot
-            .entity(&entity_reference("entity:001"), Arc::clone(&cancellation))
+            .base_entity_with_allocation_admission(&entity(1), Arc::clone(&live), &mut |bytes| {
+                entity_demands.push(bytes);
+                Ok(())
+            })
             .unwrap(),
-        None,
-        "the head authority must still hide this row"
+        Some(symbol(1, "hidden-parent"))
     );
-
-    let shadowed_entity = snapshot
-        .base_entity_with_allocation_admission(
-            &entity_reference("entity:002"),
-            Arc::clone(&cancellation),
-            &mut |bytes| {
-                entity_bytes.push(bytes);
-                Ok(())
-            },
-        )
-        .unwrap()
-        .expect("shadowed base entity remains readable through the base authority");
-    assert_eq!(shadowed_entity, symbol(2, "shadow-parent"));
+    assert_eq!(
+        snapshot.entity(&entity(1), Arc::clone(&live)).unwrap(),
+        None,
+        "the head hides the base row"
+    );
     assert_eq!(
         snapshot
-            .entity(&entity_reference("entity:002"), Arc::clone(&cancellation))
+            .base_entity_with_allocation_admission(&entity(2), Arc::clone(&live), &mut |bytes| {
+                entity_demands.push(bytes);
+                Ok(())
+            })
             .unwrap(),
+        Some(symbol(2, "shadow-parent"))
+    );
+    assert_eq!(
+        snapshot.entity(&entity(2), Arc::clone(&live)).unwrap(),
         Some(symbol(2, "shadow-child")),
-        "the head authority must serve the delta row"
+        "the head shadows the base row"
     );
-    assert!(
-        entity_bytes.iter().any(|bytes| *bytes > 0),
-        "entity admission must observe real native allocation demand: {entity_bytes:?}"
-    );
+    assert!(entity_demands.iter().any(|bytes| *bytes > 0));
 
-    let hidden_relation = snapshot
-        .base_relation_with_allocation_admission(
-            &relation_reference("rel-hidden"),
-            Arc::clone(&cancellation),
-            &mut |bytes| {
-                relation_bytes.push(bytes);
-                Ok(())
-            },
-        )
-        .unwrap()
-        .expect("hidden base relation remains readable through the base authority");
     assert_eq!(
-        hidden_relation,
-        edge(&identity, "rel-hidden".to_owned(), 1, 2, "calls")
+        snapshot
+            .base_relation_with_allocation_admission(
+                &relation("rel-hidden"),
+                Arc::clone(&live),
+                &mut |bytes| {
+                    relation_demands.push(bytes);
+                    Ok(())
+                }
+            )
+            .unwrap(),
+        Some(edge(&identity, "rel-hidden".to_owned(), 1, 2, "calls"))
     );
     assert_eq!(
         snapshot
-            .relation(&relation_reference("rel-hidden"), Arc::clone(&cancellation))
+            .relation(&relation("rel-hidden"), Arc::clone(&live))
             .unwrap(),
         None,
-        "the head authority must still hide this relation"
-    );
-
-    let shadowed_relation = snapshot
-        .base_relation_with_allocation_admission(
-            &relation_reference("rel-shadow"),
-            Arc::clone(&cancellation),
-            &mut |bytes| {
-                relation_bytes.push(bytes);
-                Ok(())
-            },
-        )
-        .unwrap()
-        .expect("shadowed base relation remains readable through the base authority");
-    assert_eq!(
-        shadowed_relation,
-        edge(&identity, "rel-shadow".to_owned(), 2, 3, "calls")
+        "the head hides the base relation"
     );
     assert_eq!(
         snapshot
-            .relation(&relation_reference("rel-shadow"), Arc::clone(&cancellation))
+            .base_relation_with_allocation_admission(
+                &relation("rel-shadow"),
+                Arc::clone(&live),
+                &mut |bytes| {
+                    relation_demands.push(bytes);
+                    Ok(())
+                }
+            )
+            .unwrap(),
+        Some(edge(&identity, "rel-shadow".to_owned(), 2, 3, "calls"))
+    );
+    assert_eq!(
+        snapshot
+            .relation(&relation("rel-shadow"), Arc::clone(&live))
             .unwrap(),
         Some(edge(&identity, "rel-shadow".to_owned(), 2, 3, "uses")),
-        "the head authority must serve the delta relation"
+        "the head shadows the base relation"
     );
-    assert!(
-        relation_bytes.iter().any(|bytes| *bytes > 0),
-        "relation admission must observe real native allocation demand: {relation_bytes:?}"
-    );
-
+    assert!(relation_demands.iter().any(|bytes| *bytes > 0));
     assert_eq!(
         snapshot
-            .base_entity_with_allocation_admission(
-                &entity_reference("entity:999"),
-                Arc::clone(&cancellation),
-                &mut |_| Ok(())
-            )
+            .base_entity_with_allocation_admission(&entity(999), Arc::clone(&live), &mut |_| Ok(()))
             .unwrap(),
         None
     );
     assert_eq!(
         snapshot
             .base_relation_with_allocation_admission(
-                &relation_reference("rel-missing"),
-                Arc::clone(&cancellation),
+                &relation("rel-missing"),
+                Arc::clone(&live),
                 &mut |_| Ok(())
             )
             .unwrap(),
         None
     );
 
-    let read_budget = GraphDbError::budget_exhausted(tracedecay_graph_db::GraphBudgetKind::Read, 0);
+    let read_refusal = GraphDbError::budget_exhausted(GraphBudgetKind::Read, 0);
+    let refuse_first_demand = &mut |_| Err(read_refusal.clone());
     assert_eq!(
         snapshot
             .base_entity_with_allocation_admission(
-                &entity_reference("entity:001"),
-                Arc::clone(&cancellation),
-                &mut |_| Err(read_budget.clone())
+                &entity(1),
+                Arc::clone(&live),
+                refuse_first_demand
             )
             .unwrap_err(),
-        read_budget
+        read_refusal
     );
     assert_eq!(
         snapshot
             .base_relation_with_allocation_admission(
-                &relation_reference("rel-hidden"),
-                Arc::clone(&cancellation),
-                &mut |_| Err(read_budget.clone())
+                &relation("rel-hidden"),
+                Arc::clone(&live),
+                refuse_first_demand
             )
             .unwrap_err(),
-        read_budget
+        read_refusal
     );
 
-    let cancelled = Arc::new(BaseAccessorCancellation);
+    let cancelled: Arc<dyn GraphCancellation> = Arc::new(CancelledBaseRead);
     assert_eq!(
         snapshot
-            .base_entity_with_allocation_admission(
-                &entity_reference("entity:001"),
-                Arc::clone(&cancelled),
-                &mut |_| Ok(())
-            )
+            .base_entity_with_allocation_admission(&entity(1), Arc::clone(&cancelled), &mut |_| Ok(
+                ()
+            ))
             .unwrap_err(),
         GraphDbError::Cancelled
     );
     assert_eq!(
         snapshot
             .base_relation_with_allocation_admission(
-                &relation_reference("rel-hidden"),
+                &relation("rel-hidden"),
                 Arc::clone(&cancelled),
                 &mut |_| Ok(())
             )
@@ -816,28 +776,30 @@ fn base_accessors_read_the_pinned_base_with_admission_and_cancellation() {
         GraphDbError::Cancelled
     );
 
-    let cold = VerifiedGraphSnapshot::memory(parent, Arc::clone(&cancellation))
-        .expect("cold memory snapshot");
+    let cold = VerifiedGraphSnapshot::memory(parent, Arc::clone(&live)).unwrap();
     assert_eq!(
-        cold.base_entity_with_allocation_admission(
-            &entity_reference("entity:001"),
-            Arc::clone(&cancellation),
-            &mut |_| Ok(())
-        )
-        .unwrap(),
-        None,
-        "a cold head has no pinned base to read"
+        cold.base_entity_with_allocation_admission(&entity(1), live, &mut |_| Ok(()))
+            .unwrap(),
+        None
     );
     assert_eq!(
         cold.base_relation_with_allocation_admission(
-            &relation_reference("rel-hidden"),
-            Arc::clone(&cancellation),
+            &relation("rel-hidden"),
+            Arc::new(TestCancellation),
             &mut |_| Ok(())
         )
         .unwrap(),
-        None,
-        "a cold head has no pinned base to read"
+        None
     );
+}
+
+#[derive(Debug)]
+struct CancelledBaseRead;
+
+impl GraphCancellation for CancelledBaseRead {
+    fn is_cancelled(&self) -> bool {
+        true
+    }
 }
 
 /// Fails if the layered digest drifts from the cold build's (the replay
