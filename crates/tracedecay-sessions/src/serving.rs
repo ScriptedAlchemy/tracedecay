@@ -3,6 +3,8 @@
 
 use std::collections::BTreeMap;
 
+use serde::Serialize;
+
 use tracedecay_contracts::{SessionTemporalRefreshWakePort, UnavailableSessionTemporalRefreshWake};
 
 use crate::ProviderPassUnits;
@@ -33,7 +35,8 @@ pub enum SessionProjectionUnavailableReason {
     WorkerStopped,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SessionProjectionWorkerBlocker {
     WorkerMissing,
     WorkerPanicked,
@@ -43,7 +46,8 @@ pub enum SessionProjectionWorkerBlocker {
     Deadline,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SessionProjectionWorkerRetryClass {
     Storage,
     Projector,
