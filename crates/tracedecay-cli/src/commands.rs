@@ -25,8 +25,8 @@ pub(crate) use index::{handle_init, handle_no_command, handle_sync};
 pub(crate) use profile_storage::handle_profile_storage_action;
 pub(crate) use scope::resolve_project_scope;
 pub(crate) use settings::{
-    current_configuration_revision, current_project_setting, mutate_project_configuration,
-    project_configuration_set, repeated_query_hints_enabled, report_configuration_receipt,
+    current_project_resolved_setting, mutate_project_configuration, project_configuration_set,
+    repeated_query_hints_enabled, report_configuration_receipt,
 };
 pub(crate) use stale_store_reset::handle_wipe_stale;
 pub(crate) use storage::{

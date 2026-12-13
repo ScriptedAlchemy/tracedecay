@@ -134,13 +134,13 @@ pub(crate) async fn load_canonical_automation_config(
 ) -> tracedecay_domain::errors::Result<
     tracedecay_automation_runtime::automation::config::AutomationSettingsV1,
 > {
-    match crate::commands::current_project_setting(
+    let setting = crate::commands::current_project_resolved_setting(
         profile,
         project_path,
         tracedecay_domain::configuration::AUTOMATION_SETTINGS_SETTING_KEY,
     )
-    .await?
-    {
+    .await?;
+    match setting.effective_value {
         tracedecay_domain::configuration::ConfigurationValueV1::AutomationSettings(config) => {
             tracedecay_automation_runtime::automation::config::effective_config(&config, None)
         }
@@ -157,13 +157,13 @@ async fn load_canonical_codex_executable(
     project_path: &std::path::Path,
 ) -> tracedecay_domain::errors::Result<tracedecay_domain::configuration::LcmSummarizerExecutableV1>
 {
-    match crate::commands::current_project_setting(
+    let setting = crate::commands::current_project_resolved_setting(
         profile,
         project_path,
         tracedecay_domain::configuration::LCM_SUMMARIZER_EXECUTABLES_SETTING_KEY,
     )
-    .await?
-    {
+    .await?;
+    match setting.effective_value {
         tracedecay_domain::configuration::ConfigurationValueV1::LcmSummarizerExecutables(
             executables,
         ) => Ok(executables.codex),
@@ -182,15 +182,27 @@ pub(crate) async fn apply_project_automation_patch(
 > {
     let resolved =
         crate::commands::resolve_project_scope(profile, project_path.to_path_buf()).await?;
-    let current = load_canonical_automation_config(profile, &resolved.project_path).await?;
+    let setting = crate::commands::current_project_resolved_setting(
+        profile,
+        &resolved.project_path,
+        tracedecay_domain::configuration::AUTOMATION_SETTINGS_SETTING_KEY,
+    )
+    .await?;
+    let current = match setting.effective_value {
+        tracedecay_domain::configuration::ConfigurationValueV1::AutomationSettings(config) => {
+            tracedecay_automation_runtime::automation::config::effective_config(&config, None)?
+        }
+        _ => {
+            return Err(config_error(
+                "automation setting has the wrong canonical value kind",
+            ));
+        }
+    };
     let effective = tracedecay_automation_runtime::automation::config::effective_config(
         &current,
         Some(&patch),
     )?;
     if effective != current {
-        let expected_revision =
-            crate::commands::current_configuration_revision(profile, &resolved.project_path)
-                .await?;
         let mutation = crate::commands::project_configuration_set(
             &resolved.project_id,
             tracedecay_domain::configuration::AUTOMATION_SETTINGS_SETTING_KEY,
@@ -202,7 +214,7 @@ pub(crate) async fn apply_project_automation_patch(
             profile,
             &resolved.project_path,
             &resolved.project_id,
-            expected_revision,
+            setting.revision_id,
             vec![mutation],
         )
         .await?;

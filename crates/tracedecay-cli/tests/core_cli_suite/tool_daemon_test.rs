@@ -5,7 +5,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -22,7 +22,7 @@ use tracedecay_contracts::{
 use tracedecay_daemon_identity::authority::DaemonAuthority;
 use tracedecay_daemon_protocol::{
     DAEMON_INVOCATION_PROTOCOL, DaemonAuthPreface, DaemonEndpoint, DaemonInvocationPayload,
-    DaemonInvocationRequest, DaemonInvocationResponse,
+    DaemonInvocationRequest, DaemonInvocationResponse, SOCKET_ENV,
 };
 use tracedecay_domain::NativeHostIdentityV1;
 use tracedecay_domain::UtcMicros;
@@ -2234,6 +2234,424 @@ fn configuration_tool_cli_persists_effects_and_fails_on_stale_cas() {
         stale_payload["structuredContent"]["problem"]["code"],
         "configuration.conflict"
     );
+}
+
+#[test]
+fn automation_config_patch_rejects_stale_revision_after_disjoint_update() {
+    let home = TempDir::new().unwrap();
+    let project = TempDir::new().unwrap();
+    let home_path = canonical_existing_path(home.path());
+    let project_path = canonical_existing_path(project.path());
+    init_project_with_cli(&home_path, &project_path);
+    let daemon = spawn_tracedecay_daemon(&home_path);
+
+    let initial_automation = configuration_tool_success(
+        &home_path,
+        &project_path,
+        "configuration_get",
+        json!({ "key": "automation.settings.v1" }),
+    );
+    let project_id = initial_automation["scope"]["project_id"]
+        .as_str()
+        .expect("configuration scope project id")
+        .to_owned();
+    let initial_revision = initial_automation["outcome"]["value"]["payload"]["revision_id"]
+        .as_str()
+        .expect("initial automation revision")
+        .to_owned();
+
+    let initial_telemetry = configuration_tool_success(
+        &home_path,
+        &project_path,
+        "configuration_get",
+        json!({ "key": "telemetry.timings.v1" }),
+    );
+    let telemetry_enabled =
+        initial_telemetry["outcome"]["value"]["payload"]["effective_value"]["value"]
+            .as_bool()
+            .expect("initial telemetry timings value");
+    let disjoint_value = !telemetry_enabled;
+
+    let mut applied_command = tracedecay_command_with_home(&home_path);
+    applied_command.current_dir(&project_path).args([
+        "automation",
+        "config",
+        "set",
+        "--timeout-secs",
+        "90",
+    ]);
+    let applied = run_command_with_timeout(applied_command, CLI_ROUNDTRIP_TIMEOUT);
+    assert!(
+        applied.status.success(),
+        "the first automation patch should succeed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&applied.stdout),
+        String::from_utf8_lossy(&applied.stderr)
+    );
+    let applied_payload: Value =
+        serde_json::from_slice(&applied.stdout).expect("automation set JSON");
+    assert_eq!(applied_payload["effective"]["timeout_secs"], 90);
+    assert!(
+        String::from_utf8_lossy(&applied.stderr).contains("Receipt:"),
+        "a changed automation patch must report its durable receipt\nstderr:\n{}",
+        String::from_utf8_lossy(&applied.stderr)
+    );
+
+    let applied_automation = configuration_tool_success(
+        &home_path,
+        &project_path,
+        "configuration_get",
+        json!({ "key": "automation.settings.v1" }),
+    );
+    let success_revision = applied_automation["outcome"]["value"]["payload"]["revision_id"]
+        .as_str()
+        .expect("applied automation revision")
+        .to_owned();
+    assert_ne!(success_revision, initial_revision);
+
+    let race_proxy = spawn_automation_revision_race_proxy(&home_path, &project_id, disjoint_value);
+    let mut raced_command = tracedecay_command_with_home(&home_path);
+    raced_command
+        .env(SOCKET_ENV, race_proxy.socket_path())
+        .current_dir(&project_path)
+        .args(["automation", "config", "set", "--timeout-secs", "120"]);
+    let raced = run_command_with_timeout(raced_command, CLI_ROUNDTRIP_TIMEOUT);
+    let raced_stderr = String::from_utf8_lossy(&raced.stderr);
+    assert!(
+        !raced.status.success(),
+        "the automation patch must lose the deterministic disjoint CAS race\nstdout:\n{}\nstderr:\n{raced_stderr}",
+        String::from_utf8_lossy(&raced.stdout)
+    );
+    assert!(
+        raced_stderr.contains("configuration.conflict"),
+        "the stale automation patch must surface the typed conflict\nstderr:\n{raced_stderr}"
+    );
+    assert!(
+        race_proxy.injection_error().is_none(),
+        "the proxy's disjoint update must commit: {:?}",
+        race_proxy.injection_error()
+    );
+    drop(race_proxy);
+
+    let final_automation = configuration_tool_success(
+        &home_path,
+        &project_path,
+        "configuration_get",
+        json!({ "key": "automation.settings.v1" }),
+    );
+    let final_revision = final_automation["outcome"]["value"]["payload"]["revision_id"]
+        .as_str()
+        .expect("final automation revision")
+        .to_owned();
+    assert_ne!(
+        final_revision, success_revision,
+        "the disjoint update must advance the global configuration revision"
+    );
+    assert_eq!(
+        final_automation["outcome"]["value"]["payload"]["effective_value"]["value"]["timeout_secs"],
+        90,
+        "the rejected stale automation patch must not overwrite the earlier value"
+    );
+
+    let final_telemetry = configuration_tool_success(
+        &home_path,
+        &project_path,
+        "configuration_get",
+        json!({ "key": "telemetry.timings.v1" }),
+    );
+    assert_eq!(
+        final_telemetry["outcome"]["value"]["payload"]["effective_value"]["value"], disjoint_value,
+        "the disjoint update must survive the rejected automation CAS"
+    );
+
+    let mut noop_command = tracedecay_command_with_home(&home_path);
+    noop_command.current_dir(&project_path).args([
+        "automation",
+        "config",
+        "set",
+        "--timeout-secs",
+        "90",
+    ]);
+    let noop = run_command_with_timeout(noop_command, CLI_ROUNDTRIP_TIMEOUT);
+    assert!(
+        noop.status.success(),
+        "the current automation value should remain a successful no-op\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&noop.stdout),
+        String::from_utf8_lossy(&noop.stderr)
+    );
+    assert!(
+        !String::from_utf8_lossy(&noop.stderr).contains("Receipt:"),
+        "a no-op must not emit another receipt\nstderr:\n{}",
+        String::from_utf8_lossy(&noop.stderr)
+    );
+    let noop_automation = configuration_tool_success(
+        &home_path,
+        &project_path,
+        "configuration_get",
+        json!({ "key": "automation.settings.v1" }),
+    );
+    assert_eq!(
+        noop_automation["outcome"]["value"]["payload"]["revision_id"], final_revision,
+        "the no-op must not advance the configuration revision"
+    );
+
+    drop(daemon);
+}
+
+struct AutomationRevisionRaceProxy {
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    _temp_dir: TempDir,
+    proxy_path: PathBuf,
+    authority_path: PathBuf,
+    original_authority: Vec<u8>,
+    injection_errors: mpsc::Receiver<String>,
+}
+
+impl AutomationRevisionRaceProxy {
+    fn socket_path(&self) -> &Path {
+        &self.proxy_path
+    }
+
+    fn injection_error(&self) -> Option<String> {
+        self.injection_errors.try_recv().ok()
+    }
+}
+
+impl Drop for AutomationRevisionRaceProxy {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        let _ = std::fs::remove_file(&self.proxy_path);
+        let _ = std::fs::write(&self.authority_path, &self.original_authority);
+    }
+}
+
+fn spawn_automation_revision_race_proxy(
+    home: &Path,
+    project_id: &str,
+    disjoint_value: bool,
+) -> AutomationRevisionRaceProxy {
+    let real_socket = common::daemon_socket_path(home);
+    let authority_path = crate::common::daemon_authority_path(&home.join(".tracedecay"));
+    let original_authority =
+        std::fs::read(&authority_path).expect("daemon authority record should exist");
+    let mut authority: Value =
+        serde_json::from_slice(&original_authority).expect("daemon authority record JSON");
+    let auth_token = authority["auth_token"]
+        .as_str()
+        .expect("daemon auth token")
+        .to_owned();
+
+    let temp_dir = TempDir::new().expect("race proxy temp directory");
+    let proxy_path = temp_dir.path().join("daemon.sock");
+    let listener = UnixListener::bind(&proxy_path).expect("bind race proxy socket");
+    listener
+        .set_nonblocking(true)
+        .expect("set race proxy listener nonblocking");
+
+    authority["endpoint"] = json!({
+        "kind": "unix",
+        "address": proxy_path.to_string_lossy(),
+    });
+    std::fs::write(
+        &authority_path,
+        serde_json::to_vec(&authority).expect("authority JSON"),
+    )
+    .expect("rewrite authority endpoint for race proxy");
+
+    let (error_tx, injection_errors) = mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let accept_stop = Arc::clone(&stop);
+    let automation_gets = Arc::new(AtomicU32::new(0));
+    let thread = std::thread::spawn(move || {
+        while !accept_stop.load(Ordering::Acquire) {
+            match listener.accept() {
+                Ok((client, _)) => {
+                    let real_socket = real_socket.clone();
+                    let auth_token = auth_token.clone();
+                    let project_id = project_id.to_owned();
+                    let error_tx = error_tx.clone();
+                    let automation_gets = Arc::clone(&automation_gets);
+                    std::thread::spawn(move || {
+                        handle_automation_race_connection(
+                            client,
+                            &real_socket,
+                            &auth_token,
+                            &project_id,
+                            disjoint_value,
+                            automation_gets,
+                            error_tx,
+                        );
+                    });
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("race proxy accept failed: {error}"),
+            }
+        }
+    });
+
+    AutomationRevisionRaceProxy {
+        stop,
+        thread: Some(thread),
+        _temp_dir: temp_dir,
+        proxy_path,
+        authority_path,
+        original_authority,
+        injection_errors,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_automation_race_connection(
+    client: UnixStream,
+    real_socket: &Path,
+    auth_token: &str,
+    project_id: &str,
+    disjoint_value: bool,
+    automation_gets: Arc<AtomicU32>,
+    error_tx: mpsc::Sender<String>,
+) {
+    let mut client_reader = BufReader::new(client.try_clone().expect("clone client stream"));
+    let mut client_writer = client;
+    let server = UnixStream::connect(real_socket).expect("connect race proxy to daemon");
+    let mut server_reader = BufReader::new(server.try_clone().expect("clone daemon stream"));
+    let mut server_writer = server;
+    let mut auth_line = None;
+    let mut handshake_line = None;
+    let mut request_line = String::new();
+
+    loop {
+        request_line.clear();
+        let read = client_reader
+            .read_line(&mut request_line)
+            .expect("read race proxy client request");
+        if read == 0 {
+            break;
+        }
+        let trimmed = request_line.trim();
+        server_writer
+            .write_all(request_line.as_bytes())
+            .expect("forward race proxy request");
+        server_writer.flush().expect("flush race proxy request");
+
+        if DaemonAuthPreface::from_line(trimmed).is_ok() {
+            auth_line = Some(trimmed.to_owned());
+            continue;
+        }
+        let request: Value = match serde_json::from_str(trimmed) {
+            Ok(value) => value,
+            Err(_) => {
+                handshake_line = Some(trimmed.to_owned());
+                continue;
+            }
+        };
+        if request.get("protocol").and_then(Value::as_str) != Some(DAEMON_INVOCATION_PROTOCOL) {
+            handshake_line = Some(trimmed.to_owned());
+            continue;
+        }
+
+        let mut response_line = String::new();
+        server_reader
+            .read_line(&mut response_line)
+            .expect("read race proxy daemon response");
+        let response: Value =
+            serde_json::from_str(&response_line).expect("decode race proxy daemon response");
+
+        let is_apply_snapshot_get = request["operation"].as_str() == Some("configuration")
+            && request["surface_operation"].as_str() == Some("configuration_get")
+            && request["request"]["operation"].as_str() == Some("get")
+            && request["request"]["request"]["key"].as_str() == Some("automation.settings.v1")
+            && automation_gets.fetch_add(1, Ordering::AcqRel) == 1;
+        if is_apply_snapshot_get {
+            if let Err(error) = inject_automation_race_disjoint_update(
+                real_socket,
+                auth_token,
+                &auth_line,
+                &handshake_line,
+                &request,
+                &response,
+                project_id,
+                disjoint_value,
+            ) {
+                let _ = error_tx.send(error);
+            }
+        }
+
+        client_writer
+            .write_all(response_line.as_bytes())
+            .expect("forward race proxy response");
+        client_writer.flush().expect("flush race proxy response");
+    }
+}
+
+fn inject_automation_race_disjoint_update(
+    real_socket: &Path,
+    auth_token: &str,
+    auth_line: &Option<String>,
+    handshake_line: &Option<String>,
+    get_request: &Value,
+    get_response: &Value,
+    project_id: &str,
+    disjoint_value: bool,
+) -> Result<(), String> {
+    let revision = get_response
+        .pointer("/outcome/outcome/value/payload/revision_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("automation read omitted revision: {get_response}"))?;
+    let request_id = get_request["request_id"]
+        .as_str()
+        .unwrap_or("automation-race");
+    let mut injected = get_request.clone();
+    injected["request_id"] = json!(format!("{request_id}-disjoint-race"));
+    injected["surface_operation"] = json!("configuration_set");
+    injected["request"] = json!({
+        "operation": "set",
+        "request": {
+            "layer": {
+                "kind": "project",
+                "project_id": project_id,
+            },
+            "key": "telemetry.timings.v1",
+            "value": {
+                "kind": "boolean",
+                "value": disjoint_value,
+            },
+            "expected_revision": revision,
+            "idempotency_key": "configuration.idempotency.automation-race-disjoint-update",
+        },
+    });
+
+    let mut stream = UnixStream::connect(real_socket).map_err(|error| error.to_string())?;
+    let preface = auth_line
+        .clone()
+        .unwrap_or_else(|| DaemonAuthPreface::new(auth_token).to_line().unwrap());
+    writeln!(stream, "{preface}").map_err(|error| error.to_string())?;
+    if let Some(handshake) = handshake_line {
+        writeln!(stream, "{handshake}").map_err(|error| error.to_string())?;
+    }
+    writeln!(stream, "{injected}").map_err(|error| error.to_string())?;
+    stream.flush().map_err(|error| error.to_string())?;
+
+    let mut reader = BufReader::new(stream.try_clone().map_err(|error| error.to_string())?);
+    let mut response_line = String::new();
+    reader
+        .read_line(&mut response_line)
+        .map_err(|error| error.to_string())?;
+    let response: Value = serde_json::from_str(&response_line)
+        .map_err(|error| format!("invalid disjoint update response: {error}; {response_line}"))?;
+    if response.get("problem").is_some()
+        || response
+            .get("status")
+            .and_then(Value::as_str)
+            .is_some_and(|status| status == "application_problem")
+    {
+        return Err(response_line);
+    }
+    Ok(())
 }
 
 #[test]
