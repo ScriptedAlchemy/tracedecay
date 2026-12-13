@@ -105,6 +105,13 @@ jobs:
               if (!resources.some(r => r.localId === id && r.size > 0)) throw Error("Missing " + id)
             }'
 
+      - name: Exercise standalone history, portable installation and CodeGraph behavior
+        run: |
+          test -s "$TRACEDECAY_ENGINE_ADDON"
+          node --test --test-concurrency=1 \
+            plugin/t3/test/standalone.test.mjs plugin/t3/test/standaloneQueries.test.mjs \
+            plugin/t3/test/standalonePortable.test.mjs plugin/t3/test/codegraph.test.mjs
+
       - name: Test native reads, packaging, and offline activation
         run: |
           node --test --test-concurrency=1 \
