@@ -392,7 +392,8 @@ fn restored_evidence_rejects_row_coverage_order_and_identity_corruption() {
         // Authenticate the corrupted payload itself so a row-rule denial is
         // independent of the publication digest check.
         receipt.publication_digest =
-            super::expected_publication_digest(&receipt).expect("canonical digest");
+            tracedecay_domain::projection_batch_publication_digest(&receipt)
+                .expect("canonical digest");
         ProjectionPublicationHandoffV1::restore(request.clone(), receipt)
     };
     let mut missing = valid.clone();

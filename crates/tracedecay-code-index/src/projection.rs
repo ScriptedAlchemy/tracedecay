@@ -18,8 +18,8 @@ use tracedecay_domain::{
 
 pub use super::receipts::{
     ChunkProjectionDecisionV1, ProjectionReceiptErrorV1, batch_can_activate,
-    batch_proves_zero_work, build_batch_receipt, changeset_is_noop, expected_publication_digest,
-    expected_request_digest, verify_batch_receipt,
+    batch_proves_zero_work, build_batch_receipt, changeset_is_noop, expected_request_digest,
+    verify_batch_receipt,
 };
 use super::receipts::{applied_receipt, ordered_changes, validate_request, verify_receipt_rows};
 
