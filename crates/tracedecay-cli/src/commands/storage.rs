@@ -389,8 +389,8 @@ fn take_profile_offline_with_timeout(
                 .map_or_else(String::new, |owner| format!(" (held by {owner})"));
             eprintln!(
                 "The profile lifecycle lease is busy{holder}; stopping the managed TraceDecay \
-                 daemon service to take the profile offline. The previous service state is \
-                 restored when {operation} finishes."
+                 daemon service to take the profile offline. Restoration of the previous service state is \
+                 attempted when {operation} finishes."
             );
             match tracedecay_daemon_control::QuiescedDaemonLifecycle::acquire_with_timeout(
                 profile,
@@ -1227,6 +1227,7 @@ mod wipe_safety_tests {
         .expect("installed unit");
 
         let systemctl = fake_bin.join("systemctl");
+        let config_home = config_home.display();
         let script = format!(
             "#!/bin/sh\n\
              [ \"$2\" = show ] && {{ unit=\"{config_home}/systemd/user/$5\"; [ -e \"$unit\" ] && printf '%s\\n' \"$unit\"; exit 0; }}\n\
@@ -1243,8 +1244,9 @@ mod wipe_safety_tests {
         let marker = profile.data_dir().join("keep.txt");
         std::fs::write(&marker, b"keep").expect("write refusal marker");
         let error =
-            take_profile_offline_with_timeout(profile, profile.data_dir(), "wipe", Duration::ZERO)
-                .expect_err("a held lease and failed restore must fail closed");
+            take_profile_offline_with_timeout(&profile, profile.data_dir(), "wipe", Duration::ZERO)
+                .err()
+                .expect("a held lease and failed restore must fail closed");
         drop(holder);
 
         let message = error.to_string();

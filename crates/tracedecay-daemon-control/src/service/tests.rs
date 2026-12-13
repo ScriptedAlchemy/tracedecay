@@ -2470,7 +2470,6 @@ fn refresh_installed_service_preserves_existing_socket_path() {
         .expect("fake systemctl");
     let runner = ServiceRunner::systemd(&systemctl, &fixture_profile(dir.path()))
         .expect("fixture systemd runner");
-    let _path_guard = tracedecay_runtime_core::config::HostProgramSearchPathGuard::set(&fake_bin);
 
     let profile = fixture_profile(dir.path());
 
@@ -2505,7 +2504,8 @@ fn refresh_installed_service_preserves_existing_socket_path() {
         TEST_BUILD_VERSION,
     )
     .expect("quiesce installed service");
-    let outcome = super::refresh_installed_service_under_lease_with_state(
+    let outcome = super::refresh_installed_service_with_state_and_runner(
+        &runner,
         &spec,
         DaemonServiceState::StoppedEnabled,
         TEST_BUILD_VERSION,
