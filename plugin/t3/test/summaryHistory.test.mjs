@@ -34,7 +34,10 @@ function fixture() {
   let generationCalls = 0;
   let checkout = '/fixture';
   let onLastWorkspaceRead;
-  const snapshot = () => ({ pluginId: 'tracedecay', domainId: 'summary', scope, stateVersion: 1, revision: domainRevision, state, relations: [] });
+  const snapshot = () => ({
+    pluginId: 'tracedecay', domainId: 'summary', scope, stateVersion: hostedSummaryDomain.stateVersion,
+    revision: domainRevision, state, relations: [],
+  });
   const workspace = () => ({
     scope, revision: checkout, watermark: 1, projectTitle: 'Project', threadTitle: 'Thread',
     workspaceRoot: '/fixture', cwd: checkout, worktreePath: checkout === '/fixture' ? null : checkout,
@@ -170,6 +173,11 @@ function fixture() {
       runs.get(id)['turn-item'][0].text = '[redacted]';
     },
     removeRun: id => runs.delete(id),
+    removePublication: id => {
+      const [key] = [...records].find(([, { value }]) => value.runId === id && value.status === 'published');
+      records.delete(key);
+      storageRevision++;
+    },
     requests: () => generationCalls,
     changeAtFinalWorkspaceRead: change => { onLastWorkspaceRead = change; },
     restoreV3Publications: () => {
@@ -183,6 +191,11 @@ function fixture() {
         if (publication.runId === row.runId) publication.revision = row.revision;
       }
       state = { configuration, enabledSince, publication };
+    },
+    reenableWithV3: () => {
+      const { configuration, enabledSince } = state;
+      state = { configuration, enabledSince };
+      domainRevision += 2;
     },
   };
 }
@@ -275,9 +288,34 @@ test('carries forward the V3 active publication and requires an opt-in binding o
   assert.deepEqual(await app.history({ runId: 'run-1' }), { state: 'unavailable' });
   await app.publish(3, 'Publication after upgrade.');
   assert.deepEqual((await app.history({ query: 'publication' })).summaries.map(({ runId }) => runId), ['run-3', 'run-2']);
+  for (let i = 4; i <= 26; i++) await app.publish(i, 'A newer summary.');
+  const trimmed = await app.history({ query: 'publication' });
+  assert.equal(trimmed.partial, true);
+  assert.deepEqual(trimmed.summaries.map(({ runId }) => runId), ['run-3']);
+  assert.deepEqual(await app.history({ runId: 'run-2' }), { state: 'unavailable' });
+  assert.equal((await app.history({ runId: 'run-3' })).state, 'ready');
+  await app.publish(27, 'One more summary.');
+  // A bound timestamp without an opt-in revision cannot authorize a pointerless row.
+  assert.deepEqual(await app.history({ runId: 'run-3' }), { state: 'unavailable' });
+  assert.equal((await app.history({ runId: 'run-4' })).state, 'ready');
+  app.reenableWithV3();
+  assert.deepEqual(await app.history({ runId: 'run-4' }), { state: 'unavailable' });
+  assert.deepEqual(await app.history({ query: 'summary' }), { state: 'matches', summaries: [], partial: true });
   app.configure(false);
   app.configure(true);
-  assert.deepEqual(await app.history({ runId: 'run-2' }), { state: 'unavailable' });
+  assert.deepEqual(await app.history({ runId: 'run-4' }), { state: 'unavailable' });
+});
+
+test('withholds a deleted publication even while its pointer is retained', async () => {
+  const app = fixture();
+  app.configure(true);
+  await app.publish(1, 'Deleted publication.');
+  await app.publish(2, 'Retained publication.');
+  app.removePublication('run-1');
+  assert.deepEqual(await app.history({ runId: 'run-1' }), { state: 'stale' });
+  const matches = await app.history({ query: 'publication' });
+  assert.deepEqual(matches.summaries.map(({ runId }) => runId), ['run-2']);
+  assert.equal(app.requests(), 2);
 });
 
 test('keeps a full search response within the host wire limit', async () => {

@@ -90,12 +90,18 @@ export const hostedSummaryTask = {
 export const configureHostedSummary = defineFeatureCommand({
   localId: 'configure', version: '1', input: Config, output: Config, error: Schema.Literal('already-enabled'),
 });
+// V3 completion replaced the aggregate and dropped the opt-in revision and history.
+const preserveSummaryHistory = {
+  id: 'preserve-summary-history', fromVersion: 1, toVersion: 2,
+  checksum: '240e530615a0b8fb231987060690d35c962a9e2bf248ef545e89739a00023006',
+} as const;
 export const hostedSummaryDomain = {
-  localId: 'summary', stateVersion: 1, events: [], tasks: [hostedSummaryTask],
+  localId: 'summary', stateVersion: 2, migrations: [preserveSummaryHistory], events: [], tasks: [hostedSummaryTask],
   commands: [{ localId: configureHostedSummary.localId, version: configureHostedSummary.version }],
 } as const satisfies FeatureDomainDeclaration;
 export const hostedSummaryFinalization = {
-  localId: 'summarize-completed-run', version: 1, phase: 'terminal', statuses: ['completed'], includeResultText: false,
+  // T3 pins the domain state version in each immutable finalization declaration.
+  localId: 'summarize-completed-run', version: 2, phase: 'terminal', statuses: ['completed'], includeResultText: false,
   domainId: hostedSummaryDomain.localId, taskId: hostedSummaryTask.localId, taskVersion: hostedSummaryTask.version,
 } as const satisfies FeatureFinalizationDeclaration;
 
@@ -154,5 +160,5 @@ export const hostedSummaryHistoryDefinition = defineFeatureOperation({
 export const hostedSummaryHistoryTool = {
   localId: hostedSummaryHistoryDefinition.localId, access: 'read', operationId: hostedSummaryHistoryDefinition.localId,
   title: 'Search or expand thread summaries',
-  description: 'Find saved summaries from this thread’s current opt-in with {query, limit?}. Search covers recent publications. If partial is true, more history may exist. Use {runId, revision?, maxChars?} to expand a saved summary’s current cited excerpts in conversation order. This read never starts generation.',
+  description: 'Find saved summaries from this thread’s current opt-in with {query, limit?}. Search covers recent publications. A partial result can also indicate unverified history. Use {runId, revision?, maxChars?} to expand a saved summary’s current cited excerpts in conversation order. This read never starts generation.',
 } as const satisfies FeatureToolDeclaration;

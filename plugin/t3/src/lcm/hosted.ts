@@ -241,6 +241,7 @@ export const hostedSummary = {
   declaration: hostedSummaryDomain,
   state: HostedSummaryState,
   initialState: initialHostedSummaryState,
+  migrations: [{ ...hostedSummaryDomain.migrations[0], migrate: state => Result.succeed(state) }],
   events: [],
   tasks: [summarizeCompletedRun],
   commands: [implementFeatureDomainCommand(configureHostedSummary, ({ command, snapshot, logicalTime }) => {
@@ -338,10 +339,11 @@ export const loadHostedPublication = Effect.fn('TraceDecay.loadHostedPublication
       !sameGenerationConsent(modelSelection, value.modelSelection) || !validCitations(value, value.sources) ||
       publicationRevision(value) !== value.revision) return null;
   const validInterval = intervalKey(scope, value.checkout, value.sources, optInKey(domain)) === value.interval;
-  // V3 rows did not bind opt-in in storage. Only a pointer from this domain can admit one.
-  const legacy = domain.optInRevision === undefined && pointer !== undefined &&
-    intervalKey(scope, value.checkout, value.sources) === value.interval;
-  return validInterval || legacy ? value : null;
+  if (domain.optInRevision !== undefined) return validInterval ? value : null;
+  // An unbound interval can also match a withdrawn opt-in. Require a live pointer even
+  // when a later writer included enabledSince in the digest.
+  return pointer !== undefined &&
+    (validInterval || intervalKey(scope, value.checkout, value.sources) === value.interval) ? value : null;
 });
 
 export const validateHostedPublication = Effect.fn('TraceDecay.validateHostedPublication')(function* (

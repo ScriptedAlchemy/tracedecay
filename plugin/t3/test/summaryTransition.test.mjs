@@ -37,7 +37,10 @@ function fixture() {
   let snapshotReads = 0;
   let onSecondSnapshot;
   let handoff = {};
-  const snapshot = () => ({ pluginId: 'tracedecay', domainId: 'summary', scope, stateVersion: 1, revision: domainRevision, state, relations: [] });
+  const snapshot = () => ({
+    pluginId: 'tracedecay', domainId: 'summary', scope, stateVersion: hostedSummaryDomain.stateVersion,
+    revision: domainRevision, state, relations: [],
+  });
   const workspace = () => ({
     scope, revision: 'revision-1', watermark: 1, projectTitle: 'Project', threadTitle: 'Thread',
     workspaceRoot: '/fixture', cwd: '/fixture', worktreePath: null, branch: null,

@@ -70,7 +70,10 @@ function fixture(t, generate) {
   let archived = false;
   let capabilities = 0;
   let calls = 0;
-  const snapshot = () => ({ pluginId, domainId: hostedSummaryDomain.localId, scope, stateVersion: 1, revision: domainRevision, state, relations: [] });
+  const snapshot = () => ({
+    pluginId, domainId: hostedSummaryDomain.localId, scope, stateVersion: hostedSummaryDomain.stateVersion,
+    revision: domainRevision, state, relations: [],
+  });
   const workspace = () => ({
     scope, projectTitle: 'Project', threadTitle: 'Thread', revision: evidenceRevision, watermark: 1,
     workspaceRoot: '/fixture', cwd: '/fixture', worktreePath: null, branch: null,

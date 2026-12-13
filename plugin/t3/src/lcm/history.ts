@@ -57,7 +57,7 @@ export const hostedSummaryHistory = implementFeatureOperation(hostedSummaryHisto
 
     const terms = input.query.toLowerCase().split(/\s+/u);
     const limit = input.limit ?? maxHistoryMatches;
-    let partial = previousPublications.length === maxHistoryPrevious || (optInRevision === undefined && pointers.length > 0);
+    let partial = previousPublications.length === maxHistoryPrevious || optInRevision === undefined;
     const summaries = [];
     let remainingBytes = PLUGIN_OPERATION_MAX_BYTES - wireBytes({ state: 'matches', summaries: [], partial: false });
     let revalidations = 0;

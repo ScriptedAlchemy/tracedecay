@@ -27,7 +27,7 @@ export async function drainGeneration(generators) {
 
 // Only the connected driver's answer is synthetic. The real registry-facing port,
 // installation gate, temporary directory and dispatch fences stay in the test.
-export async function providerLayer(selection, generate, otherModels = []) {
+export async function providerLayer(stores, selection, generate, otherModels = []) {
   const { load, require } = serverImports();
   const { TextGenerators } = await load('textGeneration/TextGenerators');
   const { ProviderInstanceRegistry } = await load('provider/ProviderInstanceRegistry');
@@ -57,9 +57,5 @@ export async function providerLayer(selection, generate, otherModels = []) {
         getInstance: id => Effect.succeed(id === instanceId ? instance : undefined),
       }),
     ).pipe(Layer.provideMerge(platform.layer)))),
-  );
-}
-
-export async function providerWorker(selection, generate) {
-  return drainGeneration(await providerLayer(selection, generate));
+  ).pipe(Layer.provideMerge(stores));
 }

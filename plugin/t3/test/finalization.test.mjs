@@ -70,7 +70,7 @@ for (const mode of ['generator', 'concurrent', 'provider']) {
         return { statements: [{ text: 'Persist the decision.', sourceKeys: sources.map(row => row.key) }] };
     });
     const longest = { ...modelSelection, model: 'm'.repeat(256) };
-    const providers = provider ? await providerLayer(modelSelection, generate, [
+    const providers = provider ? await providerLayer(host.infrastructure, modelSelection, generate, [
       'm'.repeat(257), longest.model,
     ]) : undefined;
     const services = providers && host.Domain.layer.pipe(Layer.provideMerge(host.selected), Layer.provideMerge(providers));

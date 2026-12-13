@@ -8,6 +8,7 @@ import { FeatureGeneration, FeatureGenerationError } from '@t3tools/plugin-api/f
 import { FeatureProjectStorage, FeatureProjectStorageError, FeatureProjectStorageWriter } from '@t3tools/plugin-api/feature-project-storage';
 import { FeatureInvocation } from '@t3tools/plugin-api/feature-server';
 import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
+import * as Clock from 'effect/Clock';
 import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
@@ -51,6 +52,7 @@ function fixture() {
   const calls = [];
   const read = (collectionId, key) => Effect.sync(() => {
     if (collectionId === 'decision-review-receipts') {
+      live.onReceiptRead?.();
       const value = receipts.get(key);
       return { revision: receiptRevision, record: value ? { key, schemaVersion: 1, value } : null };
     }
@@ -131,6 +133,7 @@ function fixture() {
             if (original.revision !== revision || expectedRevision !== receiptRevision)
               return yield* new FeatureProjectStorageError({ reason: 'conflict' });
             for (const { key, value } of changes) receipts.set(key, value);
+            live.onReceiptCommit?.();
             return { revision: ++receiptRevision, replayed: false };
           }),
         }),
@@ -323,6 +326,25 @@ test('unsupported, malformed and abandoned generations settle without retries', 
     yield* host.run(expired);
     assert.deepEqual(host.calls, []);
   })));
+
+for (const boundary of ['onReceiptRead', 'onReceiptCommit']) {
+  test('a review expiring during ' + boundary + ' cannot dispatch or leave uncertainty', () =>
+    Effect.runPromise(Effect.gen(function* () {
+      const host = fixture();
+      const { jobs: [job] } = yield* host.request();
+      let offset = 0;
+      const original = yield* Clock.Clock;
+      const clock = Object.create(original, {
+        currentTimeMillis: { value: Effect.map(original.currentTimeMillis, now => now + offset) },
+        currentTimeMillisUnsafe: { value: () => original.currentTimeMillisUnsafe() + offset },
+      });
+      host.live[boundary] = () => { offset = 61_000; };
+      yield* host.run(job).pipe(Effect.provideService(Clock.Clock, clock));
+      assert.equal(offset, 61_000);
+      assert.deepEqual(host.calls, []);
+      assert.deepEqual(yield* host.read(), { state: 'unavailable' });
+    })));
+}
 
 test('a result is withheld when a verdict changes during a subsequent read', () =>
   Effect.runPromise(Effect.gen(function* () {

@@ -98,7 +98,7 @@ test('the emitted review sends one selected note through T3 and honors replay, w
     const providerCalls = [];
     const started = Deferred.makeUnsafe();
     const interrupted = Deferred.makeUnsafe();
-    const providers = await providerLayer(modelSelection, input => Effect.gen(function* () {
+    const providers = await providerLayer(host.infrastructure, modelSelection, input => Effect.gen(function* () {
       providerCalls.push(input);
       if (providerCalls.length === 2) {
         yield* Deferred.succeed(started, undefined);
