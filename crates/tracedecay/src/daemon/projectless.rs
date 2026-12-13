@@ -1,7 +1,6 @@
 //! Projectless client handling: tool calls served without a mounted project
 //! (user-scoped LCM, message search, dashboard, doctor, version).
 
-use rmcp::model::ProtocolVersion;
 use serde_json::json;
 
 use tracedecay_daemon_identity::authority;
@@ -148,12 +147,9 @@ async fn projectless_response(
     let id = request.id.clone()?;
     match request.method.as_str() {
         "initialize" => {
-            let protocol_version = McpDispatchRequest::raw(request)
-                .requested_protocol_version()
-                .map_or(
-                    ProtocolVersion::LATEST_WITH_INITIALIZE,
-                    negotiate_protocol_version,
-                );
+            let protocol_version = negotiate_protocol_version(
+                McpDispatchRequest::raw(request).requested_protocol_version(),
+            );
             let mut response = match tracedecay_project::version::build_version() {
                 Ok(version) => JsonRpcResponse::success(
                     id,

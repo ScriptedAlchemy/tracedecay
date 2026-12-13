@@ -51,12 +51,8 @@ pub fn initialize_result(
     instructions: &str,
     requested_protocol: Option<&str>,
 ) -> Value {
-    let protocol = requested_protocol.map_or(
-        ProtocolVersion::LATEST_WITH_INITIALIZE,
-        negotiate_protocol_version,
-    );
     json!({
-        "protocolVersion": protocol,
+        "protocolVersion": negotiate_protocol_version(requested_protocol),
         "capabilities": {
             "tools": {
                 "listChanged": true
@@ -118,10 +114,10 @@ fn strip_windows_drive_slash(path: String) -> String {
 /// The version `initialize` agrees to: the client's request when it is a
 /// known revision that still has an `initialize` handshake, else the newest
 /// such revision (`2026-07-28` replaced the handshake with per-request context).
-pub fn negotiate_protocol_version(requested: &str) -> ProtocolVersion {
+pub fn negotiate_protocol_version(requested: Option<&str>) -> ProtocolVersion {
     ProtocolVersion::known_up_to(&ProtocolVersion::LATEST_WITH_INITIALIZE)
         .iter()
-        .find(|known| known.as_str() == requested)
+        .find(|known| Some(known.as_str()) == requested)
         .cloned()
         .unwrap_or(ProtocolVersion::LATEST_WITH_INITIALIZE)
 }
