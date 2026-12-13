@@ -283,7 +283,7 @@ describe('CommandPalette keyboard operation', () => {
     const { findByRole, getByTestId } = renderPalette();
     await findByRole('listbox');
 
-    // Explorer occurs earlier in CHANNELS and mentions each term in its
+    // Explorer occurs earlier in WORKSPACES and mentions each term in its
     // hint. Enter must still navigate to the exact named workspace.
     await user.keyboard(query);
     await waitFor(() => expect(activeOptionLabel()).toBe(label));

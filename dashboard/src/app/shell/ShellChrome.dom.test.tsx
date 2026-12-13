@@ -22,7 +22,7 @@ import {
 import type { ProjectRegistryResult } from '../../data/query/projectRegistry.ts';
 import { useScope } from '../../data/scope/store.ts';
 import { fixtureEnvelope } from '../../test/fixtureEnvelope.ts';
-import { CHANNELS } from '../channels.ts';
+import { WORKSPACES } from '../workspaceCatalog.ts';
 import { NavRail } from './NavRail.tsx';
 import { ScopeBar } from './ScopeBar.tsx';
 import { registryAuthorityReading } from './StatusStrip.tsx';
@@ -99,7 +99,7 @@ describe('the navigation rail', () => {
     const nav = screen.getByRole('navigation', { name: 'Workspaces' });
     const links = Array.from(nav.querySelectorAll('a'));
     expect(links.map((link) => link.getAttribute('aria-label'))).toEqual(
-      CHANNELS.map((channel) => channel.label),
+      WORKSPACES.map((workspace) => workspace.label),
     );
     // Settings is channel 12 and sits at 12; it is not pinned to the foot.
     expect(links[11]?.getAttribute('aria-label')).toBe('Settings');
