@@ -2939,31 +2939,21 @@ fn live_root_set() -> BTreeSet<PathBuf> {
     [PathBuf::from(LIVE_ROOT)].into_iter().collect()
 }
 
-fn fixture_liveness_proof_for_roots(roots: &BTreeSet<PathBuf>) -> ScopeRootLivenessProofV1 {
+fn fixture_liveness_proof(
+    live_scope_hashes: BTreeSet<String>,
+) -> Result<ScopeRootLivenessProofV1, CodeGenerationRetentionErrorV1> {
     ScopeRootLivenessProofV1::new(
-        roots
-            .iter()
-            .map(|root| code_index_scope_hash(root))
-            .collect(),
+        live_scope_hashes,
         ScopeRootAuthorityReceiptV1 {
             revision: "git-r1".to_owned(),
             terminal_count: 1,
             digest: format!("sha256:{}", "2".repeat(64)),
         },
     )
-    .expect("valid fixture liveness proof")
 }
 
 fn fixture_scope_liveness_proof(live_scope_hash: String) -> ScopeRootLivenessProofV1 {
-    ScopeRootLivenessProofV1::new(
-        [live_scope_hash].into_iter().collect(),
-        ScopeRootAuthorityReceiptV1 {
-            revision: "git-r1".to_owned(),
-            terminal_count: 1,
-            digest: format!("sha256:{}", "2".repeat(64)),
-        },
-    )
-    .expect("valid fixture liveness proof")
+    fixture_liveness_proof(BTreeSet::from([live_scope_hash])).expect("valid fixture liveness proof")
 }
 
 fn plan_with_live_roots(
@@ -2974,7 +2964,12 @@ fn plan_with_live_roots(
 ) -> Result<ScopeRootRetentionPlanV1, CodeGenerationRetentionErrorV1> {
     plan_scope_root_retention_with_liveness_proof(
         store,
-        fixture_liveness_proof_for_roots(live_roots),
+        fixture_liveness_proof(
+            live_roots
+                .iter()
+                .map(|root| code_index_scope_hash(root))
+                .collect(),
+        )?,
         age_secs,
         now,
     )
