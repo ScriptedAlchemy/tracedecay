@@ -18,6 +18,7 @@ use tracedecay_contracts::retrieval::{
 use tracedecay_tool_catalog::ApplicationSurfaceOperation;
 
 use super::daemon::admin_cli_result;
+use crate::application_cli::config_error;
 
 /// True when the profile registry has zero registered projects, i.e. the user
 /// has not run `tracedecay init` anywhere yet. An unreadable registry is not
@@ -148,24 +149,17 @@ fn annotate_reset_required_init_error(
     if error.reset_required_context().is_none() {
         return error;
     }
-    let project_path = project_path.to_string_lossy();
-    let reset_command = shell_words::join([
+    let reset_command = tracedecay_mcp::reset_required_command("project store", Some(project_path));
+    let init_command = shell_words::join([
         "tracedecay",
-        "storage",
-        "reset-project-store",
-        "--project-root",
-        project_path.as_ref(),
-        "--yes",
+        "init",
+        project_path.to_string_lossy().as_ref(),
     ]);
-    let init_command = shell_words::join(["tracedecay", "init", project_path.as_ref()]);
-    tracedecay_domain::errors::TraceDecayError::Config {
-        message: format!(
-            "{error}\n\nthis store cannot be opened until it is reset; run:\n  \
-             {reset_command}\n\
-             then re-run `{init_command}`, sessions re-ingest from the \
-             preserved transcripts"
-        ),
-    }
+    config_error(format!(
+        "{error}\n\nthis store cannot be opened until it is reset; run:\n  \
+         {reset_command}\n\
+         then re-run `{init_command}`, sessions re-ingest from the preserved transcripts"
+    ))
 }
 
 async fn handle_init_with_daemon_availability(
@@ -3529,13 +3523,14 @@ mod init_bootstrap_tests {
     fn reset_remedy_commands_survive_paths_with_spaces_and_apostrophes() {
         let error = annotate_reset_required_init_error(
             tracedecay_domain::errors::TraceDecayError::reset_required(
-                "project-fixture",
+                "project store",
                 "incompatible persisted shape",
             ),
             Path::new("/repo/it's an example"),
         );
 
         let text = error.to_string();
+        assert!(text.contains("project store persisted shape requires reset"));
         assert!(text.contains("this store cannot be opened until it is reset"));
         let reset_command = text
             .split_once("run:\n  ")

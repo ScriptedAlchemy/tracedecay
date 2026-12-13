@@ -23,6 +23,7 @@ use tracedecay_contracts::retained_surfaces::{
 use tracedecay_domain::TemporalModeV1;
 use tracedecay_domain::errors::{Result, TraceDecayError};
 
+use crate::application_cli::config_error;
 use crate::cli::{
     SessionRefreshBeginArgs, SessionRefreshOperationArgs, SessionRefreshSelectors,
     SessionsRefreshAction,
@@ -227,12 +228,12 @@ where
     T: SessionRefreshDaemonTransport + ?Sized,
 {
     if selectors.source > selectors.target {
-        return Err(refresh_config_error(
+        return Err(config_error(
             "--source must not exceed --target for a session refresh",
         ));
     }
     tracedecay_sessions::runtime::ProviderScope::parse_optional(Some(&selectors.provider))
-        .map_err(|message| TraceDecayError::Config { message })?;
+        .map_err(config_error)?;
     let handle = validated_refresh_handle(operation, handle)?;
 
     let scope = resolve_session_refresh_scope(transport, selectors).await?;
@@ -255,11 +256,11 @@ fn validated_refresh_handle(
     let handle = handle.map(str::trim);
     match (operation, handle) {
         (SessionRefreshOperation::Begin, None) => Ok(None),
-        (SessionRefreshOperation::Begin, Some(_)) => Err(refresh_config_error(
+        (SessionRefreshOperation::Begin, Some(_)) => Err(config_error(
             "sessions refresh begin does not accept a handle",
         )),
         (SessionRefreshOperation::Status | SessionRefreshOperation::Cancel, None | Some("")) => {
-            Err(refresh_config_error(
+            Err(config_error(
                 "sessions refresh status/cancel requires the handle returned by begin",
             ))
         }
@@ -303,12 +304,12 @@ where
             "format": "json",
         }),
         (None, None) => {
-            return Err(refresh_config_error(
+            return Err(config_error(
                 "sessions refresh requires --project-id, --project-path, or --profile; it never falls back to the current directory",
             ));
         }
         (Some(_), Some(_)) => {
-            return Err(refresh_config_error(
+            return Err(config_error(
                 "sessions refresh accepts only one project selector",
             ));
         }
@@ -317,7 +318,7 @@ where
         .call(None, PROJECT_CONTEXT_TOOL, context_arguments)
         .await?;
     if context.get("status").and_then(Value::as_str) != Some("ok") {
-        return Err(refresh_config_error(
+        return Err(config_error(
             "registered project context was not found for the refresh selector",
         ));
     }
@@ -388,9 +389,7 @@ fn emit_session_refresh_outcome(
         println!("{}", session_refresh_human_outcome(view));
     }
     if view.is_failure() {
-        return Err(TraceDecayError::Config {
-            message: format!("session refresh {}", view.label()),
-        });
+        return Err(config_error(format!("session refresh {}", view.label())));
     }
     Ok(())
 }
@@ -442,16 +441,8 @@ fn session_refresh_human_outcome(view: &SessionRefreshOutcomeView) -> String {
     output
 }
 
-fn refresh_config_error(message: &str) -> TraceDecayError {
-    TraceDecayError::Config {
-        message: message.to_owned(),
-    }
-}
-
 fn refresh_response_error(detail: &str) -> TraceDecayError {
-    TraceDecayError::Config {
-        message: format!("daemon sessions refresh response {detail}"),
-    }
+    config_error(format!("daemon sessions refresh response {detail}"))
 }
 
 type SessionRefreshDaemonFuture<'a> = Pin<Box<dyn Future<Output = Result<Value>> + Send + 'a>>;

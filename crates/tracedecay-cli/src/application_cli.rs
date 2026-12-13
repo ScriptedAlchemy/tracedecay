@@ -1,4 +1,4 @@
-//! Shared CLI error construction for catalogued application commands.
+//! Shared CLI error construction for command-line argument and response errors.
 
 use tracedecay_domain::errors::TraceDecayError;
 

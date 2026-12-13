@@ -14,6 +14,7 @@ use tracedecay_lsp::{
     DEFAULT_LSP_REQUEST_DEADLINE_MS,
 };
 
+use crate::application_cli::config_error;
 use crate::cli::LspAction;
 
 static LSP_BRIDGE_CONTROL_SEQUENCE: ProcessLocalRequestSequence =
@@ -33,9 +34,7 @@ pub(crate) async fn handle_lsp_action(
         }
         LspAction::Bridge { stdio, project } => {
             if !stdio {
-                return Err(tracedecay_domain::errors::TraceDecayError::Config {
-                    message: "lsp bridge requires --stdio".to_owned(),
-                });
+                return Err(config_error("lsp bridge requires --stdio"));
             }
             tracing::Instrument::instrument(
                 run_stdio_bridge(profile, project.map(PathBuf::from)),
@@ -70,7 +69,7 @@ async fn run_stdio_bridge(
                 .as_ref()
                 .map(|binding| binding.project_root.clone())
         })
-        .ok_or_else(|| bridge_config_error("LSP initialize did not identify a workspace root"))?;
+        .ok_or_else(|| config_error("LSP initialize did not identify a workspace root"))?;
     let handshake = crate::commands::client_handshake(profile, Some(&project_root))?;
     let invocation = tracedecay::daemon::invocation_client_for_current(profile, handshake)?;
     let (deadline, cancellation) = lsp_request_control().map_err(lsp_invocation_error)?;
@@ -149,7 +148,7 @@ async fn pump_stdio_bridge(
                 };
                 let frame = frame.map_err(|error| bridge_error("decode", error))?;
                 pending_client_frame = Some(String::from_utf8(frame).map_err(|_| {
-                    bridge_config_error("LSP bridge received a non-UTF-8 JSON-RPC payload")
+                    config_error("LSP bridge received a non-UTF-8 JSON-RPC payload")
                 })?);
             }
             () = tokio::time::sleep(std::time::Duration::from_millis(25),
@@ -175,7 +174,7 @@ fn finish_stdio_bridge(
     match (bridge_result, detach_result) {
         (Ok(()), Ok(())) => Ok(()),
         (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
-        (Err(bridge_error), Err(detach_error)) => Err(bridge_config_error(format!(
+        (Err(bridge_error), Err(detach_error)) => Err(config_error(format!(
             "LSP bridge failed: {bridge_error}; explicit detach failed: {detach_error}"
         ))),
     }
@@ -195,29 +194,27 @@ async fn read_initialize_binding(
         .recv()
         .await
         .ok_or_else(|| {
-            bridge_config_error(
-                "lsp bridge without --project requires initialize as its first frame",
-            )
+            config_error("lsp bridge without --project requires initialize as its first frame")
         })?
         .map_err(|error| bridge_error("decode", error))?;
     let frame = String::from_utf8(frame)
-        .map_err(|_| bridge_config_error("LSP bridge received a non-UTF-8 JSON-RPC payload"))?;
+        .map_err(|_| config_error("LSP bridge received a non-UTF-8 JSON-RPC payload"))?;
     initialize_binding(&frame)
 }
 
 fn initialize_binding(frame: &str) -> tracedecay_domain::errors::Result<InitializeBinding> {
     let mut request: Value = serde_json::from_str(frame).map_err(|_| {
-        bridge_config_error("lsp bridge without --project requires a valid initialize request")
+        config_error("lsp bridge without --project requires a valid initialize request")
     })?;
     if request.get("method").and_then(Value::as_str) != Some("initialize") {
-        return Err(bridge_config_error(
+        return Err(config_error(
             "lsp bridge without --project requires initialize as its first frame",
         ));
     }
     let params = request
         .get_mut("params")
         .and_then(Value::as_object_mut)
-        .ok_or_else(|| bridge_config_error("LSP initialize params are required"))?;
+        .ok_or_else(|| config_error("LSP initialize params are required"))?;
     let folder_uris = match params.get("workspaceFolders") {
         Some(Value::Array(folders)) => folders
             .iter()
@@ -227,19 +224,19 @@ fn initialize_binding(frame: &str) -> tracedecay_domain::errors::Result<Initiali
                     .and_then(Value::as_str)
                     .filter(|uri| !uri.is_empty())
                     .map(str::to_owned)
-                    .ok_or_else(|| bridge_config_error("LSP workspace folder URI is required"))
+                    .ok_or_else(|| config_error("LSP workspace folder URI is required"))
             })
             .collect::<Result<Vec<_>, _>>()?,
         Some(Value::Null) | None => Vec::new(),
         Some(_) => {
-            return Err(bridge_config_error("LSP workspaceFolders must be an array"));
+            return Err(config_error("LSP workspaceFolders must be an array"));
         }
     };
     let root_uri = match params.get("rootUri") {
         Some(Value::String(uri)) if !uri.is_empty() => Some(uri.clone()),
         Some(Value::Null) | None => None,
         Some(_) => {
-            return Err(bridge_config_error(
+            return Err(config_error(
                 "LSP initialize rootUri must be a non-empty string",
             ));
         }
@@ -254,7 +251,7 @@ fn initialize_binding(frame: &str) -> tracedecay_domain::errors::Result<Initiali
         .collect::<Result<Vec<_>, _>>()?;
     folder_paths.sort();
     if folder_paths.windows(2).any(|roots| roots[0] == roots[1]) {
-        return Err(bridge_config_error(
+        return Err(config_error(
             "LSP workspace folders contain a duplicate canonical root",
         ));
     }
@@ -262,15 +259,15 @@ fn initialize_binding(frame: &str) -> tracedecay_domain::errors::Result<Initiali
         && !folder_paths.is_empty()
         && !folder_paths.contains(root)
     {
-        return Err(bridge_config_error(
+        return Err(config_error(
             "LSP initialize rootUri is not an admitted workspace folder",
         ));
     }
     let project_root = root_path
         .or_else(|| folder_paths.first().cloned())
-        .ok_or_else(|| bridge_config_error("LSP initialize requires a workspace root"))?;
+        .ok_or_else(|| config_error("LSP initialize requires a workspace root"))?;
     let canonical_root_uri = url::Url::from_file_path(&project_root)
-        .map_err(|()| bridge_config_error("canonical LSP workspace root is not a file path"))?
+        .map_err(|()| config_error("canonical LSP workspace root is not a file path"))?
         .to_string();
 
     if root_uri.is_some() {
@@ -283,9 +280,7 @@ fn initialize_binding(frame: &str) -> tracedecay_domain::errors::Result<Initiali
         .iter()
         .map(|path| {
             url::Url::from_file_path(path)
-                .map_err(|()| {
-                    bridge_config_error("canonical LSP workspace root is not a file path")
-                })
+                .map_err(|()| config_error("canonical LSP workspace root is not a file path"))
                 .map(|uri| uri.to_string())
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -325,21 +320,19 @@ fn initialize_binding(frame: &str) -> tracedecay_domain::errors::Result<Initiali
 
 fn canonical_file_uri_path(uri: &str) -> tracedecay_domain::errors::Result<PathBuf> {
     let uri = url::Url::parse(uri)
-        .map_err(|_| bridge_config_error("LSP workspace root must be a valid file URI"))?;
+        .map_err(|_| config_error("LSP workspace root must be a valid file URI"))?;
     if uri.scheme() != "file" || uri.query().is_some() || uri.fragment().is_some() {
-        return Err(bridge_config_error(
-            "LSP workspace root must be a local file URI",
-        ));
+        return Err(config_error("LSP workspace root must be a local file URI"));
     }
     let path = uri
         .to_file_path()
-        .map_err(|()| bridge_config_error("LSP workspace root must be a local file URI"))?;
+        .map_err(|()| config_error("LSP workspace root must be a local file URI"))?;
     canonicalize_workspace_root(&path)
 }
 
 fn canonicalize_workspace_root(path: &Path) -> tracedecay_domain::errors::Result<PathBuf> {
     let canonical = path.canonicalize().map_err(|error| {
-        bridge_config_error(format!(
+        config_error(format!(
             "LSP workspace root '{}' cannot be resolved: {error}",
             path.display()
         ))
@@ -351,7 +344,7 @@ fn canonicalize_workspace_root(path: &Path) -> tracedecay_domain::errors::Result
     canonical
         .is_dir()
         .then(|| tracedecay_runtime_core::path_safety::canonical_root_identity(&canonical))
-        .ok_or_else(|| bridge_config_error("LSP workspace root must be a directory"))
+        .ok_or_else(|| config_error("LSP workspace root must be a directory"))
 }
 
 async fn flush_daemon_frame(
@@ -446,22 +439,14 @@ fn lsp_invocation_error(error: InvocationError) -> tracedecay_domain::errors::Tr
             None => format!("LSP gateway request failed: {:?}", problem.kind()),
         },
     };
-    tracedecay_domain::errors::TraceDecayError::Config { message }
+    config_error(message)
 }
 
 fn bridge_error(
     phase: &str,
     error: impl std::fmt::Debug,
 ) -> tracedecay_domain::errors::TraceDecayError {
-    tracedecay_domain::errors::TraceDecayError::Config {
-        message: format!("LSP bridge {phase} failure: {error:?}"),
-    }
-}
-
-fn bridge_config_error(message: impl Into<String>) -> tracedecay_domain::errors::TraceDecayError {
-    tracedecay_domain::errors::TraceDecayError::Config {
-        message: message.into(),
-    }
+    config_error(format!("LSP bridge {phase} failure: {error:?}"))
 }
 
 /// Where `lsp servers` resolved analyzer availability.
@@ -644,15 +629,13 @@ mod tests {
     use serde_json::{Value, json};
     use tracedecay_runtime_core::path_safety::canonical_root_identity;
 
-    use super::{bridge_config_error, finish_stdio_bridge, initialize_binding};
+    use super::{config_error, finish_stdio_bridge, initialize_binding};
 
     #[test]
     fn bridge_completion_propagates_explicit_detach_failure() {
-        let error = finish_stdio_bridge(
-            Ok(()),
-            Err(bridge_config_error("bounded detach was unavailable")),
-        )
-        .expect_err("detach failure must fail normal bridge completion");
+        let error =
+            finish_stdio_bridge(Ok(()), Err(config_error("bounded detach was unavailable")))
+                .expect_err("detach failure must fail normal bridge completion");
 
         assert!(error.to_string().contains("bounded detach was unavailable"));
     }
@@ -660,8 +643,8 @@ mod tests {
     #[test]
     fn bridge_failure_preserves_explicit_detach_failure() {
         let error = finish_stdio_bridge(
-            Err(bridge_config_error("stdout closed")),
-            Err(bridge_config_error("bounded detach timed out")),
+            Err(config_error("stdout closed")),
+            Err(config_error("bounded detach timed out")),
         )
         .expect_err("both failures must remain visible");
         let message = error.to_string();
