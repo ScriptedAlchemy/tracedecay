@@ -793,36 +793,6 @@ pub struct DaemonLspProviderFactory<F, S, D, C, X> {
     upstream_capabilities: UpstreamCapabilities,
 }
 
-impl
-    DaemonLspProviderFactory<
-        Arc<dyn FeedbackCyclePort + Send + Sync>,
-        Arc<dyn SemanticProviderPort + Send + Sync>,
-        Arc<dyn DiagnosticSnapshotPort + Send + Sync>,
-        Arc<dyn AnalyzerCancellationPort + Send + Sync>,
-        Arc<dyn ContextProjectionPort + Send + Sync>,
-    >
-{
-    pub fn from_shared(
-        feedback: Arc<dyn FeedbackCyclePort + Send + Sync>,
-        semantics: Arc<dyn SemanticProviderPort + Send + Sync>,
-        diagnostics: Arc<dyn DiagnosticSnapshotPort + Send + Sync>,
-        cancellation: Arc<dyn AnalyzerCancellationPort + Send + Sync>,
-        context: Arc<dyn ContextProjectionPort + Send + Sync>,
-        gateway_capabilities: GatewayCapabilities,
-        upstream_capabilities: UpstreamCapabilities,
-    ) -> Self {
-        Self::new(
-            feedback,
-            semantics,
-            diagnostics,
-            cancellation,
-            context,
-            gateway_capabilities,
-            upstream_capabilities,
-        )
-    }
-}
-
 impl<F, S, D, C, X> DaemonLspProviderFactory<F, S, D, C, X>
 where
     F: FeedbackCyclePort,

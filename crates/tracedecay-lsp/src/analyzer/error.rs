@@ -35,5 +35,3 @@ impl From<serde_json::Error> for AnalyzerRuntimeError {
 }
 
 pub type AnalyzerResult<T> = Result<T, AnalyzerRuntimeError>;
-
-pub type AnalyzerCancellation = tokio_util::sync::CancellationToken;

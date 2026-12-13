@@ -139,14 +139,12 @@ pub fn is_http_application_operation_exposed(
     )
 }
 
-/// Relative Axum route for a canonical application operation.
-pub fn http_application_route_path(operation: ApplicationSurfaceOperation) -> String {
-    tracedecay_contracts::application_http_route_path(operation)
-}
-
 /// Public route mounted beneath the per-project application prefix.
 pub fn http_application_full_route_path(operation: ApplicationSurfaceOperation) -> String {
-    format!("/application{}", http_application_route_path(operation))
+    format!(
+        "/application{}",
+        tracedecay_contracts::application_http_route_path(operation)
+    )
 }
 
 /// Generated route documentation derived from the same catalog snapshot and

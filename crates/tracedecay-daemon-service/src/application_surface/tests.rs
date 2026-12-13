@@ -6,6 +6,7 @@ use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 use tracedecay_api::is_http_application_operation_exposed;
+use tracedecay_contracts::feedback::FeedbackHandleRequestV1;
 use tracedecay_contracts::{
     ApplicationContractError, ApplicationEnvelope, ApplicationOutcome, ApplicationProblem,
     ApplicationProblemEnvelope, ApplicationResponse, CancellationContext, CancellationSignal,
@@ -53,8 +54,8 @@ use tracedecay_contracts::feedback::observations::{
 use tracedecay_contracts::retrieval::PrimitiveRequest;
 use tracedecay_daemon_protocol::RequestedOutputFormat;
 use tracedecay_daemon_protocol::{
-    ApplicationSurfaceAdapterError, ApplicationSurfaceRequest, FeedbackSurfaceRequest,
-    adapt_application_tool_request, parse_application_surface_request,
+    ApplicationSurfaceAdapterError, ApplicationSurfaceRequest, adapt_application_tool_request,
+    parse_application_surface_request,
 };
 
 fn operation_context(project_id: &ProjectId) -> RequestContext {
@@ -207,7 +208,7 @@ fn dispatch_controls_retain_the_callers_deadline_and_live_cancellation_identity(
         ApplicationSurfaceOperation::FeedbackList,
         RequestId::new("request.application-surface").expect("request"),
         ApplicationSurfaceRequest::Feedback(
-            FeedbackSurfaceRequest::new("feedback-handle.fixture".to_owned()).expect("handle"),
+            FeedbackHandleRequestV1::new("feedback-handle.fixture".to_owned()).expect("handle"),
         ),
         PageRequest::first(7).expect("page"),
         Some(deadline.clone()),
@@ -842,7 +843,7 @@ async fn execution_rejects_a_direct_operation_binding_bypass() {
         ApplicationSurfaceOperation::FeedbackList,
         RequestId::new("request.binding-bypass").expect("request"),
         ApplicationSurfaceRequest::Feedback(
-            FeedbackSurfaceRequest::new("feedback-handle.fixture".to_owned()).expect("handle"),
+            FeedbackHandleRequestV1::new("feedback-handle.fixture".to_owned()).expect("handle"),
         ),
         RequestedOutputFormat::Json,
     )

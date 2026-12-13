@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 use tracedecay_runtime_core::logging::log_daemon_event;
 use tracedecay_runtime_core::native_runtime;
@@ -10,9 +11,7 @@ use super::super::client::{
     LspRefreshTimeouts, LspSemanticRequest as AnalyzerSemanticRequest, LspSemanticRequestError,
     StdioLspClientStartup, decode_semantic_request,
 };
-use super::super::error::{
-    AnalyzerCancellation as CancellationToken, AnalyzerRuntimeError as TraceDecayError,
-};
+use super::super::error::AnalyzerRuntimeError as TraceDecayError;
 use super::super::launch::AnalyzerLaunch;
 use super::shared_client::{AnalyzerClientUse, SharedAnalyzerClient};
 use crate::{
