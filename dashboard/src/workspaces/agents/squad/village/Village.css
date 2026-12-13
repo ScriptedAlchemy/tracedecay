@@ -437,12 +437,10 @@
 .td-town-modes,
 .td-town-seek {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   min-width: 0;
-}
-.td-town-modes {
-  flex-wrap: wrap;
 }
 .td-town-modes span {
   flex: 1 1 10em;
@@ -465,8 +463,27 @@
 }
 .td-town-seek input {
   min-width: 0;
-  flex: 1;
+  flex: 1 1 5rem;
   accent-color: #ffc979;
+}
+.td-town-seek label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.td-town-seek select {
+  min-height: 38px;
+  padding: 0 6px;
+  border: 1px solid #a6b28e;
+  border-radius: 9px;
+  background: #33473b;
+  color: inherit;
+  font: inherit;
+}
+.td-town-seek select:focus-visible,
+.td-town-seek input:focus-visible {
+  outline: 3px solid #ffb136;
+  outline-offset: 3px;
 }
 .td-town-playback ul {
   margin: 0;

@@ -14,7 +14,8 @@ import { ball, batch, dispose, group, v } from './models.ts';
 import { working, neighborhoods, type Resident } from './residents.ts';
 import { buildHome } from './architecture.ts';
 import { homeFor } from './history.ts';
-import { occupations, recordedPose, walkCycle } from './activity.ts';
+import { occupations, outcomesAt, setback, walkCycle } from './activity.ts';
+import { replayMotion } from './replayMotion.ts';
 import type { Moment } from './playback.ts';
 import { yard } from './workshops.ts';
 
@@ -102,7 +103,8 @@ export function mountWorld(
   let work = false;
   let animateUntil = 0;
   let replayMoment: Moment | undefined;
-  let replayStart = 0;
+  let replayOutcomes: ReadonlyMap<string, ReturnType<typeof outcomesAt>> = new Map();
+  const residentsInReplay = replayMotion();
   let replayReduced = false;
 
   const pins = new Map<number, T.Vector3>();
@@ -179,6 +181,7 @@ export function mountWorld(
       const { row, house, home, tasks } = c;
       const id = row.actor.id;
       const current = detailed.get(id);
+      const outcomes = replayOutcomes.get(id) ?? {};
       const key = JSON.stringify([
         house.x,
         house.z,
@@ -189,6 +192,7 @@ export function mountWorld(
         home.stage,
         [...home.paths].slice(0, 4),
         row.recorded ?? tasks[0],
+        ...(row.recorded ? [outcomes] : []),
       ]);
       if (current?.key === key) continue;
       if (current) dispose(current.building);
@@ -196,12 +200,21 @@ export function mountWorld(
       const model = buildHome(building, home.style, home.seed, home.stage, false);
       weather(model, wearOf(row), 'home');
       model.rotation.y = c.angle;
-      yard(building, home.seed, tasks[0]!, [...home.paths], -Math.sign(c.angle), row.recorded);
+      yard(
+        building,
+        home.seed,
+        tasks[0]!,
+        [...home.paths],
+        -Math.sign(c.angle),
+        row.recorded,
+        outcomes,
+      );
       if (affected.has(id)) distress(building, Math.sign(c.angle) * 1.86, 2.67, 1.71, 1.19);
       batch(building);
       const rig = current?.rig ?? creature(home.seed % 4, home.seed);
       crowd.add(rig.root);
-      detailed.set(id, { key, building, rig, location: c.at.clone() });
+      const location = replayMoment && current ? current.location : c.at.clone();
+      detailed.set(id, { key, building, rig, location });
       renderer.shadowMap.needsUpdate = true;
     }
     work = visible.some((c) => working(c.row) || c.row.recorded?.length);
@@ -275,15 +288,14 @@ export function mountWorld(
       const task = c.tasks[0]!;
       const inward = -Math.sign(c.angle);
       const recorded = c.row.recorded?.[0];
-      const elapsed = time - replayStart;
       let step: number;
-      if (recorded) {
-        const state = recordedPose(recorded, inward, replayReduced || (paused && elapsed === 0) ? null : elapsed);
-        location.copy(c.house);
-        location.x += state.x;
-        location.z += state.z;
+      if (replayMoment) {
+        const state = residentsInReplay.pose(c.row.actor.id, time);
+        const outcome = recorded && replayOutcomes.get(c.row.actor.id)?.[recorded];
+        location.x = state.x;
+        location.z = state.z;
         rig.root.rotation.y = state.turn;
-        rig.pose(replayReduced ? 0 : elapsed, state.busy, focused, false, false, false);
+        rig.pose(replayReduced ? 0 : time, state.busy && !setback(outcome), focused, false, false, false);
         step = state.step;
       } else {
         const state = walkCycle(task, paused || stale ? 0 : time, c.home.seed);
@@ -340,7 +352,7 @@ export function mountWorld(
   function draw(now: number) {
     frame = 0;
     if (!visible || document.hidden || closed || !w || !h) return;
-    const dt = Math.min(0.1, (now - last) / 1000);
+    const dt = T.MathUtils.clamp((now - last) / 1000, 0, 0.1);
     if (fence) {
       if (gl.clientWaitSync(fence, 0, 0) === WebGL2RenderingContext.TIMEOUT_EXPIRED) {
         schedule();
@@ -350,7 +362,9 @@ export function mountWorld(
       fence = null;
     }
     const moving = aim.distanceTo(target) + Math.abs(span - width) > 0.003;
-    if (!changed && !moving && dt < 1 / 14) {
+    const replayWalking =
+      replayMoment && !paused && !stale && [...detailed.keys()].some(residentsInReplay.walking);
+    if (!changed && !moving && !replayWalking && dt < 1 / 14) {
       schedule();
       return;
     }
@@ -359,7 +373,8 @@ export function mountWorld(
     aim.lerp(target, smooth);
     span += (width - span) * smooth;
     if (changed || moving) view();
-    const animate = (work || time < animateUntil) && !paused && !stale;
+    const animate =
+      (replayWalking || work || time < animateUntil) && !paused && !stale;
     if (animate) time += dt;
     if (animate || changed || moving) {
       pose();
@@ -430,7 +445,8 @@ export function mountWorld(
     destination: string | null,
     replay?: { moment: Moment; reducedMotion: boolean },
   ) {
-    if (replay?.moment !== replayMoment) replayStart = time;
+    const newMoment = replay?.moment !== replayMoment;
+    if (replay && paused && !freeze) last = performance.now();
     replayMoment = replay?.moment;
     replayReduced = replay?.reducedMotion ?? false;
     const initial = !scenery;
@@ -453,6 +469,22 @@ export function mountWorld(
         ...addressOf(row, centers[row.lot ?? street]!),
       })),
     );
+    if (newMoment) {
+      const records = replay?.moment.records ?? [];
+      replayOutcomes = new Map(
+        [...new Set(records.map(({ actor }) => actor))].map((actor) => [actor, outcomesAt(actor, records)]),
+      );
+      if (!replay) residentsInReplay.clear();
+    }
+    if (replay) {
+      residentsInReplay.frame(citizens.map((c) => ({
+        id: c.row.actor.id,
+        at: c.at,
+        house: c.house,
+        direction: -Math.sign(c.angle),
+        ...(c.row.recorded && { tasks: c.row.recorded }),
+      })), replayReduced || (newMoment && freeze));
+    }
     paused = freeze;
     stale = outdated;
     linksVisible = links;

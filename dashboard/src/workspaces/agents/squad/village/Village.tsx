@@ -33,6 +33,20 @@ interface VillageProps {
   discriminators: ReadonlyMap<string, string>;
 }
 type Scene = ReturnType<typeof mountWorld>;
+type Recording = Replay & { readonly speed: number };
+
+function startReplay(replay: Replay, speed: number): Recording {
+  const playing = playReplay(replay);
+  if (playing.clock.state !== 'playing' || speed === 1) return { ...playing, speed };
+  const now = performance.now();
+  return { ...playing, speed, clock: { state: 'playing', advanceAt: now + (playing.clock.advanceAt - now) / speed } };
+}
+
+function stopReplay(recording: Recording): Recording {
+  const paused = pauseReplay(recording);
+  if (paused === recording || paused.clock.state !== 'paused') return recording;
+  return { ...paused, speed: recording.speed, clock: { state: 'paused', remaining: paused.clock.remaining * recording.speed } };
+}
 
 const icons = {
   zoomIn: 'M5 12h14M12 5v14',
@@ -75,12 +89,15 @@ export function Village({
   discriminators,
 }: VillageProps) {
   const habitat = region(squadHash(scope ?? 'Bramblewick'));
+  const live = scope !== 'codex-replay';
+  const town = useRef<HTMLDivElement>(null);
   const host = useRef<HTMLCanvasElement>(null);
   const graphics = useRef<Scene | null>(null);
   const replayWasOpen = useRef(false);
   const [{ tags, far }, show] = useState<{ tags: Tag[]; far: boolean }>({ tags: [], far: false });
   const people = useMemo(() => streets.flat(), [streets]);
-  const [recording, setRecording] = useState<Replay | null>(null);
+  const [recording, setRecording] = useState<Recording | null>(null);
+  const [replayNotice, setReplayNotice] = useState<string | null>(null);
   const actors = useMemo(() => new Map(people.map(({ actor }) => [actor.id, actor])), [people]);
   const moments = useMemo(() => timeline(people), [people]);
   const replay = useMemo(
@@ -92,18 +109,23 @@ export function Village({
   const replayIndex = replay?.index;
   const replayPlaying = replay?.clock.state === 'playing';
   useEffect(() => {
-    if (recording && !replay) setRecording(null);
-  }, [recording, replay]);
-  useEffect(() => setRecording(null), [selectedId, scope]);
+    if (!recording || replay) return;
+    setRecording(null);
+    setReplayNotice(stale ? 'Replay stopped because observations are stale.' : 'Replay stopped because recorded activity changed.');
+  }, [recording, replay, stale]);
+  useEffect(() => {
+    setRecording(null);
+    setReplayNotice(null);
+  }, [selectedId, scope]);
   const sceneStreets = useMemo(
     () => (replayMoments && replayIndex !== undefined ? reconstruct(streets, replayMoments, replayIndex) : streets),
     [replayMoments, replayIndex, streets],
   );
   useEffect(() => {
     if (!replay || replay.clock.state !== 'playing') return;
-    const canvas = host.current!;
-    const doc = canvas.ownerDocument;
-    const stop = () => setRecording((current) => (current === replay ? pauseReplay(replay) : current));
+    const region = town.current!;
+    const doc = region.ownerDocument;
+    const stop = () => setRecording((current) => (current === replay ? stopReplay(replay) : current));
     const visibility = () => {
       if (doc.hidden) stop();
     };
@@ -115,14 +137,14 @@ export function Village({
             if (entry && !entry.isIntersecting) stop();
           })
         : null;
-    observer?.observe(canvas);
+    observer?.observe(region);
     const timer = setTimeout(() => {
       if (doc.hidden) return stop();
       setRecording((current) => {
         if (current !== replay) return current;
         const next = replay.index + 1;
         return next < replay.moments.length
-          ? playReplay(replayFrame(replay.moments, next))
+          ? startReplay(replayFrame(replay.moments, next), replay.speed)
           : { ...replay, clock: { state: 'finished' } };
       });
     }, Math.max(0, replay.clock.advanceAt - performance.now()));
@@ -173,7 +195,7 @@ export function Village({
       : history.length;
   const count = position === 0 && historyAt?.id ? history.length : position;
   const scrubbing = count < history.length;
-  const watch = useWatch(people, paused || stale || !!replay || scrubbing || !ready, selectedId, host);
+  const watch = useWatch(people, !live || paused || stale || !!replay || scrubbing || !ready, selectedId, host);
   const frame =
     replayMoment?.records[0]?.actor ?? watch.shot?.actor ?? chosen?.actor.id ?? null;
   const visible = useMemo(
@@ -216,11 +238,22 @@ export function Village({
       return;
     }
     const window = replay?.moments ?? moments;
-    if (!stale && ready && window[index]) setRecording(replayFrame(window, index));
+    if (!stale && ready && window[index]) {
+      setReplayNotice(null);
+      setRecording({ ...replayFrame(window, index), speed: replay?.speed ?? 1 });
+    }
   }
   function toggleReplay() {
     if (!replay || host.current?.ownerDocument.hidden) return;
-    setRecording(replayPlaying ? pauseReplay(replay) : playReplay(replay));
+    setRecording(replayPlaying ? stopReplay(replay) : startReplay(replay, replay.speed));
+  }
+  function changeReplaySpeed(speed: number) {
+    setRecording((current) => {
+      if (!current || current.speed === speed) return current;
+      return current.clock.state === 'playing'
+        ? startReplay(stopReplay(current), speed)
+        : { ...current, speed };
+    });
   }
   const unavailable = useRef(onUnavailable);
   function follow(id: string) {
@@ -272,6 +305,7 @@ export function Village({
     const media = window.matchMedia('(prefers-reduced-motion: reduce)');
     function motionChanged() {
       pause(media.matches);
+      if (media.matches) setRecording((current) => current && stopReplay(current));
     }
     media.addEventListener('change', motionChanged);
     let closed = false;
@@ -303,7 +337,7 @@ export function Village({
   }, [scope]);
   function walk(next: number, fit = false) {
     if (replay) {
-      setRecording(pauseReplay(replay));
+      setRecording(stopReplay(replay));
       graphics.current?.visit(next, fit);
       return;
     }
@@ -324,6 +358,7 @@ export function Village({
   return (
     <>
       <div
+        ref={town}
         className="td-town"
         data-ready={ready}
         data-world="true"
@@ -485,9 +520,13 @@ export function Village({
             </span>
           )}
         </div>
-        {people.length > 0 && (
+        {(people.length > 0 || replayNotice) && (
           <PlaybackBar
             replay={replay}
+            speed={replay?.speed ?? 1}
+            changeSpeed={changeReplaySpeed}
+            notice={replayNotice}
+            live={live}
             seek={seek}
             toggleReplay={toggleReplay}
             replayDisabled={stale || !ready}
@@ -501,7 +540,7 @@ export function Village({
                 watch.start();
               }
             }}
-            disabled={paused || stale || scrubbing || !ready}
+            disabled={paused || stale || scrubbing || !ready || !people.length}
             actors={actors}
             discriminators={discriminators}
             available={moments.length > 0}

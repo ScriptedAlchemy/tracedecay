@@ -2,11 +2,12 @@ import * as T from 'three';
 import { ball, beam, box, disc, group, point, v } from './models.ts';
 import { post } from './town.ts';
 import { brush } from './paint.ts';
-import { stations, type Activity, type RecordedActivity } from './activity.ts';
+import { ledgerShelf, stations, type Activity, type Outcome, type Outcomes, type RecordedActivity } from './activity.ts';
 
 const wood = '#83432f',
   brass = '#fab545',
   dark = '#4d3240';
+export const seal = { delivered: '#f6f1d8', setback: '!#d34231' } as const;
 export function yard(
   parent: T.Group,
   seed: number,
@@ -14,6 +15,7 @@ export function yard(
   files: readonly string[],
   direction: number,
   recorded?: readonly RecordedActivity[],
+  outcomes: Outcomes = {},
 ) {
   const r = brush(seed);
   const side = direction;
@@ -38,9 +40,9 @@ export function yard(
     return;
   }
   // A little bound volume stands for a distinct changed file. Additional files stay in the ledger.
-  const shelf = group(parent, side * 1.38, 0, 3.61);
+  const shelf = group(parent, side * ledgerShelf.x, 0, ledgerShelf.z);
   for (const a of [-1, 1]) box(shelf, wood, a * 0.64, 0.32, 0, 0.11, 0.64, 0.76);
-  box(shelf, '#d58346', 0, 0.68, 0, 1.64, 0.15, 0.83);
+  box(shelf, '#d58346', 0, 0.68, 0, ledgerShelf.width, 0.15, ledgerShelf.depth);
   for (const [i, path] of files.slice(0, 4).entries()) {
     const book = group(shelf, 0.54 - 0.21 * i, 0.76, 0);
     const h = 0.42 + (path.length % 5) * 0.065;
@@ -56,6 +58,7 @@ export function yard(
     const station = group(parent, side * x, 0, z);
     for (const leg of [-1, 1]) box(station, wood, leg * 0.46, 0.32, 0, 0.12, 0.64, 0.54);
     box(station, '#d58346', 0, 0.69, 0, 1.08, 0.13, 0.74);
+    outcomeMark(station, outcomes[task]);
     if (task === 'command') {
       box(station, dark, 0, 0.81, 0.14, 0.8, 0.12, 0.51);
       box(station, wood, 0, 1.16, -0.15, 0.76, 0.62, 0.13).rotation.x = -0.13;
@@ -67,7 +70,25 @@ export function yard(
   }
 }
 
+function outcomeMark(station: T.Group, outcome: Outcome | undefined) {
+  if (!outcome) return;
+  const mark = group(station, 0.38, 0.83, 0.27);
+  if (outcome === 'completed') {
+    disc(mark, seal.delivered, 0, 0, 0, 0.085, 0.03);
+    return;
+  }
+  for (const d of [-1, 1]) box(mark, seal.setback, 0, 0, 0, 0.19, 0.042, 0.03).rotation.z = d * 0.785;
+}
+
 function workshopProp(shelf: T.Group, r: ReturnType<typeof brush>, activity: Activity, direction: number) {
+  if (activity === 'command') {
+    const console_ = group(shelf, -0.5, 1.2, 0.1);
+    box(console_, dark, 0, 0, 0, 0.8, 0.5, 0.12);
+    box(console_, '#4ba99a', 0, 0.02, 0.065, 0.66, 0.36, 0.03);
+    for (let i = 0; i < 3; i++)
+      box(console_, '!#fff0b3', -0.2, 0.1 - i * 0.1, 0.085, 0.3 - i * 0.07, 0.035, 0.02);
+    return;
+  }
   if (activity === 'file_search') {
     const lens = group(shelf, -0.64, 1.39, 0.25);
     lens.rotation.z = -0.5;
@@ -94,7 +115,7 @@ function workshopProp(shelf: T.Group, r: ReturnType<typeof brush>, activity: Act
     box(shelf, '#bd4637', -0.65, 1.15, 0, 0.8, 0.59, 0.61);
     box(shelf, '#ffe0ac', -0.65, 1.15, 0.32, 0.48, 0.254, 0.025);
     ball(shelf, '#812b35', -0.65, 1.15, 0.35, 0.064);
-  } else if (activity === 'file_change' || activity === 'work' || activity === 'command') {
+  } else if (activity === 'file_change' || activity === 'work') {
     const page = group(shelf, -0.48, 1.09, 0.21);
     page.rotation.x = -0.42;
     box(page, '#fff1c2', 0, 0, 0, 0.69, 0.74, 0.07);

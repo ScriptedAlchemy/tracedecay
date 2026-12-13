@@ -1,5 +1,5 @@
 import { working, type Resident } from './residents.ts';
-import type { ToolObservation } from '../model.ts';
+import type { FileObservation, ToolObservation } from '../model.ts';
 
 export const activities = {
   file_change: 'Editing at the drafting table',
@@ -17,6 +17,8 @@ export const activities = {
 };
 export type Activity = keyof typeof activities;
 export type RecordedActivity = 'file_change' | ToolObservation['kind'];
+export type Outcome = 'completed' | 'failed' | 'stopped';
+export type Outcomes = Readonly<Partial<Record<RecordedActivity, Outcome>>>;
 
 export const stations: Record<RecordedActivity, { x: number; z: number }> = {
   file_change: { x: -1.48, z: 2.9 },
@@ -26,6 +28,8 @@ export const stations: Record<RecordedActivity, { x: number; z: number }> = {
   web_search: { x: 3.15, z: 3.02 },
   message: { x: -0.16, z: 5.26 },
 };
+
+export const ledgerShelf = { x: 1.38, z: 3.61, width: 1.64, depth: 0.83 };
 
 export function occupations(row: Resident): Activity[] {
   if (row.recorded) return row.recorded.length ? [...row.recorded] : ['unknown'];
@@ -43,21 +47,52 @@ export function occupations(row: Resident): Activity[] {
   return ['quiet'];
 }
 
-export function recordedPose(activity: RecordedActivity, direction: number, elapsed: number | null) {
+export function outcomeOf(item: { readonly status: string; readonly exitCode?: number }): Outcome | undefined {
+  if (item.status === 'cancelled' || item.status === 'interrupted') return 'stopped';
+  if (item.status === 'failed') return 'failed';
+  if (item.status !== 'completed') return undefined;
+  return item.exitCode !== undefined && item.exitCode !== 0 ? 'failed' : 'completed';
+}
+
+export function outcomesAt(
+  actor: string,
+  records: readonly {
+    readonly actor: string;
+    readonly kind: string;
+    readonly file?: FileObservation;
+    readonly tool?: ToolObservation;
+  }[],
+): Outcomes {
+  const rank: Record<Outcome, number> = { completed: 0, stopped: 1, failed: 2 };
+  const out: Partial<Record<RecordedActivity, Outcome>> = {};
+  for (const record of records) {
+    if (record.actor !== actor) continue;
+    const item = record.kind === 'file' ? record.file : record.tool;
+    if (!item || !Object.hasOwn(stations, item.kind)) continue;
+    const outcome = outcomeOf(item);
+    const kind = item.kind as RecordedActivity;
+    if (outcome && rank[outcome] >= rank[out[kind] ?? 'completed']) out[kind] = outcome;
+  }
+  return out;
+}
+
+export const setback = (outcome: Outcome | undefined) => outcome === 'failed' || outcome === 'stopped';
+
+export function stationApproach(
+  activity: RecordedActivity,
+  direction: number,
+  house: { x: number; z: number },
+) {
   const station = stations[activity];
-  const startX = -0.94;
-  const startZ = 3.7;
-  const endZ = station.z + 1.01;
-  const u = elapsed === null ? 1 : Math.min(1, elapsed / 0.85);
-  const eased = u * u * (3 - 2 * u);
-  const dx = direction * (station.x - startX);
-  const dz = endZ - startZ;
+  const frontOffset = 1.01;
+  const testBenchOffset = activity === 'test' ? direction * 1.06 : 0;
+  const gateX = -0.94;
+  // Keep the gate-relative arithmetic to preserve the recorded coordinates exactly.
+  const stationX = direction * gateX + direction * (station.x - gateX);
   return {
-    x: direction * startX + dx * eased,
-    z: startZ + dz * eased,
-    turn: u === 1 ? Math.PI : Math.atan2(dx, dz),
-    step: u === 1 ? 0 : Math.sin(u * Math.PI) * Math.sin(u * 20),
-    busy: u === 1,
+    x: house.x + stationX - testBenchOffset,
+    z: house.z + (station.z + frontOffset),
+    turn: testBenchOffset ? Math.atan2(testBenchOffset, -frontOffset) : Math.PI,
   };
 }
 

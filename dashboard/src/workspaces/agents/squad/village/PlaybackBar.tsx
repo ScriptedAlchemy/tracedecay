@@ -12,6 +12,10 @@ const toolNames: Record<ToolObservation['kind'], string> = {
 
 export function PlaybackBar({
   replay,
+  speed,
+  changeSpeed,
+  notice,
+  live,
   seek,
   toggleReplay,
   replayDisabled,
@@ -24,6 +28,10 @@ export function PlaybackBar({
   available,
 }: {
   replay: Replay | null;
+  speed: number;
+  changeSpeed: (speed: number) => void;
+  notice: string | null;
+  live: boolean;
   seek: (index: number | null) => void;
   toggleReplay: () => void;
   replayDisabled: boolean;
@@ -40,7 +48,7 @@ export function PlaybackBar({
   return (
     <div className="td-town-playback">
       <div className="td-town-modes">
-        {!replay && (
+        {live && !replay && (
           <button
             type="button"
             data-town-watch=""
@@ -54,7 +62,7 @@ export function PlaybackBar({
         )}
         {(available || replay) && (
           <button type="button" disabled={!replay && replayDisabled} onClick={() => seek(replay ? null : 0)}>
-            {replay ? 'Back to live' : 'Replay'}
+            {replay ? (live ? 'Back to live' : 'Exit replay') : 'Replay'}
           </button>
         )}
         {watching && (
@@ -66,6 +74,7 @@ export function PlaybackBar({
           </strong>
         )}
       </div>
+      {!replay && notice && <span role="status">{notice}</span>}
       {replay && moment && (
         <>
           <div className="td-town-seek">
@@ -98,6 +107,14 @@ export function PlaybackBar({
             >
               ›
             </button>
+            <label>
+              Playback speed
+              <select value={speed} onChange={(event) => changeSpeed(Number(event.currentTarget.value))}>
+                <option value={0.5}>0.5×</option>
+                <option value={1}>1×</option>
+                <option value={2}>2×</option>
+              </select>
+            </label>
           </div>
           <time dateTime={new Date(moment.time).toISOString()}>{new Date(moment.time).toLocaleString()}</time>
           <ul aria-live="polite">
@@ -123,7 +140,7 @@ export function PlaybackBar({
               </li>
             ))}
           </ul>
-          <small>Recorded activity may have gaps. The roster and Attention stay live.</small>
+          <small>Recorded activity may have gaps.{live && ' The roster and Attention stay live.'}</small>
         </>
       )}
     </div>
