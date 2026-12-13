@@ -13,6 +13,7 @@ import type {
 } from '../../contracts/generated.ts';
 import type { EnvelopeResult } from '../../data/query/envelope.ts';
 import type { StatusRegister } from '../../data/shell/statusRegisters.ts';
+import { formatMicrosUtc } from '../../ui/format.ts';
 import { displayName } from './cortex.ts';
 
 const OWNER = 'code';
@@ -40,11 +41,6 @@ export function graphRegister(
     state: envelope.domain_state,
     detail: `${envelope.payload.totals.nodes.toLocaleString()} symbols`,
   };
-}
-
-/** `HH:MM:SS` UTC of a microsecond stamp, for a strip cell with no room for a date. */
-function clockUtc(micros: number): string {
-  return new Date(Math.floor(micros / 1000)).toISOString().slice(11, 19);
 }
 
 export function indexRegister(
@@ -77,7 +73,9 @@ export function indexRegister(
   // state is what lights the swatch either way.
   const value = worktree.staleness_state ?? envelope.domain_state;
   const sealed =
-    worktree.sealed_at_micros != null ? `sealed ${clockUtc(worktree.sealed_at_micros)} UTC` : 'no sealed generation';
+    worktree.sealed_at_micros != null
+      ? `sealed ${formatMicrosUtc(worktree.sealed_at_micros).slice(11, 19)} UTC`
+      : 'no sealed generation';
   const more = rest.length > 0 ? ` · +${rest.length} more ${rest.length === 1 ? 'worktree' : 'worktrees'}` : '';
   return {
     id,

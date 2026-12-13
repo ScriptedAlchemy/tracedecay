@@ -6,12 +6,8 @@
  * "9,842" beats "9.8k" in a column; a ledger whose small end is already four
  * figures, token counts, abbreviates from 1,000 instead. */
 export function formatCount(value: number | null | undefined, thousandsAt = 10_000): string {
-  if (value == null || !Number.isFinite(value)) return '—';
-  const abs = Math.abs(value);
-  if (abs >= 1_000_000_000) return `${trim(value / 1_000_000_000)}B`;
-  if (abs >= 1_000_000) return `${trim(value / 1_000_000)}M`;
-  if (abs >= thousandsAt) return `${trim(value / 1_000)}k`;
-  return value.toLocaleString();
+  const { value: figure, unit } = splitCount(value, thousandsAt);
+  return unit === 'K' ? `${figure}k` : unit ? `${figure}${unit}` : figure;
 }
 
 function trim(value: number): string {
@@ -106,15 +102,6 @@ export function formatMicrosUtc(
   if (micros == null) return sentinels.nullAs ?? '—';
   if (micros === 0 && sentinels.zeroAs != null) return sentinels.zeroAs;
   return new Date(Math.floor(micros / 1000)).toISOString();
-}
-
-/** The same UTC instant as a ledger column: `YYYY-MM-DD HH:MM:SS`, seconds
- * kept because a workflow journal's steps are seconds apart, no `T` or `Z`
- * because the column header already says UTC. `null` in, em dash out. */
-export function formatMicrosUtcClock(micros: number | null | undefined): string {
-  if (micros == null || !Number.isFinite(micros)) return '—';
-  const iso = new Date(Math.floor(micros / 1000)).toISOString();
-  return `${iso.slice(0, 10)} ${iso.slice(11, 19)}`;
 }
 
 /** `splitBytes` for a figure whose direction is part of the reading: a store
