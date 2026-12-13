@@ -1,4 +1,3 @@
-import { useQuery } from '@tanstack/react-query';
 import type { LucideIcon } from 'lucide-react';
 import {
   Activity,
@@ -19,7 +18,7 @@ import {
   type DoctorReportEntryV1,
   type SchemaConvergenceFindingV1,
 } from '../../contracts/generated.ts';
-import { doctorFindingsQueryKey, fetchDoctorFindings } from '../../data/query/doctor.ts';
+import { useDoctorFindings } from '../../data/query/doctor.ts';
 import type { EnvelopeResult } from '../../data/query/envelope.ts';
 import { scopeWritable, scopeWriteSentence, useScope } from '../../data/scope/store.ts';
 import { EnvelopeTruth } from '../../ui/EnvelopeTruth.tsx';
@@ -33,12 +32,7 @@ import { doctorEvidencePresentation, doctorFamilyLabel } from './doctorModel.ts'
 
 /** Canonical, read-only Doctor diagnostics for the selected project scope. */
 export function DoctorInspector() {
-  const scope = useScope((state) => state.scope);
-  const findings = useQuery({
-    queryKey: doctorFindingsQueryKey(scope),
-    queryFn: () => fetchDoctorFindings(scope),
-    refetchInterval: 30_000,
-  });
+  const findings = useDoctorFindings();
 
   return (
     <section className="border-b border-edge-subtle" aria-label="Doctor diagnosis">

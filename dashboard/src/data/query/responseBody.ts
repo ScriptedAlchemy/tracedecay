@@ -3,18 +3,17 @@ import { dashboardFetch } from '../auth/credential.ts';
 /** Distinguish invalid JSON from the valid JSON value `null`. */
 export const UNDECODABLE: unique symbol = Symbol('undecodable');
 
-export type JsonResponse =
-  | { outcome: 'response'; response: Response }
-  | { outcome: 'offline' }
-  | { outcome: 'unauthorized' }
-  | { outcome: 'denied' };
-
 /** Shared request/authentication policy. Domain envelopes remain the caller's
  * authority; a non-2xx response may still carry a useful typed reading. */
 export async function fetchJsonResponse(
   url: string,
   init?: RequestInit,
-): Promise<JsonResponse> {
+): Promise<
+  | { outcome: 'response'; response: Response }
+  | { outcome: 'offline' }
+  | { outcome: 'unauthorized' }
+  | { outcome: 'denied' }
+> {
   const headers = new Headers(init?.headers);
   if (!headers.has('accept')) headers.set('accept', 'application/json');
   let response: Response;

@@ -23,6 +23,7 @@ import {
   useProjectRegistry,
   projectRegistryPayload,
 } from '../query/projectRegistry.ts';
+import { codeIndexFreshnessProjectKey, codeIndexFreshnessQueryKey } from '../query/codeIndexFreshness.ts';
 
 /**
  * Period of the render clock. The plan bounds SSE-driven work at "at most ten
@@ -116,7 +117,7 @@ export function EventsProvider({ children, url }: { children: ReactNode; url?: s
     // so the chain has to know when the provider stopped caring.
     let stopped = false;
 
-    const invalidate = (keys: ReadonlyArray<ReadonlyArray<string>>): Array<Promise<void>> =>
+    const invalidate = (keys: ReadonlyArray<readonly string[]>): Array<Promise<void>> =>
       keys.map((queryKey) =>
         queryKey.length === 0
           ? queryClient.invalidateQueries()
@@ -202,7 +203,7 @@ export function invalidationKeysForBatch(
 export function targetedInvalidationKeys(
   batch: SseBatch,
   activeProjectId: string | null = null,
-): ReadonlyArray<ReadonlyArray<string>> {
+): ReadonlyArray<readonly string[]> {
   let storage = false;
   let projects = false;
   const codeIndexProjects = new Set<string>();
@@ -215,7 +216,7 @@ export function targetedInvalidationKeys(
       if (projectId !== null) codeIndexProjects.add(projectId);
     }
   }
-  const keys: string[][] = [];
+  const keys: Array<readonly string[]> = [];
   if (storage) keys.push(['storage', 'telemetry']);
   // The registry root, taken from the module that owns every registry key, so
   // this reaches the listing and each per-project entry by prefix. Written as a
@@ -224,9 +225,9 @@ export function targetedInvalidationKeys(
   // activation is reconciled.
   if (projects) keys.push([...projectRegistryInvalidationKey]);
   for (const projectId of codeIndexProjects) {
-    keys.push(['code-index', 'freshness', `project:${projectId}`]);
+    keys.push(codeIndexFreshnessProjectKey(projectId));
     if (projectId === activeProjectId) {
-      keys.push(['code-index', 'freshness', 'all']);
+      keys.push(codeIndexFreshnessQueryKey({ kind: 'all' }));
     }
   }
   return keys;
