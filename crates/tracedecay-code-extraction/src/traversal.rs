@@ -88,11 +88,11 @@ pub(crate) struct ShadowedCallNames {
 }
 
 impl ShadowedCallNames {
-    pub(crate) fn record(&mut self, name: String) {
+    fn record(&mut self, name: String) {
         self.names.push(name);
     }
 
-    pub(crate) fn contains(&self, name: &str) -> bool {
+    fn contains(&self, name: &str) -> bool {
         self.names.iter().any(|bound| bound == name)
     }
 
@@ -148,20 +148,20 @@ mod tests {
     use crate::ts_provider;
     use crate::types::{EdgeKind, ExtractionResult, UnresolvedRef};
     use crate::{LanguageExtractor, RustExtractor, TypeScriptExtractor};
-    use tree_sitter::{Node as TsNode, Parser};
+    use tree_sitter::{Node as TsNode, Parser, Tree};
 
-    fn parse_with(language: &str, source: &str) -> TsNode<'static> {
+    fn parse_with(language: &str, source: &str) -> Tree {
         let mut parser = Parser::new();
         parser
             .set_language(&ts_provider::try_language(language).expect("grammar should load"))
             .expect("grammar should load");
         let tree = parser.parse(source, None).expect("source should parse");
-        let leaked = Box::leak(Box::new(tree));
-        leaked.root_node()
+        assert!(!tree.root_node().has_error(), "invalid {language} fixture");
+        tree
     }
 
-    fn parse_c_function(source: &str) -> TsNode<'static> {
-        parse_with("c", source)
+    fn c_function(tree: &Tree) -> TsNode<'_> {
+        tree.root_node()
             .named_child(0)
             .expect("expected a top-level item")
     }
@@ -190,9 +190,9 @@ mod tests {
 
     #[test]
     fn shared_binding_recursion_collects_rust_destructuring_and_nested_patterns() {
-        let source = "fn f((left, { right: deep }, ..rest): (u8, u8)) {}";
-        let root = parse_with("rust", source);
-        let pattern = binding_pattern(root, "tuple_pattern");
+        let source = "fn f((left, (right, deep), [_, rest @ ..]): (u8, (u8, u8), [u8; 3])) {}";
+        let tree = parse_with("rust", source);
+        let pattern = binding_pattern(tree.root_node(), "tuple_pattern");
         let mut shadows = ShadowedCallNames::default();
 
         record_binding_pattern(pattern, source.as_bytes(), &mut shadows);
@@ -205,8 +205,8 @@ mod tests {
     #[test]
     fn shared_binding_recursion_collects_typescript_destructuring_patterns() {
         let source = "function f({ left: left, right: right, nested: [deep], ...rest }: Props) {}";
-        let root = parse_with("typescript", source);
-        let pattern = binding_pattern(root, "object_pattern");
+        let tree = parse_with("typescript", source);
+        let pattern = binding_pattern(tree.root_node(), "object_pattern");
         let mut shadows = ShadowedCallNames::default();
 
         record_binding_pattern(pattern, source.as_bytes(), &mut shadows);
@@ -365,7 +365,8 @@ function nestedCall() {}
 
     #[test]
     fn finds_direct_child_by_exact_kind() {
-        let function = parse_c_function("int answer(void) { return 42; }");
+        let tree = parse_with("c", "int answer(void) { return 42; }");
+        let function = c_function(&tree);
 
         let body = find_direct_child_by_kind(function, "compound_statement")
             .expect("function_definition should contain a compound_statement child");
@@ -376,7 +377,8 @@ function nestedCall() {}
     #[test]
     fn direct_child_helper_does_not_match_nested_children() {
         let source = "int answer(void) { return 42; }";
-        let function = parse_c_function(source);
+        let tree = parse_with("c", source);
+        let function = c_function(&tree);
 
         assert!(find_direct_child_by_kind(function, "identifier").is_none());
         let nested = find_descendant_by_kind(function, "identifier")
@@ -386,7 +388,8 @@ function nestedCall() {}
 
     #[test]
     fn visits_direct_children_in_source_order() {
-        let function = parse_c_function("int answer(void) { return 42; }");
+        let tree = parse_with("c", "int answer(void) { return 42; }");
+        let function = c_function(&tree);
         let mut child_kinds = Vec::new();
 
         visit_children_while(function, |child| {
