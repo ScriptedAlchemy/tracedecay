@@ -297,22 +297,30 @@ async fn tracedecay_lcm_describe_hydrates_summary_overviews_from_canonical_autho
     const TAMPERED_SUMMARY: &str = "tampered summary private canary";
 
     let (cg, _env, _dir) = setup_empty_project().await;
-    let projection = seed_temporal_lcm_session_message(
-        &cg,
-        SESSION,
-        "summary-regression-source",
-        "source used only to activate the generation",
-        1,
-    )
-    .await;
     let db = open_active_project_session_db(&cg).await;
-    activate_test_temporal_generation(&db, SESSION, vec![projection]).await;
-    let store_id = db
-        .lcm_load_raw_message_for_test("cursor", "summary-regression-source")
-        .await
-        .expect("source raw message")
-        .store_id;
-    let summary_draft = |text: &str| LcmSummaryNodeDraft {
+    let mut projections = Vec::new();
+    let mut stores = Vec::new();
+    for ordinal in 1..=3 {
+        let id = format!("summary-source-{ordinal}");
+        projections.push(
+            seed_temporal_lcm_session_message(
+                &cg,
+                SESSION,
+                &id,
+                format!("source {ordinal}"),
+                ordinal,
+            )
+            .await,
+        );
+        stores.push(
+            db.lcm_load_raw_message_for_test("cursor", &id)
+                .await
+                .expect("source raw message")
+                .store_id,
+        );
+    }
+    activate_test_temporal_generation(&db, SESSION, projections).await;
+    let summary_draft = |text: &str, store_id| LcmSummaryNodeDraft {
         provider: "cursor".to_string(),
         conversation_id: "summary-regression-conversation".to_string(),
         session_id: SESSION.to_string(),
@@ -327,20 +335,23 @@ async fn tracedecay_lcm_describe_hydrates_summary_overviews_from_canonical_autho
         metadata_json: None,
     };
     let valid = db
-        .lcm_insert_summary_node_for_test(HostAdmissionScope::Project, summary_draft(VALID_SUMMARY))
+        .lcm_insert_summary_node_for_test(
+            HostAdmissionScope::Project,
+            summary_draft(VALID_SUMMARY, stores[0]),
+        )
         .await
         .expect("valid summary");
     let denied = db
         .lcm_insert_summary_node_for_test(
             HostAdmissionScope::Project,
-            summary_draft(DENIED_SUMMARY),
+            summary_draft(DENIED_SUMMARY, stores[1]),
         )
         .await
         .expect("denied summary");
     let tampered = db
         .lcm_insert_summary_node_for_test(
             HostAdmissionScope::Project,
-            summary_draft(TAMPERED_SUMMARY),
+            summary_draft(TAMPERED_SUMMARY, stores[2]),
         )
         .await
         .expect("tampered summary");
