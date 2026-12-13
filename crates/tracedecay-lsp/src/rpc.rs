@@ -375,13 +375,25 @@ pub(crate) fn workspace_symbols_value(symbols: Vec<WorkspaceSymbol>) -> Value {
 /// The `CallHierarchyItem` wire shape, shared by the response assembler and
 /// the broker request encoder so both directions cannot drift.
 pub(crate) fn call_item_value(item: &CallHierarchyItem) -> Value {
-    json!({
-        "name": item.name,
-        "kind": item.kind,
-        "uri": item.uri,
-        "range": range_value(item.range),
-        "selectionRange": range_value(item.selection_range),
-    })
+    with_opaque_data(
+        json!({
+            "name": item.name,
+            "kind": item.kind,
+            "uri": item.uri,
+            "range": range_value(item.range),
+            "selectionRange": range_value(item.selection_range),
+        }),
+        item.data.as_ref(),
+    )
+}
+
+/// Adds the provider's opaque hierarchy-item `data` to the wire shape. Absent
+/// stays absent: the field is never fabricated as `null`.
+fn with_opaque_data(mut item: Value, data: Option<&Value>) -> Value {
+    if let Some(data) = data {
+        item["data"] = data.clone();
+    }
+    item
 }
 
 pub(crate) fn incoming_calls_value(calls: Vec<IncomingCall>) -> Value {
@@ -429,13 +441,16 @@ pub(crate) fn signature_help_value(help: Option<SignatureHelp>) -> Value {
 /// The `TypeHierarchyItem` wire shape, shared by the response assembler and
 /// the broker request encoder so both directions cannot drift.
 pub(crate) fn type_item_value(item: &TypeHierarchyItem) -> Value {
-    json!({
-        "name": item.name,
-        "kind": item.kind,
-        "uri": item.uri,
-        "range": range_value(item.range),
-        "selectionRange": range_value(item.selection_range),
-    })
+    with_opaque_data(
+        json!({
+            "name": item.name,
+            "kind": item.kind,
+            "uri": item.uri,
+            "range": range_value(item.range),
+            "selectionRange": range_value(item.selection_range),
+        }),
+        item.data.as_ref(),
+    )
 }
 
 /// The LSP `Range` wire shape. Every position-bearing response renders ranges
@@ -680,6 +695,7 @@ pub(crate) fn parse_call_item(value: &Value) -> Result<CallHierarchyItem, RpcFai
                 .get("selectionRange")
                 .ok_or_else(|| RpcFailure::invalid_params("selectionRange is required"))?,
         )?,
+        data: object.get("data").cloned(),
     })
 }
 
@@ -701,6 +717,7 @@ pub(crate) fn parse_type_item(value: &Value) -> Result<TypeHierarchyItem, RpcFai
                 .get("selectionRange")
                 .ok_or_else(|| RpcFailure::invalid_params("selectionRange is required"))?,
         )?,
+        data: object.get("data").cloned(),
     })
 }
 
@@ -1015,6 +1032,7 @@ mod tests {
                 "start": { "line": 4, "character": 3 },
                 "end": { "line": 4, "character": 9 },
             },
+            "data": { "resolve": [7, { "cursor": null }], "token": "opaque" },
         });
         let type_wire = json!({
             "name": "Caller",
@@ -1028,6 +1046,7 @@ mod tests {
                 "start": { "line": 4, "character": 5 },
                 "end": { "line": 4, "character": 11 },
             },
+            "data": ["opaque", { "cursor": null }],
         });
 
         let call = parse_call_item(&call_wire).unwrap();
@@ -1065,5 +1084,11 @@ mod tests {
             }])),
             json!([{ "to": call_wire, "fromRanges": [call_wire["range"]] }])
         );
+
+        let mut bare_wire = call_wire.clone();
+        bare_wire.as_object_mut().unwrap().remove("data");
+        let bare = parse_call_item(&bare_wire).unwrap();
+        assert_eq!(bare.data, None);
+        assert_eq!(call_item_value(&bare), bare_wire, "absent data is not null");
     }
 }
