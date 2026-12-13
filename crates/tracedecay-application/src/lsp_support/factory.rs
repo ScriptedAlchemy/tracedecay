@@ -123,7 +123,7 @@ impl DaemonLspSessionFactory {
         upstream_capabilities: UpstreamCapabilities,
     ) -> DaemonLspProviderBundle {
         let gateway_capabilities = self.current_gateway_capabilities();
-        DaemonLspProviderBundle::from_shared(
+        DaemonLspProviderBundle::new(
             self.feedback.clone() as Arc<dyn FeedbackCyclePort + Send + Sync>,
             self.semantics.clone(),
             self.diagnostic_port(),
@@ -272,7 +272,7 @@ impl DaemonLspSessionFactory {
                 upstream_capabilities = Some(factory_upstream_capabilities);
             }
         }
-        let bundle = DaemonLspProviderBundle::from_shared(
+        let bundle = DaemonLspProviderBundle::new(
             Arc::new(FederatedFeedback { roots: feedback }),
             Arc::new(FederatedSemantics { roots: semantics }),
             Arc::new(FederatedDiagnostics { roots: diagnostics }),
