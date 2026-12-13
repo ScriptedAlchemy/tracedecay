@@ -17,8 +17,8 @@ use tracedecay_domain::{
     CanonicalObservationIdV1, CodeGenerationId, ConfigurationRevisionId, DurableObservationV1,
     FactLineageEventV1, FactOwnerV1, FileOccurrenceId, GenerationDiagnosticV1, NativeAlias,
     ObservationScopeV1, ObservationSourceCursorV1, ObservationSourceIdentityV1,
-    ProjectionGenerationId, RepositoryId, RetrievalAnchorId, RetrievalAnchorRecord,
-    SourceBindingIdentityV1, SourceBindingOwnerV1, SourceNativeObjectIdV1, UtcMicros,
+    ProjectionGenerationId, RetrievalAnchorId, RetrievalAnchorRecord, SourceBindingIdentityV1,
+    SourceBindingOwnerV1, SourceNativeObjectIdV1, UtcMicros,
 };
 
 use crate::{
