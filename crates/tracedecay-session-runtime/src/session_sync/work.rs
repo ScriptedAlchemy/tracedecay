@@ -398,16 +398,6 @@ impl DaemonSessionSyncService {
     }
 }
 
-fn import_transcript_stats(
-    imported: tracedecay_sessions::TranscriptIngestStats,
-) -> SessionSyncStatsV1 {
-    SessionSyncStatsV1 {
-        sessions_imported: imported.sessions_upserted,
-        messages_imported: imported.messages_upserted,
-        ..SessionSyncStatsV1::default()
-    }
-}
-
 impl SessionSyncProjectContext {
     pub(super) async fn source_frontiers_for(
         &self,
@@ -505,8 +495,7 @@ impl SessionSyncProjectContext {
             Ok(observation) => observation,
             Err(interruption) => return SessionSyncWorkResult::Interrupted(interruption),
         };
-        let stats = import_transcript_stats(tracedecay_sessions::TranscriptIngestStats::default());
-        let coverage = observation.coverage.clone();
+        let coverage = observation.coverage;
         let persisted: Pin<
             Box<
                 dyn Future<
@@ -520,35 +509,29 @@ impl SessionSyncProjectContext {
             self,
             &project_sessions,
             journal_key,
-            stats.clone(),
+            SessionSyncStatsV1::default(),
             coverage.clone(),
         ));
-        let pass = async {
-            let source_frontiers = tracing::Instrument::instrument(
-                persisted,
-                tracing::trace_span!("daemon.session_sync.combined_frontier_persist"),
-            )
-            .await;
-            (stats, coverage, source_frontiers)
-        };
+        let pass = tracing::Instrument::instrument(
+            persisted,
+            tracing::trace_span!("daemon.session_sync.combined_frontier_persist"),
+        );
         tokio::pin!(pass);
-        let (outcomes, interrupted) = tokio::select! {
+        let (source_frontiers, interrupted) = tokio::select! {
             biased;
             outcomes = &mut pass => (outcomes, None),
             interruption = service.wait_for_interruption(request) => {
                 (pass.await, Some(interruption))
             }
         };
-        let (stats, coverage, source_frontiers) = outcomes;
         let mut failure_codes = observation.failure_codes;
         if source_frontiers.is_err() {
             failure_codes.push("session_sync_frontier_persist_failed".to_owned());
         }
-        let committed = stats != SessionSyncStatsV1::default();
         SessionSyncWorkResult::Finished {
             interruption: interrupted,
-            committed,
-            stats,
+            committed: false,
+            stats: SessionSyncStatsV1::default(),
             coverage,
             source_frontiers: source_frontiers.unwrap_or_default(),
             failure_codes,
