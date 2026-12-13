@@ -118,6 +118,7 @@ test('converts source and target, facts, forgotten proofs and the ordered summar
     priorRows: { facts: 2, history: 2, commands: 2, deliveries: 1, views: 1, summaries: 2 },
     omittedRows: { mutationAndOtherCommands: 1, searchReceipts: 1, deliveries: 1, views: 1 },
     factMetadataRows: 2, historyActorDetails: 2, summaryMetadataRows: 2,
+    summaryIdentities: { current: 0, legacy: 0, opaque: 2 }, summaryAliases: [], divergentReferences: [],
   });
 });
 
@@ -206,7 +207,7 @@ test('bounds both the UTF-8 historical input and the serialized clean result', a
   const sample = JSON.stringify(raw);
   assert.equal((await convert(raw, {}, sample.padEnd(maxForkExportBytes))).review.counts.facts, 2);
   await assert.rejects(convert(raw, {}, sample.padEnd(maxForkExportBytes + 1)), { reason: 'oversized' });
-  raw.facts[1].content = 'keep'.repeat(17_000);
+  raw.facts[1].content = raw.history[0].content = 'keep'.repeat(17_000);
   await assert.rejects(convert(raw), { reason: 'oversized' });
 });
 

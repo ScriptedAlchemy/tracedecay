@@ -174,6 +174,11 @@ function fixture() {
       items.push({ ...item, id: id + '/reasoning', ordinal: 3, type: 'reasoning', text: 'private reasoning' });
     },
     redact: id => { runs.get(id).message[1].text = '[redacted]'; runs.get(id)['turn-item'][1].text = '[redacted]'; },
+    removePublication: id => {
+      const [key] = [...records].find(([, { value }]) => value.status === 'published' && value.runId === id);
+      records.delete(key);
+      storageRevision++;
+    },
     raceAtFinalRead: change => { onSecondSnapshot = change; },
     dropOptInBinding: () => {
       const { optInRevision: _unbound, ...legacy } = state;
@@ -240,6 +245,7 @@ test('holes, stale sources, mismatches, races and budget limits never propose a 
     'uncovered tool or reasoning item': app => app.addToolItem('run-3'),
     'host revision differs': () => ({ revision: 'revision-0' }),
     'summary exceeds the host budget': () => ({ maxSummaryBytes: 400 }),
+    'a publication was deleted during the read': app => app.raceAtFinalRead(() => app.removePublication('run-2')),
     'opt-in changed during the read': app => app.raceAtFinalRead(() => app.configure(false)),
     're-enabled opt-in': app => { app.configure(false); app.configure(true); },
     'unbound legacy opt-in': app => app.dropOptInBinding(),

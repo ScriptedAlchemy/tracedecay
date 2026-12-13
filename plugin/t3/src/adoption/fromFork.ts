@@ -98,7 +98,7 @@ const DeliveryBudget = Schema.Struct({ capacity: Schema.Finite, occupancy: Schem
 
 export class ForkAdoptionError extends Schema.TaggedError<ForkAdoptionError>()('ForkAdoptionError', {
   reason: Schema.Literals(['invalid-export', 'invalid-binding', 'oversized', 'snapshot-changed',
-    'scope-mismatch', 'incomplete', 'stale', 'unscrubbed']),
+    'scope-mismatch', 'incomplete', 'stale', 'unscrubbed', 'competing-revision']),
   path: Text,
 }) {}
 const invalid = (path: string, reason: ForkAdoptionError['reason'] = 'invalid-export') =>
@@ -188,6 +188,8 @@ const cleanMessage = ({ kind: _kind, ...ref }: typeof Message.Type, projectId: s
 const verifyHistory = Effect.fn('TraceDecay.verifyForkHistory')(function* (snapshot: typeof Snapshot.Type,
   facts: ReadonlyMap<string, typeof FactRow.Type>) {
   const last = new Map<string, number>();
+  // The prior host writes a fact's content and sources at most once per revision.
+  const written = new Map<string, { revision: number; content: string; sources: string }>();
   const history: Array<ForkReconciliation['history'][number]> = [];
   let sequence = 0;
   for (const [i, row] of snapshot.history.entries()) {
@@ -210,6 +212,11 @@ const verifyHistory = Effect.fn('TraceDecay.verifyForkHistory')(function* (snaps
       (row.reason !== null && reviewed.some(id => facts.get(id)?.status === 'forgotten')))
       return yield* invalid(path, 'unscrubbed');
     if (hasConflictingReferences(sources.filter(source => source.kind === 'message'))) return yield* invalid(path);
+    if (row.content !== null) {
+      if ((row.content_digest !== null && row.content_digest !== sha256(row.content)) ||
+        written.get(row.fact_id)?.revision === row.revision) return yield* invalid(path, 'competing-revision');
+      written.set(row.fact_id, { revision: row.revision, content: row.content, sources: JSON.stringify(sources) });
+    }
     history.push({
       sequence: row.sequence, factId: row.fact_id, revision: row.revision, event: row.event, actorKind: actor.kind,
       contentDigest: row.content_digest, content: row.content, createdAt: row.created_at,
@@ -221,6 +228,14 @@ const verifyHistory = Effect.fn('TraceDecay.verifyForkHistory')(function* (snaps
   }
   if ([...facts.values()].some(fact => last.get(fact.id) !== fact.revision))
     return yield* invalid('history', 'incomplete');
+  // A saved fact's current content and sources are those of its latest written revision.
+  for (const [i, fact] of snapshot.facts.entries()) {
+    if (fact.status !== 'saved') continue;
+    const latest = written.get(fact.id);
+    const sources = yield* readJson(FactSources, fact.sources_json, 'facts[' + i + '].sources_json');
+    if (latest?.content !== fact.content || latest.sources !== JSON.stringify(sources))
+      return yield* invalid('facts[' + i + ']', 'competing-revision');
+  }
   return history;
 });
 
@@ -228,10 +243,17 @@ const inspectReceipts = Effect.fn('TraceDecay.inspectForkReceipts')(function* (s
   facts: ReadonlyMap<string, typeof FactRow.Type>) {
   const commandIds = new Set(snapshot.commands.map(row => row.command_id));
   let searchReceipts = 0;
+  // The installed reader accepts only the reviewed v1 record. Reconcile command IDs offline.
+  const mutations: Array<{ commandId: string; factId: string; requestDigest: string }> = [];
   for (const [i, row] of snapshot.commands.entries()) {
     const path = 'commands[' + i + ']';
     if (row.fact_id !== null && !facts.has(row.fact_id)) return yield* invalid(path, 'incomplete');
-    if (row.search_json === null) continue;
+    if (row.search_json === null) {
+      if (row.fact_id === null || row.created_at !== null || !/^[a-f0-9]{64}$/.test(row.request_digest))
+        return yield* invalid(path);
+      mutations.push({ commandId: row.command_id, factId: row.fact_id, requestDigest: row.request_digest });
+      continue;
+    }
     if (row.fact_id !== null) return yield* invalid(path);
     const search = yield* readJson(SearchReceipt, row.search_json, path + '.search_json');
     if (!commandIds.has(search.rootRequestId)) return yield* invalid(path, 'incomplete');
@@ -260,7 +282,7 @@ const inspectReceipts = Effect.fn('TraceDecay.inspectForkReceipts')(function* (s
     }
   }
   if (snapshot.views.some(row => !facts.has(row.fact_id))) return yield* invalid('views', 'incomplete');
-  return searchReceipts;
+  return { searchReceipts, mutations };
 });
 
 const convertSummaries = Effect.fn('TraceDecay.convertForkSummaries')(function* (rows: typeof Snapshot.Type.summaries,
@@ -281,6 +303,24 @@ const convertSummaries = Effect.fn('TraceDecay.convertForkSummaries')(function* 
     const [first, ...rest] = payload.statements;
     entries.set(payload.id, { row, sources: payload.sources, children, scrubbed: payload.scrubbed ?? false,
       citations: [first.citations, ...rest.map(statement => statement.citations)] });
+  }
+
+  // The prior host names a summary by digesting its thread and sources. Older
+  // message-only rows use the unversioned form. Both are kept verbatim; one
+  // summary may not carry an identity derived from different sources.
+  const identities = { current: 0, legacy: 0, opaque: 0 };
+  const aliases: Array<readonly [string, string]> = [];
+  for (const entry of entries.values()) {
+    const { summary_id: id, thread_id: threadId } = entry.row;
+    const derived = summaryIdentities(threadId, entry.sources);
+    identities[id === derived.current ? 'current' : id === derived.legacy ? 'legacy' : 'opaque']++;
+    for (const claimed of [derived.current, derived.legacy]) {
+      const other = claimed === null || claimed === id ? undefined : entries.get(claimed);
+      if (claimed === null || !other) continue;
+      if (other.row.thread_id !== threadId || JSON.stringify(other.sources) !== JSON.stringify(entry.sources))
+        return yield* invalid('summaries', 'competing-revision');
+      aliases.push(id < claimed ? [id, claimed] : [claimed, id]);
+    }
   }
 
   // Publish children before their parents while keeping each source array in its original order.
@@ -315,8 +355,45 @@ const convertSummaries = Effect.fn('TraceDecay.convertForkSummaries')(function* 
     }
   }
   if (pending.length !== entries.size) return yield* invalid('summaries');
-  return kept;
+  const unique = [...new Map(aliases.map(pair => [keyOf(pair), pair])).values()].sort((a, b) =>
+    keyOf(a) < keyOf(b) ? -1 : 1);
+  return { kept, identities, aliases: unique };
 });
+
+function summaryIdentities(threadId: string, sources: typeof SummaryPayload.Type.sources) {
+  const current = 'summary:' + sha256(['v2', threadId, ...sources.map(source => source.kind === 'summary'
+    ? source.summaryId : adoptionCitationKey(source) + ':' + source.digest)].join('\n'));
+  const legacy = sources.every(source => source.kind === 'message' && source.range === undefined)
+    ? 'summary:' + sha256([threadId, ...sources.map(source => source.kind === 'message'
+      ? source.messageId + ':' + source.digest : '')].join('\n'))
+    : null;
+  return { current, legacy };
+}
+
+// A message or tool item cited with different digests across facts, history
+// and summaries can verify for at most one digest against the target record.
+function divergentReferences(facts: readonly CleanFact[], history: ForkReconciliation['history'],
+  summaries: readonly CleanSummary[]) {
+  const digests = new Map<string, Set<string>>();
+  const add = (kind: string, id: string, threadId: string, digest: string) => {
+    const key = keyOf([kind, threadId, id]);
+    const seen = digests.get(key);
+    if (seen) seen.add(digest);
+    else digests.set(key, new Set([digest]));
+  };
+  for (const fact of facts) if (fact.status === 'saved')
+    for (const ref of fact.sources) add('message', ref.messageId, ref.threadId, ref.digest);
+  for (const row of history) for (const ref of row.sources)
+    if ('messageId' in ref) add('message', ref.messageId, ref.threadId, ref.digest);
+  for (const summary of summaries) for (const ref of summary.sources) {
+    if (ref.kind === 'message') add('message', ref.messageId, ref.threadId, ref.digest);
+    else if (ref.kind === 'turn_item') add('turn_item', ref.itemId, ref.threadId, ref.digest);
+  }
+  return [...digests].filter(([, seen]) => seen.size > 1).map(([key, seen]) => {
+    const [kind = '', threadId = '', id = ''] = JSON.parse(key) as string[];
+    return { kind, threadId, id, digests: seen.size };
+  }).sort((a, b) => keyOf([a.kind, a.threadId, a.id]) < keyOf([b.kind, b.threadId, b.id]) ? -1 : 1);
+}
 
 const makeExport = (source: typeof Owner.Type, target: typeof Owner.Type, revision: number,
   payload: AdoptionExport['payload']) => JSON.stringify({ format: 'tracedecay-project-adoption-v1',
@@ -373,18 +450,19 @@ export const convertForkAdoption = Effect.fn('TraceDecay.convertForkAdoption')(f
       sources: messageSources.map(ref => cleanMessage(ref, source.projectId)) });
   }
   const history = yield* verifyHistory(snapshot, indexed);
-  const searchReceipts = yield* inspectReceipts(snapshot, indexed);
-  const summaries = yield* convertSummaries(snapshot.summaries, source.projectId);
+  const { searchReceipts, mutations } = yield* inspectReceipts(snapshot, indexed);
+  const { kept: summaries, identities, aliases } = yield* convertSummaries(snapshot.summaries, source.projectId);
   const json = makeExport(source, target, revision, { type: 'snapshot',
     counts: { facts: facts.length, summaries: summaries.length }, facts, summaries,
     fork: { sourceSha256: expectedHash, counts, facts: factMetadata, history } });
   const review = yield* reviewAdoption(json);
-  return { json, review, loss: {
+  return { json, review, mutationReceipts: mutations, loss: {
     sourceSha256: expectedHash,
     priorRows: counts,
-    omittedRows: { mutationAndOtherCommands: counts.commands - searchReceipts,
-      searchReceipts, deliveries: counts.deliveries, views: counts.views },
+    omittedRows: { mutationAndOtherCommands: mutations.length, searchReceipts, deliveries: counts.deliveries, views: counts.views },
     factMetadataRows: counts.facts, historyActorDetails: history.length, summaryMetadataRows: summaries.length,
+    summaryIdentities: identities, summaryAliases: aliases,
+    divergentReferences: divergentReferences(facts, history, summaries),
   } };
 });
 

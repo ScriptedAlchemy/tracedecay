@@ -10,6 +10,7 @@ import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import { codeAnalysis, validateCitation } from './citation.ts';
+import { decisionReviewDomain } from './curation/assistDefinition.ts';
 import {
   boatChecks, CodeAnalysis, Decision, DecisionHistory, decisionDomain, decisions, inspect, readImpact, remember, retract,
 } from './impact.ts';
@@ -49,6 +50,8 @@ export const knowledge: FeatureDomainImplementation = {
     intents: [
       { type: 'receipt.erase', collectionId: decisions.localId, revision: command.revision,
         retainResultFor: replayableAcknowledgements },
+      { type: 'derived-state.erase', domainId: decisionReviewDomain.localId,
+        collectionId: decisions.localId, revision: command.revision },
       { type: 'context-source.erase', sourceId: 'decisions/' + command.revision },
     ],
     projectWrites: [{
@@ -114,17 +117,22 @@ const readChecks = Effect.fn('TraceDecay.readChecks')(function* (
       : part === 'checks' ? checksValue?.observedAt ?? null : activityValue?.activityObservedAt ?? null,
   } as const));
   const headSha = detail?.headSha ?? null;
+  const checksCommit = checksValue?.revisions?.targetSha ?? null;
+  const compare = (left: string | null, right: string | null) =>
+    !left || !right ? 'unknown' as const : left === right ? 'same' as const : 'different' as const;
+  const checksMatchHead = compare(checksCommit, headSha);
   return {
     state: 'observed', linkKey: first.linkKey, revision: first.revision,
     pullRequestState, headSha, headRef: detail?.headBranch ?? null, baseRef: detail?.baseBranch ?? null,
     observedAt: checksValue?.observedAt ?? null, detailObservedAt: detail?.observedAt ?? null, parts,
     comparedToLocalCommit: !localCommit || !headSha ? 'unknown' : localCommit === headSha ? 'same' : 'different',
-    checksTargetCommit: 'unknown',
+    checksCommit, checksBase: checksValue?.revisions?.baseSha ?? null,
+    checksTargetCommit: compare(localCommit, checksCommit), checksMatchHead,
     counts: [...counts].map(([status, count]) => ({ status, count })),
     attention: attention.slice(0, 8),
     approvals: checksValue?.workflowApprovalsRequired ?? detail?.workflowApprovalsRequired ?? null,
     activity,
-    incomplete: attention.length > 8 ||
+    incomplete: attention.length > 8 || checksMatchHead === 'different' ||
       (checksValue?.checks.some(check => check.placeholder) ?? false) ||
       parts.some(part => part.state === 'unavailable') ||
       activity?.commentsTruncated === true || activity?.reviewThreadsTruncated === true ||

@@ -122,15 +122,71 @@ const AdoptionExport = Schema.Union([
 ]);
 export type AdoptionExport = typeof AdoptionExport.Type;
 export type AdoptionProject = typeof Project.Type;
-export const AdoptionRecord = Schema.Struct({ digest: Digest, export: AdoptionExport });
+
+// An identity pair names a source identifier and the destination identifier
+// that ordinary readers will present. Only preserved identities are supported.
+const IdentityPair = Schema.Struct({ source: Id, target: Id });
+const AdoptionHandoff = Schema.Struct({
+  format: Schema.Literal('tracedecay-adoption-handoff-v1'),
+  target: Project,
+  adoption: Schema.Struct({ digest: Digest, revision: Revision }),
+  mapping: Schema.Struct({
+    projects: Schema.Array(IdentityPair).check(Schema.isMaxLength(1024)),
+    threads: Schema.Array(IdentityPair).check(Schema.isMaxLength(1024)),
+  }),
+});
+export type AdoptionHandoff = typeof AdoptionHandoff.Type;
+export const AdoptionRecord = Schema.Struct({
+  digest: Digest,
+  export: AdoptionExport,
+  handoff: Schema.optionalKey(Schema.Struct({ digest: Digest, handoff: AdoptionHandoff })),
+});
 export type AdoptionRecord = typeof AdoptionRecord.Type;
 
 export class AdoptionError extends Schema.TaggedError<AdoptionError>()('AdoptionError', {
   reason: Schema.Literals([
     'unauthorized', 'scope-mismatch', 'invalid-export', 'oversized', 'review-changed',
-    'conflict', 'stale-retraction', 'retracted', 'occupied',
+    'conflict', 'stale-retraction', 'retracted', 'occupied', 'stale-handoff', 'unsupported-mapping',
+    'missing-destination', 'stale-destination', 'unadmitted-destination',
   ]),
 }) {}
+
+type SnapshotPayload = typeof Snapshot.Type;
+
+/** Every project and thread identifier the snapshot cites, in sorted order. */
+export function adoptionIdentities(projectId: string, snapshot: SnapshotPayload) {
+  const threads = new Set<string>();
+  for (const fact of snapshot.facts) if (fact.status === 'saved') for (const source of fact.sources) threads.add(source.threadId);
+  for (const summary of snapshot.summaries) {
+    threads.add(summary.threadId);
+    for (const source of summary.sources) if (source.kind !== 'summary') threads.add(source.threadId);
+  }
+  for (const row of snapshot.fork?.history ?? [])
+    for (const source of row.sources) if ('threadId' in source) threads.add(source.threadId);
+  return { projects: [projectId], threads: [...threads].sort() };
+}
+
+/** The preserved-identity handoff for a reviewed snapshot. */
+export function preservedHandoff(record: { digest: string; export: AdoptionExport }): AdoptionHandoff | null {
+  const { target, revision, payload, source } = record.export;
+  if (payload.type !== 'snapshot') return null;
+  const identities = adoptionIdentities(source.projectId, payload);
+  const pairs = (ids: readonly string[]) => ids.map(id => ({ source: id, target: id }));
+  return {
+    format: 'tracedecay-adoption-handoff-v1', target,
+    adoption: { digest: record.digest, revision },
+    mapping: { projects: pairs(identities.projects), threads: pairs(identities.threads) },
+  };
+}
+
+/**
+ * Accept only a mapping that preserves every cited identity exactly. A
+ * renamed, missing, extra or reordered identity fails closed.
+ */
+export function supportedMapping(handoff: AdoptionHandoff, record: { digest: string; export: AdoptionExport }): boolean {
+  const expected = preservedHandoff(record);
+  return expected !== null && JSON.stringify(handoff.mapping) === JSON.stringify(expected.mapping);
+}
 
 export function sameProject(left: AdoptionProject, right: AdoptionProject): boolean {
   return left.projectId === right.projectId && left.environmentId === right.environmentId;
@@ -251,15 +307,25 @@ export function parseAdoptionJson(input: string): unknown {
   return value;
 }
 
-export const decodeAdoptionExport = Effect.fn('TraceDecay.decodeAdoptionExport')(function* (input: string) {
+const parseBounded = Effect.fn('TraceDecay.parseAdoptionInput')(function* (input: string) {
   if (typeof input !== 'string') return yield* new AdoptionError({ reason: 'invalid-export' });
   if (input.length > 65_536 || textEncoder.encode(input).byteLength > 65_536)
     return yield* new AdoptionError({ reason: 'oversized' });
-  const parsed = yield* Effect.try({ try: () => parseAdoptionJson(input),
+  return yield* Effect.try({ try: () => parseAdoptionJson(input),
     catch: () => new AdoptionError({ reason: 'invalid-export' }) });
-  const value = yield* decodeExport(parsed).pipe(
+});
+
+export const decodeAdoptionExport = Effect.fn('TraceDecay.decodeAdoptionExport')(function* (input: string) {
+  const value = yield* decodeExport(yield* parseBounded(input)).pipe(
     Effect.mapError(() => new AdoptionError({ reason: 'invalid-export' })),
   );
   if (!validExport(value)) return yield* new AdoptionError({ reason: 'invalid-export' });
   return value;
+});
+
+const decodeHandoff = Schema.decodeUnknownEffect(AdoptionHandoff, exact);
+export const decodeAdoptionHandoff = Effect.fn('TraceDecay.decodeAdoptionHandoff')(function* (input: string) {
+  return yield* decodeHandoff(yield* parseBounded(input)).pipe(
+    Effect.mapError(() => new AdoptionError({ reason: 'invalid-export' })),
+  );
 });

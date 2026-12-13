@@ -5,7 +5,7 @@ import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { AdoptionError, sameProject, type AdoptionExport, type AdoptionProject } from './schema.ts';
-import { readAdoption } from './store.ts';
+import { readAdoption, readHandedOffAdoption } from './store.ts';
 
 type Snapshot = Extract<AdoptionExport['payload'], { type: 'snapshot' }>;
 type Summary = Snapshot['summaries'][number];
@@ -108,10 +108,12 @@ function isTextBoundary(text: string, offset: number) {
   return !(previous >= 0xd800 && previous <= 0xdbff && next >= 0xdc00 && next <= 0xdfff);
 }
 
-export const verifyAdoptionLineage = Effect.fn('TraceDecay.verifyAdoptionLineage')(function* (
-  target: AdoptionProject, summaryId: string,
-) {
-  const before = yield* readAdoption(target);
+type StoredAdoption = Effect.Success<ReturnType<typeof readAdoption>>;
+
+// The maintenance task reads its authorized target. The ordinary release reads
+// only a handed-off record. Both read it before and after the evidence pass.
+const verifyLineage = <E, R>(summaryId: string, read: Effect.Effect<StoredAdoption, E, R>) => Effect.gen(function* () {
+  const before = yield* read;
   if (!before) return yield* missing();
   const { payload, revision } = before.record.export;
   if (payload.type === 'retraction') return yield* new AdoptionError({ reason: 'retracted' });
@@ -191,7 +193,7 @@ export const verifyAdoptionLineage = Effect.fn('TraceDecay.verifyAdoptionLineage
         !isTextBoundary(text, range.end)) return yield* incomplete();
   }
 
-  const after = yield* readAdoption(target);
+  const after = yield* read;
   if (after?.record.export.payload.type === 'retraction') return yield* new AdoptionError({ reason: 'retracted' });
   if (after?.collectionRevision !== before.collectionRevision || after.record.digest !== before.record.digest ||
       (yield* readWorkspace).revision !== evidenceRevision) return yield* stale();
@@ -203,3 +205,8 @@ export const verifyAdoptionLineage = Effect.fn('TraceDecay.verifyAdoptionLineage
     })),
   };
 });
+
+export const verifyAdoptionLineage = (target: AdoptionProject, summaryId: string) =>
+  verifyLineage(summaryId, readAdoption(target)).pipe(Effect.withSpan('TraceDecay.verifyAdoptionLineage'));
+export const verifyHandedOffLineage = (summaryId: string) =>
+  verifyLineage(summaryId, readHandedOffAdoption()).pipe(Effect.withSpan('TraceDecay.verifyHandedOffLineage'));

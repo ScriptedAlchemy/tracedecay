@@ -1,5 +1,6 @@
 import { summaryReader } from './summaryRead.ts';
 import { memoryPlanner } from './memoryPlan.ts';
+import { backgroundConsumerInventoryImplementation, backgroundConsumerPlanImplementation } from './backgroundConsumer.ts';
 import { summaryPlanner } from './summaryPlan.ts';
 import type { ThreadId } from '@t3tools/contracts';
 import { FeatureEvidenceError, FeatureProjectEvidence } from '@t3tools/plugin-api/feature-evidence';
@@ -31,6 +32,7 @@ import { issueWork } from './threadWork.ts';
 import { impact, inspectBoat, knowledge } from './impactHost.ts';
 import { fileOrder, toolOrder } from './projection.ts';
 import { collection, worker } from './release.ts';
+import { adoptedDecisions, adoptedSummaries } from './adoption/read.ts';
 import { adoptionCollection } from './adoption/store.ts';
 import { hostedSummary, hostedSummaryReader, hostedSummarySource, hostedSummaryStorage } from './lcm/hosted.ts';
 import { hostedSummaryHistory } from './lcm/history.ts';
@@ -387,7 +389,7 @@ const modelChoices = implementFeatureOperation(generationModels, Effect.fn('Trac
 
 export const featurePlugin = {
   ...identity, target: 'node',
-  providedServices: [summaryPlanner, summaryReader, memoryPlanner],
+  providedServices: [summaryPlanner, summaryReader, memoryPlanner, backgroundConsumerInventoryImplementation, backgroundConsumerPlanImplementation],
   domains: [knowledge, hostedSummary, decisionCuration, decisionReview], contexts: [decisionContext],
   projectStorage: [
     { declaration: collection, schema: Schema.Union([Checkpoint, ThreadSummary]), migrations: [] },
@@ -397,5 +399,5 @@ export const featurePlugin = {
   projectWorkers: [{ declaration: worker, run: synchronize }],
   activate: Effect.succeed([read, impact, orchard, inspectBoat, projectMap, checkoutMap,
     codeQuery, decisionSearch, threadActivity, peerActivity, hostedSummaryReader, hostedSummarySource,
-    hostedSummaryHistory, decisionCurationReader, modelReviewReader, modelChoices]),
+    hostedSummaryHistory, decisionCurationReader, modelReviewReader, modelChoices, adoptedDecisions, adoptedSummaries]),
 } satisfies ServerFeaturePlugin;

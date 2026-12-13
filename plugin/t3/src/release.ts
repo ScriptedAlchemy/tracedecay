@@ -1,6 +1,7 @@
 import type { FeatureProjectWorkerResource } from '@t3tools/plugin-api/feature-project-workers';
 import type { FeaturePluginRelease } from '@t3tools/plugin-api/feature-release';
 import { featureHostCompatibility } from '@t3tools/plugin-api/feature-sharing';
+import { readAdoptedDecisions, readAdoptedSummaries } from './adoption/readDefinition.ts';
 import { adoptionCollection } from './adoption/store.ts';
 import { decisionReviewDomain, decisionReviewReceiptCollection, readModelReview } from './curation/assistDefinition.ts';
 import { decisionCurationDomain, decisionFeedbackCollection, readDecisionCuration } from './curation/definition.ts';
@@ -14,6 +15,7 @@ import { readDecisions } from './decisionSearch.ts';
 import { boatChecks, decisionDomain, decisions, readImpact } from './impact.ts';
 import { generationModels, identity, openIssues, readSquad, projectSurvey, threadSurvey } from './schema.ts';
 import { memoryPlanToken, summaryPlanToken, summaryReadToken } from './services.ts';
+import { backgroundConsumerInventoryToken, backgroundConsumerPlanToken } from './backgroundConsumer.ts';
 
 export const recall = {
   localId: 'recall', version: 2, order: 30, policy: 'optional', maxTokens: 1024,
@@ -47,6 +49,8 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
       { localId: 'summary-plan', token: summaryPlanToken },
       { localId: 'summary-read', token: summaryReadToken },
       { localId: 'memory-plan', token: memoryPlanToken },
+      { localId: 'background-consumer-inventory', token: backgroundConsumerInventoryToken },
+      { localId: 'background-consumer-plan', token: backgroundConsumerPlanToken },
     ],
     tools: [{
       localId: 'impact', access: 'read', operationId: readImpact.localId,
@@ -69,11 +73,14 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
       projectSurvey, threadSurvey, openIssues, boatChecks, readSquad, readImpact, readCode, readDecisions,
       readActivity, comparePeerActivity, readHostedSummary, hostedSummarySourceDefinition,
       hostedSummaryHistoryDefinition, readDecisionCuration, readModelReview, generationModels,
+      readAdoptedDecisions, readAdoptedSummaries,
     ].map(({ localId, version, scope, access }) => ({ localId, version, scope, access })),
     contributions: [
       { kind: 'workspace.panel', localId: 'agents', title: 'TraceDecay Agents', order: 30 },
       { kind: 'view.contribution', surface: 'file.preview.actions', localId: 'file-relationships', order: 30 },
       { kind: 'navigation.page', localId: 'squad', title: 'TraceDecay Squad', order: 30 },
+      { kind: 'search.source', localId: 'background-consumers', order: 40 },
+      { kind: 'composer.context.codec', localId: 'background-context', order: 40, schemaVersion: 1 },
     ],
     artifacts: {
       node: { entry: nodeEntry, expose: './feature' },

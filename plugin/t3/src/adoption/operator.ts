@@ -12,7 +12,7 @@ import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import { verifyAdoptionLineage } from './lineage.ts';
 import { AdoptionError, sameProject } from './schema.ts';
-import { adoptionCollection, applyAdoption, readAdoption } from './store.ts';
+import { adoptionCollection, applyAdoption, applyAdoptionHandoff, readAdoption } from './store.ts';
 
 export const adoptionMaintenanceIdentity = {
   pluginId: 'tracedecay/workspace', releaseId: 'tracedecay-adoption-maintenance-v1',
@@ -26,15 +26,17 @@ const task = {
   maxAttempts: 1, timeoutMs: 30_000, retryDelayMs: 0,
 } as const;
 const Digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
-const Action = Schema.Literals(['apply', 'inspect', 'verify-lineage']);
+const Action = Schema.Literals(['apply', 'handoff', 'inspect', 'verify-lineage']);
 const StoredMetadata = Schema.Struct({
   type: Schema.Literals(['snapshot', 'retraction']),
   revision: Schema.Int,
   digest: Digest,
   collectionRevision: Schema.Int,
+  handoffDigest: Schema.optionalKey(Digest),
 });
 const Outcome = Schema.Union([
   Schema.Struct({ status: Schema.Literal('applied'), collectionRevision: Schema.Int, replayed: Schema.Boolean }),
+  Schema.Struct({ status: Schema.Literal('handed-off'), collectionRevision: Schema.Int, replayed: Schema.Boolean }),
   Schema.Struct({ status: Schema.Literal('inspected'), stored: Schema.NullOr(StoredMetadata) }),
   Schema.Struct({ status: Schema.Literal('verified'), digest: Digest, revision: Schema.Int, sources: Schema.Int }),
   Schema.Struct({ status: Schema.Literal('refused'), reason: Schema.Union([
@@ -66,7 +68,7 @@ export function adoptionMaintenanceRelease(nodeEntry: string): FeaturePluginRele
 }
 
 export type AdoptionMaintenanceRequest =
-  | { readonly action: 'apply'; readonly json: string; readonly approvalDigest: string }
+  | { readonly action: 'apply' | 'handoff'; readonly json: string; readonly approvalDigest: string }
   | { readonly action: 'inspect' }
   | { readonly action: 'verify-lineage'; readonly summaryId: string };
 
@@ -90,6 +92,11 @@ export function createAdoptionMaintenance(
         const applied = yield* applyAdoption(input.json, input.approvalDigest);
         return { status: 'applied', ...applied } as const;
       }
+      case 'handoff': {
+        if (!isDigest(input.approvalDigest)) return yield* new AdoptionError({ reason: 'review-changed' });
+        const handedOff = yield* applyAdoptionHandoff(input.json, input.approvalDigest);
+        return { status: 'handed-off', ...handedOff } as const;
+      }
       case 'inspect': {
         const current = yield* readAdoption(target);
         return { status: 'inspected', stored: current && {
@@ -97,6 +104,7 @@ export function createAdoptionMaintenance(
           digest: current.record.digest,
           revision: current.record.export.revision,
           type: current.record.export.payload.type,
+          ...(current.record.handoff && { handoffDigest: current.record.handoff.digest }),
         } } as const;
       }
       case 'verify-lineage': {

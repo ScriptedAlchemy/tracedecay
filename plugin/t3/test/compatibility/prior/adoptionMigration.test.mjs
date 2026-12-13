@@ -381,7 +381,7 @@ test('converts a genuine withAdoptionSnapshot export for independent clean revie
   const rows = await runSql(readForkRows(alpha.projectId));
   const input = JSON.stringify(snapshot);
   const counts = Object.fromEntries(tables.map(([table]) => [table, rows[table].length]));
-  const { json, review, loss } = await Effect.runPromise(convertForkAdoption(input, {
+  const { json, review, loss, mutationReceipts } = await Effect.runPromise(convertForkAdoption(input, {
     source, target, revision: 23, counts, sha256: hash(input),
   }));
   const { payload } = JSON.parse(json);
@@ -401,6 +401,9 @@ test('converts a genuine withAdoptionSnapshot export for independent clean revie
   assert.equal(tool.position, summaries.tool.position);
   assert.deepEqual(tool.sources, summaries.tool.value.sources.map(ref => ({ ...ref, projectId: alpha.projectId })));
   assert.deepEqual(tool.citations, summaries.tool.value.statements.map(({ citations }) => citations));
+  assert.deepEqual(mutationReceipts, snapshot.commands.filter(row => row.search_json === null)
+    .map(row => ({ commandId: row.command_id, factId: row.fact_id, requestDigest: row.request_digest })));
+  assert.equal(Object.hasOwn(payload.fork, 'receipts'), false);
   assert.deepEqual(loss.omittedRows, { mutationAndOtherCommands: counts.commands - 1,
     searchReceipts: 1, deliveries: 2, views: 3 });
   assert.deepEqual(payload.fork.facts.filter(row => row.supersedes || row.supersededBy)

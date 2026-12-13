@@ -43,6 +43,10 @@ test('emitted assisted review is explicit, recovers a lost receipt, and hides on
           if (operation.localId === 'squad') return { ok: true, value: {
             revision: 1, state: 'ready', threads: [], next: null,
           } };
+          if (operation.localId === 'decision-curation' && s.retracted) return { ok: true, value: {
+            state: 'ready', feedbackRevision: s.feedbackRevision, more: false,
+            feedback: [{ decisionRevision: 3, verdict: null }], review: [],
+          } };
           if (operation.localId === 'decision-curation') return { ok: true, value: {
             state: 'ready', feedbackRevision: s.feedbackRevision, more: false,
             feedback: [{ decisionRevision: 5, verdict: s.verdict }, { decisionRevision: 3, verdict: null }],
@@ -138,6 +142,16 @@ test('emitted assisted review is explicit, recovers a lost receipt, and hides on
     assert.deepEqual(cancel.input, target);
     assert.notEqual(cancel.commandId, requests[0].commandId);
 
+    await page.evaluate(() => { window.s.modelState = 'unavailable'; });
+    await page.getByRole('button', { name: 'Refresh assisted review' }).click();
+    await page.getByText(/If an earlier request expired/).waitFor();
+    assert.equal(await request.count(), 0);
+    await page.getByRole('button', { name: 'Stop review' }).click();
+    await request.waitFor();
+    const expired = (await state()).commands.at(-1);
+    assert.equal(expired.command, 'cancel-review');
+    assert.deepEqual(expired.input, target);
+
     await page.evaluate(() => { window.s.modelState = 'selection-unavailable'; });
     await page.getByRole('button', { name: 'Refresh assisted review' }).click();
     await page.getByText(/The note was not sent/).waitFor();
@@ -178,6 +192,10 @@ test('emitted assisted review is explicit, recovers a lost receipt, and hides on
     await page.getByText(/The decision or its feedback changed/).waitFor();
     assert.equal(await recommendation.count(), 0);
 
+    assert.equal(await page.getByText('Keep the public interface stable', { exact: true }).count(), 0);
+    await page.getByRole('button', { name: 'Inspect', exact: true }).click();
+    await reviewDecisions.click();
+    await feedback.waitFor();
     await page.evaluate(() => { window.s.assist = false; });
     await page.getByRole('button', { name: 'Refresh decision review' }).click();
     await page.waitForFunction(() => ![...document.querySelectorAll('summary')]
@@ -186,6 +204,11 @@ test('emitted assisted review is explicit, recovers a lost receipt, and hides on
     await feedback.getByRole('button', { name: 'Clear feedback' }).click();
     await page.getByText('Feedback cleared.', { exact: true }).waitFor();
     assert.equal(await assistCount(), 0, 'changed feedback hides assisted review');
+    await page.evaluate(() => { window.s.retracted = true; });
+    await page.getByRole('button', { name: 'Refresh decision review' }).click();
+    await page.getByText(/The review is out of date/).waitFor();
+    assert.equal(await page.getByText('Keep the public interface stable', { exact: true }).count(), 0);
+    assert.equal(await feedback.count(), 0);
     const final = await state();
     assert.deepEqual(final.commands.at(-1).input, { ...binding, decisionRevision: 5, feedbackRevision: 1, verdict: null });
     assert.equal(final.commands.filter(c => c.command === 'request-review').length, 3);
@@ -235,4 +258,58 @@ test('emitted summaries disclose interrupted attempts and keep Refresh and Disab
     assert.deepEqual(await page.evaluate(() => window.summaryState.commands), [
       { domain: 'summary', command: 'configure', input: { enabled: false }, scope },
     ]);
+  });
+
+test('saved summary lookup checks the run on demand and hides withdrawn excerpts without generating',
+  { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
+    const page = await openPanel(t);
+    const scope = { environmentId: 'env', projectId: 'project', threadId: 'thread' };
+    await page.evaluate(async scope => {
+      const listeners = new Set();
+      window.invalidate = () => listeners.forEach(fn => fn());
+      window.lookups = [];
+      const modelSelection = { instanceId: 'fixture', model: 'model-a' };
+      await window.mount({
+        availability: () => ({ available: true }),
+        commandAvailability: () => ({ available: true }),
+        async invoke(_identity, operation, input, options) {
+          if (operation.localId === 'squad') return { ok: true, value: {
+            revision: 1, state: 'ready', threads: [], next: null,
+          } };
+          if (operation.localId === 'thread-summary') return { ok: true, value: {
+            state: 'empty', modelSelection, generationIssue: 'interrupted',
+          } };
+          if (operation.localId !== 'thread-summary-history') return { ok: false, code: 'unavailable' };
+          window.lookups.push({ id: operation.localId, input, scope: options.scope });
+          return { ok: true, value: window.withdrawn ? { state: 'stale' } : {
+            state: 'ready', summary: { runId: input.runId, sources: [{ role: 'user', key: 'key' }],
+              statements: [{ text: 'Earlier decision.', sourceKeys: ['key'] }] },
+            excerpts: [{ key: 'key', text: 'Earlier question 🌱' }], truncated: true,
+          } };
+        },
+      }, { scope, activity: { subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); } }, actions: {} });
+    }, scope);
+    await page.getByText('Thread summary', { exact: true }).click();
+    await page.getByText('Open a saved summary').click();
+    const input = page.getByLabel('Saved run ID');
+    const open = page.getByRole('button', { name: 'Open summary', exact: true });
+    await input.fill('run-1');
+    assert.deepEqual(await page.evaluate(() => window.lookups), []);
+    await open.click();
+    await page.getByText('Earlier decision.').waitFor();
+    await page.getByText(/Earlier question 🌱/).waitFor();
+    await page.getByText(/shortened or omitted/).waitFor();
+    await page.evaluate(() => { window.withdrawn = true; });
+    await open.click();
+    await page.getByText(/could not be verified/).waitFor();
+    assert.equal(await page.getByText('Earlier decision.').count(), 0);
+    assert.equal(await page.getByText(/Earlier question 🌱/).count(), 0);
+    await page.evaluate(() => { window.withdrawn = false; });
+    await open.click();
+    await page.getByText('Earlier decision.').waitFor();
+    await page.evaluate(() => window.invalidate());
+    await page.getByText('Earlier decision.').waitFor({ state: 'detached' });
+    assert.equal(await input.count(), 0);
+    assert.deepEqual(await page.evaluate(() => window.lookups),
+      Array(3).fill({ id: 'thread-summary-history', input: { runId: 'run-1' }, scope }));
   });

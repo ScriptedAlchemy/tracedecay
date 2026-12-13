@@ -277,8 +277,12 @@ export const openHostedSummaryRead = Effect.fn('TraceDecay.openHostedSummaryRead
   const workspace = yield* workspaceFor(scope);
   const enabledAt = enabledSince === undefined ? NaN : Date.parse(enabledSince);
   if (!Number.isFinite(enabledAt)) return unavailable;
+  // The thread domain can stay unchanged while another operation deletes a
+  // publication. Pin the project collection across evidence hydration too.
+  const storage = yield* FeatureProjectStorage;
+  const latest = yield* storage.read(hostedSummaryCollection.localId, latestAttemptKey(scope));
   return {
-    state: 'enabled', scope, workspace, enabledAt, domain: snapshot.state, modelSelection: configuredModel(configuration),
+    state: 'enabled', scope, workspace, enabledAt, latest, domain: snapshot.state, modelSelection: configuredModel(configuration),
     revision: snapshot.revision,
   } as const;
 });
@@ -306,9 +310,7 @@ const findLegacyReservation = Effect.fn('TraceDecay.findLegacyReservation')(func
 });
 
 const readGenerationIssue = Effect.fn('TraceDecay.summaryGenerationIssue')(function* (read: SummaryRead) {
-  const { scope, workspace, domain, modelSelection } = read;
-  const storage = yield* FeatureProjectStorage;
-  const latest = yield* storage.read(hostedSummaryCollection.localId, latestAttemptKey(scope));
+  const { scope, workspace, domain, modelSelection, latest } = read;
   const checkout = checkoutKey(workspace);
   const eligible = (value: RecordValue): value is Reserved => value.status === 'reserved' &&
     scopeKey(value.scope) === scopeKey(scope) && value.checkout === checkout &&
@@ -363,7 +365,11 @@ export const hostedSummaryReadCurrent = Effect.fn('TraceDecay.hostedSummaryReadC
 ) {
   if (!sameWorkspace(read.workspace, yield* workspaceFor(read.scope))) return false;
   const latest = yield* invocation.readDomainSnapshot(hostedSummaryDomain.localId);
-  return read.revision === latest.revision;
+  if (read.revision !== latest.revision || latest.domainId !== hostedSummaryDomain.localId ||
+      latest.stateVersion !== hostedSummaryDomain.stateVersion || scopeKey(latest.scope) !== scopeKey(read.scope)) return false;
+  const storage = yield* FeatureProjectStorage;
+  const current = yield* storage.read(hostedSummaryCollection.localId, latestAttemptKey(read.scope));
+  return read.latest.revision === current.revision;
 });
 
 const readActive = Effect.fn('TraceDecay.readActiveSummary')(function* (requestedRevision?: string) {

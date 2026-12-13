@@ -3,6 +3,7 @@ import type { PluginPageProps, UiPlugin, WorkspacePanelProps } from '@t3tools/pl
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RequestOwner, Squad, MapQuery } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { SquadView } from '../../../dashboard/src/workspaces/agents/squad/SquadView.tsx';
+import { AdoptedPanel } from './AdoptedPanel.tsx';
 import { FileRelationships } from './FileRelationships.tsx';
 import { ImpactPanel } from './ImpactPanel.tsx';
 import { SummaryPanel } from './SummaryPanel.tsx';
@@ -10,6 +11,8 @@ import { squadForProject, threadKey } from './projection.ts';
 import { readPages } from './readPages.ts';
 import { boatChecks } from './impact.ts';
 import { identity, openIssues, readSquad, projectSurvey, threadSurvey, type ThreadSummary } from './schema.ts';
+import { backgroundComposerCodec } from './backgroundConsumerComposer.ts';
+import { backgroundConsumerSearchSource } from './backgroundConsumerSearch.ts';
 
 declare const __TRACEDECAY_HAS_ENGINE__: boolean;
 
@@ -188,6 +191,7 @@ function ProjectPanel({ environmentId, projectId, workspace }: {
   return <div style={{ minHeight: 0, minWidth: 0, height: '100%', overflow: 'auto', flex: 1 }}>
     {workspace && canInspect && <ImpactPanel scope={workspace.scope} actions={workspace.actions} inspectFile={inspect} work={current?.work ?? []} />}
     {workspace && canInspect && <SummaryPanel scope={workspace.scope} activity={workspace.activity} />}
+    {workspace && <AdoptedPanel scope={workspace.scope} activity={workspace.activity} />}
     {workspace && canInspect && !notice && compaction && <p role="status">
       Provider compaction {compaction.status} · <time dateTime={compaction.updatedAt}>
         {new Date(compaction.updatedAt).toLocaleString()}
@@ -252,5 +256,7 @@ export const uiPlugin = {
     { kind: 'workspace.panel', localId: 'agents', Component: Panel },
     { kind: 'view.contribution', surface: 'file.preview.actions', localId: 'file-relationships', Component: FileRelationships },
     { kind: 'navigation.page', localId: 'squad', Component: ProjectPage },
+    backgroundConsumerSearchSource,
+    { localId: 'background-context', kind: 'composer.context.codec', codec: backgroundComposerCodec },
   ],
 } satisfies UiPlugin;

@@ -267,3 +267,119 @@ test('boat checks expose the same observation without a local commit comparison'
   assert.equal(value.checksTargetCommit, 'unknown');
   assert.deepEqual(value.attention, [{ name: 'verify', status: 'failure' }]);
 });
+
+const base = 'b'.repeat(40);
+const movedBase = 'e'.repeat(40);
+const attributed = (targetSha, baseSha = base, overrides = {}) =>
+  part('checks', checksValue({ revisions: { targetSha, baseSha }, ...overrides }));
+
+test('checks are attributed to the commit and base their own reply names', async () => {
+  const parts = fullParts();
+  parts.checks = attributed(head);
+  const linked = (await runImpact(serve(parts))).linkedChecks;
+  assert.deepEqual(Schema.decodeUnknownSync(boatChecks.output)(linked), linked);
+  assert.equal(linked.checksCommit, head);
+  assert.equal(linked.checksBase, base);
+  assert.equal(linked.checksTargetCommit, 'same');
+  assert.equal(linked.checksMatchHead, 'same');
+  assert.equal(linked.observedAt, 124);
+});
+
+test('cached checks for an earlier head stay attributed to that commit and mark the result incomplete', async () => {
+  const parts = fullParts();
+  // The detail was read after a push; the checks part is an older cached read.
+  parts.checks = attributed(otherHead, base, { observedAt: 90, checks: [], workflowApprovalsRequired: 0 });
+  parts.activity = part('activity', activityValue({ commentCount: 0, commentsTruncated: false, reviewThreadsTruncated: false,
+    commits: [{ oid: head, messageHeadline: 'Change', committedDate: timestamp }] }));
+  const linked = (await runImpact(serve(parts))).linkedChecks;
+  assert.equal(linked.headSha, head);
+  assert.equal(linked.comparedToLocalCommit, 'same');
+  assert.equal(linked.checksCommit, otherHead);
+  assert.equal(linked.checksMatchHead, 'different');
+  assert.equal(linked.checksTargetCommit, 'different');
+  assert.equal(linked.observedAt, 90);
+  assert.equal(linked.detailObservedAt, 123);
+  assert.equal(linked.incomplete, true);
+});
+
+test('a moved base is reported from the checks reply that observed it, beside the unchanged branch name', async () => {
+  const parts = fullParts();
+  parts.checks = attributed(head, movedBase);
+  const linked = (await runImpact(serve(parts))).linkedChecks;
+  assert.equal(linked.baseRef, 'main');
+  assert.equal(linked.checksBase, movedBase);
+  assert.equal(linked.checksMatchHead, 'same');
+});
+
+test('a provider that names no checks commit never borrows the detail head', async () => {
+  const parts = fullParts();
+  parts.detail = part('detail', detailValue({ provider: 'gitlab', checksRevisions: { targetSha: head, baseSha: base } }));
+  const linked = (await runImpact(serve(parts))).linkedChecks;
+  assert.equal(linked.headSha, head);
+  assert.equal(linked.comparedToLocalCommit, 'same');
+  assert.equal(linked.checksCommit, null);
+  assert.equal(linked.checksBase, null);
+  assert.equal(linked.checksTargetCommit, 'unknown');
+  assert.equal(linked.checksMatchHead, 'unknown');
+});
+
+test('with checks unavailable the detail attribution is not promoted into check provenance', async () => {
+  const parts = fullParts();
+  parts.detail = part('detail', detailValue({ checksRevisions: { targetSha: head, baseSha: base } }));
+  parts.checks = part('checks', null);
+  const linked = (await runImpact(serve(parts))).linkedChecks;
+  assert.deepEqual(linked.parts.find(entry => entry.part === 'checks'),
+    { part: 'checks', state: 'unavailable', observedAt: null });
+  assert.equal(linked.checksCommit, null);
+  assert.equal(linked.checksTargetCommit, 'unknown');
+  assert.equal(linked.incomplete, true);
+});
+
+test('with detail unavailable the local commit is compared with the checks commit only', async () => {
+  const parts = fullParts();
+  parts.detail = fail('unavailable');
+  parts.checks = attributed(otherHead);
+  const linked = (await runImpact(serve(parts))).linkedChecks;
+  assert.equal(linked.headSha, null);
+  assert.equal(linked.comparedToLocalCommit, 'unknown');
+  assert.equal(linked.checksCommit, otherHead);
+  assert.equal(linked.checksMatchHead, 'unknown');
+  assert.equal(linked.checksTargetCommit, 'different');
+});
+
+test('a malformed checks commit is refused by the public decoder rather than attributed', () => {
+  assert.throws(() => attributed('abc123'));
+  assert.throws(() => attributed(head.toUpperCase()));
+});
+
+test('boat checks report the checks commit without a local comparison', async () => {
+  const parts = fullParts();
+  parts.checks = attributed(head);
+  const value = await Effect.runPromise(inspectBoat.handle(linkKey).pipe(
+    Effect.provideService(FeatureEvidence, { readWorkspace: Effect.succeed(workspace), readLinkedPullRequest: serve(parts) }),
+  ));
+  assert.deepEqual(Schema.decodeUnknownSync(boatChecks.output)(value), value);
+  assert.equal(value.checksCommit, head);
+  assert.equal(value.checksMatchHead, 'same');
+  assert.equal(value.checksTargetCommit, 'unknown');
+});
+
+test('an attributed checks part from another revision is still withheld as stale', async () => {
+  const parts = fullParts();
+  parts.checks = part('checks', checksValue({ revisions: { targetSha: head, baseSha: base } }), { revision: 'core:2:8' });
+  assert.deepEqual((await runImpact(serve(parts))).linkedChecks, { state: 'stale' });
+});
+
+test('a fork pull request whose head is not the local checkout compares different on both axes', async () => {
+  const parts = fullParts();
+  parts.detail = part('detail', detailValue({
+    headSha: otherHead, headBranch: 'contributor-feature', headRepositoryNameWithOwner: 'contributor/repo',
+  }));
+  parts.checks = attributed(otherHead);
+  const linked = (await runImpact(serve(parts))).linkedChecks;
+  assert.equal(linked.headRef, 'contributor-feature');
+  assert.equal(linked.comparedToLocalCommit, 'different');
+  assert.equal(linked.checksTargetCommit, 'different');
+  assert.equal(linked.checksMatchHead, 'same');
+  assert.equal(linked.checksCommit, otherHead);
+});

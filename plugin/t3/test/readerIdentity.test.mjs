@@ -113,6 +113,35 @@ function refused(value, leak, label, allowed = [unavailable]) {
 }
 const impactRefusal = [unavailable, { state: 'changed' }];
 
+test('stdio retains the module graph through an equal-length edit that removes the sole call', async t => {
+  const { scratch, git, repository, worker } = await fixture(t);
+  const checkout = join(scratch, 'checkout');
+  const head = await repository(checkout, { tag: 'first' });
+  const path = 'src/use.ts';
+  const source = 'import { first } from "./a";\nexport function invoke() { first(); }\n';
+  const edit = source.replace('first();', '    42 ;');
+  assert.equal(Buffer.byteLength(edit), Buffer.byteLength(source));
+  await writeFile(join(checkout, path), source);
+  const child = worker(checkout);
+  const symbol = { name: 'first', filePath: 'src/a.ts' };
+  const read = projectCode => child.ask({ projectCode });
+  const before = await read({ operation: 'references', symbol });
+  assert.deepEqual(before.edges.map(edge => edge.kind), ['calls', 'imports', 'contains']);
+  await writeFile(join(checkout, path), edit);
+  const stale = await read({ operation: 'freshness' });
+  assert.equal(stale.index.state, 'stale');
+  assert.deepEqual(stale.index.changedPaths, [path]);
+  const after = await read({ operation: 'references', symbol });
+  assert.equal(after.index.headCommit, head);
+  assert.equal(git(checkout, 'rev-parse', 'HEAD'), head);
+  assert.equal(after.index.generation, before.index.generation + 1);
+  assert.deepEqual(after.edges.map(edge => edge.kind), ['imports', 'contains']);
+  assert.deepEqual((await read({ operation: 'callers', symbol })).edges, []);
+  const dependencies = await read({ operation: 'dependencies', filePath: symbol.filePath, direction: 'imported-by' });
+  assert.deepEqual(names(dependencies), ['invoke', 'use.ts', './a']);
+  await child.close();
+});
+
 test('a different repository moved into the registered directory is refused for every query kind',
   { timeout: 90_000 }, async t => {
     const { scratch, repository, worker, swapIn, stranger } = await fixture(t);

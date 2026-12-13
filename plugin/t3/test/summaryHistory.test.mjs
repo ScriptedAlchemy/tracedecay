@@ -329,3 +329,17 @@ test('keeps a full search response within the host wire limit', async () => {
   assert.ok(output.summaries.length > 0 && output.summaries.length < 5);
   assert.doesNotThrow(() => Schema.toJsonSchemaDocument(Schema.toEncoded(hostedSummaryHistoryDefinition.input)));
 });
+
+for (const operation of ['active', 'expand', 'search']) {
+  test(operation + ' withholds a publication deleted during source validation', async () => {
+    const app = fixture();
+    app.configure(true);
+    await app.publish(1, 'Withdrawn text.');
+    app.changeAtFinalWorkspaceRead(() => app.removePublication('run-1'));
+    const result = operation === 'active' ? await app.active()
+      : await app.history(operation === 'expand' ? { runId: 'run-1' } : { query: 'withdrawn' });
+    assert.equal(result.state, 'stale');
+    assert.equal(JSON.stringify(result).includes('Withdrawn text.'), false);
+    assert.equal(app.requests(), 1);
+  });
+}

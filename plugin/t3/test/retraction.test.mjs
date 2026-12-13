@@ -71,6 +71,24 @@ test('a retracted decision stays erased across delivery, reopen and exact retrie
     assert.ok((yield* deliver(yield* request('other-before', prompt, {}, 'start', foreign))).includes(foreignNote));
   }));
 
+  write('INSERT OR IGNORE INTO plugin_domain_namespaces (plugin_id, domain_id) VALUES (?, ?)', identity.pluginId, 'decision-review');
+  const review = (target, decisionRevision, explanation) => {
+    const state = {
+      state: 'ready', checkoutBinding: sha256(checkout), recommendation: 'revise', explanation,
+      binding: { path, worktree: sha256(checkout), digest: sha256('pub fn fixture() {}\n'), decisionRevision, feedbackRevision: 1 },
+    };
+    const domainId = 'decision-review';
+    const snapshot = { pluginId: identity.pluginId, domainId, scope: target, stateVersion: 1, revision: 1, state, relations: [] };
+    write('INSERT INTO plugin_domain_aggregates (plugin_id, domain_id, thread_id, state_version, revision, snapshot_json) VALUES (?, ?, ?, 1, 1, ?)',
+      identity.pluginId, domainId, target.threadId, JSON.stringify(snapshot));
+  };
+  review(author, 1, modernNote);
+  review(scope, 2, historicalNote);
+  review(foreign, 1, foreignNote);
+  const reviewSnapshot = target => JSON.parse(rows(
+    "SELECT snapshot_json FROM plugin_domain_aggregates WHERE domain_id = 'decision-review' AND thread_id = ?",
+    target.threadId)[0].snapshot_json);
+
   const historical = await run(wire(author, 'decision-1', remember, saveInput(historicalNote, 1), '1'));
   const [{ receipt_json }] = rows("SELECT receipt_json FROM plugin_domain_commands WHERE command_id = 'decision-1'");
   const { pluginId, domainId, scope: commandScope, commandName, commandVersion, input } = historical;
@@ -90,6 +108,10 @@ test('a retracted decision stays erased across delivery, reopen and exact retrie
   const retraction = await run(Effect.gen(function* () {
     const first = yield* wire(scope, 'retract-1', retract, { path, revision: 1, projectRevision: 4 });
     assert.deepEqual((yield* execute(first)).value, { projectRevision: 5 });
+    assert.deepEqual(reviewSnapshot(author).state, { state: 'empty' });
+    assert.equal(reviewSnapshot(author).revision, 2);
+    assert.equal(reviewSnapshot(scope).state.explanation, historicalNote);
+    assert.equal(reviewSnapshot(foreign).state.explanation, foreignNote);
     const second = yield* wire(scope, 'retract-2', retract, { path, revision: 2, projectRevision: 5 });
     assert.deepEqual((yield* execute(second)).value, { projectRevision: 6 });
     const inFlight = yield* request('in-flight');

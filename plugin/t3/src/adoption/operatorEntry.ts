@@ -15,9 +15,10 @@ function fromOperatorEnvironment() {
     if (!TD_ADOPTION_RUN) throw new Error();
     switch (TD_ADOPTION_ACTION) {
       case 'apply':
+      case 'handoff':
         if (!TD_ADOPTION_ARTIFACT || !TD_ADOPTION_APPROVAL_SHA256) throw new Error();
         return createAdoptionMaintenance(target, {
-          action: 'apply', json: readAdoptionArtifact(TD_ADOPTION_ARTIFACT), approvalDigest: TD_ADOPTION_APPROVAL_SHA256,
+          action: TD_ADOPTION_ACTION, json: readAdoptionArtifact(TD_ADOPTION_ARTIFACT), approvalDigest: TD_ADOPTION_APPROVAL_SHA256,
         }, TD_ADOPTION_RUN);
       case 'inspect':
         return createAdoptionMaintenance(target, { action: 'inspect' }, TD_ADOPTION_RUN);

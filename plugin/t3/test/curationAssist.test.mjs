@@ -58,7 +58,7 @@ function fixture() {
     }
     assert.equal(key, decisionKey(path, binding.decisionRevision));
     if (collectionId === 'decisions') return {
-      revision: 5, record: live.exists ? { key, schemaVersion: 1, value: {
+      revision: live.exists ? 5 : 6, record: live.exists ? { key, schemaVersion: 1, value: {
         path, worktree, digest, revision: 4, note, authoredAt: '2026-12-01T12:00Z', threadId: 'author',
       } } : null,
     };
@@ -147,12 +147,17 @@ function fixture() {
       if (original.revision === revision) commit(plan);
       return plan;
     }),
-    read: (target = binding, ownedScope = scope) =>
-      provide(modelReviewReader.handle(decodeRead(target)).pipe(
+    read: (target = binding, ownedScope = scope) => {
+      let snapshots = 0;
+      return provide(modelReviewReader.handle(decodeRead(target)).pipe(
         Effect.provideService(FeatureInvocation, {
-          scope: ownedScope, readDomainSnapshot: () => Effect.sync(() => snapshot(ownedScope)), queryProjectWorker,
+          scope: ownedScope, readDomainSnapshot: () => Effect.sync(() => {
+            if (++snapshots === 2) live.onFinalSnapshot?.();
+            return snapshot(ownedScope);
+          }), queryProjectWorker,
         }),
-      ), ownedScope).pipe(Effect.map(decodeResponse)),
+      ), ownedScope).pipe(Effect.map(decodeResponse));
+    },
   };
 }
 
@@ -363,4 +368,74 @@ test('a result is withheld when a verdict changes during a subsequent read', () 
     host.live.onQuery = () => Object.assign(host.live, { verdict: null, feedbackRevision: 9 });
     assert.deepEqual(yield* host.read(), { state: 'stale' });
     assert.equal(host.calls.length, 1);
+  })));
+
+for (const boundary of ['onReceiptRead', 'onReceiptCommit']) {
+  test('withdrawal during ' + boundary + ' prevents sending the saved note', () =>
+    Effect.runPromise(Effect.gen(function* () {
+      for (const change of [{ exists: false }, { archived: true }, { verdict: null, feedbackRevision: 9 },
+        { digest: 'f'.repeat(64) }]) {
+        const host = fixture();
+        const { jobs: [job] } = yield* host.request();
+        host.live[boundary] = () => Object.assign(host.live, change);
+        yield* host.run(job);
+        assert.equal(host.calls.length, 0);
+        assert.deepEqual(yield* host.read(), { state: 'stale' });
+        yield* host.run(job);
+        assert.equal(host.calls.length, 0);
+      }
+    })));
+}
+
+test('a retracted decision cannot return a saved recommendation during the final domain read', () =>
+  Effect.runPromise(Effect.gen(function* () {
+    const host = fixture();
+    const { jobs: [job] } = yield* host.request();
+    yield* host.run(job);
+    assert.deepEqual(yield* host.read(), { state: 'ready', ...recommendation });
+    host.live.onFinalSnapshot = () => { host.live.exists = false; };
+    assert.deepEqual(yield* host.read(), { state: 'stale' });
+    assert.deepEqual(yield* host.read(), { state: 'stale' });
+    assert.equal(host.calls.length, 1);
+  })));
+
+test('a complete echo of the note cannot persist in generated advice', () =>
+  Effect.runPromise(Effect.gen(function* () {
+    const host = fixture();
+    const { jobs: [job] } = yield* host.request();
+    host.live.generate = () => Effect.succeed({ ...recommendation, explanation: 'Reason: ' + note });
+    const plan = yield* host.run(job);
+    assert.equal(JSON.stringify(plan).includes(note), false);
+    assert.deepEqual(yield* host.read(), { state: 'no-recommendation' });
+    yield* host.run(job);
+    assert.equal(host.calls.length, 1);
+  })));
+
+test('an expired request can be cleared before or after the queue drains without replay', () =>
+  Effect.runPromise(Effect.gen(function* () {
+    for (const drained of [false, true]) {
+      const host = fixture();
+      const { jobs: [expired] } = yield* host.request({ logicalTime: '2000-01-01T00:00:00Z' });
+      if (drained) yield* host.run(expired);
+      assert.deepEqual(yield* host.read(), { state: 'unavailable' });
+      assert.deepEqual(Result.getOrThrow(host.cancel()).result, { state: 'cancelled' });
+      assert.equal((yield* host.read()).state, 'cancelled');
+      yield* host.run(expired);
+      assert.equal(host.calls.length, 0);
+      const { jobs: [fresh] } = yield* host.request();
+      yield* host.run(fresh);
+      assert.equal(host.calls.length, 1);
+      assert.deepEqual(yield* host.read(), { state: 'ready', ...recommendation });
+      assert.deepEqual(host.cancel(), Result.fail('not-current'));
+    }
+  })));
+
+test('a reset review cannot invite another request against a retracted note', () =>
+  Effect.runPromise(Effect.gen(function* () {
+    const host = fixture();
+    assert.deepEqual(yield* host.read(), { state: 'empty' });
+    host.live.exists = false;
+    assert.deepEqual(yield* host.read(), { state: 'stale' });
+    assert.equal(yield* host.request().pipe(Effect.flip), 'conflict');
+    assert.equal(host.calls.length, 0);
   })));

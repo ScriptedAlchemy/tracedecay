@@ -84,6 +84,7 @@ test('T3 selects and activates packaged Node, web and worker artifacts without a
         }] });
       }), infrastructure);
     }
+    const start = performance.now();
     await run(Effect.gen(function* () {
       const runtime = yield* Runtime.FeatureRuntime;
       assert.equal(runtime.catalog.length, 1);
@@ -96,11 +97,14 @@ test('T3 selects and activates packaged Node, web and worker artifacts without a
         return;
       }
       assert.equal(active.available, true);
+      const activationMs = performance.now() - start;
       const invoke = (operationId, input, caller = principal) => runtime.invoke({
         ...selectedIdentity, generation: active.generation, operationId, operationVersion: '1',
         requestId: caller.sessionId + '-' + operationId, scope, input, deadlineMs: 30000,
       }, caller).pipe(Effect.map(result => result.value));
+      const impactStart = performance.now();
       const report = yield* invoke('impact', { path });
+      const impactMs = performance.now() - impactStart;
       assert.equal(report.analysis.state, 'ready');
       const coordinator = yield* ContextCoordinator;
       if (!reopen) {
@@ -199,7 +203,10 @@ test('T3 selects and activates packaged Node, web and worker artifacts without a
       assert.equal(override.code, 'invalid-input');
       const denied = yield* invoke('code-query', symbols, viewer).pipe(Effect.flip);
       assert.equal(denied.code, 'unavailable');
+      const symbolsStart = performance.now();
       const result = yield* invoke('code-query', symbols);
+      t.diagnostic('installed-host ' + JSON.stringify({ releaseId, reopen, activationMs, impactMs,
+        symbolsMs: performance.now() - symbolsStart }));
       assert.ok(result.nodes.some(row => row.name === 'checkout' && row.path === path));
       const list = yield* invokeTool('decision-search', { path }, viewer);
       assert.equal(list.mode, 'list');

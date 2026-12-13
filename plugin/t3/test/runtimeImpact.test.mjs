@@ -116,7 +116,9 @@ test('hosted impact opens code and cited decisions with optional PR checks', asy
         { part: 'activity', state: 'observed', observedAt: null },
         { part: 'checks', state: 'observed', observedAt: 123 },
       ],
-      comparedToLocalCommit: 'same', checksTargetCommit: 'unknown',
+      // The checks reply names no commit, so the detail head is not borrowed for it.
+      comparedToLocalCommit: 'same', checksCommit: null, checksBase: null,
+      checksTargetCommit: 'unknown', checksMatchHead: 'unknown',
       counts: [{ status: 'failure', count: 1 }],
       attention: [{ name: 'verify', status: 'failure' }], approvals: null,
       activity: {
