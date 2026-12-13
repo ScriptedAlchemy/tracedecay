@@ -81,7 +81,7 @@ async function worktrees(root) {
   } };
 }
 
-async function forkDatabase(t) {
+async function forkDatabase(t, { withWorktrees = true } = {}) {
   const app = resolve(process.env.T3_ROOT, 'apps/server');
   const load = name => import(pathToFileURL(join(app, 'src', name + '.ts')));
   const require = createRequire(join(app, 'package.json'));
@@ -104,7 +104,7 @@ async function forkDatabase(t) {
   const root = await mkdtemp(join(tmpdir(), 't3-adoption-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const { runMigrations, migrationManifest } = Migrations;
-  const checkouts = await worktrees(root);
+  const checkouts = withWorktrees ? await worktrees(root) : null;
   const sqlLayer = NodeSqlite.layer({ filename: join(root, 'statev2.sqlite') });
   const runSql = effect => Effect.runPromise(effect.pipe(
     Effect.provide(sqlLayer), Effect.provideService(MinimumLogLevel, 'Warn'),
@@ -153,7 +153,7 @@ async function forkDatabase(t) {
         id: threadId, projectId, title: 'Same thread title', createdBy: 'user', creationSource: 'web',
         providerInstanceId: modelSelection.instanceId, modelSelection, runtimeMode: 'full-access',
         interactionMode: 'default', branch: threadId === alpha.threadId ? 'topic' : 'main',
-        worktreePath: threadId === alpha.threadId ? checkouts.linked : null, activeProviderThreadId: null,
+        worktreePath: threadId === alpha.threadId ? checkouts?.linked ?? null : null, activeProviderThreadId: null,
         lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
         forkedFrom: null, createdAt, updatedAt: createdAt, archivedAt: null, deletedAt: null,
         settledOverride: null, settledAt: null, lastVisitedAt: null,
@@ -336,6 +336,55 @@ function assertHistoricalRecords(rows) {
   assert.equal(Object.hasOwn(retained, 'contentRemoved'), false);
   assert.deepEqual([erased.text, erased.contentRemoved], ['', true]);
 }
+
+test('converts a genuine withAdoptionSnapshot export for independent clean review', async t => {
+  const { load, run, runSql, runMigrations, Storage, summaries } = await forkDatabase(t, { withWorktrees: false });
+  await runSql(runMigrations());
+  const [{ withAdoptionSnapshot }, { convertForkAdoption, convertForkRetraction }, { reviewAdoption }] =
+    await Promise.all([load('project/adoption/withAdoptionSnapshot'),
+      import('../../../src/adoption/fromFork.ts'), import('../../../src/adoption/store.ts')]);
+  const source = { environmentId, projectId: alpha.projectId };
+  const target = { ...source, environmentId: 'isolated-clean-host' };
+  const commandId = 'export-snapshot-command';
+  const taskId = 'export-snapshot-task';
+
+  const snapshot = await run(withAdoptionSnapshot(wire => Effect.succeed(wire)).pipe(
+    Effect.provideService(Storage.ProjectStorageTask, {
+      projectId: alpha.projectId, taskId, commandId, isCurrent: Effect.succeed(true),
+    }),
+    Effect.provideService(FeatureServiceInvocation, {
+      scope: { type: 'project', ...source }, principal: { taskId, commandId }, pluginId, consumerPluginId: pluginId,
+    }),
+  ));
+  const rows = await runSql(readForkRows(alpha.projectId));
+  const input = JSON.stringify(snapshot);
+  const counts = Object.fromEntries(tables.map(([table]) => [table, rows[table].length]));
+  const { json, review, loss } = await Effect.runPromise(convertForkAdoption(input, {
+    source, target, revision: 23, counts, sha256: hash(input),
+  }));
+  const { payload } = JSON.parse(json);
+  assert.deepEqual(review, await Effect.runPromise(reviewAdoption(json)));
+  assert.deepEqual(review.counts, { facts: 4, summaries: 5 });
+  assert.deepEqual(payload.facts.find(fact => fact.id === forgottenId),
+    { id: forgottenId, revision: 2, status: 'forgotten' });
+  const first = payload.summaries.find(row => row.id === summaries.first.value.id);
+  const parent = payload.summaries.find(row => row.id === summaries.parent.value.id);
+  assert.equal(first.position, summaries.first.position);
+  assert.deepEqual(first.sources, summaries.first.value.sources.map(ref => ({ ...ref, projectId: alpha.projectId })));
+  assert.ok(parent && payload.summaries.indexOf(first) < payload.summaries.indexOf(parent));
+  assert.equal(parent.position, summaries.parent.position);
+  assert.deepEqual(parent.sources, summaries.parent.value.sources.map(({ kind, summaryId }) => ({ kind, summaryId })));
+  assert.deepEqual(loss.omittedSummaries, []);
+  assert.deepEqual(loss.omittedRows, { history: counts.history, mutationAndOtherCommands: counts.commands - 1,
+    searchReceipts: 1, deliveries: 2, views: 3 });
+  assert.deepEqual(loss.supersessionFactIds, [factId, replacementId]);
+  assert.deepEqual(loss.verdictFactIds, [replacementId]);
+  assert.doesNotMatch(json + JSON.stringify(loss), /RAW-MESSAGE|CHANGED-SOURCE|OTHER-PROJECT|DELIVERY-EXCERPT|SUMMARY-PROSE|ERASED-FACT/);
+
+  const retraction = await Effect.runPromise(convertForkRetraction({ source, target, previousRevision: 23, revision: 24 }));
+  assert.deepEqual(JSON.parse(retraction.json).payload, { type: 'retraction' });
+  assert.deepEqual(retraction.review, await Effect.runPromise(reviewAdoption(retraction.json)));
+});
 
 test('adopts the fork SQLite snapshot atomically and reopens it with the original project identities', async t => {
   const { load, run, runSql, runMigrations, migrationManifest, Knowledge, Storage, Summaries, summaries, checkouts } =
