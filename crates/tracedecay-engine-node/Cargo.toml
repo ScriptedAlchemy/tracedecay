@@ -1,0 +1,26 @@
+[package]
+name = "tracedecay-engine-node"
+version = "0.1.0"
+publish = false
+edition.workspace = true
+license = "MIT"
+description = "Node-API binding for the in-process TraceDecay code index"
+repository = "https://github.com/ScriptedAlchemy/tracedecay"
+
+[lib]
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[dependencies]
+napi = { version = "3.15.0", default-features = false, features = ["napi8", "dyn-symbols"] }
+napi-derive = "3.6.13"
+serde_json.workspace = true
+tracedecay-code-index = { path = "../tracedecay-code-index" }
+tracedecay-domain = { path = "../tracedecay-domain" }
+tracedecay-memory-ranking = { path = "../tracedecay-memory-ranking" }
+tracedecay-privacy = { path = "../tracedecay-privacy" }
+tracedecay-runtime-core = { path = "../tracedecay-runtime-core" }
+
+[build-dependencies]
+napi-build = "2.6.0"

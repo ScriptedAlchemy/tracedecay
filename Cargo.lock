@@ -6286,6 +6286,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "tracedecay-engine-node"
+version = "0.1.0"
+dependencies = [
+ "napi",
+ "napi-build",
+ "napi-derive",
+ "serde_json",
+ "tracedecay-code-index",
+ "tracedecay-domain",
+ "tracedecay-memory-ranking",
+ "tracedecay-privacy",
+ "tracedecay-runtime-core",
+]
+
+[[package]]
 name = "tracedecay-framing"
 version = "0.1.0"
 dependencies = [
@@ -6577,6 +6592,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tracedecay-memory-ranking"
+version = "0.1.0"
+dependencies = [
+ "sha2",
+ "thiserror",
+ "tracedecay-domain",
+ "tracedecay-store",
+]
+
+[[package]]
 name = "tracedecay-policy"
 version = "0.1.0"
 dependencies = [
@@ -6836,6 +6861,7 @@ dependencies = [
  "tracedecay-global-db",
  "tracedecay-graph-db",
  "tracedecay-lcm",
+ "tracedecay-memory-ranking",
  "tracedecay-privacy",
  "tracedecay-private-fs",
  "tracedecay-query",

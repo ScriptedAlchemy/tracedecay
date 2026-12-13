@@ -623,13 +623,89 @@ impl TypeScriptExtractor {
                 Self::visit_arrow_function(state, declarator, arrow);
                 continue;
             }
-            let binding = Self::visit_variable(state, declarator, variable_kind.clone());
+            let kind = if variable_kind == NodeKind::Const
+                && Self::callable_initializer(state, declarator)
+            {
+                NodeKind::Function
+            } else {
+                variable_kind.clone()
+            };
+            let binding = Self::visit_variable(state, declarator, kind);
             imports::visit_require_declarator(state, declarator);
             match initializer_owner {
                 Some(owner) => Self::extract_call_sites(state, declarator, owner),
                 None => Self::extract_owned_call_sites(state, declarator, &binding),
             }
         }
+    }
+
+    /// An immutable function expression, or a function wrapped by the imported
+    /// Effect.fn constructor, is a callable binding. Keep the declarator span
+    /// and the initializer's own calls, including calls inside its callback.
+    fn callable_initializer(state: &ExtractionState<'_>, declarator: TsNode<'_>) -> bool {
+        let Some(value) = declarator.child_by_field_name("value") else {
+            return false;
+        };
+        if matches!(value.kind(), "function_expression" | "generator_function") {
+            return true;
+        }
+        if state.node_stack.len() != 1 || value.kind() != "call_expression" {
+            return false;
+        }
+        let Some(args) = value.child_by_field_name("arguments") else {
+            return false;
+        };
+        if !args.named_child(0).is_some_and(|callback| {
+            matches!(
+                callback.kind(),
+                "function_expression" | "generator_function" | "arrow_function"
+            )
+        }) {
+            return false;
+        }
+        let Some(mut callee) = value.child_by_field_name("function") else {
+            return false;
+        };
+        // The named form is Effect.fn("label")(callback).
+        if callee.kind() == "call_expression" {
+            let Some(label) = callee.child_by_field_name("arguments") else {
+                return false;
+            };
+            if label.named_child_count() != 1
+                || !label
+                    .named_child(0)
+                    .is_some_and(|arg| arg.kind() == "string")
+            {
+                return false;
+            }
+            let Some(factory) = callee.child_by_field_name("function") else {
+                return false;
+            };
+            callee = factory;
+        }
+        if callee.kind() != "member_expression"
+            || !callee
+                .child_by_field_name("property")
+                .is_some_and(|name| state.node_text(name) == "fn")
+        {
+            return false;
+        }
+        let Some(receiver) = callee.child_by_field_name("object") else {
+            return false;
+        };
+        receiver.kind() == "identifier"
+            && state.imports.iter().any(|binding| {
+                !binding.is_public
+                    && binding.namespace == crate::extraction_artifact::ImportNamespaceV1::Value
+                    && binding.local_name.as_deref() == Some(state.node_text(receiver))
+                    && matches!(
+                        (
+                            binding.module_specifier.as_str(),
+                            binding.imported_name.as_deref()
+                        ),
+                        ("effect/Effect", Some("*")) | ("effect", Some("Effect"))
+                    )
+            })
     }
 
     /// Extract an arrow function from a `variable_declarator` node.

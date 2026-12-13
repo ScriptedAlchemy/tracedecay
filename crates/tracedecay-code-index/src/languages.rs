@@ -288,10 +288,12 @@ impl StaticLanguageRegistry {
             // generic call paths. TypeScript v17 (Svelte and Astro v13)
             // follows immutable receiver aliases and distinguishes parameter
             // bindings from references in defaults and generic bounds.
+            // TypeScript v18 (Svelte and Astro v14) binds calls to immutable
+            // function expressions and imported Effect.fn wrappers.
             let extractor_revision = match language.as_str() {
                 "rust" => 21,
-                "typescript" => 17,
-                "svelte" | "astro" => 13,
+                "typescript" => 18,
+                "svelte" | "astro" => 14,
                 "go" => 10,
                 "java" => 8,
                 "ruby" | "protobuf" | "python" => 7,

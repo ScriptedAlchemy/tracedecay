@@ -353,6 +353,10 @@ path = "tests/runtime_acceptance_suite/main.rs"
 required-features = ["test-helpers"]
 
 [[test]]
+name = "native_engine_journey"
+path = "tests/native_engine_journey/main.rs"
+
+[[test]]
 name = "agent_suite"
 path = "tests/agent_suite/main.rs"
 required-features = ["test-helpers"]
