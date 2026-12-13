@@ -383,12 +383,11 @@ impl QuiescedDaemonLifecycle {
         acquire_shared: impl FnOnce()
             -> Result<tracedecay_runtime_core::lifecycle_lease::LifecycleLease>,
     ) -> Result<()> {
-        match self.lifecycle_lease.as_mut() {
-            Some(lease) => lease.downgrade_to_shared(),
-            None => {
-                self.lifecycle_lease = Some(acquire_shared()?);
-                Ok(())
-            }
+        if let Some(lease) = self.lifecycle_lease.as_mut() {
+            lease.downgrade_to_shared()
+        } else {
+            self.lifecycle_lease = Some(acquire_shared()?);
+            Ok(())
         }
     }
 }
