@@ -16,6 +16,7 @@ export function retrieveSummaries(input: Retrieval): Result | undefined {
         return frequencies.reduce((score, count, i) =>
           score + (input.weights[i]! * count * 2.2) / (count + norm), 0);
       });
+      if (scores.some(score => !Number.isFinite(score) || score < 0)) return undefined;
       return { operation, scores };
     }
     case 'expand': {
