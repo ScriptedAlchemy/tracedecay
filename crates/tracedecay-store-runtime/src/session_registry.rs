@@ -576,12 +576,12 @@ impl ProjectRuntimeOwnerRegistryV1 {
             ProjectRuntimeOwnerStateV1::ReplacingSessions,
         );
         Ok(Some(ProjectSessionReplacementReservationV1 {
+            retired_convergence: None,
             owners: self.clone(),
             project_id: project_id.clone(),
             sessions: Some(sessions),
             memory: owners.memory,
             recovery_proof: None,
-            retired_convergence: None,
             armed: true,
         }))
     }
@@ -1638,6 +1638,7 @@ impl Drop for UnattachedSessionRetirementV1 {
 /// reservation is fail-closed as `RecoveryRequired`, never a fabricated Ready
 /// replacement.
 struct ProjectSessionReplacementReservationV1 {
+    retired_convergence: Option<maintenance::RetiredSchemaConvergence>,
     owners: ProjectRuntimeOwnerRegistryV1,
     project_id: ProjectId,
     sessions: Option<ProjectSessionRetirementOwnerV1>,
@@ -1646,25 +1647,10 @@ struct ProjectSessionReplacementReservationV1 {
     /// terminal proofs. Reversible retirement must keep both this proof and
     /// the candidate in `RecoveryRequired`; it must never reopen the candidate.
     recovery_proof: Option<ProjectSessionTerminalProofV1>,
-    /// What the retirement took from the schema-convergence authority for the
-    /// old session shard. Only a rollback hands it back to the same owner;
-    /// every other outcome drops it with that owner.
-    retired_convergence: Option<maintenance::RetiredSchemaConvergence>,
     armed: bool,
 }
 
 impl ProjectSessionReplacementReservationV1 {
-    fn retain_retired_convergence(
-        &mut self,
-        retired: Option<maintenance::RetiredSchemaConvergence>,
-    ) {
-        self.retired_convergence = retired;
-    }
-
-    fn take_retired_convergence(&mut self) -> Option<maintenance::RetiredSchemaConvergence> {
-        self.retired_convergence.take()
-    }
-
     fn replay_descriptor(
         &self,
         path: std::path::PathBuf,
@@ -2660,7 +2646,7 @@ impl DaemonSessionRuntimeRegistryV1 {
         self.project_owners
             .wait_for_session_graph(project_id)
             .await?;
-        let replacement = self
+        let mut replacement = self
             .project_owners
             .reserve_session_replacement(project_id)?;
         if let Some(replacement) = &mut replacement {
@@ -2668,14 +2654,13 @@ impl DaemonSessionRuntimeRegistryV1 {
             // lease here would rebind a counted graph client into the
             // owner-retained slot that `into_retirement` just released.
             let shard_id = replacement.old_shard_id()?;
-            let retired = self
+            replacement.retired_convergence = self
                 .registered_schema_convergence
                 .retire(&shard_id)
                 .await
                 .map_err(|error| {
                     session_registry_error("retire project session schema convergence", error)
                 })?;
-            replacement.retain_retired_convergence(retired);
         }
         Ok(replacement)
     }

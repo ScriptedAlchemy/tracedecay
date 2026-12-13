@@ -916,7 +916,7 @@ async fn background_convergence_failure_remains_observable_as_degraded() {
 
     // A caller that still holds the mounted store refuses its close below.
     let external_old_sessions = registry
-        .project_sessions(project_id, [project_root])
+        .project_sessions(project_id.clone(), [project_root])
         .await
         .expect("minimum schema admission remains available");
     let status = wait_for_schema_convergence(&registry, &shard_id).await;
@@ -950,20 +950,7 @@ async fn background_convergence_failure_remains_observable_as_degraded() {
         .settle_project_session_graph_for_serving(&project_id)
         .await
         .expect("the session relation graph attaches to the mounted store");
-    let refusal = registry
-        .retire_project_session_relation_graph(&project_id)
-        .await
-        .expect_err("an external lease must refuse the Store close");
-    match refusal {
-        TraceDecayError::Database { operation, message } => {
-            assert_eq!(operation, "reserve project session Store retirement");
-            assert!(
-                message.contains("ClientLeases"),
-                "unexpected close refusal: {message}"
-            );
-        }
-        other => panic!("unexpected close refusal: {other:?}"),
-    }
+    assert_session_retirement_refused(&registry, &project_id).await;
 
     assert_eq!(
         registry.registered_schema_convergence_status(&shard_id),
@@ -1063,6 +1050,26 @@ async fn background_convergence_failure_remains_observable_as_degraded() {
     );
 }
 
+async fn assert_session_retirement_refused(
+    registry: &DaemonSessionRuntimeRegistryV1,
+    project_id: &ProjectId,
+) {
+    let refusal = registry
+        .retire_project_session_relation_graph(project_id)
+        .await
+        .expect_err("an external lease must refuse the Store close");
+    match refusal {
+        TraceDecayError::Database { operation, message } => {
+            assert_eq!(operation, "reserve project session Store retirement");
+            assert!(
+                message.contains("ClientLeases"),
+                "unexpected close refusal: {message}"
+            );
+        }
+        other => panic!("unexpected close refusal: {other:?}"),
+    }
+}
+
 /// A retirement that a live Store client refuses must give an interrupted
 /// convergence back to the owner it rolled back to. The plan is the only
 /// record of what the aborted attempt still owed the store, so losing it
@@ -1096,33 +1103,17 @@ async fn interrupted_convergence_restarts_after_a_refused_session_retirement() {
         Some(RegisteredSchemaConvergenceStatus::Running)
     );
     let schedules = registry.registered_schema_convergence_schedule_count_for_test();
+    let resumed_gate = registry.block_registered_schema_convergence_for_test();
     registry
         .settle_project_session_graph_for_serving(&project_id)
         .await
         .expect("the session relation graph attaches to the mounted store");
 
-    let refusal = registry
-        .retire_project_session_relation_graph(&project_id)
-        .await
-        .expect_err("an external lease must refuse the Store close");
-    match refusal {
-        TraceDecayError::Database { operation, message } => {
-            assert_eq!(operation, "reserve project session Store retirement");
-            assert!(
-                message.contains("ClientLeases"),
-                "unexpected close refusal: {message}"
-            );
-        }
-        other => panic!("unexpected close refusal: {other:?}"),
-    }
+    assert_session_retirement_refused(&registry, &project_id).await;
 
-    tokio::time::timeout(MUST_NOT_BLOCK, async {
-        while registry.registered_schema_convergence_execution_count_for_test() != 2 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("the interrupted convergence restarts once the retirement rolls back");
+    tokio::time::timeout(MUST_NOT_BLOCK, resumed_gate.wait_until_blocked())
+        .await
+        .expect("the interrupted convergence restarts after rollback");
     assert_eq!(
         registry.registered_schema_convergence_status(&shard_id),
         Some(RegisteredSchemaConvergenceStatus::Running),
@@ -1134,7 +1125,7 @@ async fn interrupted_convergence_restarts_after_a_refused_session_retirement() {
         "exactly one attempt replaces the one the retirement interrupted"
     );
 
-    convergence_gate.release();
+    resumed_gate.release();
     assert_eq!(
         wait_for_schema_convergence(&registry, &shard_id).await,
         RegisteredSchemaConvergenceStatus::Complete
