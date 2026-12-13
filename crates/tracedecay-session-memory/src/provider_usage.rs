@@ -361,12 +361,7 @@ pub async fn provider_usage_cost_summary(
     price_provider_usage(&aggregate, load_table(), since_seconds)
 }
 
-/// One usage row's counters while they are reduced. The public aggregate
-/// shape is the only counter shape: a delta, a checkpoint, and a summed total
-/// all carry the same six optional fields.
-type Counters = AggregatedProviderUsageCountersV1;
-
-impl Counters {
+impl AggregatedProviderUsageCountersV1 {
     fn from_observation(
         observation: &ProviderUsageObservationV1,
     ) -> Result<Self, ProviderUsageIssueKindV1> {
@@ -496,11 +491,7 @@ impl FieldSum {
     }
 }
 
-/// Sums one optional counter across already-reduced usage rows. The sum is
-/// known only when at least one row reported it and every row did; an absent
-/// counter or an overflow stays unknown rather than becoming a partial figure.
-/// This is the same fold the reducer applies to deltas, so a caller grouping
-/// reduced rows reports totals that agree with the aggregate they came from.
+/// Empty input, missing counters and overflow all leave the total unknown.
 pub fn sum_optional_counters(values: impl IntoIterator<Item = Option<u64>>) -> Option<u64> {
     let mut sum = FieldSum::default();
     for value in values {
@@ -518,12 +509,13 @@ struct ModelCostAccumulator {
 }
 
 impl ModelCostAccumulator {
-    fn add(&mut self, counters: &Counters, cost_usd: Option<f64>) {
+    fn add(&mut self, counters: &AggregatedProviderUsageCountersV1, cost_usd: Option<f64>) {
         self.usage_events = self.usage_events.saturating_add(1);
-        self.tokens.add(match (counters.input, counters.output) {
-            (Some(input), Some(output)) => input.checked_add(output),
-            _ => None,
-        });
+        self.tokens
+            .add(match (counters.input_tokens, counters.output_tokens) {
+                (Some(input), Some(output)) => input.checked_add(output),
+                _ => None,
+            });
         if self.usage_events == 1 {
             self.cost_complete = true;
         }
@@ -552,7 +544,7 @@ impl ModelCostAccumulator {
 #[derive(Clone)]
 struct Checkpoint {
     sequence: u64,
-    counters: Counters,
+    counters: AggregatedProviderUsageCountersV1,
 }
 
 fn issue(
@@ -588,7 +580,7 @@ fn model_and_issue(
 
 fn delta(
     observation: &ProviderUsageObservationV1,
-    counters: &Counters,
+    counters: &AggregatedProviderUsageCountersV1,
     derivation: ProviderUsageDeltaDerivationV1,
     derived_from_sequence: Option<u64>,
 ) -> (ProviderUsageDeltaV1, Option<ProviderUsageIssueV1>) {
@@ -735,13 +727,15 @@ pub fn reduce_provider_usage(
         let native = (native_deltas.len() == 1)
             .then(|| {
                 let observation = native_deltas[0];
-                Counters::from_observation(observation).map(|counters| (observation, counters))
+                AggregatedProviderUsageCountersV1::from_observation(observation)
+                    .map(|counters| (observation, counters))
             })
             .transpose();
         let checkpoint = (cumulative.len() == 1)
             .then(|| {
                 let observation = cumulative[0];
-                Counters::from_observation(observation).map(|counters| (observation, counters))
+                AggregatedProviderUsageCountersV1::from_observation(observation)
+                    .map(|counters| (observation, counters))
             })
             .transpose();
 
@@ -920,7 +914,7 @@ pub fn price_provider_usage(
             by_model
                 .entry((delta.provider.clone(), model.clone()))
                 .or_default()
-                .add(&counters, cost);
+                .add(counters, cost);
         }
     }
 
