@@ -33,6 +33,7 @@ import {
   usageAuthority,
 } from './authorityRegister.ts';
 import { fitDelegationTopology, markId, type FittedTopology } from './delegationTopology.ts';
+import { LocalReplay } from './squad/LocalReplay.tsx';
 import { SquadView } from './squad/SquadView.tsx';
 import { standaloneActorId, standaloneSquad } from './squad/standalone.ts';
 import {
@@ -84,26 +85,28 @@ function ScopedAgents({ scope }: { scope: DashboardScope }) {
           }}
         />
       </div>
-      {selection.kind === 'unresolved' ? (
-        <UnresolvedLink
-          selection={selection.selection}
-          reason={selection.reason}
-          truncated={available?.truncated ?? false}
-        />
-      ) : null}
-      {view === 'squad' ? (
-        <StandaloneSquad scope={scope} tree={tree} selectedNode={selectedNode} selectNode={selectNode} />
-      ) : (
-        <ClassicAgents
-          tree={tree}
-          treeAvailable={available}
-          view={view}
-          selectedNode={selectedNode}
-          selectNode={selectNode}
-          inspectedId={inspectedId}
-          onInspect={setInspectedId}
-        />
-      )}
+      <LocalReplay enabled={view === 'squad'}>
+        {selection.kind === 'unresolved' ? (
+          <UnresolvedLink
+            selection={selection.selection}
+            reason={selection.reason}
+            truncated={available?.truncated ?? false}
+          />
+        ) : null}
+        {view === 'squad' ? (
+          <StandaloneSquad scope={scope} tree={tree} selectedNode={selectedNode} selectNode={selectNode} />
+        ) : (
+          <ClassicAgents
+            tree={tree}
+            treeAvailable={available}
+            view={view}
+            selectedNode={selectedNode}
+            selectNode={selectNode}
+            inspectedId={inspectedId}
+            onInspect={setInspectedId}
+          />
+        )}
+      </LocalReplay>
     </div>
   );
 }
