@@ -12,7 +12,7 @@ use tracedecay_domain::errors::{Result, TraceDecayError};
 
 use super::test_support::{EffectUnknownFixture, effect_unknown_fixture};
 use crate::SourceEditOutcome;
-use crate::journal::{SourceEditDurability, SourceEditJournalStateV1};
+use crate::journal::{ReceiptFamily, SourceEditDurability, SourceEditJournalStateV1};
 use crate::outcome::SourceEditDurableOutcomeV1;
 use crate::{
     SourceEditApplicationResult, SourceEditEffectControlV1, execute_source_edit,
@@ -195,7 +195,7 @@ async fn completed_restart_retains_journal_when_receipt_publication_fails() {
     let journal_path = durability.journal_path();
     let before = fs::read(&journal_path).unwrap();
     let receipt_path = durability
-        .receipt_path(&fixture.request.idempotency_key)
+        .receipt_path(&ReceiptFamily::ORIGINAL, &fixture.request.idempotency_key)
         .unwrap();
     let receipt_before = fs::read(&receipt_path).unwrap();
     #[cfg(not(windows))]
@@ -278,7 +278,7 @@ async fn completed_restart_replays_when_journal_cleanup_fails() {
     assert_eq!(fs::read(&journal_path).unwrap(), before);
     fixture.assert_postimages();
     let receipt = durability
-        .load_receipt(&fixture.request.idempotency_key)
+        .load_receipt(&ReceiptFamily::ORIGINAL, &fixture.request.idempotency_key)
         .unwrap()
         .unwrap();
     assert_eq!(receipt.effect.receipt.outcome, EffectTermination::Completed);
@@ -587,7 +587,10 @@ async fn reconciliation_receipt_gap_survives_process_exit_and_original_replay() 
             journal.request.idempotency_key.as_str(),
         );
         let inspection = durability
-            .load_reconciliation_receipt(&IdempotencyKey::new("gap.inspect").unwrap())
+            .load_receipt(
+                &ReceiptFamily::RECONCILIATION,
+                &IdempotencyKey::new("gap.inspect").unwrap(),
+            )
             .unwrap()
             .unwrap();
         let mut request = crate::test_support::fixture_reconciliation(
@@ -619,7 +622,7 @@ async fn reconciliation_receipt_gap_survives_process_exit_and_original_replay() 
         );
         assert_eq!(
             durability
-                .load_receipt(&request.idempotency_key)
+                .load_receipt(&ReceiptFamily::ORIGINAL, &request.idempotency_key)
                 .unwrap()
                 .unwrap()
                 .effect
@@ -629,7 +632,10 @@ async fn reconciliation_receipt_gap_survives_process_exit_and_original_replay() 
         );
         assert!(
             durability
-                .load_reconciliation_receipt(&request.attempt_idempotency_key)
+                .load_receipt(
+                    &ReceiptFamily::RECONCILIATION,
+                    &request.attempt_idempotency_key
+                )
                 .unwrap()
                 .is_none()
         );

@@ -143,6 +143,42 @@ pub(super) struct ResolvedSourceEditPreview {
     pub(super) planned_files: Vec<PlannedSourceEditFile>,
 }
 
+/// One durable receipt family: where its receipts live and the labels that
+/// name it in staging file names and errors.
+///
+/// The original-effect and reconciliation-attempt families are the same
+/// record under the same key; only this identity differs, and it must stay
+/// distinct so an attempt receipt can never be read back as its original.
+pub(super) struct ReceiptFamily {
+    /// Digest-domain tag separating the two families' file names.
+    key_domain: &'static str,
+    directory: &'static str,
+    /// Label of a record read from this family.
+    load_kind: &'static str,
+    /// Label of a record published to this family.
+    persist_kind: &'static str,
+    /// Message refusing a record written by another journal version.
+    unsupported_version: &'static str,
+}
+
+impl ReceiptFamily {
+    pub(super) const ORIGINAL: Self = Self {
+        key_domain: "tracedecay.source-edit-receipt-key.v1",
+        directory: "receipts",
+        load_kind: "source edit receipt",
+        persist_kind: "source-edit-receipt",
+        unsupported_version: "unsupported source edit durable receipt version",
+    };
+
+    pub(super) const RECONCILIATION: Self = Self {
+        key_domain: "tracedecay.source-edit-reconciliation-receipt-key.v1",
+        directory: "reconciliation-receipts",
+        load_kind: "source edit reconciliation receipt",
+        persist_kind: "source-edit-reconciliation-receipt",
+        unsupported_version: "unsupported source edit reconciliation receipt version",
+    };
+}
+
 /// Same-project callers queue this long for the store before the edit fails
 /// with a typed lock-deadline error.
 const SOURCE_EDIT_ADMISSION_DEADLINE: Duration = Duration::from_secs(30);
@@ -228,26 +264,11 @@ impl SourceEditDurability {
 
     pub(super) fn receipt_path(
         &self,
+        family: &ReceiptFamily,
         key: &tracedecay_contracts::IdempotencyKey,
     ) -> Result<PathBuf> {
-        let digest = canonical_sha256(&("tracedecay.source-edit-receipt-key.v1", key.as_str()))
-            .map_err(domain_error)?;
-        Ok(self.root.join("receipts").join(format!(
-            "{}.json",
-            digest.as_str().trim_start_matches("sha256:")
-        )))
-    }
-
-    fn reconciliation_receipt_path(
-        &self,
-        key: &tracedecay_contracts::IdempotencyKey,
-    ) -> Result<PathBuf> {
-        let digest = canonical_sha256(&(
-            "tracedecay.source-edit-reconciliation-receipt-key.v1",
-            key.as_str(),
-        ))
-        .map_err(domain_error)?;
-        Ok(self.root.join("reconciliation-receipts").join(format!(
+        let digest = canonical_sha256(&(family.key_domain, key.as_str())).map_err(domain_error)?;
+        Ok(self.root.join(family.directory).join(format!(
             "{}.json",
             digest.as_str().trim_start_matches("sha256:")
         )))
@@ -280,19 +301,18 @@ impl SourceEditDurability {
 
     pub(super) fn load_receipt(
         &self,
+        family: &ReceiptFamily,
         key: &tracedecay_contracts::IdempotencyKey,
     ) -> Result<Option<SourceEditDurableResultV1>> {
         let receipt = load_record::<SourceEditDurableResultV1>(
-            &self.receipt_path(key)?,
-            "source edit receipt",
+            &self.receipt_path(family, key)?,
+            family.load_kind,
         )?;
         if receipt
             .as_ref()
             .is_some_and(|receipt| receipt.version != JOURNAL_VERSION)
         {
-            return Err(config_error(
-                "unsupported source edit durable receipt version",
-            ));
+            return Err(config_error(family.unsupported_version));
         }
         if let Some(receipt) = &receipt {
             receipt.validate_authority()?;
@@ -300,43 +320,14 @@ impl SourceEditDurability {
         Ok(receipt)
     }
 
-    pub(super) fn persist_receipt(&self, receipt: &SourceEditDurableResultV1) -> Result<()> {
-        persist_record(
-            &self.receipt_path(&receipt.effect.idempotency_key)?,
-            "source-edit-receipt",
-            receipt,
-        )
-    }
-
-    pub(super) fn load_reconciliation_receipt(
+    pub(super) fn persist_receipt(
         &self,
-        key: &tracedecay_contracts::IdempotencyKey,
-    ) -> Result<Option<SourceEditDurableResultV1>> {
-        let receipt = load_record::<SourceEditDurableResultV1>(
-            &self.reconciliation_receipt_path(key)?,
-            "source edit reconciliation receipt",
-        )?;
-        if receipt
-            .as_ref()
-            .is_some_and(|receipt| receipt.version != JOURNAL_VERSION)
-        {
-            return Err(config_error(
-                "unsupported source edit reconciliation receipt version",
-            ));
-        }
-        if let Some(receipt) = &receipt {
-            receipt.validate_authority()?;
-        }
-        Ok(receipt)
-    }
-
-    pub(super) fn persist_reconciliation_receipt(
-        &self,
+        family: &ReceiptFamily,
         receipt: &SourceEditDurableResultV1,
     ) -> Result<()> {
         persist_record(
-            &self.reconciliation_receipt_path(&receipt.effect.idempotency_key)?,
-            "source-edit-reconciliation-receipt",
+            &self.receipt_path(family, &receipt.effect.idempotency_key)?,
+            family.persist_kind,
             receipt,
         )
     }
