@@ -23,6 +23,7 @@ use tracedecay_daemon_protocol::SOCKET_ENV;
 use tracedecay_runtime_core::config::ProfileRoot;
 #[cfg(unix)]
 use tracedecay_runtime_core::config::USER_DATA_DIR_ENV;
+use tracedecay_runtime_core::lifecycle_lease::acquire_exclusive_for_profile;
 #[cfg(unix)]
 use tracedecay_runtime_core::test_executable::write_executable_script;
 
@@ -430,18 +431,38 @@ impl Drop for CurrentDirGuard {
 }
 
 #[test]
-fn released_windows_replacement_lease_is_reacquired_shared_before_restore() {
+fn executable_replacement_honors_platform_lease_and_reacquires_shared_before_restore() {
     let profile = TempDir::new().expect("profile");
     let mut guard = QuiescedDaemonLifecycle {
         profile: ProfileRoot::new(profile.path()),
         previous_state: DaemonServiceState::RunningEnabled,
-        lifecycle_lease: None,
+        lifecycle_lease: Some(acquire_exclusive_for_profile(profile.path(), "update").unwrap()),
         expected_version: TEST_BUILD_VERSION.to_owned(),
         runner: ServiceRunner::WindowsTask {
             profile: ProfileRoot::new(profile.path()),
         },
-        settlement: RestoreSettlement::Owed,
+        settlement: RestoreSettlement::Complete,
     };
+
+    guard.release_lease_for_executable_replacement();
+    let post_update = acquire_exclusive_for_profile(profile.path(), "post-update");
+    #[cfg(windows)]
+    drop(post_update.expect("Windows releases the exclusive lease before replacement"));
+    #[cfg(not(windows))]
+    {
+        let Err(error) = post_update else {
+            panic!("the post-update lease stays held across the handoff");
+        };
+        assert_eq!(
+            error.to_string(),
+            "config error: cannot start post-update: update is already active; retry after it finishes"
+        );
+        drop(guard.lifecycle_lease.take());
+        drop(
+            acquire_exclusive_for_profile(profile.path(), "post-update")
+                .expect("dropping the handed-off lease releases the profile"),
+        );
+    }
 
     guard
         .downgrade_to_shared_with(|| {
@@ -458,7 +479,6 @@ fn released_windows_replacement_lease_is_reacquired_shared_before_restore() {
             .as_ref()
             .is_some_and(|lease| !lease.is_exclusive())
     );
-    guard.settlement = RestoreSettlement::Complete;
 }
 
 // The tracing capture only backs the systemd fallback-restore tests below.
