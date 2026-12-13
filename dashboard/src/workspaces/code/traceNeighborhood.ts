@@ -83,6 +83,10 @@ interface TraceNeighborhood {
   readonly expanded: ReadonlyMap<string, GraphNeighborsPayloadV1>;
   /** At least one expansion is still in flight. */
   readonly expanding: boolean;
+  /** Re-read the root and every expansion currently selected from its result. */
+  readonly refetch: () => Promise<unknown>;
+  /** A manual or background read is currently running. */
+  readonly refetching: boolean;
 }
 
 /**
@@ -125,24 +129,38 @@ export function useTraceNeighborhood(focusId: string): TraceNeighborhood {
 
   // `useQueries` returns a fresh array every render, so memoising on it would
   // rebuild the model, and therefore tear down and re-seed the simulation,
-  // sixty times a second. The identity that matters is which ids have
-  // settled, which is exactly what this signature carries.
-  const signature = hop1.map((id, i) => `${id}:${expansions[i]?.status ?? 'idle'}`).join('|');
+  // on every unrelated render. The cache is therefore keyed by the actual
+  // result references: a successful refetch or a typed transport refusal
+  // replaces the result even when its query status remains `success`, while
+  // unchanged query state keeps the same Map identity for the plate/model.
+  // Pad the dependency list to the fixed expansion budget. Spreading a
+  // variable-length list makes React's hook dependency array change size when
+  // the root payload first arrives, which React warns about and can defeat
+  // the memo. The padded slots are stable `undefined` entries.
+  const expansionResults = Array.from(
+    { length: TRACE_BUDGET.expand },
+    (_unused, index) => expansions[index]?.data,
+  );
   const expanded = useMemo(() => {
-    const out = new Map<string, GraphNeighborsPayloadV1>();
-    hop1.forEach((id, i) => {
-      const payload = envelopePayload(
-        expansions[i]?.data as EnvelopeResult<GraphNeighborsPayloadV1> | undefined,
-      );
-      if (payload) out.set(id, payload);
+    const next = new Map<string, GraphNeighborsPayloadV1>();
+    hop1.forEach((id, index) => {
+      const payload = envelopePayload(expansionResults[index]);
+      if (payload) next.set(id, payload);
     });
-    return out;
-  }, [signature]);
+    return next;
+    // `expansionResults` is a fresh array from `useQueries`; the actual result
+    // references are the stable dependencies. A refetch that changes a payload
+    // or replaces it with a typed refusal changes one of these references.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hop1, ...expansionResults]);
 
   return {
     pending: root.isPending,
     result: root.data,
     expanded,
-    expanding: expansions.some((q) => q.isPending),
+    expanding: expansions.some((q) => q.isFetching),
+    refetch: () =>
+      Promise.allSettled([root.refetch(), ...expansions.map((query) => query.refetch())]),
+    refetching: root.isFetching || expansions.some((query) => query.isFetching),
   };
 }

@@ -8,6 +8,7 @@ import { cn } from '../../ui/cn';
 import { displayName } from './hubs.ts';
 import { envelopePayload, useEnvelope } from '../../data/query/useEnvelope.ts';
 import { usePublishStatusRegisters } from '../../data/shell/statusRegisters.ts';
+import { scopeKey, useScope } from '../../data/scope/store.ts';
 import { useActivationField } from '../../viz/graph/useActivationField.ts';
 import { CodeDiagnostics } from './CodeDiagnostics.tsx';
 import { CortexRelief } from './CortexRelief.tsx';
@@ -68,6 +69,7 @@ const SLICE_LIMITS = 'limit_nodes=250&limit_edges=500';
 interface Inspection {
   readonly id: string;
   readonly node: GraphNodeV1 | null;
+  readonly scopeKey: string;
 }
 
 /** Which reading the ledger under the aperture shows. View-local; not URL. */
@@ -88,6 +90,7 @@ export function CodePage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const location = readCodeLocation(searchParams);
   const renderer = readCortexRenderer(searchParams);
+  const scope = useScope((state) => state.scope);
   const overview = useEnvelope(
     ['graph', 'overview'],
     `${BASE}/overview`,
@@ -112,7 +115,11 @@ export function CodePage() {
             },
     },
   );
-  const [selected, setSelected] = useState<TraceFocus | null>(null);
+  const [selected, setSelected] = useState<{
+    readonly scopeKey: string;
+    readonly focus: TraceFocus;
+  } | null>(null);
+  const [highlight, setHighlight] = useState<string | null>(null);
   const [inspection, setInspection] = useState<Inspection | null>(null);
   const [ledgerTab, setLedgerTab] = useState<LedgerTab>('symbols');
   const focusId = location.focusId;
@@ -122,10 +129,44 @@ export function CodePage() {
     GraphSubgraphPayloadV1Schema,
   );
   const subgraphPayload = envelopePayload(subgraph.data);
-  const resolvedFocus =
-    selected !== null && selected.id === focusId
-      ? selected
-      : (subgraphPayload?.nodes.find((node) => node.id === focusId) ?? null);
+  const scopeToken = scopeKey(scope);
+  const authoritativeFocus =
+    subgraphPayload?.nodes.find((node) => node.id === focusId) ?? null;
+  // The scoped subgraph row is authoritative. The local pin is only an
+  // immediate-click bridge for the same request scope and URL identity; a
+  // same-ID switch into another project must never borrow the prior row.
+  const pinnedPreview =
+    selected !== null && selected.scopeKey === scopeToken && selected.focus.id === focusId
+      ? selected.focus
+      : null;
+  const resolvedFocus = authoritativeFocus ?? pinnedPreview;
+
+  // Once the scoped slice contains the same identity, the authoritative row
+  // owns it and the immediate-click bridge can be retired.
+  useEffect(() => {
+    if (authoritativeFocus !== null && selected?.scopeKey === scopeToken) {
+      setSelected(null);
+    }
+  }, [authoritativeFocus, scopeToken, selected]);
+
+  // A project switch changes the request authority even when the URL keeps the
+  // same symbol id. Drop the click bridge so it cannot be mistaken for the new
+  // scope's row while the scoped subgraph read resolves.
+  useEffect(() => {
+    setSelected(null);
+  }, [scopeToken]);
+
+  // Hover/focus previews are ephemeral and carry a row from the scope that
+  // produced it. A scope switch must clear that channel and its canvas
+  // isolation rather than let the same id reuse the old project's node.
+  useEffect(() => {
+    setInspection(null);
+    setHighlight(null);
+  }, [scopeToken]);
+
+  // A scoped row, when present, always wins over the click bridge. The bridge
+  // remains only for a row the current scoped slice did not itself return; it
+  // is scope-keyed and is discarded on a project switch.
   const navigateView = useCallback(
     (view: CodeView, node: TraceFocus | null = resolvedFocus) => {
       const nextFocus = node?.id ?? location.focusId;
@@ -153,13 +194,13 @@ export function CodePage() {
    * different symbol than the one it was reading. */
   const pin = useCallback(
     (node: GraphNodeV1, view: CodeView = location.view) => {
-      setSelected(node);
+      setSelected({ scopeKey: scopeToken, focus: node });
       setInspection(null);
       setSearchParams(writeCodeLocation(searchParams, { view, focusId: node.id }), {
         replace: true,
       });
     },
-    [location.view, searchParams, setSearchParams],
+    [location.view, scopeToken, searchParams, setSearchParams],
   );
   const clearSelection = useCallback(() => {
     setSelected(null);
@@ -181,15 +222,17 @@ export function CodePage() {
   );
   const inspectId = useCallback(
     (id: string | null, node?: GraphNodeV1) =>
-      setInspection(id === null ? null : { id, node: node ?? null }),
-    [],
+      setInspection(
+        id === null ? null : { id, node: node ?? null, scopeKey: scopeToken },
+      ),
+    [scopeToken],
   );
   const rowHandlers = useMemo<RowHandlers>(
     () => ({
-      onInspect: (node) => setInspection({ id: node.id, node }),
+      onInspect: (node) => inspectId(node.id, node),
       onPin: (node) => pin(node, 'cortex'),
     }),
-    [pin],
+    [inspectId, pin],
   );
   // A copy listed in Shared Code is itself a symbol occurrence in the graph, so
   // re-centring on it is the same URL write every other selection makes: the
@@ -228,21 +271,23 @@ export function CodePage() {
   // symbol is the URL identity and is passed beside it; the inspector stacks
   // the two rather than swapping one for the other.
   const preview = useMemo<TraceFocus | null>(() => {
-    if (inspection === null || inspection.id === resolvedFocus?.id) return null;
+    if (
+      inspection === null ||
+      inspection.scopeKey !== scopeToken ||
+      inspection.id === resolvedFocus?.id
+    ) {
+      return null;
+    }
     return (
-      inspection.node ??
       subgraphPayload?.nodes.find((candidate) => candidate.id === inspection.id) ??
       envelopePayload(search.data)?.results.find((candidate) => candidate.id === inspection.id) ??
       envelopePayload(overview.data)?.top_connected.find(
         (candidate) => candidate.id === inspection.id,
       ) ??
+      inspection.node ??
       null
     );
-  }, [inspection, overview.data, resolvedFocus, search.data, subgraphPayload]);
-  // A row inside the inspector isolates its body on the field without opening
-  // a preview: a preview that replaced the list under the pointer would unmount
-  // the hovered row. Separate channel, same canvas focus.
-  const [highlight, setHighlight] = useState<string | null>(null);
+  }, [inspection, overview.data, resolvedFocus, scopeToken, search.data, subgraphPayload]);
 
   // Escape drops a hover/focus preview and nothing else: selection is URL
   // state and has its own close control. Bound on the window, because a
@@ -414,7 +459,7 @@ export function CodePage() {
                       focus={resolvedFocus}
                       onClose={() => navigateView('cortex')}
                       onFocusChange={(node) => {
-                        setSelected(node);
+                        setSelected({ scopeKey: scopeToken, focus: node });
                         navigateView('trace', node);
                       }}
                     />

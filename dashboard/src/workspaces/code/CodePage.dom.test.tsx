@@ -1,10 +1,11 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router';
 import { CodePage } from './CodePage.tsx';
 import { resolveFixture } from '../../../stories/fixtures/data.ts';
+import { useScope } from '../../data/scope/store.ts';
 
 /**
  * Zeros this page measured, against reads it never got.
@@ -107,6 +108,7 @@ function renderCode(entry = '/code') {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  act(() => useScope.getState().selectAllProjects());
 });
 
 describe('a graph this page measured as empty', () => {
@@ -615,5 +617,55 @@ describe('Compare: two exact revisions in one union layout', () => {
       await screen.findByText(/no longer points at its expected revision/i),
     ).toBeTruthy();
     expect(screen.queryByRole('list', { name: /file regions/i })).toBeNull();
+  });
+});
+
+describe('Code pin scope authority', () => {
+  it('does not reuse a same-ID pin preview after switching project scope', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const parsed = new URL(url, 'http://localhost');
+      const gatewayPrefix = /^\/api\/projects\/[^/]+/.exec(parsed.pathname)?.[0];
+      const pathname = gatewayPrefix
+        ? `/api${parsed.pathname.slice(gatewayPrefix.length)}`
+        : parsed.pathname;
+      const search = parsed.search;
+      if (pathname.includes('/subgraph')) {
+        const project = url.includes('/api/projects/proj-a/') ? 'proj-a' : 'proj-b';
+        const fixture = resolveFixture(pathname, search) as Record<string, unknown>;
+        return jsonOk({
+          ...fixture,
+          payload: {
+            ...(fixture.payload as Record<string, unknown>),
+            nodes: [
+              {
+                ...((fixture.payload as Record<string, unknown>).nodes as unknown[])[0],
+                id: 'sym-0',
+                name: `${project}-authoritative-name`,
+                qualified_name: `${project}::sym_0`,
+              },
+            ],
+          },
+        });
+      }
+      return jsonOk(resolveFixture(pathname, search));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    act(() => useScope.getState().selectProject('proj-a', 'Project A', 'active'));
+    renderCode('/code?view=trace&symbol=sym-0');
+
+    await waitFor(() =>
+      expect(screen.getAllByText('proj-a-authoritative-name').length).toBeGreaterThan(0),
+    );
+
+    act(() => useScope.getState().selectProject('proj-b', 'Project B', 'active'));
+
+    await waitFor(() => expect(screen.getAllByText('proj-b-authoritative-name').length).toBeGreaterThan(0));
+    expect(screen.queryAllByText('proj-a-authoritative-name')).toHaveLength(0);
+    const projectReads = fetchMock.mock.calls
+      .map((call) => String(call[0]))
+      .filter((url) => url.includes('/subgraph'));
+    expect(projectReads.some((url) => url.includes('/api/projects/proj-b/'))).toBe(true);
+    expect(projectReads.some((url) => url.includes('/api/projects/proj-a/'))).toBe(true);
   });
 });

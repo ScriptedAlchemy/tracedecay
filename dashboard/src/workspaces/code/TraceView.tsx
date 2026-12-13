@@ -19,7 +19,7 @@
  * reduced motion only drops the hover fade.
  */
 import { useEffect, useMemo } from 'react';
-import { ArrowLeft } from 'lucide-react';
+import { ArrowLeft, RefreshCw } from 'lucide-react';
 
 import { CenteredState, ReadSection, envelopeReadState } from '../../ui/ReadSection.tsx';
 import {
@@ -72,6 +72,10 @@ export function TraceView({
   onFocusChange?: (node: TraceFocus) => void;
 }) {
   const neighborhood = useTraceNeighborhood(focus.id);
+  const readState = envelopeReadState(neighborhood.pending, neighborhood.result, {
+    loading: 'reading call edges for this symbol',
+    transport: 'call edges could not be read',
+  });
 
   // Escape returns to the spine. Bound on the document because the pointer is
   // usually over the canvas, which is not a focusable control.
@@ -102,15 +106,22 @@ export function TraceView({
           <span className="text-text-muted">trace · </span>
           {displayName(focus)}
         </h2>
+        <button
+          type="button"
+          onClick={() => void neighborhood.refetch()}
+          disabled={neighborhood.refetching}
+          className="ml-auto inline-flex shrink-0 items-center gap-1 rounded border border-edge-subtle bg-surface-2 px-2 py-1 text-2xs text-text-secondary hover:text-text-primary focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent disabled:cursor-wait disabled:opacity-60"
+          data-trace-refetch
+        >
+          <RefreshCw aria-hidden size={11} className={neighborhood.refetching ? 'animate-spin' : undefined} />
+          {neighborhood.refetching ? 'Refreshing' : 'Refetch'}
+        </button>
       </header>
       <div className="min-h-0 flex-1 overflow-auto">
         <ReadSection
           title="Trace"
           chrome="centered"
-          state={envelopeReadState(neighborhood.pending, neighborhood.result, {
-            loading: 'reading call edges for this symbol',
-            transport: 'call edges could not be read',
-          })}
+          state={readState}
         >
           {(envelope) => {
             const payload = envelope.payload;

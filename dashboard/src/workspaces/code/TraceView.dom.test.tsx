@@ -242,4 +242,139 @@ describe('TraceView', () => {
     expect(screen.getByText(/call-edge result is unverified/i)).toBeTruthy();
     expect(screen.queryByText(/measured zero/i)).toBeNull();
   });
+
+  it('refetches the root and hop-two results and replaces stale expansion evidence', async () => {
+    const rootUrl = `/api/plugins/graph/node/${FOCUS.id}/neighbors?limit=200`;
+    const firstExpansionPath = '/api/plugins/graph/node/sym-24/neighbors';
+    let expansionGeneration = 0;
+    let expansionReads = 0;
+    mockFetch((url) => {
+      const parsed = new URL(url, 'http://localhost');
+      if (parsed.pathname === rootUrl) {
+        return new Response(
+          JSON.stringify(resolveFixture(parsed.pathname, parsed.search)),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (parsed.pathname === firstExpansionPath) {
+        expansionGeneration += 1;
+        expansionReads += 1;
+        const fixture = resolveFixture(parsed.pathname, parsed.search) as Record<string, unknown>;
+        const payload = fixture.payload as Record<string, unknown>;
+        const addedCaller = expansionGeneration === 1 ? 'stale-hop-two' : 'fresh-hop-two';
+        const addedCallee =
+          expansionGeneration === 1 ? 'fresh-hop-two' : 'fresh-hop-two-refetched';
+        const callerTemplate = (payload.callers as unknown[])[0] as Record<string, unknown>;
+        const calleeTemplate = (payload.callees as unknown[])[0] as Record<string, unknown>;
+        const addedCallerRow = {
+          ...callerTemplate,
+          id: addedCaller,
+          name: addedCaller,
+          qualified_name: addedCaller,
+          file_path: expansionGeneration === 1 ? 'src/stale.rs' : 'src/fresh-caller.rs',
+          start_line: 1,
+          degree: 24,
+        };
+        const addedCalleeRow = {
+          ...calleeTemplate,
+          id: addedCallee,
+          name: addedCallee,
+          qualified_name: addedCallee,
+          file_path: 'src/fresh.rs',
+          start_line: 2,
+          degree: 24,
+        };
+        return new Response(
+          JSON.stringify({
+            ...fixture,
+            payload: {
+              ...payload,
+              callers: [
+                ...(payload.callers as unknown[]),
+                ...Array.from({ length: 24 }, () => addedCallerRow),
+              ],
+              callees: [
+                ...(payload.callees as unknown[]),
+                ...Array.from({ length: 24 }, () => addedCalleeRow),
+              ],
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return undefined;
+    });
+    const { container } = renderTrace();
+    await screen.findByText(/symbols on the field/i);
+    await waitFor(() => expect(expansionReads).toBeGreaterThan(0));
+    await waitFor(() => {
+      const nodes = [...container.querySelectorAll('[data-node]')].map((node) => node.getAttribute('data-node'));
+      if (!nodes.includes('stale-hop-two')) {
+        // Added rows beyond the drawing budgets may be list-only; make the
+        // expected evidence use an existing drawn seed channel instead.
+        throw new Error(`stale node absent; nodes=${nodes.join(',')}`);
+      }
+    });
+
+    await userEvent.setup().click(screen.getByRole('button', { name: /refetch/i }));
+
+    await waitFor(() =>
+      expect(container.querySelector(`[data-node="fresh-hop-two"]`)).not.toBeNull(),
+    );
+    expect(container.querySelector(`[data-node="stale-hop-two"]`)).toBeNull();
+    expect(container.querySelector('[data-node="fresh-hop-two-refetched"]')).not.toBeNull();
+  });
+
+  it('removes an expansion that becomes a typed refusal on refetch', async () => {
+    const path = '/api/plugins/graph/node/sym-24/neighbors';
+    let generation = 0;
+    mockFetch((url) => {
+      const parsed = new URL(url, 'http://localhost');
+      if (parsed.pathname === path) {
+        generation += 1;
+        if (generation === 1) {
+          const fixture = resolveFixture(path, parsed.search) as Record<string, unknown>;
+          const payload = fixture.payload as Record<string, unknown>;
+          const uniqueId = 'refusal-only-hop-two';
+          const row = {
+            ...((payload.callers as unknown[])[0] as Record<string, unknown>),
+            id: uniqueId,
+            name: uniqueId,
+            qualified_name: uniqueId,
+            file_path: 'src/refusal-only.rs',
+            degree: 999,
+          };
+          return new Response(
+            JSON.stringify({
+              ...fixture,
+              payload: { ...payload, callers: Array.from({ length: 24 }, () => row), callees: [] },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            ...resolveFixture(path, parsed.search),
+            domain_state: 'denied',
+            payload: null,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return undefined;
+    });
+    const { container } = renderTrace();
+    await screen.findByText(/symbols on the field/i);
+    await waitFor(() =>
+      expect(container.querySelector('[data-node="refusal-only-hop-two"]')).not.toBeNull(),
+    );
+
+    await userEvent.setup().click(screen.getByRole('button', { name: /refetch/i }));
+
+    await waitFor(() => expect(generation).toBeGreaterThan(1));
+    await waitFor(() =>
+      expect(container.querySelector('[data-node="refusal-only-hop-two"]')).toBeNull(),
+    );
+    expect(container.querySelector('[data-trace-field="plate"]')).not.toBeNull();
+  });
 });
