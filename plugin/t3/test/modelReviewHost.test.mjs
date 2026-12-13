@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import * as Fiber from 'effect/Fiber';
+import * as Layer from 'effect/Layer';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import * as Effect from 'effect/Effect';
 import { identity } from '../src/schema.ts';
 import { remember } from '../src/impact.ts';
-import { fixtureHost } from './fixtureHost.mjs';
-import { generationWorker } from './generationFixture.mjs';
+import { fixtureHost, serverImports } from './fixtureHost.mjs';
+import { drainGeneration, generationWorker } from './generationFixture.mjs';
 
 test('the emitted review sends one selected note through T3 and honors replay, withdrawal and cancellation',
   { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
@@ -77,6 +81,7 @@ test('the emitted review sends one selected note through T3 and honors replay, w
       assert.deepEqual(yield* read('model-review', binding), { state: 'ready', ...output });
       return binding;
     }));
+    const http = await reviewEndpoint(t, output);
     await host.run(Effect.gen(function* () {
       const { read, write } = yield* client;
       const send = id => write(id, 'decision-review', 'request-review', { ...binding, modelSelection });
@@ -87,6 +92,39 @@ test('the emitted review sends one selected note through T3 and honors replay, w
       yield* write('cancel', 'decision-review', 'cancel-review', binding);
       assert.equal(yield* drain, 0);
       assert.deepEqual(yield* read('model-review', binding), { state: 'cancelled' });
+      const requestReview = (id, instanceId) => write(id, 'decision-review', 'request-review',
+        { ...binding, modelSelection: { instanceId, model: 'fixture' } });
+      yield* requestReview('missing-generator', 'not-configured');
+      assert.equal(yield* http.drain, 1);
+      assert.deepEqual(yield* read('model-review', binding), { state: 'unavailable' });
+      assert.equal(http.requests.length, 0);
+
+      for (const [instance, route, budget] of [
+        ['local-openai', '/v1/chat/completions', 'max_completion_tokens'],
+        ['local-anthropic', '/v1/messages', 'max_tokens'],
+      ]) {
+        yield* requestReview('review-' + instance, instance);
+        assert.equal(yield* http.drain, 1);
+        const { url, body } = http.requests.at(-1);
+        assert.equal(url, route);
+        const content = body.messages[0].content;
+        assert.deepEqual(body, { model: 'fixture', [budget]: 512, messages: [{ role: 'user', content }] });
+        assert.deepEqual(JSON.parse(content.split('\n')[1]), { decision: note });
+        assert.match(content, /Return only JSON matching this schema/);
+        assert.doesNotMatch(content, /privateValue|cited\.ts|private generator instructions/);
+        assert.deepEqual(yield* read('model-review', binding), { state: 'ready', ...output });
+      }
+
+      yield* requestReview('in-flight', 'local-openai');
+      const running = yield* Effect.forkChild(http.drain);
+      yield* Effect.promise(() => http.started).pipe(Effect.timeout('8 seconds'));
+      yield* write('stop-in-flight', 'decision-review', 'cancel-review', binding);
+      yield* Fiber.join(running).pipe(Effect.timeout('8 seconds'));
+      yield* Effect.promise(() => http.closed).pipe(Effect.timeout('4 seconds'));
+      assert.deepEqual(yield* read('model-review', binding), { state: 'cancelled' });
+      assert.equal((yield* requestReview('in-flight', 'local-openai')).replayed, true);
+      assert.equal(yield* http.drain, 0);
+      assert.equal(http.requests.length, 3);
       yield* send('third');
       yield* write('protect', 'decision-curation', 'decision-feedback', { ...binding, verdict: 'helpful' });
       assert.equal(yield* drain, 1);
@@ -97,3 +135,41 @@ test('the emitted review sends one selected note through T3 and honors replay, w
       assert.equal(report.decisions[0].note, note);
     }));
   });
+
+// Use the production T3 drivers with a disposable endpoint and no external credentials.
+async function reviewEndpoint(t, output) {
+  const requests = [];
+  const started = Promise.withResolvers();
+  const closed = Promise.withResolvers();
+  const server = createServer(async (request, response) => {
+    let text = '';
+    for await (const chunk of request) text += chunk.toString();
+    requests.push({ url: request.url, body: JSON.parse(text) });
+    if (requests.length === 3) {
+      response.once('close', () => closed.resolve());
+      started.resolve();
+      return;
+    }
+    const content = JSON.stringify(output);
+    response.setHeader('content-type', 'application/json');
+    response.end(JSON.stringify(request.url === '/v1/messages'
+      ? { content: [{ type: 'text', text: content }] }
+      : { choices: [{ message: { content } }] }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => {
+    server.close(resolve);
+    server.closeAllConnections();
+  }));
+  const { load } = serverImports();
+  const { layerTest } = await load('serverSettings');
+  const { layer } = await load('textGeneration/TextGenerators');
+  const connection = { baseUrl: 'http://127.0.0.1:' + server.address().port + '/v1',
+    apiKey: 'fixture', featureInstructions: 'private generator instructions' };
+  const generators = layer.pipe(Layer.provide(layerTest({ textGenerators: {
+    'local-openai': { ...connection, kind: 'openaiCompatible' },
+    'local-anthropic': { ...connection, kind: 'anthropic' },
+  } })));
+  return { requests, started: started.promise, closed: closed.promise, drain: await drainGeneration(generators) };
+}
