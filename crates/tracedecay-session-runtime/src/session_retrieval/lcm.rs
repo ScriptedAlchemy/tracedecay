@@ -395,7 +395,9 @@ impl DaemonSessionRetrievalService {
                 );
             }
         };
-        let description_omitted = if description.raw_messages.is_empty() {
+        let has_description_overviews =
+            !description.raw_messages.is_empty() || !description.summary_nodes.is_empty();
+        let description_omitted = if !has_description_overviews {
             0
         } else if let Some(result) = result.as_ref() {
             match executor

@@ -395,7 +395,7 @@ async fn registered_metadata_rows_do_not_fabricate_full_raw_messages() {
 }
 
 #[tokio::test]
-async fn session_describe_reports_the_message_not_an_empty_stub() {
+async fn session_describe_renders_metadata_without_sql_text_previews() {
     let directory = tempdir().expect("temporary session store");
     let runtime = seeded_render_fixture(directory.path()).await;
     let content = format!(
@@ -438,11 +438,10 @@ async fn session_describe_reports_the_message_not_an_empty_stub() {
         .iter()
         .find(|message| message.message_id == "message-a")
         .expect("describe must list the captured message");
-    assert_eq!(
-        overview.content_preview,
-        tracedecay_lcm::retrieval_content::derived_text_for_snippet(&content)
+    assert!(
+        overview.content_preview.is_empty(),
+        "registered rendering must not derive inline text from SQL: {overview:?}"
     );
-    assert!(!overview.content_preview.contains("hidden tail"));
     assert_eq!(
         overview.content_range.total_chars,
         content.chars().count() as u64
@@ -453,7 +452,10 @@ async fn session_describe_reports_the_message_not_an_empty_stub() {
         .iter()
         .find(|node| node.node_id == "summary-child")
         .expect("describe must list the summary");
-    assert_eq!(summary.summary_preview, "canonical child summary");
+    assert!(
+        summary.summary_preview.is_empty(),
+        "renderer must not derive summary text from SQL: {summary:?}"
+    );
 
     let payload = describe(
         &snapshot,
