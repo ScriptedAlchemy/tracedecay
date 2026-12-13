@@ -423,6 +423,86 @@ mod tests {
         );
     }
 
+    /// Both receipt families are one implementation. The family is the only
+    /// thing that separates them, so each must keep its own on-disk location
+    /// and refuse a record written by the other's journal version.
+    #[test]
+    fn receipt_families_keep_separate_locations_and_version_refusals() {
+        let directory = tempdir().unwrap();
+        let durability = SourceEditDurability {
+            root: directory.path().to_path_buf(),
+        };
+        let request = fixture_request();
+        let outcome = SourceEditOutcome::Edit(EditResult {
+            success: true,
+            file_path: "src/lib.rs".to_owned(),
+            message: "applied".to_owned(),
+            ..EditResult::default()
+        });
+        let journal = fixture_journal(&request, SourceEditJournalStateV1::Prepared);
+        let record =
+            applied_record(&journal, &outcome, digest(SHA256_B), UtcMicros(4), None).unwrap();
+
+        durability.persist_receipt(&record).unwrap();
+        durability.persist_reconciliation_receipt(&record).unwrap();
+
+        let original_path = durability.receipt_path(&request.idempotency_key).unwrap();
+        assert_eq!(
+            original_path.parent().unwrap(),
+            directory.path().join("receipts")
+        );
+        assert_eq!(
+            fs::read_dir(directory.path()).unwrap().count(),
+            2,
+            "each family owns exactly one directory"
+        );
+        let reconciliation_path = directory
+            .path()
+            .join("reconciliation-receipts")
+            .join(original_path.file_name().unwrap());
+        assert_eq!(
+            fs::read(&original_path).unwrap(),
+            fs::read(&reconciliation_path).unwrap(),
+            "the same record is byte-identical in both families"
+        );
+        assert_eq!(
+            durability
+                .load_receipt(&request.idempotency_key)
+                .unwrap()
+                .unwrap()
+                .effect,
+            record.effect
+        );
+        assert_eq!(
+            durability
+                .load_reconciliation_receipt(&request.idempotency_key)
+                .unwrap()
+                .unwrap()
+                .effect,
+            record.effect
+        );
+
+        let mut foreign_version = record.clone();
+        foreign_version.version = JOURNAL_VERSION + 1;
+        persist_record(
+            &reconciliation_path,
+            "source-edit-reconciliation-receipt",
+            &foreign_version,
+        )
+        .unwrap();
+        assert_eq!(
+            durability
+                .load_reconciliation_receipt(&request.idempotency_key)
+                .unwrap_err()
+                .to_string(),
+            "config error: unsupported source edit reconciliation receipt version"
+        );
+        assert!(
+            durability.load_receipt(&request.idempotency_key).is_ok(),
+            "a refused reconciliation receipt leaves the original family readable"
+        );
+    }
+
     #[test]
     fn durable_journal_and_receipt_never_retain_edit_bodies() {
         const SENTINEL: &str = "SOURCE_EDIT_BODY_MUST_NOT_PERSIST_7b6398";
