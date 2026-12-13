@@ -1,0 +1,575 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join, resolve, sep } from 'node:path';
+import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
+import { featureClientShareKeys } from '@t3tools/plugin-api/feature-sharing';
+import * as DateTime from 'effect/DateTime';
+import * as Effect from 'effect/Effect';
+import { fixtureHost } from './fixtureHost.mjs';
+
+async function browserHost(t, web, require) {
+  const { createRsbuild } = await import(pathToFileURL(require.resolve('@rsbuild/core')));
+  const root = await mkdtemp(join(tmpdir(), 'td-web-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await symlink(join(web, 'node_modules'), join(root, 'node_modules'), 'dir');
+  const entry = join(root, 'host.mjs');
+  await writeFile(entry, `
+    import { createInstance } from '@module-federation/runtime';
+    import { makeFeatureHostShares } from '@t3tools/plugin-api/feature-sharing';
+    import { loadHostRemote } from ${JSON.stringify(join(web, 'src/federation/host.ts'))};
+    import { FeatureClientProvider } from '@t3tools/plugin-api/feature-client';
+    import { createElement } from 'react';
+    import { createRoot } from 'react-dom/client';
+    ${featureClientShareKeys.map((key, index) => `import * as m${index} from "${key}";`).join('\n')}
+    createInstance({ name: 't3_web_host', remotes: [], shareStrategy: 'loaded-first',
+      shared: makeFeatureHostShares({${featureClientShareKeys.map((key, index) => `"${key}":m${index}`).join(',')}}) });
+    window.mount = async (client, props) => {
+      const { uiPlugin } = await loadHostRemote({ entry: '/remote/mf-manifest.json', expose: './ui' });
+      const { Component } = uiPlugin.contributions.find(item => item.kind === 'workspace.panel');
+      const root = createRoot(document.getElementById('root'));
+      root.render(createElement(FeatureClientProvider, { client }, createElement(Component, props)));
+    };
+  `);
+  const builder = await createRsbuild({
+    cwd: root,
+    rsbuildConfig: { source: { entry: { host: entry } }, output: { assetPrefix: '/' } },
+  });
+  await builder.build();
+  return join(root, 'dist');
+}
+
+async function openPanel(t) {
+  const web = resolve(process.env.T3_ROOT, 'apps/web');
+  const require = createRequire(join(web, 'package.json'));
+  const { chromium } = require('playwright');
+  const host = await browserHost(t, web, require);
+  const remote = resolve(import.meta.dirname, '../dist/web');
+  const browser = await chromium.launch({
+    headless: true,
+    args: process.platform === 'darwin' ? ['--enable-gpu', '--use-angle=metal'] : ['--enable-unsafe-swiftshader'],
+  });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ reducedMotion: 'reduce', viewport: { width: 460, height: 840 } });
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.setDefaultTimeout(8000);
+  const origin = 'http://127.0.0.1:41273';
+  await page.route('**/*', route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== origin) return route.abort();
+    const isRemote = url.pathname.startsWith('/remote/');
+    const root = isRemote ? remote : host;
+    const path = resolve(root, url.pathname.slice(isRemote ? 8 : 1));
+    return path.startsWith(root + sep) ? route.fulfill({ path }) : route.abort();
+  });
+  await page.goto(origin + '/host.html');
+  return { page, remote, errors };
+}
+
+test('emitted workspace panel retries an uncertain decision with its original command and loses stale access',
+  { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
+    const { page, remote, errors } = await openPanel(t);
+    await page.evaluate(async () => {
+      const scope = { environmentId: 'env', projectId: 'project', threadId: 'thread' };
+      window.saves = [];
+      window.opened = [];
+      window.reads = [];
+      window.state = 'ready';
+      window.decisionHistory = 'initial';
+      await window.mount({
+        commandAvailability: () => ({ available: true }),
+        async command(identity, domain, command, input, options) {
+          const { scope, commandId } = options;
+          const replayed = window.saves.some(save => save.commandId === commandId);
+          window.saves.push({ domain, command: command.localId, version: command.version, input, scope, commandId });
+          if (input.note !== 'Second decision' && !replayed)
+            return { ok: false, commandId, code: 'deadline', uncertain: true };
+          window.decisionHistory = input.note === 'Keep this public' ? 'saved' : input.note === 'Second decision' ? 'removed' : 'other-worktree';
+          window.decision = { path: input.path, digest: input.digest, worktree: input.worktree, note: input.note,
+            revision: input.projectRevision + 1, threadId: scope.threadId, authoredAt: '2026-12-12T00:00:00Z' };
+          return { ok: true, commandId, replayed, revision: window.saves.length, value: {
+            decisionRevision: window.decision.revision,
+          } };
+        },
+        async invoke(identity, operation, input, options) {
+          window.reads.push({ operation: operation.localId, scope: options.scope, input });
+          if (window.state === 'denied') return { ok: false, code: 'forbidden', retryable: false };
+          if (operation.localId === 'checkout-map') {
+            const observedAt = Date.parse('2026-12-12T00:00:00Z');
+            const entries = input.directory || input.filesOnly || input.search ? [{ path:'src/lib.rs', files:1, folder:false, changed:1, extension:'.rs' }] :
+              ['src','dashboard','tests','docs'].map((path,i)=>({path,files:[124,73,5,2][i],folder:true,changed:i===0?1:0,extension:['.rs','.tsx','.ts','.md'][i]}));
+            const tips = ['main','feature','cleanup','old-work'].map((name,i)=>({
+              name,checkoutId:'one'+(i||''),worktree:i===0?'Mill':name,current:!i,primary:!i,prunable:false,
+              at:observedAt-[2,15,60,96][i]*86400000,ahead:i,behind:[0,5,28,171][i],
+            }));
+            return {ok:true,value:{checkoutId:'one',branch:'main',head:'fixture',baseline:'origin/main',observedAt,
+              count:204,total:input.branches?tips.length:entries.length,partial:false,shallow:false,entries:input.branches?[]:entries,
+              tips,largest:[],changes:[{from:'old/lib.rs',to:'src/lib.rs'}]}};
+          }
+          if (operation.localId === 'open-issues') return { ok: true, value: {
+            partial:true, observedAt:'2026-12-12T00:00:00Z', issues: [
+              {id:'issue-2',kind:'issue',scope:'demo/mill',key:'#2',title:'Communal orchard',stateName:'Open'},
+              {id:'issue-3',kind:'issue',scope:'demo/mill',key:'#3',title:'Greenhouse',stateName:'In progress'},
+            ],
+          } };
+          if (operation.localId === 'boat-checks') return {ok:true, value:{
+            state:'observed',headSha:'89abcde',observedAt:123,detailObservedAt:99,pullRequestState:'open',
+            parts: ['detail','checks','activity'].map(part => ({part,state:'observed'})),
+            activity: {commentsTruncated:true,reviewThreadsTruncated:true},
+            counts:[{count:1,status:'failure'}],attention:[{name:'Bridge tests',status:'failure'}],approvals:1,incomplete:true,
+          }};
+          if (operation.localId === 'squad' && window.state === 'offline')
+            return { ok: false, code: 'unavailable', retryable: true };
+          if (operation.localId === 'squad' && window.state === 'retrying')
+            return { ok: true, value: { revision: 1, state: 'retrying', next: null, threads: [] } };
+          if (operation.localId === 'squad' && input.knownRevision === 1)
+            return { ok: true, value: { revision: 1, state: 'unchanged', next: null, threads: [] } };
+          if (operation.localId === 'squad') return { ok: true, value: {
+            revision: 1, state: 'ready', next: null, threads: [{
+              type: 'thread', threadId: 'thread', revision: 'opaque', watermark: 1, gaps: [], operations: [],
+              compaction: { status: 'interrupted', updatedAt: '2026-12-12T00:02:00.000Z' },
+              requests: [{ kind: 'command', reason: 'Check the proposal', owner: { ...scope, requestId: 'proposal' },
+                implicated: { actorId: JSON.stringify(['thread','thread']), precision: 'exact' }, response: { type: 'live' } }],
+              actors: [{ id: JSON.stringify(['thread','thread']), name: 'Scout', provider: 'codex', status: 'running', parentId: null,
+                link: 'root', startedAt: null, endedAt: null,
+                checkout:{id:'one',name:'Mill',branch:'main'},
+                files:[{id:'patch-1',checkoutId:'one',kind:'file_change',path:'src/lib.rs',status:'completed',at:'2026-12-12T00:00:00Z'}],
+                work:[{id:'pr-1',kind:'pr',scope:'demo/mill',key:'#1',title:'Repair the bridge',
+                  linkKey:{host:'github.com',repository:'demo/mill',number:1},
+                  snapshot:{state:'open',draft:false,checks:'failing',review:null,updatedAt:'2026-09-01T00:00:00Z',syncedAt:'2026-12-12T00:00:00Z'}},
+                  {id:'issue-3',kind:'issue',scope:'demo/mill',key:'#3',title:'Greenhouse'}] }],
+            }],
+          } };
+          const entry = { path: 'src/lib.rs', name: 'caller', line: 2 };
+          const history = window.decisionHistory;
+          const changedCheckout = history === 'other-worktree';
+          const source = changedCheckout ? 'other-worktree' : 'matching';
+          const decisions = history === 'saved' || changedCheckout ? [{ ...window.decision, source }] : [];
+          const projectRevision = history === 'initial' ? 5 : window.decision.revision + (history === 'removed' ? 1 : 0);
+          return { ok: true, value: { decisions, more: false, projectRevision, analysis: {
+            state: 'ready', path: input.path, selection: 'symbol', generation: 'sample', head: null,
+            digest: 'a'.repeat(64), worktree: (changedCheckout ? 'c' : 'b').repeat(64), sourceDigest: 'sanitized', reused: false,
+            omitted: 0, symbols: [], callers: [entry], tests: [], coverage: {
+              state: 'partial', scope: 'supplied_files', relationSemantics: 'static_candidates',
+              filesListed: 1, filesIndexed: 1, filesUnsupported: 0, filesWithheld: 0, filesPartial: 0,
+              testAttributionLimited: false, testProviderState: 'ready', edgeAbstentions: 0, resultLimitReached: false,
+            },
+          } } };
+        },
+      }, {
+        scope,
+        activity: { subscribe(fn) { window.refresh = fn; return () => {}; } },
+        actions: { openResource(resource) { window.opened.push(resource); return { status: 'completed' }; } },
+      });
+    });
+    await page.getByText('Scout', { exact: true }).first().waitFor();
+    const compaction = page.getByText(/Provider compaction interrupted/);
+    assert.equal(await compaction.locator('time').getAttribute('datetime'), '2026-12-12T00:02:00.000Z');
+    const visit = page.getByLabel('Visit issue or pull request');
+    const button = name => page.getByRole('button', { name, exact: true });
+    await visit.waitFor();
+    assert.deepEqual(await page.evaluate(() => window.reads.filter(r=>r.operation!=='checkout-map').map(r=>r.operation)), ['squad']);
+    assert.equal(await button('Watch').isDisabled(), true);
+    await button('Replay').click();
+    await page.locator('.td-town-playback').getByText('src/lib.rs').waitFor();
+    assert.equal(await visit.count(), 0);
+    assert.equal(await page.locator('.td-town').getByRole('button', { name: 'Open request' }).count(), 0);
+    assert.equal(await button('Open request').count(), 1);
+    await button('Back to live').click();
+    await button('Resume animation').click();
+    await button('Watch').click();
+    await page.getByText('Scout · Needs attention').waitFor();
+    await page.keyboard.press('Tab');
+    assert.equal(await button('Watch').getAttribute('aria-pressed'), 'false');
+    await button('Pause animation').click();
+    await button('Explore open issues').click();
+    await page.getByText(/Partial list · 2 open · 1 linked here/).waitFor();
+    await visit.selectOption('issue-2');
+    await page.locator('.td-town-caption').getByText(/No link in this squad/).waitFor();
+    await visit.selectOption('issue-3');
+    await page.getByText('Open · In progress').waitFor();
+    await button('✕ CI failed · #1').click();
+    await page.getByText(/In disrepair · 102 days since update at sync/).waitFor();
+    await button('Inspect checks').click();
+    await page.getByText('Bridge tests · failure').waitFor();
+    const checkReport = await page.locator('.td-town-checks').innerText();
+    assert.match(checkReport, /PR head 89abcde/);
+    assert.match(checkReport, /Checked commit unknown/);
+    assert.match(checkReport, /Comments truncated/);
+    assert.match(checkReport, /Review threads truncated/);
+    const providerReads = await page.evaluate(()=>window.reads.filter(r=>!['squad','checkout-map'].includes(r.operation)));
+    assert.deepEqual(providerReads[0].scope, {type:'project',environmentId:'env',projectId:'project'});
+    assert.equal(providerReads[1].scope.threadId,'thread');
+    assert.deepEqual(providerReads[1].input,{host:'github.com',repository:'demo/mill',number:1});
+    await page.locator('.td-town-caption').getByRole('button',{name:'Scout'}).click();
+    await button('Inspect current file').click();
+    await page.getByText('src/lib.rs:2').waitFor();
+    await page.getByLabel('Repository path').fill('src/lib.rs');
+    await page.getByLabel('Symbol (optional)').fill('target');
+    await page.getByRole('button', { name: 'Inspect', exact: true }).click();
+    await page.getByText('src/lib.rs:2').click();
+    assert.deepEqual(await page.evaluate(() => window.opened), [{
+      kind: 'file', environmentId: 'env', threadId: 'thread', path: 'src/lib.rs', line: 2,
+    }]);
+    await page.getByLabel('Decision for this file').fill('Keep this public');
+    await page.getByRole('button', { name: 'Save decision' }).click();
+    await page.getByText(/Save status unknown/).waitFor();
+    assert.equal(await page.getByLabel('Repository path').isDisabled(), true);
+    await page.getByRole('button', { name: 'Retry same save' }).click();
+    await page.getByText('Decision saved against this snapshot.').waitFor();
+    assert.equal(await page.getByText('Keep this public', { exact: true }).count(), 1);
+    const { reads, saves } = await page.evaluate(() => ({ reads: window.reads, saves: window.saves }));
+    assert.equal(saves.length, 2);
+    assert.deepEqual(saves[0], saves[1]);
+    assert.ok(saves[0].commandId);
+    assert.equal(saves[0].input.projectRevision, 5);
+    assert.equal(saves[0].scope.threadId, 'thread');
+    assert.equal(saves[0].command, 'remember');
+    assert.equal(saves[0].version, '2');
+    const impactReads = reads.filter(read => read.operation === 'impact');
+    assert.deepEqual(impactReads.at(-1), impactReads.at(-2));
+    assert.deepEqual(impactReads.at(-1).scope, saves[0].scope);
+    assert.equal(await page.getByRole('button', { name: 'Open cited file' }).count(), 1);
+    const resources = JSON.parse(await readFile(join(remote, '../resources.json'), 'utf8'));
+    if (resources.length) {
+      const estate=page.locator('.td-estate');
+      await button('Visit workshop').click();
+      await estate.locator('button[data-building="forge"][aria-pressed="true"]').waitFor();
+      assert.equal(await estate.getByLabel('File path').inputValue(), 'src/lib.rs');
+      await button('Visit Scout').click();
+      await button('Repository').click();
+      await estate.getByRole('button',{name:/src.*124/}).waitFor();
+      assert.equal(await page.evaluate(()=>window.reads.find(r=>r.operation==='checkout-map').scope.threadId),'thread');
+      for (const width of [375,728]) {
+        await page.setViewportSize({width,height:900});
+        await page.waitForFunction(()=>document.querySelector('.td-estate canvas')?.width > 300);
+        assert.equal(await estate.evaluate(node=>node.scrollWidth<=node.clientWidth),true);
+        if(process.env.TD_MAP_SHOTS) await estate.screenshot({path:join(process.env.TD_MAP_SHOTS,'folders-'+width+'.png')});
+      }
+      await button('File street').click();
+      await estate.getByRole('button',{name:/lib.rs.*Forge.*Changed/}).waitFor();
+      assert.equal(await page.evaluate(()=>window.reads.filter(r=>r.operation==='checkout-map').at(-1).input.filesOnly),true);
+      await button('Folders').click();
+      await estate.getByRole('button',{name:/src.*124/}).focus();
+      await page.keyboard.press('=');
+      await button('Enter folder').waitFor();
+      await button('Zoom in').click();
+      await estate.getByRole('button',{name:/lib.rs/}).click();
+      const before = await page.evaluate(()=>window.reads.filter(r=>r.operation==='impact').length);
+      await button('Inspect file').click();
+      await page.waitForFunction(n => window.reads.filter(r=>r.operation==='impact').length > n, before);
+      const fileRead = await page.evaluate(()=>window.reads.filter(r=>r.operation==='impact').at(-1));
+      assert.equal(fileRead.input.path,'src/lib.rs');
+      assert.equal(fileRead.scope.threadId,'thread');
+      await estate.getByRole('button',{name:'Visit Scout'}).waitFor();
+      await button('Branches').click();
+      await estate.getByRole('button',{name:/old-work/}).click();
+      await estate.getByText(/171 behind origin/).waitFor();
+      if(process.env.TD_MAP_SHOTS) await estate.screenshot({path:join(process.env.TD_MAP_SHOTS,'branches.png')});
+      await button('Village').click();
+      await page.setViewportSize({width:460,height:840});
+    } else {
+      assert.equal(await button('Repository').count(), 0);
+      assert.equal(reads.some(read => read.operation === 'checkout-map'), false);
+    }
+    await page.getByLabel('Repository path').fill('src/lib.rs');
+    await button('Inspect').click();
+    const decision = page.getByLabel('Decision for this file');
+    await decision.fill('Second decision');
+    await button('Save decision').click();
+    await page.getByText(/This decision is unavailable in the current history/).waitFor();
+    assert.equal(await page.getByText('Keep this public', { exact: true }).count(), 0);
+    assert.equal(await page.getByText('Second decision', { exact: true }).count(), 0);
+    await decision.fill('Decision from prior checkout');
+    await button('Save decision').click();
+    await page.getByText(/Save status unknown/).waitFor();
+    await button('Retry same save').click();
+    await page.getByText(/Inspect again to check the current history/).waitFor();
+    assert.equal(await page.getByText('Decision from prior checkout', { exact: true }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: 'Open cited file' }).count(), 0);
+    const openRequest = page.getByRole('button', { name: 'Open request' });
+    const change = state => page.evaluate(state => { window.state = state; window.refresh(); }, state);
+    for (const state of ['retrying', 'offline']) {
+      await openRequest.waitFor();
+      await change(state);
+      await page.getByText('Showing stale observations').waitFor();
+      assert.equal(await compaction.count(), 0);
+      assert.equal(await openRequest.count(), 0);
+      assert.ok(await page.getByText('Check the proposal').isVisible());
+      await change('ready');
+      await openRequest.waitFor();
+      await compaction.waitFor();
+      assert.equal(await page.getByText('Showing stale observations').count(), 0);
+    }
+    await change('denied');
+    await page.getByText(/Project evidence is unavailable/).waitFor();
+    assert.equal(await compaction.count(), 0);
+    assert.equal(await page.getByText('Scout', { exact: true }).count(), 0);
+    assert.equal(await page.getByText('Check the proposal').count(), 0);
+    assert.equal(await openRequest.count(), 0);
+    assert.equal(await page.getByText('Keep this public', { exact: true }).count(), 0);
+    assert.deepEqual(errors, []);
+  });
+
+test('Bramblewick replays recorded work from canonical T3 storage',
+  { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
+    const projectId = 'bramblewick-replay';
+    const threadId = 'pump-repair';
+    const runId = 'pump-repair-run';
+    const rootNodeId = 'pump-repair-turn';
+    const childNodeId = 'pump-repair-delegate';
+    const { run, infrastructure, createProject, threadCreated, Sink, readRoster, environmentId, workspaceRoot } =
+      await fixtureHost(t, projectId);
+    const scope = { projectId, threadId, environmentId };
+    const at = minute => DateTime.makeUnsafe('2026-12-12T08:0' + minute + ':00Z');
+    const event = (type, payload, occurredAt) => ({
+      type, payload, occurredAt, threadId, id: type + ':' + payload.id,
+    });
+    const node = (id, parentNodeId, kind, status, finishedAt) => event('node.updated', {
+      id, threadId, runId, rootNodeId, parentNodeId, kind, status, countsForRun: true,
+      providerThreadId: null, providerTurnId: null, nativeItemRef: null, runtimeRequestId: null,
+      checkpointScopeId: null, startedAt: at(0), completedAt: finishedAt,
+    }, finishedAt);
+    const commandInput = "/bin/zsh -lc 'cargo test bramblewick_fixture_pump_pressure'";
+    const commandOutput = 'fixture-only: pump pressure exceeded the limit';
+    const commandTitle = 'fixture-only detail: pump check';
+    const patchBody = 'fixture-only patch text';
+    const records = [
+      { id: 'pressure-edit', minute: 1, owner: rootNodeId, status: 'completed', type: 'file_change',
+        fileName: 'src/pump.rs', changes: [{ operation: 'update', path: 'src/pump.rs' }], diffStr: patchBody },
+      { id: 'read-worktree', minute: 2, owner: rootNodeId, status: 'completed', type: 'command_execution',
+        input: 'git status --short # bramblewick-fixture', output: 'fixture-only: dirty pump', exitCode: 0 },
+      { id: 'pressure-test', minute: 3, owner: childNodeId, status: 'failed', type: 'command_execution',
+        input: commandInput, output: commandOutput, exitCode: 101, title: commandTitle },
+      { id: 'failed-valve-edit', minute: 3, owner: childNodeId, status: 'failed', type: 'file_change',
+        fileName: 'src/valve.rs', changes: [{ operation: 'update', path: 'src/valve.rs' }] },
+      { id: 'correct-pressure', minute: 4, owner: childNodeId, status: 'completed', type: 'file_change',
+        fileName: 'src/pump.rs', changes: [{ operation: 'update', path: 'src/pump.rs' }] },
+    ];
+    const seed = Effect.gen(function* () {
+      const sink = yield* Sink.EventSinkV2;
+      yield* createProject;
+      yield* sink.write({ events: [
+        threadCreated(scope, { title: 'Pump repair' }),
+        event('run.created', {
+          id: runId, threadId, ordinal: 1, providerInstanceId: 'codex',
+          modelSelection: { instanceId: 'codex', model: 'default' },
+          providerThreadId: null, userMessageId: 'pump-repair-request', rootNodeId,
+          activeAttemptId: null, status: 'completed', requestedAt: at(0), startedAt: at(0),
+          completedAt: at(5), checkpointId: null, contextHandoffId: null,
+        }, at(5)),
+        node(rootNodeId, null, 'root_turn', 'completed', at(5)),
+        node(childNodeId, rootNodeId, 'subagent', 'completed', at(4)),
+        event('subagent.updated', {
+          id: childNodeId, threadId, runId, parentNodeId: rootNodeId, origin: 'provider_native',
+          createdBy: 'agent', driver: 'codex', providerInstanceId: 'codex', providerThreadId: null,
+          childThreadId: null, nativeTaskRef: null, prompt: 'Check the pressure limits.', title: 'Millwright',
+          model: null, status: 'completed', result: null, startedAt: at(2), completedAt: at(4), updatedAt: at(4),
+        }, at(4)),
+        ...records.flatMap(({ minute, owner, ...item }, ordinal) => {
+          const completedAt = at(minute);
+          const nodeId = 'tool:' + item.id;
+          return [
+            node(nodeId, owner, 'tool_call', item.status, completedAt),
+            event('turn-item.updated', {
+              threadId, runId, nodeId, providerThreadId: null, providerTurnId: null,
+              nativeItemRef: null, parentItemId: null, ordinal, title: null,
+              startedAt: at(minute - 1), completedAt, updatedAt: completedAt, ...item,
+            }, completedAt),
+          ];
+        }),
+      ] });
+    });
+    await run(seed, infrastructure);
+    const { outcome, first } = await run(Effect.gen(function* () {
+      const end = performance.now() + 10000;
+      let response = yield* readRoster();
+      while (response.outcome.status === 'busy' && performance.now() < end) {
+        yield* Effect.sleep('35 millis');
+        response = yield* readRoster();
+      }
+      return response;
+    }));
+    assert.equal(outcome.status, 'complete');
+    assert.equal(outcome.truncated, false);
+    assert.equal(first.value.next, null);
+    assert.equal(first.value.threads.length, 1);
+    const privateText = [commandInput, 'bramblewick_fixture_pump_pressure', commandOutput, commandTitle, patchBody,
+      workspaceRoot, records[1].input, records[1].output];
+
+    await t.test('the emitted worker preserves attribution and terminal outcomes', () => {
+      const [{ actors, operations }] = first.value.threads;
+      const root = actors.find(actor => actor.name === 'Pump repair');
+      const child = actors.find(actor => actor.name === 'Millwright');
+      assert.equal(child.parentId, root.id);
+      assert.deepEqual(operations, []);
+      assert.deepEqual(root.files.map(({ at, path, status, checkoutId }) => ({ at, path, status, checkoutId })), [
+        { at: DateTime.formatIso(at(1)), path: 'src/pump.rs', status: 'completed', checkoutId: root.checkout.id },
+      ]);
+      assert.deepEqual(child.files.map(({ at, path, status, checkoutId }) => ({ at, path, status, checkoutId })), [
+        { at: DateTime.formatIso(at(3)), path: 'src/valve.rs', status: 'failed', checkoutId: null },
+        { at: DateTime.formatIso(at(4)), path: 'src/pump.rs', status: 'completed', checkoutId: null },
+      ]);
+      for (const hidden of privateText) assert.ok(!JSON.stringify(first).includes(hidden), 'Private fixture detail leaked');
+      for (const [actor, expected] of [
+        [root, { at: DateTime.formatIso(at(2)), kind: 'command', status: 'completed', checkoutId: root.checkout.id, exitCode: 0 }],
+        [child, { at: DateTime.formatIso(at(3)), kind: 'test', status: 'failed', checkoutId: null, exitCode: 101 }],
+      ]) {
+        assert.equal(actor.tools?.length, 1, actor.name + ' should own one finished tool');
+        const [{ id, ...tool }] = actor.tools;
+        assert.ok(id);
+        assert.deepEqual(tool, expected);
+      }
+      assert.notEqual(root.tools[0].id, child.tools[0].id);
+    });
+
+    await t.test('the emitted Chromium panel can play, pause, seek and return to live', async t => {
+      const { page, errors } = await openPanel(t);
+      await page.clock.install();
+      await page.evaluate(async ({ scope, roster }) => {
+        const { revision } = roster.value;
+        await window.mount({
+          commandAvailability: () => ({ available: false }),
+          async invoke(identity, operation, input) {
+            if (operation.localId !== 'squad') return { ok: false, code: 'unavailable', retryable: false };
+            return input.knownRevision === revision
+              ? { ok: true, value: { revision, state: 'unchanged', next: null, threads: [] } }
+              : roster;
+          },
+        }, { scope, actions: { openResource() { throw new Error('Unexpected resource open'); } } });
+      }, { scope, roster: first });
+      const button = name => page.getByRole('button', { name, exact: true });
+      const playback = page.locator('.td-town-playback');
+      const moment = minute => playback.locator('time[datetime="' + DateTime.formatIso(at(minute)) + '"]');
+      await button('Replay').click();
+      await moment(1).waitFor();
+      await playback.getByRole('listitem').filter({ hasText: /Pump repair.*completed.*src\/pump\.rs/ }).waitFor();
+
+      await button('Play').click();
+      await moment(2).waitFor();
+      await button('Pause').click();
+      await playback.getByRole('listitem').filter({ hasText: /Pump repair.*command.*completed/i }).waitFor();
+      await page.clock.fastForward(6000);
+      assert.ok(await moment(2).isVisible());
+
+      await button('Play').click();
+      await moment(3).waitFor();
+      assert.equal(await playback.getByRole('listitem').count(), 2);
+      await playback.getByRole('listitem').filter({ hasText: /Millwright.*test.*failed.*101/i }).waitFor();
+      await playback.getByRole('listitem').filter({ hasText: /Millwright.*failed.*src\/valve\.rs/ }).waitFor();
+      const visibleText = await page.locator('body').innerText();
+      for (const hidden of privateText) assert.ok(!visibleText.includes(hidden), 'Private fixture detail is visible');
+      await moment(4).waitFor();
+      assert.match(await playback.getByRole('listitem').innerText(), /Millwright.*completed[\s\S]*src\/pump\.rs/);
+      assert.doesNotMatch(await playback.innerText(), /test command|exit code|tests?\s+(?:passed|succeeded)|(?:passed|succeeded)\s+tests?/i);
+      const slider = playback.getByRole('slider');
+      await slider.press('Home');
+      await moment(1).waitFor();
+      await button('Next observation').click();
+      await moment(2).waitFor();
+      await button('Previous observation').click();
+      await moment(1).waitFor();
+      await button('Back to live').click();
+      await button('Watch').waitFor();
+      assert.equal(await playback.getByRole('slider').count(), 0);
+      assert.deepEqual(errors, []);
+    });
+  });
+
+test('the emitted summary panel requests consent, retries one change and hides withdrawn evidence',
+  { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
+    const { page, errors } = await openPanel(t);
+    await page.evaluate(async () => {
+      const scope = { environmentId: 'env', projectId: 'project', threadId: 'conversation' };
+      const listeners = new Set();
+      window.saves = [];
+      window.providerReads = 0;
+      window.sources = [];
+      window.invalidate = () => listeners.forEach(fn => fn());
+      window.summary = { state: 'disabled' };
+      await window.mount({
+        commandAvailability: () => ({ available: true }),
+        async command(identity, domain, command, input, { commandId, scope }) {
+          window.saves.push({ domain, command: command.localId, commandId, input, scope });
+          if (window.saves.length === 1) return { ok: false, uncertain: true, code: 'deadline', commandId };
+          window.summary = input.enabled ? { state: 'empty', modelSelection: input.modelSelection } : { state: 'disabled' };
+          return { ok: true, commandId, value: input };
+        },
+        async invoke(identity, operation, input, options) {
+          switch (operation.localId) {
+            case 'squad': return { ok: true, value: { revision: 1, state: 'ready', threads: [], next: null } };
+            case 'generation-models':
+              if (++window.providerReads === 1) throw new Error('offline');
+              return { ok: true, value: [{ instanceId: 'fixture', model: 'simulated' }] };
+            case 'thread-summary': return { ok: true, value: window.summary };
+            case 'thread-summary-source':
+              window.sources.push({ scope: options.scope, input });
+              return { ok: true, value: window.withdrawn ? { state: 'stale' } : { state: 'ready', text: 'Original message' } };
+            default: return { ok: false, code: 'unavailable' };
+          }
+        },
+      }, { scope, actions: {}, activity: { subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); } } });
+    });
+    const button = name => page.getByRole('button', { name, exact: true });
+    const toggle = page.getByText('Thread summary', { exact: true });
+    await toggle.click();
+    await page.getByText(/provider may charge/).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.saves), []);
+    await page.getByText(/Subscription limits or API charges/).waitFor();
+    await button('Refresh providers').waitFor();
+    assert.equal(await page.getByLabel('Run with').inputValue(), 'provider');
+    await button('Enable summaries').click();
+    assert.deepEqual(await page.evaluate(() => window.saves), [], 'offline discovery cannot enable a generator');
+    await button('Refresh providers').click();
+    await page.getByLabel('Provider instance').selectOption('fixture');
+    await page.getByLabel('Model', { exact: true }).selectOption('simulated');
+    await button('Enable summaries').click();
+    await button('Retry the same change').click();
+    await page.getByText(/No summary yet/).waitFor();
+    const saves = await page.evaluate(() => window.saves);
+    assert.equal(saves.length, 2);
+    assert.deepEqual(saves[0], saves[1]);
+    assert.equal(saves[0].domain, 'summary');
+    assert.equal(saves[0].command, 'configure');
+    assert.ok(saves[0].commandId);
+    assert.deepEqual(saves[0].input, { enabled: true, modelSelection: { instanceId: 'fixture', model: 'simulated', source: 'provider' } });
+    await page.evaluate(() => {
+      window.summary = { state: 'ready', summary: {
+        revision: 'a'.repeat(64), modelSelection: window.saves[0].input.modelSelection,
+        statements: [{ text: 'Persist the decision.', sourceKeys: ['b'.repeat(64)] }],
+        sources: [{ key: 'b'.repeat(64), role: 'user', ordinal: 2 }],
+      } };
+    });
+    await button('Refresh summary').click();
+    const citation = button('User message · item 2');
+    await citation.click();
+    await page.getByText('Original message').waitFor();
+    assert.deepEqual(await page.evaluate(() => window.sources), [{
+      scope: { environmentId: 'env', projectId: 'project', threadId: 'conversation' },
+      input: { key: 'b'.repeat(64), revision: 'a'.repeat(64) },
+    }]);
+    await page.evaluate(() => window.invalidate());
+    await page.getByText('Original message').waitFor({ state: 'detached' });
+    await citation.waitFor({ state: 'detached' });
+    await page.evaluate(() => { window.withdrawn = true; });
+    await button('Refresh summary').click();
+    await citation.click();
+    await page.getByText(/Summary unavailable/).waitFor();
+    assert.equal(await page.getByText('Persist the decision.').count(), 0);
+    await button('Disable summaries').click();
+    await button('Enable summaries').waitFor();
+    assert.deepEqual(await page.evaluate(() => window.saves.at(-1).input), { enabled: false });
+    await page.getByLabel('Run with').selectOption('generator');
+    await page.getByLabel('Generator instance ID').fill('fixture');
+    await page.getByLabel('Model name').fill('simulated');
+    await button('Enable summaries').click();
+    await page.getByText(/Automatic summaries use HTTP generator/).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.saves.at(-1).input),
+      { enabled: true, modelSelection: { instanceId: 'fixture', model: 'simulated' } });
+    await toggle.click();
+    await button('Enable summaries').waitFor({ state: 'detached' });
+    assert.deepEqual(errors, []);
+  });

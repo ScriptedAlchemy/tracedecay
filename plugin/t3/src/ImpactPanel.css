@@ -1,0 +1,55 @@
+.td-impact {
+  padding: 0.7rem 0.9rem;
+  color: inherit;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+}
+.td-impact summary { cursor: pointer; font-weight: 600; }
+.td-impact :is(form, section, article, details) { margin-block: 0.75rem; }
+.td-impact fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  align-items: end;
+  min-width: 0;
+  padding: 0;
+  border: none;
+}
+.td-impact label { display: grid; gap: 0.25rem; flex: 1 1 9rem; min-width: 0; }
+.td-impact :is(input, textarea, button, select) {
+  color: inherit;
+  background: color-mix(in srgb, currentColor 5%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-radius: 0.4rem;
+  font: inherit;
+  padding: 0.35rem 0.55rem;
+  min-width: 0;
+}
+.td-impact textarea { resize: vertical; min-height: 4rem; }
+.td-impact button { cursor: pointer; margin-top: 0.35rem; font-weight: 600; }
+.td-impact button:disabled { opacity: 0.6; cursor: default; }
+.td-impact button:enabled:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
+.td-impact ul { list-style: none; max-height: 12rem; overflow: auto; margin: 0.25rem 0; padding: 0; }
+.td-impact article { border-inline-start: 2px solid currentColor; padding-inline-start: 0.65rem; }
+.td-impact code { font-size: 0.8rem; opacity: 0.8; }
+.td-impact article code { display: block; }
+.td-impact button.td-impact-entry {
+  background: transparent;
+  border: none;
+  text-align: left;
+  padding: 0.15rem;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+.td-impact .td-decision-feedback {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+.td-impact .td-decision-feedback button[aria-pressed="true"] {
+  background: color-mix(in srgb, currentColor 15%, transparent);
+  opacity: 1;
+}
+.td-impact .td-decision-status:empty { margin: 0; }

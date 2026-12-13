@@ -46,11 +46,13 @@ accessibility function remain mandatory.
 
 TraceDecay V2 converges capture, sessions, memory, code intelligence, search,
 policy, automation, tools, APIs, integrations, observability, and the dashboard
-into one local-first Brain. Before remote delivery, one local daemon is the
-physical database authority; remote delivery generalizes this to exactly one fenced daemon
-authority per mutable shard. Clients, hooks, MCP servers, dashboard handlers,
-workers, and remote nodes use typed daemon/application operations; none opens a
-fallback writable database.
+into one local-first Brain. Every mutable shard has one fenced writer. The
+standalone daemon owns its existing databases. In the
+[T3 integration](../../../plugin/t3/README.md), T3 owns project collections,
+conversation evidence, worker lifetimes and authorization. The scoped native
+engine retains a generation in memory and never opens the daemon databases.
+The standalone inspection command can use its own explicitly selected decision
+file. Losing a host connection cannot select a different writer.
 
 ## Completed foundation
 
@@ -314,7 +316,9 @@ Quoted text is user speech; plan/design consequences are labeled separately.
 
 1. **Module Federation is rejected for the TraceDecay dashboard.** The user
    said it "shouldn't be using Federation" there. The replacement is one
-   ordinary Rsbuild application and React tree.
+   ordinary Rsbuild application and React tree. A separate T3 build exports
+   shared components to the host's React tree. This exception applies only
+   to the T3 plugin.
 2. **Vite and bundler-ADR ceremony are rejected.** The exact instruction was
    "use rsbuild. no adr. just pick rsbuild." Rsbuild is settled; do not reopen a
    Vite comparison or write an ADR to restate the choice.

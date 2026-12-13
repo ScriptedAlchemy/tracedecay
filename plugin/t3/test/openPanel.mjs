@@ -1,0 +1,63 @@
+import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join, resolve, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { featureClientShareKeys } from '@t3tools/plugin-api/feature-sharing';
+
+export async function openPanel(t) {
+  const web = resolve(process.env.T3_ROOT, 'apps/web');
+  const require = createRequire(join(web, 'package.json'));
+  const { createRsbuild } = await import(pathToFileURL(require.resolve('@rsbuild/core')));
+  const { chromium } = require('playwright');
+  const root = await mkdtemp(join(tmpdir(), 'td-curation-web-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await symlink(join(web, 'node_modules'), join(root, 'node_modules'), 'dir');
+  const entry = join(root, 'host.mjs');
+  await writeFile(entry, `
+    import { createInstance } from '@module-federation/runtime';
+    import { makeFeatureHostShares } from '@t3tools/plugin-api/feature-sharing';
+    import { loadHostRemote } from ${JSON.stringify(join(web, 'src/federation/host.ts'))};
+    import { FeatureClientProvider } from '@t3tools/plugin-api/feature-client';
+    import { createElement } from 'react';
+    import { createRoot } from 'react-dom/client';
+    ${featureClientShareKeys.map((key, i) => `import * as m${i} from "${key}";`).join('\n')}
+    createInstance({ name: 't3_web_host', remotes: [], shareStrategy: 'loaded-first',
+      shared: makeFeatureHostShares({${featureClientShareKeys.map((key, i) => `"${key}":m${i}`).join(',')}}) });
+    const root = createRoot(document.getElementById('root'));
+    window.mount = async (client, props, kind = 'workspace.panel') => {
+      const { uiPlugin } = await loadHostRemote({ entry: '/remote/mf-manifest.json', expose: './ui' });
+      const { Component } = uiPlugin.contributions.find(item => item.kind === kind);
+      root.render(createElement(FeatureClientProvider, { client }, createElement(Component, props)));
+    };
+    window.unmount = () => root.render(null);
+  `);
+  const host = join(root, 'host');
+  const builder = await createRsbuild({
+    cwd: root,
+    rsbuildConfig: {
+      source: { entry: { host: entry } },
+      output: { assetPrefix: '/', distPath: { root: host } },
+    },
+  });
+  await builder.build();
+  const browser = await chromium.launch({
+    headless: true,
+    args: process.platform === 'darwin' ? ['--enable-gpu', '--use-angle=metal'] : ['--enable-unsafe-swiftshader'],
+  });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 460, height: 840 } });
+  page.setDefaultTimeout(8000);
+  const origin = 'http://127.0.0.1:41273';
+  const remote = process.env.TRACEDECAY_WEB_DIST ?? resolve(import.meta.dirname, '../dist/web');
+  await page.route('**/*', route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== origin) return route.abort();
+    const isRemote = url.pathname.startsWith('/remote/');
+    const directory = isRemote ? remote : host;
+    const file = resolve(directory, url.pathname.slice(isRemote ? 8 : 1));
+    return file.startsWith(directory + sep) ? route.fulfill({ path: file }) : route.abort();
+  });
+  await page.goto(origin + '/host.html');
+  return page;
+}

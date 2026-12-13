@@ -1,0 +1,197 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { FeatureEvidence, FeatureEvidenceError } from '@t3tools/plugin-api/feature-evidence';
+import { FeatureProjectStorage, FeatureProjectStorageCommit, FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
+import { FeatureInvocation } from '@t3tools/plugin-api/feature-server';
+import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
+import * as Effect from 'effect/Effect';
+import * as Exit from 'effect/Exit';
+import * as Fiber from 'effect/Fiber';
+import * as Schema from 'effect/Schema';
+import { boatChecks, Decision, readImpact, remember } from '../src/impact.ts';
+import { impact } from '../src/impactHost.ts';
+
+const path = 'src/lib.rs';
+const scope = { environmentId: 'environment', projectId: 'project', threadId: 'thread' };
+const workspace = { scope, workspaceRoot: '/project', worktreePath: '/linked-checkout' };
+const head = 'd'.repeat(40);
+const worktree = 'b'.repeat(64);
+const digest = 'a'.repeat(64);
+const entry = { path, name: 'target', line: 1 };
+const ready = {
+  state: 'ready', path, worktree, digest, sourceDigest: digest, generation: '1',
+  head, reused: false, selection: 'symbol', symbols: [entry], callers: [], tests: [],
+  coverage: {
+    state: 'partial', scope: 'supplied_files', relationSemantics: 'static_candidates',
+    filesListed: 1, filesIndexed: 1, filesPartial: 0, filesUnsupported: 0, filesWithheld: 0,
+    edgeAbstentions: 0, testProviderState: 'unavailable', testAttributionLimited: true, resultLimitReached: false,
+  },
+  omitted: 0,
+};
+const author = { threadId: scope.threadId, authoredAt: '2026-12-01T00:00:00Z' };
+const citation = { path, worktree, digest, note: 'Keep the public API stable.' };
+const saved = { ...citation, ...author, revision: 3 };
+const prefix = `${path.length}/${path}/`;
+const record = value => ({
+  key: prefix + String(Number.MAX_SAFE_INTEGER - value.revision).padStart(16, '0'),
+  schemaVersion: 1, value,
+});
+
+function impactRequest(input, {
+  queryProjectWorker, records = [], revision = 0, complete = true, storageError,
+  readWorkspace = Effect.succeed(workspace), readLinkedPullRequest,
+} = {}) {
+  const request = Schema.decodeUnknownSync(readImpact.input)(input);
+  const invocation = { scope: { type: 'thread', ...scope }, principal: { sessionId: 'test' } };
+  return impact.handle(request).pipe(
+    Effect.provideService(FeatureInvocation, { ...invocation, queryProjectWorker }),
+    Effect.provideService(FeatureEvidence, { readWorkspace, readLinkedPullRequest }),
+    Effect.provideService(FeatureProjectStorage, {
+      list: (id, query) => Effect.gen(function* () {
+        assert.equal(yield* FeatureServiceInvocation, invocation);
+        assert.equal(id, 'decisions');
+        assert.deepEqual(query, { prefix, limit: 4 });
+        if (storageError) return yield* Effect.fail(storageError);
+        return { records, revision, complete };
+      }),
+    }),
+    Effect.provideService(FeatureServiceInvocation, invocation),
+  );
+}
+
+const runImpact = (...args) => Effect.runPromise(impactRequest(...args));
+
+test('closing the host scope interrupts a pending impact read and runs its finalizer', async () => {
+  let released = false;
+  const queryProjectWorker = () => Effect.never.pipe(
+    Effect.onInterrupt(() => Effect.sync(() => { released = true; })),
+  );
+  const pending = await Effect.runPromise(impactRequest({ path }, { queryProjectWorker }).pipe(
+    Effect.forkScoped({ startImmediately: true }), Effect.scoped,
+  ));
+  assert.ok(Exit.hasInterrupts(await Effect.runPromise(Fiber.await(pending))));
+  assert.equal(released, true);
+});
+
+test('hosted impact opens code and cited decisions with optional PR checks', async () => {
+  const linkKey = { host: 'github.com', repository: 'example/project', number: 17 };
+  const changed = { ...saved, revision: 2, digest: 'c'.repeat(64) };
+  const other = { ...saved, revision: 1, worktree: 'e'.repeat(64) };
+  const result = await runImpact({ path, symbol: 'target', linkedPullRequest: linkKey }, {
+    records: [saved, changed, other].map(record), revision: 3, complete: false,
+    queryProjectWorker: (worker, resource, input) => {
+      assert.equal(worker, 'project');
+      assert.equal(resource, 'engine');
+      assert.deepEqual(input, { path, symbol: 'target' });
+      return Effect.succeed(ready);
+    },
+    readLinkedPullRequest: query => Effect.succeed(({
+      detail: {
+        part: 'detail', linkKey, revision: 'checks-1',
+        value: { state: 'open', headSha: head, headBranch: 'feature', baseBranch: 'main', observedAt: 122 },
+      },
+      activity: {
+        part: 'activity', linkKey, revision: 'checks-1',
+        value: { comments: [], commentCount: 0, commentsTruncated: false, reviewThreads: [], commits: [] },
+      },
+      checks: {
+        part: 'checks', linkKey, revision: 'checks-1',
+        value: {
+          state: 'open', observedAt: 123,
+          checks: [{ name: 'verify', status: 'failure' }, { name: 'other', status: 'pending', placeholder: true }],
+        },
+      },
+    })[query.part]),
+  });
+  assert.deepEqual(Schema.decodeUnknownSync(readImpact.output)(result), {
+    analysis: ready, projectRevision: 3, more: true,
+    decisions: [
+      { ...saved, source: 'matching' }, { ...changed, source: 'changed' }, { ...other, source: 'other-worktree' },
+    ],
+    linkedChecks: {
+      state: 'observed', linkKey, revision: 'checks-1', pullRequestState: 'open', headSha: head,
+      headRef: 'feature', baseRef: 'main', observedAt: 123, detailObservedAt: 122,
+      parts: [
+        { part: 'detail', state: 'observed', observedAt: 122 },
+        { part: 'activity', state: 'observed', observedAt: null },
+        { part: 'checks', state: 'observed', observedAt: 123 },
+      ],
+      comparedToLocalCommit: 'same', checksTargetCommit: 'unknown',
+      counts: [{ status: 'failure', count: 1 }],
+      attention: [{ name: 'verify', status: 'failure' }], approvals: null,
+      activity: {
+        commentCount: 0, commentsShown: 0, commentsTruncated: false,
+        reviewThreadsTruncated: null, reviewThreadsShown: 0, commitCount: 0, commits: [],
+      },
+      incomplete: true, coverage: 'partial',
+    },
+  });
+  assert.deepEqual(Schema.decodeUnknownSync(boatChecks.output)(result.linkedChecks), result.linkedChecks);
+});
+
+test('unavailable worker evidence leaves a readable citation with unverified freshness', async () => {
+  for (const queryProjectWorker of [undefined, () => Effect.succeed({ ...ready, path: 'src/other.rs' })]) {
+    const result = await runImpact({ path }, { queryProjectWorker, records: [record(saved)], revision: 3 });
+    assert.deepEqual(Schema.decodeUnknownSync(readImpact.output)(result), {
+      analysis: { state: 'unavailable' }, projectRevision: 3, more: false,
+      decisions: [{ ...saved, source: 'unavailable' }],
+    });
+  }
+});
+
+test('hosted impact fails closed on malformed or misfiled citations and preserves storage failures', async () => {
+  const invalidRecords = [
+    record({ ...saved, revision: 0 }),
+    record({ ...saved, revision: 4 }),
+    record({ ...saved, path: 'src/other.rs' }),
+    record({ ...saved, digest: 'malformed' }),
+    { ...record(saved), key: prefix + '1' },
+  ];
+  for (const invalid of invalidRecords) {
+    await assert.rejects(runImpact({ path }, { records: [invalid], revision: 3 }), error => {
+      assert.ok(error instanceof FeatureProjectStorageError);
+      assert.equal(Schema.encodeSync(readImpact.error)(error).reason, 'invalid-record');
+      return true;
+    });
+  }
+  const storageError = new FeatureProjectStorageError({ reason: 'unavailable' });
+  await assert.rejects(runImpact({ path }, { storageError }), error => error === storageError);
+});
+
+test('hosted impact rejects an archived scope and a checkout changed during the read', async () => {
+  for (const [laterWorkspace, reason] of [
+    [{ ...workspace, threadArchived: true }, 'invalid-scope'],
+    [{ ...workspace, worktreePath: '/different-checkout' }, 'stale'],
+  ]) {
+    let reads = 0;
+    const readWorkspace = Effect.sync(() => reason === 'invalid-scope' || reads++ > 0 ? laterWorkspace : workspace);
+    await assert.rejects(runImpact({ path }, { readWorkspace }), error => {
+      assert.ok(error instanceof FeatureEvidenceError);
+      assert.equal(error.reason, reason);
+      return true;
+    });
+  }
+});
+
+test('impact and remember retain the hosted revision and citation schema bounds', () => {
+  const report = { analysis: { state: 'unavailable' }, more: false, decisions: [] };
+  const multibyte = 'é'.repeat(100) + '/' + 'é'.repeat(90) + '.ts';
+  assert.ok(Schema.is(readImpact.input)({ path: multibyte }));
+  assert.ok(Schema.is(remember.input)({ ...citation, path: multibyte, projectRevision: 0 }));
+  assert.ok(Schema.is(Decision)({ ...saved, path: multibyte }));
+  const validRevision = Schema.is(FeatureProjectStorageCommit.fields.expectedRevision);
+  for (const revision of [0, 1, Number.MAX_SAFE_INTEGER, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    const valid = validRevision(revision);
+    assert.equal(Schema.is(readImpact.output)({ ...report, projectRevision: revision }), valid);
+    assert.equal(Schema.is(remember.input)({ ...citation, projectRevision: revision }), valid);
+    assert.equal(Schema.is(Decision)({ ...saved, revision }), valid);
+  }
+  assert.equal(Schema.is(readImpact.input)({ path: 'src/../lib.rs' }), false);
+  assert.equal(Schema.is(readImpact.input)({ path, symbol: 'a'.repeat(257) }), false);
+  assert.equal(Schema.is(readImpact.output)({ ...report, projectRevision: 3, decisions: [saved] }), false);
+  assert.equal(Schema.is(remember.input)({ ...citation, note: '   ', projectRevision: 0 }), false);
+
+  const receipt = { decisionRevision: saved.revision };
+  assert.deepEqual(Schema.decodeUnknownSync(remember.output)(receipt), receipt);
+  assert.equal(Schema.is(remember.output)(saved), false);
+});

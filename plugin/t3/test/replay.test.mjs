@@ -1,0 +1,89 @@
+import assert from 'node:assert/strict';
+import { resolve } from 'node:path';
+import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
+import * as Effect from 'effect/Effect';
+import * as SecureRandom from 'effect/crypto/SecureRandom';
+import { squadForProject, threadKey } from '../src/projection.ts';
+import { fixtureHost, serverImports } from './fixtureHost.mjs';
+
+async function replay(adapter, driver, fixtureName) {
+  const { load } = serverImports();
+  const { findReplayFixture, runReplayFixture } = await load('orchestration-v2/testkit/ProviderReplayFixtures');
+  const { materializeReplayTranscriptWorkspace } =
+    await import(pathToFileURL(resolve(process.env.T3_ROOT, 'packages/provider-testing/src/replayTranscript.ts')));
+  const kit = await load('orchestration-v2/Adapters/' + adapter + 'AdapterV2.testkit');
+  const fixture = findReplayFixture(fixtureName);
+  return Effect.runPromise(runReplayFixture({
+    fixtureName, buildInput: fixture.buildInput, driver: fixture.providers.find(item => item.driver === driver),
+    harness: kit[adapter + 'OrchestratorReplayHarness'],
+    materializeWorkspace: (transcript, workspace) => Effect.succeed(materializeReplayTranscriptWorkspace(transcript, workspace)),
+  }).pipe(Effect.provide(SecureRandom.layerWebCrypto)));
+}
+
+for (const [adapter, driver, fixture] of [
+  ['Codex', 'codex', 'subagent_v2_nested_approval'],
+  ['Claude', 'claudeAgent', 'claude_background_subagent_after_root'],
+  ['Cursor', 'cursor', 'subagent'],
+]) {
+  test('emitted squad follows recorded ' + adapter + ' activity through settlement',
+    { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
+      const { projections, domainEvents } = await replay(adapter, driver, fixture);
+      const delegates = new Set();
+      const split = domainEvents.findIndex(({ type, payload }) => {
+        if (adapter === 'Codex') return type === 'runtime-request.updated' && payload.status === 'pending';
+        if (type !== 'subagent.updated' || payload.status !== 'running') return false;
+        delegates.add(payload.id);
+        return adapter === 'Cursor' ? delegates.size === 2 : payload.progress?.includes('SUB_DONE_2');
+      });
+      assert.ok(split > 0);
+      const event = domainEvents[split];
+      const owner = projections.get(event.threadId);
+      const { projectId } = owner.thread;
+      const { run, infrastructure, Sink, createProject, readRoster, environmentId } = await fixtureHost(t, projectId);
+      const commit = events => Effect.flatMap(Sink.EventSinkV2, sink => sink.write({ events }));
+      await run(Effect.andThen(createProject, commit(domainEvents.slice(0, split + 1))), infrastructure);
+      const observe = Effect.gen(function* () {
+        let { outcome } = yield* readRoster();
+        const deadline = performance.now() + 10000;
+        while (outcome.status === 'busy' && performance.now() < deadline) {
+          yield* Effect.sleep('35 millis');
+          outcome = (yield* readRoster()).outcome;
+        }
+        assert.equal(outcome.status, 'complete');
+        assert.equal(outcome.truncated, false);
+        return squadForProject(projectId, outcome.threads, false);
+      });
+      const active = await run(observe);
+      if (adapter === 'Codex') {
+        assert.equal(active.actors.length, 3);
+        assert.equal(active.requests.length, 1);
+        const [request] = active.requests;
+        assert.deepEqual(request.owner, {
+          environmentId, projectId, threadId: event.threadId, requestId: event.payload.id,
+        });
+        assert.equal(request.response.type, 'live');
+        assert.deepEqual(request.implicated, {
+          actorId: threadKey(owner.subagents[0].childThreadId), precision: 'ancestor',
+        });
+      } else {
+        const children = active.actors.filter(actor => actor.id !== threadKey(event.threadId));
+        assert.equal(children.length, adapter === 'Cursor' ? 2 : 1);
+        assert.equal(active.operations.filter(row => row.kind === 'subagent').length, children.length);
+        assert.ok(children.every(actor => actor.status === 'running'));
+        if (adapter === 'Claude')
+          assert.notEqual(active.actors.find(actor => actor.id === threadKey(event.threadId)).status, 'running');
+      }
+      await run(commit(domainEvents.slice(split + 1)), infrastructure);
+      const settled = await run(observe);
+      assert.deepEqual(settled.requests, []);
+      assert.deepEqual(settled.operations, []);
+      assert.deepEqual(settled.actors.map(row => row.id).sort(), active.actors.map(row => row.id).sort());
+      if (adapter !== 'Codex') {
+        for (const actor of settled.actors.filter(actor => actor.id !== threadKey(event.threadId))) {
+          assert.equal(actor.parentId, threadKey(event.threadId));
+          assert.equal(actor.status, 'completed');
+        }
+      }
+    });
+}

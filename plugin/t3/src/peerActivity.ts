@@ -1,0 +1,80 @@
+import { defineFeatureOperation } from '@t3tools/plugin-api/feature';
+import { FeatureEvidence, FeatureEvidenceError, FeatureEvidencePage } from '@t3tools/plugin-api/feature-evidence';
+import type { FeatureToolDeclaration } from '@t3tools/plugin-api/feature-release';
+import { FeatureDomainReadError, FeatureInvocation, implementFeatureOperation } from '@t3tools/plugin-api/feature-server';
+import * as Effect from 'effect/Effect';
+import * as Schema from 'effect/Schema';
+
+// Preserve extra keys until validation because T3's MCP codecs normally strip them.
+function exactStruct<const Fields extends Schema.Struct.Fields>(fields: Fields) {
+  return Schema.StructWithRest(Schema.Struct(fields), [Schema.Record(Schema.String, Schema.Unknown)])
+    .check(Schema.isMaxProperties(Object.keys(fields).length));
+}
+
+const activityLimit = 100;
+const count = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: activityLimit }));
+const Activity = exactStruct({
+  revision: FeatureEvidencePage.fields.revision,
+  counts: exactStruct({ messages: count, runs: count }),
+  coverage: Schema.Literals(['complete', 'partial']),
+});
+
+export const readActivity = defineFeatureOperation({
+  localId: 'thread-activity', version: '1', scope: 'thread', access: 'read',
+  input: Schema.Record(Schema.String, Schema.Never),
+  output: Activity,
+  error: Schema.Never,
+});
+
+export const threadActivityTool = {
+  localId: readActivity.localId, access: 'read', operationId: readActivity.localId, linkedEnvironments: true,
+  title: 'Count thread activity',
+  description: `Count messages and runs at one thread revision. Pass empty input. For a linked environment, specify its environmentId and threadId. Counts stop at ${activityLimit} each. Partial coverage means at least one count is a lower bound.`,
+} satisfies FeatureToolDeclaration;
+
+const id = Schema.String.check(Schema.isNonEmpty(), Schema.isTrimmed(), Schema.isMaxLength(512));
+export const comparePeerActivity = defineFeatureOperation({
+  localId: 'compare-thread-activity', version: '1', scope: 'thread', access: 'read',
+  input: exactStruct({ environmentId: id, threadId: id }),
+  output: Schema.Struct({ local: Activity, peer: Activity }),
+  error: Schema.Never,
+});
+
+export const comparePeerActivityTool = {
+  localId: comparePeerActivity.localId, access: 'read', operationId: comparePeerActivity.localId,
+  title: 'Compare thread activity with a linked environment',
+  description: 'Compare message and run counts on your active thread with a linked thread. Pass the destination environmentId and threadId inside input. Each side reports its own revision and coverage. Partial coverage means at least one count is a lower bound.',
+} satisfies FeatureToolDeclaration;
+
+const readThreadActivity = Effect.fn('TraceDecay.threadActivity')(function* () {
+  const evidence = yield* FeatureEvidence;
+  const workspace = yield* evidence.readWorkspace;
+  if (workspace.threadArchived || workspace.threadDeleted || workspace.projectArchived || workspace.projectDeleted)
+    return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
+  const { revision } = workspace;
+  const messages = yield* evidence.query({ kind: 'message', revision, limit: activityLimit });
+  const runs = yield* evidence.query({ kind: 'run', revision, limit: activityLimit });
+  return {
+    revision,
+    counts: { messages: messages.items.length, runs: runs.items.length },
+    coverage: messages.completeness === 'more' || runs.completeness === 'more' ? 'partial' : 'complete',
+  } as const;
+});
+
+export const threadActivity = implementFeatureOperation(readActivity, readThreadActivity);
+
+const decodePeerActivity = Schema.decodeUnknownEffect(Activity);
+const unavailable = () => new FeatureDomainReadError({ reason: 'unavailable' });
+const incompatible = () => new FeatureDomainReadError({ reason: 'incompatible' });
+
+export const peerActivity = implementFeatureOperation(comparePeerActivity, Effect.fn('TraceDecay.peerActivity')(function* ({ environmentId, threadId }) {
+  const { listPeers, readPeer, scope } = yield* FeatureInvocation;
+  if (!listPeers || !readPeer || environmentId === scope.environmentId) return yield* unavailable();
+  const peers = yield* listPeers();
+  if (!peers.some(peer => peer.environmentId === environmentId)) return yield* unavailable();
+
+  const local = yield* readThreadActivity();
+  const result = yield* readPeer({ environmentId, threadId, toolId: threadActivityTool.localId, input: {} });
+  const peer = yield* decodePeerActivity(result).pipe(Effect.mapError(incompatible));
+  return { local, peer };
+}));

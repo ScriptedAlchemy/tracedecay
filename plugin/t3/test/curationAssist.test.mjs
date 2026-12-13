@@ -1,0 +1,366 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  FeatureDomainPlan, FeatureTaskContext, validateFeatureDomainImplementation,
+} from '@t3tools/plugin-api/feature-domain';
+import { FeatureEvidence } from '@t3tools/plugin-api/feature-evidence';
+import { FeatureGeneration, FeatureGenerationError } from '@t3tools/plugin-api/feature-generation';
+import { FeatureProjectStorage, FeatureProjectStorageError, FeatureProjectStorageWriter } from '@t3tools/plugin-api/feature-project-storage';
+import { FeatureInvocation } from '@t3tools/plugin-api/feature-server';
+import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
+import * as Clock from 'effect/Clock';
+import * as Effect from 'effect/Effect';
+import * as Result from 'effect/Result';
+import * as Schema from 'effect/Schema';
+import { decisionReview, modelReviewReader } from '../src/curation/assist.ts';
+import {
+  cancelReview, decisionReviewDomain, readModelReview, requestReview,
+} from '../src/curation/assistDefinition.ts';
+import { configureHostedSummary } from '../src/lcm/hostedDefinition.ts';
+import { decisionKey } from '../src/impactHost.ts';
+
+const scope = { environmentId: 'fixture', projectId: 'project', threadId: 'thread' };
+const path = 'src/file.ts';
+const worktree = 'a'.repeat(64);
+const digest = 'b'.repeat(64);
+const binding = { path, worktree, digest, decisionRevision: 4, feedbackRevision: 8 };
+const modelSelection = { instanceId: 'fixture-model', model: 'simulated' };
+const input = { ...binding, modelSelection };
+const note = 'Keep the compatibility adapter until the client update ships.';
+const recommendation = { recommendation: 'revise', explanation: 'Record the condition for removing the adapter.' };
+const domain = validateFeatureDomainImplementation(decisionReview, decisionReviewDomain);
+const request = domain.commands.find(command => command.localId === requestReview.localId);
+const cancel = domain.commands.find(command => command.localId === cancelReview.localId);
+const task = domain.tasks[0];
+const decodePlan = Schema.decodeUnknownSync(FeatureDomainPlan);
+const decodeRequest = Schema.decodeUnknownSync(requestReview.input);
+const decodeRead = Schema.decodeUnknownSync(readModelReview.input);
+const decodeResponse = Schema.decodeUnknownSync(readModelReview.output);
+const decodePayload = Schema.decodeUnknownSync(task.payload);
+
+function fixture() {
+  let state = domain.initialState;
+  let revision = 0;
+  let receiptRevision = 0;
+  const receipts = new Map();
+  const live = {
+    digest, worktree, feedbackRevision: 8, verdict: 'unhelpful', exists: true,
+    checkoutBinding: 'c'.repeat(64),
+    threadRevision: 'thread-revision', archived: false, onQuery: () => {},
+    generate: () => Effect.succeed(recommendation),
+  };
+  const calls = [];
+  const read = (collectionId, key) => Effect.sync(() => {
+    if (collectionId === 'decision-review-receipts') {
+      live.onReceiptRead?.();
+      const value = receipts.get(key);
+      return { revision: receiptRevision, record: value ? { key, schemaVersion: 1, value } : null };
+    }
+    assert.equal(key, decisionKey(path, binding.decisionRevision));
+    if (collectionId === 'decisions') return {
+      revision: 5, record: live.exists ? { key, schemaVersion: 1, value: {
+        path, worktree, digest, revision: 4, note, authoredAt: '2026-12-01T12:00Z', threadId: 'author',
+      } } : null,
+    };
+    assert.equal(collectionId, 'decision-feedback');
+    return { revision: live.feedbackRevision, record: { key, schemaVersion: 1, value: {
+      ...binding, feedbackRevision: live.feedbackRevision, verdict: live.verdict,
+    } } };
+  });
+  const queryProjectWorker = (worker, resource, query) => Effect.sync(() => {
+    assert.deepEqual([worker, resource, query], ['project', 'engine', { path }]);
+    const result = {
+      state: 'ready', path, worktree: live.worktree, digest: live.digest,
+      sourceDigest: live.digest, generation: 'fixture', head: null, reused: false,
+      selection: 'file', symbols: [], callers: [], tests: [], omitted: 0,
+      coverage: {
+        state: 'partial', scope: 'supplied_files', relationSemantics: 'static_candidates',
+        filesListed: 1, filesIndexed: 1, filesPartial: 0, filesUnsupported: 0, filesWithheld: 0,
+        edgeAbstentions: 0, testProviderState: 'none', testAttributionLimited: false, resultLimitReached: false,
+      },
+    };
+    live.onQuery();
+    return result;
+  });
+  const evidence = {
+    readWorkspace: Effect.sync(() => ({
+      scope, revision: live.threadRevision, cwd: '/fixture', workspaceRoot: '/fixture',
+      worktreePath: null, threadArchived: live.archived,
+    })),
+    readCheckoutIdentity: observed => Effect.sync(() => {
+      assert.equal(observed, live.threadRevision);
+      return { digest: live.worktree, binding: live.checkoutBinding };
+    }),
+  };
+  const snapshot = (ownedScope = scope) => ({
+    pluginId: 'tracedecay/workspace', domainId: decisionReviewDomain.localId,
+    scope: ownedScope, stateVersion: 1, revision, state, relations: [],
+  });
+  const commit = plan => {
+    state = decodePlan(plan).state;
+    revision++;
+    return plan;
+  };
+  const inputFor = (command, options) => ({
+    command, snapshot: snapshot(), allocatedIds: ['job-' + (revision + 1)],
+    logicalTime: new Date().toISOString(), ...options,
+  });
+  const provide = (effect, ownedScope = scope) => effect.pipe(
+    Effect.provideService(FeatureServiceInvocation, { scope: { type: 'thread', ...ownedScope } }),
+    Effect.provideService(FeatureEvidence, evidence),
+    Effect.provideService(FeatureProjectStorage, { read }),
+  );
+  const validate = (command = input, options) =>
+    request.validate({ command: decodeRequest(command), readProjectRecord: read, queryProjectWorker, ...options });
+  return {
+    live, calls, validate,
+    request: (options) => Effect.gen(function* () {
+      yield* validate(options?.command);
+      const plan = yield* Effect.fromResult(request.decideValidated(inputFor(decodeRequest(options?.command ?? input), options)));
+      return commit(plan);
+    }),
+    cancel: (target = binding) => Result.map(cancel.decide(inputFor(target)), commit),
+    run: (job, context) => Effect.gen(function* () {
+      const original = snapshot();
+      const plan = yield* provide(task.run(decodePayload(job.payload))).pipe(
+        Effect.provideService(FeatureTaskContext, {
+          snapshot: original, queryProjectWorker, beginThreadRevalidation: Effect.succeed(true),
+          claim: { scope, attempt: 1 }, ...context,
+        }),
+        Effect.provideService(FeatureProjectStorageWriter, {
+          commit: (collection, { expectedRevision, changes }) => Effect.gen(function* () {
+            assert.equal(collection, 'decision-review-receipts');
+            if (original.revision !== revision || expectedRevision !== receiptRevision)
+              return yield* new FeatureProjectStorageError({ reason: 'conflict' });
+            for (const { key, value } of changes) receipts.set(key, value);
+            live.onReceiptCommit?.();
+            return { revision: ++receiptRevision, replayed: false };
+          }),
+        }),
+        Effect.provideService(FeatureGeneration, {
+          generate: request => Effect.suspend(() => {
+            calls.push(request);
+            return live.generate(request);
+          }),
+        }),
+      );
+      if (original.revision === revision) commit(plan);
+      return plan;
+    }),
+    read: (target = binding, ownedScope = scope) =>
+      provide(modelReviewReader.handle(decodeRead(target)).pipe(
+        Effect.provideService(FeatureInvocation, {
+          scope: ownedScope, readDomainSnapshot: () => Effect.sync(() => snapshot(ownedScope)), queryProjectWorker,
+        }),
+      ), ownedScope).pipe(Effect.map(decodeResponse)),
+  };
+}
+
+test('only one exact selection enters the request, read or job', () => {
+  assert.deepEqual(decodeRequest(input), input);
+  for (const invalid of [
+    { note: 'caller content' }, { threadId: 'other' }, { decisionRevision: 0 }, { feedbackRevision: 0 },
+    { modelSelection: { ...modelSelection, options: {} } },
+    { modelSelection: { ...modelSelection, model: 'x'.repeat(257) } },
+    { path: '../outside.ts' }, { digest: 'forged' },
+  ]) assert.throws(() => decodeRequest({ ...input, ...invalid }));
+  assert.throws(() => decodeRead({ ...binding, projectId: 'other' }));
+  assert.throws(() => decodePayload({ key: 'job-1', note: 'caller content' }));
+});
+
+test('both commands accept a 256-character provider model and reject a longer one', () => {
+  const decodeSummary = Schema.decodeUnknownSync(configureHostedSummary.input);
+  for (const length of [256, 257]) {
+    const selected = { ...modelSelection, model: 'm'.repeat(length), source: 'provider' };
+    const review = () => decodeRequest({ ...binding, modelSelection: selected });
+    const summary = () => decodeSummary({ enabled: true, modelSelection: selected });
+    if (length === 256) {
+      assert.deepEqual(review().modelSelection, selected);
+      assert.deepEqual(summary().modelSelection, selected);
+    } else {
+      assert.throws(review);
+      assert.throws(summary);
+    }
+  }
+});
+
+test('a queued provider review cannot become an HTTP request on downgrade', () =>
+  Effect.runPromise(Effect.gen(function* () {
+    const host = fixture();
+    const providerSelection = { ...modelSelection, source: 'provider' };
+    const command = { ...binding, modelSelection: providerSelection };
+    const accepted = yield* host.request({ command });
+    assert.deepEqual(accepted.state.providerSelection, providerSelection);
+    assert.equal(Object.hasOwn(accepted.state, 'modelSelection'), false);
+    assert.equal(yield* host.request({ command }).pipe(Effect.flip), 'pending');
+    assert.equal((yield* host.run(accepted.jobs[0])).state.state, 'unavailable');
+    assert.equal(host.calls.length, 0);
+  })));
+
+test('an explicit request generates once in isolation and returns only a recommendation', () =>
+  Effect.runPromise(Effect.gen(function* () {
+    const host = fixture();
+    assert.deepEqual(yield* host.read(), { state: 'empty' });
+    const accepted = yield* host.request();
+    assert.deepEqual(accepted.result, { state: 'pending' });
+    assert.equal(accepted.jobs.length, 1);
+    assert.deepEqual(Object.keys(accepted.jobs[0].payload), ['key']);
+    assert.ok(!JSON.stringify(accepted).includes(note));
+    assert.deepEqual(yield* host.read(), { state: 'pending' });
+    assert.equal(yield* host.request().pipe(Effect.flip), 'pending');
+    assert.equal(host.calls.length, 0);
+
+    const { state, projectWrites, intents, jobs } = yield* host.run(accepted.jobs[0]);
+    assert.equal(state.state, 'ready');
+    assert.equal(projectWrites, undefined);
+    assert.deepEqual(intents, []);
+    assert.deepEqual(jobs, []);
+    const [generation] = host.calls;
+    assert.deepEqual(generation.modelSelection, modelSelection);
+    assert.deepEqual(generation.policy, { history: 'isolated', tools: 'none', workspace: 'none', userInstructions: 'none' });
+    assert.equal(generation.workspaceFiles, undefined);
+    assert.equal(generation.maxOutputTokens, 512);
+    assert.ok(generation.timeoutMs <= 15_000);
+    assert.deepEqual(JSON.parse(generation.prompt.split('\n').at(-1)), { decision: note });
+    assert.ok(!generation.prompt.includes(path));
+    assert.deepEqual(yield* host.read(), { state: 'ready', ...recommendation });
+
+    yield* host.run(accepted.jobs[0]);
+    assert.equal(host.calls.length, 1);
+    assert.deepEqual(yield* host.read({ ...binding, decisionRevision: 5 }), { state: 'empty' });
+    assert.deepEqual(yield* host.read(binding, { ...scope, threadId: 'foreign' }), { state: 'stale' });
+  })));
+
+test('request and dispatch require a current unhelpful decision and its admitted checkout', () =>
+  Effect.runPromise(Effect.gen(function* () {
+    for (const changes of [
+      { verdict: 'helpful', feedbackRevision: 9 }, { digest: 'd'.repeat(64) },
+      { worktree: 'e'.repeat(64) }, { exists: false },
+    ]) {
+      const host = fixture();
+      const { jobs: [job] } = yield* host.request();
+      Object.assign(host.live, changes);
+      assert.equal(yield* host.validate().pipe(Effect.flip), 'conflict');
+      yield* host.run(job);
+      assert.deepEqual(yield* host.read(), { state: 'stale' });
+      assert.deepEqual(host.calls, []);
+    }
+    const host = fixture();
+    assert.equal(yield* host.validate(input, { readProjectRecord: undefined }).pipe(Effect.flip), 'unavailable');
+    const { jobs: [job] } = yield* host.request();
+    host.live.archived = true;
+    yield* host.run(job);
+    assert.deepEqual(yield* host.read(), { state: 'stale' });
+    assert.deepEqual(host.calls, []);
+  })));
+
+test('stop hides pending work and changes during generation suppress publication', () =>
+  Effect.runPromise(Effect.gen(function* () {
+    const stopped = fixture();
+    const { jobs: [job] } = yield* stopped.request();
+    assert.deepEqual(Result.getOrThrow(stopped.cancel()).intents, [{ type: 'work.cancel', key: job.key }]);
+    yield* stopped.run(job);
+    assert.deepEqual(stopped.calls, []);
+    assert.deepEqual(yield* stopped.read(), { state: 'cancelled', beforeDispatch: true });
+
+    for (const [mutate, expected] of [
+      [host => host.cancel(), 'uncertain'],
+      [host => Object.assign(host.live, { verdict: 'helpful', feedbackRevision: 9 }), 'stale'],
+      [host => { host.live.digest = 'd'.repeat(64); }, 'stale'],
+    ]) {
+      const host = fixture();
+      const { jobs: [next] } = yield* host.request();
+      host.live.generate = () => Effect.sync(() => { mutate(host); return recommendation; });
+      yield* host.run(next);
+      assert.equal(host.calls.length, 1);
+      assert.equal((yield* host.read()).state, expected);
+    }
+  })));
+
+test('a lost generation response requires confirmation tied to that review attempt', () =>
+  Effect.runPromise(Effect.gen(function* () {
+    const host = fixture();
+    const { jobs: [job] } = yield* host.request();
+    host.live.generate = () => Effect.fail(new FeatureGenerationError({ code: 'provider', retryable: true }));
+    yield* host.run(job);
+    const uncertain = yield* host.read();
+    assert.equal(uncertain.state, 'uncertain');
+    assert.equal(typeof uncertain.attempt, 'string');
+    assert.equal(yield* host.request().pipe(Effect.flip), 'conflict');
+    assert.equal(yield* host.request({ command: { ...input, confirmUncertainAttempt: 'different-attempt' } })
+      .pipe(Effect.flip), 'conflict');
+    assert.equal(host.calls.length, 1);
+    host.live.generate = () => Effect.succeed(recommendation);
+    const { jobs: [again] } = yield* host.request({ command: { ...input, confirmUncertainAttempt: uncertain.attempt } });
+    yield* host.run(again);
+    assert.deepEqual(yield* host.read(), { state: 'ready', ...recommendation });
+    yield* host.run(job);
+    assert.equal(host.calls.length, 2);
+  })));
+
+test('unsupported, malformed and abandoned generations settle without retries', () =>
+  Effect.runPromise(Effect.gen(function* () {
+    for (const [generate, expected] of [
+      [() => Effect.fail(new FeatureGenerationError({ code: 'unsupported', retryable: false })), 'unavailable'],
+      [() => Effect.succeed({ ...recommendation, tool: 'perform-an-action' }), 'no-recommendation'],
+      [() => Effect.succeed({ ...recommendation, explanation: 'a'.repeat(361) }), 'no-recommendation'],
+    ]) {
+      const host = fixture();
+      const { jobs: [job] } = yield* host.request();
+      host.live.generate = generate;
+      yield* host.run(job);
+      assert.deepEqual(yield* host.read(), { state: expected });
+      yield* host.run(job);
+      assert.equal(host.calls.length, 1);
+    }
+    for (const context of [{ claim: { scope, attempt: 2 } }, { queryProjectWorker: undefined }]) {
+      const host = fixture();
+      const { jobs: [job] } = yield* host.request();
+      yield* host.run(job, context);
+      assert.deepEqual(yield* host.read(), { state: 'unavailable' });
+      assert.deepEqual(host.calls, []);
+    }
+    const host = fixture();
+    const { jobs: [expired] } = yield* host.request({ logicalTime: '2000-01-01T00:00:00Z' });
+    assert.deepEqual(yield* host.read(), { state: 'unavailable' });
+    yield* host.run(expired);
+    assert.deepEqual(host.calls, []);
+  })));
+
+for (const boundary of ['onReceiptRead', 'onReceiptCommit']) {
+  test('a review expiring during ' + boundary + ' cannot dispatch or leave uncertainty', () =>
+    Effect.runPromise(Effect.gen(function* () {
+      const host = fixture();
+      const { jobs: [job] } = yield* host.request();
+      let offset = 0;
+      const original = yield* Clock.Clock;
+      const clock = Object.create(original, {
+        currentTimeMillis: { value: Effect.map(original.currentTimeMillis, now => now + offset) },
+        currentTimeMillisUnsafe: { value: () => original.currentTimeMillisUnsafe() + offset },
+      });
+      host.live[boundary] = () => { offset = 61_000; };
+      yield* host.run(job).pipe(Effect.provideService(Clock.Clock, clock));
+      assert.equal(offset, 61_000);
+      assert.deepEqual(host.calls, []);
+      assert.deepEqual(yield* host.read(), { state: 'unavailable' });
+    })));
+}
+
+test('a result is withheld when a verdict changes during a subsequent read', () =>
+  Effect.runPromise(Effect.gen(function* () {
+    const host = fixture();
+    const { jobs: [job] } = yield* host.request();
+    assert.deepEqual(host.cancel({ ...binding, decisionRevision: 5 }), Result.fail('not-current'));
+    host.live.generate = () => Effect.sync(() => {
+      host.live.threadRevision = 'advanced-revision';
+      return recommendation;
+    });
+    yield* host.run(job);
+    assert.deepEqual(yield* host.read(), { state: 'ready', ...recommendation });
+    host.live.checkoutBinding = 'd'.repeat(64);
+    assert.deepEqual(yield* host.read(), { state: 'stale' });
+    host.live.checkoutBinding = 'c'.repeat(64);
+    host.live.onQuery = () => Object.assign(host.live, { verdict: null, feedbackRevision: 9 });
+    assert.deepEqual(yield* host.read(), { state: 'stale' });
+    assert.equal(host.calls.length, 1);
+  })));

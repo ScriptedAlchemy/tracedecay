@@ -1,0 +1,175 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { test } from 'node:test';
+import * as Schema from 'effect/Schema';
+import { currentHomes, neighbors } from '../../../dashboard/src/workspaces/agents/squad/village/history.ts';
+import { createReader } from '../engine.mjs';
+import { Survey } from '../src/schema.ts';
+import { threadCheckout } from '../src/threadWork.ts';
+
+test('directory census follows Git renames and linked worktrees without reading foreign paths', async (t) => {
+  const temp = await realpath(await mkdtemp(join(tmpdir(), 'td-survey-')));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const root = join(temp, 'main');
+  await mkdir(root);
+  const git = (...args) =>
+    execFileSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=test@example.invalid', ...args], {
+      cwd: root,
+      env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+    });
+  git('init', '-q', '-b', 'main');
+  const reader = createReader(
+    { workspaceRoot: root },
+    resolve(
+      import.meta.dirname,
+      '../../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node',
+    ),
+  );
+  t.after(() => reader.close());
+  const environmentId = 'fixture';
+  const query = (args = {}, path = null) =>
+    reader.query(path, { survey: { environmentId, directory: '', offset: 0, branches: false, ...args } });
+  async function read(args, path) {
+    const reply = await query(args, path);
+    const bytes = JSON.stringify(reply);
+    assert.ok(Buffer.byteLength(bytes) < 65500);
+    assert.ok(!bytes.includes(temp));
+    return Schema.decodeUnknownSync(Survey)(reply);
+  }
+  assert.equal((await read()).head, null);
+  await mkdir(join(root, 'src'));
+  await writeFile(join(root, '.gitignore'), 'hidden/\n');
+  await mkdir(join(root, 'hidden'));
+  await writeFile(join(root, 'hidden/secret'), 'secret');
+  await writeFile(join(root, 'src/old.ts'), 'export const named = 123;');
+  await writeFile(join(root, 'src/drop.rs'), 'fn main(){}');
+  git('add', '.');
+  git('commit', '-qm', 'seed');
+  const linked = join(temp, 'linked');
+  git('worktree', 'add', '-q', '-b', 'feature', linked);
+  git('branch', 'forgotten');
+  await mkdir(join(root, 'app'));
+  git('mv', 'src/old.ts', 'app/new.ts');
+  git('rm', '-q', 'src/drop.rs');
+  const moved = await read();
+  assert.deepEqual(
+    moved.entries.map((r) => r.path),
+    ['app', '.gitignore'],
+  );
+  assert.deepEqual(
+    moved.changes.sort((a, b) => a.from.localeCompare(b.from)),
+    [
+      { from: 'src/drop.rs', to: null },
+      { from: 'src/old.ts', to: 'app/new.ts' },
+    ],
+  );
+  git('commit', '-qm', 'refactor');
+  assert.deepEqual(
+    (await read()).changes.slice().sort((a, b) => a.from.localeCompare(b.from)),
+    moved.changes,
+  );
+  assert.equal((await read({ directory: 'app' })).entries[0].path, 'app/new.ts');
+  const other = await read({ directory: 'src' }, linked);
+  assert.equal(other.branch, 'feature');
+  assert.equal(other.count, 2);
+  assert.equal(other.tips[0].behind, 1);
+  assert.equal(
+    other.checkoutId,
+    threadCheckout({ cwd: linked, scope: { environmentId }, branch: 'feature' }).id,
+  );
+  assert.notEqual(other.checkoutId, moved.checkoutId);
+  const work = await read({ branches: true });
+  assert.equal(work.tips.find((r) => r.name === 'forgotten').worktree, null);
+  assert.equal(work.tips.find((r) => r.name === 'feature').checkoutId, other.checkoutId);
+  const tree = (await read()).tips.find((row) => row.name === 'feature');
+  assert.equal(tree?.behind, 1);
+  git('commit', '--allow-empty', '-qm', 'unrelated');
+  const retained = await read();
+  assert.deepEqual(
+    retained.changes.slice().sort((a, b) => a.from.localeCompare(b.from)),
+    moved.changes,
+  );
+  assert.equal(retained.entries[0].changed, 0);
+  git('mv', 'app/new.ts', 'app/reader.ts');
+  git('commit', '-qm', 'second move');
+  const movedAt = Number(git('log', '-1', '--format=%ct').toString()) * 1000;
+  git('mv', 'app/reader.ts', 'app/index.ts');
+  assert.equal((await read()).changes.find((c) => c.from === 'src/old.ts')?.to, 'app/index.ts');
+  git('commit', '-qm', 'third move');
+  await writeFile(join(root, 'app/new.ts'), 'export const different = 987;');
+  git('add', 'app/new.ts');
+  git('commit', '-qm', 'reuse name');
+  const reused = await read();
+  assert.equal(reused.changes.find((c) => c.from === 'src/old.ts')?.to, 'app/index.ts');
+  assert.ok(movedAt > 0);
+  const resident = (id, delta) => ({
+    id, checkout: { id: reused.checkoutId, branch: reused.branch },
+    files: [{ id, kind: 'file_change', status: 'completed', path: 'app/new.ts',
+      at: new Date(movedAt + delta).toISOString(), checkoutId: reused.checkoutId }],
+  });
+  const original = resident('original', -5000);
+  const newcomer = resident('newcomer', 5000);
+  const sameSecond = resident('ambiguous', 250);
+  const people = [newcomer, original, sameSecond];
+  const homes = currentHomes(people, reused);
+  assert.deepEqual([...homes.get(original.id).paths], ['app/index.ts']);
+  assert.deepEqual([...homes.get(newcomer.id).paths], ['app/new.ts']);
+  assert.equal(homes.get(sameSecond.id).paths.size, 0);
+  assert.deepEqual(neighbors(newcomer, 'app/new.ts', people, homes), []);
+  git('rm', '-q', 'app/new.ts');
+  const removed = await read();
+  assert.equal(removed.changes.find((c) => c.from === 'src/old.ts')?.to, 'app/index.ts');
+  assert.deepEqual([...currentHomes(people, removed).get(original.id).paths], ['app/index.ts']);
+  assert.equal(currentHomes(people, removed).get(newcomer.id).paths.size, 0);
+  await rm(linked, { recursive: true, force: true });
+  assert.equal((await read({ branches: true })).tips.find((r) => r.name === 'feature').prunable, true);
+  for (let i = 0; i < 25; i++) await writeFile(join(root, 'app', i + '.txt'), 'new');
+  assert.equal((await read({ directory: 'app', offset: 24 })).entries.length, 2);
+  await mkdir(join(root, 'aaa'));
+  await writeFile(join(root, 'aaa/earlier.txt'), 'new');
+  const towns = await read();
+  assert.deepEqual(towns.largest.map(({path, files}) => [path, files]), [['app', 26], ['aaa', 1]]);
+  assert.equal(towns.entries[0].path, 'aaa');
+  assert.deepEqual((await read({ search: 'APP/21' })).entries.map(e => e.path), ['app/21.txt']);
+  assert.deepEqual((await read({ search: 'FORGOT', branches: true })).tips.map(e => e.name), ['forgotten']);
+  assert.equal((await read({ search: 'src/old.ts' })).changes[0].to, 'app/index.ts');
+  assert.equal((await read({ search: 'hidden' })).count, 0);
+  await mkdir(join(root, 'app/inner'));
+  await writeFile(join(root, 'app/inner/0.txt'), 'new');
+  const street = await read({ directory: 'app', filesOnly: true });
+  assert.equal(street.total, 27);
+  assert.equal(street.entries.length, 12);
+  assert.equal(street.entries[0].path, 'app/0.txt');
+  assert.ok(street.entries.every(e => !e.folder && e.files === 1));
+  const last = await read({ directory: 'app', filesOnly: true, offset: 24 });
+  assert.equal(last.entries.at(-1).path, 'app/inner/0.txt');
+  assert.equal((await read({ filesOnly: true })).entries[0].path, '.gitignore');
+  assert.deepEqual(await query({ filesOnly: 'true' }), { state: 'unavailable' });
+  assert.deepEqual(await query({ directory: '../private' }), { state: 'unavailable' });
+  // A mass move can overflow the first 48 transitions. Search must select
+  // matching evidence before that limit and rank an exact address first.
+  await mkdir(join(root, 'old'));
+  for (let i = 0; i < 56; i++) await writeFile(join(root, 'old', i + '.ts'), 'export const value = ' + i);
+  git('add', 'old');
+  git('commit', '-qm', 'large directory');
+  git('mv', 'old', 'new');
+  git('commit', '-qm', 'move directory');
+  const mass = await read();
+  assert.equal(mass.changes.length, 48);
+  assert.equal(mass.partial, true);
+  const late = Array.from({ length: 56 }, (_, i) => i + '.ts').find(name =>
+    !mass.changes.some(c => c.from === 'old/' + name));
+  assert.ok(late);
+  assert.deepEqual((await read({ search: 'old/' + late })).changes, [{ from: 'old/' + late, to: 'new/' + late }]);
+  await mkdir(join(root, 'aaa/new'));
+  await writeFile(join(root, 'aaa/new', late), 'another file');
+  const exact = await read({ search: 'new/' + late });
+  assert.equal(exact.entries[0].path, 'new/' + late);
+  assert.equal(exact.changes[0].from, 'old/' + late);
+  const foreign = join(temp, 'foreign');
+  git('init', '-q', foreign);
+  assert.deepEqual(await query({}, foreign), { state: 'unavailable' });
+});

@@ -1,0 +1,131 @@
+import type { Actor, AttentionRequest, DeliveryReceipt, FileObservation, Operation, Squad, ToolObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
+import type { ThreadSummary } from './schema.ts';
+
+export const threadKey = (id: string) => JSON.stringify(['thread', id]);
+export const toolOrder = (a: Pick<ToolObservation, 'at' | 'id'>, b: Pick<ToolObservation, 'at' | 'id'>) =>
+  a.at.localeCompare(b.at) || a.id.localeCompare(b.id);
+export const fileOrder = (a: FileObservation, b: FileObservation) => toolOrder(a, b) || a.path.localeCompare(b.path);
+export const deliveryOrder = (a: DeliveryReceipt, b: DeliveryReceipt) =>
+  a.at.localeCompare(b.at) || a.messageId.localeCompare(b.messageId);
+export const sameDelivery = (a: DeliveryReceipt, b: DeliveryReceipt) =>
+  a.messageId === b.messageId && a.senderThreadId === b.senderThreadId &&
+  a.recipientThreadId === b.recipientThreadId && a.at === b.at;
+
+interface Observation {
+  actor: Actor;
+  watermark: number;
+  delegate: boolean;
+  thread: string;
+}
+
+function newer(a: Observation, b: Observation) {
+  if (a.watermark !== b.watermark) return a.watermark > b.watermark;
+  const left = a.actor.endedAt ?? a.actor.startedAt ?? '';
+  const right = b.actor.endedAt ?? b.actor.startedAt ?? '';
+  if (left !== right) return left > right;
+  if (a.delegate !== b.delegate) return a.delegate;
+  return a.thread < b.thread;
+}
+
+export function squadForProject(scope: string, threads: readonly ThreadSummary[], incomplete: boolean, actorCount?: number): Squad {
+  const profiles = new Map<string, Observation>();
+  const statuses = new Map<string, Observation>();
+  const threadOwners = new Map<string, Observation>();
+  const filesByActor = new Map<string, Map<string, { file: FileObservation; source: Observation }>>();
+  const toolsByActor = new Map<string, Map<string, { tool: ToolObservation; source: Observation }>>();
+  const operations = new Map<string, Operation>();
+  const requests: AttentionRequest[] = [];
+  const reasons = new Set<string>();
+  if (incomplete) reasons.add('Only part of the project was loaded.');
+  for (const thread of threads) {
+    for (const reason of thread.gaps) reasons.add(reason);
+    for (const actor of thread.actors) {
+      const row = { actor, watermark: thread.watermark ?? -1, thread: thread.threadId,
+        delegate: actor.id !== threadKey(thread.threadId) };
+      const owner = threadOwners.get(actor.id);
+      if (!row.delegate && (!owner || newer(row, owner))) threadOwners.set(actor.id, row);
+      const profile = profiles.get(actor.id);
+      if (!profile || (row.delegate !== profile.delegate ? row.delegate : newer(row, profile)))
+        profiles.set(actor.id, row);
+      const status = statuses.get(actor.id);
+      if (actor.status !== null && (!status || newer(row, status))) statuses.set(actor.id, row);
+      if (actor.files?.length) {
+        const files = filesByActor.get(actor.id) ?? new Map();
+        filesByActor.set(actor.id, files);
+        for (const file of actor.files) {
+          const key = JSON.stringify([file.id, file.path]);
+          const previous = files.get(key);
+          if (!previous || file.at > previous.file.at || (file.at === previous.file.at && newer(row, previous.source)))
+            files.set(key, { file, source: row });
+        }
+      }
+      if (actor.tools?.length) {
+        const tools = toolsByActor.get(actor.id) ?? new Map();
+        toolsByActor.set(actor.id, tools);
+        for (const tool of actor.tools) {
+          const previous = tools.get(tool.id);
+          if (!previous || newer(row, previous.source)) tools.set(tool.id, { tool, source: row });
+        }
+      }
+    }
+    for (const operation of thread.operations) operations.set(operation.id, operation);
+    requests.push(...thread.requests);
+  }
+  const actors: Actor[] = [];
+  for (const [id, { actor }] of profiles) {
+    const current = statuses.get(id)?.actor ?? actor;
+    const { checkout: _checkout, work: _work, files: _files, tools: _tools, ...profile } = actor;
+    const { checkout, work, settled, quiet } = threadOwners.get(id)?.actor ?? {};
+    const observations = filesByActor.get(id);
+    const files = observations && Array.from(observations.values(), ({ file }) => file).sort(fileOrder);
+    const outcomes = toolsByActor.get(id);
+    const tools = outcomes && Array.from(outcomes.values(), ({ tool }) => tool).sort(toolOrder);
+    const missing = actor.parentId !== null && !profiles.has(actor.parentId);
+    if (missing) reasons.add('A parent is outside the loaded project.');
+    actors.push({
+      ...profile, ...(quiet && !current.status && { quiet }), ...(settled && { settled }), ...(checkout && { checkout }), ...(work && { work }), ...(files && { files }),
+      ...(tools && { tools }),
+      link: missing ? 'missing_parent' : actor.link,
+      status: current.status, startedAt: current.startedAt, endedAt: current.endedAt,
+    });
+  }
+  const deliveriesById = new Map<string, DeliveryReceipt | null>();
+  for (const thread of threads) {
+    for (const delivery of thread.deliveries ?? []) {
+      if (delivery.recipientThreadId !== thread.threadId || delivery.senderThreadId === thread.threadId) {
+        deliveriesById.set(delivery.messageId, null);
+        reasons.add('Message receipts with conflicting source identities were omitted.');
+        continue;
+      }
+      const previous = deliveriesById.get(delivery.messageId);
+      if (previous === undefined) deliveriesById.set(delivery.messageId, delivery);
+      else if (previous !== null && !sameDelivery(previous, delivery)) {
+        deliveriesById.set(delivery.messageId, null);
+        reasons.add('Message receipts with conflicting source identities were omitted.');
+      }
+    }
+  }
+  const deliveries: DeliveryReceipt[] = [];
+  for (const delivery of deliveriesById.values()) {
+    if (delivery === null) continue;
+    if (threadOwners.has(threadKey(delivery.senderThreadId)) && threadOwners.has(threadKey(delivery.recipientThreadId)))
+      deliveries.push(delivery);
+    else reasons.add('Message receipts require both owning threads in the loaded project.');
+  }
+  deliveries.sort(deliveryOrder);
+  const coverage = incomplete || [...reasons].some(reason => !reason.startsWith('Message receipts')) ? 'partial' : 'complete';
+  return {
+    scope,
+    actors,
+    operations: [...operations.values()],
+    requests,
+    ...(deliveries.length && { deliveries }),
+    coverage: {
+      actors: coverage, requests: coverage, operations: 'partial',
+      ...(incomplete && actorCount !== undefined && actorCount >= actors.length &&
+        { omittedActors: actorCount - actors.length }),
+      stale: threads.some(thread => thread.watermark === undefined),
+      reasons: [...reasons, 'Operations show current calls and recorded background tasks.'],
+    },
+  };
+}

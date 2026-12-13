@@ -1,0 +1,83 @@
+import type { FeatureProjectWorkerResource } from '@t3tools/plugin-api/feature-project-workers';
+import type { FeaturePluginRelease } from '@t3tools/plugin-api/feature-release';
+import { featureHostCompatibility } from '@t3tools/plugin-api/feature-sharing';
+import { adoptionCollection } from './adoption/store.ts';
+import { decisionReviewDomain, decisionReviewReceiptCollection, readModelReview } from './curation/assistDefinition.ts';
+import { decisionCurationDomain, decisionFeedbackCollection, readDecisionCuration } from './curation/definition.ts';
+import {
+  hostedSummaryCollection, hostedSummaryDomain, hostedSummaryFinalization, hostedSummaryHistoryDefinition,
+  hostedSummaryHistoryTool, hostedSummarySourceDefinition, readHostedSummary,
+} from './lcm/hostedDefinition.ts';
+import { comparePeerActivity, comparePeerActivityTool, readActivity, threadActivityTool } from './peerActivity.ts';
+import { readCode } from './codeQuery.ts';
+import { readDecisions } from './decisionSearch.ts';
+import { boatChecks, decisionDomain, decisions, readImpact } from './impact.ts';
+import { generationModels, identity, openIssues, readSquad, projectSurvey, threadSurvey } from './schema.ts';
+import { memoryPlanToken, summaryPlanToken, summaryReadToken } from './services.ts';
+
+export const recall = {
+  localId: 'recall', version: 2, order: 30, policy: 'optional', maxTokens: 1024,
+  phases: ['start', 'steer'], sessionTransition: '1',
+} as const;
+
+export const collection = {
+  localId: 'execution', schemaVersion: 1, minimumReaderVersion: 1, migrations: [],
+} as const;
+
+declare const __TRACEDECAY_RESOURCES__: readonly FeatureProjectWorkerResource[];
+function projectWorker(resources: readonly FeatureProjectWorkerResource[]) {
+  return {
+    ...(resources[0] && { resources: [resources[0], ...resources.slice(1)] as const }),
+    localId: 'project', version: 11, evidence: { version: '2' },
+    restart: { attempts: 3, delayMs: 500 },
+  } as const;
+}
+export const worker = projectWorker(typeof __TRACEDECAY_RESOURCES__ === 'undefined' ? [] : __TRACEDECAY_RESOURCES__);
+
+export function traceDecayRelease(nodeEntry: string, webEntry: string, resources: readonly FeatureProjectWorkerResource[] = []): FeaturePluginRelease {
+  return {
+    ...identity, ...featureHostCompatibility, format: 29,
+    evidence: { version: '3', openIssues: true },
+    projectWorkers: [projectWorker(resources)],
+    projectStorage: [collection, decisions, hostedSummaryCollection, adoptionCollection.declaration, decisionFeedbackCollection,
+      decisionReviewReceiptCollection],
+    domains: [decisionDomain, hostedSummaryDomain, decisionCurationDomain, decisionReviewDomain], contexts: [recall],
+    finalizations: [hostedSummaryFinalization],
+    providedServices: [
+      { localId: 'summary-plan', token: summaryPlanToken },
+      { localId: 'summary-read', token: summaryReadToken },
+      { localId: 'memory-plan', token: memoryPlanToken },
+    ],
+    tools: [{
+      localId: 'impact', access: 'read', operationId: readImpact.localId,
+      title: 'Inspect code impact',
+      description: 'Read a repository-relative path and optional symbol. Returns static caller and test candidates for a partial worktree snapshot, plus recent cited decisions. Optionally include linkedPullRequest {host, repository, number} for host check counts. Check coverage and citation freshness. Checks do not cover local edits.',
+    }, {
+      localId: readCode.localId, access: 'read', operationId: readCode.localId,
+      title: 'Query project code',
+      description: 'Search symbols, references, callers, dependencies and tests in this thread’s checkout. Use repository-relative paths. Check coverage and freshness before relying on static candidates. Requires filesystem read access.',
+    }, {
+      localId: readDecisions.localId, access: 'read', operationId: readDecisions.localId,
+      title: 'Search project decisions',
+      description: 'List saved decisions for this project, optionally filtered by repository-relative path. Supply a query for ranked matches with score and decay. Ranking requires filesystem read access. Use code impact to verify citations.',
+    }, {
+      localId: readHostedSummary.localId, access: 'read', operationId: readHostedSummary.localId,
+      title: 'Read thread summary',
+      description: 'Read the latest cited summary of this thread with empty input. Summaries require explicit opt-in. Check the state before using the result. This read never starts generation.',
+    }, hostedSummaryHistoryTool, threadActivityTool, comparePeerActivityTool],
+    operations: [
+      projectSurvey, threadSurvey, openIssues, boatChecks, readSquad, readImpact, readCode, readDecisions,
+      readActivity, comparePeerActivity, readHostedSummary, hostedSummarySourceDefinition,
+      hostedSummaryHistoryDefinition, readDecisionCuration, readModelReview, generationModels,
+    ].map(({ localId, version, scope, access }) => ({ localId, version, scope, access })),
+    contributions: [
+      { kind: 'workspace.panel', localId: 'agents', title: 'TraceDecay Agents', order: 30 },
+      { kind: 'view.contribution', surface: 'file.preview.actions', localId: 'file-relationships', order: 30 },
+      { kind: 'navigation.page', localId: 'squad', title: 'TraceDecay Squad', order: 30 },
+    ],
+    artifacts: {
+      node: { entry: nodeEntry, expose: './feature' },
+      web: { entry: webEntry, expose: './ui' },
+    },
+  };
+}

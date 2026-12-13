@@ -1,0 +1,331 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { test } from 'node:test';
+import { PluginOperationJson } from '@t3tools/contracts';
+import { FeatureDomainPlan, FeatureTaskContext, validateFeatureDomainImplementation } from '@t3tools/plugin-api/feature-domain';
+import { FeatureEvidence, FeatureEvidenceError } from '@t3tools/plugin-api/feature-evidence';
+import { FeatureGeneration } from '@t3tools/plugin-api/feature-generation';
+import { FeatureProjectStorage, FeatureProjectStorageWriter } from '@t3tools/plugin-api/feature-project-storage';
+import { FeatureInvocation } from '@t3tools/plugin-api/feature-server';
+import * as Effect from 'effect/Effect';
+import * as Result from 'effect/Result';
+import * as Schema from 'effect/Schema';
+import { hostedSummaryHistory } from '../src/lcm/history.ts';
+import { hostedSummary, hostedSummaryReader } from '../src/lcm/hosted.ts';
+import {
+  hostedSummaryCollection, hostedSummaryDomain, hostedSummaryHistoryDefinition, hostedSummaryHistoryTool,
+} from '../src/lcm/hostedDefinition.ts';
+
+const scope = { environmentId: 'env', projectId: 'project', threadId: 'thread' };
+const enabledAt = '2026-12-12T00:00:00.000Z';
+const completedAt = '2026-12-12T00:02:00.000Z';
+const modelSelection = { instanceId: 'fixture', model: 'simulated' };
+const domain = validateFeatureDomainImplementation(hostedSummary, hostedSummaryDomain);
+const decodePlan = Schema.decodeUnknownSync(FeatureDomainPlan);
+const decodeInput = Schema.decodeUnknownSync(hostedSummaryHistoryDefinition.input);
+const decodeOutput = Schema.decodeUnknownSync(hostedSummaryHistoryDefinition.output);
+
+function fixture() {
+  const runs = new Map();
+  const records = new Map();
+  let state = domain.initialState;
+  let domainRevision = 0;
+  let storageRevision = 0;
+  let generationCalls = 0;
+  let checkout = '/fixture';
+  let onLastWorkspaceRead;
+  const snapshot = () => ({
+    pluginId: 'tracedecay', domainId: 'summary', scope, stateVersion: hostedSummaryDomain.stateVersion,
+    revision: domainRevision, state, relations: [],
+  });
+  const workspace = () => ({
+    scope, revision: checkout, watermark: 1, projectTitle: 'Project', threadTitle: 'Thread',
+    workspaceRoot: '/fixture', cwd: checkout, worktreePath: checkout === '/fixture' ? null : checkout,
+    branch: null, projectDeleted: false, threadDeleted: false, projectArchived: false, threadArchived: false,
+  });
+  const evidence = {
+    readWorkspace: Effect.sync(workspace),
+    query: ({ kind, runId, revision }) => Effect.sync(() => {
+      assert.equal(revision, workspace().revision);
+      const rows = runs.get(runId)[kind];
+      return {
+        revision, watermark: 1, completeness: 'complete', nextCursor: null,
+        items: rows.map(row => ({
+          id: row.id, runId, characters: [...JSON.stringify(row)].length,
+          ...(kind === 'message' && { message: {
+            threadId: row.threadId, createdAt: row.createdAt, role: row.role,
+            createdBy: row.createdBy, creationSource: row.creationSource,
+          } }),
+        })),
+      };
+    }),
+    readRecord: ({ kind, id, revision, offset, limit }) => Effect.suspend(() => {
+      assert.equal(revision, workspace().revision);
+      const row = kind === 'run' ? runs.get(id)?.run :
+        [...runs.values()].flatMap(records => records[kind]).find(row => row.id === id);
+      if (!row) return Effect.fail(new FeatureEvidenceError({ reason: 'not-found' }));
+      const chars = [...JSON.stringify(row)];
+      const nextOffset = offset + limit < chars.length ? offset + limit : null;
+      return Effect.succeed({
+        revision, encoding: 'orchestration-v2-json', characters: chars.length,
+        completeness: nextOffset === null ? 'complete' : 'more', nextOffset, json: chars.slice(offset, offset + limit).join(''),
+      });
+    }),
+  };
+  const commit = ({ expectedRevision, changes }) => Effect.sync(() => {
+    assert.equal(expectedRevision, storageRevision);
+    for (const { type, key, value } of changes) {
+      assert.equal(type, 'put');
+      records.set(key, { key, schemaVersion: 1, value });
+    }
+    return { revision: ++storageRevision, replayed: false };
+  });
+  const withStorage = effect => effect.pipe(Effect.provideService(FeatureProjectStorage, {
+    list: (_collectionId, { prefix }) => Effect.sync(() => ({
+      revision: storageRevision, records: [...records.values()].filter(row => row.key.startsWith(prefix)), complete: true,
+    })),
+    read: (collectionId, key) => Effect.sync(() => {
+      assert.equal(collectionId, hostedSummaryCollection.localId);
+      return { revision: storageRevision, record: records.get(key) ?? null };
+    }),
+  }));
+  function configure(enabled) {
+    const command = enabled ? { enabled, modelSelection } : { enabled };
+    const plan = Result.getOrThrow(domain.commands[0].decide({
+      command, snapshot: snapshot(), logicalTime: enabledAt, allocatedIds: [],
+    }));
+    state = decodePlan(plan).state;
+    domainRevision++;
+  }
+  function publish(ordinal, label, userText = 'What did we decide?', answer = 'Record our choice.') {
+    const id = 'run-' + ordinal;
+    const nodeId = id + '/node';
+    const userMessageId = id + '/zzz-user';
+    const providerThreadId = 'provider-thread';
+    const { threadId } = scope;
+    const run = {
+      id, threadId, ordinal, providerInstanceId: 'fixture', modelSelection, providerThreadId, userMessageId,
+      rootNodeId: nodeId, activeAttemptId: null, status: 'completed', requestedAt: enabledAt,
+      startedAt: enabledAt, completedAt, checkpointId: null, contextHandoffId: null,
+    };
+    const messages = [
+      { id: id + '/aaa-answer', role: 'assistant', text: answer, createdBy: 'agent', creationSource: 'provider' },
+      { id: userMessageId, role: 'user', text: userText, createdBy: 'user', creationSource: 'web' },
+      { id: id + '/zzz-second-answer', role: 'assistant', text: 'This answer is uncited.', createdBy: 'agent', creationSource: 'provider' },
+    ].map(message => ({
+      ...message, threadId, nodeId, runId: id, attachments: [], streaming: false, createdAt: enabledAt, updatedAt: completedAt,
+    }));
+    const items = messages.map(({ id: messageId, role, text, createdBy, creationSource }, index) => ({
+      id: messageId + '/item', messageId, threadId, nodeId, runId: id, providerThreadId, providerTurnId: null,
+      nativeItemRef: null, parentItemId: null, ordinal: [3, 2, 4][index], status: 'completed', title: null,
+      startedAt: enabledAt, completedAt, updatedAt: completedAt, text,
+      ...(role === 'user'
+        ? { type: 'user_message', createdBy, creationSource, attachments: [], inputIntent: 'turn_start' }
+        : { type: 'assistant_message', streaming: false, phase: 'final_answer' }),
+    }));
+    runs.set(id, { run, message: messages, 'turn-item': items });
+    const claim = { taskId: id, commandId: id, attempt: 1, workerId: 'worker', pluginId: 'tracedecay', domainId: 'summary', generation: 'activation', scope };
+    return Effect.runPromise(withStorage(domain.tasks[0].run({
+      phase: 'terminal', status: 'completed', runId: id, completedAt, checkpointId: null, resultText: null, resultTruncated: false,
+    })).pipe(
+      Effect.provideService(FeatureTaskContext, { claim, snapshot: snapshot(), logicalTime: completedAt, allocatedIds: [] }),
+      Effect.provideService(FeatureEvidence, evidence),
+      Effect.provideService(FeatureProjectStorageWriter, { commit: (_collection, input) => commit(input) }),
+      Effect.provideService(FeatureGeneration, {
+        capabilities: () => Effect.succeed({
+          tools: ['none'], history: ['isolated'], workspace: ['none'], userInstructions: ['none'],
+          maxPromptBytes: 65_536, maxOutputTokens: 4096, maxTimeoutMs: 30_000,
+        }),
+        generate: ({ prompt }) => Effect.sync(() => {
+          generationCalls++;
+          const [user, assistant] = JSON.parse(prompt.slice(prompt.indexOf('[')));
+          return { statements: [label].flat().map(text => ({ text, sourceKeys: [assistant.key, user.key] })) };
+        }),
+      }),
+      Effect.flatMap(plan => Effect.gen(function* () {
+        const { projectWrites, state: next } = decodePlan(plan);
+        for (const write of projectWrites ?? []) yield* commit(write);
+        state = next;
+        domainRevision++;
+      })),
+    ));
+  }
+  function invoke(handler, input, requestedScope = scope) {
+    let workspaces = 0;
+    return Effect.runPromise(withStorage(handler.handle(input)).pipe(
+      Effect.provideService(FeatureInvocation, { scope: requestedScope, readDomainSnapshot: () => Effect.sync(snapshot) }),
+      Effect.provideService(FeatureEvidence, {
+        ...evidence,
+        readWorkspace: Effect.sync(() => {
+          if (++workspaces === 2) onLastWorkspaceRead?.();
+          return workspace();
+        }),
+      }),
+    ));
+  }
+  return {
+    configure, publish,
+    history: (input, requestedScope) => invoke(hostedSummaryHistory, decodeInput(input), requestedScope).then(decodeOutput),
+    active: () => invoke(hostedSummaryReader, {}),
+    changedCheckout: () => { checkout = '/fixture-worktree'; },
+    redact: id => {
+      runs.get(id).message[0].text = '[redacted]';
+      runs.get(id)['turn-item'][0].text = '[redacted]';
+    },
+    removeRun: id => runs.delete(id),
+    removePublication: id => {
+      const [key] = [...records].find(([, { value }]) => value.runId === id && value.status === 'published');
+      records.delete(key);
+      storageRevision++;
+    },
+    requests: () => generationCalls,
+    changeAtFinalWorkspaceRead: change => { onLastWorkspaceRead = change; },
+    restoreV3Publications: () => {
+      const sha = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+      const { configuration, enabledSince, publication } = state;
+      for (const [key, entry] of records) {
+        const row = entry.value;
+        if (row.status === 'latest-attempt') { records.delete(key); continue; }
+        row.interval = sha([1, sha([scope.environmentId, scope.projectId, scope.threadId]), row.checkout, row.sources.map(source => source.key)]);
+        row.revision = sha([row.interval, modelSelection.instanceId, modelSelection.model, row.statements.map(({ text, sourceKeys }) => [text, sourceKeys])]);
+        if (publication.runId === row.runId) publication.revision = row.revision;
+      }
+      state = { configuration, enabledSince, publication };
+    },
+    reenableWithV3: () => {
+      const { configuration, enabledSince } = state;
+      state = { configuration, enabledSince };
+      domainRevision += 2;
+    },
+  };
+}
+
+test('searches published summaries and expands only cited sources in conversation order', async () => {
+  const app = fixture();
+  assert.deepEqual(await app.history({ query: 'storage' }), { state: 'disabled' });
+  app.configure(true);
+  const prefix = 'a '.repeat(1_999) + 'a';
+  const userText = prefix + '🌱 to split the boundary.';
+  await app.publish(1, 'Storage uses SQLite.', userText, 'Keep the database.');
+  await app.publish(2, 'Storage uses local files.');
+  await app.publish(3, 'The transport uses polling.');
+  assert.equal((await app.active()).summary.runId, 'run-3');
+  const matches = await app.history({ query: 'STORAGE uses' });
+  assert.equal(matches.state, 'matches');
+  assert.equal(matches.partial, false);
+  assert.deepEqual(matches.summaries.map(({ runId }) => runId), ['run-2', 'run-1']);
+  const limited = await app.history({ query: 'storage', limit: 1 });
+  assert.equal(limited.partial, true);
+  assert.deepEqual(limited.summaries.map(({ runId }) => runId), ['run-2']);
+  assert.deepEqual(await app.history({ query: 'database' }), { state: 'matches', summaries: [], partial: false });
+  const [, older] = matches.summaries;
+  const expanded = await app.history({ runId: older.runId, revision: older.revision, maxChars: 4_002 });
+  assert.equal(expanded.state, 'ready');
+  assert.deepEqual(expanded.excerpts.map(({ key }) => key), [...older.statements[0].sourceKeys].reverse());
+  assert.deepEqual(expanded.excerpts.map(({ text }) => text), [prefix, 'Ke']);
+  assert.equal(expanded.truncated, true);
+  const full = await app.history({ runId: 'run-2' });
+  assert.deepEqual(full.excerpts.map(({ text }) => text), ['What did we decide?', 'Record our choice.']);
+  assert.equal(full.truncated, false);
+  assert.equal(app.requests(), 3);
+  assert.equal(hostedSummaryHistoryTool.linkedEnvironments, undefined);
+});
+
+test('withholds deleted, redacted, foreign and obsolete summary data', async () => {
+  const app = fixture();
+  app.configure(true);
+  await app.publish(1, 'Shared word in the deleted run.');
+  await app.publish(2, 'Shared word in the redacted run.');
+  await app.publish(3, 'Shared word in the surviving run.');
+  app.removeRun('run-1');
+  app.redact('run-2');
+  const matches = await app.history({ query: 'Shared word' });
+  assert.deepEqual(matches.summaries.map(({ runId }) => runId), ['run-3']);
+  assert.deepEqual(await app.history({ runId: 'run-1' }), { state: 'stale' });
+  assert.deepEqual(await app.history({ runId: 'run-2' }), { state: 'stale' });
+  assert.deepEqual(await app.history({ runId: 'run-3', revision: '0'.repeat(64) }), { state: 'stale' });
+  assert.deepEqual(await app.history({ runId: 'run-3' }, { ...scope, threadId: 'foreign' }), { state: 'unavailable' });
+  app.changedCheckout();
+  assert.deepEqual(await app.history({ runId: 'run-3' }), { state: 'stale' });
+  assert.deepEqual(await app.history({ query: 'Shared word' }), { state: 'matches', summaries: [], partial: false });
+});
+
+test('same-model re-enable at the same logical time starts a fresh interval', async () => {
+  const app = fixture();
+  app.configure(true);
+  await app.publish(1, 'Old storage settings.');
+  app.configure(false);
+  assert.deepEqual(await app.history({ runId: 'run-1' }), { state: 'disabled' });
+  app.configure(true);
+  assert.deepEqual(await app.history({ runId: 'run-1' }), { state: 'unavailable' });
+  await app.publish(2, 'New storage settings.');
+  const matches = await app.history({ query: 'storage' });
+  assert.deepEqual(matches.summaries.map(({ runId }) => runId), ['run-2']);
+  app.changeAtFinalWorkspaceRead(() => app.configure(false));
+  assert.deepEqual(await app.history({ runId: 'run-2' }), { state: 'stale' });
+});
+
+test('bounds the search window and still expands older saved run IDs from this opt-in', async () => {
+  const app = fixture();
+  app.configure(true);
+  await app.publish(1, 'Only the first summary has this match.');
+  for (let i = 2; i <= 25; i++) await app.publish(i, 'A newer summary.');
+  assert.deepEqual(await app.history({ query: 'first summary' }), { state: 'matches', summaries: [], partial: true });
+  assert.equal((await app.history({ runId: 'run-1' })).summary.statements[0].text, 'Only the first summary has this match.');
+  assert.throws(() => decodeInput({ query: 'x', limit: 6 }));
+  assert.throws(() => decodeInput({ runId: 'run-1', query: 'x' }));
+  assert.throws(() => decodeInput({ runId: 'run-1', maxChars: 8_001 }));
+});
+
+test('carries forward the V3 active publication and requires an opt-in binding or publication pointer', async () => {
+  const app = fixture();
+  app.configure(true);
+  await app.publish(1, 'Previous uncataloged V3 publication.');
+  await app.publish(2, 'Active V3 publication.');
+  app.restoreV3Publications();
+  assert.equal((await app.active()).summary.runId, 'run-2');
+  assert.equal((await app.history({ runId: 'run-2' })).state, 'ready');
+  assert.deepEqual(await app.history({ runId: 'run-1' }), { state: 'unavailable' });
+  await app.publish(3, 'Publication after upgrade.');
+  assert.deepEqual((await app.history({ query: 'publication' })).summaries.map(({ runId }) => runId), ['run-3', 'run-2']);
+  for (let i = 4; i <= 26; i++) await app.publish(i, 'A newer summary.');
+  const trimmed = await app.history({ query: 'publication' });
+  assert.equal(trimmed.partial, true);
+  assert.deepEqual(trimmed.summaries.map(({ runId }) => runId), ['run-3']);
+  assert.deepEqual(await app.history({ runId: 'run-2' }), { state: 'unavailable' });
+  assert.equal((await app.history({ runId: 'run-3' })).state, 'ready');
+  await app.publish(27, 'One more summary.');
+  // A bound timestamp without an opt-in revision cannot authorize a pointerless row.
+  assert.deepEqual(await app.history({ runId: 'run-3' }), { state: 'unavailable' });
+  assert.equal((await app.history({ runId: 'run-4' })).state, 'ready');
+  app.reenableWithV3();
+  assert.deepEqual(await app.history({ runId: 'run-4' }), { state: 'unavailable' });
+  assert.deepEqual(await app.history({ query: 'summary' }), { state: 'matches', summaries: [], partial: true });
+  app.configure(false);
+  app.configure(true);
+  assert.deepEqual(await app.history({ runId: 'run-4' }), { state: 'unavailable' });
+});
+
+test('withholds a deleted publication even while its pointer is retained', async () => {
+  const app = fixture();
+  app.configure(true);
+  await app.publish(1, 'Deleted publication.');
+  await app.publish(2, 'Retained publication.');
+  app.removePublication('run-1');
+  assert.deepEqual(await app.history({ runId: 'run-1' }), { state: 'stale' });
+  const matches = await app.history({ query: 'publication' });
+  assert.deepEqual(matches.summaries.map(({ runId }) => runId), ['run-2']);
+  assert.equal(app.requests(), 2);
+});
+
+test('keeps a full search response within the host wire limit', async () => {
+  const app = fixture();
+  app.configure(true);
+  const text = 'sample ' + '界'.repeat(590);
+  for (let i = 1; i <= 5; i++) await app.publish(i, Array(8).fill(text));
+  const output = await app.history({ query: 'sample' });
+  assert.doesNotThrow(() => Schema.decodeUnknownSync(PluginOperationJson)(output));
+  assert.equal(output.partial, true);
+  assert.ok(output.summaries.length > 0 && output.summaries.length < 5);
+  assert.doesNotThrow(() => Schema.toJsonSchemaDocument(Schema.toEncoded(hostedSummaryHistoryDefinition.input)));
+});

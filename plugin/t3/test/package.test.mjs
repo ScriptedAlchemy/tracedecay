@@ -1,0 +1,81 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { chmod, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { test } from 'node:test';
+import { promisify } from 'node:util';
+import { packageRelease } from '../package.mjs';
+
+const previous = process.env.TD_PREVIOUS_DISTRIBUTION;
+
+async function checkInstalled(home, store, state, options = {}) {
+  const env = { PATH: process.env.PATH, HOME: home, T3_ROOT: process.env.T3_ROOT,
+    T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE: store, TD_INSTALLED_TEST_STATE: state, ...options };
+  const output = await promisify(execFile)(process.execPath, ['--test', join(import.meta.dirname, 'installedHost.mjs')],
+    { env, timeout: 60000 }).catch(error => { throw new Error(error.stdout + error.stderr, { cause: error }); });
+  assert.match(output.stdout, /T3 selects and activates/);
+  assert.doesNotMatch(output.stdout + output.stderr, /unexpected execution/);
+}
+
+test('a decision and its original receipt survive a packaged upgrade and rollback',
+  { skip: !previous, timeout: 240000 }, async t => {
+    assert.ok(process.env.T3_ROOT, 'Set T3_ROOT to the host shared by both distributions.');
+    const root = await mkdtemp(join(tmpdir(), 'tracedecay-upgrade-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const state = join(root, 'state');
+    const old = JSON.parse(await readFile(resolve(previous, 'federation-artifacts.json'), 'utf8'));
+    const destination = join(root, 'candidate');
+    const { release } = await packageRelease(process.env.T3_ROOT, destination);
+    assert.equal(old.pluginId, release.pluginId);
+    assert.ok(old.releaseId);
+    assert.notEqual(old.releaseId, release.releaseId, 'The candidate must have its own immutable release ID.');
+    const prior = resolve(previous, 'plugin-artifacts');
+    await checkInstalled(root, prior, state, { TD_INSTALLED_TEST_EXPECT_RELEASE_ID: old.releaseId });
+    await writeFile(join(state, 'repo/src/library.ts'), 'export function checkout() { return false; }');
+    const reopen = { TD_INSTALLED_TEST_REOPEN: '1', TD_INSTALLED_TEST_WRITER_RELEASE_ID: old.releaseId };
+    await checkInstalled(root, join(destination, 'plugin-artifacts'), state,
+      { ...reopen, TD_INSTALLED_TEST_EXPECT_RELEASE_ID: release.releaseId });
+    await checkInstalled(root, prior, state, { ...reopen, TD_INSTALLED_TEST_EXPECT_RELEASE_ID: old.releaseId });
+  });
+
+test('locked artifacts run offline, restart and reject an altered helper',
+  { skip: !process.env.T3_ROOT, timeout: 120000 }, async t => {
+    const resources = JSON.parse(await readFile(new URL('../dist/resources.json', import.meta.url), 'utf8'));
+    if (!resources.length) return t.skip('Requires the native worker.');
+    const root = await mkdtemp(join(tmpdir(), 'tracedecay-distribution-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const destination = join(root, 'release');
+    const { lock } = await packageRelease(process.env.T3_ROOT, destination);
+    const store = join(destination, 'plugin-artifacts');
+    const state = join(root, 'state');
+    await checkInstalled(root, store, state);
+    // Change source bytes with the first worker and its host process both gone.
+    await writeFile(join(state, 'repo/src/library.ts'), 'export function checkout() { return false; }');
+    const reopen = { TD_INSTALLED_TEST_REOPEN: '1' };
+    await checkInstalled(root, store, state, reopen);
+    const installed = join(store, 'installed', lock.plugins[0].inventorySha256);
+    const inventory = JSON.parse(await readFile(join(installed, 'inventory.json'), 'utf8'));
+    const cachedAddon = join(state, 'test-home', 'userdata', 'plugin-artifacts', 'installed',
+      lock.plugins[0].inventorySha256, 'files', inventory.targets.resources, 'engine.node.gz');
+    const original = await readFile(cachedAddon);
+    const mode = (await stat(cachedAddon)).mode & 0o777;
+    const replaceCache = async bytes => {
+      await chmod(cachedAddon, 0o600);
+      await writeFile(cachedAddon, bytes);
+      await chmod(cachedAddon, mode);
+    };
+    // The packaged source remains pristine. The host must reject a damaged cache even after a successful run.
+    const damaged = Buffer.from(original);
+    damaged[100] ^= 0xff;
+    await replaceCache(damaged);
+    await checkInstalled(root, store, state, { ...reopen, TD_INSTALLED_TEST_DAMAGED: '1' });
+    await replaceCache(original);
+    const helper = join(installed, 'files', inventory.targets.resources, 'engine.mjs');
+    await rm(helper);
+    await writeFile(helper, 'throw new Error("unexpected execution");', { mode: 0o444 });
+    // The existing profile uses its own already verified installation. A fresh
+    // profile must reject the damaged distribution before loading the helper.
+    await checkInstalled(root, store, state, reopen);
+    await checkInstalled(root, store, join(root, 'fresh'), { TD_INSTALLED_TEST_DAMAGED: '1' });
+  });
