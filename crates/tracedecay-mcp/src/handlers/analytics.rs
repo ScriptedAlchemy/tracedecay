@@ -129,10 +129,11 @@ fn public_name_to_canonical<'a>(
 /// name and never advertised, are the authority for whether a persisted event
 /// name was a real daemon route. Subtracting advertised definitions leaves the
 /// private host/runtime routes without duplicating a route inventory here.
-fn bound_but_unadvertised_tool_names(defined: &[&str]) -> BTreeSet<&'static str> {
+fn bound_but_unadvertised_tool_names<'a>(
+    defined: impl Iterator<Item = &'a str>,
+) -> BTreeSet<&'static str> {
     let public_names: BTreeSet<String> = defined
-        .iter()
-        .map(|name| tracedecay_automation::analytics::normalize_tool_name(name))
+        .map(tracedecay_automation::analytics::normalize_tool_name)
         .collect();
     crate::tools::binding::MCP_TOOL_BINDINGS
         .iter()
@@ -378,17 +379,11 @@ fn tools_section(rows: &[AnalyticsToolCounts]) -> Result<AnalyticsToolsSectionV1
     }
 
     let available_defined = crate::get_tool_definitions().map_err(config_error)?;
-    let available_public_name_to_canonical = public_name_to_canonical(
-        available_defined
-            .iter()
-            .map(|definition| definition.name.as_str()),
-    );
-    let bound_but_unadvertised = bound_but_unadvertised_tool_names(
-        &available_defined
-            .iter()
-            .map(|definition| definition.name.as_str())
-            .collect::<Vec<_>>(),
-    );
+    let names = available_defined
+        .iter()
+        .map(|definition| definition.name.as_str());
+    let available_public_name_to_canonical = public_name_to_canonical(names.clone());
+    let bound_but_unadvertised = bound_but_unadvertised_tool_names(names);
     let mut called_available_defined: BTreeSet<&'static str> = BTreeSet::new();
     let mut aliased_call_names = Vec::new();
     let mut bound_internal_call_names = Vec::new();
@@ -399,7 +394,7 @@ fn tools_section(rows: &[AnalyticsToolCounts]) -> Result<AnalyticsToolsSectionV1
             tracedecay_automation::analytics::normalize_tool_name(event_name);
         let canonical = |canonical_tool_name: &str| AnalyticsCanonicalCallNameV1 {
             event_name: event_name.clone(),
-            canonical_tool_name: canonical_tool_name.clone(),
+            canonical_tool_name: canonical_tool_name.to_owned(),
             calls: counts.calls,
             errors: counts.errors,
         };
@@ -628,7 +623,7 @@ mod tests {
             .map(|definition| definition.name.as_str())
             .collect::<Vec<_>>();
 
-        let bound_unadvertised = bound_but_unadvertised_tool_names(&defined);
+        let bound_unadvertised = bound_but_unadvertised_tool_names(defined.iter().copied());
 
         // Served by name as an internal owner operation, with no dispatch
         // binding row and no advertised definition.
@@ -637,14 +632,10 @@ mod tests {
                 .iter()
                 .any(|binding| binding.name == "tracedecay_admin_cli")
         );
-        assert!(!defined.iter().any(|name| name == "tracedecay_admin_cli"));
+        assert!(!defined.contains(&"tracedecay_admin_cli"));
         assert!(bound_unadvertised.contains("tracedecay_admin_cli"));
         assert!(bound_unadvertised.contains("tracedecay_admin_sync"));
-        assert!(
-            defined
-                .iter()
-                .any(|name| name == "tracedecay_ast_grep_rewrite")
-        );
+        assert!(defined.contains(&"tracedecay_ast_grep_rewrite"));
         assert!(!bound_unadvertised.contains("tracedecay_ast_grep_rewrite"));
     }
 
@@ -661,10 +652,7 @@ mod tests {
         let namespaced_context = tracedecay_automation::analytics::normalize_tool_name(
             "mcp__tracedecay__tracedecay_context",
         );
-        assert_eq!(
-            names.get(&namespaced_context),
-            Some(&"tracedecay_context".to_string())
-        );
+        assert_eq!(names.get(&namespaced_context), Some(&"tracedecay_context"));
     }
 
     #[test]

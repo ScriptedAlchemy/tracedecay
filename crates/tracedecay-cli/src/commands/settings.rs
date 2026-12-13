@@ -46,18 +46,13 @@ fn configuration_deadline(
     operation: ApplicationSurfaceOperation,
     observed_at: UtcMicros,
 ) -> tracedecay_domain::errors::Result<Deadline> {
-    let maximum_millis =
+    let ceiling =
         tracedecay_daemon_service::application_surface::application_operation_deadline_ceiling(
             operation,
         )
-        .map_err(|error| config_error(error.to_string()))?
-        .as_millis();
-    let maximum_millis = u64::try_from(maximum_millis)
-        .map_err(|_| config_error("configuration deadline exceeds the millisecond clock"))?;
-    let maximum_micros = i64::try_from(maximum_millis)
-        .ok()
-        .and_then(|millis| millis.checked_mul(1_000))
-        .ok_or_else(|| config_error("configuration deadline exceeds the domain clock"))?;
+        .map_err(|error| config_error(error.to_string()))?;
+    let maximum_micros = i64::try_from(ceiling.as_micros())
+        .map_err(|_| config_error("configuration deadline exceeds the domain clock"))?;
     Deadline::new(UtcMicros(observed_at.0.saturating_add(maximum_micros)))
         .map_err(|error| config_error(error.to_string()))
 }
