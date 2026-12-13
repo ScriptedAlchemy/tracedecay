@@ -15,7 +15,7 @@ pub struct CursorComposerSweepOutcome {
     /// JSONL sweep skips these so the two Cursor sources do not double-ingest
     /// the same session within the bounded discovery window.
     pub owned_session_ids: HashSet<String>,
-    projected_session_ids: HashSet<String>,
+    pub(in crate::runtime) projected_session_ids: HashSet<String>,
 }
 
 impl CursorComposerSweepOutcome {
@@ -36,14 +36,6 @@ impl CursorComposerSweepOutcome {
         self.bytes_consumed = bytes_consumed;
         self.deferred_by_byte_cap |= deferred;
         self
-    }
-
-    pub(in crate::runtime) fn projected_session_ids(&self) -> std::collections::BTreeSet<String> {
-        self.projected_session_ids.iter().cloned().collect()
-    }
-
-    pub(in crate::runtime) fn jsonl_skip_session_ids(&self) -> HashSet<String> {
-        self.owned_session_ids.clone()
     }
 
     pub(super) fn terminated(

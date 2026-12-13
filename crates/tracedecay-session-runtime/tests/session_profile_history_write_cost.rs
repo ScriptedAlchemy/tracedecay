@@ -29,11 +29,7 @@
 //! including an idle restart after the append. Neither models the incident's
 //! full mixed-provider import or durable mid-directory discovery continuation.
 
-// The shared support module reads WAL frames through Unix file APIs.
 #![cfg(unix)]
-
-#[path = "support/session_store_read_cost.rs"]
-pub mod support;
 
 #[path = "support/session_mixed_history_restart.rs"]
 mod mixed_restart;
@@ -47,22 +43,23 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::json;
-use support::DrainFixture;
-use tracedecay_contracts::ProfileIdentityReadPort;
-use tracedecay_domain::{BrainId, ObservationScopeV1, ObservationSourceCursorV1, UserProfileId};
+use tracedecay_daemon_identity::profile_identity::{
+    LocalProfileIdentityAuthorityV1, load_or_create,
+};
+use tracedecay_domain::{ObservationScopeV1, ObservationSourceCursorV1};
 use tracedecay_global_db::RegisteredGlobalDbLeaseV1;
-use tracedecay_global_db::tests::harness::{HostAdmissionTestRuntimeV1, writer_telemetry};
+use tracedecay_global_db::tests::harness::writer_telemetry;
 use tracedecay_host_admission::session_ingest_authority::GlobalDbSessionIngestAuthority;
 use tracedecay_private_fs::RewriteWitness;
 use tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1;
 use tracedecay_runtime_core::config::ProfileRoot;
+use tracedecay_runtime_core::db::{DaemonDatabaseScope, enter_daemon_database_scope};
 use tracedecay_runtime_core::resident_memory::{
     DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1, ProcessResidentMemoryV1,
 };
 use tracedecay_session_runtime::session_temporal_refresh_scheduler::history::{
     ProfileSessionHistoricalIngestor, SessionHistoricalIngestOutcome, SessionHistoricalIngestor,
 };
-use tracedecay_sessions::admission::HostAdmissionScope;
 use tracedecay_sessions::observation::ObservationCancellation;
 use tracedecay_sessions::runtime::hosts::codex::{CodexDiscoveryHub, CodexSource};
 use tracedecay_sessions::runtime::ingest::test_support::{
@@ -70,6 +67,7 @@ use tracedecay_sessions::runtime::ingest::test_support::{
 };
 use tracedecay_sessions::runtime::source::TranscriptSource as _;
 use tracedecay_sessions::runtime::{SessionProvider, with_transcript_source_profile};
+use tracedecay_store_runtime::DaemonSessionRuntimeRegistryV1;
 
 /// Allow many bounded Codex units while keeping a stalled history import
 /// from looping forever.
@@ -82,21 +80,39 @@ const MESSAGES_PER_ROLLOUT: usize = 96;
 /// record; this keeps the generated rows in that shape.
 const MESSAGE_WORDS: usize = 400;
 
-struct FixtureIdentity {
-    profile_root: PathBuf,
-    brain_id: BrainId,
-    profile_id: UserProfileId,
+/// The daemon's profile composition: one durable profile identity mounts
+/// both the profile authority store, whose project registry bounds what
+/// profile import admits, and the profile session store the import writes.
+/// The startup sweep refuses a registry minted under any other identity.
+struct ProfileStores {
+    identity: LocalProfileIdentityAuthorityV1,
+    database: RegisteredGlobalDbLeaseV1,
+    registry: RegisteredGlobalDbLeaseV1,
+    _runtime: DaemonSessionRuntimeRegistryV1,
+    _scope: DaemonDatabaseScope,
 }
 
-impl ProfileIdentityReadPort for FixtureIdentity {
-    fn profile_root(&self) -> &Path {
-        &self.profile_root
-    }
-    fn brain_id(&self) -> &BrainId {
-        &self.brain_id
-    }
-    fn profile_id(&self) -> &UserProfileId {
-        &self.profile_id
+impl ProfileStores {
+    async fn open(profile_root: &Path) -> Self {
+        let identity = load_or_create(profile_root).unwrap();
+        let scope =
+            enter_daemon_database_scope(identity.profile_root(), 1, "profile history write cost")
+                .unwrap();
+        let runtime = DaemonSessionRuntimeRegistryV1::open(identity.clone())
+            .await
+            .unwrap();
+        let registry = runtime.profile_database().await.unwrap();
+        let database = runtime.profile_sessions().await.unwrap();
+        // Await the session relation graph the mount opens in the background
+        // so the first pass does not race its warming window.
+        runtime.settle_profile_session_graph().await.unwrap();
+        Self {
+            identity,
+            database,
+            registry,
+            _runtime: runtime,
+            _scope: scope,
+        }
     }
 }
 
@@ -195,22 +211,15 @@ fn mounted_hub(cpu: &Arc<ProcessBackgroundCpuV1>) -> Arc<CodexDiscoveryHub> {
 }
 
 fn ingestor(
-    profile_root: &Path,
-    database: &RegisteredGlobalDbLeaseV1,
-    registry: &RegisteredGlobalDbLeaseV1,
+    stores: &ProfileStores,
     home: &Path,
     hub: &Arc<CodexDiscoveryHub>,
     cpu: &Arc<ProcessBackgroundCpuV1>,
 ) -> ProfileSessionHistoricalIngestor {
-    let shard = &database.binding().shard_id;
     ProfileSessionHistoricalIngestor::new(
-        database.clone(),
-        registry.clone(),
-        Arc::new(FixtureIdentity {
-            profile_root: profile_root.to_path_buf(),
-            brain_id: shard.brain_id.clone(),
-            profile_id: shard.profile_id.clone(),
-        }),
+        stores.database.clone(),
+        stores.registry.clone(),
+        Arc::new(stores.identity.clone()),
         ProfileRoot::under_home(home),
         Arc::clone(hub),
         Arc::clone(cpu),
@@ -334,26 +343,6 @@ async fn run_to_completion(
     (samples, WriterWork::read(database).since(start))
 }
 
-async fn open() -> (
-    DrainFixture,
-    RegisteredGlobalDbLeaseV1,
-    RegisteredGlobalDbLeaseV1,
-    PathBuf,
-    Arc<ProcessBackgroundCpuV1>,
-) {
-    let fixture = DrainFixture::open().await;
-    let database = fixture
-        .runtime
-        .registered_database_lease(HostAdmissionScope::Profile)
-        .unwrap();
-    let registry = fixture.runtime.profile_registry_lease();
-    let home = fixture._tmp.path().join("home");
-    let cpu = Arc::new(ProcessBackgroundCpuV1::new(
-        std::num::NonZeroUsize::new(4).unwrap(),
-    ));
-    (fixture, database, registry, home, cpu)
-}
-
 /// Register the fixture project as an exclusion boundary for profile import.
 /// The generated corpus uses a separate, unregistered cwd.
 async fn register_project_root(registry: &RegisteredGlobalDbLeaseV1, project: &Path) {
@@ -371,8 +360,8 @@ async fn register_project_root(registry: &RegisteredGlobalDbLeaseV1, project: &P
 
 /// Rollouts run in a scratch directory no project registered, as the
 /// sessions the profile store owns do.
-fn write_corpus(fixture: &DrainFixture, home: &Path, days: usize) -> (usize, u64) {
-    let scratch = fixture._tmp.path().join("unregistered-scratch");
+fn write_corpus(root: &Path, home: &Path, days: usize) -> (usize, u64) {
+    let scratch = root.join("unregistered-scratch");
     std::fs::create_dir_all(&scratch).unwrap();
     let mut bytes = 0;
     for day in 0..days {
@@ -450,8 +439,18 @@ fn census(store: &Path) -> StoreCensus {
 /// batched transactions. Cost by import phase remains diagnostic output.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn profile_history_write_cost_covers_complete_batched_import() {
-    let (fixture, database, registry, home, cpu) = open().await;
-    register_project_root(&registry, &fixture.project).await;
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().canonicalize().unwrap();
+    let profile_root = root.join("profile");
+    let home = root.join("home");
+    let project = root.join("registered-project");
+    std::fs::create_dir_all(&project).unwrap();
+    let stores = ProfileStores::open(&profile_root).await;
+    let database = &stores.database;
+    register_project_root(&stores.registry, &project).await;
+    let cpu = Arc::new(ProcessBackgroundCpuV1::new(
+        std::num::NonZeroUsize::new(4).unwrap(),
+    ));
     let days: usize = match std::env::var("TRACEDECAY_PROFILE_COST_DAYS") {
         Ok(value) => value.parse().expect("profile cost days must be an integer"),
         Err(std::env::VarError::NotPresent) => 4,
@@ -461,19 +460,12 @@ async fn profile_history_write_cost_covers_complete_batched_import() {
         (1..=31).contains(&days),
         "profile cost days must fit the generated January corpus"
     );
-    let (rollouts, corpus_bytes) = write_corpus(&fixture, &home, days);
-    let store = fixture._tmp.path().join("profile").join("user-sessions.db");
+    let (rollouts, corpus_bytes) = write_corpus(&root, &home, days);
+    let store = profile_root.join("user-sessions.db");
 
-    let ingestor = ingestor(
-        &fixture._tmp.path().join("profile"),
-        &database,
-        &registry,
-        &home,
-        &mounted_hub(&cpu),
-        &cpu,
-    );
+    let ingestor = ingestor(&stores, &home, &mounted_hub(&cpu), &cpu);
     let started = Instant::now();
-    let (samples, total) = run_to_completion(&ingestor, &database, &store).await;
+    let (samples, total) = run_to_completion(&ingestor, database, &store).await;
     let import_elapsed = started.elapsed();
     ingestor.cancel();
     drop(ingestor);
@@ -773,15 +765,11 @@ async fn profile_codex_restart(
         tracing::subscriber::set_global_default(CodexPassSubscriber(Arc::clone(&counts))).unwrap();
         let profile_root = root.join("profile");
         let home = root.join("home");
-        let runtime = HostAdmissionTestRuntimeV1::profile(&profile_root)
-            .await
-            .unwrap();
-        let database = runtime
-            .registered_database_lease(HostAdmissionScope::Profile)
-            .unwrap();
-        let registry = runtime.profile_registry_lease();
+        let stores = ProfileStores::open(&profile_root).await;
+        let database = &stores.database;
+        let registry = &stores.registry;
         if matches!(phase.as_str(), "partial" | "import") {
-            register_project_root(&registry, &root.join("registered-project")).await;
+            register_project_root(registry, &root.join("registered-project")).await;
         }
         let cpu = Arc::new(ProcessBackgroundCpuV1::new(
             std::num::NonZeroUsize::new(4).unwrap(),
@@ -826,6 +814,7 @@ async fn profile_codex_restart(
                     registry.try_list_project_paths().await.unwrap(),
                     bounds,
                     &ObservationCancellation::default(),
+                    None,
                 ),
             )
             .await;
@@ -866,9 +855,9 @@ async fn profile_codex_restart(
             );
             assert_eq!(retained_cursors.len(), 1);
         }
-        let ingestor = ingestor(&profile_root, &database, &registry, &home, &hub, &cpu);
+        let ingestor = ingestor(&stores, &home, &hub, &cpu);
         let started = Instant::now();
-        let (_, work) = run_to_completion(&ingestor, &database, &store).await;
+        let (_, work) = run_to_completion(&ingestor, database, &store).await;
         let elapsed = started.elapsed();
         ingestor.cancel();
 

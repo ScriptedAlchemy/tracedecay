@@ -160,10 +160,6 @@ impl CursorSweepPage {
             }
         }
     }
-
-    pub(super) fn into_paths(self) -> Vec<PathBuf> {
-        self.sessions.into_iter().flatten().collect()
-    }
 }
 
 impl CursorSweepCorpus {

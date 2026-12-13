@@ -20,11 +20,9 @@ use super::failure::{
 };
 use super::quarantine::SourceSweep;
 use super::scheduler::{
-    USER_CATCH_UP_PROVIDERS, USER_INGEST_PROVIDER_FRONTIER_KEY, default_ingest_pass_bounds,
-    finish_user_provider_coverage, plan_provider_rotation_admission, read_ingest_frontier,
-    write_ingest_frontier,
+    USER_CATCH_UP_PROVIDERS, USER_INGEST_PROVIDER_FRONTIER_KEY, finish_user_provider_coverage,
+    plan_provider_rotation_admission, read_ingest_frontier, write_ingest_frontier,
 };
-use super::startup::TranscriptIngestOutcome;
 use super::user_provider::UserProviderUnit;
 
 pub fn user_sessions_db_path(profile_root: &Path) -> PathBuf {
@@ -334,23 +332,21 @@ pub(super) struct BoundedProviderFailure {
 }
 
 fn merge_user_cursor_sweep(
-    composer: &cursor_composer::CursorComposerSweepOutcome,
+    mut outcome: BoundedProviderOutcome,
     mut session_ids: BTreeSet<String>,
     sweep: cursor::CursorSweepIngestOutcome,
 ) -> BoundedProviderOutcome {
     session_ids.extend(sweep.session_ids);
-    BoundedProviderOutcome {
-        stats: TranscriptIngestStats {
-            sessions_upserted: u64::try_from(session_ids.len()).unwrap_or(u64::MAX),
-            messages_upserted: composer
-                .messages_upserted
-                .saturating_add(sweep.stats.messages_upserted),
-        },
-        bytes_consumed: composer
-            .bytes_consumed
-            .saturating_add(sweep.stats.bytes_consumed),
-        deferred_by_byte_cap: composer.deferred_by_byte_cap || sweep.stats.source_deferred,
-    }
+    outcome.stats.sessions_upserted = u64::try_from(session_ids.len()).unwrap_or(u64::MAX);
+    outcome.stats.messages_upserted = outcome
+        .stats
+        .messages_upserted
+        .saturating_add(sweep.stats.messages_upserted);
+    outcome.bytes_consumed = outcome
+        .bytes_consumed
+        .saturating_add(sweep.stats.bytes_consumed);
+    outcome.deferred_by_byte_cap |= sweep.stats.source_deferred;
+    outcome
 }
 
 pub(super) async fn try_ingest_user_cursor_sessions_with_db_bounded(
@@ -390,14 +386,17 @@ pub(super) async fn try_ingest_user_cursor_sessions_with_db_bounded(
     } else {
         cursor_composer::CursorComposerSweepOutcome::default()
     };
+    let outcome = BoundedProviderOutcome::from_composer(&composer);
     if cancellation.is_cancelled() {
-        return Ok(BoundedProviderOutcome::from_composer(&composer));
+        return Ok(outcome);
     }
-    let projected_session_ids = composer.projected_session_ids();
-    let jsonl_skip_session_ids = composer.jsonl_skip_session_ids();
+    let projected_session_ids = composer
+        .projected_session_ids
+        .into_iter()
+        .collect::<BTreeSet<_>>();
+    let jsonl_skip_session_ids = composer.owned_session_ids;
     let remaining = max_new_bytes.map(|limit| limit.saturating_sub(composer.bytes_consumed));
-    let composer_outcome = BoundedProviderOutcome::from_composer(&composer);
-    let jsonl = cursor::try_ingest_cursor_user_sweep_capped_with_session_ids(
+    let jsonl = match cursor::try_ingest_cursor_user_sweep_capped_with_session_ids(
         &registered_roots,
         admission,
         remaining,
@@ -406,12 +405,14 @@ pub(super) async fn try_ingest_user_cursor_sessions_with_db_bounded(
         sweep,
     )
     .await
-    .map_err(|error| BoundedProviderFailure {
-        outcome: composer_outcome,
-        error,
-    })?;
+    {
+        Ok(jsonl) => jsonl,
+        Err(error) => {
+            return Err(BoundedProviderFailure { outcome, error });
+        }
+    };
     Ok(merge_user_cursor_sweep(
-        &composer,
+        outcome,
         projected_session_ids,
         jsonl,
     ))
@@ -439,126 +440,8 @@ pub(super) fn provider_selected(
     scope.is_none() || scope == Some(candidate)
 }
 
-pub async fn ingest_user_global_sources_for_provider_with_authorities_and_cancellation<
-    A: SessionIngestAuthority,
->(
-    brain_id: &BrainId,
-    profile_id: &UserProfileId,
-    registered: &A,
-    registry_db: &A,
-    profile_root: &Path,
-    provider: Option<SessionProvider>,
-    cancellation: &ObservationCancellation,
-) -> TranscriptIngestOutcome {
-    let registry_shard = &registry_db.shard_id();
-    if registry_shard.brain_id != *brain_id
-        || registry_shard.profile_id != *profile_id
-        || registry_shard.scope != StoreShardScopeV1::Profile
-    {
-        return TranscriptIngestOutcome::new(
-            TranscriptIngestStats::default(),
-            vec![TranscriptCatchUpFailure::new(
-                provider.map_or("all", SessionProvider::id),
-                "project_registry",
-                "project_registry_authority_mismatch",
-                false,
-            )],
-        );
-    }
-    let Some(roots) = registered_project_roots_from(registry_db).await else {
-        return TranscriptIngestOutcome::new(
-            TranscriptIngestStats::default(),
-            vec![TranscriptCatchUpFailure::new(
-                provider.map_or("all", SessionProvider::id),
-                "project_registry",
-                "project_registry_unavailable",
-                true,
-            )],
-        );
-    };
-    ingest_user_global_sources_for_provider_with_roots_and_cancellation(
-        brain_id,
-        profile_id,
-        registered,
-        profile_root,
-        provider,
-        roots,
-        cancellation,
-    )
-    .await
-}
-
-pub(super) async fn ingest_user_global_sources_for_provider_with_roots_and_cancellation<
-    A: SessionIngestAuthority,
->(
-    brain_id: &BrainId,
-    profile_id: &UserProfileId,
-    registered: &A,
-    profile_root: &Path,
-    provider: Option<SessionProvider>,
-    roots: Vec<PathBuf>,
-    cancellation: &ObservationCancellation,
-) -> TranscriptIngestOutcome {
-    ingest_user_global_sources_for_provider_with_roots_bounded(
-        (brain_id, profile_id, registered),
-        profile_root,
-        provider,
-        roots,
-        default_ingest_pass_bounds(),
-        cancellation,
-    )
-    .await
-    .into_transcript_outcome()
-}
-
-/// Bounded fair multi-provider user catch-up with typed coverage outcomes.
-pub async fn ingest_user_global_sources_for_provider_with_roots_bounded<
-    A: SessionIngestAuthority,
->(
-    registered: (&BrainId, &UserProfileId, &A),
-    profile_root: &Path,
-    provider: Option<SessionProvider>,
-    roots: Vec<PathBuf>,
-    bounds: IngestPassBounds,
-    cancellation: &ObservationCancellation,
-) -> IngestPassOutcome {
-    ingest_user_global_sources_for_provider_with_roots_bounded_inner(
-        registered,
-        profile_root,
-        provider,
-        roots,
-        bounds,
-        cancellation,
-        None,
-    )
-    .await
-}
-
-pub(super) async fn ingest_user_global_sources_for_provider_with_roots_bounded_and_codex_state<
-    A: SessionIngestAuthority,
->(
-    registered: (&BrainId, &UserProfileId, &A),
-    profile_root: &Path,
-    provider: Option<SessionProvider>,
-    roots: Vec<PathBuf>,
-    bounds: IngestPassBounds,
-    cancellation: &ObservationCancellation,
-    codex_state: (&codex::CodexDiscoveryHub, &str),
-) -> IngestPassOutcome {
-    ingest_user_global_sources_for_provider_with_roots_bounded_inner(
-        registered,
-        profile_root,
-        provider,
-        roots,
-        bounds,
-        cancellation,
-        Some(codex_state),
-    )
-    .await
-}
-
 #[tracing::instrument(name = "sessions.ingest.user", level = "trace", skip_all)]
-async fn ingest_user_global_sources_for_provider_with_roots_bounded_inner<
+pub async fn ingest_user_global_sources_for_provider_with_roots_bounded<
     A: SessionIngestAuthority,
 >(
     registered: (&BrainId, &UserProfileId, &A),
@@ -570,7 +453,7 @@ async fn ingest_user_global_sources_for_provider_with_roots_bounded_inner<
     codex_discovery: Option<(&codex::CodexDiscoveryHub, &str)>,
 ) -> IngestPassOutcome {
     let (brain_id, profile_id, registered) = registered;
-    let shard = &registered.shard_id();
+    let shard = registered.shard_id();
     if shard.brain_id != *brain_id
         || shard.profile_id != *profile_id
         || shard.scope != StoreShardScopeV1::ProfileSessions
@@ -787,14 +670,17 @@ mod cursor_tests {
     };
     use crate::runtime::hosts::cursor_composer::CursorComposerSweepOutcome;
 
+    use super::BoundedProviderOutcome;
     use super::merge_user_cursor_sweep;
 
     #[test]
     fn user_cursor_run_unions_cross_source_session_identity() {
-        let mut composer = CursorComposerSweepOutcome::default();
-        composer.sessions_upserted = 1;
-        composer.messages_upserted = 2;
-        composer.bytes_consumed = 10;
+        let composer = CursorComposerSweepOutcome {
+            sessions_upserted: 1,
+            messages_upserted: 2,
+            bytes_consumed: 10,
+            ..Default::default()
+        };
         let sweep = CursorSweepIngestOutcome {
             stats: CursorTranscriptIngestStats {
                 sessions_upserted: 1,
@@ -808,8 +694,9 @@ mod cursor_tests {
             coverage: CursorSweepCoverage::Complete,
         };
 
+        let composer_outcome = BoundedProviderOutcome::from_composer(&composer);
         let outcome = merge_user_cursor_sweep(
-            &composer,
+            composer_outcome,
             BTreeSet::from(["shared-session".to_string()]),
             sweep,
         );

@@ -9,12 +9,12 @@ use tracedecay_project::test_support::host_admission::HostAdmissionTestRuntimeV1
 use tracedecay_runtime_core::config::ProfileRoot;
 use tracedecay_sessions::admission::HostAdmissionScope;
 use tracedecay_sessions::runtime::hosts::cursor::{
-    CursorSweepSource, CursorTranscriptIngestStats, cursor_project_slug,
+    CursorTranscriptIngestStats, cursor_project_slug,
     try_ingest_cursor_project_sweep_capped as try_ingest_cursor_project_sweep_capped_for_project,
     try_ingest_cursor_transcript_event_capped_with_admission,
     try_ingest_cursor_user_transcript_event_capped_with_admission,
 };
-use tracedecay_sessions::runtime::source::{TranscriptIngestResult, TranscriptSource};
+use tracedecay_sessions::runtime::source::TranscriptIngestResult;
 use tracedecay_sessions::runtime::with_transcript_source_profile;
 
 #[cfg(unix)]
@@ -1556,19 +1556,50 @@ async fn cursor_sweep_skips_toplevel_duplicate_whose_subagent_copy_is_past_the_w
     let hook = ingest_cursor_transcript_event(&event.to_string(), &db).await;
     assert_eq!(hook.messages_upserted, 4);
 
-    let sweep = CursorSweepSource::with_home(&home);
-    let paths = sweep.transcript_paths(&project);
+    // Only a sweep that reaches the parent directory can see this late line.
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(parent_dir.join(format!("{parent}.jsonl")))
+        .unwrap()
+        .write_all(
+            b"{\"role\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Orchard finalpageproof.\"}]}}\n",
+        )
+        .unwrap();
+    let first_page = try_ingest_cursor_project_sweep_capped(
+        &project,
+        &db,
+        None,
+        std::collections::HashSet::new(),
+    )
+    .await
+    .unwrap();
     assert!(
-        paths.len() < session_order.len(),
+        first_page.source_deferred,
         "the fixture must span more than one sweep page"
     );
     assert!(
-        !paths.iter().any(|path| path.starts_with(&parent_dir)),
-        "the parent directory must fall past the first sweep page"
+        db.search_session_messages("cursor", None, "finalpageproof", 10)
+            .await
+            .is_empty()
     );
-    try_ingest_cursor_project_sweep_capped(&project, &db, None, std::collections::HashSet::new())
-        .await
-        .unwrap();
+    let second_page = try_ingest_cursor_project_sweep_capped(
+        &project,
+        &db,
+        None,
+        std::collections::HashSet::new(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        !second_page.source_deferred,
+        "the next pass must finish the lap the first one started"
+    );
+    assert_eq!(
+        db.search_session_messages("cursor", None, "finalpageproof", 10)
+            .await
+            .len(),
+        1
+    );
 
     let census = db
         .runtime()
@@ -1582,13 +1613,9 @@ async fn cursor_sweep_skips_toplevel_duplicate_whose_subagent_copy_is_past_the_w
             refusals: Vec::new()
         }
     );
-    assert!(
-        !paths
-            .iter()
-            .any(|path| path.file_stem().and_then(std::ffi::OsStr::to_str) == Some(&worker)),
-        "the top-level copy of a subagent session is a duplicate even when its \
-         subagent copy is on a later sweep page"
-    );
+    // The drifted tail line exists only in the top-level copy, so its absence
+    // proves that copy was never admitted even though its subagent copy sits on
+    // a later sweep page.
     let child = db
         .get_session("cursor", &worker)
         .await
