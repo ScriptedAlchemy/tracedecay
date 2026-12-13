@@ -36,7 +36,7 @@ use tracedecay_runtime_core::db::build_qmark_placeholders;
 use tracedecay_runtime_core::db::engine::{QueryExecutor, Value as DbValue, params_from_iter};
 
 #[cfg(feature = "token-counting")]
-use tracedecay_tokenizer::o200k_base;
+use tracedecay_tokenizer::count_ordinary_tokens;
 
 /// Per-message content-token columns, derived once and reused by every savings
 /// aggregate. Billing usage never enters this content-sizing projection.
@@ -97,10 +97,10 @@ pub fn counting_available() -> bool {
 /// exactness is reported separately by [`encoder_for_model`].
 #[cfg(feature = "token-counting")]
 pub fn count_text_tokens(text: &str) -> Option<i64> {
-    let bpe = o200k_base()
+    count_ordinary_tokens(text)
         .inspect_err(|error| tracing::error!(%error, "tokenizer initialization failed"))
-        .ok()?;
-    i64::try_from(bpe.encode_ordinary(text).len()).ok()
+        .ok()
+        .and_then(|count| i64::try_from(count).ok())
 }
 
 #[cfg(not(feature = "token-counting"))]
