@@ -611,7 +611,7 @@ where
         request: InitializeRequestParams,
         context: McpRequestContext,
     ) -> Result<InitializeResult, ErrorData> {
-        let protocol_version = negotiate_protocol_version(request.protocol_version.as_str());
+        let protocol_version = negotiate_protocol_version(Some(request.protocol_version.as_str()));
         let mut response = self
             .dispatch(
                 context,

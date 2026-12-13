@@ -29,7 +29,8 @@ pub use project_host_admission_replay::{
 };
 pub use protocol::{
     McpMethod, classify_mcp_method, initialize_result, local_path_from_mcp_root_uri,
-    request_protocol_version, resources_list_result, speaks_2026_07_28, stamp_2026_07_28_result,
+    negotiate_protocol_version, request_protocol_version, resources_list_result, speaks_2026_07_28,
+    stamp_2026_07_28_result,
 };
 pub use read_coalescing::{
     IdenticalReadCoalescer, ReadCoalescingSnapshot, ReadFlight, ReadFlightClaim, ReadFlightLeader,
