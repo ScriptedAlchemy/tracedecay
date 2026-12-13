@@ -50,6 +50,6 @@ fn context_help_describes_the_tool_with_the_advertised_description() {
         .expect("context definition")
         .description
         .as_str();
-    assert_eq!(advertised, description.as_str(), "{stdout}");
+    assert_eq!(advertised, description, "{stdout}");
     assert!(!description.contains("nodes"), "{stdout}");
 }
