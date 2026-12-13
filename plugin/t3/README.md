@@ -48,7 +48,7 @@ The highest threshold reached by either measure applies. The base branch and det
 
 **Explore open issues** reads up to 24 recently updated open issues from the current project's configured trackers. The project operation requires the host's version 3 open issue capability. It runs on demand and returns a timestamp and a partial-list indicator. The orchard displays up to three spirits at once. Choose any other issue in the menu to bring it into view. A thread link moves the same spirit to a shared garden with routes to the linked homes. A link establishes an association. An issue missing from the snapshot has unknown status and may still be open.
 
-A boat represents one linked pull request. Crossed flags on the boat, affected homes and distant landmarks reflect the latest saved open PR snapshot with failing checks. Changes requested also put the sail under repair. **Inspect checks** in a linked thread’s workspace reads a separate provider report for that PR. It includes check counts, up to eight failed, cancelled or action-required check names, and the checked head and time when available. The host verifies the link before and after the read. The report does not update the saved snapshot or verify local edits. A change to the saved state updates the town on the next refresh. The village never retries CI, assigns issues or starts agents.
+A boat represents one linked pull request. Crossed flags on the boat, affected homes and distant landmarks reflect the latest saved open PR snapshot with failing checks. Changes requested also put the sail under repair. **Inspect checks** in a linked thread’s workspace reads a separate provider report for that PR. It shows check counts, up to eight failed, cancelled or action-required check names, and any gaps in activity coverage. The PR head comes from the detail observation. Details and checks can have different timestamps. The host does not identify the commit that ran the checks. The host verifies the link before and after the read. The report does not update the saved snapshot or verify local edits. A change to the saved state updates the town on the next refresh. The village never retries CI, assigns issues or starts agents.
 
 ## Build and check a development release
 
@@ -78,7 +78,7 @@ A multi-commit rebuild withholds the checkpoint until it finishes. Incomplete re
 
 ### Provider lifecycle and compaction
 
-The hosted plugin installs no provider hooks. T3 records runs, messages, file changes, tool activity and pending requests. The TraceDecay worker uses the host's project change feed to refresh its view. A change can cover several events, so consumers must reread the current records.
+The hosted plugin installs no provider hooks. See [hosted evidence and standalone hooks](HOSTED-EVIDENCE.md) for the source of each observation and the workflows that still need a standalone client. T3 records runs, messages, file changes, tool activity and pending requests. The TraceDecay worker uses the host's project change feed to refresh its view. A change can cover several events, so consumers must reread the current records.
 
 When a provider reports compaction, the Agents panel shows the last status and time T3 recorded for this thread. The worker queries `FeatureEvidence` for `kind: 'turn-item'` with `turnItemFilter: 'compactions'` at the same revision as the thread. It uses the status and timestamp without loading the provider's summary. A provider can report completion without a start, or no compaction at all. A truncated page, conflicting latest statuses or missing metadata leave the indicator blank. Compaction alone never triggers a model call, session replacement or memory write.
 
@@ -97,7 +97,7 @@ For an offline distribution, run `node plugin/t3/package.mjs "$T3_ROOT" "$OUTPUT
 
 For a development host, regenerate the selection after building. Use `plugin/t3/dist/resources` as the resource root for this release when staging the host. The selection includes the exact compressed addon and helper digests. The host checks the target, sizes and digests and stages both files. On the first authorized inspection, a scoped Node child expands the addon with a 192 MiB limit, loads it and unlinks the expanded file. The child retains one worktree generation. A switch of worktrees, interruption, protocol error, two minutes without output or worker shutdown releases it. The host process never loads the native library. A build without `--engine` can still read saved decisions.
 
-In a T3 conversation, open **Code impact and decisions** in the Agents panel. Supply a repository-relative source path and an optional symbol. Select a candidate to open its current file and line in the conversation workspace. Release v5 declares sixteen operations and exposes seven as read tools. Worker version 11 needs the matching addon. Warm symbol and caller queries select bounded native rows from the retained generation.
+In a T3 conversation, open **Code impact and decisions** in the Agents panel. Supply a repository-relative source path and an optional symbol. Select a candidate to open its current file and line in the conversation workspace. Release v6 exposes these read tools. Worker version 11 needs the matching addon. Warm symbol and caller queries select bounded native rows from the retained generation.
 
 | Tool | Scope and limits |
 | --- | --- |
@@ -109,7 +109,9 @@ In a T3 conversation, open **Code impact and decisions** in the Agents panel. Su
 | `compare-thread-activity` | Compares the local thread with one linked thread. Put the destination `environmentId` and `threadId` in the input. Each result carries its own revision and coverage. |
 | `thread-activity` | Reads the thread revision and counts up to 100 messages and 100 runs. Partial coverage means at least one count is a lower bound. This is the only tool that opts into linked environments. Pass the destination environment and thread IDs. |
 
-T3 owns peer discovery, routing and admission. A local provider can query the project worker through MCP during its own active turn. T3 verifies the run, credential and checkout before and after the query. External clients and linked callers receive no such checkout grant. The workspace panel can use an explicit filesystem permission. The plugin never opens a network listener.
+T3 owns peer discovery, routing and admission. Both hosts must agree on the plugin, tool, operation and version for a linked read. The destination checks the pairing when it admits the HTTP request. Revocation blocks the next request. An admitted read may still finish. Unlinking at the sender before the response arrives prevents delivery of that result.
+
+A local provider can query the project worker through MCP during its own active turn. T3 verifies the run, credential and checkout before and after the query. External clients and linked callers receive no such checkout grant. The workspace panel can use an explicit filesystem permission. The plugin never opens a network listener.
 
 When you open a saved source file in a T3 thread, expand **Callers and tests** and choose a declaration. The view lists direct callers and tests that may reach that declaration through other functions. It uses the saved text, including in an editable preview. Results are hidden if the saved source digest, checkout or index generation changes. The contribution is absent on draft threads, external files, rendered Markdown and incomplete previews. File locations in this view are plain text.
 
@@ -121,7 +123,9 @@ The helper considers Git-listed tracked and unignored source files. It rejects t
 
 For Rust callers and references, the helper can report a direct call site as a heuristic candidate when the receiver’s variable name resembles the method owner’s name and the sampled method name is unique. The receiver type is unresolved. Graph traversal and reaching-test queries exclude these candidates.
 
-The host stores each new decision in the project `decisions` collection, separately from derived `execution` summaries. The record cites the originating thread, worktree, path and SHA-256 of the inspected file. The native source digest describes sanitized bytes. The panel compares the saved digest with the inspected file and reports changed, unavailable and different-worktree sources. It shows the four latest decisions per path. Before accepting a new save, the host invokes the plugin’s validator with the authorized project worker. A missing file, a changed digest or a different checkout blocks the write. Saving uses the collection revision and a command receipt. The `knowledge/remember` v2 receipt holds the decision revision. After an accepted save or replay, the panel rereads authorized history. Historical v1 receipts may still contain text. An uncertain save can be retried with the same ID and input in the mounted panel. A conflicting write requires a fresh inspection.
+The host stores each new decision in the project `decisions` collection, separately from derived `execution` summaries. The record cites the originating thread, worktree, path and SHA-256 of the inspected file. The native source digest describes sanitized bytes. The panel compares the saved digest with the inspected file and reports changed, unavailable and different-worktree sources. It shows the four latest decisions per path. Before accepting a new save, the host invokes the plugin’s validator with the authorized project worker. A missing file, a changed digest or a different checkout blocks the write. Saving uses the collection revision and a command receipt. The `knowledge/remember` v2 receipt holds the decision revision. After an accepted save or replay, the panel rereads authorized history. Historical v1 receipts can contain text until retraction. An uncertain save can be retried with the same ID and input in the mounted panel. A conflicting write requires a fresh inspection.
+
+To remove a decision, choose **Retract decision**, check the path and note, then choose **Confirm retraction**. Cancel leaves the decision intact. A confirmed retraction removes the record, scrubs its source from stored context in the project’s existing threads and erases old command results linked to the project commit. Exact retries keep the v2 acknowledgement or report an erased result. If the outcome is unclear, use **Retry same retraction**. The command cannot recall text already sent to a provider, remove copies in transcripts, summaries or recommendations, or locate a historical receipt with no project commit.
 
 ## Review a decision
 
@@ -129,13 +133,15 @@ Inspect a file and select **Review decisions**. You can mark a verified decision
 
 **Assisted review (optional)** appears for a verified decision you marked unhelpful. Opening it reads the current review and lists eligible models when you can request one. Check the note, choose a provider and model, then select **Request review**. The provider may charge for the request. The prompt contains the note and instructions for reviewing an unhelpful decision. T3 supplies no file, path, chat history or T3 tools. A provider can still load its own settings or built-in tools. Check the note itself for private information before submitting it.
 
-T3 schedules one attempt and checks the original checkout, citation and feedback before dispatch, publication and display. The task can suggest keeping, revising or retiring the note. It cannot edit the decision or change your vote. Use **Refresh assisted review** to see the result or **Stop review** to cancel pending work. Stopping cannot recall a request already sent. An ambiguous receipt can be retried with the same command ID in the mounted panel. A new request after the first expires may cost another call.
+T3 schedules one attempt and checks the original checkout, citation and feedback before dispatch, publication and display. The task can suggest keeping, revising or retiring the note. It cannot edit the decision or change your vote. Use **Refresh assisted review** to see the result or **Stop review** to cancel pending work. If T3 refused the provider selection before sending the note, choose a current model and try again. If the panel loses a command receipt, use **Retry the same request**. This checks the original command without scheduling another review.
+
+Stopping cannot recall a request already sent. If T3 cannot confirm the outcome after a stop, lost response or restart, the provider may have charged for the attempt. The panel requires confirmation before you can request another review. That confirmation applies only to the displayed attempt.
 
 ### Who runs the model
 
 **Connected T3 provider** is the default for new requests. Choose the provider instance and model in the panel. T3 uses that instance's existing sign-in and settings. TraceDecay needs no separate API key or server. A subscription can cover a request when the provider supports it. Quotas, configured API credentials and provider billing still apply. An instance configured to use an API key can bill that key.
 
-T3 supports single requests through Codex, Claude Code, Cursor, Muse, Pi and OpenCode where the installed driver exposes generation. The list reflects project settings, availability and known usage limits. Both forms omit model IDs longer than 256 characters, the command input limit. T3 checks the selection again at dispatch. If it disappears, refresh the provider list or reopen the form. T3 never substitutes a configured HTTP generator. To use a separate endpoint, choose **Configured HTTP text generator** and enter its T3 instance ID and model. Earlier HTTP summary opt-ins keep their original route. Disable summaries and opt in again to change it.
+T3 supports single requests through Codex, Claude Code, Cursor, Muse, Pi and OpenCode where the installed driver exposes generation. The list reflects project settings, availability and known usage limits. Both forms omit model IDs longer than 256 characters, the command input limit. T3 checks the selected provider account and settings again at dispatch. A change, a pre-v6 selection or a restart with an unidentified account requires fresh consent. T3 can only detect account changes the driver reports. To choose again, reopen the review form or disable and re-enable summaries. T3 never substitutes a configured HTTP generator. To use a separate endpoint, choose **Configured HTTP text generator** and enter its T3 instance ID and model. Earlier HTTP summary opt-ins keep their original route. Disable summaries and opt in again to change it.
 
 T3 runs the model in a temporary directory without supplying T3 tools, conversation history or workspace files. The provider's own instructions, built-in tools, sandbox and output limits vary. For example, Claude can load user settings. Codex and Muse cannot guarantee every native tool is disabled. Review the note or messages before sending them.
 
@@ -146,12 +152,11 @@ Hosted Scout and recall select context for a T3 turn. Reading history and giving
 A local thread read in a plugin that declares generation tasks can list choices via `FeatureInvocation.generationModels`. TraceDecay exposes this as the read-only `generation-models` operation. Listing choices does not generate text. In a task with `resourceClass: "generation"`, use the selected instance and model with the host service.
 
 ```ts
-import { FeatureGeneration, FeatureGenerationError } from '@t3tools/plugin-api/feature-generation';
+import { FeatureGeneration, FeatureGenerationError, type FeatureProviderSelection } from '@t3tools/plugin-api/feature-generation';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
-import type { ModelSelection } from '@t3tools/contracts';
 
-const generateText = (modelSelection: ModelSelection, prompt: string) =>
+const generateText = (modelSelection: FeatureProviderSelection, prompt: string) =>
   Effect.gen(function* () {
     const { provider } = yield* FeatureGeneration;
     if (!provider) return yield* new FeatureGenerationError({ code: 'unsupported', retryable: false });
@@ -162,7 +167,7 @@ const generateText = (modelSelection: ModelSelection, prompt: string) =>
   });
 ```
 
-Use `yield* provider.models` inside a task to check eligibility before reserving work. Supply the exact `instanceId` and `model`. The current port rejects nonempty model options and enforces a deadline of at most 30 seconds. It does not promise a provider token budget. For a full agent session with tools, use the existing `related-work.create` domain intent with a `modelSelection` and a task. T3 owns the thread, permissions and cancellation. TraceDecay never starts related work as a fallback.
+Use `yield* provider.models` inside a task to check eligibility before reserving work. Store the selected `instanceId`, `model` and opaque `revision` together when the user opts in. Pass that selection back unchanged. If the revision differs, ask the user to select again. The current port rejects nonempty model options and enforces a deadline of at most 30 seconds. It does not promise a provider token budget. For a full agent session with tools, use the existing `related-work.create` domain intent with a `modelSelection` and a task. T3 owns the thread, permissions and cancellation. TraceDecay never starts related work as a fallback.
 
 ## Opt in to thread summaries
 

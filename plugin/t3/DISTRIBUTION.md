@@ -115,8 +115,8 @@ package when the two differ or the file is missing. A bundle that implements wor
 version 10 can therefore never ship under a version 11 descriptor. Rebuild and package
 from the same sources.
 
-The paired release is `tracedecay-v5`. It keeps the plugin ID
-`tracedecay/workspace` used by `tracedecay-v4`. Before shipping a different
+The current build is `tracedecay-v6`. It keeps the plugin ID
+`tracedecay/workspace` used by `tracedecay-v5`. Before shipping a different
 build, set a new `identity.releaseId` in `src/schema.ts` and rebuild every
 target under that ID. The native resource directory also derives from the
 release ID. Keep each published release and its pin immutable.
@@ -136,9 +136,22 @@ data and delivery receipts. T3 refuses access to a project collection if the
 selected release falls below the collection's persisted reader compatibility
 floor.
 
-V5 uses project worker version 11. Use a T3 host with the file preview action,
-validated project reads, a checkout-bound task query, provider generation and
-compaction metadata. Keep the same compatible host for upgrade and rollback.
+V5 and v6 use project worker version 11. Use a T3 host with the file preview action,
+validated project reads, a checkout-bound task query, provider generation,
+provider selection revisions and compaction metadata. Keep the same compatible host for upgrade and rollback.
+
+**When upgrading to v6**, select the connected provider and model again.
+V5 selections lack the revision that T3 checks before dispatch. Select again
+if the account or route changes. If T3 cannot establish account identity,
+a host restart or instance replacement also invalidates the selection.
+HTTP generator settings stay separate.
+
+**Before returning to v5**, stop pending reviews and disable provider summaries
+in v6. Preserve the profile and inspect any interrupted work first. V5 showed a completed v6 provider summary as stale and an interrupted
+attempt as empty in the downgrade test. Returning to v6 restored the
+summary and the interruption notice without repeating either request.
+V5 cannot show the new review confirmation. Stopping a request cannot reverse usage already incurred. Keep the
+revision-aware T3 host in place when switching plugin versions.
 
 **Before returning to v4**, stop pending provider reviews and disable provider
 summaries in each opted-in thread while v5 is active. V4 cannot interpret,
