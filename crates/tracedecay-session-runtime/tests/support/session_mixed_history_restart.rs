@@ -408,20 +408,16 @@ async fn mixed_profile_history_resumes_and_stays_idle_after_restart() {
         let profile_root = root.join("profile");
         let home = root.join("home");
         let cwd = root.join("unregistered-scratch");
-        let runtime = HostAdmissionTestRuntimeV1::profile(&profile_root)
-            .await
-            .unwrap();
-        let database = runtime
-            .registered_database_lease(HostAdmissionScope::Profile)
-            .unwrap();
-        let registry = runtime.profile_registry_lease();
+        let stores = ProfileStores::open(&profile_root).await;
+        let database = &stores.database;
+        let registry = &stores.registry;
         let store = profile_root.join("user-sessions.db");
         let cpu = Arc::new(ProcessBackgroundCpuV1::new(
             std::num::NonZeroUsize::new(4).unwrap(),
         ));
         let hub = mounted_hub(&cpu);
         if phase == "partial" {
-            register_project_root(&registry, &root.join("registered-project")).await;
+            register_project_root(registry, &root.join("registered-project")).await;
             let authority = GlobalDbSessionIngestAuthority::new(database.clone())
                 .with_background_cpu(Arc::clone(&cpu));
             let shard = &database.binding().shard_id;
@@ -447,7 +443,7 @@ async fn mixed_profile_history_resumes_and_stays_idle_after_restart() {
                 let mut bounds = default_ingest_pass_bounds();
                 bounds.bytes_per_unit = u64::try_from(grant).unwrap();
                 bounds.bytes_per_pass = bounds.bytes_per_unit;
-                let before = WriterWork::read(&database);
+                let before = WriterWork::read(database);
                 let pass = with_transcript_source_profile(
                     ProfileRoot::under_home(&home),
                     ingest_user_global_sources_for_provider_with_roots_bounded(
@@ -485,7 +481,7 @@ async fn mixed_profile_history_resumes_and_stays_idle_after_restart() {
                 );
                 eprintln!(
                     "mixed partial provider={name} records={committed} writer={:?}",
-                    WriterWork::read(&database).since(before)
+                    WriterWork::read(database).since(before)
                 );
             }
             let partial = census(&store);
@@ -501,9 +497,9 @@ async fn mixed_profile_history_resumes_and_stays_idle_after_restart() {
         let prior_counts = observation_counts(&retained);
         let prior_cursors = provider_cursors(&store);
         assert_eq!(prior_counts.len(), PROVIDERS.len());
-        let ingestor = ingestor(&profile_root, &database, &registry, &home, &hub, &cpu);
+        let ingestor = ingestor(&stores, &home, &hub, &cpu);
         let started = Instant::now();
-        let (_, work) = run_to_completion(&ingestor, &database, &store).await;
+        let (_, work) = run_to_completion(&ingestor, database, &store).await;
         ingestor.cancel();
         let records = counts.records.lock().unwrap().clone();
         let passes = counts.passes.lock().unwrap().clone();

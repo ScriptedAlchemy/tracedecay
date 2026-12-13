@@ -550,7 +550,6 @@ pub enum SessionTemporalFixtureCountV1 {
 /// Test-only registered database fixture retained below the use-case layer.
 #[doc(hidden)]
 pub struct HostAdmissionTestRuntimeV1 {
-    profile_registry: RegisteredGlobalDbLeaseV1,
     _profile_registry_owner: Option<RegisteredGlobalDbOwnerV1>,
     profile_registered: RegisteredGlobalDbLeaseV1,
     _profile_registered_owner: Option<RegisteredGlobalDbOwnerV1>,
@@ -616,16 +615,6 @@ impl HostAdmissionTestRuntimeV1 {
         self.registered_database(scope)
             .map(RegisteredGlobalDb::db_path)
     }
-
-    pub fn profile_registry(&self) -> &RegisteredGlobalDb {
-        self.profile_registry.as_ref()
-    }
-
-    /// The profile registry as a lease, for composition roots that retain
-    /// the registry alongside the session shard they write.
-    pub fn profile_registry_lease(&self) -> RegisteredGlobalDbLeaseV1 {
-        self.profile_registry.clone()
-    }
 }
 
 #[cfg(any(test, feature = "test-helpers"))]
@@ -665,7 +654,7 @@ impl HostAdmissionTestRuntimeV1 {
             nonce,
             "global-db-test-runtime",
         )?;
-        let (profile_registry, profile_registry_owner) = open_registered_test_database_with(
+        let (_, profile_registry_owner) = open_registered_test_database_with(
             &profile_root.join("global.db"),
             tracedecay_runtime_core::db::TestDatabaseRuntimeScope::Profile,
             RegisteredTestWriteAuthority::DaemonScoped,
@@ -699,7 +688,6 @@ impl HostAdmissionTestRuntimeV1 {
             None => (None, None),
         };
         Ok(Self {
-            profile_registry,
             _profile_registry_owner: Some(profile_registry_owner),
             profile_registered,
             _profile_registered_owner: Some(profile_registered_owner),
