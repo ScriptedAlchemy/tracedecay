@@ -440,54 +440,8 @@ pub(super) fn provider_selected(
     scope.is_none() || scope == Some(candidate)
 }
 
-/// Bounded fair multi-provider user catch-up with typed coverage outcomes.
-pub async fn ingest_user_global_sources_for_provider_with_roots_bounded<
-    A: SessionIngestAuthority,
->(
-    registered: (&BrainId, &UserProfileId, &A),
-    profile_root: &Path,
-    provider: Option<SessionProvider>,
-    roots: Vec<PathBuf>,
-    bounds: IngestPassBounds,
-    cancellation: &ObservationCancellation,
-) -> IngestPassOutcome {
-    ingest_user_global_sources_for_provider_with_roots_bounded_inner(
-        registered,
-        profile_root,
-        provider,
-        roots,
-        bounds,
-        cancellation,
-        None,
-    )
-    .await
-}
-
-pub(super) async fn ingest_user_global_sources_for_provider_with_roots_bounded_and_codex_state<
-    A: SessionIngestAuthority,
->(
-    registered: (&BrainId, &UserProfileId, &A),
-    profile_root: &Path,
-    provider: Option<SessionProvider>,
-    roots: Vec<PathBuf>,
-    bounds: IngestPassBounds,
-    cancellation: &ObservationCancellation,
-    codex_state: (&codex::CodexDiscoveryHub, &str),
-) -> IngestPassOutcome {
-    ingest_user_global_sources_for_provider_with_roots_bounded_inner(
-        registered,
-        profile_root,
-        provider,
-        roots,
-        bounds,
-        cancellation,
-        Some(codex_state),
-    )
-    .await
-}
-
 #[tracing::instrument(name = "sessions.ingest.user", level = "trace", skip_all)]
-async fn ingest_user_global_sources_for_provider_with_roots_bounded_inner<
+pub async fn ingest_user_global_sources_for_provider_with_roots_bounded<
     A: SessionIngestAuthority,
 >(
     registered: (&BrainId, &UserProfileId, &A),
@@ -499,7 +453,7 @@ async fn ingest_user_global_sources_for_provider_with_roots_bounded_inner<
     codex_discovery: Option<(&codex::CodexDiscoveryHub, &str)>,
 ) -> IngestPassOutcome {
     let (brain_id, profile_id, registered) = registered;
-    let shard = &registered.shard_id();
+    let shard = registered.shard_id();
     if shard.brain_id != *brain_id
         || shard.profile_id != *profile_id
         || shard.scope != StoreShardScopeV1::ProfileSessions

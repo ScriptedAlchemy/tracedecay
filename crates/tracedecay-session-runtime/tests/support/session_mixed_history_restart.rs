@@ -457,6 +457,7 @@ async fn mixed_profile_history_resumes_and_stays_idle_after_restart() {
                         registry.try_list_project_paths().await.unwrap(),
                         bounds,
                         &ObservationCancellation::default(),
+                        None,
                     ),
                 )
                 .await;

@@ -826,6 +826,7 @@ async fn profile_codex_restart(
                     registry.try_list_project_paths().await.unwrap(),
                     bounds,
                     &ObservationCancellation::default(),
+                    None,
                 ),
             )
             .await;

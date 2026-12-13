@@ -18,8 +18,7 @@ use tracedecay_store::StoreShardScopeV1;
 use super::failure::{IngestPassCoverage, IngestPassOutcome, TranscriptCatchUpFailure};
 use super::scheduler::default_ingest_pass_bounds;
 use super::user::{
-    ingest_user_global_sources_for_provider_with_roots_bounded_and_codex_state,
-    registered_project_roots_from,
+    ingest_user_global_sources_for_provider_with_roots_bounded, registered_project_roots_from,
 };
 
 pub struct TranscriptIngestOutcome {
@@ -247,14 +246,14 @@ pub async fn ingest_user_global_sources_for_startup_with_db_and_codex_state<
         );
     }
     let ingested = erase_send!(
-        ingest_user_global_sources_for_provider_with_roots_bounded_and_codex_state(
+        ingest_user_global_sources_for_provider_with_roots_bounded(
             (brain_id, profile_id, registered),
             profile_root,
             None,
             roots,
             default_ingest_pass_bounds(),
             cancellation,
-            codex_state,
+            Some(codex_state),
         ),
         IngestPassOutcome
     );

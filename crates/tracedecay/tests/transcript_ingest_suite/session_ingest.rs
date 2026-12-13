@@ -262,6 +262,7 @@ async fn foreign_brain_profile_session_authority_fails_before_store_mutation() {
         Vec::new(),
         TEST_INGEST_BOUNDS,
         &ObservationCancellation::default(),
+        None,
     )
     .await;
 
@@ -357,6 +358,7 @@ async fn cancelled_user_pass_reports_partial_coverage() {
         Vec::new(),
         TEST_INGEST_BOUNDS,
         &cancellation,
+        None,
     )
     .await;
 

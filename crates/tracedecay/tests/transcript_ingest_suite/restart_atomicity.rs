@@ -250,6 +250,7 @@ pub(super) async fn run_user_provider_pass(
             registered_roots,
             default_ingest_pass_bounds(),
             &ObservationCancellation::default(),
+            None,
         ),
     )
     .await
