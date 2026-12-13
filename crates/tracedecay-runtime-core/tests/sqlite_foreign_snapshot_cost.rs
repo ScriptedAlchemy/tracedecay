@@ -13,7 +13,10 @@ use std::time::Instant;
 
 use rusqlite::Connection;
 use tempfile::TempDir;
-use tracedecay_runtime_core::sqlite_read_snapshot::{SnapshotReadControl, open_foreign_in};
+use tracedecay_runtime_core::{
+    sqlite_read_snapshot::{SnapshotReadControl, open_foreign_in},
+    store_telemetry::store_path_with_suffix,
+};
 
 const MAIN_TARGET_BYTES: i64 = 32 * 1024 * 1024;
 const WAL_TARGET_BYTES: i64 = 4 * 1024 * 1024;
@@ -31,12 +34,6 @@ fn written_bytes() -> u64 {
 
 fn file_bytes(path: &Path) -> u64 {
     fs::metadata(path).map_or(0, |metadata| metadata.len())
-}
-
-fn sidecar(path: &Path, suffix: &str) -> std::path::PathBuf {
-    let mut value = path.as_os_str().to_os_string();
-    value.push(suffix);
-    std::path::PathBuf::from(value)
 }
 
 /// Capturing a foreign WAL family must cost about one family copy plus one
@@ -73,8 +70,8 @@ async fn foreign_wal_snapshot_write_cost_stays_near_one_family_copy() {
         .unwrap();
 
     let main_bytes = file_bytes(&path);
-    let wal_bytes = file_bytes(&sidecar(&path, "-wal"));
-    let shm_bytes = file_bytes(&sidecar(&path, "-shm"));
+    let wal_bytes = file_bytes(&store_path_with_suffix(&path, "-wal"));
+    let shm_bytes = file_bytes(&store_path_with_suffix(&path, "-shm"));
     assert!(
         main_bytes >= MAIN_TARGET_BYTES as u64,
         "fixture main database holds the bulk: {main_bytes} bytes"

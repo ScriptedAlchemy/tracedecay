@@ -18,7 +18,7 @@ use tracedecay_private_fs::capability_dir::{self, Dir};
 use tracedecay_private_fs::framed_log::{DirectorySyncPolicy, sync_parent_directory};
 use tracedecay_private_fs::{FileLease, create_private_directory, open_private_directory};
 
-use crate::sqlite_read_snapshot::with_suffix;
+use crate::store_telemetry::store_path_with_suffix;
 
 const SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
 const STAGED_MEMBERS: [&str; 4] = [
@@ -206,7 +206,7 @@ pub(super) struct InitializationDirectory {
 
 impl InitializationDirectory {
     fn path(destination: &Path) -> PathBuf {
-        with_suffix(destination, ".tracedecay-init")
+        store_path_with_suffix(destination, ".tracedecay-init")
     }
 
     fn acquire(destination: PathBuf, create: bool) -> io::Result<Self> {
@@ -253,7 +253,7 @@ impl InitializationDirectory {
         if stage.prepared.is_none() {
             stage.require_empty()?;
             for suffix in SIDECARS {
-                if present(&with_suffix(&stage.destination, suffix))? {
+                if present(&store_path_with_suffix(&stage.destination, suffix))? {
                     return Err(ambiguous(
                         "occupied SQLite sidecar has no prepared generation",
                     ));
@@ -385,7 +385,7 @@ impl InitializationDirectory {
         let mut pins = vec![prepared.pin_main(stage, OsStr::new("schema.sqlite"))?];
         for (suffix, identity) in SIDECARS.into_iter().zip(&prepared.sidecars) {
             let from = format!("reservation{suffix}");
-            let to = with_suffix(&self.destination, suffix);
+            let to = store_path_with_suffix(&self.destination, suffix);
             let to = leaf(&to)?;
             pins.push(
                 match (
@@ -428,7 +428,7 @@ impl InitializationDirectory {
         pins.extend(self.pin_members(&stage, prepared)?);
         for (suffix, identity) in SIDECARS.into_iter().zip(&prepared.sidecars) {
             let from = format!("reservation{suffix}");
-            let to = with_suffix(&self.destination, suffix);
+            let to = store_path_with_suffix(&self.destination, suffix);
             let to = leaf(&to)?;
             if present_at(&stage, from.as_ref())? {
                 capability_dir::rename_noreplace(&stage, from.as_ref(), &self.parent, to)?;
@@ -550,7 +550,7 @@ impl InitializationDirectory {
             for (suffix, identity) in SIDECARS.into_iter().zip(&prepared.sidecars) {
                 pins.push(identity.pin_at(
                     &stage.parent,
-                    leaf(&with_suffix(destination, suffix))?,
+                    leaf(&store_path_with_suffix(destination, suffix))?,
                     true,
                 )?);
             }
@@ -659,7 +659,8 @@ mod tests {
         let main = File::options().read(true).write(true).open(&path).unwrap();
         (
             main,
-            SIDECARS.map(|suffix| create_private_file(&with_suffix(&path, suffix)).unwrap()),
+            SIDECARS
+                .map(|suffix| create_private_file(&store_path_with_suffix(&path, suffix)).unwrap()),
         )
     }
 
@@ -714,7 +715,7 @@ mod tests {
         );
         assert!(!destination.exists());
         for suffix in SIDECARS {
-            assert!(!with_suffix(&destination, suffix).exists());
+            assert!(!store_path_with_suffix(&destination, suffix).exists());
             assert!(stage.reservation(suffix).exists());
         }
         assert_eq!(read_value(&stage.database()), 99);
@@ -741,7 +742,7 @@ mod tests {
                     for suffix in SIDECARS.into_iter().take(count) {
                         rename_noreplace(
                             &stage.reservation(suffix),
-                            &with_suffix(&stage.destination, suffix),
+                            &store_path_with_suffix(&stage.destination, suffix),
                         )
                         .unwrap();
                     }
@@ -780,7 +781,7 @@ mod tests {
                 continue;
             }
             if state == "unproven" {
-                let wal = with_suffix(&destination, "-wal");
+                let wal = store_path_with_suffix(&destination, "-wal");
                 fs::write(&wal, b"unproven WAL").unwrap();
                 let mut retry = InitializationDirectory::begin(destination.clone()).unwrap();
                 assert!(retry.resume_prepared().is_err());
@@ -881,7 +882,7 @@ mod tests {
         );
         assert!(!destination.exists());
         for suffix in SIDECARS {
-            assert!(!with_suffix(&destination, suffix).exists());
+            assert!(!store_path_with_suffix(&destination, suffix).exists());
         }
         assert_eq!(fs::read(&independent).unwrap(), bytes);
         assert_eq!(read_value(&schema), 7);
@@ -1064,7 +1065,7 @@ mod tests {
         let (main, mut files) = owned_files(&stage);
         let separate = root.path().join("unrelated-empty-reservation");
         files[1] = create_private_file(&separate).unwrap();
-        let shm = with_suffix(&stage.database(), "-shm");
+        let shm = store_path_with_suffix(&stage.database(), "-shm");
         fs::write(&shm, b"preserve existing index").unwrap();
         let error = stage.prepare(identity, (main, files)).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
@@ -1106,12 +1107,12 @@ mod tests {
         fs::write(foreign.join("prepared.sqlite"), b"foreign prepared").unwrap();
         for suffix in ["-wal", "-shm", "-journal"] {
             fs::write(
-                with_suffix(&stage.database(), suffix),
+                store_path_with_suffix(&stage.database(), suffix),
                 b"owned staging sidecar",
             )
             .unwrap();
             fs::write(
-                with_suffix(&foreign_database, suffix),
+                store_path_with_suffix(&foreign_database, suffix),
                 format!("foreign {suffix}"),
             )
             .unwrap();
@@ -1139,11 +1140,15 @@ mod tests {
         assert!(retired.join("schema.sqlite").is_file());
         for suffix in ["-wal", "-shm", "-journal"] {
             assert_eq!(
-                fs::read(with_suffix(&retired.join("schema.sqlite"), suffix)).unwrap(),
+                fs::read(store_path_with_suffix(
+                    &retired.join("schema.sqlite"),
+                    suffix
+                ))
+                .unwrap(),
                 b"owned staging sidecar"
             );
             assert_eq!(
-                fs::read(with_suffix(&foreign_database, suffix)).unwrap(),
+                fs::read(store_path_with_suffix(&foreign_database, suffix)).unwrap(),
                 format!("foreign {suffix}").as_bytes()
             );
         }
@@ -1210,7 +1215,7 @@ mod tests {
         drop(stage);
         let destination = root.path().join("other.db");
         for suffix in SIDECARS {
-            let foreign = with_suffix(&destination, suffix);
+            let foreign = store_path_with_suffix(&destination, suffix);
             fs::write(&foreign, b"pre-existing sidecar").unwrap();
             assert!(InitializationDirectory::begin(destination.clone()).is_err());
             assert_eq!(fs::read(&foreign).unwrap(), b"pre-existing sidecar");

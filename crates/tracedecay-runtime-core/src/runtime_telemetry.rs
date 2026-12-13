@@ -33,6 +33,8 @@ use tokio::sync::watch;
 
 use tracedecay_domain::errors::{Result, TraceDecayError};
 
+use crate::text::format_bytes;
+
 mod store_runtime;
 
 pub use store_runtime::{
@@ -368,7 +370,7 @@ pub fn to_text_report(snap: &RuntimeSnapshot) -> String {
         {
             format!(
                 "{} source / {} symbols / {} edges; db/source {:.1}×",
-                bytes_human(statistics.source_total_bytes),
+                format_bytes(statistics.source_total_bytes),
                 statistics.symbol_count,
                 statistics.edge_count,
                 d.db_size_bytes as f64 / statistics.source_total_bytes as f64,
@@ -376,7 +378,7 @@ pub fn to_text_report(snap: &RuntimeSnapshot) -> String {
         }
         GenerationCensusSnapshot::Observed { statistics, .. } => format!(
             "{} source / {} symbols / {} edges; db/source unavailable",
-            bytes_human(statistics.source_total_bytes),
+            format_bytes(statistics.source_total_bytes),
             statistics.symbol_count,
             statistics.edge_count,
         ),
@@ -387,12 +389,12 @@ pub fn to_text_report(snap: &RuntimeSnapshot) -> String {
     let runtime_queue = format!(
         "{} shard ops / {}; global {} / {} budget",
         d.runtime_registry.aggregate.queued_operations,
-        bytes_human(d.runtime_registry.aggregate.queued_bytes),
+        format_bytes(d.runtime_registry.aggregate.queued_bytes),
         d.runtime_registry
             .aggregate
             .global_queued_bytes
-            .map_or_else(|| "unknown".to_owned(), bytes_human),
-        bytes_human(d.runtime_registry.global_queue_max_bytes),
+            .map_or_else(|| "unknown".to_owned(), format_bytes),
+        format_bytes(d.runtime_registry.global_queue_max_bytes),
     );
     let runtime_contention = format!(
         "writer busy {}, readers waiting general {} / health {}",
@@ -448,9 +450,9 @@ pub fn to_text_report(snap: &RuntimeSnapshot) -> String {
         os = snap.host_os,
         process_block = process_block,
         db = d.db_path.display(),
-        dbsz = bytes_human(d.db_size_bytes),
-        wal = bytes_human(d.wal_size_bytes),
-        shm = bytes_human(d.shm_size_bytes),
+        dbsz = format_bytes(d.db_size_bytes),
+        wal = format_bytes(d.wal_size_bytes),
+        shm = format_bytes(d.shm_size_bytes),
         jm = d.journal_mode.as_deref().unwrap_or("(unknown)"),
         sync = d
             .synchronous
@@ -490,7 +492,7 @@ pub fn to_text_report(snap: &RuntimeSnapshot) -> String {
             .runtime_registry
             .aggregate
             .wal_bytes
-            .map_or_else(|| "unknown".to_owned(), bytes_human),
+            .map_or_else(|| "unknown".to_owned(), format_bytes),
     )
 }
 
@@ -545,14 +547,14 @@ fn process_snapshot_text_block(
          uptime           {up}s\n\
          system memory    {sysmem}\n",
         pid = process.pid,
-        rss = bytes_human(process.rss_bytes),
+        rss = format_bytes(process.rss_bytes),
         rss_pct = pct_of_system_mem,
-        vsz = bytes_human(process.virtual_bytes),
+        vsz = format_bytes(process.virtual_bytes),
         cpu = process.cpu_percent,
         win = CPU_SAMPLE_WINDOW.as_millis(),
         ncpu = process.system_cpu_count,
         up = process.uptime_secs,
-        sysmem = bytes_human(process.system_total_memory_bytes),
+        sysmem = format_bytes(process.system_total_memory_bytes),
     )
 }
 
@@ -851,30 +853,7 @@ pub fn read_dirty_marker(path: &Path) -> DirtyMarkerSnapshot {
     }
 }
 
-/// Appends a suffix (`-wal`, `-shm`, `.dirty`) to a database path.
-pub fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
-    let mut s: std::ffi::OsString = path.as_os_str().to_owned();
-    s.push(suffix);
-    PathBuf::from(s)
-}
-
 // Helpers
-
-/// Format a byte count as a short human-readable string (`353.2 MB`).
-fn bytes_human(n: u64) -> String {
-    const KB: u64 = 1024;
-    const MB: u64 = 1024 * KB;
-    const GB: u64 = 1024 * MB;
-    if n >= GB {
-        format!("{:.1} GB", n as f64 / GB as f64)
-    } else if n >= MB {
-        format!("{:.1} MB", n as f64 / MB as f64)
-    } else if n >= KB {
-        format!("{:.1} KB", n as f64 / KB as f64)
-    } else {
-        format!("{n} B")
-    }
-}
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -897,6 +876,15 @@ mod tests {
         let value = serde_json::to_value(&owner).expect("active writer owner must serialize");
         assert_eq!(value["state"], "active");
         assert_eq!(value["started_epoch_ms"], 1_788_500_000_000_u64);
+    }
+
+    #[test]
+    fn process_text_block_uses_shared_byte_format_boundaries() {
+        let block = process_snapshot_text_block(10, &test_process_snapshot(), None);
+
+        assert!(block.contains("rss              42.0 KB  (0.00% of system)"));
+        assert!(block.contains("virtual          84.0 KB\n"));
+        assert!(block.contains("system memory    8.0 GB\n"));
     }
 
     fn test_process_snapshot() -> ProcessSnapshot {
