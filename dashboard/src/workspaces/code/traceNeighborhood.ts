@@ -125,42 +125,32 @@ export function useTraceNeighborhood(focusId: string): TraceNeighborhood {
         fetchEnvelope(scopedUrl(scope, neighborsUrl(id)), GraphNeighborsPayloadV1Schema, { signal }),
       staleTime: 60_000,
     })),
+    // TanStack structurally shares the data array across unrelated renders.
+    // A changed payload or a refusal must rebuild the model even if the
+    // query status stays the same.
+    combine: (queries) => ({
+      data: queries.map((query) => query.data),
+      fetching: queries.some((query) => query.isFetching),
+      refetch: queries.map((query) => query.refetch),
+    }),
   });
 
-  // `useQueries` returns a fresh array every render, so memoising on it would
-  // rebuild the model, and therefore tear down and re-seed the simulation,
-  // on every unrelated render. The cache is therefore keyed by the actual
-  // result references: a successful refetch or a typed transport refusal
-  // replaces the result even when its query status remains `success`, while
-  // unchanged query state keeps the same Map identity for the plate/model.
-  // Pad the dependency list to the fixed expansion budget. Spreading a
-  // variable-length list makes React's hook dependency array change size when
-  // the root payload first arrives, which React warns about and can defeat
-  // the memo. The padded slots are stable `undefined` entries.
-  const expansionResults = Array.from(
-    { length: TRACE_BUDGET.expand },
-    (_unused, index) => expansions[index]?.data,
-  );
   const expanded = useMemo(() => {
     const next = new Map<string, GraphNeighborsPayloadV1>();
     hop1.forEach((id, index) => {
-      const payload = envelopePayload(expansionResults[index]);
+      const payload = envelopePayload(expansions.data[index]);
       if (payload) next.set(id, payload);
     });
     return next;
-    // `expansionResults` is a fresh array from `useQueries`; the actual result
-    // references are the stable dependencies. A refetch that changes a payload
-    // or replaces it with a typed refusal changes one of these references.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hop1, ...expansionResults]);
+  }, [hop1, expansions.data]);
 
   return {
     pending: root.isPending,
     result: root.data,
     expanded,
-    expanding: expansions.some((q) => q.isFetching),
+    expanding: expansions.fetching,
     refetch: () =>
-      Promise.allSettled([root.refetch(), ...expansions.map((query) => query.refetch())]),
-    refetching: root.isFetching || expansions.some((query) => query.isFetching),
+      Promise.allSettled([root.refetch(), ...expansions.refetch.map((refetch) => refetch())]),
+    refetching: root.isFetching || expansions.fetching,
   };
 }

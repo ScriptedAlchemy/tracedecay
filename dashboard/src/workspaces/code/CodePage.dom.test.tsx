@@ -639,7 +639,7 @@ describe('Code pin scope authority', () => {
             ...(fixture.payload as Record<string, unknown>),
             nodes: [
               {
-                ...((fixture.payload as Record<string, unknown>).nodes as unknown[])[0],
+                ...((fixture.payload as Record<string, unknown>).nodes as Record<string, unknown>[])[0],
                 id: 'sym-0',
                 name: `${project}-authoritative-name`,
                 qualified_name: `${project}::sym_0`,

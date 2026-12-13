@@ -149,24 +149,12 @@ export function CodePage() {
     }
   }, [authoritativeFocus, scopeToken, selected]);
 
-  // A project switch changes the request authority even when the URL keeps the
-  // same symbol id. Drop the click bridge so it cannot be mistaken for the new
-  // scope's row while the scoped subgraph read resolves.
   useEffect(() => {
     setSelected(null);
-  }, [scopeToken]);
-
-  // Hover/focus previews are ephemeral and carry a row from the scope that
-  // produced it. A scope switch must clear that channel and its canvas
-  // isolation rather than let the same id reuse the old project's node.
-  useEffect(() => {
     setInspection(null);
     setHighlight(null);
   }, [scopeToken]);
 
-  // A scoped row, when present, always wins over the click bridge. The bridge
-  // remains only for a row the current scoped slice did not itself return; it
-  // is scope-keyed and is discarded on a project switch.
   const navigateView = useCallback(
     (view: CodeView, node: TraceFocus | null = resolvedFocus) => {
       const nextFocus = node?.id ?? location.focusId;

@@ -354,7 +354,7 @@ describe('TraceView', () => {
         }
         return new Response(
           JSON.stringify({
-            ...resolveFixture(path, parsed.search),
+            ...(resolveFixture(path, parsed.search) as Record<string, unknown>),
             domain_state: 'denied',
             payload: null,
           }),
