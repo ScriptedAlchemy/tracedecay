@@ -1,11 +1,7 @@
-//! Helpers shared verbatim by multiple language extractors.
+//! File identity, spans and traversal state shared by language extractors.
 //!
-//! Extractors whose traversal state is exactly the common shape use
-//! [`ExtractionState`]; the rest keep a private state struct with their
-//! language-specific fields, so the helpers below take the individual pieces
-//! of state they need (source bytes, file path, unresolved-ref sink) instead
-//! of a state struct. Bodies are moved here unchanged from the per-language
-//! copies so extraction output stays byte-identical.
+//! Adapters with language-specific state share the file root with those
+//! using [`ExtractionState`] so their containment edges use the same keys.
 
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -75,7 +71,7 @@ impl<'s> ExtractionState<'s> {
             .join("::")
     }
 
-    /// Returns the current parent node ID, or None if at file root level.
+    /// The file is the parent of top-level items while its frame is active.
     pub(crate) fn parent_node_id(&self) -> Option<&str> {
         self.node_stack.last().map(|(_, id)| id.as_str())
     }
@@ -84,6 +80,81 @@ impl<'s> ExtractionState<'s> {
     pub(crate) fn node_text(&self, node: TsNode<'_>) -> &'s str {
         node.utf8_text(self.source).unwrap_or("<invalid utf8>")
     }
+}
+
+/// The canonical `File` root shared by every tree-sitter adapter.
+///
+/// Its identity is the line-zero file key, while its end span uses the same
+/// `str::lines` row convention as every language extractor. `updated_at` is
+/// the timestamp already minted for the traversal state so the root and all
+/// nodes emitted in one extraction share one observation time.
+pub(crate) fn file_node(file_path: &str, source: &str, tree: &Tree, updated_at: u64) -> Node {
+    file_node_with_id_and_end_line(
+        file_path,
+        generate_node_id(file_path, &NodeKind::File, file_path, 0),
+        file_end_line(source, tree),
+        updated_at,
+    )
+}
+
+/// Adapters can reuse the line-zero ID already computed for containment
+/// edges. An unparsed document can supply its span without a tree.
+pub(crate) fn file_node_with_id_and_end_line(
+    file_path: &str,
+    id: String,
+    end_line: u32,
+    updated_at: u64,
+) -> Node {
+    Node {
+        id,
+        kind: NodeKind::File,
+        name: file_path.to_string(),
+        qualified_name: file_path.to_string(),
+        file_path: file_path.to_string(),
+        start_line: 0,
+        attrs_start_line: 0,
+        end_line,
+        start_column: 0,
+        end_column: 0,
+        signature: None,
+        docstring: None,
+        visibility: Visibility::Pub,
+        is_async: false,
+        branches: 0,
+        loops: 0,
+        returns: 0,
+        max_nesting: 0,
+        unsafe_blocks: 0,
+        unchecked_calls: 0,
+        assertions: 0,
+        complexity_analysis: ComplexityAnalysisV1::Complete,
+        updated_at,
+        parent_id: None,
+    }
+}
+
+/// The file frame gives top-level items a parent for qualified names and
+/// containment. [`crate::parsed_extraction`] selects the children to visit
+/// and orders the result for both full and changed-region reads.
+pub(crate) fn extract_root_children(
+    file_path: &str,
+    source: &str,
+    tree: &Tree,
+    scope: crate::parsed_extraction::ParsedExtractionScope<'_>,
+    mut visit: impl FnMut(&mut ExtractionState<'_>, TsNode<'_>),
+) -> crate::parsed_extraction::ParsedExtraction {
+    let start = Instant::now();
+    let mut state = ExtractionState::new(file_path, source);
+    let file_node = file_node(file_path, source, tree, state.timestamp);
+    let file_node_id = file_node.id.clone();
+    state.nodes.push(file_node);
+    state.node_stack.push((file_path.to_string(), file_node_id));
+
+    let metrics = crate::parsed_extraction::visit_root_children(tree, scope, |child| {
+        visit(&mut state, child);
+    });
+
+    crate::parsed_extraction::ParsedExtraction::complete(state.into_result(start), scope, metrics)
 }
 
 /// Gets the text of a tree-sitter node from the source.
@@ -411,8 +482,17 @@ mod tests {
 
     use tree_sitter::{Parser, Tree};
 
-    use super::{file_end_line, unparsed_file_end_line};
-    use crate::{LanguageRegistry, ts_provider};
+    use super::{
+        extract_root_children, file_end_line, file_node, file_node_with_id_and_end_line,
+        unparsed_file_end_line,
+    };
+    use crate::{
+        LanguageRegistry,
+        incremental::ParseChangedRange,
+        parsed_extraction::{ParsedExtractionDisposition, ParsedExtractionScope},
+        ts_provider,
+    };
+    use tracedecay_domain::{ComplexityAnalysisV1, NodeKind, Visibility, generate_node_id};
 
     /// Sources on which a raw newline count and `str::lines` disagree: empty,
     /// terminated, unterminated, blank-only, repeated trailing blank lines,
@@ -463,6 +543,156 @@ mod tests {
             .set_language(&ts_provider::try_language(grammar_key).expect("registered grammar"))
             .expect("configure parser");
         parser.parse(source, None).expect("parse")
+    }
+
+    #[test]
+    fn file_node_preserves_identity_span_timestamp_and_defaults() {
+        let source = "fn first() {}\r\nfn second() {}\r\n";
+        let tree = parse("rust", source);
+        let node = file_node("root.rs", source, &tree, 123_456);
+
+        assert_eq!(
+            node.id,
+            generate_node_id("root.rs", &NodeKind::File, "root.rs", 0)
+        );
+        assert_eq!(node.kind, NodeKind::File);
+        assert_eq!(node.name, "root.rs");
+        assert_eq!(node.qualified_name, "root.rs");
+        assert_eq!(node.file_path, "root.rs");
+        assert_eq!((node.start_line, node.start_column), (0, 0));
+        assert_eq!(node.attrs_start_line, 0);
+        assert_eq!((node.end_line, node.end_column), (1, 0));
+        assert_eq!(node.visibility, Visibility::Pub);
+        assert_eq!(node.updated_at, 123_456);
+        assert_eq!(node.parent_id, None);
+        assert_eq!(node.complexity_analysis, ComplexityAnalysisV1::Complete);
+    }
+
+    #[test]
+    fn precomputed_file_root_preserves_the_supplied_edge_key_and_span() {
+        let source = "fn first() {}\r\nfn second() {}\r\n";
+        let tree = parse("rust", source);
+        let mut expected = file_node("root.rs", source, &tree, 123_456);
+        expected.id = "precomputed-edge-key".to_owned();
+        expected.end_line = 42;
+        let root = file_node_with_id_and_end_line("root.rs", expected.id.clone(), 42, 123_456);
+        assert_eq!(root, expected);
+    }
+
+    #[test]
+    fn extract_root_children_visits_root_items_in_order_under_the_file_frame() {
+        let source = "fn first() {}\n\nfn second() {}\n";
+        let tree = parse("rust", source);
+        let mut seen = Vec::new();
+
+        let extracted = extract_root_children(
+            "root.rs",
+            source,
+            &tree,
+            ParsedExtractionScope::FullDocument,
+            |state, child| {
+                assert_eq!(state.node_stack.len(), 1);
+                seen.push((
+                    state.parent_node_id().map(str::to_owned),
+                    state.qualified_prefix(),
+                    child.kind().to_owned(),
+                    child.byte_range(),
+                ));
+            },
+        );
+
+        let file = extracted
+            .result
+            .nodes
+            .first()
+            .expect("file root is canonicalized first");
+        assert_eq!(file.parent_id, None);
+        let file_id = file.id.clone();
+        assert_eq!(
+            extracted.disposition,
+            ParsedExtractionDisposition::FullDocument
+        );
+        assert_eq!(extracted.metrics.visited_top_level_nodes, 2);
+        assert_eq!(seen.len(), 2);
+        assert!(seen.iter().all(|(parent, prefix, _, _)| {
+            parent.as_deref() == Some(file_id.as_str()) && prefix == "root.rs"
+        }));
+        assert_eq!(
+            seen.iter()
+                .map(|(_, _, kind, _)| kind.as_str())
+                .collect::<Vec<_>>(),
+            vec!["function_item", "function_item"]
+        );
+        let expected_bytes: usize = seen
+            .iter()
+            .map(|(_, _, _, range)| range.end - range.start)
+            .sum();
+        assert_eq!(extracted.metrics.visited_bytes, expected_bytes);
+    }
+
+    #[test]
+    fn extract_root_children_limits_changed_regions_to_intersecting_root_items() {
+        let source = "fn untouched() {}\n\nfn edited() {}\n";
+        let tree = parse("rust", source);
+        let root = tree.root_node();
+        let edited = root
+            .children(&mut root.walk())
+            .find(|node| {
+                node.kind() == "function_item" && source[node.byte_range()].contains("edited")
+            })
+            .expect("edited root item");
+        let region = ParseChangedRange {
+            start_byte: edited.start_byte() + 1,
+            end_byte: edited.end_byte() - 1,
+            start_position: edited.start_position().into(),
+            end_position: edited.end_position().into(),
+        };
+        let mut visited = Vec::new();
+
+        let extracted = extract_root_children(
+            "root.rs",
+            source,
+            &tree,
+            ParsedExtractionScope::ChangedRegions(&[region]),
+            |_, child| visited.push(child.byte_range()),
+        );
+
+        assert_eq!(
+            extracted.disposition,
+            ParsedExtractionDisposition::ChangedRegions
+        );
+        assert_eq!(extracted.metrics.visited_top_level_nodes, 1);
+        assert_eq!(
+            extracted.metrics.visited_bytes,
+            edited.end_byte() - edited.start_byte()
+        );
+        assert_eq!(visited, vec![edited.byte_range()]);
+        assert_eq!(extracted.result.nodes.len(), 1);
+        assert_eq!(extracted.result.nodes[0].kind, NodeKind::File);
+    }
+
+    #[test]
+    fn extract_root_children_emits_only_the_root_for_a_blank_document() {
+        let source = "\n";
+        let tree = parse("rust", source);
+
+        let extracted = extract_root_children(
+            "root.rs",
+            source,
+            &tree,
+            ParsedExtractionScope::FullDocument,
+            |_, _| {},
+        );
+
+        assert_eq!(
+            extracted.disposition,
+            ParsedExtractionDisposition::FullDocument
+        );
+        assert_eq!(extracted.metrics.visited_top_level_nodes, 0);
+        assert_eq!(extracted.metrics.visited_bytes, 0);
+        assert_eq!(extracted.result.nodes.len(), 1);
+        assert_eq!(extracted.result.nodes[0].kind, NodeKind::File);
+        assert_eq!(extracted.result.nodes[0].end_line, 0);
     }
 
     #[test]
