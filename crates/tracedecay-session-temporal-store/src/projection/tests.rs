@@ -1756,33 +1756,33 @@ async fn explicit_copy_survives_reconstruction_in_the_native_relation_graph() {
     }
     assert_eq!(batch.item_count(), 3);
 
+    let completion = SessionRefreshCompletionRequestV1::new(
+        progress.operation_id().clone(),
+        session_id.clone(),
+        progress.frontier(),
+        *progress.coverage(),
+    )
+    .unwrap();
+    let generation = batch.generation();
     store
-        .persist_session_refresh_projection_batch(progress, batch.clone())
+        .persist_session_refresh_projection_batch(progress, batch)
         .await
         .unwrap();
+    let receipt = store
+        .complete_session_refresh(completion, ExecutionControl::default())
+        .await
+        .unwrap();
+    assert_eq!(receipt.state(), SessionRefreshTerminalStateV1::Complete);
     let database = runtime
         .registered_database(HostAdmissionScope::Profile)
         .unwrap();
-    let snapshot = database.read_snapshot().await.unwrap();
     let (scope, relation_store) =
         SessionTemporalRegisteredDb::session_relation_store(database).unwrap();
-    let projection = super::super::relation_projection::reconstruct_session_relation_projection(
-        &snapshot,
-        &scope,
-        &session_id,
-        batch.generation(),
-        100,
-        100,
-        Arc::new(NeverCancelled),
-    )
-    .await
-    .unwrap();
-    relation_store.replace(&projection).unwrap();
     let loaded = relation_store
         .load_projection(
             &scope,
             &session_id,
-            batch.generation().value(),
+            generation.value(),
             100,
             100,
             Arc::new(NeverCancelled),

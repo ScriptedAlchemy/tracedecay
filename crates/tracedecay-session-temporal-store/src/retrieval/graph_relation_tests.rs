@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use tracedecay_domain::{
     CanonicalMessageRoleV1, CanonicalObservationEnvelopeV1, CanonicalObservationEvidenceV1,
     CanonicalObservationFactV1, CanonicalObservationRelationsV1, DurableObservationV1,
@@ -7,6 +9,7 @@ use tracedecay_domain::{
     SanitizationReceiptId, SanitizationReceiptRefV1, SanitizationReceiptV1, SanitizerDispositionV1,
     SensitivityV1, SessionId, TemporalModeV1,
 };
+use tracedecay_graph_db::NeverCancelled;
 use tracedecay_runtime_core::db::engine::{Executor, TestConnection};
 use tracedecay_temporal_query::candidates::CandidateChannel;
 use tracedecay_temporal_query::execution::TemporalPortError;
@@ -228,7 +231,7 @@ async fn session_context_filters_read_parent_and_workflow_only_from_grafeo() {
         agent_label: "worker".to_string(),
     }];
     relations
-        .replace(&graph_projection)
+        .replace_with_cancellation(&graph_projection, Arc::new(NeverCancelled))
         .expect("relation projection");
     let scope = SessionRelationScope::project_sessions(project());
     let adapter = SessionTemporalReadPort::new_with_relations(&connection, &scope, relations);
@@ -280,7 +283,7 @@ async fn cancelled_summary_relation_read_preserves_temporal_cancellation() {
     let connection = canonical_source_connection(&directory.path().join("cancelled.db")).await;
     let relations = crate::relations::memory_relation_store();
     relations
-        .replace(&projection())
+        .replace_with_cancellation(&projection(), Arc::new(NeverCancelled))
         .expect("relation projection");
     let scope = SessionRelationScope::project_sessions(project());
     let adapter = SessionTemporalReadPort::new_with_relations(&connection, &scope, relations);

@@ -18,7 +18,7 @@ use tracedecay_graph_db::{
     GraphCancellation, GraphDbError, GraphDbLeaseV1, GraphEntity, GraphEntityId, GraphLabel,
     GraphNamespace, GraphProjectionId, GraphProjectionTelemetryRequest, GraphProperty,
     GraphPropertyName, GraphRelation, GraphRelationId, GraphRelationKind, GraphWatermark,
-    NeverCancelled, ProjectionReplacement, SourceGeneration,
+    ProjectionReplacement, SourceGeneration,
 };
 
 const SUMMARY_SOURCE_KIND: &str = "session-summary-source";
@@ -204,13 +204,8 @@ impl SessionRelationGraphStore {
         Self { database }
     }
 
-    pub fn replace(
-        &self,
-        relation_projection: &SessionRelationProjection,
-    ) -> Result<GraphWatermark, SessionRelationError> {
-        self.replace_with_cancellation(relation_projection, Arc::new(NeverCancelled))
-    }
-
+    /// Writes the native graph. Registered callers publish through the
+    /// session-temporal receipt path to bind this write to its SQL generation.
     pub fn replace_with_cancellation(
         &self,
         relation_projection: &SessionRelationProjection,
