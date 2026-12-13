@@ -17,6 +17,14 @@ const Message = Schema.Struct({
   runId: Schema.optionalKey(Id),
   digest: Digest,
 });
+const TurnItemSource = Schema.Struct({
+  kind: Schema.Literal('turn_item'),
+  projectId: Id,
+  threadId: Id,
+  itemId: Id,
+  digest: Digest,
+  range: Schema.optionalKey(Range),
+});
 const SummarySource = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal('message'),
@@ -24,7 +32,17 @@ const SummarySource = Schema.Union([
     range: Schema.optionalKey(Range),
   }),
   Schema.Struct({ kind: Schema.Literal('summary'), summaryId: Id }),
+  TurnItemSource,
 ]);
+type SummarySource = typeof SummarySource.Type;
+export function adoptionCitationKey(source: Omit<Extract<SummarySource, { kind: 'message' }>, 'projectId'> |
+  Omit<Extract<SummarySource, { kind: 'turn_item' }>, 'projectId'> |
+  Extract<SummarySource, { kind: 'summary' }>): string {
+  if (source.kind === 'summary') return source.summaryId;
+  const id = source.kind === 'message' ? source.messageId : 'turn_item:' + source.itemId;
+  const { range } = source;
+  return range === undefined ? id : 'range:' + JSON.stringify([source.kind, id, range.start, range.end, range.total]);
+}
 const Fact = Schema.Union([
   Schema.Struct({
     status: Schema.Literal('saved'),
@@ -54,14 +72,44 @@ const Summary = Schema.Struct({
   position: summaryPosition,
   scrubbed: Schema.Boolean,
   sources: Schema.NonEmptyArray(SummarySource),
+  citations: Schema.optionalKey(Schema.NonEmptyArray(Schema.NonEmptyArray(Schema.String)
+    .check(Schema.isMaxLength(8))).check(Schema.isMaxLength(8))),
 });
+export const forkRowCounts = Schema.Struct({
+  facts: Count, history: Count, commands: Count, deliveries: Count, views: Count, summaries: Count,
+});
+export const forkHistoryEvent = Schema.Literals(['baseline', 'created', 'edited', 'confirmed',
+  'forgotten', 'feedback', 'superseded', 'curated', 'restored']);
+export const forkVerdict = Schema.Struct({
+  value: Schema.Literals(['standing', 'task', 'code']),
+  by: Schema.Literals(['check', 'person', 'agent']),
+  at: Schema.String,
+});
+const ForkReconciliation = Schema.Struct({
+  sourceSha256: Digest,
+  counts: forkRowCounts,
+  facts: Schema.Array(Schema.Struct({
+    factId: Id, supersedes: Schema.NullOr(Id), supersededBy: Schema.NullOr(Id),
+    verdict: Schema.NullOr(forkVerdict), userSourcePositions: Schema.Array(Count),
+  })),
+  history: Schema.Array(Schema.Struct({
+    sequence: Revision, factId: Id, revision: Revision, event: forkHistoryEvent, actorKind: Id,
+    contentDigest: Schema.NullOr(Digest), content: Schema.NullOr(Schema.String),
+    sources: Schema.Array(Schema.Union([Message, Schema.Struct({ kind: Schema.Literal('user') })])),
+    trustBefore: Schema.NullOr(Schema.Finite), trustAfter: Schema.Finite,
+    helpful: Schema.NullOr(Schema.Boolean), relatedFactId: Schema.NullOr(Id),
+    createdAt: Schema.String, reason: Schema.NullOr(Schema.String), reviewedFactIds: Schema.Array(Id),
+  })),
+});
+export type ForkReconciliation = typeof ForkReconciliation.Type;
 const Snapshot = Schema.Struct({
   type: Schema.Literal('snapshot'),
   counts: Schema.Struct({ facts: Count, summaries: Count }),
   facts: Schema.Array(Fact),
   summaries: Schema.Array(Summary),
+  fork: Schema.optionalKey(ForkReconciliation),
 });
-const Retraction = Schema.Struct({ type: Schema.Literal('retraction') });
+const Retraction = Schema.Struct({ type: Schema.Literal('retraction'), previousRevision: Schema.optionalKey(Revision) });
 const fields = {
   format: Schema.Literal('tracedecay-project-adoption-v1'),
   source: Project,
@@ -89,12 +137,12 @@ export function sameProject(left: AdoptionProject, right: AdoptionProject): bool
 }
 
 function validSnapshot(projectId: string, snapshot: typeof Snapshot.Type): boolean {
-  const { counts, facts, summaries } = snapshot;
+  const { counts, facts, summaries, fork } = snapshot;
   if (counts.facts !== facts.length || counts.summaries !== summaries.length) return false;
-  const factIds = new Set<string>();
+  const factIds = new Map<string, typeof Fact.Type>();
   for (const fact of facts) {
     if (factIds.has(fact.id)) return false;
-    factIds.add(fact.id);
+    factIds.set(fact.id, fact);
     if (fact.status === 'saved' && fact.sources.some(source => source.projectId !== projectId))
       return false;
   }
@@ -110,29 +158,106 @@ function validSnapshot(projectId: string, snapshot: typeof Snapshot.Type): boole
       }
       const key = source.kind === 'summary'
         ? JSON.stringify(['summary', source.summaryId])
-        : JSON.stringify(['message', source.messageId, source.range?.start, source.range?.end]);
+        : JSON.stringify([source.kind, source.kind === 'message' ? source.messageId : source.itemId,
+          source.range?.start, source.range?.end]);
       if (sourceKeys.has(key)) return false;
       sourceKeys.add(key);
     }
+    if (summary.citations) {
+      const keys = new Set(summary.sources.map(adoptionCitationKey));
+      if (keys.size !== summary.sources.length || summary.citations.some(group => group.some(key => !keys.has(key))))
+        return false;
+    }
     summaryThreads.set(summary.id, summary.threadId);
   }
-  return true;
+  return fork === undefined || validFork(projectId, factIds, summaries, fork);
+}
+
+function validFork(projectId: string, facts: ReadonlyMap<string, typeof Fact.Type>,
+  summaries: typeof Snapshot.Type.summaries, fork: ForkReconciliation): boolean {
+  if (fork.counts.facts !== facts.size || fork.facts.length !== facts.size ||
+      fork.counts.history !== fork.history.length || fork.counts.summaries !== summaries.length ||
+      summaries.some(summary => summary.citations === undefined)) return false;
+  const metadata = new Map(fork.facts.map(fact => [fact.factId, fact]));
+  if (metadata.size !== facts.size) return false;
+  const visited = new Set<string>();
+  for (const { factId, supersedes, supersededBy, userSourcePositions } of metadata.values()) {
+    const fact = facts.get(factId);
+    if (!fact || (fact.status === 'forgotten' && userSourcePositions.length !== 0) ||
+      (supersedes !== null && metadata.get(supersedes)?.supersededBy !== factId) ||
+      (supersededBy !== null && metadata.get(supersededBy)?.supersedes !== factId)) return false;
+    if (fact.status === 'saved' && userSourcePositions.some((position, index) =>
+      position >= fact.sources.length + userSourcePositions.length ||
+      (index > 0 && position <= (userSourcePositions[index - 1] ?? -1)))) return false;
+    const chain = new Set<string>();
+    let current: string | null = factId;
+    while (current !== null && !visited.has(current)) {
+      if (chain.has(current)) return false;
+      chain.add(current);
+      current = metadata.get(current)?.supersededBy ?? null;
+    }
+    for (const id of chain) visited.add(id);
+  }
+  let sequence = 0;
+  const revisions = new Map<string, number>();
+  for (const row of fork.history) {
+    const fact = facts.get(row.factId);
+    const previous = revisions.get(row.factId);
+    if (!fact || row.sequence <= sequence || row.revision > fact.revision ||
+      (previous !== undefined && (row.revision < previous || row.revision > previous + 1)) ||
+      (row.relatedFactId !== null && !facts.has(row.relatedFactId)) ||
+      row.reviewedFactIds.some(id => !facts.has(id) || (row.reason !== null && facts.get(id)?.status === 'forgotten')) ||
+      row.sources.some(source => 'projectId' in source && source.projectId !== projectId) ||
+      (row.event === 'forgotten' && fact.status !== 'forgotten') ||
+      (fact.status === 'forgotten' && (row.content !== null || row.sources.length !== 0 || row.reason !== null))) return false;
+    sequence = row.sequence;
+    revisions.set(row.factId, row.revision);
+  }
+  return [...facts.values()].every(fact => revisions.get(fact.id) === fact.revision);
 }
 
 export function validExport(value: AdoptionExport): boolean {
   return value.source.projectId === value.target.projectId &&
-    (value.payload.type === 'retraction' || validSnapshot(value.source.projectId, value.payload));
+    (value.payload.type === 'retraction'
+      ? value.payload.previousRevision === undefined ||
+        (value.payload.previousRevision < value.revision && value.source.environmentId !== value.target.environmentId)
+      : (value.payload.fork === undefined || value.source.environmentId !== value.target.environmentId) &&
+        validSnapshot(value.source.projectId, value.payload));
 }
 
 const exact = { onExcessProperty: 'error' } as const;
 export const decodeRecord = Schema.decodeUnknownEffect(AdoptionRecord, exact);
-const decodeExport = Schema.decodeUnknownEffect(Schema.fromJsonString(AdoptionExport), exact);
+const decodeExport = Schema.decodeUnknownEffect(AdoptionExport, exact);
 const textEncoder = new TextEncoder();
+
+// Reject duplicate keys, including escaped aliases, before the approval digest
+// is calculated from decoded values.
+export function parseAdoptionJson(input: string): unknown {
+  const value: unknown = JSON.parse(input);
+  const scopes: Array<Set<string> | null> = [];
+  for (const [token, colon] of input.matchAll(/"(?:\\[\s\S]|[^"\\])*"(\s*:)?|[{}\[\]]/g)) {
+    if (token === '{' || token === '[') {
+      scopes.push(token === '{' ? new Set() : null);
+      if (scopes.length > 64) throw new SyntaxError();
+    } else if (token === '}' || token === ']') {
+      scopes.pop();
+    } else if (colon !== undefined) {
+      const name: string = JSON.parse(token.slice(0, -colon.length));
+      const names = scopes.at(-1);
+      if (!names || names.has(name)) throw new SyntaxError();
+      names.add(name);
+    }
+  }
+  return value;
+}
+
 export const decodeAdoptionExport = Effect.fn('TraceDecay.decodeAdoptionExport')(function* (input: string) {
   if (typeof input !== 'string') return yield* new AdoptionError({ reason: 'invalid-export' });
   if (input.length > 65_536 || textEncoder.encode(input).byteLength > 65_536)
     return yield* new AdoptionError({ reason: 'oversized' });
-  const value = yield* decodeExport(input).pipe(
+  const parsed = yield* Effect.try({ try: () => parseAdoptionJson(input),
+    catch: () => new AdoptionError({ reason: 'invalid-export' }) });
+  const value = yield* decodeExport(parsed).pipe(
     Effect.mapError(() => new AdoptionError({ reason: 'invalid-export' })),
   );
   if (!validExport(value)) return yield* new AdoptionError({ reason: 'invalid-export' });

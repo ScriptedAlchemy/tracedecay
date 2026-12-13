@@ -163,7 +163,9 @@ test('authorized maintenance tasks apply, replay, inspect, verify lineage, and r
   });
   await db.update({ ...message, text: 'Edited canonical source.' });
   assert.deepEqual(await db.invoke(prepare({ action: 'verify-lineage', summaryId: 'summary' })), refused('evidence-unavailable'));
-  const retraction = await approve({ ...fixture, revision: 11, payload: { type: 'retraction' } });
+  const wrongRevision = await approve({ ...fixture, revision: 11, payload: { type: 'retraction', previousRevision: 9 } });
+  assert.deepEqual(await db.invoke(prepare(wrongRevision)), refused('stale-retraction'));
+  const retraction = await approve({ ...fixture, revision: 11, payload: { type: 'retraction', previousRevision: 10 } });
   assert.deepEqual(await db.invoke(prepare(retraction)), { status: 'applied', collectionRevision: 2, replayed: false });
   assert.deepEqual(await db.invoke(prepare(retraction)), { status: 'applied', collectionRevision: 2, replayed: true });
   assert.deepEqual(await db.invoke(prepare({ action: 'inspect' })), { status: 'inspected', stored: {
@@ -186,6 +188,8 @@ test('foreign scope, missing permission, changed bytes and wrong activation cann
   await assert.rejects(db.invoke(operation, scope, { input: { json: input.json } }), { code: 'invalid-input' });
   assert.deepEqual(await db.invoke(prepare(input, other), other), refused('scope-mismatch'));
   assert.deepEqual(await db.invoke(prepare({ ...input, json: input.json.replace(content, 'Different bytes') })), refused('review-changed'));
+  const retraction = await approve({ ...fixture, revision: 11, payload: { type: 'retraction', previousRevision: 10 } });
+  assert.deepEqual(await db.invoke(prepare(retraction)), refused('stale-retraction'));
   await db.invoke(operation, scope, { interrupt: true });
   assert.deepEqual(await db.invoke(prepare({ action: 'inspect' })), { status: 'inspected', stored: null });
   assert.deepEqual(await db.invoke(prepare({ action: 'inspect' }, other), other), { status: 'inspected', stored: null });

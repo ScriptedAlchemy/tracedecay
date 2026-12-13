@@ -27,9 +27,10 @@ and source verification. [Adoption adapter](src/adoption/store.ts)
 
 See the [export schema](src/adoption/schema.ts) and the
 [synthetic example](test/cleanAdoption.test.mjs). This format covers current facts,
-tombstones, and ordered summary references. History, verdicts, search and
-delivery receipts, and standalone data need a separate migration. Message
-references remain unverified until the canonical owner resolves them.
+tombstones, and ordered summary references. Converted fork exports also carry
+reconciliation records for fact history, feedback, verdicts, supersession, and
+summary citations. The clean host verifies message and tool references against
+its canonical records.
 
 ## Convert an offline export from the prior T3 fork
 
@@ -39,8 +40,10 @@ the exact artifact's SHA-256 and the six row counts (`facts`, `history`, `comman
 `deliveries`, `views`, `summaries`) separately in the trusted operator path. The prior
 wire carries neither a project revision nor a completeness or freshness stamp.
 The source operator assigns a positive, increasing revision for the export and
-verifies that it is still current before approval. Use the exact source and
-target environment and project IDs, with the same project ID in both.
+verifies that it is still current before approval. Use distinct environments and
+preserve the original project ID in both. Canonical evidence needs the original
+thread, message, and tool item IDs in the target. The adoption adapter imports
+references, so a missing or changed canonical record blocks lineage verification.
 
 Run `convertForkAdoption(input, { source, target, revision, sha256, counts })`
 from the [offline converter](src/adoption/fromFork.ts). Pass the exact captured
@@ -51,25 +54,29 @@ review and storage limits. The operator verifies provenance and currentness agai
 the source export process. The converter has no access to the source database or
 canonical message bodies.
 
-Review the returned `json` together with `loss` and the `review` receipt. The loss
-report binds the captured SHA-256, counts the omitted history, mutation and search
-receipts, delivery receipts, and thread views, and lists affected facts with
-supersession links, verdicts, or user-source markers. The clean snapshot omits
-fact labels, kind, origin, trust, retrieval counts, and timestamps. Retained
-summaries keep their exact positions, scrub state, and ordered references. Their
-statement citation groups, model metadata, creation time, and publication token
-are omitted. The report identifies each summary omitted for a tool-item reference
-or an omitted child and counts its tool-item, message, and child references. All
-fact tombstones remain. The raw wire also omits standalone stores, including
-learning and curation queues, assisted-run state, search indexes, and canonical
-transcripts. Those stores cannot be measured from this artifact.
+Review the returned `json` together with `loss` and the `review` receipt. Check
+the raw digest and six counts in the receipt against the source operator's
+capture. Check supersession links, verdicts, ordered source markers, and the
+history rows against the export. History retains revisions, feedback,
+references, and the surviving content and rationale. Forgotten facts retain
+their tombstones and scrubbed history. Summaries retain their exact positions,
+scrub state, ordered sources, UTF-16 ranges, and statement citation groups.
+
+The loss report counts omitted mutation and search receipts, delivery receipts,
+and thread views. The snapshot also omits the current fact labels, kind, origin,
+trust, retrieval counts, timestamps, and history actor details beyond kind.
+Summary prose, model metadata, creation time, and publication tokens are
+excluded. The capture lacks standalone learning and curation queues, assisted-run
+state, search indexes, and canonical transcripts. Keep those source stores
+authoritative until the callers and remaining data have an approved cutover.
 
 Keep the clean digest separately after the operator approves the artifact and its
 losses. Conversion and review prepare the artifact for the authorized application
 step below. For a source retraction, use `convertForkRetraction({ source, target,
 previousRevision, revision })` with the previous source revision from the
 operator's records and the source's newer retraction revision. Review and approve
-that metadata-only artifact independently.
+that metadata-only artifact independently. The stored snapshot must match the
+approved previous source revision.
 
 ## Run adoption on a disposable host
 
@@ -136,10 +143,13 @@ invocation ID. To verify an imported summary against that thread's canonical
 evidence, use `TD_ADOPTION_ACTION=verify-lineage` and set
 `TD_ADOPTION_SUMMARY_ID` in the host process. Inspection reports the stored
 type, source revision, digest, and collection revision. Lineage verification
-reports a digest, source revision, and count of verified references. It
-refuses sources the host cannot verify. Omit the artifact path and approval
-variables for both actions. Stop the maintenance host and artifact server
-when the operation is complete.
+reports a digest, source revision, and count of verified references. It verifies
+supported finalized messages and finalized command items whose canonical text
+matches the fork digest. A missing, modified, scrubbed, partial, rolled-back or
+unsupported source refuses the complete lineage request. Other tool item
+references remain in the reviewed snapshot for reconciliation. Omit the artifact
+path and approval variables for both actions. Stop the maintenance host and
+artifact server when the operation is complete.
 
 Run `node plugin/t3/src/adoption/operatorCommand.ts review <file>` to produce the
 review receipt locally. Save its digest independently after reviewing the
@@ -157,11 +167,12 @@ context, client reads, and worker indexing.
 
 ## Record a retraction
 
-For a source retraction, prepare a separate export with the original source and
-target, the newer source revision, and `payload: { "type": "retraction" }`. Review
-it and apply it with its own digest. A retraction replaces the snapshot with a
-metadata-only record and permanently closes adoption for that target project.
-An approved retraction can also close a target before any snapshot is imported.
+For a converted fork snapshot, use the retraction converter above. For an export
+prepared directly in the clean format, use the original source and target, the
+newer source revision, and `payload: { "type": "retraction" }`. Review it and apply
+it with its own digest. A retraction replaces the snapshot with a metadata-only
+record and permanently closes adoption for that target project. A direct
+retraction without a previous revision can also close an empty target.
 
 Keep the source quiescent through review and import. Deliver a later retraction
 as an explicit reviewed artifact. The offline adapter has no way to observe a
@@ -190,15 +201,20 @@ The [prior compatibility suite](test/compatibility/prior/adoptionMigration.test.
 tests the raw fork format against a different, disposable host. It uses the
 prepared `t3code-tracedecay-282` checkout at
 `f43faaadad01125a4b1466add2f7025c2d688ef9` with its local adoption exporter and
-installed dependencies. See the [runner](test/compatibility/prior/run.sh) for
-requirements.
+installed dependencies. The [runner](test/compatibility/prior/run.sh) stages
+TraceDecay source at `254e8b8243c273a4e1c9fbd6eff43453935e482f` and checks every
+file in the pinned `tracedecay-v2` artifact inventory before running the fork
+caller baselines.
 
 ```sh
 PRIOR=../../../t3code-tracedecay-282
-TMPDIR=/tmp sh test/compatibility/prior/run.sh "$PRIOR"
+V2_ARTIFACTS=/path/to/pinned/v2/plugin-artifacts
+TMPDIR=/tmp sh test/compatibility/prior/run.sh "$PRIOR" "$V2_ARTIFACTS"
 ```
 
 The historical fixture captures fork migration behavior, including facts,
-history, command and delivery receipts, and ordered summary ranges. It uses the
-fork's `withAdoptionSnapshot` for fresh export and readback. The clean adapter
-takes the normalized offline format described above.
+history, command and delivery receipts, and ordered message and tool ranges. It
+uses the fork's `withAdoptionSnapshot` to export from a synthetic SQLite profile.
+It also runs the current converter against that artifact. The clean operator
+tests cover approval, task revocation, concurrent publication, restart, lineage
+verification, and retraction against separate synthetic profiles.

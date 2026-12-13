@@ -40,6 +40,12 @@ const linked = {
     fromOriginatingLink: true },
   text: 'Agent assignment fixture.',
 };
+const command = { id: 'completed-command', threadId: scope.threadId, runId: ordinary.runId, nodeId: null,
+  ordinal: 0, type: 'command_execution', status: 'completed', input: 'printf fixture', output: 'tool result 🧪',
+  exitCode: 0, providerThreadId: null, providerTurnId: null, nativeItemRef: null, parentItemId: null, title: null,
+  startedAt: now, completedAt: now, updatedAt: now };
+const commandText = JSON.stringify({ type: command.type, status: command.status, input: command.input,
+  output: command.output, exitCode: command.exitCode }, null, 2);
 // Generated with the fork's conversationEvidenceText, messageProvenance and messageEvidenceDigestInput.
 const ordinaryDigest = '49dd378475c9cea53de31f4673515c7a88b8f4ef782122c3f8f55fcebd57e611';
 const linkedDigest = '0870679333f9f88036edbe2462979d74e935d38f0a99afd2261100d155503538';
@@ -51,9 +57,10 @@ const right = { ...ref(ordinary, ordinaryDigest), range: range(boundary, ordinar
 const agent = ref(linked, linkedDigest);
 const childRef = summaryId => ({ kind: 'summary', threadId: scope.threadId, summaryId });
 const key = source => source.kind === 'summary' ? source.summaryId
-  : source.kind === 'turn_item' ? 'turn_item:' + source.itemId
-    : source.range ? 'range:' + JSON.stringify(['message', source.messageId,
-      source.range.start, source.range.end, source.range.total]) : source.messageId;
+  : source.range ? 'range:' + JSON.stringify([source.kind,
+      source.kind === 'turn_item' ? 'turn_item:' + source.itemId : source.messageId,
+      source.range.start, source.range.end, source.range.total])
+    : source.kind === 'turn_item' ? 'turn_item:' + source.itemId : source.messageId;
 function summary(sources, scrubbed = false) {
   const summaryId = 'summary:' + sha256(['v2', scope.threadId, ...sources.map(source =>
     source.kind === 'summary' ? key(source) : key(source) + ':' + source.digest)].join('\n'));
@@ -144,6 +151,7 @@ async function host(t) {
     yield* commit('run.created', completedRun);
     yield* commit('message.updated', ordinary);
     yield* commit('message.updated', linked);
+    yield* commit('turn-item.updated', command);
   }));
   let current = true;
   const invoke = (program, { taskScope = scope, evidenceScope = taskScope, principal, wrap } = {}) =>
@@ -165,6 +173,7 @@ async function host(t) {
     }));
   const put = value => invoke(applyAdoption(value.json, value.review.digest));
   return { invoke, put, update: payload => run(commit('message.updated', payload)),
+    updateItem: payload => run(commit('turn-item.updated', payload)),
     updateRun: status => run(commit('run.updated', { ...completedRun, status })),
     revoke: () => { current = false; } };
 }
@@ -228,6 +237,31 @@ test('rejects changed text or provenance, foreign or missing records, and revoke
   }) }), { reason: 'stale' });
 });
 
+test('verifies a mixed leaf with a canonical command citation and refuses changed, withheld, and rolled back tools',
+  hostOptions, async t => {
+    const db = await host(t);
+    const tool = { kind: 'turn_item', threadId: scope.threadId, itemId: command.id,
+      digest: sha256(commandText), range: { start: 0, end: 35, total: commandText.length } };
+    const leaf = summary([right, tool, left]);
+    const rollup = summary([childRef(leaf.summary_id)]);
+    await db.put(await Effect.runPromise(forkSnapshot([rollup, leaf])));
+    const check = () => db.invoke(verify(rollup.summary_id));
+    assert.deepEqual((await check()).sources, [
+      { messageId: ordinary.id, digest: ordinaryDigest, range: right.range },
+      { itemId: command.id, digest: tool.digest, range: tool.range },
+      { messageId: ordinary.id, digest: ordinaryDigest, range: left.range },
+    ]);
+    await db.updateItem({ ...command, output: 'changed tool result' });
+    await assert.rejects(check(), { reason: 'stale' });
+    await db.updateItem({ ...command, output: '[redacted]' });
+    await assert.rejects(check(), { reason: 'invalid-input' });
+    await db.updateItem({ ...command, outputOmitted: true });
+    await assert.rejects(check(), { reason: 'invalid-input' });
+    await db.updateItem(command);
+    await db.updateRun('rolled_back');
+    await assert.rejects(check(), { reason: 'stale' });
+  });
+
 test('rejects partial, scrubbed, unsupported and retracted lineage', hostOptions, async t => {
   const db = await host(t);
   const split = summary([{ ...left, range: range(0, 9) }]);
@@ -236,22 +270,22 @@ test('rejects partial, scrubbed, unsupported and retracted lineage', hostOptions
   const unbounded = summary([ref(ordinary, ordinaryDigest)]);
   const wrongRun = summary([{ ...left, range: range(10, 20), runId: 'another-run' }]);
   const tool = summary([{ kind: 'turn_item', threadId: scope.threadId, itemId: 'tool', digest: 'a'.repeat(64) }]);
-  const omitted = summary([childRef(tool.summary_id)]);
+  const unavailable = summary([childRef(tool.summary_id)]);
   const layers = [summary([left]), summary([right])];
   for (let depth = 0; depth < 7; depth++) {
     const refs = layers.slice(-2).map(row => childRef(row.summary_id));
     layers.push(summary(refs), summary(refs.toReversed()));
   }
   const snapshot = await Effect.runPromise(forkSnapshot([
-    ...layers, parent, body, sender, split, scrubbed, scrubbedParent, unbounded, wrongRun, tool, omitted,
+    ...layers, parent, body, sender, split, scrubbed, scrubbedParent, unbounded, wrongRun, tool, unavailable,
   ]));
-  assert.deepEqual(snapshot.loss.omittedSummaries.map(row => row.id), [tool.summary_id, omitted.summary_id]);
+  assert.ok(JSON.parse(snapshot.json).payload.summaries.some(row => row.id === unavailable.summary_id));
   await db.put(snapshot);
   for (const row of [split, scrubbedParent, unbounded, layers.at(-1)]) {
     await assert.rejects(db.invoke(verify(row.summary_id)), { reason: 'invalid-input' }, row.summary_id);
   }
   await assert.rejects(db.invoke(verify(wrongRun.summary_id)), { reason: 'stale' });
-  await assert.rejects(db.invoke(verify(omitted.summary_id)), { reason: 'not-found' });
+  await assert.rejects(db.invoke(verify(unavailable.summary_id)), { reason: 'not-found' });
   await assert.rejects(db.invoke(verify(), { wrap: evidence => ({
     ...evidence, readRecord: query => evidence.readRecord(query).pipe(Effect.map(part =>
       query.id === ordinary.id ? { ...part, completeness: 'complete', nextOffset: null } : part)),

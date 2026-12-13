@@ -54,6 +54,9 @@ export const reviewAdoption = Effect.fn('TraceDecay.reviewAdoption')(function* (
     revision,
     digest: record.digest,
     counts: payload.type === 'snapshot' ? payload.counts : null,
+    ...(payload.type === 'snapshot' && payload.fork && {
+      fork: { sourceSha256: payload.fork.sourceSha256, counts: payload.fork.counts },
+    }),
     commitBytes: Buffer.byteLength(JSON.stringify(commit)),
   };
 });
@@ -92,7 +95,9 @@ function refusal(current: Stored, requested: AdoptionRecord): AdoptionError | un
   if (!sameProject(previous.source, next.source)) return new AdoptionError({ reason: 'conflict' });
   if (previous.payload.type === 'retraction') return new AdoptionError({ reason: 'retracted' });
   if (next.payload.type !== 'retraction') return new AdoptionError({ reason: 'conflict' });
-  if (next.revision <= previous.revision) return new AdoptionError({ reason: 'stale-retraction' });
+  if (next.revision <= previous.revision ||
+      (next.payload.previousRevision !== undefined && next.payload.previousRevision !== previous.revision))
+    return new AdoptionError({ reason: 'stale-retraction' });
   return undefined;
 }
 
@@ -113,6 +118,8 @@ export const applyAdoption = Effect.fn('TraceDecay.applyAdoption')(function* (in
       const error = refusal(current, record);
       if (error) return yield* error;
     }
+    if (!current && record.export.payload.type === 'retraction' && record.export.payload.previousRevision !== undefined)
+      return yield* new AdoptionError({ reason: 'stale-retraction' });
     if (remaining === 0) return yield* new AdoptionError({ reason: 'conflict' });
     const commit = yield* plan(record, current?.collectionRevision ?? 0);
     const result = yield* writer.commit(collectionId, commit).pipe(

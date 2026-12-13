@@ -32,7 +32,8 @@ const review = json => Effect.runPromise(reviewAdoption(json));
 
 function summary(id, sources, rowPosition, scrubbed) {
   const citations = sources.map(ref => ref.kind === 'summary' ? ref.summaryId : ref.range
-    ? 'range:' + JSON.stringify([ref.kind, ref.messageId, ref.range.start, ref.range.end, ref.range.total])
+    ? 'range:' + JSON.stringify([ref.kind, ref.kind === 'message' ? ref.messageId : 'turn_item:' + ref.itemId,
+      ref.range.start, ref.range.end, ref.range.total])
     : ref.kind === 'message' ? ref.messageId : 'turn_item:' + ref.itemId);
   return { ...rowScope, thread_id: threadId, summary_id: id, created_at: time, position: rowPosition,
     payload_json: JSON.stringify({ projectId: source.projectId, threadId, id, createdAt: time, scrubbed,
@@ -85,7 +86,8 @@ function fixture() {
 }
 
 test('converts source and target, facts, forgotten proofs and the ordered summary graph for clean review', async () => {
-  const { json, review: receipt, loss } = await convert(fixture());
+  const raw = fixture();
+  const { json, review: receipt, loss } = await convert(raw);
   const result = JSON.parse(json);
   const { kind: _kind, ...ref } = message;
   assert.deepEqual(result, { format: 'tracedecay-project-adoption-v1', source, target, revision,
@@ -95,34 +97,58 @@ test('converts source and target, facts, forgotten proofs and the ordered summar
         sources: [{ ...ref, projectId: source.projectId }] },
     ], summaries: [
       { id: leafId, threadId, position: position(), scrubbed: true,
-        sources: ranges.map(range => ({ ...message, projectId: source.projectId, range })) },
+        sources: ranges.map(range => ({ ...message, projectId: source.projectId, range })),
+        citations: [JSON.parse(raw.summaries[1].payload_json).statements[0].citations] },
       { id: parentId, threadId, position: position(undefined, undefined, '98'), scrubbed: false,
-        sources: [{ kind: 'summary', summaryId: leafId }] },
-    ] } });
+        sources: [{ kind: 'summary', summaryId: leafId }], citations: [[leafId]] },
+    ], fork: { sourceSha256: sha256(JSON.stringify(raw)), counts: ticket(raw, JSON.stringify(raw)).counts,
+      facts: ['forgotten', 'saved'].map(factId => ({ factId, supersedes: null, supersededBy: null,
+        verdict: { value: 'standing', by: 'person', at: time }, userSourcePositions: factId === 'saved' ? [1] : [] })),
+      history: [
+        { sequence: 1, factId: 'saved', revision: 2, event: 'baseline', actorKind: 'user',
+          contentDigest: null, content: 'Keep this fact.', sources: [{ ...ref, projectId: source.projectId }, { kind: 'user' }],
+          trustBefore: null, trustAfter: 1, helpful: null, relatedFactId: null, createdAt: time, reason: null, reviewedFactIds: [] },
+        { sequence: 4, factId: 'forgotten', revision: 3, event: 'forgotten', actorKind: 'user',
+          contentDigest: null, content: null, sources: [], trustBefore: null, trustAfter: 1, helpful: null,
+          relatedFactId: null, createdAt: time, reason: null, reviewedFactIds: [] },
+      ] } } });
   assert.deepEqual(receipt, await review(json));
   assert.deepEqual(loss, {
     sourceSha256: sha256(JSON.stringify(fixture())),
     priorRows: { facts: 2, history: 2, commands: 2, deliveries: 1, views: 1, summaries: 2 },
-    omittedRows: { history: 2, mutationAndOtherCommands: 1, searchReceipts: 1, deliveries: 1, views: 1 },
-    factMetadataRows: 2, supersessionFactIds: [], verdictFactIds: ['forgotten', 'saved'],
-    userSources: [{ factId: 'saved', count: 1 }], summaryMetadataRows: 2, omittedSummaries: [],
+    omittedRows: { mutationAndOtherCommands: 1, searchReceipts: 1, deliveries: 1, views: 1 },
+    factMetadataRows: 2, historyActorDetails: 2, summaryMetadataRows: 2,
   });
 });
 
-test('reports all tool-item omissions and their dependency closure while preserving independent records', async () => {
+test('preserves ranged tool citations, mixed leaves, and their complete dependency closure', async () => {
   const raw = fixture();
+  const item = { kind: 'turn_item', threadId, itemId: 'item-9', digest, range: ranges[0] };
   raw.summaries.unshift(summary(ancestorId, [child(toolParentId)], position(undefined, undefined, '97')),
     summary(toolParentId, [child(leafId), child(toolId)], position(undefined, undefined, '98')),
-    summary(toolId, [message, { kind: 'turn_item', threadId, itemId: 'item-9', digest }], position()));
+    summary(toolId, [message, item], position()));
   const { json, loss } = await convert(raw);
   const snapshot = JSON.parse(json).payload;
-  assert.deepEqual(snapshot.summaries.map(({ id }) => id), [leafId, parentId]);
+  assert.equal(snapshot.summaries.length, 5);
   assert.deepEqual(snapshot.facts[0], { id: 'forgotten', revision: 3, status: 'forgotten' });
-  assert.deepEqual(loss.omittedSummaries, [
-    { id: toolId, turnItemReferences: 1, messageReferences: 1, summaryReferences: 0, omittedChildren: [] },
-    { id: toolParentId, turnItemReferences: 0, messageReferences: 0, summaryReferences: 2, omittedChildren: [toolId] },
-    { id: ancestorId, turnItemReferences: 0, messageReferences: 0, summaryReferences: 1, omittedChildren: [toolParentId] },
-  ]);
+  const index = id => snapshot.summaries.findIndex(row => row.id === id);
+  assert.ok(index(toolId) < index(toolParentId) && index(toolParentId) < index(ancestorId));
+  assert.deepEqual(snapshot.summaries[index(toolId)].sources,
+    [message, item].map(ref => ({ ...ref, projectId: source.projectId })));
+  assert.deepEqual(snapshot.summaries[index(toolId)].citations,
+    [JSON.parse(raw.summaries[2].payload_json).statements[0].citations]);
+  assert.equal(loss.summaryMetadataRows, 5);
+  for (const edit of [
+    value => { value.fork.history.pop(); },
+    value => { value.fork.facts[0].supersededBy = 'saved'; },
+    value => { value.fork.facts[1].userSourcePositions = [1, 1]; },
+    value => { value.fork.history[1].content = 'scrubbed content'; },
+    value => { value.summaries[index(toolId)].citations[0].push('foreign-tool'); },
+  ]) {
+    const exportValue = JSON.parse(json);
+    edit(exportValue.payload);
+    await assert.rejects(review(JSON.stringify(exportValue)), { reason: 'invalid-export' });
+  }
 });
 
 test('refuses changed, partial, cross-project, stale, ambiguous and unscrubbed artifacts', async () => {
@@ -142,8 +168,11 @@ test('refuses changed, partial, cross-project, stale, ambiguous and unscrubbed a
     ['incomplete', value => { value.facts[1].supersedes_id = 'forgotten'; }],
     ['invalid-export', value => {
       value.facts[0].superseded_by_id = 'saved';
+      value.facts[0].supersedes_id = 'saved';
       value.facts[1].superseded_by_id = 'forgotten';
+      value.facts[1].supersedes_id = 'forgotten';
     }],
+    ['incomplete', value => { value.facts[0].superseded_by_id = 'saved'; }],
     ['incomplete', value => { value.views[0].fact_id = 'unknown'; }],
     ['stale', value => { value.history[0].revision++; }],
     ['unscrubbed', value => { value.facts[0].content = 'forgotten'; }],
@@ -162,6 +191,9 @@ test('refuses changed, partial, cross-project, stale, ambiguous and unscrubbed a
   }
   const ambiguous = JSON.stringify(raw).replace('"facts":', '"f\\u0061cts":[],"facts":');
   await assert.rejects(convert(raw, {}, ambiguous), { reason: 'invalid-export' });
+  const { json } = await convert(raw);
+  await assert.rejects(review(json.replace('"revision":', '"revi\\u0073ion":1,"revision":')),
+    { reason: 'invalid-export' });
 });
 
 test('bounds both the UTF-8 historical input and the serialized clean result', async () => {
@@ -203,7 +235,7 @@ test('prepares a separate reviewed metadata-only retraction and rejects non-incr
   }));
   const { json, review: receipt } = await retract();
   assert.deepEqual(JSON.parse(json), { format: 'tracedecay-project-adoption-v1', source, target,
-    revision: revision + 1, payload: { type: 'retraction' } });
+    revision: revision + 1, payload: { type: 'retraction', previousRevision: revision } });
   assert.deepEqual(receipt, await review(json));
   assert.equal(receipt.counts, null);
   await assert.rejects(retract({ revision }), { reason: 'stale' });

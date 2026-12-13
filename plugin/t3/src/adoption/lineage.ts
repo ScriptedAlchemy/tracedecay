@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { OrchestrationV2ConversationMessageJson, OrchestrationV2RunJson } from '@t3tools/contracts';
+import { OrchestrationV2ConversationMessageJson, OrchestrationV2RunJson, OrchestrationV2TurnItemJson } from '@t3tools/contracts';
 import { FeatureEvidence, FeatureEvidenceError } from '@t3tools/plugin-api/feature-evidence';
 import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
 import * as Effect from 'effect/Effect';
@@ -9,7 +9,7 @@ import { readAdoption } from './store.ts';
 
 type Snapshot = Extract<AdoptionExport['payload'], { type: 'snapshot' }>;
 type Summary = Snapshot['summaries'][number];
-type Source = Extract<Summary['sources'][number], { kind: 'message' }>;
+type Source = Exclude<Summary['sources'][number], { kind: 'summary' }>;
 type Message = typeof OrchestrationV2ConversationMessageJson.Type;
 
 const maxEdges = 128;
@@ -21,6 +21,8 @@ const incomplete = () => new FeatureEvidenceError({ reason: 'invalid-input' });
 const missing = () => new FeatureEvidenceError({ reason: 'not-found' });
 const decodeMessage = Schema.decodeUnknownEffect(Schema.fromJsonString(OrchestrationV2ConversationMessageJson));
 const decodeRun = Schema.decodeUnknownEffect(Schema.fromJsonString(OrchestrationV2RunJson));
+const decodeItem = Schema.decodeUnknownEffect(Schema.fromJsonString(OrchestrationV2TurnItemJson));
+const terminal = new Set(['completed', 'failed', 'cancelled', 'interrupted']);
 
 function orderedSources(summaries: Snapshot['summaries'], root: Summary) {
   const byId = new Map(summaries.map(summary => [summary.id, summary]));
@@ -31,8 +33,8 @@ function orderedSources(summaries: Snapshot['summaries'], root: Summary) {
         summary.sources.length > maxFanIn) return false;
     ancestors.add(summary.id);
     for (const source of summary.sources) {
-      if (++edges > maxEdges || source.kind !== summary.sources[0].kind) return false;
-      if (source.kind === 'message') sources.push(source);
+      if (++edges > maxEdges || (source.kind === 'summary') !== (summary.sources[0].kind === 'summary')) return false;
+      if (source.kind !== 'summary') sources.push(source);
       else {
         const child = byId.get(source.summaryId);
         if (child === undefined || !visit(child, ancestors)) return false;
@@ -45,7 +47,7 @@ function orderedSources(summaries: Snapshot['summaries'], root: Summary) {
 }
 
 const readJson = Effect.fn('TraceDecay.adoptionEvidenceRecord')(function* (
-  kind: 'message' | 'run', id: string, revision: string,
+  kind: 'message' | 'run' | 'turn-item', id: string, revision: string,
 ) {
   const evidence = yield* FeatureEvidence;
   const chunks: string[] = [];
@@ -70,13 +72,22 @@ const readJson = Effect.fn('TraceDecay.adoptionEvidenceRecord')(function* (
 
 // The fork sanitizes binary payloads before hashing. Refuse bodies that might
 // require that transformation until the host exposes the same sanitizer.
+function isPlainEvidence(text: string) {
+  return !/^[{\[]/.test(text.trimStart()) &&
+    !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff\ufffd]|\bdata:|\[(?:(?:binary )?payload omitted|redacted|omitted|source unavailable)/iu.test(text) &&
+    !/[A-Za-z0-9+/_=-]{4096}|^[A-Za-z0-9+/_=-]{64,}\r?$/m.test(text);
+}
+
+function forkCommandText(item: typeof OrchestrationV2TurnItemJson.Type): string | null {
+  if (item.type !== 'command_execution' || !terminal.has(item.status) || item.outputOmitted ||
+      !isPlainEvidence(item.input) || (item.output !== undefined && !isPlainEvidence(item.output))) return null;
+  return JSON.stringify({ type: item.type, status: item.status, input: item.input,
+    output: item.output, exitCode: item.exitCode }, null, 2);
+}
+
 function forkTextDigest(message: Message): string | null {
   const { text, role, senderThreadId, linkedSender, creationSource } = message;
-  const trimmed = text.trim();
-  if (!trimmed || /^[{\[]/.test(trimmed) ||
-      /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff\ufffd]|\bdata:|\[(?:(?:binary )?payload omitted|redacted|omitted|source unavailable)/iu.test(text) ||
-      /[A-Za-z0-9+/_=-]{4096}|^[A-Za-z0-9+/_=-]{64,}\r?$/m.test(text)) return null;
-
+  if (!text.trim() || !isPlainEvidence(text)) return null;
   // Historical assistant sources and ordinary user input hash the body directly.
   // User-role agent or automation messages bind the fork's provenance tuple.
   const automated = message.notification !== undefined || message.delegatedCompletion !== undefined ||
@@ -123,39 +134,61 @@ export const verifyAdoptionLineage = Effect.fn('TraceDecay.verifyAdoptionLineage
   const workspace = yield* readWorkspace;
   const evidenceRevision = workspace.revision;
   const messages = new Map<string, { digest: string; message: Message }>();
+  const items = new Map<string, { digest: string; text: string }>();
   const runs = new Map<string, typeof OrchestrationV2RunJson.Type.status>();
-  for (const source of sources) {
-    let verified = messages.get(source.messageId);
-    if (!verified) {
-      const message = yield* decodeMessage(yield* readJson('message', source.messageId, evidenceRevision))
-        .pipe(Effect.mapError(incomplete));
-      if (message.id !== source.messageId || message.threadId !== scope.threadId ||
-          message.streaming || (message.role !== 'user' && message.role !== 'assistant')) return yield* stale();
-      if (message.runId !== null) {
-        let status = runs.get(message.runId);
-        if (status === undefined) {
-          const run = yield* decodeRun(yield* readJson('run', message.runId, evidenceRevision))
-            .pipe(Effect.mapError(incomplete));
-          if (run.id !== message.runId || run.threadId !== scope.threadId) return yield* stale();
-          status = run.status;
-          runs.set(run.id, status);
-        }
-        // Scoped evidence has no sent/held filter for a user message. A held
-        // run can still contain unsent queued input in its canonical records.
-        if (status === 'rolled_back' || (message.role === 'user' && (status === 'queued' || status === 'cancelled')))
-          return yield* stale();
-      }
-      const digest = forkTextDigest(message);
-      if (digest === null) return yield* incomplete();
-      verified = { digest, message };
-      messages.set(source.messageId, verified);
+  const runStatus = Effect.fn('TraceDecay.adoptionEvidenceRun')(function* (runId: string) {
+    let status = runs.get(runId);
+    if (status === undefined) {
+      const run = yield* decodeRun(yield* readJson('run', runId, evidenceRevision)).pipe(Effect.mapError(incomplete));
+      if (run.id !== runId || run.threadId !== scope.threadId) return yield* stale();
+      status = run.status;
+      runs.set(runId, status);
     }
-    const { message, digest } = verified;
+    return status;
+  });
+  for (const source of sources) {
+    let text: string;
+    let digest: string;
+    if (source.kind === 'turn_item') {
+      let verified = items.get(source.itemId);
+      if (!verified) {
+        const item = yield* decodeItem(yield* readJson('turn-item', source.itemId, evidenceRevision))
+          .pipe(Effect.mapError(incomplete));
+        if (item.id !== source.itemId || item.threadId !== scope.threadId ||
+            (item.runId !== null && (yield* runStatus(item.runId)) === 'rolled_back')) return yield* stale();
+        const body = forkCommandText(item);
+        if (body === null) return yield* incomplete();
+        verified = { digest: createHash('sha256').update(body).digest('hex'), text: body };
+        items.set(source.itemId, verified);
+      }
+      ({ text, digest } = verified);
+    } else {
+      let verified = messages.get(source.messageId);
+      if (!verified) {
+        const message = yield* decodeMessage(yield* readJson('message', source.messageId, evidenceRevision))
+          .pipe(Effect.mapError(incomplete));
+        if (message.id !== source.messageId || message.threadId !== scope.threadId ||
+            message.streaming || (message.role !== 'user' && message.role !== 'assistant')) return yield* stale();
+        if (message.runId !== null) {
+          const status = yield* runStatus(message.runId);
+          // Scoped records can contain input from a held run that was never sent.
+          if (status === 'rolled_back' || (message.role === 'user' && (status === 'queued' || status === 'cancelled')))
+            return yield* stale();
+        }
+        const hash = forkTextDigest(message);
+        if (hash === null) return yield* incomplete();
+        verified = { digest: hash, message };
+        messages.set(source.messageId, verified);
+      }
+      if (source.runId !== undefined && source.runId !== verified.message.runId) return yield* stale();
+      ({ digest } = verified);
+      ({ text } = verified.message);
+    }
     const { range } = source;
-    if (source.digest !== digest || (source.runId !== undefined && source.runId !== message.runId)) return yield* stale();
-    if (range === undefined ? message.text.length > 6_000 :
-        range.total !== message.text.length || !isTextBoundary(message.text, range.start) ||
-        !isTextBoundary(message.text, range.end)) return yield* incomplete();
+    if (source.digest !== digest) return yield* stale();
+    if (range === undefined ? text.length > 6_000 :
+        range.total !== text.length || !isTextBoundary(text, range.start) ||
+        !isTextBoundary(text, range.end)) return yield* incomplete();
   }
 
   const after = yield* readAdoption(target);
@@ -164,6 +197,9 @@ export const verifyAdoptionLineage = Effect.fn('TraceDecay.verifyAdoptionLineage
       (yield* readWorkspace).revision !== evidenceRevision) return yield* stale();
   return {
     summaryId, revision, adoptionDigest: before.record.digest, evidenceRevision,
-    sources: sources.map(({ messageId, digest, range }) => ({ messageId, digest, ...(range && { range }) })),
+    sources: sources.map(source => ({
+      ...(source.kind === 'message' ? { messageId: source.messageId } : { itemId: source.itemId }),
+      digest: source.digest, ...(source.range && { range: source.range }),
+    })),
   };
 });

@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
-import { sameProject, summaryPosition, type AdoptionExport } from './schema.ts';
+import { adoptionCitationKey, forkHistoryEvent, forkRowCounts, forkVerdict, parseAdoptionJson, sameProject, summaryPosition,
+  type AdoptionExport, type ForkReconciliation } from './schema.ts';
 import { reviewAdoption } from './store.ts';
 
 export const maxForkExportBytes = 262_144;
@@ -15,9 +16,7 @@ const NullableText = Schema.NullOr(Text);
 const NullableId = Schema.NullOr(Id);
 const Owner = Schema.Struct({ environmentId: Id, projectId: Id });
 const binding = { source: Owner, target: Owner, revision: Revision };
-const Counts = Schema.Struct({ facts: Count, history: Count, commands: Count, deliveries: Count,
-  views: Count, summaries: Count });
-const SnapshotBinding = Schema.Struct({ ...binding, sha256: Digest, counts: Counts });
+const SnapshotBinding = Schema.Struct({ ...binding, sha256: Digest, counts: forkRowCounts });
 const RetractionBinding = Schema.Struct({ ...binding, previousRevision: Revision });
 
 // The prior exporter returns six SQLite row sets, with JSON columns encoded
@@ -32,8 +31,7 @@ const FactRow = Schema.Struct({ ...project, id: Id, revision: Revision,
   verdict_by: NullableText, verdict_at: NullableText,
 });
 const HistoryRow = Schema.Struct({ ...project, sequence: Revision, fact_id: Id, revision: Revision,
-  event: Schema.Literals(['baseline', 'created', 'edited', 'confirmed', 'forgotten', 'feedback',
-    'superseded', 'curated', 'restored']), actor_json: Text, content_digest: NullableText,
+  event: forkHistoryEvent, actor_json: Text, content_digest: Schema.NullOr(Digest),
   content: NullableText, sources_json: Text, trust_before: Schema.NullOr(Schema.Finite),
   trust_after: Schema.Finite, helpful: Schema.NullOr(Schema.Literals([0, 1])), related_fact_id: NullableId,
   created_at: Text, reason: NullableText, reviewed_fact_ids_json: Text,
@@ -111,28 +109,8 @@ const read = <S extends Schema.ConstraintDecoder<unknown>>(schema: S, input: unk
   reason: ForkAdoptionError['reason'] = 'invalid-export') => Schema.decodeUnknownEffect(schema, exact)(input)
   .pipe(Effect.mapError(() => invalid(path, reason)));
 
-// JSON.parse validates the syntax, but accepts repeated property names. Check
-// names before decoding, including escaped aliases in nested JSON columns.
-function unambiguousJson(input: string): unknown {
-  const value: unknown = JSON.parse(input);
-  const scopes: Array<Set<string> | null> = [];
-  for (const [token, colon] of input.matchAll(/"(?:\\[\s\S]|[^"\\])*"(\s*:)?|[{}\[\]]/g)) {
-    if (token === '{' || token === '[') {
-      scopes.push(token === '{' ? new Set() : null);
-      if (scopes.length > 64) throw new SyntaxError();
-    } else if (token === '}' || token === ']') {
-      scopes.pop();
-    } else if (colon !== undefined) {
-      const name: string = JSON.parse(token.slice(0, -colon.length));
-      const names = scopes.at(-1);
-      if (!names || names.has(name)) throw new SyntaxError();
-      names.add(name);
-    }
-  }
-  return value;
-}
 const readJson = <S extends Schema.ConstraintDecoder<unknown>>(schema: S, text: string, path: string) =>
-  Effect.try({ try: () => unambiguousJson(text), catch: () => invalid(path) }).pipe(
+  Effect.try({ try: () => parseAdoptionJson(text), catch: () => invalid(path) }).pipe(
     Effect.flatMap(value => read(schema, value, path)),
   );
 
@@ -160,14 +138,6 @@ function checkRows<R extends { readonly project_id: string }>(rows: readonly R[]
   return undefined;
 }
 
-function citationKey(source: typeof SummarySource.Type): string {
-  if (source.kind === 'summary') return source.summaryId;
-  const id = source.kind === 'message' ? source.messageId : 'turn_item:' + source.itemId;
-  return source.range === undefined ? id : 'range:' + keyOf([
-    source.kind, id, source.range.start, source.range.end, source.range.total,
-  ]);
-}
-
 function hasConflictingReferences(sources: readonly (typeof SummarySource.Type)[]): boolean {
   const identities = new Map<string, string>();
   const lengths = new Map<string, number>();
@@ -189,7 +159,8 @@ function hasConflictingReferences(sources: readonly (typeof SummarySource.Type)[
 function checkSupersession(facts: ReadonlyMap<string, typeof FactRow.Type>): ForkAdoptionError | undefined {
   const checked = new Set<string>();
   for (const fact of facts.values()) {
-    if (fact.supersedes_id !== null && facts.get(fact.supersedes_id)?.superseded_by_id !== fact.id)
+    if ((fact.supersedes_id !== null && facts.get(fact.supersedes_id)?.superseded_by_id !== fact.id) ||
+        (fact.superseded_by_id !== null && facts.get(fact.superseded_by_id)?.supersedes_id !== fact.id))
       return invalid('facts.supersession', 'incomplete');
     const chain = new Set<string>();
     let current: typeof FactRow.Type | undefined = fact;
@@ -210,11 +181,14 @@ type SnapshotPayload = Extract<AdoptionExport['payload'], { type: 'snapshot' }>;
 type CleanFact = SnapshotPayload['facts'][number];
 type CleanSummary = SnapshotPayload['summaries'][number];
 type SummaryEntry = { row: typeof SummaryRow.Type; sources: typeof SummaryPayload.Type.sources;
-  scrubbed: boolean; children: string[]; turnItems: number };
+  scrubbed: boolean; children: string[]; citations: NonNullable<CleanSummary['citations']> };
+
+const cleanMessage = ({ kind: _kind, ...ref }: typeof Message.Type, projectId: string) => ({ ...ref, projectId });
 
 const verifyHistory = Effect.fn('TraceDecay.verifyForkHistory')(function* (snapshot: typeof Snapshot.Type,
   facts: ReadonlyMap<string, typeof FactRow.Type>) {
   const last = new Map<string, number>();
+  const history: Array<ForkReconciliation['history'][number]> = [];
   let sequence = 0;
   for (const [i, row] of snapshot.history.entries()) {
     const path = 'history[' + i + ']';
@@ -228,16 +202,26 @@ const verifyHistory = Effect.fn('TraceDecay.verifyForkHistory')(function* (snaps
     sequence = row.sequence;
     last.set(row.fact_id, row.revision);
     const sources = yield* readJson(FactSources, row.sources_json, path + '.sources_json');
-    yield* readJson(Origin, row.actor_json, path + '.actor_json');
+    const actor = yield* readJson(Origin, row.actor_json, path + '.actor_json');
     const reviewed = yield* readJson(FactIds, row.reviewed_fact_ids_json, path + '.reviewed_fact_ids_json');
     if (reviewed.some(id => !facts.has(id))) return yield* invalid(path, 'incomplete');
     if ((row.event === 'forgotten' && fact.status !== 'forgotten') ||
       (fact.status === 'forgotten' && (row.content !== null || sources.length !== 0 || row.reason !== null)) ||
       (row.reason !== null && reviewed.some(id => facts.get(id)?.status === 'forgotten')))
       return yield* invalid(path, 'unscrubbed');
+    if (hasConflictingReferences(sources.filter(source => source.kind === 'message'))) return yield* invalid(path);
+    history.push({
+      sequence: row.sequence, factId: row.fact_id, revision: row.revision, event: row.event, actorKind: actor.kind,
+      contentDigest: row.content_digest, content: row.content, createdAt: row.created_at,
+      sources: sources.map(ref => ref.kind === 'user' ? ref : cleanMessage(ref, snapshot.projectId)),
+      trustBefore: row.trust_before, trustAfter: row.trust_after,
+      helpful: row.helpful === null ? null : row.helpful === 1,
+      relatedFactId: row.related_fact_id, reason: row.reason, reviewedFactIds: reviewed,
+    });
   }
   if ([...facts.values()].some(fact => last.get(fact.id) !== fact.revision))
     return yield* invalid('history', 'incomplete');
+  return history;
 });
 
 const inspectReceipts = Effect.fn('TraceDecay.inspectForkReceipts')(function* (snapshot: typeof Snapshot.Type,
@@ -288,18 +272,18 @@ const convertSummaries = Effect.fn('TraceDecay.convertForkSummaries')(function* 
     if (payload.projectId !== projectId || payload.threadId !== row.thread_id ||
       payload.sources.some(source => source.threadId !== row.thread_id)) return yield* invalid(path, 'scope-mismatch');
     if (payload.id !== row.summary_id || payload.createdAt !== row.created_at) return yield* invalid(path);
-    const keys = new Set(payload.sources.map(citationKey));
+    const keys = new Set(payload.sources.map(adoptionCitationKey));
     if (keys.size !== payload.sources.length || hasConflictingReferences(payload.sources) ||
       payload.statements.some(statement => statement.citations.some(citation => !keys.has(citation))))
       return yield* invalid(path);
     const children = payload.sources.flatMap(source => source.kind === 'summary' ? [source.summaryId] : []);
     if (children.length !== 0 && children.length !== payload.sources.length) return yield* invalid(path);
+    const [first, ...rest] = payload.statements;
     entries.set(payload.id, { row, sources: payload.sources, children, scrubbed: payload.scrubbed ?? false,
-      turnItems: payload.sources.filter(source => source.kind === 'turn_item').length });
+      citations: [first.citations, ...rest.map(statement => statement.citations)] });
   }
 
-  // Visit each child before its parents. A missing child or cycle invalidates
-  // the input even if a turn-item omission would remove that branch.
+  // Publish children before their parents while keeping each source array in its original order.
   const parents = new Map<string, SummaryEntry[]>();
   const remaining = new Map<string, number>();
   const pending: SummaryEntry[] = [];
@@ -317,27 +301,12 @@ const convertSummaries = Effect.fn('TraceDecay.convertForkSummaries')(function* 
     }
   }
   const kept: CleanSummary[] = [];
-  const omitted = new Set<string>();
-  const losses: Array<{ id: string; turnItemReferences: number; messageReferences: number;
-    summaryReferences: number; omittedChildren: string[] }> = [];
   for (const entry of pending) {
     const { summary_id: id, thread_id: threadId, position } = entry.row;
-    const omittedChildren = entry.children.filter(childId => omitted.has(childId));
-    if (entry.turnItems !== 0 || omittedChildren.length !== 0) {
-      omitted.add(id);
-      losses.push({ id, turnItemReferences: entry.turnItems, omittedChildren,
-        summaryReferences: entry.children.length,
-        messageReferences: entry.sources.length - entry.children.length - entry.turnItems });
-    } else {
-      const sources = entry.sources.flatMap((source): CleanSummary['sources'][number][] => {
-        if (source.kind === 'turn_item') return [];
-        if (source.kind === 'summary') return [{ kind: 'summary', summaryId: source.summaryId }];
-        return [{ ...source, projectId }];
-      });
-      const [first, ...rest] = sources;
-      if (!first) return yield* invalid('summaries');
-      kept.push({ id, threadId, position, scrubbed: entry.scrubbed, sources: [first, ...rest] });
-    }
+    const [first, ...rest] = entry.sources.map((source): CleanSummary['sources'][number] =>
+      source.kind === 'summary' ? { kind: 'summary', summaryId: source.summaryId } : { ...source, projectId });
+    if (!first) return yield* invalid('summaries');
+    kept.push({ id, threadId, position, scrubbed: entry.scrubbed, sources: [first, ...rest], citations: entry.citations });
     for (const parent of parents.get(id) ?? []) {
       const parentId = parent.row.summary_id;
       const left = (remaining.get(parentId) ?? 0) - 1;
@@ -346,7 +315,7 @@ const convertSummaries = Effect.fn('TraceDecay.convertForkSummaries')(function* 
     }
   }
   if (pending.length !== entries.size) return yield* invalid('summaries');
-  return { kept, losses };
+  return kept;
 });
 
 const makeExport = (source: typeof Owner.Type, target: typeof Owner.Type, revision: number,
@@ -359,7 +328,8 @@ export const convertForkAdoption = Effect.fn('TraceDecay.convertForkAdoption')(f
   const { source, target, revision, sha256: expectedHash, counts } = yield* read(
     SnapshotBinding, attestation, 'attestation', 'invalid-binding',
   );
-  if (source.projectId !== target.projectId) return yield* invalid('attestation', 'scope-mismatch');
+  if (source.projectId !== target.projectId || source.environmentId === target.environmentId)
+    return yield* invalid('attestation', 'scope-mismatch');
   if (typeof input !== 'string') return yield* invalid('snapshot');
   if (input.length > maxForkExportBytes || Buffer.byteLength(input) > maxForkExportBytes)
     return yield* invalid('snapshot', 'oversized');
@@ -378,17 +348,18 @@ export const convertForkAdoption = Effect.fn('TraceDecay.convertForkAdoption')(f
   const supersessionError = checkSupersession(indexed);
   if (supersessionError) return yield* supersessionError;
   const facts: CleanFact[] = [];
-  const userSources: Array<{ factId: string; count: number }> = [];
-  const supersessionFactIds: string[] = [];
-  const verdictFactIds: string[] = [];
+  const factMetadata: Array<ForkReconciliation['facts'][number]> = [];
   for (const [i, row] of snapshot.facts.entries()) {
     const path = 'facts[' + i + ']';
     const sources = yield* readJson(FactSources, row.sources_json, path + '.sources_json');
     const entities = yield* readJson(Labels, row.entities_json, path + '.entities_json');
     const tags = yield* readJson(Labels, row.tags_json, path + '.tags_json');
     yield* readJson(Origin, row.origin_json, path + '.origin_json');
-    if (row.supersedes_id !== null || row.superseded_by_id !== null) supersessionFactIds.push(row.id);
-    if (row.verdict !== null || row.verdict_by !== null || row.verdict_at !== null) verdictFactIds.push(row.id);
+    const messageSources = sources.filter(sourceRef => sourceRef.kind === 'message');
+    const verdict = row.verdict === null && row.verdict_by === null && row.verdict_at === null
+      ? null : yield* read(forkVerdict, { value: row.verdict, by: row.verdict_by, at: row.verdict_at }, path + '.verdict');
+    factMetadata.push({ factId: row.id, supersedes: row.supersedes_id, supersededBy: row.superseded_by_id,
+      verdict, userSourcePositions: sources.flatMap((ref, index) => ref.kind === 'user' ? [index] : []) });
     if (row.status === 'forgotten') {
       if (row.content !== null || sources.length !== 0 || entities.length !== 0 || tags.length !== 0)
         return yield* invalid(path, 'unscrubbed');
@@ -397,28 +368,23 @@ export const convertForkAdoption = Effect.fn('TraceDecay.convertForkAdoption')(f
       continue;
     }
     if (!row.content?.trim() || row.forgotten_at !== null) return yield* invalid(path, 'incomplete');
-    const messageSources = sources.filter(sourceRef => sourceRef.kind === 'message');
     if (hasConflictingReferences(messageSources)) return yield* invalid(path);
-    const messages = messageSources.map(sourceRef => {
-      const { kind: _kind, ...ref } = sourceRef;
-      return { ...ref, projectId: source.projectId };
-    });
-    if (messages.length !== sources.length) userSources.push({ factId: row.id, count: sources.length - messages.length });
-    facts.push({ id: row.id, revision: row.revision, status: row.status, content: row.content, sources: messages });
+    facts.push({ id: row.id, revision: row.revision, status: row.status, content: row.content,
+      sources: messageSources.map(ref => cleanMessage(ref, source.projectId)) });
   }
-  yield* verifyHistory(snapshot, indexed);
+  const history = yield* verifyHistory(snapshot, indexed);
   const searchReceipts = yield* inspectReceipts(snapshot, indexed);
-  const { kept, losses } = yield* convertSummaries(snapshot.summaries, source.projectId);
+  const summaries = yield* convertSummaries(snapshot.summaries, source.projectId);
   const json = makeExport(source, target, revision, { type: 'snapshot',
-    counts: { facts: facts.length, summaries: kept.length }, facts, summaries: kept });
+    counts: { facts: facts.length, summaries: summaries.length }, facts, summaries,
+    fork: { sourceSha256: expectedHash, counts, facts: factMetadata, history } });
   const review = yield* reviewAdoption(json);
   return { json, review, loss: {
     sourceSha256: expectedHash,
     priorRows: counts,
-    omittedRows: { history: counts.history, mutationAndOtherCommands: counts.commands - searchReceipts,
+    omittedRows: { mutationAndOtherCommands: counts.commands - searchReceipts,
       searchReceipts, deliveries: counts.deliveries, views: counts.views },
-    factMetadataRows: counts.facts, supersessionFactIds, verdictFactIds, userSources,
-    summaryMetadataRows: kept.length, omittedSummaries: losses,
+    factMetadataRows: counts.facts, historyActorDetails: history.length, summaryMetadataRows: summaries.length,
   } };
 });
 
@@ -428,8 +394,9 @@ export const convertForkRetraction = Effect.fn('TraceDecay.convertForkRetraction
   const { source, target, revision, previousRevision } = yield* read(
     RetractionBinding, attestation, 'attestation', 'invalid-binding',
   );
-  if (source.projectId !== target.projectId) return yield* invalid('attestation', 'scope-mismatch');
+  if (source.projectId !== target.projectId || source.environmentId === target.environmentId)
+    return yield* invalid('attestation', 'scope-mismatch');
   if (revision <= previousRevision) return yield* invalid('attestation.revision', 'stale');
-  const json = makeExport(source, target, revision, { type: 'retraction' });
+  const json = makeExport(source, target, revision, { type: 'retraction', previousRevision });
   return { json, review: yield* reviewAdoption(json) };
 });

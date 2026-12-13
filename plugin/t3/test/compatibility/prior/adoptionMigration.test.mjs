@@ -11,6 +11,7 @@ import { pathToFileURL } from 'node:url';
 import { ConversationSummary, conversationSummarySourceKey } from '@t3tools/contracts';
 import { FeatureProjectStorage, FeatureProjectStorageWriter } from '@t3tools/plugin-api/feature-project-storage';
 import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
+import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
 import { MinimumLogLevel } from 'effect/References';
@@ -53,6 +54,11 @@ const retainedSource = sourceOf(retainedMessage);
 const changedSource = sourceOf(changedMessage);
 
 const main = { ...alpha, threadId: 'adoption-main-thread' };
+const toolAt = DateTime.makeUnsafe('2026-12-10T11:04:00.000Z');
+const commandItem = { id: 'synthetic-tool', threadId: alpha.threadId, runId: null, nodeId: null,
+  ordinal: 0, type: 'command_execution', status: 'completed', input: 'printf fixture',
+  output: 'SYNTHETIC-TOOL-OUTPUT 🧪', exitCode: 0, providerThreadId: null, providerTurnId: null,
+  nativeItemRef: null, parentItemId: null, title: null, startedAt: toolAt, completedAt: toolAt, updatedAt: toolAt };
 
 async function worktrees(root) {
   const primary = join(root, alpha.projectId);
@@ -81,7 +87,7 @@ async function worktrees(root) {
   } };
 }
 
-async function forkDatabase(t, { withWorktrees = true } = {}) {
+async function forkDatabase(t, { withWorktrees = true, withTool = false } = {}) {
   const app = resolve(process.env.T3_ROOT, 'apps/server');
   const load = name => import(pathToFileURL(join(app, 'src', name + '.ts')));
   const require = createRequire(join(app, 'package.json'));
@@ -104,6 +110,14 @@ async function forkDatabase(t, { withWorktrees = true } = {}) {
   const root = await mkdtemp(join(tmpdir(), 't3-adoption-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const { runMigrations, migrationManifest } = Migrations;
+  const toolSource = withTool ? await import(pathToFileURL(
+    resolve(app, '../../packages/provider-core/src/server/conversationEvidence.ts'),
+  )).then(({ summaryToolText }) => {
+    const text = summaryToolText(commandItem);
+    assert.ok(text);
+    return { kind: 'turn_item', threadId: alpha.threadId, itemId: commandItem.id,
+      digest: hash(text), range: { start: 0, end: 35, total: text.length } };
+  }) : null;
   const checkouts = withWorktrees ? await worktrees(root) : null;
   const sqlLayer = NodeSqlite.layer({ filename: join(root, 'statev2.sqlite') });
   const runSql = effect => Effect.runPromise(effect.pipe(
@@ -174,7 +188,11 @@ async function forkDatabase(t, { withWorktrees = true } = {}) {
         VALUES (${messageId}, ${threadId}, 'user', 0, ${at}, ${at}, ${payload}, ${text})`;
     }
     yield* seedKnowledge(yield* Knowledge.ProjectKnowledge, sql);
-    return yield* seedSummaries(sql, SummaryTree);
+    if (toolSource) yield* (yield* Projection.ProjectionStoreV2).apply({
+      id: 'synthetic-tool-updated', type: 'turn-item.updated', threadId: alpha.threadId,
+      occurredAt: toolAt, payload: commandItem,
+    });
+    return yield* seedSummaries(sql, SummaryTree, toolSource);
   }));
   return { load, run, runSql, runMigrations, migrationManifest, Knowledge, Storage, Summaries, summaries, checkouts };
 }
@@ -234,7 +252,7 @@ function* seedKnowledge(knowledge, sql) {
   assert.deepEqual(search.facts.matches.map(({ fact }) => fact.id).sort(), [factId, replacementId, reviewedId]);
 }
 
-function* seedSummaries(sql, { leafPosition, condensedPosition }) {
+function* seedSummaries(sql, { leafPosition, condensedPosition }, toolSource) {
   const encodeSummary = Schema.encodeSync(Schema.fromJsonString(ConversationSummary));
   const summary = (scope, sources, position, scrubbed) => {
     const keys = sources.map(conversationSummarySourceKey);
@@ -255,18 +273,20 @@ function* seedSummaries(sql, { leafPosition, condensedPosition }) {
     const source = sourceOf(entry);
     return summary(alpha, [source], leafPosition(entry.at, source));
   });
-  const children = [first, ...remaining].map(({ value }) => ({
+  const tool = toolSource && summary(alpha, [toolSource], leafPosition(DateTime.formatIso(toolAt), toolSource));
+  const leaves = tool ? [...remaining, tool] : remaining;
+  const children = [first, ...leaves].map(({ value }) => ({
     kind: 'summary', threadId: alpha.threadId, summaryId: value.id,
   }));
   const parent = summary(alpha, children, condensedPosition(first.position, 1));
   const betaSource = sourceOf(otherMessage);
   const other = summary(beta, [betaSource], leafPosition(otherMessage.at, betaSource));
-  for (const { value, position } of [parent, ...remaining.toReversed(), other, first]) {
+  for (const { value, position } of [parent, ...leaves.toReversed(), other, first]) {
     yield* sql`INSERT INTO conversation_summaries
       (summary_id, project_id, thread_id, position, created_at, payload_json)
       VALUES (${value.id}, ${value.projectId}, ${value.threadId}, ${position}, ${value.createdAt}, ${encodeSummary(value)})`;
   }
-  return { parent, first, changed: remaining[0] };
+  return { parent, first, tool, changed: remaining[0] };
 }
 
 const tables = [
@@ -338,11 +358,13 @@ function assertHistoricalRecords(rows) {
 }
 
 test('converts a genuine withAdoptionSnapshot export for independent clean review', async t => {
-  const { load, run, runSql, runMigrations, Storage, summaries } = await forkDatabase(t, { withWorktrees: false });
+  const { load, run, runSql, runMigrations, Storage, summaries } =
+    await forkDatabase(t, { withWorktrees: false, withTool: true });
   await runSql(runMigrations());
   const [{ withAdoptionSnapshot }, { convertForkAdoption, convertForkRetraction }, { reviewAdoption }] =
     await Promise.all([load('project/adoption/withAdoptionSnapshot'),
-      import('../../../src/adoption/fromFork.ts'), import('../../../src/adoption/store.ts')]);
+      import(pathToFileURL(join(process.env.TD_ADOPTION_CURRENT, 'src/adoption/fromFork.ts'))),
+      import(pathToFileURL(join(process.env.TD_ADOPTION_CURRENT, 'src/adoption/store.ts')))]);
   const source = { environmentId, projectId: alpha.projectId };
   const target = { ...source, environmentId: 'isolated-clean-host' };
   const commandId = 'export-snapshot-command';
@@ -364,7 +386,8 @@ test('converts a genuine withAdoptionSnapshot export for independent clean revie
   }));
   const { payload } = JSON.parse(json);
   assert.deepEqual(review, await Effect.runPromise(reviewAdoption(json)));
-  assert.deepEqual(review.counts, { facts: 4, summaries: 5 });
+  assert.deepEqual(review.counts, { facts: 4, summaries: 6 });
+  assert.deepEqual(review.fork, { counts, sourceSha256: hash(input) });
   assert.deepEqual(payload.facts.find(fact => fact.id === forgottenId),
     { id: forgottenId, revision: 2, status: 'forgotten' });
   const first = payload.summaries.find(row => row.id === summaries.first.value.id);
@@ -374,16 +397,33 @@ test('converts a genuine withAdoptionSnapshot export for independent clean revie
   assert.ok(parent && payload.summaries.indexOf(first) < payload.summaries.indexOf(parent));
   assert.equal(parent.position, summaries.parent.position);
   assert.deepEqual(parent.sources, summaries.parent.value.sources.map(({ kind, summaryId }) => ({ kind, summaryId })));
-  assert.deepEqual(loss.omittedSummaries, []);
-  assert.deepEqual(loss.omittedRows, { history: counts.history, mutationAndOtherCommands: counts.commands - 1,
+  const tool = payload.summaries.find(row => row.id === summaries.tool.value.id);
+  assert.equal(tool.position, summaries.tool.position);
+  assert.deepEqual(tool.sources, summaries.tool.value.sources.map(ref => ({ ...ref, projectId: alpha.projectId })));
+  assert.deepEqual(tool.citations, summaries.tool.value.statements.map(({ citations }) => citations));
+  assert.deepEqual(loss.omittedRows, { mutationAndOtherCommands: counts.commands - 1,
     searchReceipts: 1, deliveries: 2, views: 3 });
-  assert.deepEqual(loss.supersessionFactIds, [factId, replacementId]);
-  assert.deepEqual(loss.verdictFactIds, [replacementId]);
-  assert.doesNotMatch(json + JSON.stringify(loss), /RAW-MESSAGE|CHANGED-SOURCE|OTHER-PROJECT|DELIVERY-EXCERPT|SUMMARY-PROSE|ERASED-FACT/);
+  assert.deepEqual(payload.fork.facts.filter(row => row.supersedes || row.supersededBy)
+    .map(row => [row.factId, row.supersedes, row.supersededBy]),
+  [[factId, null, replacementId], [replacementId, factId, null]]);
+  assert.deepEqual(payload.fork.facts.filter(row => row.verdict).map(row => [row.factId, row.verdict.value]),
+    [[replacementId, 'standing']]);
+  assert.deepEqual(payload.fork.history.filter(row => row.event === 'feedback')
+    .map(row => [row.factId, row.revision, row.helpful]), [[factId, 5, true], [factId, 6, null]]);
+  assert.deepEqual(payload.fork.history.filter(row => row.factId === forgottenId)
+    .map(row => [row.revision, row.content, row.sources]), [[1, null, []], [2, null, []]]);
+  assert.doesNotMatch(json + JSON.stringify(loss), /RAW-MESSAGE|CHANGED-SOURCE|OTHER-PROJECT|DELIVERY-EXCERPT|SUMMARY-PROSE|ERASED-FACT|SYNTHETIC-TOOL-OUTPUT/);
 
   const retraction = await Effect.runPromise(convertForkRetraction({ source, target, previousRevision: 23, revision: 24 }));
-  assert.deepEqual(JSON.parse(retraction.json).payload, { type: 'retraction' });
+  assert.deepEqual(JSON.parse(retraction.json).payload, { type: 'retraction', previousRevision: 23 });
   assert.deepEqual(retraction.review, await Effect.runPromise(reviewAdoption(retraction.json)));
+  if (process.env.TD_ADOPTION_CAPTURE) {
+    await writeFile(process.env.TD_ADOPTION_CAPTURE, JSON.stringify({
+      input, source, counts, sourceSha256: hash(input), revision: 23,
+      messages: [retainedMessage, changedMessage, ...laterMessages], commandItem,
+      summaryId: summaries.parent.value.id,
+    }), { mode: 0o600, flag: 'wx' });
+  }
 });
 
 test('adopts the fork SQLite snapshot atomically and reopens it with the original project identities', async t => {
