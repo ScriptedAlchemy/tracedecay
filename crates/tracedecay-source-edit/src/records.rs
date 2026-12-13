@@ -423,9 +423,6 @@ mod tests {
         );
     }
 
-    /// Both receipt families are one implementation. The family is the only
-    /// thing that separates them, so each must keep its own on-disk location
-    /// and refuse a record written by the other's journal version.
     #[test]
     fn receipt_families_keep_separate_locations_and_version_refusals() {
         let directory = tempdir().unwrap();
@@ -456,10 +453,10 @@ mod tests {
             2,
             "each family owns exactly one directory"
         );
-        let reconciliation_path = directory
-            .path()
-            .join("reconciliation-receipts")
-            .join(original_path.file_name().unwrap());
+        let mut attempts = fs::read_dir(directory.path().join("reconciliation-receipts")).unwrap();
+        let reconciliation_path = attempts.next().unwrap().unwrap().path();
+        assert!(attempts.next().is_none());
+        assert_ne!(original_path.file_name(), reconciliation_path.file_name());
         assert_eq!(
             fs::read(&original_path).unwrap(),
             fs::read(&reconciliation_path).unwrap(),
@@ -497,9 +494,13 @@ mod tests {
                 .to_string(),
             "config error: unsupported source edit reconciliation receipt version"
         );
-        assert!(
-            durability.load_receipt(&request.idempotency_key).is_ok(),
-            "a refused reconciliation receipt leaves the original family readable"
+        assert_eq!(
+            durability
+                .load_receipt(&request.idempotency_key)
+                .unwrap()
+                .unwrap()
+                .effect,
+            record.effect
         );
     }
 
