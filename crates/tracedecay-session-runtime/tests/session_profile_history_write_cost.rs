@@ -29,11 +29,7 @@
 //! including an idle restart after the append. Neither models the incident's
 //! full mixed-provider import or durable mid-directory discovery continuation.
 
-// The shared support module reads WAL frames through Unix file APIs.
 #![cfg(unix)]
-
-#[path = "support/session_store_read_cost.rs"]
-pub mod support;
 
 #[path = "support/session_mixed_history_restart.rs"]
 mod mixed_restart;
