@@ -41,7 +41,7 @@ export function CloneIndexStatus({
   const worktrees = result?.outcome === 'envelope' ? result.envelope.payload.worktrees : [];
   return (
     <section
-      className="mx-4 mt-3 rounded-[var(--radius-standard)] border border-edge-subtle bg-surface-1 p-3"
+      className="mx-4 mt-3 rounded-[var(--radius-panel)] border border-edge-subtle bg-surface-1 p-3"
       aria-label="Clone index"
     >
       <h2 className="td-legend">Clone index</h2>
@@ -81,7 +81,7 @@ function CloneIndexCard({
   const observation = cloneIndexObservation(status);
   return (
     <article
-      className="rounded-[var(--radius-standard)] border border-edge-subtle bg-surface-2 p-2.5"
+      className="rounded-[var(--radius-panel)] border border-edge-subtle bg-surface-2 p-2.5"
       data-clone-index-state={status.state}
     >
       <div className="flex flex-wrap items-center gap-2">

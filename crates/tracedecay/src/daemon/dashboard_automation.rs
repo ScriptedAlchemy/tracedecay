@@ -17,6 +17,7 @@ use tracedecay_automation_runtime::automation::managed_skills::{
 use tracedecay_automation_runtime::automation::run_ledger::AutomationTrigger;
 use tracedecay_automation_runtime::automation::skill_writer::deploy_managed_skills_to_project;
 use tracedecay_contracts::now_micros;
+use tracedecay_contracts::retained_surfaces::AutomationRunResultV1;
 #[cfg(feature = "test-transport")]
 use tracedecay_daemon_identity::authority;
 use tracedecay_daemon_service::DaemonInvocationService;
@@ -25,10 +26,10 @@ use tracedecay_daemon_service::automation_observation::{
 };
 use tracedecay_dashboard_api::{
     DashboardAutomationAuthorityErrorV1, DashboardAutomationAuthorityV1,
-    DashboardAutomationObservationRecorderV1, DashboardAutomationRunOutcomeV1,
-    DashboardAutomationRunPortV1, DashboardAutomationRunRequestV1, DashboardAutomationWriter,
-    DashboardHttpRequestControlV1, DashboardManagedSkillCommandOutcomeV1,
-    DashboardManagedSkillCommandPortV1, DashboardManagedSkillCommandV1,
+    DashboardAutomationObservationRecorderV1, DashboardAutomationRunPortV1,
+    DashboardAutomationRunRequestV1, DashboardAutomationWriter, DashboardHttpRequestControlV1,
+    DashboardManagedSkillCommandOutcomeV1, DashboardManagedSkillCommandPortV1,
+    DashboardManagedSkillCommandV1,
 };
 use tracedecay_domain::configuration::UserProfileId;
 
@@ -362,7 +363,7 @@ async fn execute_dashboard_automation_run(
     request_control: DashboardHttpRequestControlV1,
     _run_control: &AutomationRunControl,
     invocation_service: &DaemonInvocationService,
-) -> DashboardAutomationResult<DashboardAutomationRunOutcomeV1> {
+) -> DashboardAutomationResult<AutomationRunResultV1> {
     let producer = project_run_observation_producer(invocation_service, cg.project_root())
         .await
         .ok_or_else(|| DashboardAutomationAuthorityErrorV1::Unavailable {

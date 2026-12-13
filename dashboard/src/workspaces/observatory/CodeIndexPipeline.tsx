@@ -42,7 +42,7 @@ export function CodeIndexPipeline({
   }
   return (
     <section
-      className="mx-4 mt-3 rounded-[var(--radius-standard)] border border-edge-subtle bg-surface-1 p-3"
+      className="mx-4 mt-3 rounded-[var(--radius-panel)] border border-edge-subtle bg-surface-1 p-3"
       aria-label="Code-index pipeline"
     >
       <h2 className="td-legend">Code-index pipeline</h2>
@@ -57,7 +57,7 @@ export function CodeIndexPipeline({
             worktree.restore_progress ? (
               <article
                 key={`${worktree.worktree_root}:restore`}
-                className="rounded-[var(--radius-standard)] border border-edge-subtle bg-surface-2 p-2.5"
+                className="rounded-[var(--radius-panel)] border border-edge-subtle bg-surface-2 p-2.5"
               >
                 <p className="font-medium text-text-secondary">restoring lexical artifact</p>
                 <progress
@@ -124,7 +124,7 @@ function CodeIndexReadinessList({
       {worktrees.map((worktree) => (
         <li
           key={worktree.worktree_root}
-          className="rounded-[var(--radius-standard)] border border-edge-subtle bg-surface-2 p-2.5"
+          className="rounded-[var(--radius-panel)] border border-edge-subtle bg-surface-2 p-2.5"
         >
           <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-sm">
             <dt className="text-text-muted">Lexical readiness</dt>
@@ -296,7 +296,7 @@ function CodeIndexBuildCard({
     progress.files_per_second != null && progress.lexical_units_per_second != null;
   return (
     <article
-      className="rounded-[var(--radius-standard)] border border-edge-subtle bg-surface-2 p-2.5"
+      className="rounded-[var(--radius-panel)] border border-edge-subtle bg-surface-2 p-2.5"
       data-code-index-generation={progress.generation_id}
     >
       <p className="flex flex-wrap items-baseline justify-between gap-x-2 text-body">

@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use tracedecay_automation_runtime::automation::host_io::HostIo;
 use tracedecay_automation_runtime::automation::registered_run_store::RegisteredAutomationRunStore;
+use tracedecay_contracts::RemoteOperationalStatusReaderV1;
 use tracedecay_contracts::code_index_freshness::CodeIndexFreshnessReader;
 use tracedecay_contracts::doctor::{DoctorReportV1, LanguageServerReadV1};
 use tracedecay_contracts::storage::{SchemaConvergenceFindingV1, TableGrowthDoctorEvidenceV1};
@@ -70,7 +71,6 @@ pub type DoctorReportReadFuture = Pin<
     >,
 >;
 pub type DoctorReportReader = Arc<dyn Fn() -> DoctorReportReadFuture + Send + Sync + 'static>;
-pub type RemoteOperationalStatusReader = tracedecay_contracts::RemoteOperationalStatusReaderV1;
 
 /// Runtime authorities retained by one daemon-managed dashboard state.
 ///
@@ -123,7 +123,7 @@ pub struct DashboardStateCompositionV1 {
     pub doctor_report_reader: Option<DoctorReportReader>,
     /// Daemon-owned Remote Brain operational read. Standalone dashboards leave
     /// it absent and `GET /api/remote/status` reports typed unavailable.
-    pub remote_operational_status_reader: Option<RemoteOperationalStatusReader>,
+    pub remote_operational_status_reader: Option<RemoteOperationalStatusReaderV1>,
     pub code_index_freshness_reader: Option<CodeIndexFreshnessReader>,
     pub feedback_status_reader: Option<feedback_api::FeedbackStatusReader>,
     pub code_diagnostics_broker:
@@ -302,7 +302,7 @@ pub struct DashboardState {
     pub doctor_report_reader: Option<DoctorReportReader>,
     /// Admitted Remote Brain operational read. Absent for standalone
     /// dashboards that were not opened by a daemon holding the live provider.
-    pub remote_operational_status_reader: Option<RemoteOperationalStatusReader>,
+    pub remote_operational_status_reader: Option<RemoteOperationalStatusReaderV1>,
     /// Active-project daemon application transport. Mutating dashboard routes
     /// use this catalog-bound executor instead of opening stores or applying
     /// configuration inside HTTP adapters.

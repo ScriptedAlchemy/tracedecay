@@ -252,7 +252,7 @@ function SelectionForm({
         />
         <button
           type="submit"
-          className="min-h-[var(--touch-target-min)] rounded-[var(--radius-standard)] border border-edge-strong bg-surface-2 px-3 text-2xs text-text-primary hover:bg-surface-3"
+          className="min-h-[var(--touch-target-min)] rounded-[var(--radius-panel)] border border-edge-strong bg-surface-2 px-3 text-2xs text-text-primary hover:bg-surface-3"
         >
           Compare
         </button>
@@ -324,7 +324,7 @@ function Field({
         spellCheck={false}
         autoComplete="off"
         className={cn(
-          'min-h-[var(--touch-target-min)] min-w-0 max-w-full break-all rounded-[var(--radius-standard)] border border-edge-subtle bg-surface-0 px-2 text-2xs text-text-primary placeholder:text-text-muted focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent',
+          'min-h-[var(--touch-target-min)] min-w-0 max-w-full break-all rounded-[var(--radius-panel)] border border-edge-subtle bg-surface-0 px-2 text-2xs text-text-primary placeholder:text-text-muted focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent',
           mono && 'td-value',
         )}
       />

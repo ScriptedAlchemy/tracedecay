@@ -181,7 +181,7 @@ function DoctorReportCoverageGaps({
   if (unavailable.length === 0) return null;
   return (
     <div
-      className="mx-4 mt-2 flex flex-wrap gap-2 rounded-[var(--radius-standard)] border border-edge-subtle bg-surface-2 p-2"
+      className="mx-4 mt-2 flex flex-wrap gap-2 rounded-[var(--radius-panel)] border border-edge-subtle bg-surface-2 p-2"
       aria-label="Doctor source coverage gaps"
     >
       {unavailable.map(({ family, consultation }) => {
