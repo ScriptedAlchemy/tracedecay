@@ -2332,11 +2332,12 @@ mod reconcile_tests {
             source_offset: None,
             metadata_json: None,
         };
-        let projection = ObservationProjection::for_message(&observation, session, message)
-            .unwrap()
-            .message()
-            .expect("explicit message projection")
-            .clone();
+        let projection =
+            ObservationProjection::for_outputs(&observation, Some((session, message)), Vec::new())
+                .unwrap()
+                .message()
+                .expect("explicit message projection")
+                .clone();
         let message = projection.message();
         let session = projection.session();
         assert_eq!(message.provider, "codex");
