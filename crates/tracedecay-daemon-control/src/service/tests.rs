@@ -16,8 +16,8 @@ use tempfile::TempDir;
 
 use super::runner::ServiceRunner;
 use super::{
-    DaemonServiceMemoryLimitsV1, DaemonServiceRefreshResult, DaemonServiceSpec, DaemonServiceState,
-    QuiescedDaemonLifecycle, RestoreSettlement,
+    DaemonServiceMemoryLimitsV1, DaemonServiceSpec, DaemonServiceState, QuiescedDaemonLifecycle,
+    RestoreSettlement,
 };
 use tracedecay_daemon_protocol::SOCKET_ENV;
 use tracedecay_runtime_core::config::ProfileRoot;
@@ -316,7 +316,7 @@ fn launchd_stop_refuses_a_foreign_loaded_plist_before_mutating_it() {
 fn refresh_in_quiesced_window(
     runner: ServiceRunner,
     spec: &DaemonServiceSpec,
-) -> tracedecay_domain::errors::Result<Option<DaemonServiceRefreshResult>> {
+) -> tracedecay_domain::errors::Result<Option<super::DaemonServiceRefreshResult>> {
     let mut guard = QuiescedDaemonLifecycle::acquire_with_runner_and_timeout(
         &spec.profile,
         "daemon service refresh",
@@ -2528,7 +2528,7 @@ fn refresh_installed_service_preserves_existing_socket_path() {
 
     assert_eq!(
         outcome,
-        Some(DaemonServiceRefreshResult {
+        Some(super::DaemonServiceRefreshResult {
             service_path: service_path.clone(),
             endpoint_path: custom_socket.clone(),
         })
