@@ -1265,14 +1265,18 @@ mod tests {
         .await
         .err()
         .expect("canonical runtime refuses a non-SQLite file");
-        let corruption_message = corruption.to_string().to_lowercase();
         assert!(
-            corruption.is_store_reset_required()
-                || corruption_message.contains("invalid header")
-                || corruption_message.contains("invalidheader")
-                || corruption_message.contains("not a database")
-                || corruption_message.contains("database disk image"),
+            matches!(
+                &corruption,
+                TraceDecayError::Database { operation, message }
+                    if operation == "publish test database runtime"
+                        && message.contains("existing SQLite file has no valid database header")
+            ),
             "unexpected corruption refusal: {corruption}"
+        );
+        assert_eq!(
+            std::fs::read(corrupt_path).unwrap(),
+            b"not a SQLite database"
         );
     }
 
