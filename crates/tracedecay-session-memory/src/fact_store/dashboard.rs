@@ -31,6 +31,7 @@ use super::primitives::{
 };
 use super::projection::load_project_memory_projections_controlled_tx;
 use super::scoring::{project_memory_fact_vector, project_memory_holographic_error};
+use super::status::project_memory_owner_entity_count_tx;
 
 #[derive(Clone)]
 struct EntityAggregate {
@@ -77,49 +78,6 @@ async fn dashboard_canonical_fact_count_tx(
     nonnegative_u64(
         row_i64(&row, 0, PROJECT_MEMORY_READ_OPERATION)?,
         "dashboard fact count",
-    )
-}
-
-async fn dashboard_canonical_entity_count_tx(
-    transaction: &Transaction<'_>,
-    owner: &FactOwnerV1,
-    read_control: &FactReadControl,
-) -> FactStoreResult<u64> {
-    ensure_project_memory_read_active(read_control)?;
-    let key = OwnerKey::new(owner)?;
-    let mut rows = transaction
-        .query(
-            "SELECT COUNT(DISTINCT lower(trim(CAST(entities.value AS TEXT))))
-             FROM memory_v2_current_facts AS current_facts
-             JOIN memory_v2_facts AS facts
-               ON facts.fact_id = current_facts.fact_id
-              AND facts.owner_kind = current_facts.owner_kind
-              AND facts.project_id = current_facts.project_id
-             JOIN memory_v2_assertion_payloads AS payloads
-               ON payloads.assertion_id = current_facts.active_assertion_id
-              AND payloads.fact_id = current_facts.fact_id
-              AND payloads.owner_kind = current_facts.owner_kind
-              AND payloads.project_id = current_facts.project_id
-             JOIN json_each(payloads.payload_json, '$.entities') AS entities
-             WHERE current_facts.owner_kind = ?1
-               AND current_facts.project_id = ?2
-               AND facts.owner_json = ?3
-               AND current_facts.payload_access = 'eligible'
-               AND current_facts.active_assertion_id IS NOT NULL
-               AND trim(CAST(entities.value AS TEXT)) <> ''",
-            params![key.kind, key.project_id.as_str(), key.json.as_str()],
-        )
-        .await
-        .map_err(|error| storage_error(PROJECT_MEMORY_READ_OPERATION, error))?;
-    ensure_project_memory_read_active(read_control)?;
-    let row = rows
-        .next()
-        .await
-        .map_err(|error| storage_error(PROJECT_MEMORY_READ_OPERATION, error))?
-        .ok_or_else(|| storage_message(PROJECT_MEMORY_READ_OPERATION, "entity count is missing"))?;
-    nonnegative_u64(
-        row_i64(&row, 0, PROJECT_MEMORY_READ_OPERATION)?,
-        "dashboard entity count",
     )
 }
 
@@ -406,7 +364,7 @@ pub(super) async fn dashboard_project_memory_overview_tx(
     }
     let aggregates = dashboard_entity_aggregates(&graph_facts, read_control)?;
     let entity_count =
-        dashboard_canonical_entity_count_tx(transaction, query.owner(), read_control).await?;
+        project_memory_owner_entity_count_tx(transaction, query.owner(), read_control).await?;
     let entities = dashboard_entities(
         query.owner(),
         &aggregates,

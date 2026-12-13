@@ -1,10 +1,10 @@
 //! Projection from automation/store authority receipts into the application terminal.
 
+use super::contract::{contract_error, digest};
 use crate::automation::AutomationCommittedReceipt;
 use tracedecay_contracts::retained_surfaces::{
     AutomationCommittedReceiptV1, AutomationExternalEffectReceiptV1, AutomationRunRequestV1,
     AutomationRunSummaryV1, AutomationSkipReasonV1, AutomationTaskRequestV1, AutomationTaskV1,
-    FactCommitDispositionV1, FactCommitOwnerV1, FactCommitReceiptV1,
     MemoryAutomationCurationAddDispositionV1, MemoryAutomationCurationLinkDispositionV1,
     MemoryAutomationCurationMergeV1, MemoryAutomationCurationOperationEffectV1,
     MemoryAutomationCurationReceiptV1, MemoryAutomationCurationRelationKindV1,
@@ -15,7 +15,8 @@ use tracedecay_contracts::retained_surfaces::{
     MemoryAutomationFactReceiptV1, MemoryAutomationFactRequestV1, MemoryAutomationFactStateV1,
     MemoryAutomationFactTargetV1,
 };
-use tracedecay_domain::{FactOwnerV1, FactRelationKindV1, RunId, canonical_sha256};
+use tracedecay_domain::{FactRelationKindV1, RunId};
+use tracedecay_session_memory::memory_mapping::{commit_receipt, public_owner};
 use tracedecay_store::{
     ProjectMemoryAutomaticFactApplyDispositionV1, ProjectMemoryAutomaticFactApplyResultV1,
     ProjectMemoryAutomaticFactStateV1, ProjectMemoryAutomationRunReceiptsV1,
@@ -24,8 +25,28 @@ use tracedecay_store::{
     ProjectMemoryFactCurationRemoveDispositionV1,
 };
 
-use super::contract::contract_error;
 use tracedecay_domain::errors::Result;
+
+/// The domain label of the canonical digest binding one projected curation
+/// receipt to its ordered effects.
+const CURATION_RECEIPT_DIGEST_DOMAIN: &str = "tracedecay.automation-run.curation-receipt.v1";
+
+/// Projects one store curation receipt and seals it under its canonical digest.
+///
+/// Both the live settlement path and crash recovery must produce the same
+/// public receipt for the same durable authority receipt, so they share this
+/// instead of each re-deriving the digest.
+fn sealed_curation_receipt(
+    receipt: &ProjectMemoryFactCurationReceiptV1,
+    replayed: bool,
+) -> Result<MemoryAutomationCurationReceiptV1> {
+    let receipt = project_curation_receipt(receipt, replayed)?;
+    let canonical_digest = digest(&(CURATION_RECEIPT_DIGEST_DOMAIN, &receipt))?;
+    Ok(MemoryAutomationCurationReceiptV1 {
+        receipt,
+        canonical_digest,
+    })
+}
 
 pub fn project_run_summary(
     task: AutomationTaskV1,
@@ -137,17 +158,9 @@ pub fn project_committed_receipts(
                     "memory curation receipt is not bound to its admitted outer run",
                 ));
             }
-            let public_receipt = project_curation_receipt(receipt, receipt.replayed())?;
-            let canonical_digest = canonical_sha256(&(
-                "tracedecay.automation-run.curation-receipt.v1",
-                &public_receipt,
-            ))
-            .map_err(contract_error)?;
-            let receipt = MemoryAutomationCurationReceiptV1 {
-                receipt: public_receipt,
-                canonical_digest,
-            };
-            Ok(vec![AutomationCommittedReceiptV1::Curation(receipt)])
+            Ok(vec![AutomationCommittedReceiptV1::Curation(
+                sealed_curation_receipt(receipt, receipt.replayed())?,
+            )])
         }
         AutomationCommittedReceipt::AutomaticFacts(receipts) => receipts
             .iter()
@@ -194,17 +207,8 @@ pub fn project_recovered_committed_receipts(
                     "recovered curation receipt is not bound to its admitted outer run",
                 ));
             }
-            let public_receipt = project_curation_receipt(receipt, receipt.replayed())?;
-            let canonical_digest = canonical_sha256(&(
-                "tracedecay.automation-run.curation-receipt.v1",
-                &public_receipt,
-            ))
-            .map_err(contract_error)?;
             Ok(vec![AutomationCommittedReceiptV1::Curation(
-                MemoryAutomationCurationReceiptV1 {
-                    receipt: public_receipt,
-                    canonical_digest,
-                },
+                sealed_curation_receipt(receipt, receipt.replayed())?,
             )])
         }
         (None, false) => {
@@ -288,7 +292,7 @@ fn project_curation_receipt(
                     similarity_millionths: *similarity_millionths,
                     commit: commit
                         .as_ref()
-                        .map(|commit| public_commit_receipt(commit, replayed)),
+                        .map(|commit| commit_receipt(commit, replayed)),
                 }),
                 ProjectMemoryFactCurationOperationEffectV1::Update {
                     fact,
@@ -297,7 +301,7 @@ fn project_curation_receipt(
                 } => Ok(MemoryAutomationCurationOperationEffectV1::Update {
                     fact_id: fact.fact_id().clone(),
                     trust_delta_millionths: *trust_delta_millionths,
-                    commit: public_commit_receipt(commit, replayed),
+                    commit: commit_receipt(commit, replayed),
                 }),
                 ProjectMemoryFactCurationOperationEffectV1::Merge { outcome } => {
                     Ok(MemoryAutomationCurationOperationEffectV1::Merge {
@@ -314,7 +318,7 @@ fn project_curation_receipt(
                             commit_receipts: outcome
                                 .commit_receipts()
                                 .iter()
-                                .map(|commit| public_commit_receipt(commit, replayed))
+                                .map(|commit| commit_receipt(commit, replayed))
                                 .collect(),
                         },
                     })
@@ -330,12 +334,12 @@ fn project_curation_receipt(
                     remaining_fact_count: *remaining_fact_count,
                     commit: commit
                         .as_ref()
-                        .map(|commit| public_commit_receipt(commit, replayed)),
+                        .map(|commit| commit_receipt(commit, replayed)),
                 }),
                 ProjectMemoryFactCurationOperationEffectV1::NormalizeTags { fact, commit } => {
                     Ok(MemoryAutomationCurationOperationEffectV1::NormalizeTags {
                         fact_id: fact.fact_id().clone(),
-                        commit: public_commit_receipt(commit, replayed),
+                        commit: commit_receipt(commit, replayed),
                     })
                 }
                 ProjectMemoryFactCurationOperationEffectV1::LinkFacts {
@@ -367,7 +371,7 @@ fn project_curation_receipt(
                     },
                     commit: commit
                         .as_ref()
-                        .map(|commit| public_commit_receipt(commit, replayed)),
+                        .map(|commit| commit_receipt(commit, replayed)),
                 }),
             })
             .collect::<Result<Vec<_>>>()?,
@@ -533,33 +537,6 @@ fn project_automatic_fact_receipt(
         recorded_at_micros: receipt.recorded_at(),
         canonical_digest: result.canonical_digest().map_err(contract_error)?,
     })
-}
-
-fn public_owner(owner: &FactOwnerV1) -> FactCommitOwnerV1 {
-    match owner {
-        FactOwnerV1::Profile => FactCommitOwnerV1::Profile,
-        FactOwnerV1::Project { project_id } => FactCommitOwnerV1::Project {
-            project_id: project_id.clone(),
-        },
-    }
-}
-
-fn public_commit_receipt(
-    receipt: &tracedecay_store::FactCommitReceipt,
-    replayed: bool,
-) -> FactCommitReceiptV1 {
-    FactCommitReceiptV1 {
-        disposition: if replayed {
-            FactCommitDispositionV1::IdempotentReplay
-        } else {
-            FactCommitDispositionV1::Committed
-        },
-        fact_id: receipt.fact_id().clone(),
-        owner: public_owner(receipt.owner()),
-        committed_event_ids: receipt.committed_event_ids().to_vec(),
-        last_event_id: receipt.last_event_id().clone(),
-        active_assertion_id: receipt.active_assertion_id().cloned(),
-    }
 }
 
 #[cfg(test)]
