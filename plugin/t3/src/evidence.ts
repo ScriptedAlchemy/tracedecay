@@ -16,7 +16,7 @@ import type { Actor, FileObservation, Operation, ToolObservation } from '../../.
 import { decodeFileItem, fileObservations, turnItemType, type FileItem } from './fileEvidence.ts';
 import type { ThreadSummary } from './schema.ts';
 import { fileOrder, threadKey, toolOrder } from './projection.ts';
-import { decodeToolItem, isToolItemType, toolObservation, type ToolItem } from './toolEvidence.ts';
+import { decodeToolItem, isToolItemType, isWorkspacePreparation, toolObservation, type ToolItem } from './toolEvidence.ts';
 import { threadCheckout, threadLinkedWork } from './threadWork.ts';
 
 const itemInfo = Schema.Union([Schema.Struct({
@@ -304,6 +304,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   yield* readAncestors(historyNodes(tools));
   const toolsByActor = new Map<string, ToolObservation[]>();
   for (const item of tools) {
+    if (isWorkspacePreparation(item, item.nodeId === null ? undefined : byNode.get(item.nodeId))) continue;
     const actorId = owner(item.nodeId, item);
     if (actorId === null) {
       gaps.add('Some tool observations had no known actor.');

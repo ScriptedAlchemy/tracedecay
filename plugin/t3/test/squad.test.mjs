@@ -633,15 +633,25 @@ test('a changed worker cache refreshes older summaries with optional metadata fi
   const old = {
     type: 'thread', threadId: 'lead', revision: 'before', actors: [{ id: 'old', name: 'Old', provider: 'codex',
       parentId: null, link: 'root', status: null, startedAt: null, endedAt: null }],
-    operations: [], requests: [], gaps: [],
+    operations: [], requests: [], gaps: ['Some tool observations had no known actor.'],
   };
   assert.deepEqual(Schema.decodeUnknownSync(ThreadSummary)(old), old);
   store.records.set('thread/lead', old);
-  store.records.set('checkpoint', { type: 'checkpoint', cache: 'workspace-6', cursor: 'old-cursor' });
+  store.records.set('checkpoint', { type: 'checkpoint', cache: 'workspace-7', cursor: 'old-cursor' });
   const thread = [appThread('lead', { issues: [issueLink()] })];
-  await store.run(['lead'], undefined, { records: { thread } });
+  const node = [executionNode('root', 'root_turn', null), executionNode('exact', 'tool_call', 'root')]
+    .map(row => ({ ...row, status: 'completed' }));
+  const command = { type: 'command_execution', exitCode: 0 };
+  await store.run(['lead'], undefined, { records: { thread, node, 'turn-item': [
+    fileItem('preparation', 'root', { ...command, input: 'Preparing workspace' }),
+    fileItem('agent-command', 'exact', { ...command, input: 'node -e 1' }),
+  ] } });
   assert.deepEqual(store.cursors, [undefined]);
-  assert.equal(store.records.get('thread/lead').actors[0].work[0].key, 'ENG-123');
+  const rebuilt = store.records.get('thread/lead');
+  assert.equal(rebuilt.actors[0].work[0].key, 'ENG-123');
+  assert.deepEqual(rebuilt.gaps, []);
+  assert.deepEqual(rebuilt.actors[0].tools.map(tool => tool.kind), ['command']);
+  assert.notEqual(store.records.get('checkpoint').cache, 'workspace-7');
 });
 
 test('a thread change replaces saved work and checkout metadata', async () => {
@@ -898,6 +908,31 @@ test('tool history rejects mismatched source, run, ancestry, and invalid timesta
   assert.match(summary.gaps.join(' '), /source identity/);
   assert.match(summary.gaps.join(' '), /no known actor/);
   assert.match(summary.gaps.join(' '), /timestamp|decoded/);
+});
+
+test('workspace preparation on a launched run root is host setup, not an unowned tool', async () => {
+  const preparation = { type: 'command_execution', input: 'Preparing workspace', output: 'Workspace preparation completed.', exitCode: 0 };
+  const read = (nodes, items) => Effect.runPromise(readThread(sourceFor('lead', {
+    thread: [appThread('lead')],
+    node: [executionNode('root', 'root_turn', null), executionNode('exact', 'tool_call', 'root'), ...nodes]
+      .map(row => row.status === 'rolled_back' ? row : { ...row, status: 'completed' }),
+    'turn-item': [fileItem('agent-command', 'exact', { type: 'command_execution', input: 'node -e 1', exitCode: 0 }), ...items],
+  }), 'lead'));
+  const launched = await read([], [fileItem('preparation', 'root', preparation)]);
+  assert.deepEqual(launched.gaps, []);
+  assert.deepEqual(launched.actors[0].tools.map(tool => [tool.kind, tool.status]), [['command', 'completed']]);
+
+  for (const [nodes, nodeId, details] of [
+    [[], 'root', { ...preparation, input: 'pwd' }],
+    [[executionNode('message', 'assistant_message', 'root')], 'message', preparation],
+    [[{ ...executionNode('other-root', 'root_turn', null), rootNodeId: 'other-root', runId: 'other' }], 'other-root', preparation],
+    [[{ ...executionNode('rolled-root', 'root_turn', null), rootNodeId: 'rolled-root', status: 'rolled_back' }], 'rolled-root', preparation],
+    [[], null, preparation],
+  ]) {
+    const summary = await read(nodes, [fileItem('unowned', nodeId, details)]);
+    assert.deepEqual(summary.gaps, ['Some tool observations had no known actor.'], JSON.stringify(nodeId));
+    assert.equal(summary.actors[0].tools.length, 1);
+  }
 });
 
 test('an older host keeps pending requests, file changes, and live tools when terminal history is unavailable', async () => {

@@ -3,6 +3,7 @@ import type { OrchestrationV2ExecutionNode, ThreadId } from '@t3tools/contracts'
 import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
+import { commandKind } from '../../../dashboard/src/workspaces/agents/squad/commandKind.ts';
 import type { ToolObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 
 const item = Schema.Struct({
@@ -16,6 +17,7 @@ const item = Schema.Struct({
   toolName: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 const decode = Schema.decodeUnknownResult(Schema.fromJsonString(item));
+const commandLabels = { test: 'Running tests', file_search: 'Searching files', command: 'Running a command' };
 
 // Keep the classification. Never store the input, query text or command output.
 export function activity({ type, input, toolName }: Pick<typeof item.Type, 'type' | 'input' | 'toolName'>):
@@ -24,20 +26,8 @@ export function activity({ type, input, toolName }: Pick<typeof item.Type, 'type
   if (type === 'file_search') return { kind: type, label: 'Searching files' };
   if (type === 'file_change') return { kind: type, label: 'Editing files' };
   if (type === 'command_execution' && typeof input === 'string') {
-    const raw = input.trim();
-    let command = raw.replace(/^(?:\/bin\/)?(?:bash|zsh|sh)\s+-lc\s+/, '');
-    const quote = command[0];
-    if (command !== raw && (quote === '"' || quote === "'") && command.endsWith(quote))
-      command = command.slice(1, -1).trim();
-    if (
-      /^(?:(?:npm|pnpm|yarn|bun|vp|cargo|go|bazel|deno) (?:run )?test|(?:npx |pnpm exec )?(?:vitest|jest|pytest)|node --test|python3? -m pytest)(?:\s|$)/.test(
-        command,
-      )
-    )
-      return { kind: 'test', label: 'Running tests' };
-    if (/^(?:rg|grep|find|git grep|fd)\s/.test(command))
-      return { kind: 'file_search', label: 'Searching files' };
-    return { kind: 'command', label: 'Running a command' };
+    const kind = commandKind(input);
+    return { kind, label: commandLabels[kind] };
   }
   if (type === 'dynamic_tool') {
     const name = toolName?.replace(/^(?:mcp__t3[-_]code__|t3[-_]code\.)/, '') ?? '';

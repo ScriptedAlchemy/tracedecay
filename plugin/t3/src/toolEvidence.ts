@@ -23,6 +23,19 @@ export const isToolItemType = (type: string | undefined) =>
 export const decodeToolItem = Schema.decodeUnknownResult(Schema.fromJsonString(terminalToolItem));
 export type ToolItem = typeof terminalToolItem.Type;
 
+type RunNode = {
+  readonly id: string; readonly kind: string; readonly threadId: string; readonly runId: string | null;
+  readonly rootNodeId: string; readonly parentNodeId: string | null; readonly status: string;
+};
+
+// T3 records a launched run's workspace setup as this command on the run's root turn.
+// The host ran it before the provider started, so no agent owns it.
+export const isWorkspacePreparation = (item: ToolItem, node: RunNode | undefined) =>
+  item.type === 'command_execution' && item.input === 'Preparing workspace' && node !== undefined &&
+  node.id === item.nodeId && node.kind === 'root_turn' && node.rootNodeId === node.id &&
+  node.parentNodeId === null && node.threadId === item.threadId && node.runId === item.runId &&
+  node.status !== 'rolled_back';
+
 export function toolObservation(
   item: ToolItem,
   scope: FeatureEvidenceWorkspace['scope'],
