@@ -34,7 +34,7 @@ pub enum TokenizerError {
 }
 
 /// Returns the process-wide tokenizer or its initialization failure.
-pub fn o200k_base() -> Result<&'static CoreBPE, &'static TokenizerError> {
+fn o200k_base() -> Result<&'static CoreBPE, &'static TokenizerError> {
     static TOKENIZER: OnceLock<Result<CoreBPE, TokenizerError>> = OnceLock::new();
     TOKENIZER
         .get_or_init(|| load_compressed(include_bytes!("../assets/o200k_base.tiktoken.gz")))

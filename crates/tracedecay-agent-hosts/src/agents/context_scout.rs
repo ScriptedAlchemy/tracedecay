@@ -29,7 +29,7 @@ use tracedecay_domain::{ActorId, ManifestDigest, RetrievalAnchorId, UtcMicros};
 use tracedecay_hooks::{HookEventEnvelopeV2, HookScopedFeedbackV1};
 use tracedecay_runtime_core::cancellation::{CancellationToken, MonotonicDeadline};
 #[cfg(feature = "token-counting")]
-use tracedecay_tokenizer::o200k_base;
+use tracedecay_tokenizer::count_ordinary_tokens;
 
 pub mod address_registry;
 pub mod intent_pass;
@@ -852,10 +852,10 @@ fn safe_suggestion_text(value: &str) -> bool {
 #[cfg(feature = "token-counting")]
 pub(super) fn serialized_token_count(value: &impl Serialize) -> Option<usize> {
     let json = serde_json::to_string(value).ok()?;
-    let bpe = o200k_base()
+    count_ordinary_tokens(&json)
         .inspect_err(|error| tracing::error!(%error, "tokenizer initialization failed"))
-        .ok()?;
-    Some(bpe.encode_ordinary(&json).len())
+        .ok()
+        .and_then(|count| usize::try_from(count).ok())
 }
 
 #[cfg(not(feature = "token-counting"))]
@@ -876,7 +876,7 @@ pub(super) fn serialized_token_count(_value: &impl Serialize) -> Option<usize> {
 pub(super) fn warm_token_counter() {
     #[cfg(feature = "token-counting")]
     {
-        if let Err(error) = o200k_base() {
+        if let Err(error) = count_ordinary_tokens("") {
             tracing::error!(%error, "tokenizer initialization failed");
         }
     }
@@ -1690,6 +1690,17 @@ mod tests {
     use std::time::Duration;
     use tempfile::TempDir;
     use tracedecay_contracts::context_scout::ContextScoutCandidateEvidenceV1;
+
+    #[cfg(feature = "token-counting")]
+    #[test]
+    fn scout_counts_ordinary_tokens_in_serialized_json() {
+        let value = serde_json::json!({"text": "雪\n<|endoftext|>"});
+        let expected = count_ordinary_tokens(r#"{"text":"雪\n<|endoftext|>"}"#).unwrap();
+        assert_eq!(
+            serialized_token_count(&value),
+            Some(usize::try_from(expected).unwrap())
+        );
+    }
 
     fn address() -> ContextScoutAddressV1 {
         ContextScoutAddressV1 {
