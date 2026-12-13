@@ -200,6 +200,34 @@ test('literal queries can find late paths and status preserves the focused gener
   assert.equal((await run({ operation: 'status' })).index.generation, focused.index.generation + 1);
 });
 
+test('name-only queries extract a late declaration when earlier mentions fill the sample', async t => {
+  const { root, run } = await fixture(t);
+  await Promise.all(Array.from({ length: 64 }, (_, i) =>
+    writeFile(join(root, 'a' + i + '.test.ts'), 'export const mention = "greet";\n')));
+  await writeFile(join(root, 'a-caller.ts'),
+    '// function greet() {}\nimport { greet } from "./src/defs";\nexport function directCaller() { greet(); }\n');
+
+  const search = await run({ operation: 'search', text: 'GREET' });
+  assert.deepEqual(search.matches.map(match => match.symbol.path), [symbol.filePath]);
+  assert.deepEqual(names(await run({ operation: 'symbols', name: 'greet' })), ['greet']);
+  const query = { operation: 'callers', symbol: { name: 'greet' } };
+  const calls = await run(query);
+  assert.equal(calls.selection.state, 'matched');
+  const [declaration] = calls.selection.candidates;
+  assert.equal(declaration.path, symbol.filePath);
+  const caller = calls.nodes.find(node => node.name === 'directCaller' && node.path === 'a-caller.ts');
+  assert.ok(calls.edges.some(edge => edge.source === caller?.id && edge.target === declaration.id &&
+    edge.kind === 'calls' && edge.evidenceGrade === 'static-candidate'));
+  assert.equal(calls.coverage.state, 'partial');
+  assert.ok(calls.coverage.filesSkipped > 0);
+
+  await writeFile(join(root, symbol.filePath), 'export function renamed() {}\n');
+  const freshness = await run({ operation: 'freshness' });
+  assert.equal(freshness.index.state, 'stale');
+  assert.ok(freshness.index.changedPaths.includes(symbol.filePath));
+  assert.equal((await run(query)).selection.state, 'not-found');
+});
+
 test('path-qualified queries and the impact inspector retain distant callers beyond a crowded directory', async t => {
   const { root, run, reader } = await fixture(t);
   await Promise.all(Array.from({ length: 80 }, (_, i) =>

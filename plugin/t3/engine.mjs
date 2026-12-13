@@ -19,6 +19,7 @@ const interactiveFiles = 64;
 const extensions = new Set('rs ts tsx js jsx cjs mjs cts mts py go java kt c cpp h hpp rb cs swift scala php sh vue svelte'.split(' '));
 const source = name => extensions.has(extname(name).slice(1).toLowerCase());
 const sourcePatterns = [...extensions].map(ext => ':(icase)*.' + ext);
+const declarationPrefixes = 'class|def|enum|fn|func|function|function*|interface|mod|struct|trait|export const|export let|export type|export var'.split('|');
 
 function logicalPath(path) {
   return typeof path === 'string' && Buffer.byteLength(path) <= 360 && !/[\\:\x00-\x1f]/.test(path)
@@ -68,19 +69,32 @@ async function readSource(root, path) {
 }
 
 // Matching filenames only steer extraction. Git never supplies symbol evidence.
-// Send literals over stdin and disable external conversions. A timeout must
+// Keep patterns literal and disable external conversions. A timeout must
 // not silently change an unchanged query to a different sample.
-async function matchingPaths(root, signal, terms) {
+async function matchingPaths(root, signal, terms, identifiers, ignoreCase = true) {
   if (!terms?.length) return new Set();
   try {
+    const patterns = identifiers
+      ? ['-w', '(', ...identifiers.flatMap(name => ['-e', name]), ')', '--and', '(', '-f', '-', ')']
+      : ['-f', '-'];
     const names = await git(root, ['grep', '--no-textconv', '--untracked', '--exclude-standard',
-      '--threads=4', '-I', '-i', '-F', '-l', '-z', '-f', '-', '--', ...sourcePatterns], signal, terms);
+      '--threads=4', '-I', '-F', ...(ignoreCase ? ['-i'] : []), '-l', '-z', ...patterns, '--', ...sourcePatterns], signal, terms);
     return new Set(names.split('\0').filter(Boolean));
   } catch (error) {
     signal.throwIfAborted();
-    if (error.code === 1) return new Set(); // No literal matches.
+    if (error.code === 1) return new Set(); // No matches.
     throw error;
   }
+}
+
+async function captureHints(root, signal, terms) {
+  const mentions = await matchingPaths(root, signal, terms?.literals);
+  const identifiers = terms?.identifiers;
+  if (mentions.size < interactiveFiles || !identifiers?.length) return { mentions };
+  const patterns = identifiers.flatMap(name => declarationPrefixes.flatMap(prefix =>
+    [prefix + ' ' + name, prefix + '\t' + name]));
+  const declarations = await matchingPaths(root, signal, patterns, identifiers, terms.ignoreCase);
+  return { mentions, declarations };
 }
 
 async function headOf(root, signal) {
@@ -112,7 +126,7 @@ async function capture(root, path, signal, other, compare = false, terms, knownH
   const paths = new Set([...listed].filter(name => logicalPath(name) && source(name)));
   if (!compare && ((path && !paths.has(path)) || (other && !paths.has(other)))) return null;
   const head = await headOf(root, signal);
-  const hints = knownHints ?? (paths.size > interactiveFiles ? await matchingPaths(root, signal, terms) : new Set());
+  const hints = knownHints ?? (paths.size > interactiveFiles ? await captureHints(root, signal, terms) : {});
   const directory = path ? dirname(path).split('/') : [];
   const language = path && extname(path);
   const rank = name => {
@@ -128,7 +142,8 @@ async function capture(root, path, signal, other, compare = false, terms, knownH
   // Nearby matches for a common basename (e.g. ./history) would otherwise
   // lose every slot to alphabetically earlier but unrelated packages.
   const candidates = [...paths].map(name => ({
-    name, priority: name === path || name === other ? 0 : hints.has(name) ? 1 : 2, rank: rank(name),
+    name, priority: name === path || name === other ? 0 : hints.declarations?.has(name) ? 1 : hints.mentions?.has(name) ? 2 : 3,
+    rank: rank(name),
   })).sort((a, b) => a.priority - b.priority || a.rank - b.rank || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   const files = [];
   let size = 0, failed = 0;
@@ -550,11 +565,17 @@ export function createReader(project, addon) {
     // For path-only impact, prioritize files mentioning the module in an import.
     const module = path && posix.basename(path, posix.extname(path));
     const imported = module && module !== 'index' ? '/' + module : undefined;
-    const terms = inspect ? retained?.terms : [
-      code?.text, code?.name, code?.symbol?.name, code?.from?.name, code?.to?.name,
-      code ? (code.operation === 'affected' || code.direction === 'imported-by') && imported :
-        input.symbol ?? imported,
-    ].filter(value => typeof value === 'string' && value.trim() && !/[\0\n\r]/.test(value));
+    const terms = inspect ? retained?.terms : {
+      literals: [
+        code?.text, code?.name, code?.symbol?.name, code?.from?.name, code?.to?.name,
+        code ? (code.operation === 'affected' || code.direction === 'imported-by') && imported :
+          input.symbol ?? imported,
+      ].filter(value => typeof value === 'string' && value.trim() && !/[\0\n\r]/.test(value)),
+      identifiers: [code?.text, !code?.filePath && code?.name,
+        ...[code?.symbol, code?.from, code?.to].map(selector => !selector?.filePath && selector?.name)]
+        .filter(name => name && /^[A-Za-z_$][\w$]*$/.test(name)),
+      ignoreCase: code?.operation === 'search',
+    };
     const snapshot = await capture(checkout.root, path, signal, other, compare, terms, compare ? retained?.hints : undefined);
     signal.throwIfAborted();
     if (compare) return await stillBound() ? projectReport(checkoutPath, code.operation, languages, snapshot, retained) : unavailable;
