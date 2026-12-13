@@ -10,6 +10,14 @@ use serde_json::{Value, json};
 
 use crate::common::http_agent;
 use crate::support::{extract_text, handle_real_server_tool_call, production_composition_fixture};
+use tracedecay_application::operation_stream::OperationKind;
+use tracedecay_contracts::{
+    CancellationContext, CancellationObservation, CancellationStage, CapabilityGrantId,
+    CapabilityGrantSnapshot, Deadline, DisclosureClass, OperationBudgetUsage, OperationReceipt,
+    OperationTermination, RequestContext, RequestId, now_micros,
+};
+use tracedecay_domain::{ActorId, ManifestDigest, ProjectId, UtcMicros};
+use tracedecay_tool_catalog::{CapabilityId, UseCaseId};
 
 /// The dashboard manager is process-global (one dashboard per MCP server
 /// process), so these tests must not run concurrently: serialize them.
@@ -183,6 +191,128 @@ async fn tracedecay_dashboard_tool_starts_and_returns_url_and_serves_capabilitie
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     panic!("dashboard at {origin} did not serve /api/capabilities in time");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tracedecay_dashboard_mount_uses_daemon_operation_authority() {
+    let _guard = TEST_LOCK.lock().await;
+    let fixture = production_composition_fixture().await;
+    let server = fixture
+        .harness
+        .server(&fixture.project_root)
+        .expect("production project server");
+    let project_id = ProjectId::new(
+        fixture
+            .harness
+            .project_id(&fixture.project_root)
+            .await
+            .expect("registered project identity"),
+    )
+    .expect("valid project id");
+    let scope = tracedecay_code_index_runtime::resolved_scope_for_project(
+        &fixture.project_root,
+        &project_id,
+    )
+    .expect("exact project scope");
+    let observed_at = now_micros();
+    let deadline =
+        Deadline::new(UtcMicros(observed_at.0.saturating_add(60_000_000))).expect("deadline");
+    let grant = CapabilityGrantSnapshot::new(
+        CapabilityGrantId::new("grant.dashboard-operation-mount").expect("grant id"),
+        1,
+        ManifestDigest::new(format!("sha256:{}", "a".repeat(64))).expect("digest"),
+        ActorId::new("actor.dashboard-operation-mount").expect("actor"),
+        observed_at,
+        deadline.expires_at,
+        scope.clone(),
+        std::collections::BTreeSet::from([
+            CapabilityId::new("capability.dashboard-operation").expect("capability")
+        ]),
+        std::collections::BTreeSet::from([
+            UseCaseId::new("use-case.dashboard-operation").expect("use case")
+        ]),
+        DisclosureClass::Metadata,
+    )
+    .expect("grant");
+    let request_id = RequestId::new("request.dashboard-operation-mount").expect("request id");
+    let context = RequestContext::new(
+        ActorId::new("actor.dashboard-operation-client").expect("client actor"),
+        scope,
+        grant,
+        request_id.clone(),
+        deadline,
+        CancellationContext::active("cancel.dashboard-operation-mount").expect("cancellation"),
+    )
+    .expect("operation context");
+    let authority = fixture
+        .harness
+        .operation_events()
+        .expect("daemon authority");
+    let emitter = authority
+        .begin(&context, OperationKind::GitPreview, observed_at)
+        .await
+        .expect("retained operation begins");
+
+    let response = handle_real_server_tool_call(
+        &server,
+        "tracedecay_dashboard",
+        json!({ "host": "127.0.0.1", "port": 0, "format": "json" }),
+    )
+    .await;
+    let content_text = response
+        .get("content")
+        .and_then(|content| content.as_array())
+        .and_then(|content| content.first())
+        .and_then(|item| item.get("text"))
+        .and_then(|text| text.as_str())
+        .expect("dashboard start text");
+    let payload: Value = serde_json::from_str(content_text).expect("dashboard payload");
+    let launch_url = payload["url"].as_str().expect("launch url").to_owned();
+    let base_url = crate::common::dashboard_api_base_url(&launch_url);
+    let operation_path = format!("{base_url}/api/application/operations/{request_id}");
+
+    let agent = http_agent();
+    let mut cancel = agent
+        .post(&format!("{operation_path}/cancel"))
+        .send_empty()
+        .expect("authenticated cancel response");
+    assert_eq!(cancel.status().as_u16(), 202);
+    let cancel_body = cancel.body_mut().read_to_string().expect("cancel body");
+    assert!(
+        cancel_body.contains("\"status\":\"requested\""),
+        "{cancel_body}"
+    );
+    assert!(emitter.is_cancelled());
+
+    let terminal = OperationReceipt {
+        started_at: UtcMicros(observed_at.0.saturating_sub(1)),
+        ended_at: observed_at,
+        effective_deadline: context.deadline().clone(),
+        cancellation: Some(CancellationObservation {
+            stage: CancellationStage::DuringRead,
+            observed_at,
+        }),
+        budget: OperationBudgetUsage::default(),
+        termination: OperationTermination::Cancelled,
+    };
+    terminal.validate().expect("cancelled receipt");
+    emitter.terminal(terminal).await.expect("terminal event");
+
+    let events = agent
+        .get(&format!("{operation_path}/events?next_sequence=0"))
+        .call()
+        .expect("SSE response");
+    assert_eq!(events.status().as_u16(), 200);
+    assert_eq!(events.headers()["content-type"], "text/event-stream");
+    let body = events.into_body().read_to_string().expect("SSE body");
+    assert!(body.contains("event: open"), "{body}");
+    assert!(body.contains("event: cancelled"), "{body}");
+    assert!(body.contains("request.dashboard-operation-mount"), "{body}");
+
+    let _stop =
+        handle_real_server_tool_call(&server, "tracedecay_dashboard", json!({ "action": "stop" }))
+            .await;
+    fixture.harness.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

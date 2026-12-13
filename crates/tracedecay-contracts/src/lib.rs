@@ -200,8 +200,7 @@ pub use hook_orchestration::HookOrchestrationAdmissionV1;
 pub use invocation::{
     ApplicationInvocation, ApplicationInvocationBinding, ApplicationInvocationContext,
     ApplicationInvocationExecutor, ApplicationInvocationFuture, ApplicationRequest,
-    ApplicationResponse, ApplicationStream, ApplicationStreamResponse, InvocationCancellation,
-    InvocationError, InvocationTarget,
+    ApplicationResponse, InvocationError, InvocationTarget,
 };
 pub use lsp_context_catalog::{lsp_context_catalog_contribution, lsp_context_handler_descriptors};
 pub use mcp_catalog::mcp_executable_binding_registry;
