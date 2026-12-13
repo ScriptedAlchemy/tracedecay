@@ -4,8 +4,8 @@ use super::context_projection::{
     finding_item, finding_matches_document, test_run_projection,
 };
 use super::feedback_source::{feedback_content_is_current, ordered_context_changes};
-use super::managed_test_runs::bind_test_run_document_content;
-use std::collections::{BTreeMap, BTreeSet};
+use super::managed_test_runs::validate_test_run_document_content;
+use std::collections::BTreeSet;
 
 use super::{LspFeedbackProjectionScope, ProjectionChangeQueue};
 use crate::managed_test_runs::ManagedTestRunSnapshot;
@@ -378,42 +378,10 @@ fn feedback_projection_requires_exact_saved_generation_and_file_identity() {
 }
 
 #[test]
-fn root_latest_test_run_is_not_relabelled_as_current_code_scope() {
-    let scope = projection_scope();
-    let snapshot = ManagedTestRunSnapshot {
-        operation_id: "request.test-run.unbound".to_owned(),
-        head_commit_id: None,
-        code_generation_id: None,
-        document_content_digests: BTreeMap::new(),
-        deadline: Deadline::new(UtcMicros(i64::MAX)).expect("deadline"),
-        results: Vec::new(),
-        completed: 0,
-        total: Some(0),
-        termination: Some(OperationTermination::Completed),
-    };
-
-    assert_eq!(
-        test_run_projection(
-            AdmittedRoot::new("file:///root"),
-            None,
-            None,
-            scope,
-            snapshot
-        ),
-        ContextProjectionOutcome::Deferred {
-            reason: "managed-test-run-head-unbound".to_owned(),
-        }
-    );
-}
-
-#[test]
 fn current_complete_test_run_projects_ready_results() {
     let scope = projection_scope();
     let snapshot = ManagedTestRunSnapshot {
         operation_id: "request.test-run.current".to_owned(),
-        head_commit_id: Some(scope.head_commit_id.clone()),
-        code_generation_id: Some(scope.code_generation_id.clone()),
-        document_content_digests: BTreeMap::new(),
         deadline: Deadline::new(UtcMicros(i64::MAX)).expect("deadline"),
         results: vec![TestResultProjectionV1 {
             test: "suite::passes".to_owned(),
@@ -424,13 +392,9 @@ fn current_complete_test_run_projects_ready_results() {
         termination: Some(OperationTermination::Completed),
     };
 
-    let ContextProjectionOutcome::Ready(envelope) = test_run_projection(
-        AdmittedRoot::new("file:///root"),
-        None,
-        None,
-        scope,
-        snapshot,
-    ) else {
+    let ContextProjectionOutcome::Ready(envelope) =
+        test_run_projection(&AdmittedRoot::new("file:///root"), None, &scope, snapshot)
+    else {
         panic!("current complete run must be ready");
     };
     assert_eq!(envelope.coverage, ContextCoverage::Complete);
@@ -440,31 +404,11 @@ fn current_complete_test_run_projects_ready_results() {
 }
 
 #[test]
-fn preexisting_dirty_overlay_cannot_relabel_saved_test_results() {
-    let saved_digest =
-        ContentDigest::new(format!("sha256:{}", "d".repeat(64))).expect("saved digest");
-    let overlay_digest =
-        ContentDigest::new(format!("sha256:{}", "e".repeat(64))).expect("overlay digest");
-    let mut scope = LspFeedbackProjectionScope {
-        document_content_digest: Some(saved_digest),
-        ..projection_scope()
-    };
-
-    assert_eq!(
-        bind_test_run_document_content(&mut scope, Some(overlay_digest)),
-        Err("managed-test-run-document-content-stale")
-    );
-}
-
-#[test]
 fn current_test_run_projection_reports_the_canonical_page_boundary() {
     let scope = projection_scope();
     let operation_id = "request.test-run.bounded".to_owned();
     let snapshot = ManagedTestRunSnapshot {
         operation_id: operation_id.clone(),
-        head_commit_id: Some(scope.head_commit_id.clone()),
-        code_generation_id: Some(scope.code_generation_id.clone()),
-        document_content_digests: BTreeMap::new(),
         deadline: Deadline::new(UtcMicros(i64::MAX)).expect("deadline"),
         results: (0..=MAX_CONTEXT_PROJECTION_ITEMS)
             .map(|index| TestResultProjectionV1 {
@@ -477,13 +421,9 @@ fn current_test_run_projection_reports_the_canonical_page_boundary() {
         termination: Some(OperationTermination::Completed),
     };
 
-    let ContextProjectionOutcome::Ready(envelope) = test_run_projection(
-        AdmittedRoot::new("file:///root"),
-        None,
-        None,
-        scope,
-        snapshot,
-    ) else {
+    let ContextProjectionOutcome::Ready(envelope) =
+        test_run_projection(&AdmittedRoot::new("file:///root"), None, &scope, snapshot)
+    else {
         panic!("bounded current run must be ready");
     };
     assert_eq!(envelope.coverage, ContextCoverage::Partial);
@@ -501,91 +441,22 @@ fn overlay_digest_drift_invalidates_saved_test_result_currentness() {
         ContentDigest::new(format!("sha256:{}", "d".repeat(64))).expect("saved digest");
     let drifted_digest =
         ContentDigest::new(format!("sha256:{}", "e".repeat(64))).expect("drifted digest");
-    let mut scope = LspFeedbackProjectionScope {
+    let scope = LspFeedbackProjectionScope {
         document_content_digest: Some(saved_digest.clone()),
         ..projection_scope()
     };
 
     assert_eq!(
-        bind_test_run_document_content(&mut scope, Some(saved_digest.clone())),
+        validate_test_run_document_content(&scope, Some(&saved_digest)),
         Ok(())
     );
     assert_eq!(
-        bind_test_run_document_content(&mut scope, Some(drifted_digest)),
+        validate_test_run_document_content(&scope, Some(&drifted_digest)),
         Err("managed-test-run-document-content-stale")
     );
-    assert_eq!(scope.document_content_digest, Some(saved_digest));
-}
-
-#[test]
-fn saved_document_drift_rejects_stale_test_run_results() {
-    let document_uri = "file:///root/src/lib.rs";
-    let current_digest =
-        ContentDigest::new(format!("sha256:{}", "d".repeat(64))).expect("current digest");
-    let stale_digest =
-        ContentDigest::new(format!("sha256:{}", "e".repeat(64))).expect("stale digest");
-    let scope = LspFeedbackProjectionScope {
-        document_content_digest: Some(current_digest),
-        ..projection_scope()
-    };
-    let snapshot = ManagedTestRunSnapshot {
-        operation_id: "request.test-run.saved-drift".to_owned(),
-        head_commit_id: Some(scope.head_commit_id.clone()),
-        code_generation_id: Some(scope.code_generation_id.clone()),
-        document_content_digests: BTreeMap::from([(document_uri.to_owned(), stale_digest)]),
-        deadline: Deadline::new(UtcMicros(i64::MAX)).expect("deadline"),
-        results: Vec::new(),
-        completed: 0,
-        total: Some(0),
-        termination: Some(OperationTermination::Completed),
-    };
-
     assert_eq!(
-        test_run_projection(
-            AdmittedRoot::new("file:///root"),
-            Some(document_uri.to_owned()),
-            Some(document_uri),
-            scope,
-            snapshot,
-        ),
-        ContextProjectionOutcome::Deferred {
-            reason: "managed-test-run-document-content-stale".to_owned(),
-        }
-    );
-}
-
-#[test]
-fn overlay_projection_requires_test_run_document_identity() {
-    let document_uri = "file:///root/src/lib.rs";
-    let scope = LspFeedbackProjectionScope {
-        document_content_digest: Some(
-            ContentDigest::new(format!("sha256:{}", "d".repeat(64))).expect("document digest"),
-        ),
-        ..projection_scope()
-    };
-    let snapshot = ManagedTestRunSnapshot {
-        operation_id: "request.test-run.overlay-unbound".to_owned(),
-        head_commit_id: Some(scope.head_commit_id.clone()),
-        code_generation_id: Some(scope.code_generation_id.clone()),
-        document_content_digests: BTreeMap::new(),
-        deadline: Deadline::new(UtcMicros(i64::MAX)).expect("deadline"),
-        results: Vec::new(),
-        completed: 0,
-        total: Some(0),
-        termination: Some(OperationTermination::Completed),
-    };
-
-    assert_eq!(
-        test_run_projection(
-            AdmittedRoot::new("file:///root"),
-            Some(document_uri.to_owned()),
-            Some(document_uri),
-            scope,
-            snapshot,
-        ),
-        ContextProjectionOutcome::Deferred {
-            reason: "managed-test-run-document-content-unbound".to_owned(),
-        }
+        validate_test_run_document_content(&projection_scope(), Some(&saved_digest)),
+        Err("managed-test-run-document-content-unbound")
     );
 }
 
@@ -594,9 +465,6 @@ fn expired_unfinished_test_run_projects_timed_out_unavailable() {
     let scope = projection_scope();
     let snapshot = ManagedTestRunSnapshot {
         operation_id: "request.test-run.expired".to_owned(),
-        head_commit_id: Some(scope.head_commit_id.clone()),
-        code_generation_id: Some(scope.code_generation_id.clone()),
-        document_content_digests: BTreeMap::new(),
         deadline: Deadline::new(UtcMicros(1)).expect("deadline"),
         results: Vec::new(),
         completed: 0,
@@ -604,13 +472,9 @@ fn expired_unfinished_test_run_projects_timed_out_unavailable() {
         termination: None,
     };
 
-    let ContextProjectionOutcome::Ready(envelope) = test_run_projection(
-        AdmittedRoot::new("file:///root"),
-        None,
-        None,
-        scope,
-        snapshot,
-    ) else {
+    let ContextProjectionOutcome::Ready(envelope) =
+        test_run_projection(&AdmittedRoot::new("file:///root"), None, &scope, snapshot)
+    else {
         panic!("expired run must produce a terminal projection");
     };
     assert_eq!(envelope.coverage, ContextCoverage::Unavailable);
@@ -620,45 +484,46 @@ fn expired_unfinished_test_run_projects_timed_out_unavailable() {
 
 #[test]
 fn noncomplete_test_terminations_use_protocol_valid_state_pairs() {
-    for (termination, coverage, producer_state) in [
+    for (termination, coverage, producer_state, returned_results) in [
         (
             OperationTermination::Partial,
             ContextCoverage::Partial,
             ContextProducerState::Partial,
+            1,
         ),
         (
             OperationTermination::Cancelled,
             ContextCoverage::Unavailable,
             ContextProducerState::Cancelled,
+            0,
         ),
         (
             OperationTermination::EffectUnknown,
             ContextCoverage::Unavailable,
             ContextProducerState::Unavailable,
+            0,
         ),
     ] {
         let scope = projection_scope();
         let snapshot = ManagedTestRunSnapshot {
             operation_id: format!("request.test-run.{termination:?}"),
-            head_commit_id: Some(scope.head_commit_id.clone()),
-            code_generation_id: Some(scope.code_generation_id.clone()),
-            document_content_digests: BTreeMap::new(),
             deadline: Deadline::new(UtcMicros(i64::MAX)).expect("deadline"),
-            results: Vec::new(),
-            completed: 0,
-            total: Some(1),
+            results: vec![TestResultProjectionV1 {
+                test: "suite::passes_before_termination".to_owned(),
+                passed: true,
+            }],
+            completed: 1,
+            total: Some(2),
             termination: Some(termination),
         };
-        let ContextProjectionOutcome::Ready(envelope) = test_run_projection(
-            AdmittedRoot::new("file:///root"),
-            None,
-            None,
-            scope,
-            snapshot,
-        ) else {
+        let ContextProjectionOutcome::Ready(envelope) =
+            test_run_projection(&AdmittedRoot::new("file:///root"), None, &scope, snapshot)
+        else {
             panic!("{termination:?} run must be ready");
         };
         assert_eq!(envelope.coverage, coverage);
         assert_eq!(envelope.producer_state, producer_state);
+        assert_eq!(envelope.items.len(), returned_results);
+        assert_eq!(envelope.omitted_count + returned_results, 1);
     }
 }

@@ -577,18 +577,30 @@ fn saturated_reconnect_resync_stays_fail_closed_after_control_enqueue_failure() 
         session.detach().unwrap();
         session.reconnect().unwrap();
     }
-    session.drain_outbound();
+    let queued = session.drain_outbound();
+    let last_unregister: Value = serde_json::from_slice(queued.last().unwrap()).unwrap();
+    assert_eq!(last_unregister["method"], "client/unregisterCapability");
     session.handle_payload(
         br#"{"jsonrpc":"2.0","id":9,"method":"workspace/diagnostic","params":{"previousResultIds":[]}}"#,
         3,
     );
-    let unavailable: Value = session
+    let frames = session
         .drain_outbound()
         .into_iter()
-        .filter_map(|frame| serde_json::from_slice::<Value>(&frame).ok())
-        .find(|frame| frame["id"] == 9)
-        .unwrap();
-    assert_eq!(unavailable["error"]["code"], -32601);
+        .map(|frame| serde_json::from_slice::<Value>(&frame).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(frames.len(), 3);
+    assert_eq!(frames[0]["method"], "$/cancelRequest");
+    assert_eq!(frames[0]["params"]["id"], last_unregister["id"]);
+    assert_eq!(frames[1]["method"], "client/unregisterCapability");
+    assert_eq!(frames[2]["id"], 9);
+    assert_eq!(frames[2]["error"]["code"], -32601);
+
+    acknowledge_dynamic_request(&mut session, &dynamic_request_id(&frames[1]), 4);
+    let restarted = session.drain_outbound();
+    assert_eq!(restarted.len(), 1);
+    let register: Value = serde_json::from_slice(&restarted[0]).unwrap();
+    assert_eq!(register["method"], "client/registerCapability");
 }
 
 #[derive(Clone)]
@@ -698,8 +710,8 @@ fn partial_workspace_retry_replaces_roots_from_the_changed_generation() {
     };
     let mut session = initialize_workspace(
         vec![
-            AdmittedRoot::authorized("file:///left", digest('a')),
-            AdmittedRoot::authorized("file:///right", digest('b')),
+            AdmittedRoot::authorized("file:///left", digest('b')),
+            AdmittedRoot::authorized("file:///right", digest('a')),
         ],
         diagnostics,
     );
@@ -723,8 +735,8 @@ fn partial_workspace_retry_replaces_roots_from_the_changed_generation() {
         .iter()
         .flat_map(|item| item["items"].as_array().into_iter().flatten())
         .filter_map(|item| item["message"].as_str())
-        .collect::<BTreeSet<_>>();
-    assert_eq!(messages, BTreeSet::from(["new-left", "new-right"]));
+        .collect::<Vec<_>>();
+    assert_eq!(messages, ["new-left", "new-right"]);
 }
 
 #[derive(Default)]

@@ -187,13 +187,13 @@ impl LspSessionControl {
     }
 
     pub fn reconnect(&mut self) -> Result<(), LifecycleError> {
-        if self.lifecycle != SessionLifecycle::Detached {
+        let Some(previous) = self.detached_from.take() else {
             return Err(LifecycleError::InvalidTransition {
                 from: self.lifecycle,
                 operation: "reconnect",
             });
-        }
-        self.lifecycle = self.detached_from.take().unwrap_or(SessionLifecycle::Ready);
+        };
+        self.lifecycle = previous;
         for publication in self.publications.values_mut() {
             if publication.delivery == PublicationDelivery::BridgeAcknowledged {
                 publication.delivery = PublicationDelivery::Produced;
