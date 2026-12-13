@@ -214,8 +214,8 @@ transcribed, honest aggregation statements throughout).
   5th), √-area mass, aggregation stated (19 regions ⟵ 1206 symbols), weather
   strip honestly project-level. Contours encode coupling ratio
   (internal÷boundary), not edges per file: area already carries file mass, so
-  a per-file rate would restate it. The compared sketches and the committed
-  encoding live in `dashboard/src/workspaces/code/cortexContours.ts`.
+  a per-file rate would restate it. The encoding lives in
+  `dashboard/src/workspaces/code/cortexContours.ts`.
 - CORE SAMPLE answers "shape of the inside of a file, six files at once";
   the handlers.rs-vs-decision.rs comparison is instant and impossible in a
   tree view. Its (b) option, cores collapsing toward hairline fabric as count
