@@ -135,10 +135,7 @@ pub(crate) fn validate_append_intent(
         || parsed.seq != intent.seq
         || intent.records == 0
         || intent.records > bounds.max_records as u64
-        || intent
-            .seq
-            .checked_add(intent.records)
-            .is_none_or(|end| end == u64::MAX)
+        || intent.end_seq() == u64::MAX
         || first_len > intent.framed_len
         || (intent.records == 1 && first_len != intent.framed_len)
         || intent

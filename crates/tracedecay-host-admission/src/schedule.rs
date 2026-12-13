@@ -49,10 +49,7 @@ impl FairScheduleBounds {
 /// Outcome of a bounded enqueue attempt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FairEnqueueOutcome {
-    Accepted {
-        total_pending: usize,
-        source_pending: usize,
-    },
+    Accepted,
     /// Global or per-source depth would be exceeded.
     Backpressured,
     /// Payload exceeds `max_record_bytes`.
@@ -66,7 +63,6 @@ pub(crate) enum FairEnqueueOutcome {
 pub(crate) struct FairPop {
     pub(crate) seq: u64,
     pub(crate) source: String,
-    pub(crate) total_pending: usize,
 }
 
 #[derive(Debug)]
@@ -208,10 +204,7 @@ impl FairSourceScheduler {
         }
         self.total_pending += 1;
         self.total_bytes = next_total_bytes;
-        FairEnqueueOutcome::Accepted {
-            total_pending: self.total_pending,
-            source_pending: source_pending + 1,
-        }
+        FairEnqueueOutcome::Accepted
     }
 
     /// Pop the next record under fair rotation, or `None` when empty.
@@ -233,7 +226,6 @@ impl FairSourceScheduler {
         Some(FairPop {
             seq: record.seq,
             source,
-            total_pending: self.total_pending,
         })
     }
 
@@ -268,33 +260,16 @@ mod tests {
     #[test]
     fn fair_rotation_interleaves_sources_deterministically() {
         let mut scheduler = FairSourceScheduler::new(bounds());
+        for (source, seq) in [("a", 1), ("b", 2), ("a", 3), ("b", 4)] {
+            assert_eq!(
+                enqueue(&mut scheduler, source, seq),
+                FairEnqueueOutcome::Accepted
+            );
+        }
+        assert_eq!(scheduler.total_pending(), 4);
         assert_eq!(
-            enqueue(&mut scheduler, "a", 1),
-            FairEnqueueOutcome::Accepted {
-                total_pending: 1,
-                source_pending: 1
-            }
-        );
-        assert_eq!(
-            enqueue(&mut scheduler, "b", 2),
-            FairEnqueueOutcome::Accepted {
-                total_pending: 2,
-                source_pending: 1
-            }
-        );
-        assert_eq!(
-            enqueue(&mut scheduler, "a", 3),
-            FairEnqueueOutcome::Accepted {
-                total_pending: 3,
-                source_pending: 2
-            }
-        );
-        assert_eq!(
-            enqueue(&mut scheduler, "b", 4),
-            FairEnqueueOutcome::Accepted {
-                total_pending: 4,
-                source_pending: 2
-            }
+            scheduler.pending_depths(),
+            vec![("a".into(), 2), ("b".into(), 2)]
         );
 
         let pops: Vec<(String, u64)> = (0..4).map(|_| pop(&mut scheduler)).collect();
@@ -323,7 +298,7 @@ mod tests {
         assert_eq!(pop(&mut scheduler), ("a".into(), 1));
         assert!(matches!(
             scheduler.requeue_front_reference("a", 1, 2),
-            FairEnqueueOutcome::Accepted { .. }
+            FairEnqueueOutcome::Accepted
         ));
         // Rotation already moved past `a`, so `b` is served before the retry,
         // and the retry stays ahead of `a`'s later record.
@@ -338,11 +313,11 @@ mod tests {
         let mut scheduler = FairSourceScheduler::new(bounds());
         assert!(matches!(
             enqueue(&mut scheduler, "a", 1),
-            FairEnqueueOutcome::Accepted { .. }
+            FairEnqueueOutcome::Accepted
         ));
         assert!(matches!(
             enqueue(&mut scheduler, "a", 2),
-            FairEnqueueOutcome::Accepted { .. }
+            FairEnqueueOutcome::Accepted
         ));
         assert_eq!(
             enqueue(&mut scheduler, "a", 3),
@@ -353,11 +328,11 @@ mod tests {
 
         assert!(matches!(
             enqueue(&mut scheduler, "b", 4),
-            FairEnqueueOutcome::Accepted { .. }
+            FairEnqueueOutcome::Accepted
         ));
         assert!(matches!(
             enqueue(&mut scheduler, "c", 5),
-            FairEnqueueOutcome::Accepted { .. }
+            FairEnqueueOutcome::Accepted
         ));
         assert_eq!(
             enqueue(&mut scheduler, "d", 6),
@@ -410,7 +385,7 @@ mod tests {
         );
         assert!(matches!(
             scheduler.try_enqueue_reference("a", 2, 4),
-            FairEnqueueOutcome::Accepted { .. }
+            FairEnqueueOutcome::Accepted
         ));
         assert_eq!(scheduler.total_bytes(), 5);
         assert_eq!(
@@ -426,7 +401,7 @@ mod tests {
             FairSourceScheduler::new(FairScheduleBounds::with_byte_bounds(8, 8, 16, 8, 32, 11));
         assert!(matches!(
             scheduler.try_enqueue_reference("a", 1, 10),
-            FairEnqueueOutcome::Accepted { .. }
+            FairEnqueueOutcome::Accepted
         ));
         assert_eq!(
             scheduler.try_enqueue_reference("a", 2, 1),
@@ -434,7 +409,7 @@ mod tests {
         );
         assert!(matches!(
             scheduler.try_enqueue_reference("b", 3, 10),
-            FairEnqueueOutcome::Accepted { .. }
+            FairEnqueueOutcome::Accepted
         ));
         assert_eq!(scheduler.total_pending(), 2);
     }
@@ -447,7 +422,7 @@ mod tests {
             let source = format!("s{index}");
             assert!(matches!(
                 scheduler.try_enqueue_reference(&source, index, 1),
-                FairEnqueueOutcome::Accepted { .. }
+                FairEnqueueOutcome::Accepted
             ));
             let popped = scheduler.pop_next().expect("just enqueued");
             assert_eq!((popped.source, popped.seq), (source, index));

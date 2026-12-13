@@ -10,8 +10,6 @@ use std::path::{Path, PathBuf};
 use tracedecay_domain::errors::TraceDecayError;
 
 use tracedecay_sessions::admission::HostAdmissionOutcome;
-#[cfg(test)]
-use tracedecay_sessions::admission::HostAdmissionStatus;
 
 #[cfg(test)]
 use super::take_cloned_payload_bytes;
@@ -270,24 +268,6 @@ impl HostAdmissionRuntime {
         finish_schedule(&mut self.queued, record.seq, outcome)
     }
 
-    /// Deletes a record only after canonical commit or exact duplicate.
-    ///
-    /// Every other disposition leaves the frame durable for a later pass.
-    #[cfg(test)]
-    pub(crate) fn acknowledge(
-        &mut self,
-        seq: u64,
-        canonical_outcome: HostAdmissionOutcome,
-    ) -> HostAdmissionOutcome {
-        if !canonical_outcome.status.commits_replay_record() {
-            return canonical_outcome;
-        }
-        match self.spool.ack(seq) {
-            Ok(_) => canonical_outcome,
-            Err(error) => error.to_outcome(),
-        }
-    }
-
     /// Inspect the canonical uncompleted records in place, including leased
     /// records. A completed sequence can remain behind an older prefix.
     pub(super) fn pending_matches(
@@ -318,7 +298,7 @@ fn finish_schedule(
     outcome: FairEnqueueOutcome,
 ) -> Result<(), HostAdmissionOutcome> {
     match outcome {
-        FairEnqueueOutcome::Accepted { .. } => {
+        FairEnqueueOutcome::Accepted => {
             queued.insert(seq);
             Ok(())
         }
@@ -422,17 +402,14 @@ mod tests {
     }
 
     #[test]
-    fn unavailable_backpressured_and_cancelled_attempts_remain_durable() {
+    fn deferred_attempts_remain_durable_across_restart() {
         let temp = TempDir::new().unwrap();
         let mut runtime = open(&temp);
         let admitted = runtime.admit("codex", b"retry-me").unwrap();
 
-        for outcome in [
-            HostAdmissionOutcome::retained_unavailable("authority_unavailable"),
-            HostAdmissionOutcome::retained_backpressured("daemon_backpressure"),
-            HostAdmissionOutcome::retained_backpressured("admission_cancelled"),
-        ] {
-            assert_eq!(runtime.acknowledge(admitted.seq, outcome.clone()), outcome);
+        for _ in 0..3 {
+            assert_eq!(runtime.lease_next().unwrap().seq, admitted.seq);
+            runtime.defer(admitted.seq).unwrap();
             assert_eq!(runtime.pending_count(), 1);
         }
 
@@ -453,11 +430,9 @@ mod tests {
         let mut restarted = open(&temp);
         assert_eq!(restarted.lease_next().unwrap().seq, seq);
         assert!(restarted.lease_next().is_none());
-        assert_eq!(
-            restarted.acknowledge(seq, HostAdmissionOutcome::replay_completed(false, true),),
-            HostAdmissionOutcome::replay_completed(false, true),
-        );
+        assert_eq!(restarted.commit(seq).unwrap(), 1);
         assert_eq!(restarted.pending_count(), 0);
+        restarted.publish_acknowledgements().unwrap();
         assert!(open(&temp).lease_next().is_none());
     }
 
@@ -809,7 +784,7 @@ mod tests {
         let mut runtime = open(&temp);
         assert!(matches!(
             runtime.scheduler.try_enqueue_reference("a", 999, 1),
-            FairEnqueueOutcome::Accepted { .. }
+            FairEnqueueOutcome::Accepted
         ));
         runtime.queued.insert(999);
 
@@ -820,38 +795,20 @@ mod tests {
     }
 
     #[test]
-    fn out_of_order_success_is_retained_as_ack_conflict() {
+    fn commit_requires_a_lease_and_repeats_idempotently() {
         let temp = TempDir::new().unwrap();
         let mut runtime = open(&temp);
-        let first = runtime.admit("a", b"blocked").unwrap();
-        let second = runtime.admit("b", b"committed").unwrap();
+        let admitted = runtime.admit("a", b"unleased").unwrap();
 
         assert_eq!(
-            runtime.acknowledge(
-                second.seq,
-                HostAdmissionOutcome::replay_completed(true, false),
-            ),
+            runtime.commit(admitted.seq).unwrap_err(),
             HostAdmissionOutcome::spool_ack_conflict(),
         );
-        assert_eq!(runtime.pending_count(), 2);
-        assert_eq!(
-            runtime
-                .acknowledge(
-                    first.seq,
-                    HostAdmissionOutcome::replay_completed(true, false),
-                )
-                .status,
-            HostAdmissionStatus::Committed,
-        );
-        assert_eq!(
-            runtime
-                .acknowledge(
-                    second.seq,
-                    HostAdmissionOutcome::replay_completed(false, true),
-                )
-                .status,
-            HostAdmissionStatus::ExactDuplicate,
-        );
+        assert_eq!(runtime.pending_count(), 1);
+
+        assert_eq!(runtime.lease_next().unwrap().seq, admitted.seq);
+        assert_eq!(runtime.commit(admitted.seq).unwrap(), 1);
+        assert_eq!(runtime.commit(admitted.seq).unwrap(), 0);
         assert_eq!(runtime.pending_count(), 0);
     }
 
