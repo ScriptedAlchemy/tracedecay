@@ -1,9 +1,7 @@
 //! Labeled ranking eval for registered session-message search.
 //!
 //! The JSON fixture holds labeled cases, per-case `expect` blocks, and IR
-//! metrics (p@1/p@3/MRR) recomputed by
-//! the test from the LIVE ranking so the fixture cannot silently disagree with
-//! its own corpus.
+//! metrics (p@1/p@3/MRR) recomputed from the live ranking.
 //!
 //! The corpus is seeded into a real per-test global store and every query runs
 //! the production `search_session_messages` path (bm25 over
@@ -160,10 +158,7 @@ async fn message_search_eval_fixture_scores_live_ranking() {
 
     let record_mode = std::env::var_os("TD_MSG_EVAL_RECORD").is_some();
 
-    // Aggregate IR metrics recomputed from the live ranking over the positive
-    // (non-negative) queries, mirroring the redundancy eval's recomputed
-    // metrics: a fixture whose expected.metrics disagree with its own corpus
-    // fails loudly here.
+    // Only positive queries contribute to the fixture's ranking metrics.
     let mut p1_sum = 0.0;
     let mut p3_sum = 0.0;
     let mut rr_sum = 0.0;

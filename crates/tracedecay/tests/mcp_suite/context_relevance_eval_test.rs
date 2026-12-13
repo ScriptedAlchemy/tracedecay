@@ -11,15 +11,11 @@
 //! `handle_tool_call`, the same dispatch path an agent's MCP client uses,
 //! against `tests/fixtures/context_eval_labeled.json`. Metrics
 //! (recall@5, required-anchor hit rate) are recomputed from the live
-//! `ContextResultV1.search_matches` ranking by the test itself, mirroring the redundancy
-//! eval's recomputed-metrics pattern: a
-//! fixture whose `expected_metrics` disagree with its own cases fails
-//! loudly instead of silently drifting.
+//! `ContextResultV1.search_matches` ranking. The test fails if the fixture's
+//! expected metrics disagree with the cases it contains.
 //!
-//! Cases believed to reflect a real ranking gap (rather than a mislabeled
-//! fixture) are marked `expected_current_failure` and scored as a miss
-//! without failing the test, same convention as the redundancy eval's
-//! reject cases.
+//! Cases marked `expected_current_failure` count as misses without failing
+//! the test. They document known ranking gaps.
 
 #![cfg(feature = "test-transport")]
 

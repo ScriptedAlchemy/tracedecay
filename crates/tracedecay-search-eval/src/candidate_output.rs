@@ -316,13 +316,12 @@ impl PublishedCorpusCache {
         admitted_scope: AdmittedCorpusScopeFn,
     ) -> Result<(), CandidateOutputError> {
         if let Entry::Vacant(entry) = self.by_scale.entry(copies) {
-            let span = match copies {
-                1 => tracing::trace_span!("search_eval.corpus.publish.current"),
-                10 => tracing::trace_span!("search_eval.corpus.publish.10x"),
-                _ => tracing::trace_span!("search_eval.corpus.publish.scale"),
-            };
-            let _span = span.entered();
-            let published = publish_corpus_with_scale(repo_root, workload, copies, admitted_scope)?;
+            let publish = || publish_corpus_with_scale(repo_root, workload, copies, admitted_scope);
+            let published = match copies {
+                1 => tracing::trace_span!("search_eval.corpus.publish.current").in_scope(publish),
+                10 => tracing::trace_span!("search_eval.corpus.publish.10x").in_scope(publish),
+                _ => publish(),
+            }?;
             entry.insert(published);
         }
         Ok(())
@@ -479,7 +478,7 @@ pub fn retrieve_partition_query_bytes(
         .iter()
         .find(|query| query.query_id == query_id)
         .ok_or_else(|| CandidateOutputError::Contract(format!("unknown query {query_id}")))?;
-    let published = publish_corpus(repo_root, workload, admitted_scope)?;
+    let published = publish_corpus_with_scale(repo_root, workload, 1, admitted_scope)?;
     let row = retrieve_one_query(&published, profile, query)?;
     canonical_json_bytes(&row)
 }
@@ -1087,14 +1086,6 @@ fn merge_candidate_timelines(
         current.append(&mut historical);
         current
     }
-}
-
-fn publish_corpus(
-    repo_root: &Path,
-    workload: &CandidateWorkloadV1,
-    admitted_scope: AdmittedCorpusScopeFn,
-) -> Result<PublishedCorpus, CandidateOutputError> {
-    publish_corpus_with_scale(repo_root, workload, 1, admitted_scope)
 }
 
 fn publish_corpus_with_scale(
@@ -1830,8 +1821,9 @@ pub(crate) mod tests {
                 .expect("documented corpus need exists")
         });
         workload.queries = queries.to_vec();
-        let published = publish_corpus(fixture.root(), &workload, no_admitted_corpus_scope)
-            .expect("publish the actual allowed corpus scopes");
+        let published =
+            publish_corpus_with_scale(fixture.root(), &workload, 1, no_admitted_corpus_scope)
+                .expect("publish the actual allowed corpus scopes");
         let spec = workload
             .profile_matrix
             .iter()
@@ -2000,8 +1992,9 @@ pub(crate) mod tests {
     fn historical_candidates_require_product_repository_identity() {
         let fixture = packaged_fixture();
         let workload = workload();
-        let published = publish_corpus(fixture.root(), &workload, no_admitted_corpus_scope)
-            .expect("markerless corpus");
+        let published =
+            publish_corpus_with_scale(fixture.root(), &workload, 1, no_admitted_corpus_scope)
+                .expect("markerless corpus");
         let query = workload
             .queries
             .iter()
@@ -2291,8 +2284,9 @@ pub(crate) mod tests {
     #[test]
     fn published_corpus_serves_the_symbols_production_extracts() {
         let fixture = packaged_fixture();
-        let published = publish_corpus(fixture.root(), &workload(), fixture_admitted_scope)
-            .expect("publish corpus");
+        let published =
+            publish_corpus_with_scale(fixture.root(), &workload(), 1, fixture_admitted_scope)
+                .expect("publish corpus");
 
         let macro_symbols = published
             .occurrence_map
@@ -2315,8 +2309,9 @@ pub(crate) mod tests {
     fn published_corpus_maps_production_source_occurrences() {
         let fixture = packaged_fixture();
         let workload = workload();
-        let published = publish_corpus(fixture.root(), &workload, fixture_admitted_scope)
-            .expect("publish corpus");
+        let published =
+            publish_corpus_with_scale(fixture.root(), &workload, 1, fixture_admitted_scope)
+                .expect("publish corpus");
 
         for chunk in published
             .scopes
@@ -2867,8 +2862,9 @@ pub(crate) mod tests {
         let research = probe("probe-research", &["research"]);
         let project = probe("probe-project", &["project"]);
         let overlapping = probe("probe-overlap", &["research", "project", "research"]);
-        let published = publish_corpus(fixture.root(), &workload, fixture_admitted_scope)
-            .expect("published corpus");
+        let published =
+            publish_corpus_with_scale(fixture.root(), &workload, 1, fixture_admitted_scope)
+                .expect("published corpus");
         let scopes = |query: &WorkloadQueryV1| {
             let output = compose_production_query(&published, &profile, query)
                 .expect("scoped query composes");
