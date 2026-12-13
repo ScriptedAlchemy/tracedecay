@@ -24,6 +24,7 @@ use sha2::{Digest, Sha256};
 use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 use tracedecay_capture::ParseLimits;
+use tracedecay_domain::canonical_text::canonical_framed_sha256;
 use tracedecay_domain::{
     ComponentVersion, LanguageId, PayloadReferenceV1, SanitizationReceiptId,
     SanitizationReceiptRefV1, SanitizationReceiptV1, SanitizerDispositionV1, SensitivityV1,
@@ -38,7 +39,6 @@ use super::detect::{
     redact_text,
 };
 use super::detector_kernel::{NormalizedSensitiveKey, SensitiveKeyPolicy};
-use super::length_prefixed_sha256_hex;
 use super::rules::{CredentialPatternSet, CredentialScanBatchV1};
 use super::structured::{
     MAX_STRUCTURED_TEXT_BYTES, ParsedStructuredTextV1, StructuredSanitizationError,
@@ -1207,8 +1207,7 @@ pub fn lcm_payload_detector_revision() -> &'static str {
     static REVISION: OnceLock<String> = OnceLock::new();
     REVISION.get_or_init(|| {
         let [catalogue, supplement] = super::rules::rule_document_bytes();
-        let digest =
-            super::length_prefixed_sha256_hex(&[catalogue, supplement, ALGORITHM_REVISION]);
+        let digest = canonical_framed_sha256(catalogue, &[supplement, ALGORITHM_REVISION]);
         format!("{LCM_PAYLOAD_SANITIZER_VERSION_V1}+rules.{}", &digest[..16])
     })
 }
@@ -1241,13 +1240,15 @@ pub fn quarantine_lcm_payload_text(raw: &str) -> Result<SanitizationReceiptV1, D
     let raw_digest = Sha256::digest(raw.as_bytes());
     let receipt_id = SanitizationReceiptId::new(format!(
         "privacy.lcm-payload.v1.{}",
-        length_prefixed_sha256_hex(&[
+        canonical_framed_sha256(
             LCM_PAYLOAD_RECEIPT_DOMAIN_V1,
-            sanitizer_version.as_str().as_bytes(),
-            disposition.as_str().as_bytes(),
-            sensitivity.as_str().as_bytes(),
-            raw_digest.as_slice(),
-        ])
+            &[
+                sanitizer_version.as_str().as_bytes(),
+                disposition.as_str().as_bytes(),
+                sensitivity.as_str().as_bytes(),
+                raw_digest.as_slice(),
+            ],
+        )
     ))
     .map_err(|_| DetectionError::Receipt)?;
     let receipt_ref = SanitizationReceiptRefV1::new(receipt_id, sanitizer_version)
@@ -1390,15 +1391,17 @@ fn issue_text_receipt(
     let payload_len = payload_reference.byte_len().to_be_bytes();
     let receipt_id = SanitizationReceiptId::new(format!(
         "{receipt_id_prefix}{}",
-        length_prefixed_sha256_hex(&[
+        canonical_framed_sha256(
             receipt_domain,
-            sanitizer_version.as_str().as_bytes(),
-            disposition.as_str().as_bytes(),
-            sensitivity.as_str().as_bytes(),
-            raw_digest.as_slice(),
-            payload_reference.digest().as_str().as_bytes(),
-            payload_len.as_slice(),
-        ])
+            &[
+                sanitizer_version.as_str().as_bytes(),
+                disposition.as_str().as_bytes(),
+                sensitivity.as_str().as_bytes(),
+                raw_digest.as_slice(),
+                payload_reference.digest().as_str().as_bytes(),
+                payload_len.as_slice(),
+            ],
+        )
     ))
     .map_err(|_| DetectionError::Receipt)?;
     let receipt_ref = SanitizationReceiptRefV1::new(receipt_id, sanitizer_version)

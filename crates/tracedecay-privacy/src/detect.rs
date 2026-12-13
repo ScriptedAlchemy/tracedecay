@@ -4,6 +4,7 @@ use std::sync::OnceLock;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
+use tracedecay_domain::canonical_text::canonical_framed_sha256;
 use tracedecay_domain::{
     ComponentVersion, PayloadReferenceV1, SanitizationReceiptId, SanitizationReceiptRefV1,
     SanitizationReceiptV1, SanitizerDispositionV1, SensitivityV1,
@@ -18,7 +19,6 @@ use super::detector_kernel::{
     JsonVisitMut, NormalizedSensitiveKey, SensitiveKeyPolicy, entropy_bits_per_mille,
     high_entropy_ranges, visit_json_object_keys, visit_sensitive_json_mut,
 };
-use super::length_prefixed_sha256_hex;
 use super::rules::{CredentialPatternSet, compile_credential_pattern_set};
 
 const REDACTED_EXACT: &str = "[TraceDecay redacted: exact credential]";
@@ -685,14 +685,16 @@ fn memory_fact_receipt(
         .map_err(|_| DetectionError::Receipt)?;
     let receipt_id = SanitizationReceiptId::new(format!(
         "memory-fact-receipt.v1.{}",
-        length_prefixed_sha256_hex(&[
+        canonical_framed_sha256(
             MEMORY_FACT_RECEIPT_DOMAIN_V1,
-            sanitizer_version.as_str().as_bytes(),
-            disposition.as_str().as_bytes(),
-            sensitivity.as_str().as_bytes(),
-            payload_reference.digest().as_str().as_bytes(),
-            &payload_reference.byte_len().to_be_bytes(),
-        ])
+            &[
+                sanitizer_version.as_str().as_bytes(),
+                disposition.as_str().as_bytes(),
+                sensitivity.as_str().as_bytes(),
+                payload_reference.digest().as_str().as_bytes(),
+                &payload_reference.byte_len().to_be_bytes(),
+            ],
+        )
     ))
     .map_err(|_| DetectionError::Receipt)?;
     let receipt_ref = SanitizationReceiptRefV1::new(receipt_id, sanitizer_version)

@@ -21,7 +21,8 @@ use super::detect::{
 };
 use super::structured::StructuredTextFormatV1;
 use super::structured_text::{
-    CodeSourceShapeV1, StructuredTextSanitizationV1, sanitize_code_source_bytes,
+    CodeSourceShapeV1, LCM_PAYLOAD_SANITIZER_VERSION_V1, StructuredTextSanitizationV1,
+    lcm_payload_detector_revision, quarantine_lcm_payload_text, sanitize_code_source_bytes,
     sanitize_lcm_payload_text, sanitize_provider_metadata_text, sanitize_structured_text,
 };
 
@@ -1305,4 +1306,73 @@ fn code_source_json_with_comments_is_sanitized_as_json() {
     .map(|_| ())
     .expect_err("a JSONC document that still does not parse is quarantined");
     assert_eq!(error, DetectionError::StructuredQuarantine);
+}
+
+// Receipt ids are persisted identity, so the vectors below pin the exact framed
+// digest (big-endian `u64` length before every frame, the domain tag first).
+// They were derived with an independent framing implementation, not by running
+// the code under test, so a change to any frame's bytes, order, or prefix shows
+// up as a failure here.
+
+#[test]
+fn lcm_quarantine_receipt_id_is_pinned_to_its_framed_digest() {
+    let receipt =
+        quarantine_lcm_payload_text("synthetic quarantine input").expect("quarantine receipt");
+
+    assert_eq!(
+        receipt.receipt().receipt_id().as_str(),
+        "privacy.lcm-payload.v1.7b11f267e88a1609d8619cd2a20cbf8641134c5655324bc99ae71dfe7bedcbe1"
+    );
+}
+
+#[test]
+fn lcm_payload_receipt_id_is_pinned_to_its_framed_digest() {
+    let sanitized = sanitize_lcm_payload_text("hello world").expect("plain prose sanitizes");
+    let receipt = sanitized.receipt();
+
+    let payload = receipt
+        .payload()
+        .expect("accepted receipt binds its payload");
+    assert_eq!(
+        payload.digest().as_str(),
+        "sha256:9ddefe4435b21d901439e546d54a14a175a3493b9fd8fbf38d9ea6d3cbf70826"
+    );
+    assert_eq!(payload.byte_len(), 13);
+    assert_eq!(
+        receipt.receipt().receipt_id().as_str(),
+        "privacy.lcm-payload.v1.94f65e5732ee933d8552a1d23221d5cb920f160420ba1ecf5d2a8446d5418ce2"
+    );
+}
+
+#[test]
+fn code_source_receipt_id_is_pinned_to_its_framed_digest() {
+    let sanitized = sanitize_code_source_bytes(b"fn main() {}", CodeSourceShapeV1::CodeOrProse)
+        .expect("plain source sanitizes");
+
+    assert_eq!(
+        sanitized.receipt().receipt().receipt_id().as_str(),
+        "privacy.code-source.v1.4c8f2c2626fa82d955fd0f998308729d883f634e17db9d387ec00e78dbbcdcc5"
+    );
+}
+
+#[test]
+fn lcm_detector_revision_frames_the_catalogue_first_then_supplement_and_algorithm() {
+    use sha2::{Digest, Sha256};
+
+    let [catalogue, supplement] = super::rules::rule_document_bytes();
+    let mut hasher = Sha256::new();
+    for frame in [
+        catalogue,
+        supplement,
+        b"strict-entropy.1+structured-keys.2".as_slice(),
+    ] {
+        hasher.update((frame.len() as u64).to_be_bytes());
+        hasher.update(frame);
+    }
+    let digest = hex::encode(hasher.finalize());
+
+    assert_eq!(
+        lcm_payload_detector_revision(),
+        format!("{LCM_PAYLOAD_SANITIZER_VERSION_V1}+rules.{}", &digest[..16])
+    );
 }

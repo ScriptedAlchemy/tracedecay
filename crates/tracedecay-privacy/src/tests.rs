@@ -1500,3 +1500,28 @@ fn provider_metadata_json_is_structurally_sanitized_or_rejected() {
     assert!(sanitize_provider_metadata_json("{malformed", 4_096).is_none());
     assert!(sanitize_provider_metadata_json(&raw, 8).is_none());
 }
+
+// Receipt ids are persisted identity: the digest below was derived with an
+// independent framing implementation (big-endian `u64` length before every
+// frame, domain tag first), not by running the code under test.
+#[test]
+fn memory_fact_receipt_id_is_pinned_to_its_framed_digest() {
+    let MemoryFactSanitizationV1::Durable { receipt, .. } =
+        sanitize_memory_fact_payload(json!({"content": "safe"})).expect("sanitize fact")
+    else {
+        panic!("safe fact should be durable");
+    };
+
+    let payload = receipt
+        .payload()
+        .expect("durable receipt binds its payload");
+    assert_eq!(
+        payload.digest().as_str(),
+        "sha256:54986a654736929de92f686f43f2235070cdd6f9fbfa1505545810c734cf03a4"
+    );
+    assert_eq!(payload.byte_len(), 18);
+    assert_eq!(
+        receipt.receipt().receipt_id().as_str(),
+        "memory-fact-receipt.v1.1f00b13cdebc5729c93d5b252fc043a4492fc745e8c4eb9193af44b43b9bc4b1"
+    );
+}

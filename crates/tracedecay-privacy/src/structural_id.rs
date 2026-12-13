@@ -1,6 +1,5 @@
-use tracedecay_domain::canonical_text::is_tagged_lowercase_hex;
+use tracedecay_domain::canonical_text::{canonical_framed_sha256, is_tagged_lowercase_hex};
 
-use super::length_prefixed_sha256_hex;
 use super::structured_text::sanitize_structured_text;
 
 const PROTECTION_DOMAIN_V1: &[u8] = b"tracedecay.structural-identity-protection.v1";
@@ -40,7 +39,7 @@ pub fn protect_sensitive_structural_id(value: &str) -> Result<String, Structural
 
     Ok(format!(
         "{PROTECTION_PREFIX_V1}{}",
-        length_prefixed_sha256_hex(&[PROTECTION_DOMAIN_V1, value.as_bytes()])
+        canonical_framed_sha256(PROTECTION_DOMAIN_V1, &[value.as_bytes()])
     ))
 }
 
