@@ -23,26 +23,6 @@ mod structural_id;
 mod structured;
 mod structured_text;
 
-use tracedecay_domain::canonical_text::{canonical_framed_sha256, sha256_hex};
-
-/// Lowercase-hex SHA-256 over `parts`, each prefixed with its big-endian
-/// `u64` length.
-///
-/// The length prefix is what makes the concatenation unambiguous, so every
-/// receipt and protected identifier in this module derives its digest through
-/// this one function: a copy that dropped or reordered the prefix would
-/// silently mint colliding ids. The framing is the domain's
-/// [`canonical_framed_sha256`] with the first part as the domain separator,
-/// so derived ids already on disk are unchanged.
-pub(crate) fn length_prefixed_sha256_hex(parts: &[&[u8]]) -> String {
-    match parts.split_first() {
-        Some((domain, rest)) => canonical_framed_sha256(domain, rest),
-        // No parts means no framed input: the digest of zero bytes, exactly
-        // as the previous inline loop produced.
-        None => sha256_hex(&[]),
-    }
-}
-
 pub use assessment::{
     SanitizationAssessmentV1, SanitizationCalibrationDriftV1, SanitizationCalibrationProfileV1,
     SanitizationComparisonSetV1, SanitizationDetectorCohortV1, SanitizationHeuristicScaleV1,
