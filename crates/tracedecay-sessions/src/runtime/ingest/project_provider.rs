@@ -893,9 +893,12 @@ impl<'a> ProjectProviderRun<'a> {
             sweep.report_into(&mut outcome);
             return outcome;
         }
-        let mut session_ids = composer.projected_session_ids();
-        let jsonl_skip_session_ids = composer.jsonl_skip_session_ids();
         let remaining = self.max_new_bytes.saturating_sub(composer.bytes_consumed);
+        let mut session_ids = composer
+            .projected_session_ids
+            .into_iter()
+            .collect::<BTreeSet<_>>();
+        let jsonl_skip_session_ids = composer.owned_session_ids;
         match cursor::try_ingest_cursor_project_sweep_capped_with_session_ids(
             self.project_root,
             self.project_id.clone(),

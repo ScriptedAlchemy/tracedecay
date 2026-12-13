@@ -362,7 +362,7 @@ async fn queued_jsonl_projection_does_not_hide_new_message_from_the_same_session
             &admission,
             project_id,
             None,
-            composer.jsonl_skip_session_ids(),
+            composer.owned_session_ids,
         ),
     )
     .await
@@ -579,7 +579,7 @@ async fn user_scope_deferred_composer_session_stands_down_before_jsonl_handoff()
             &[],
             &admission,
             None,
-            composer.jsonl_skip_session_ids(),
+            composer.owned_session_ids,
             &ObservationCancellation::default(),
             &mut SourceSweep::new(PROVIDER, None),
         ),

@@ -332,23 +332,21 @@ pub(super) struct BoundedProviderFailure {
 }
 
 fn merge_user_cursor_sweep(
-    composer: &cursor_composer::CursorComposerSweepOutcome,
+    mut outcome: BoundedProviderOutcome,
     mut session_ids: BTreeSet<String>,
     sweep: cursor::CursorSweepIngestOutcome,
 ) -> BoundedProviderOutcome {
     session_ids.extend(sweep.session_ids);
-    BoundedProviderOutcome {
-        stats: TranscriptIngestStats {
-            sessions_upserted: u64::try_from(session_ids.len()).unwrap_or(u64::MAX),
-            messages_upserted: composer
-                .messages_upserted
-                .saturating_add(sweep.stats.messages_upserted),
-        },
-        bytes_consumed: composer
-            .bytes_consumed
-            .saturating_add(sweep.stats.bytes_consumed),
-        deferred_by_byte_cap: composer.deferred_by_byte_cap || sweep.stats.source_deferred,
-    }
+    outcome.stats.sessions_upserted = u64::try_from(session_ids.len()).unwrap_or(u64::MAX);
+    outcome.stats.messages_upserted = outcome
+        .stats
+        .messages_upserted
+        .saturating_add(sweep.stats.messages_upserted);
+    outcome.bytes_consumed = outcome
+        .bytes_consumed
+        .saturating_add(sweep.stats.bytes_consumed);
+    outcome.deferred_by_byte_cap |= sweep.stats.source_deferred;
+    outcome
 }
 
 pub(super) async fn try_ingest_user_cursor_sessions_with_db_bounded(
@@ -388,14 +386,17 @@ pub(super) async fn try_ingest_user_cursor_sessions_with_db_bounded(
     } else {
         cursor_composer::CursorComposerSweepOutcome::default()
     };
+    let outcome = BoundedProviderOutcome::from_composer(&composer);
     if cancellation.is_cancelled() {
-        return Ok(BoundedProviderOutcome::from_composer(&composer));
+        return Ok(outcome);
     }
-    let projected_session_ids = composer.projected_session_ids();
-    let jsonl_skip_session_ids = composer.jsonl_skip_session_ids();
+    let projected_session_ids = composer
+        .projected_session_ids
+        .into_iter()
+        .collect::<BTreeSet<_>>();
+    let jsonl_skip_session_ids = composer.owned_session_ids;
     let remaining = max_new_bytes.map(|limit| limit.saturating_sub(composer.bytes_consumed));
-    let composer_outcome = BoundedProviderOutcome::from_composer(&composer);
-    let jsonl = cursor::try_ingest_cursor_user_sweep_capped_with_session_ids(
+    let jsonl = match cursor::try_ingest_cursor_user_sweep_capped_with_session_ids(
         &registered_roots,
         admission,
         remaining,
@@ -404,12 +405,14 @@ pub(super) async fn try_ingest_user_cursor_sessions_with_db_bounded(
         sweep,
     )
     .await
-    .map_err(|error| BoundedProviderFailure {
-        outcome: composer_outcome,
-        error,
-    })?;
+    {
+        Ok(jsonl) => jsonl,
+        Err(error) => {
+            return Err(BoundedProviderFailure { outcome, error });
+        }
+    };
     Ok(merge_user_cursor_sweep(
-        &composer,
+        outcome,
         projected_session_ids,
         jsonl,
     ))
@@ -713,6 +716,7 @@ mod cursor_tests {
     };
     use crate::runtime::hosts::cursor_composer::CursorComposerSweepOutcome;
 
+    use super::BoundedProviderOutcome;
     use super::merge_user_cursor_sweep;
 
     #[test]
@@ -734,8 +738,9 @@ mod cursor_tests {
             coverage: CursorSweepCoverage::Complete,
         };
 
+        let composer_outcome = BoundedProviderOutcome::from_composer(&composer);
         let outcome = merge_user_cursor_sweep(
-            &composer,
+            composer_outcome,
             BTreeSet::from(["shared-session".to_string()]),
             sweep,
         );
