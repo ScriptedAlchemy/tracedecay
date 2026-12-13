@@ -88,6 +88,13 @@ const button = (name: string) => screen.getByRole('button', { name });
 const picker = () => screen.getByLabelText<HTMLInputElement>('Codex JSONL recording');
 const roster = () => within(screen.getByRole('region', { name: 'Agent roster' }));
 
+async function openRoster(user: ReturnType<typeof userEvent.setup>) {
+  const agents = await screen.findByRole('button', { name: 'Agents' });
+  expect(agents.getAttribute('aria-expanded')).toBe('false');
+  await user.click(agents);
+  return roster();
+}
+
 describe('local Codex replay in standalone Agents', () => {
   it('opens with no retained tree and plays the decoded file and test in Bramblewick', async () => {
     server.use(faultHandler('*' + treeRoute, 'server_error'));
@@ -148,7 +155,8 @@ describe('local Codex replay in standalone Agents', () => {
     const storedMap = await screen.findByRole('region', { name: 'Squad map' });
 
     await user.upload(picker(), new File(['sample'], 'fallback-fixture.jsonl'));
-    expect(await screen.findByRole('button', { name: 'Codex recording, codex, Retained session' })).toBeTruthy();
+    const replayRoster = await openRoster(user);
+    expect(replayRoster.getByRole('button', { name: 'Codex recording, codex, Retained session' })).toBeTruthy();
     expect(screen.getByText(/Playback requires WebGL/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Replay' })).toBeNull();
 
@@ -160,7 +168,8 @@ describe('local Codex replay in standalone Agents', () => {
     decode.mockResolvedValueOnce(recording());
     const user = userEvent.setup();
     renderAgents();
-    const stored = await screen.findByRole('button', { name: 'Cursor, cursor, Retained session' });
+    const storedRoster = await openRoster(user);
+    const stored = storedRoster.getByRole('button', { name: 'Cursor, cursor, Retained session' });
     await user.click(stored);
     await user.click(button('Map'));
     const address = screen.getByLabelText('Current address').textContent;
@@ -168,16 +177,19 @@ describe('local Codex replay in standalone Agents', () => {
     expect(screen.getByRole('link', { name: 'Open in Sessions' })).toBeTruthy();
 
     await user.upload(picker(), new File(['sample'], 'isolated-fixture.jsonl'));
-    await user.click(await screen.findByRole('button', { name: 'Codex recording, codex, Retained session' }));
+    const replayRoster = await openRoster(user);
+    await user.click(replayRoster.getByRole('button', { name: 'Codex recording, codex, Retained session' }));
     expect(screen.queryByRole('link', { name: 'Open in Sessions' })).toBeNull();
     expect(screen.getByLabelText('Current address').textContent).toBe(address);
     expect(within(screen.getByRole('region', { name: 'Selected agent' })).getByRole('heading', { name: 'Codex recording' })).toBeTruthy();
 
     await user.click(button('Return to stored squad'));
-    expect(roster().getByRole('button', { name: 'Cursor, cursor, Retained session', pressed: true })).toBeTruthy();
+    expect(within(screen.getByRole('region', { name: 'Selected agent' })).getByRole('heading', { name: 'Cursor' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Map', pressed: true })).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Open in Sessions' })).toBeTruthy();
     expect(document.activeElement).toBe(button('Open Codex recording'));
+    const returnedRoster = await openRoster(user);
+    expect(returnedRoster.getByRole('button', { name: 'Cursor, cursor, Retained session', pressed: true })).toBeTruthy();
   });
 
   it('aborts replacement and suppresses stale results and private decoder errors', async () => {
@@ -201,7 +213,8 @@ describe('local Codex replay in standalone Agents', () => {
     expect(screen.queryByText(/private-error-fixture|raw-decoder-error/)).toBeNull();
 
     await user.upload(picker(), file);
-    expect(await screen.findByRole('button', { name: 'Codex recording, codex, Retained session' })).toBeTruthy();
+    const replayRoster = await openRoster(user);
+    expect(replayRoster.getByRole('button', { name: 'Codex recording, codex, Retained session' })).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
   });
 

@@ -188,10 +188,12 @@ it('applies a faster rate to the remaining time in the current frame', async () 
 
 it('seeks to the matching caption and workshop, then restores live linked requests', async () => {
   const { props, child } = fixture();
-  render(<Village {...props} selectedId="child" />);
+  const showRequests = vi.fn();
+  render(<Village {...props} selectedId="child" onShowRequests={showRequests} />);
   await ready();
   fireEvent.click(button('Replay'));
   vi.useFakeTimers();
+  expect(screen.queryByRole('button', { name: 'Show requests' })).toBeNull();
   expect(caption()).toContain('update · completed');
   expect(caption()).toContain('src/worker.ts');
   fireEvent.click(button('Play'));
@@ -219,8 +221,10 @@ it('seeks to the matching caption and workshop, then restores live linked reques
   expect(scene.update.mock.lastCall?.[0].flat().map((row) => row.actor.id)).toEqual(['lead']);
   fireEvent.click(button('Back to live'));
   expect(screen.queryByRole('slider', { name: 'Replay position' })).toBeNull();
-  expect(screen.getByText('1 pending request · See Attention')).toBeTruthy();
+  expect(screen.getByText('1 pending request')).toBeTruthy();
   expect(screen.getByText('Checking the patch')).toBeTruthy();
+  fireEvent.click(button('Show requests'));
+  expect(showRequests).toHaveBeenCalledOnce();
   const live = scene.update.mock.lastCall!;
   expect(live[0].flat().find((row) => row.actor.id === 'child')).toEqual(child);
   expect(live[7]).toBeUndefined();
