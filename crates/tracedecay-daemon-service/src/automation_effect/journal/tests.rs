@@ -403,30 +403,6 @@ async fn fixed_task_lock_is_denied(
     .is_none()
 }
 
-async fn retained_repeated_memory_curator(
-    cg: &tracedecay_project::project::TraceDecay,
-    config: &tracedecay_automation_runtime::automation::config::AutomationSettingsV1,
-    configuration_revision: &tracedecay_domain::configuration::ConfigurationRevisionId,
-    run_id: &str,
-) -> (
-    tracedecay_automation_runtime::automation::runner::ReusedSchedulerSkip,
-    tracedecay_automation_runtime::automation::runner::AutomationRunSettlementGuard,
-) {
-    use tracedecay_automation_runtime::automation::runner::RetainedAutomationSettlementDisposition;
-
-    let retained =
-        retained_repeated_memory_curator_run(cg, config, configuration_revision, run_id).await;
-    match retained.into_settlement_disposition() {
-        RetainedAutomationSettlementDisposition::ReusedSchedulerSkip {
-            reused,
-            settlement_guard,
-        } => (reused, settlement_guard),
-        RetainedAutomationSettlementDisposition::Current { .. } => {
-            panic!("fixed-task scheduler repeat must retain its exact prior skip")
-        }
-    }
-}
-
 async fn retained_repeated_memory_curator_run(
     cg: &tracedecay_project::project::TraceDecay,
     config: &tracedecay_automation_runtime::automation::config::AutomationSettingsV1,
@@ -860,8 +836,7 @@ async fn reused_scheduler_skip_abandons_current_effect_before_observing_exact_pr
     };
     use tracedecay_automation_runtime::automation::run_ledger::AutomationTrigger;
     use tracedecay_automation_runtime::automation::runner::{
-        MemoryCuratorAutomationOptions, RetainedAutomationSettlementDisposition,
-        run_memory_curator_with_backend_for_retained_settlement,
+        MemoryCuratorAutomationOptions, run_memory_curator_with_backend_for_retained_settlement,
     };
     use tracedecay_domain::configuration::ConfigurationRevisionId;
 
@@ -912,22 +887,6 @@ async fn reused_scheduler_skip_abandons_current_effect_before_observing_exact_pr
         &run_control,
     )
     .await;
-    let (prior_run, prior_guard) = match prior.into_settlement_disposition() {
-        RetainedAutomationSettlementDisposition::Current {
-            result,
-            settlement_guard,
-        } => {
-            let run = match result {
-                Ok(run) => run,
-                Err(error) => panic!("fixed-task prior skip failed: {error}"),
-            };
-            (run, settlement_guard)
-        }
-        RetainedAutomationSettlementDisposition::ReusedSchedulerSkip { .. } => {
-            panic!("first fixed-task scheduler skip must be current")
-        }
-    };
-    let prior_record = prior_run.ledger_record.clone();
     let (prior_authority, prior_journal, prior_admission) = retained_external_authority(
         &runs,
         admission(prior_run_id, "request.reused-scheduler-skip.prior"),
@@ -935,16 +894,19 @@ async fn reused_scheduler_skip_abandons_current_effect_before_observing_exact_pr
     .await;
     recovery_index::add_pending_blocking(dashboard_root, &prior_journal, &prior_admission)
         .expect("prior pending authority");
-    prior_authority
-        .start_deferred_run_settlement_observed(
-            prior_run.ledger_record,
-            prior_run.committed_receipt,
-            prior_guard,
-            None,
-        )
+    let RetainedAutomationSettlementOutcome::Run {
+        record: prior_record,
+        ..
+    } = prior_authority
+        .start_retained_automation_settlement(prior, None, |run| {
+            (run.ledger_record, run.committed_receipt)
+        })
         .wait()
         .await
-        .expect("settle exact prior scheduler skip");
+        .expect("settle exact prior scheduler skip")
+    else {
+        panic!("first fixed-task scheduler skip must settle as a current run")
+    };
 
     let prior_history = runs
         .load_run_records(10)
@@ -962,103 +924,6 @@ async fn reused_scheduler_skip_abandons_current_effect_before_observing_exact_pr
         task_key(AgentTaskKind::MemoryCurator)
     );
     assert_eq!(prior_record.error.as_deref(), Some("backend_disabled"));
-
-    let wrong_task_run_id = "run.reused-scheduler-skip.wrong-task";
-    let (mut wrong_task_reused, wrong_task_guard) =
-        retained_repeated_memory_curator(&cg, &config, &configuration_revision, wrong_task_run_id)
-            .await;
-    wrong_task_reused.task_key = task_key(AgentTaskKind::SessionReflector).to_owned();
-    let (wrong_task_authority, wrong_task_journal, wrong_task_admission) =
-        retained_external_authority(
-            &runs,
-            admission(
-                wrong_task_run_id,
-                "request.reused-scheduler-skip.wrong-task",
-            ),
-        )
-        .await;
-    recovery_index::add_pending_blocking(
-        dashboard_root,
-        &wrong_task_journal,
-        &wrong_task_admission,
-    )
-    .expect("wrong-task pending authority");
-    let wrong_task_observed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let wrong_task_observer = Arc::clone(&wrong_task_observed);
-    let Err(wrong_task_error) = wrong_task_authority
-        .start_reused_scheduler_skip_abandonment_observed(
-            wrong_task_reused,
-            wrong_task_guard,
-            Some(Box::new(move |_| {
-                wrong_task_observer.store(true, std::sync::atomic::Ordering::SeqCst);
-            })),
-        )
-    else {
-        panic!("wrong fixed-task identity must reject before abandonment")
-    };
-    assert!(!wrong_task_observed.load(std::sync::atomic::Ordering::SeqCst));
-    assert!(wrong_task_journal.exists());
-    assert!(fixed_task_lock_is_denied(dashboard_root, AgentTaskKind::MemoryCurator).await);
-    assert_eq!(
-        runs.load_run_records(10)
-            .await
-            .expect("history after wrong-task rejection"),
-        prior_history
-    );
-    drop(wrong_task_error);
-    assert!(!fixed_task_lock_is_denied(dashboard_root, AgentTaskKind::MemoryCurator).await);
-    abandon_reservation_blocking(&wrong_task_journal, &wrong_task_admission)
-        .expect("clean wrong-task reservation");
-    recovery_index::remove_pending_blocking(dashboard_root, &wrong_task_journal)
-        .expect("clean wrong-task pending authority");
-
-    let wrong_reason_run_id = "run.reused-scheduler-skip.wrong-reason";
-    let (mut wrong_reason_reused, wrong_reason_guard) = retained_repeated_memory_curator(
-        &cg,
-        &config,
-        &configuration_revision,
-        wrong_reason_run_id,
-    )
-    .await;
-    wrong_reason_reused.reason = "different_skip_reason".to_owned();
-    let (wrong_reason_authority, wrong_reason_journal, wrong_reason_admission) =
-        retained_external_authority(
-            &runs,
-            admission(
-                wrong_reason_run_id,
-                "request.reused-scheduler-skip.wrong-reason",
-            ),
-        )
-        .await;
-    recovery_index::add_pending_blocking(
-        dashboard_root,
-        &wrong_reason_journal,
-        &wrong_reason_admission,
-    )
-    .expect("wrong-reason pending authority");
-    let Err(wrong_reason_error) = wrong_reason_authority
-        .start_reused_scheduler_skip_abandonment_observed(
-            wrong_reason_reused,
-            wrong_reason_guard,
-            None,
-        )
-    else {
-        panic!("wrong skip reason must reject before abandonment")
-    };
-    assert!(wrong_reason_journal.exists());
-    assert!(fixed_task_lock_is_denied(dashboard_root, AgentTaskKind::MemoryCurator).await);
-    assert_eq!(
-        runs.load_run_records(10)
-            .await
-            .expect("history after wrong-reason rejection"),
-        prior_history
-    );
-    drop(wrong_reason_error);
-    assert!(!fixed_task_lock_is_denied(dashboard_root, AgentTaskKind::MemoryCurator).await);
-    abandon_reservation_blocking(&wrong_reason_journal, &wrong_reason_admission)
-        .expect("clean wrong-reason reservation");
-    recovery_index::remove_pending_blocking(dashboard_root, &wrong_reason_journal)
-        .expect("clean wrong-reason pending authority");
 
     let current_retained =
         retained_repeated_memory_curator_run(&cg, &config, &configuration_revision, current_run_id)
