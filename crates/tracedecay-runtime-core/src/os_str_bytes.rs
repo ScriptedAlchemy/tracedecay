@@ -1,31 +1,19 @@
 use std::ffi::{OsStr, OsString};
 
-/// A platform-native byte blob could not be restored as an OS string.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg(unix)]
+use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+#[cfg(windows)]
+use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum NativeOsStrDecodeError {
-    /// The durable platform label did not match this runtime's encoding.
+    #[error("native OS string belongs to platform '{platform}'")]
     UnsupportedPlatform { platform: String },
-    /// Windows UTF-16LE bytes did not contain complete code units.
+    #[error("native Windows OS string has an odd byte length")]
     OddByteLength,
-    /// This platform has no supported native byte representation.
+    #[error("native OS strings are unsupported on this platform")]
     UnsupportedPlatformRuntime,
 }
-
-impl std::fmt::Display for NativeOsStrDecodeError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::UnsupportedPlatform { platform } => {
-                write!(f, "native OS string belongs to platform '{platform}'")
-            }
-            Self::OddByteLength => f.write_str("native Windows OS string has an odd byte length"),
-            Self::UnsupportedPlatformRuntime => {
-                f.write_str("native OS strings are unsupported on this platform")
-            }
-        }
-    }
-}
-
-impl std::error::Error for NativeOsStrDecodeError {}
 
 /// Stable label for the byte encoding produced by [`native_os_str_bytes`].
 #[must_use]
@@ -46,13 +34,11 @@ pub fn native_os_str_platform() -> &'static str {
 
 #[cfg(unix)]
 pub fn native_os_str_bytes(value: &OsStr) -> Vec<u8> {
-    use std::os::unix::ffi::OsStrExt as _;
     value.as_bytes().to_vec()
 }
 
 #[cfg(windows)]
 pub fn native_os_str_bytes(value: &OsStr) -> Vec<u8> {
-    use std::os::windows::ffi::OsStrExt as _;
     value.encode_wide().flat_map(u16::to_le_bytes).collect()
 }
 
@@ -86,13 +72,11 @@ pub fn native_os_str_from_bytes(
 
     #[cfg(unix)]
     {
-        use std::os::unix::ffi::OsStringExt as _;
         Ok(OsString::from_vec(bytes))
     }
 
     #[cfg(windows)]
     {
-        use std::os::windows::ffi::OsStringExt as _;
         if !bytes.len().is_multiple_of(2) {
             return Err(NativeOsStrDecodeError::OddByteLength);
         }
@@ -100,7 +84,7 @@ pub fn native_os_str_from_bytes(
             .as_chunks::<2>()
             .0
             .iter()
-            .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
+            .map(|chunk| u16::from_le_bytes(*chunk))
             .collect::<Vec<_>>();
         Ok(OsString::from_wide(&wide))
     }
@@ -114,7 +98,16 @@ pub fn native_os_str_from_bytes(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::ffi::OsString;
+    #[cfg(unix)]
+    use std::os::unix::ffi::OsStringExt as _;
+    #[cfg(windows)]
+    use std::os::windows::ffi::OsStringExt as _;
+
+    use super::{
+        NativeOsStrDecodeError, native_os_str_bytes, native_os_str_from_bytes,
+        native_os_str_platform,
+    };
 
     #[cfg(unix)]
     #[test]
@@ -128,8 +121,6 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_utf16le_preserves_unpaired_surrogates() {
-        use std::os::windows::ffi::OsStringExt as _;
-
         let original = OsString::from_wide(&[u16::from(b'n'), 0xd800, u16::from(b'p')]);
         let bytes = native_os_str_bytes(&original);
         let decoded = native_os_str_from_bytes(native_os_str_platform(), bytes).unwrap();

@@ -3,9 +3,9 @@
 
 use std::cell::Cell;
 use std::collections::HashSet;
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 use std::ffi::OsString;
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 use std::os::unix::ffi::OsStringExt as _;
 use std::path::{Path, PathBuf};
 
@@ -22,9 +22,6 @@ use crate::tests::harness::RegisteredGlobalDbTestRuntime;
 #[cfg(unix)]
 #[test]
 fn native_project_path_alias_round_trips_non_unicode_bytes() {
-    use std::ffi::OsString;
-    use std::os::unix::ffi::OsStringExt as _;
-
     let path = PathBuf::from(OsString::from_vec(b"/tmp/native-\xff".to_vec()));
     let expected = super::canonical_project_path(&path);
     let alias = super::project_path_alias_key(&path);
@@ -37,9 +34,6 @@ fn native_project_path_alias_round_trips_non_unicode_bytes() {
 #[cfg(unix)]
 #[tokio::test]
 async fn lossless_project_path_list_preserves_non_unicode_ledger_bytes() {
-    use std::ffi::OsString;
-    use std::os::unix::ffi::OsStringExt as _;
-
     let harness = RegisteredGlobalDbHarness::open("lossless-native-project-list").await;
     let path = harness
         .registered

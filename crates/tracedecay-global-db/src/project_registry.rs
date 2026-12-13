@@ -10,6 +10,10 @@ use std::fmt::Write as _;
 use serde::{Deserialize, Serialize};
 use tracedecay_runtime_core::db::engine::{IntoParams, QueryExecutor, Rows, Value, params};
 
+#[cfg(any(unix, windows))]
+use tracedecay_runtime_core::os_str_bytes::{NativeOsStrDecodeError, native_os_str_from_bytes};
+use tracedecay_runtime_core::os_str_bytes::{native_os_str_bytes, native_os_str_platform};
+
 use super::{
     CodeProjectRecord, GraphScopeRecord, GraphScopeUpsert, ProjectAliasRecord,
     ProjectRegistryContext, ProjectStoreResolution, RegisteredGlobalDb, StoreArtifactRecord,
@@ -446,8 +450,8 @@ pub(super) fn project_path_alias_key(project_path: &Path) -> String {
 
 fn native_project_path_alias_key(path: &Path) -> String {
     encode_native_project_path_alias(
-        tracedecay_runtime_core::os_str_bytes::native_os_str_platform(),
-        &tracedecay_runtime_core::os_str_bytes::native_os_str_bytes(path.as_os_str()),
+        native_os_str_platform(),
+        &native_os_str_bytes(path.as_os_str()),
     )
 }
 
@@ -460,9 +464,7 @@ fn decode_native_project_path(platform: &str, bytes: Vec<u8>) -> Result<PathBuf,
 
     #[cfg(any(unix, windows))]
     {
-        use tracedecay_runtime_core::os_str_bytes::NativeOsStrDecodeError;
-
-        tracedecay_runtime_core::os_str_bytes::native_os_str_from_bytes(platform, bytes)
+        native_os_str_from_bytes(platform, bytes)
             .map(PathBuf::from)
             .map_err(|error| match error {
                 NativeOsStrDecodeError::UnsupportedPlatform { platform } => {
@@ -499,28 +501,25 @@ pub(super) fn decode_native_project_path_alias(alias: &str) -> Result<Option<Pat
     {
         let prefix = format!(
             "{NATIVE_PROJECT_PATH_ALIAS_PREFIX}-{}-",
-            tracedecay_runtime_core::os_str_bytes::native_os_str_platform()
+            native_os_str_platform()
         );
         let Some(encoded) = alias.strip_prefix(&prefix) else {
             return Err("native project path alias belongs to another platform".to_string());
         };
         let bytes = hex::decode(encoded).map_err(|error| error.to_string())?;
-        let path = decode_native_project_path(
-            tracedecay_runtime_core::os_str_bytes::native_os_str_platform(),
-            bytes,
-        );
-        #[cfg(windows)]
-        let path = path.map_err(native_project_path_alias_decode_error);
-        path.map(Some)
-    }
-}
-
-#[cfg(windows)]
-fn native_project_path_alias_decode_error(error: String) -> String {
-    if error == "native Windows project path has odd byte length" {
-        "native Windows project path alias has odd byte length".to_string()
-    } else {
-        error
+        native_os_str_from_bytes(native_os_str_platform(), bytes)
+            .map(|path| Some(PathBuf::from(path)))
+            .map_err(|error| match error {
+                NativeOsStrDecodeError::OddByteLength => {
+                    "native Windows project path alias has odd byte length".to_owned()
+                }
+                NativeOsStrDecodeError::UnsupportedPlatform { .. } => {
+                    "native project path alias belongs to another platform".to_owned()
+                }
+                NativeOsStrDecodeError::UnsupportedPlatformRuntime => {
+                    "native project path aliases are unsupported on this platform".to_owned()
+                }
+            })
     }
 }
 
@@ -1080,8 +1079,8 @@ impl RegisteredGlobalDb {
                             params![
                                 authority_project_id.as_str(),
                                 canonical_root,
-                                tracedecay_runtime_core::os_str_bytes::native_os_str_platform(),
-                                tracedecay_runtime_core::os_str_bytes::native_os_str_bytes(
+                                native_os_str_platform(),
+                                native_os_str_bytes(
                                     canonical_project_root.as_os_str()
                                 ),
                                 now,
