@@ -323,12 +323,18 @@ fn refresh_in_quiesced_window(
         runner,
         super::QUIESCED_LEASE_RELEASE_TIMEOUT,
     )?;
-    let refreshed = super::refresh_installed_service_with_state_and_runner(
+    let refreshed = super::verify_installed_service_quiesced_under_lease_with_runner(
+        &guard.profile,
         &guard.runner,
-        spec,
-        None,
-        TEST_BUILD_VERSION,
-    );
+    )
+    .and_then(|stopped_state| {
+        super::refresh_installed_service_with_state_and_runner(
+            &guard.runner,
+            spec,
+            stopped_state,
+            TEST_BUILD_VERSION,
+        )
+    });
     let restored = guard.restore();
     super::combine_operation_and_restore("daemon service refresh", refreshed, restored)
 }
@@ -1749,7 +1755,7 @@ fn update_refresh_rewrites_an_installed_plist_with_the_current_scheduling() {
     super::refresh_installed_service_with_state_and_runner(
         &runner,
         &spec,
-        Some(DaemonServiceState::RunningEnabled),
+        DaemonServiceState::RunningEnabled,
         TEST_BUILD_VERSION,
     )
     .expect("refresh the installed daemon service");
@@ -2371,8 +2377,13 @@ fn post_update_rejects_reachable_unmanaged_daemon() {
     fake_service_program(&fake_bin, "systemctl", "#!/bin/sh\nexit 1\n");
     let _path_guard = tracedecay_runtime_core::config::HostProgramSearchPathGuard::set(&fake_bin);
 
-    let error = super::quiesce_installed_service_before_lease(&profile, TEST_BUILD_VERSION)
-        .expect_err("unmanaged daemon must block post-update mutations");
+    let runner = ServiceRunner::current_for_installed_unit(&profile).expect("deferred runner");
+    let error = super::quiesce_installed_service_before_lease_with_runner(
+        &profile,
+        &runner,
+        TEST_BUILD_VERSION,
+    )
+    .expect_err("unmanaged daemon must block post-update mutations");
 
     assert!(error.to_string().contains("unmanaged daemon"));
     assert!(error.to_string().contains("stop"));
@@ -2392,9 +2403,14 @@ fn maintenance_without_an_installed_unit_does_not_need_systemctl() {
     std::fs::create_dir_all(&empty_bin).expect("empty bin dir");
     let _path_guard = tracedecay_runtime_core::config::HostProgramSearchPathGuard::set(&empty_bin);
 
+    let runner = ServiceRunner::current_for_installed_unit(&profile).expect("deferred runner");
     assert_eq!(
-        super::quiesce_installed_service_before_lease(&profile, TEST_BUILD_VERSION)
-            .expect("quiesce without a unit"),
+        super::quiesce_installed_service_before_lease_with_runner(
+            &profile,
+            &runner,
+            TEST_BUILD_VERSION
+        )
+        .expect("quiesce without a unit"),
         DaemonServiceState::Missing
     );
     assert_eq!(
@@ -2402,8 +2418,7 @@ fn maintenance_without_an_installed_unit_does_not_need_systemctl() {
             .expect("verify without a unit"),
         DaemonServiceState::Missing
     );
-    let error = ServiceRunner::current_for_installed_unit(&profile)
-        .expect("deferred runner")
+    let error = runner
         .stop(TEST_BUILD_VERSION)
         .expect_err("driving the service manager still needs systemctl");
     assert!(
@@ -2474,7 +2489,7 @@ fn refresh_installed_service_preserves_existing_socket_path() {
     let outcome = super::refresh_installed_service_with_state_and_runner(
         &runner,
         &spec,
-        Some(DaemonServiceState::StoppedEnabled),
+        DaemonServiceState::StoppedEnabled,
         TEST_BUILD_VERSION,
     )
     .expect("refresh service");
@@ -2694,7 +2709,7 @@ fn no_start_install_then_refresh_and_restore_has_no_activation_commands() {
     super::refresh_installed_service_with_state_and_runner(
         &runner,
         &spec,
-        Some(DaemonServiceState::StoppedDisabled),
+        DaemonServiceState::StoppedDisabled,
         TEST_BUILD_VERSION,
     )
     .expect("refresh held service");
@@ -2753,8 +2768,9 @@ fn restore_after_update_waits_for_authenticated_daemon_identity() {
         authority.auth_token().to_owned(),
     );
 
-    super::restore_installed_service_after_update(
+    super::restore_installed_service_after_update_with_runner(
         &profile,
+        &ServiceRunner::current_for_installed_unit(&profile).expect("installed unit runner"),
         DaemonServiceState::RunningEnabled,
         TEST_BUILD_VERSION,
     )

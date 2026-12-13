@@ -1139,14 +1139,6 @@ pub fn refresh_installed_service_under_lease_with_state(
     previous_state: DaemonServiceState,
     expected_version: &str,
 ) -> Result<Option<PathBuf>> {
-    refresh_installed_service_with_state(spec, Some(previous_state), expected_version)
-}
-
-fn refresh_installed_service_with_state(
-    spec: &DaemonServiceSpec,
-    previous_state: Option<DaemonServiceState>,
-    expected_version: &str,
-) -> Result<Option<PathBuf>> {
     refresh_installed_service_with_state_and_runner(
         &ServiceRunner::current_for_installed_unit(&spec.profile)?,
         spec,
@@ -1158,7 +1150,7 @@ fn refresh_installed_service_with_state(
 fn refresh_installed_service_with_state_and_runner(
     runner: &ServiceRunner,
     spec: &DaemonServiceSpec,
-    previous_state: Option<DaemonServiceState>,
+    previous_state: DaemonServiceState,
     expected_version: &str,
 ) -> Result<Option<PathBuf>> {
     if !cfg!(any(target_os = "linux", target_os = "macos", windows)) {
@@ -1183,29 +1175,13 @@ fn refresh_installed_service_with_state_and_runner(
     if let Some(socket_path) = socket_path_from_unit_text(&unit) {
         refreshed_spec.socket_path = socket_path;
     }
-    let previous_state = match previous_state {
-        Some(state) => state,
-        None => runner.service_state()?,
-    };
     refresh_service_with_runner(runner, &refreshed_spec, previous_state, expected_version).map(Some)
 }
 
 /// Stops the managed daemon before an exclusive lifecycle lease is acquired.
 /// The daemon owns a shared lifecycle lease for its lifetime, so the order is
 /// intentionally stop-then-lock.
-#[doc(hidden)]
 #[tracing::instrument(name = "daemon.service.quiesce", level = "trace", skip_all)]
-pub fn quiesce_installed_service_before_lease(
-    profile: &ProfileRoot,
-    expected_version: &str,
-) -> Result<DaemonServiceState> {
-    quiesce_installed_service_before_lease_with_runner(
-        profile,
-        &ServiceRunner::current_for_installed_unit(profile)?,
-        expected_version,
-    )
-}
-
 fn quiesce_installed_service_before_lease_with_runner(
     profile: &ProfileRoot,
     runner: &ServiceRunner,
@@ -1306,21 +1282,7 @@ fn verify_installed_service_quiesced_under_lease_with_runner(
 /// explicit lifecycle commands.
 ///
 /// Callers hold a shared lifecycle lease, never the exclusive mutation lease.
-#[doc(hidden)]
 #[tracing::instrument(name = "daemon.service.restore", level = "trace", skip_all)]
-pub fn restore_installed_service_after_update(
-    profile: &ProfileRoot,
-    previous_state: DaemonServiceState,
-    expected_version: &str,
-) -> Result<()> {
-    restore_installed_service_after_update_with_runner(
-        profile,
-        &ServiceRunner::current_for_installed_unit(profile)?,
-        previous_state,
-        expected_version,
-    )
-}
-
 fn restore_installed_service_after_update_with_runner(
     profile: &ProfileRoot,
     runner: &ServiceRunner,
