@@ -63,6 +63,11 @@ acrossHosts('refuses an unversioned linked read, an incoming comparison and a pr
   assert.deepEqual(fixture.requests, []);
 }));
 
+acrossHosts('managed policy denies comparison before any peer request', fixture => Effect.gen(function* () {
+  expectFailure(yield* fixture.run(), 'unavailable');
+  assert.deepEqual(fixture.requests, []);
+}), { disableOrigin: true });
+
 acrossHosts('requires the caller thread and selected link without falling back to local activity', fixture => Effect.gen(function* () {
   expectFailure(yield* fixture.run({ ...target, environmentId: fixture.here }), 'unavailable');
   expectFailure(yield* fixture.run({ ...target, environmentId: 'unlinked' }), 'unavailable');
@@ -72,9 +77,6 @@ acrossHosts('requires the caller thread and selected link without falling back t
   fixture.state.caller = { ...fixture.shell, linkOrigin: { sessionId: 'fixture:origin', label: 'Origin', access: 'full-access' } };
   expectFailure(yield* fixture.run(), 'unavailable');
   fixture.state.caller = fixture.shell;
-  fixture.state.enabled = false;
-  expectFailure(yield* fixture.run(), 'unavailable');
-  fixture.state.enabled = true;
   fixture.state.linked = false;
   expectFailure(yield* fixture.run(), 'unavailable');
   assert.deepEqual(fixture.requests, []);

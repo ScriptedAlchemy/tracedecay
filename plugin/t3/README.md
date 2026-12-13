@@ -52,7 +52,7 @@ A boat represents one linked pull request. Crossed flags on the boat, affected h
 
 ## Build and check a development release
 
-For an installed trial, see [the canary guide](CANARY.md). For a source build, use the [pinned T3 host](https://github.com/ScriptedAlchemy/t3code/commit/ac247996a727e55b879cd7d80eaf42b5f1e6ec20) used by the [integration workflow](../../.github/workflows/td-remote-t3-bazel.yml). Use an isolated profile for development. Fork databases have a different migration history. See [adoption](ADOPTION.md). Install its workspace dependencies and the TraceDecay dashboard dependencies first. Run these commands from the TraceDecay root with Node 24.2 or newer.
+For an installed trial, see [the canary guide](CANARY.md). For a source build, use the [pinned T3 host](https://github.com/ScriptedAlchemy/t3code/commit/d8dc2ff243234107f4a7df3908cd6cb5b4c1112c) used by the [integration workflow](../../.github/workflows/td-remote-t3-bazel.yml). Use an isolated profile for development. Fork databases have a different migration history. See [adoption](ADOPTION.md). Install its workspace dependencies and the TraceDecay dashboard dependencies first. Run these commands from the TraceDecay root with Node 24.2 or newer.
 
 ```sh
 node plugin/t3/build.mjs "$T3_ROOT"

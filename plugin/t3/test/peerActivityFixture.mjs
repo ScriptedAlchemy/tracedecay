@@ -57,7 +57,7 @@ export async function peerFixture(options = {}) {
   return Effect.gen(function* () {
     const shell = Access.liveThreadShell(threadId);
     const otherThread = Access.liveThreadShell('thread:other');
-    const state = { caller: shell, linked: true, enabled: true };
+    const state = { caller: shell, linked: true };
     const requests = [];
     const remoteReads = [];
     const started = yield* Deferred.make();
@@ -70,7 +70,7 @@ export async function peerFixture(options = {}) {
       expiresAt: DateTime.add(epoch, { years: 20 }), lastReachedAt: null, lastError: null,
     };
     const links = Layer.mock(Links.PeerLinks)({
-      enabled: Effect.sync(() => state.enabled),
+      disabled: options.disableOrigin ? 'Denied by policy' : undefined,
       names: Effect.sync(() => state.linked ? [link] : []),
       get: id => Effect.sync(() => state.linked && id === there ? Option.some(link) : Option.none()),
     });
