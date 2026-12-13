@@ -3,16 +3,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use tracedecay_agent_hosts::agents::context_scout::ContextScoutDurableStoreOutcomeV1;
 use tracedecay_agent_hosts::agents::context_scout::address_registry::{
     AdmittedContextScoutHookV1, ContextScoutConfigurationPinV1,
 };
 use tracedecay_agent_hosts::agents::context_scout::intent_pass::ContextScoutIntentPassOutcomeV1;
-use tracedecay_agent_hosts::agents::context_scout::{
-    ContextScoutDurableStoreOutcomeV1, ContextScoutSuppressionV1,
-};
 use tracedecay_configuration::config::scope_control::daemon_owned_project_source_binding;
 use tracedecay_contracts::context_scout::{
     ContextScoutDeliveryOutcomeV1, ContextScoutDeliveryReceiptV1, ContextScoutDurableQueueEntryV1,
+    ContextScoutSuppressionV1,
 };
 use tracedecay_contracts::retrieval::{
     ContextScoutStoreStatusV1, HookRuntimeResultV1, HookRuntimeSurfaceRequestV1,
