@@ -1564,7 +1564,7 @@ async fn dispatch_update_command(
             Some(target) => {
                 {
                     let _span = tracing::trace_span!("cli.channel.switch").entered();
-                    crate::upgrade::switch_channel(profile, &target)
+                    crate::upgrade::switch_channel(&target)
                 }?;
             }
             None => {
