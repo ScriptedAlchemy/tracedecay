@@ -34,6 +34,7 @@ mod indexing_lifecycle_test;
 mod profile_lost_test;
 #[cfg(unix)]
 mod project_capacity_reuse_test;
+mod projectless_mcp_test;
 #[cfg(unix)]
 mod retired_project_owner_route_test;
 #[cfg(unix)]

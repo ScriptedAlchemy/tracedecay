@@ -118,7 +118,7 @@ fn strip_windows_drive_slash(path: String) -> String {
 /// The version `initialize` agrees to: the client's request when it is a
 /// known revision that still has an `initialize` handshake, else the newest
 /// such revision (`2026-07-28` replaced the handshake with per-request context).
-pub(crate) fn negotiate_protocol_version(requested: &str) -> ProtocolVersion {
+pub fn negotiate_protocol_version(requested: &str) -> ProtocolVersion {
     ProtocolVersion::known_up_to(&ProtocolVersion::LATEST_WITH_INITIALIZE)
         .iter()
         .find(|known| known.as_str() == requested)
