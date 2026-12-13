@@ -316,14 +316,15 @@ test('a retained query rechecks Git identity before returning native code eviden
   const code = { operation: 'symbols', filePath: 'lib.rs' };
   assert.ok(names(await run(code)).includes('target'));
   const { CodeEngine } = createRequire(import.meta.url)(addon);
-  const facts = CodeEngine.prototype.facts;
-  t.mock.method(CodeEngine.prototype, 'facts', async function () {
-    const value = await facts.call(this);
+  const select = CodeEngine.prototype.selectProjectCodeV1;
+  const replaceGit = t.mock.method(CodeEngine.prototype, 'selectProjectCodeV1', async function (...args) {
+    const value = await select.apply(this, args);
     await rename(join(root, '.git'), join(temp, 'old-git'));
     await rename(join(replacement, '.git'), join(root, '.git'));
     return value;
   }, { times: 1 });
   assert.deepEqual(await reader.query(null, { projectCode: code }), { state: 'unavailable' });
+  assert.equal(replaceGit.mock.callCount(), 1);
   assert.deepEqual(await reader.query(null, { projectCode: { operation: 'freshness' } }), { state: 'unavailable' });
   assert.deepEqual(await reader.query(null, { survey: {
     directory: '', branches: false, environmentId: 'fixture', offset: 0,

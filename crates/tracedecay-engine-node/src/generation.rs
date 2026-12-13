@@ -22,6 +22,7 @@ use tracedecay_runtime_core::resident_memory::{
 };
 
 use crate::capture::{Capture, SourceFile, SourceWindow, capture};
+use crate::selector::SelectorIndex;
 use crate::{Control, Scope, native_error, production_error};
 
 const RESULT_LIMIT: usize = 256;
@@ -74,6 +75,7 @@ pub struct Impact {
 
 pub(crate) struct Generation {
     sealed: CodeIndexPublishedGenerationV1,
+    pub(crate) selector: SelectorIndex,
     _resident_memory: ResidentMemoryReservationV1,
     coverage: Coverage,
 }
@@ -89,6 +91,7 @@ pub(crate) fn build_generation(
         snapshot,
         captured_files,
         source_windows,
+        presentation,
     } = capture(
         files,
         scope.repository.clone(),
@@ -115,7 +118,7 @@ pub(crate) fn build_generation(
         resident_memory: Arc::clone(memory),
         sealed_at: snapshot.captured_at,
         snapshot,
-        captured_files,
+        captured_files: captured_files.clone(),
         changed_files: BTreeSet::new(),
         invalidations: BTreeSet::new(),
         ignored_source_admissions: Vec::new(),
@@ -147,8 +150,19 @@ pub(crate) fn build_generation(
             .prepare_test_attribution(control)
             .map_err(production_error)?;
     }
-    let resident_bytes = NonZeroU64::new(sealed.retained_bytes())
-        .ok_or_else(|| native_error("indexed generation reported no resident bytes"))?;
+    let selector = SelectorIndex::prepare(
+        &sealed,
+        &captured_files,
+        &presentation,
+        &source_windows,
+        control,
+    )?;
+    let resident_bytes = NonZeroU64::new(
+        sealed
+            .retained_bytes()
+            .saturating_add(selector.retained_bytes()),
+    )
+    .ok_or_else(|| native_error("indexed generation reported no resident bytes"))?;
     let resident_memory = memory
         .reserve(
             ResidentMemoryKeyV1 {
@@ -201,6 +215,7 @@ pub(crate) fn build_generation(
     Ok((
         Generation {
             sealed,
+            selector,
             _resident_memory: resident_memory,
             coverage,
         },

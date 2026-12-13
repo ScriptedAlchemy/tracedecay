@@ -211,6 +211,7 @@ test('an edit to a caller during indexing invalidates the impact snapshot', asyn
   const adapter = join(root, 'test-engine.cjs');
   await writeFile(adapter, `
     exports.CodeEngine = class {
+      selectProjectCodeV1() { throw new Error('The impact path must use its own reader'); }
       async index() { require('node:fs').writeFileSync(__dirname + '/use.rs', 'pub fn caller() {}'); }
       async impact() { return { sourceDigest: 'initial', symbols: [], callers: [], tests: [] }; }
       cancel() {}

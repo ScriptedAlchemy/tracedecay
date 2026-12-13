@@ -30,6 +30,7 @@ const MAX_SOURCE_BYTES: usize = 8 * 1024 * 1024;
 pub(crate) struct SourceFile {
     path: String,
     source: String,
+    path_rank: Option<u32>,
 }
 
 // The sanitizer can change byte offsets without changing line numbers. Attest
@@ -81,6 +82,12 @@ pub(crate) struct Capture {
     pub snapshot: SanitizedCodeSnapshotV1,
     pub captured_files: Vec<CodeIndexCapturedFileV1>,
     pub source_windows: Vec<SourceWindow>,
+    pub presentation: Vec<FilePresentation>,
+}
+
+pub(crate) struct FilePresentation {
+    pub rank: u32,
+    pub unchanged: bool,
 }
 
 pub(crate) fn owned_string(value: JsString<'_>, limit: usize) -> Result<String> {
@@ -125,6 +132,7 @@ pub(crate) fn source_files(files: Array<'_>) -> Result<Vec<SourceFile>> {
         source.push(SourceFile {
             path,
             source: text.into_utf8()?.into_owned()?,
+            path_rank: row.get_named_property("pathRank")?,
         });
     }
     source.sort_unstable_by(|a, b| a.path.cmp(&b.path));
@@ -154,9 +162,19 @@ pub(crate) fn capture(
     let mut roster = Vec::with_capacity(files.len());
     let mut captured = Vec::with_capacity(files.len());
     let mut source_windows = Vec::new();
+    let mut presentation = Vec::with_capacity(files.len());
     let mut receipts = BTreeSet::<SanitizationReceiptId>::new();
-    for SourceFile { path, source } in files {
+    for (
+        index,
+        SourceFile {
+            path,
+            source,
+            path_rank,
+        },
+    ) in files.into_iter().enumerate()
+    {
         control.checkpoint()?;
+        let rank = path_rank.unwrap_or(index as u32);
         let descriptor = Path::new(&path)
             .extension()
             .and_then(|ext| ext.to_str())
@@ -187,7 +205,8 @@ pub(crate) fn capture(
                 return Err(native_error("invalid code sanitizer payload"));
             };
             let digest = content_digest(text.as_bytes());
-            if text != source
+            let unchanged = text == source;
+            if !unchanged
                 && let Some(window) = source_window(&path, &source, &text, digest.to_string())
             {
                 source_windows.push(window);
@@ -209,6 +228,7 @@ pub(crate) fn capture(
                 sanitized_bytes: text.into_bytes().into(),
                 sensitivity_level,
             });
+            presentation.push(FilePresentation { rank, unchanged });
             receipts.insert(receipt_id);
         } else {
             let disposition = if descriptor.is_some() {
@@ -232,6 +252,10 @@ pub(crate) fn capture(
                 language: None,
                 content_digest: digest,
                 disposition,
+            });
+            presentation.push(FilePresentation {
+                rank,
+                unchanged: false,
             });
         }
     }
@@ -257,5 +281,6 @@ pub(crate) fn capture(
         },
         captured_files: captured,
         source_windows,
+        presentation,
     })
 }

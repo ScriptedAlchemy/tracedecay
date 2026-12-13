@@ -5,10 +5,15 @@ use std::collections::{HashMap, HashSet};
 
 use napi::Result;
 use napi_derive::napi;
+use tracedecay_code_index::chunks::CodeIndexUnresolvedReferenceV1;
 use tracedecay_code_index::languages::{LanguageRegistry, StaticLanguageRegistry};
+use tracedecay_code_index::lineage::LineageSymbolRecordV1;
 use tracedecay_code_index::production::CodeIndexPublishedGenerationV1;
 use tracedecay_code_index::test_attribution::GenerationTestJoinDispositionV1;
-use tracedecay_domain::{SnapshotFileDispositionV1, SourceSpan};
+use tracedecay_domain::{
+    CanonicalRelationEdgeV1, RelationEdgeKindV1, SanitizedCodeFileV1, SnapshotFileDispositionV1,
+    SourceSpan, SymbolOccurrenceId,
+};
 
 use crate::{Control, native_error};
 
@@ -71,6 +76,7 @@ pub struct Relation {
     pub authority: String,
     pub start_byte: u32,
     pub end_byte: u32,
+    pub name: Option<String>,
 }
 
 #[napi(object, object_from_js = false)]
@@ -97,6 +103,87 @@ pub struct Facts {
     pub unresolved: Vec<Reference>,
 }
 
+pub(crate) fn file(row: &SanitizedCodeFileV1) -> Result<File> {
+    let language = row
+        .language
+        .as_ref()
+        .ok_or_else(|| native_error("missing file language"))?;
+    Ok(File {
+        path: row.logical_path.clone(),
+        digest: row.content_digest.to_string(),
+        language: language.to_string(),
+    })
+}
+
+pub(crate) fn symbol(
+    row: &LineageSymbolRecordV1,
+    path: &str,
+    span: SourceSpan,
+    test: bool,
+) -> Symbol {
+    Symbol {
+        id: row.occurrence.to_string(),
+        name: row.simple_name.clone(),
+        qualified_name: row.qualified_name.clone(),
+        kind: row.kind.clone(),
+        path: path.to_owned(),
+        start_line: row.start_line + 1,
+        end_line: row.start_line + row.line_span,
+        start_byte: span.start_byte as u32,
+        end_byte: span.end_byte as u32,
+        signature: row.signature.clone(),
+        visibility: row.visibility.clone(),
+        test,
+    }
+}
+
+pub(crate) fn relation(edge: &CanonicalRelationEdgeV1) -> Result<Relation> {
+    Ok(Relation {
+        source: edge.from_occurrence.to_string(),
+        target: edge.to_occurrence.to_string(),
+        kind: edge.kind.as_str().to_owned(),
+        authority: serde_json::to_value(edge.authority)
+            .map_err(native_error)?
+            .as_str()
+            .ok_or_else(|| native_error("invalid relation authority"))?
+            .to_owned(),
+        start_byte: edge.evidence_span.start_byte as u32,
+        end_byte: edge.evidence_span.end_byte as u32,
+        name: None,
+    })
+}
+
+pub(crate) fn reference(row: &CodeIndexUnresolvedReferenceV1) -> Reference {
+    Reference {
+        source: row.from_occurrence.to_string(),
+        name: row.reference_name.clone(),
+        kind: row.kind.as_str().to_owned(),
+        start_byte: row.evidence_span.start_byte as u32,
+        end_byte: row.evidence_span.end_byte as u32,
+    }
+}
+
+type ReferenceKey<'a> = (&'a SymbolOccurrenceId, RelationEdgeKindV1, SourceSpan);
+
+pub(crate) fn bound_references<'a>(
+    sealed: &'a CodeIndexPublishedGenerationV1,
+    control: &Control,
+) -> Result<HashSet<ReferenceKey<'a>>> {
+    let mut bound = HashSet::new();
+    for edge in sealed.edges() {
+        control.checkpoint()?;
+        bound.insert((&edge.from_occurrence, edge.kind, edge.evidence_span));
+    }
+    Ok(bound)
+}
+
+pub(crate) fn is_bound(
+    bound: &HashSet<ReferenceKey<'_>>,
+    row: &CodeIndexUnresolvedReferenceV1,
+) -> bool {
+    bound.contains(&(&row.from_occurrence, row.kind, row.evidence_span))
+}
+
 // Refuse an oversized intermediate read as a unit. Truncating the census
 // before selector resolution would silently turn ambiguous names into hits.
 pub(crate) fn read(sealed: &CodeIndexPublishedGenerationV1, control: &Control) -> Result<Facts> {
@@ -110,21 +197,13 @@ pub(crate) fn read(sealed: &CodeIndexPublishedGenerationV1, control: &Control) -
     };
     let mut files = Vec::new();
     let mut paths = HashMap::new();
-    for file in &sealed.snapshot().files {
-        if file.disposition != SnapshotFileDispositionV1::Present {
+    for row in &sealed.snapshot().files {
+        if row.disposition != SnapshotFileDispositionV1::Present {
             continue;
         }
-        let language = file
-            .language
-            .as_ref()
-            .ok_or_else(|| native_error("missing file language"))?;
-        charge(128 + file.logical_path.len())?;
-        paths.insert(&file.file_occurrence_id, file.logical_path.as_str());
-        files.push(File {
-            path: file.logical_path.clone(),
-            digest: file.content_digest.to_string(),
-            language: language.to_string(),
-        });
+        charge(128 + row.logical_path.len())?;
+        paths.insert(&row.file_occurrence_id, row.logical_path.as_str());
+        files.push(file(row)?);
     }
     let mut spans = HashMap::new();
     for chunk in sealed.chunks().chunks() {
@@ -163,61 +242,23 @@ pub(crate) fn read(sealed: &CodeIndexPublishedGenerationV1, control: &Control) -
                 + row.qualified_name.len()
                 + row.signature.as_ref().map_or(0, String::len),
         )?;
-        symbols.push(Symbol {
-            id: row.occurrence.to_string(),
-            name: row.simple_name.clone(),
-            qualified_name: row.qualified_name.clone(),
-            kind: row.kind.clone(),
-            path: path.to_owned(),
-            start_line: row.start_line + 1,
-            end_line: row.start_line + row.line_span,
-            start_byte: span.start_byte as u32,
-            end_byte: span.end_byte as u32,
-            signature: row.signature.clone(),
-            visibility: row.visibility.clone(),
-            test: tests.contains(&row.occurrence),
-        });
+        symbols.push(symbol(row, path, span, tests.contains(&row.occurrence)));
     }
     let mut relations = Vec::new();
     let mut bound = HashSet::new();
     for edge in sealed.edges() {
         charge(256)?;
         bound.insert((&edge.from_occurrence, edge.kind, edge.evidence_span));
-        relations.push(Relation {
-            source: edge.from_occurrence.to_string(),
-            target: edge.to_occurrence.to_string(),
-            kind: edge.kind.as_str().to_owned(),
-            authority: serde_json::to_value(edge.authority)
-                .map_err(native_error)?
-                .as_str()
-                .ok_or_else(|| native_error("invalid relation authority"))?
-                .to_owned(),
-            start_byte: edge.evidence_span.start_byte as u32,
-            end_byte: edge.evidence_span.end_byte as u32,
-        });
+        relations.push(relation(edge)?);
     }
     let mut unresolved = Vec::new();
-    for (_, reference) in sealed.unresolved_references() {
+    for (_, row) in sealed.unresolved_references() {
         control.checkpoint()?;
-        if bound.contains(&(
-            &reference.from_occurrence,
-            reference.kind,
-            reference.evidence_span,
-        )) {
+        if is_bound(&bound, row) {
             continue;
         }
-        charge(160 + reference.reference_name.len())?;
-        let SourceSpan {
-            start_byte,
-            end_byte,
-        } = reference.evidence_span;
-        unresolved.push(Reference {
-            source: reference.from_occurrence.to_string(),
-            name: reference.reference_name.clone(),
-            kind: reference.kind.as_str().to_owned(),
-            start_byte: start_byte as u32,
-            end_byte: end_byte as u32,
-        });
+        charge(160 + row.reference_name.len())?;
+        unresolved.push(reference(row));
     }
     let mut imports = Vec::new();
     for row in sealed.imports() {

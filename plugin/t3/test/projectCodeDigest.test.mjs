@@ -102,15 +102,16 @@ test('a save during extraction invalidates unchanged declarations even if the sa
   const before = await repo.impact();
   assert.equal(before.state, 'ready');
   const { CodeEngine } = createRequire(import.meta.url)(addon);
-  const facts = CodeEngine.prototype.facts;
-  t.mock.method(CodeEngine.prototype, 'facts', async function () {
-    const result = await facts.call(this);
+  const select = CodeEngine.prototype.selectProjectCodeV1;
+  const save = t.mock.method(CodeEngine.prototype, 'selectProjectCodeV1', async function (...args) {
+    const result = await select.apply(this, args);
     await repo.write(second);
     return result;
   }, { times: 1 });
 
   const query = { operation: 'symbols', filePath };
   assert.deepEqual(await repo.query(query), { state: 'unavailable' });
+  assert.equal(save.mock.callCount(), 1);
   const stale = await repo.query({ operation: 'freshness' });
   assert.equal(stale.index.state, 'stale');
   assert.deepEqual(stale.index.changedPaths, [filePath]);

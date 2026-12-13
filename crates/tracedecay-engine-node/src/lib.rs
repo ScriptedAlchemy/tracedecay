@@ -21,10 +21,12 @@ mod capture;
 mod facts;
 mod generation;
 mod ranking;
+mod selector;
 
 use capture::{MAX_PATH_BYTES, SourceFile, owned_string, source_files, validate_path};
 use facts::Facts;
 use generation::{Generation, Impact, Indexed, build_generation};
+use selector::{Operation, Query, Selection};
 
 const RUNNING: u8 = 0;
 const CANCELLED: u8 = 1;
@@ -201,7 +203,9 @@ impl CodeEngine {
         })
     }
 
-    #[napi(ts_args_type = "files: Array<{ path: string; source: string }>, headCommit?: string")]
+    #[napi(
+        ts_args_type = "files: Array<{ path: string; source: string; pathRank?: number }>, headCommit?: string"
+    )]
     pub fn index(
         &self,
         files: Array<'_>,
@@ -237,6 +241,52 @@ impl CodeEngine {
     #[napi]
     pub fn facts(&self) -> Result<AsyncTask<FactsJob>> {
         Ok(AsyncTask::new(FactsJob(self.start()?)))
+    }
+
+    #[napi(js_name = "selectProjectCodeV1")]
+    pub fn select_project_code_v1(
+        &self,
+        operation: JsString<'_>,
+        limit: u32,
+        depth: u32,
+        path: Option<JsString<'_>>,
+        name: Option<JsString<'_>>,
+        line: Option<u32>,
+    ) -> Result<AsyncTask<SelectJob>> {
+        let operation = match owned_string(operation, 16)?.as_str() {
+            "symbols" => Operation::Symbols,
+            "callers" => Operation::Callers,
+            _ => return Err(invalid_input("unsupported project-code selection")),
+        };
+        let path = path
+            .map(|value| owned_string(value, MAX_PATH_BYTES))
+            .transpose()?;
+        if let Some(path) = &path {
+            validate_path(path)?;
+        }
+        let name = name.map(|value| owned_string(value, 1536)).transpose()?;
+        if !(1..=200).contains(&limit)
+            || !(1..=4).contains(&depth)
+            || name
+                .as_ref()
+                .is_some_and(|value| value.is_empty() || value.encode_utf16().count() > 512)
+            || operation == Operation::Callers && name.is_none()
+            || path.is_none() && name.is_none()
+            || line == Some(0)
+        {
+            return Err(invalid_input("invalid bounded project-code selector"));
+        }
+        Ok(AsyncTask::new(SelectJob {
+            job: self.start()?,
+            query: Query {
+                operation,
+                path,
+                name,
+                line,
+                limit: limit as usize,
+                depth,
+            },
+        }))
     }
 
     #[napi]
@@ -348,6 +398,35 @@ impl Task for FactsJob {
             .ok_or_else(|| native_error("code engine has no indexed generation"))?;
         let result = facts::read(generation.sealed(), &self.0.control)?;
         self.0.control.finish()?;
+        Ok(result)
+    }
+
+    fn resolve(&mut self, _: Env, output: Self::Output) -> Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+pub struct SelectJob {
+    job: Job,
+    query: Query,
+}
+
+impl Task for SelectJob {
+    type Output = Selection;
+    type JsValue = Selection;
+
+    fn compute(&mut self) -> Result<Self::Output> {
+        self.job.control.checkpoint()?;
+        let engine = self.job.engine.lock().map_err(native_error)?;
+        let generation = engine
+            .generation
+            .as_ref()
+            .ok_or_else(|| native_error("code engine has no indexed generation"))?;
+        let result =
+            generation
+                .selector
+                .select(generation.sealed(), &self.query, &self.job.control)?;
+        self.job.control.finish()?;
         Ok(result)
     }
 

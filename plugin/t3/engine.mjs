@@ -547,6 +547,9 @@ async function survey(root, rawRoot, { directory, offset, branches, environmentI
 
 export function createReader({ workspaceRoot, projectId }, addon) {
   const { CodeEngine, catalog, rankBatch } = addon ? require(addon) : loadStagedEngine();
+  if (typeof CodeEngine?.prototype.selectProjectCodeV1 !== 'function') {
+    throw new Error('The code engine addon does not implement the worker selector contract');
+  }
   let languages;
   let generation = 0;
   const stop = new AbortController();
@@ -662,7 +665,7 @@ export function createReader({ workspaceRoot, projectId }, addon) {
     }
     const reused = current.fingerprint === snapshot.fingerprint;
     if (!reused) {
-      const indexed = await current.engine.index(snapshot.files, snapshot.head);
+      const indexed = await current.engine.index(rankedSources(snapshot.files), snapshot.head);
       signal.throwIfAborted();
       current = { worktree, engine: current.engine, path, other, indexed, indexedAt: Date.now(),
         generation: ++generation, fingerprint: snapshot.fingerprint, roster: roster(snapshot) };
@@ -671,6 +674,36 @@ export function createReader({ workspaceRoot, projectId }, addon) {
     Object.assign(current, { path, other, terms, hints: snapshot.hints,
       listed: snapshot.listed, failed: snapshot.failed, relevant: snapshot.relevant });
     if (code) {
+      if (code.operation === 'symbols' || code.operation === 'callers') {
+        const selector = code.operation === 'symbols' ? code : code.symbol;
+        const select = async limit => {
+          signal.throwIfAborted();
+          const value = await current.engine.selectProjectCodeV1(code.operation, limit, code.depth ?? 1,
+            selector.filePath, selector.name, selector.line && Math.min(selector.line, 0xffffffff));
+          signal.throwIfAborted();
+          return value;
+        };
+        let limit = code.limit ?? 50;
+        let selection = await select(limit);
+        const { nodes, edges, files, indexedLanguages, pending, unverified } = selection.summary;
+        const census = { stats: { nodes, edges, files, lastUpdated: current.indexedAt }, indexedLanguages, pending, unverified };
+        const report = projectReport(checkoutPath, code.operation, languages, snapshot, { ...current, ...census });
+        let result = unavailable;
+        while (limit > 0) {
+          const rendered = renderSelection(selection, report, snapshot, current.indexed.sourceWindows);
+          const size = Buffer.byteLength(JSON.stringify(rendered));
+          if (size <= resultBytes) {
+            result = rendered;
+            break;
+          }
+          limit = Math.floor(limit * resultBytes / size);
+          if (limit) selection = await select(limit);
+        }
+        if (!await verified(checkout.root, snapshot, signal)) return unavailable;
+        signal.throwIfAborted();
+        Object.assign(current, census);
+        return result;
+      }
       if (code.operation === 'tests' && current.indexed.coverage.testAttributionLimited) return unavailable;
       // The native facts include every edge and symbol. A status refresh only
       // needs the small counters for this generation, even on large projects.
@@ -753,6 +786,17 @@ function validQuery(query) {
 
 function roster(snapshot) {
   return new Map(snapshot.files.map(file => [file.path, file.sha]));
+}
+
+function rankedSources(files) {
+  // Use the same path collation for bounded native selection as for the
+  // other query modes. Paths that collate equally sort by declaration span.
+  const sorted = [...files].sort((a, b) => a.path.localeCompare(b.path));
+  let rank = 0;
+  return sorted.map((file, index) => {
+    if (index && sorted[index - 1].path.localeCompare(file.path)) rank++;
+    return { ...file, pathRank: rank };
+  });
 }
 
 function projectReport(checkoutPath, operation, languages, snapshot, current) {
@@ -863,13 +907,11 @@ function walk(start, adjacency, next, depth, accepts, stop) {
   return { via, edges, truncated: false };
 }
 
-function projectQuery(query, report, facts, snapshot, sourceWindows) {
-  const { operation } = query;
-  const { limitations } = report.coverage;
+function sourceEvidence(files, snapshot, sourceWindows) {
   const sources = new Map(snapshot.files.map(file => [file.path, file]));
   const windows = new Map(sourceWindows?.map(row => [row.path, row]));
   const indexed = new Map();
-  for (const file of facts.files) {
+  for (const file of files) {
     const captured = sources.get(file.path);
     if (!captured) continue;
     const checkoutDigest = 'sha256:' + captured.sha;
@@ -879,6 +921,84 @@ function projectQuery(query, report, facts, snapshot, sourceWindows) {
     } else if (file.digest !== checkoutDigest) continue;
     indexed.set(file.path, { ...coordinates(captured, window), language: file.language, digest: captured.sha });
   }
+  return { indexed, windows };
+}
+
+function displaySymbol(row, file) {
+  const span = file.declaration(row);
+  if (!span || row.name.length > 512 || row.qualifiedName.length > 2048) return null;
+  const { id, name, qualifiedName, kind, path, startLine, endLine } = row;
+  return { id, name, qualifiedName, kind, language: file.language, path, startLine, endLine, ...span,
+    signature: row.signature?.length <= 2048 ? row.signature : null, isExported: row.visibility === 'public' };
+}
+
+function referenceSite(edge, row, file, node) {
+  // An edge spanning the entire declaration cannot locate a reference token.
+  if (edge.startByte <= row.startByte || edge.endByte >= row.endByte) return null;
+  const location = file.position(edge.startByte);
+  if (!node || location.line < node.startLine || location.line > node.endLine ||
+      (location.line === node.startLine && location.column <= node.startColumn)) return null;
+  return location;
+}
+
+function displayRelation(edge, location) {
+  const heuristic = edge.authority === 'heuristic_candidate';
+  return {
+    source: edge.source, target: edge.target, kind: edge.kind, confidence: null,
+    resolvedBy: edge.authority, provenance: heuristic ? 'heuristic' : null,
+    evidenceGrade: heuristic ? 'heuristic-candidate' : 'static-candidate',
+    line: location?.line ?? null, column: location?.column ?? null, referenceName: edge.name ?? null, candidateTargets: [],
+  };
+}
+
+function displayReference(row, node, position, candidates) {
+  return { from: node.id, name: row.name, kind: row.kind, filePath: node.path, language: node.language, ...position, candidates };
+}
+
+const rustReceiverLimitation = 'Rust receiver names suggest possible direct calls. The receiver types are unresolved.';
+
+function renderSelection(selection, report, snapshot, sourceWindows) {
+  if (selection.state === 'unavailable') return unavailable;
+  const { indexed } = sourceEvidence(selection.files, snapshot, sourceWindows);
+  if (indexed.size !== selection.files.length) return unavailable;
+  const symbols = new Map();
+  for (const row of selection.symbols) {
+    const file = indexed.get(row.path);
+    if (!file?.contains(row)) return unavailable;
+    const node = displaySymbol(row, file);
+    if (!node) return unavailable;
+    symbols.set(row.id, { node, row, file });
+  }
+  const result = { ...report, coverage: { ...report.coverage, resultLimitReached: selection.truncated },
+    files: [], sourceDigests: [], unresolvedReferences: [] };
+  const nodes = [...symbols.values()].map(({ node }) => node);
+  if (selection.state !== 'ambiguous') result.nodes = nodes;
+  result.selection = { state: selection.state, candidates:
+    selection.state === 'ambiguous' ? nodes : selection.state === 'matched' ? nodes.slice(0, 1) : [] };
+  const site = edge => {
+    const { row, file, node } = symbols.get(edge.source);
+    return referenceSite(edge, row, file, node);
+  };
+  result.edges = selection.relations.map(edge => displayRelation(edge, site(edge)));
+  for (const [index, row] of selection.unresolved.entries()) {
+    const position = site(row);
+    if (!position) return unavailable;
+    result.unresolvedReferences.push(displayReference(row, symbols.get(row.source).node, position,
+      index < selection.guessedReferences ? [nodes[0].id] : []));
+  }
+  if (selection.hasGuesses) result.coverage.limitations = [...result.coverage.limitations, rustReceiverLimitation];
+  for (const [path, file] of indexed) {
+    result.files.push({ path });
+    if (result.sourceDigests.length < 50) result.sourceDigests.push({ path, digest: file.digest, verified: true });
+    else result.coverage.resultLimitReached = true;
+  }
+  return result;
+}
+
+function projectQuery(query, report, facts, snapshot, sourceWindows) {
+  const { operation } = query;
+  const { limitations } = report.coverage;
+  const { indexed, windows } = sourceEvidence(facts.files, snapshot, sourceWindows);
   if ([query.filePath, query.symbol?.filePath, query.from?.filePath, query.to?.filePath]
     .some(path => path && !indexed.has(path))) return unavailable;
   if (!indexed.size) return unavailable;
@@ -905,34 +1025,13 @@ function projectQuery(query, report, facts, snapshot, sourceWindows) {
     if (display.has(id)) return display.get(id);
     const row = symbols.get(id);
     const file = indexed.get(row.path);
-    const span = file.declaration(row);
-    if (!span || row.name.length > 512 || row.qualifiedName.length > 2048) return null;
-    const { name, qualifiedName, kind, path, startLine, endLine } = row;
-    const value = { id, name, qualifiedName, kind, language: file.language, path, startLine, endLine, ...span,
-      signature: row.signature?.length <= 2048 ? row.signature : null, isExported: row.visibility === 'public' };
-    display.set(id, value);
+    const value = displaySymbol(row, file);
+    if (value) display.set(id, value);
     return value;
   }
   function site(edge) {
     const row = symbols.get(edge.source);
-    // Extractors can fall back to the entire source declaration. It is
-    // evidence for a relation but cannot locate a reference token.
-    if (edge.startByte <= row.startByte || edge.endByte >= row.endByte) return null;
-    const location = indexed.get(row.path).position(edge.startByte);
-    const node = symbol(row.id);
-    if (!node || location.line < node.startLine || location.line > node.endLine ||
-      (location.line === node.startLine && location.column <= node.startColumn)) return null;
-    return location;
-  }
-  function relation(edge) {
-    const location = site(edge);
-    const heuristic = edge.authority === 'heuristic_candidate';
-    return {
-      source: edge.source, target: edge.target, kind: edge.kind, confidence: null,
-      resolvedBy: edge.authority, provenance: heuristic ? 'heuristic' : null,
-      evidenceGrade: heuristic ? 'heuristic-candidate' : 'static-candidate',
-      line: location?.line ?? null, column: location?.column ?? null, referenceName: edge.name ?? null, candidateTargets: [],
-    };
+    return referenceSite(edge, row, indexed.get(row.path), symbol(row.id));
   }
   // An unbound Rust method call can be a useful lead without proving the
   // receiver type. Never add these guesses to the graph used for traversal.
@@ -971,7 +1070,7 @@ function projectQuery(query, report, facts, snapshot, sourceWindows) {
       if (edges.has(edge)) return true;
       if (edges.size >= limit) return limited();
       if (!add(edge.source) || !add(edge.target)) return false;
-      result.edges.push(relation(edge));
+      result.edges.push(displayRelation(edge, site(edge)));
       edges.add(edge);
       return true;
     }
@@ -1005,13 +1104,13 @@ function projectQuery(query, report, facts, snapshot, sourceWindows) {
       (result.symbolGroups ??= []).push({ symbol: id, callers: [...callers], tests });
     }
 
-    if (operation === 'symbols' || operation === 'affected') {
+    if (operation === 'affected') {
       if (query.filePath) paths.add(query.filePath);
       const rows = candidates(query).filter(row => !query.lineRanges ||
         query.lineRanges.some(range => row.startLine <= range.end && row.endLine >= range.start));
-      const count = operation === 'affected' ? Math.min(limit, 20) : limit;
+      const count = Math.min(limit, 20);
       if (rows.length > count) limited();
-      for (const row of rows.slice(0, count)) if (add(row.id) && operation === 'affected') group(row.id);
+      for (const row of rows.slice(0, count)) if (add(row.id)) group(row.id);
     } else if (operation === 'search') {
       const text = query.text.toLowerCase();
       const ranked = [];
@@ -1088,11 +1187,10 @@ function projectQuery(query, report, facts, snapshot, sourceWindows) {
           if (found.truncated) limited();
           for (const edge of found.edges) connect(edge);
         }
-        const guesses = operation === 'callers' || operation === 'references' ? receiverCandidates(id) : [];
+        const guesses = operation === 'references' ? receiverCandidates(id) : [];
         const possible = new Set(guesses);
         if (guesses.length) {
-          result.coverage.limitations = [...limitations,
-            'Rust receiver names suggest possible direct calls. The receiver types are unresolved.'];
+          result.coverage.limitations = [...limitations, rustReceiverLimitation];
           for (const row of guesses) {
             if (!connect({ ...row, target: id, authority: 'heuristic_candidate' })) break;
           }
@@ -1103,8 +1201,7 @@ function projectQuery(query, report, facts, snapshot, sourceWindows) {
           const position = site(row);
           if (!position || row.name.length > 512) continue;
           const node = symbol(row.source);
-          result.unresolvedReferences.push({ from: node.id, name: row.name, kind: row.kind,
-            filePath: node.path, language: node.language, ...position, candidates: possible.has(row) ? [id] : [] });
+          result.unresolvedReferences.push(displayReference(row, node, position, possible.has(row) ? [id] : []));
         }
       }
     }
