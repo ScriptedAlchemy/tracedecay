@@ -119,6 +119,16 @@ test('paired reads list project decisions in revision order without a worker or 
   assert.equal(partial.more, true);
 });
 
+test('a palette result reopens only the selected revision within the current scan', async () => {
+  const records = Array.from({ length: 20 }, (_, i) => saved(i + 1));
+  const result = await run({ revision: 1, limit: 1 }, { records, queryProjectWorker: noWorker });
+  assert.deepEqual(result.decisions, [{ ...records[0].value, source: 'unavailable' }]);
+  assert.equal(result.scanned, 20);
+  const removed = await run({ revision: 1, limit: 1 }, { records: records.slice(1), revision: 21 });
+  assert.deepEqual(removed.decisions, []);
+  for (const revision of [0, -1, 1.1, '1']) assert.throws(() => decodeInput({ revision }));
+});
+
 function native(t, check = () => {}) {
   const reader = createReader({ projectId: scope.projectId }, addon);
   t.after(() => reader.close());

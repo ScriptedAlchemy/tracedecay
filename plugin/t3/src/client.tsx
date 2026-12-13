@@ -12,6 +12,7 @@ import { readPages } from './readPages.ts';
 import { boatChecks } from './impact.ts';
 import { identity, openIssues, readSquad, projectSurvey, threadSurvey, type ThreadSummary } from './schema.ts';
 import { backgroundComposerCodec } from './backgroundConsumerComposer.ts';
+import { DecisionSearchResult } from './backgroundConsumerResult.tsx';
 import { backgroundConsumerSearchSource } from './backgroundConsumerSearch.ts';
 
 declare const __TRACEDECAY_HAS_ENGINE__: boolean;
@@ -245,8 +246,13 @@ function Panel(props: WorkspacePanelProps) {
     environmentId={environmentId} projectId={projectId} workspace={props} />;
 }
 
-function ProjectPage({ scope: { environmentId, projectId } }: PluginPageProps) {
+function ProjectPage({ scope: { environmentId, projectId, threadId }, resultKey }: PluginPageProps) {
   if (!environmentId || !projectId) return <p role="status">Select a project to see its agents.</p>;
+  if (resultKey?.startsWith('decision:')) {
+    if (!threadId) return <p role="status">Open this decision from a thread.</p>;
+    return <DecisionSearchResult key={JSON.stringify([environmentId, projectId, threadId, resultKey])}
+      scope={{ environmentId, projectId, threadId }} resultKey={resultKey} />;
+  }
   return <ProjectPanel key={JSON.stringify([environmentId, projectId])}
     environmentId={environmentId} projectId={projectId} />;
 }

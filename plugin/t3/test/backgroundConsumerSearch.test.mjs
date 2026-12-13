@@ -57,3 +57,15 @@ test('empty queries and unavailable reads make no search invocation', async () =
     query: 'foo', limit: 10, signal: new AbortController().signal, ...unavailable,
   }), { results: [] });
 });
+
+test('cancelled searches skip dispatch and discard late replies', async () => {
+  const hit = { ok: true, value: { state: 'ready', decisions: [{ path: 'src/foo.ts', revision: 7 }] } };
+  const stub = invokeStub(hit);
+  const request = { query: 'foo', limit: 1, signal: AbortSignal.abort(), ...stub };
+  assert.deepEqual(await searchBackgroundConsumers(request), { results: [] });
+  assert.equal(stub.calls.length, 0);
+  const controller = new AbortController();
+  assert.deepEqual(await searchBackgroundConsumers({
+    ...request, signal: controller.signal, invoke: async () => { controller.abort(); return hit; },
+  }), { results: [] });
+});

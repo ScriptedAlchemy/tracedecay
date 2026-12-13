@@ -6,7 +6,7 @@ import * as Schema from 'effect/Schema';
 import {
   BackgroundInventoryInput, BackgroundPlanInput,
   backgroundConsumerPlanImplementation, backgroundConsumerInventoryImplementation,
-  backgroundConsumerWiring, inventoryBackgroundJobs, planBackgroundConsumer,
+  inventoryBackgroundJobs, planBackgroundConsumer,
 } from '../src/backgroundConsumer.ts';
 import { backgroundComposerCodec, prepareBackgroundComposerContext } from '../src/backgroundConsumerComposer.ts';
 
@@ -92,14 +92,19 @@ test('inventory service returns the complete bounded inventory', async () => {
   assert.equal(result.jobs[0]?.kind, 'fact-extraction');
 });
 
-test('wiring metadata names the patched service and contribution identities', () => {
-  assert.deepEqual(backgroundConsumerWiring.services, [
-    'background-consumer-inventory', 'background-consumer-plan',
-  ]);
-  assert.equal(backgroundConsumerWiring.searchSourceLocalId, 'background-consumers');
-  assert.equal(backgroundConsumerWiring.composerCodecLocalId, 'background-context');
-  assert.equal(backgroundConsumerWiring.composerSchemaVersion, 1);
-  assert.equal(backgroundConsumerWiring.pageId, 'tracedecay/workspace/squad');
+test('the service preserves short closed tails across the wire and defers open tails', async () => {
+  const plan = {
+    ranges: [{ bytes: 16, covered: false, endsReply: true, fragment: false }],
+    rootDepths: [0, 0, 0, 0], maxBytes: 100, maxSources: 24, fanIn: 4,
+  };
+  for (const closed of [true, false]) {
+    const input = Schema.decodeUnknownSync(BackgroundPlanInput)({ operation: 'summary', plan: { ...plan, closed } });
+    const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const invoke = yield* backgroundConsumerPlanImplementation.acquire;
+      return yield* invoke(input);
+    })));
+    assert.deepEqual(result, { operation: 'summary', leaves: closed ? [{ start: 0, end: 1 }] : [], rollups: [0] });
+  }
 });
 
 test('composer codec freezes only the cited bounded context and preserves identity revision', () => {
@@ -116,5 +121,6 @@ test('composer codec freezes only the cited bounded context and preserves identi
   assert.throws(() => JSON.stringify(prepared.sources[0]) && (prepared.sources[0].sourceId = 'mutated'));
   const decoded = backgroundComposerCodec.decode(payload);
   assert.deepEqual(decoded, payload);
-  assert.throws(() => backgroundComposerCodec.decode({ ...payload, sourceRevision: '' }));
+  for (const invalid of [{ sourceRevision: '' }, { sourceId: '   ' }, { sourceRevision: ' 12' },
+    { text: '\n'.repeat(40_000) }]) assert.throws(() => backgroundComposerCodec.decode({ ...payload, ...invalid }));
 });

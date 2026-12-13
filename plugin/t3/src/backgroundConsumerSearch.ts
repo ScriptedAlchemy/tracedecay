@@ -4,11 +4,6 @@ import { readDecisions } from './decisionSearch.ts';
 const maxResults = 10;
 const maxTitleLength = 200;
 
-type DecisionHit = {
-  readonly path: string;
-  readonly revision: number;
-};
-
 export function stableDecisionKey(path: string, revision: number) {
   let hash = 0x811c9dc5;
   for (let i = 0; i < path.length; i++) {
@@ -27,11 +22,11 @@ export function boundedDecisionTitle(path: string, revision: number) {
 
 export const searchBackgroundConsumers: PluginSearch = async (request: PluginSearchRequest) => {
   const query = request.query.trim();
-  if (!query) return { results: [] };
-  const response = await request.invoke(readDecisions, { query, limit: maxResults });
-  if (!response.ok || response.value.state !== 'ready') return { results: [] };
-  const decisions = response.value.decisions as unknown as readonly DecisionHit[];
-  const results = decisions.slice(0, request.limit || maxResults).map(decision => {
+  if (request.signal.aborted || !query || request.limit <= 0) return { results: [] };
+  const limit = Math.min(request.limit, maxResults);
+  const response = await request.invoke(readDecisions, { query, limit });
+  if (request.signal.aborted || !response.ok || response.value.state !== 'ready') return { results: [] };
+  const results = response.value.decisions.slice(0, limit).map(decision => {
     const resultKey = stableDecisionKey(decision.path, decision.revision);
     return {
       id: resultKey,

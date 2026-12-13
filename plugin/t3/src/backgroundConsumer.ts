@@ -3,8 +3,8 @@ import { defineFeatureService, FeatureServiceError, implementFeatureService } fr
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { planMemory } from './recall/memory.ts';
-import { recentGroups, scoreMatches, type SearchStatistics } from './lcm/read.ts';
-import { planSummaries, type SummaryPlanInput } from './lcm/plan.ts';
+import { recentGroups, scoreMatches } from './lcm/read.ts';
+import { planSummaries } from './lcm/plan.ts';
 
 export type BackgroundJobKind =
   | 'fact-extraction'
@@ -31,14 +31,14 @@ export const backgroundJobInventory: readonly BackgroundJobInventoryEntry[] = Ob
     kind: 'fact-extraction',
     supported: false,
     mode: 'host-provider',
-    consumer: 't3.schedule_task + decision context / decision-search',
-    reason: 'Extraction prose and durable facts require a selected host model; this lane supplies only bounded planning and citation policy.',
+    consumer: 'No hosted extraction task',
+    reason: 'Automatic extraction requires a host model. Decision search only reads existing records.',
   }),
   Object.freeze({
     kind: 'reflection',
     supported: false,
     mode: 'host-provider',
-    consumer: 't3.schedule_task + decision-review domain task',
+    consumer: 'Explicit decision-review task only',
     reason: 'Reflection proposals require model output and exact citations; the existing review task already runs through a host provider.',
   }),
   Object.freeze({
@@ -74,14 +74,6 @@ export const backgroundJobInventory: readonly BackgroundJobInventoryEntry[] = Ob
 export const backgroundConsumerInventoryToken = {
   id: 't3/background-consumer-inventory', version: '1', scope: 'project', target: 'node',
 } as const;
-
-export const backgroundConsumerWiring = Object.freeze({
-  services: Object.freeze(['background-consumer-inventory', 'background-consumer-plan'] as const),
-  searchSourceLocalId: 'background-consumers',
-  composerCodecLocalId: 'background-context',
-  composerSchemaVersion: 1,
-  pageId: 'tracedecay/workspace/squad',
-} as const);
 
 export const backgroundConsumerPlanToken = {
   id: 't3/background-consumer-plan', version: '1', scope: 'project', target: 'node',
@@ -124,6 +116,7 @@ export const BackgroundPlanInput = Schema.Union([
       maxBytes: Schema.Int.check(Schema.isGreaterThan(0)),
       maxSources: Schema.Int.check(Schema.isGreaterThan(0)),
       fanIn: Schema.Int.check(Schema.isGreaterThan(1)),
+      closed: Schema.optionalKey(Schema.Boolean),
     }),
   }),
   Schema.Struct({
@@ -165,11 +158,11 @@ export type BackgroundPlanResult =
 export function planBackgroundConsumer(input: BackgroundPlanInputType): BackgroundPlanResult | undefined {
   switch (input.operation) {
     case 'summary': {
-      const result = planSummaries(input.plan as SummaryPlanInput);
+      const result = planSummaries(input.plan);
       return result ? { operation: 'summary', ...result } : undefined;
     }
     case 'search': {
-      const scores = scoreMatches(input.search as SearchStatistics);
+      const scores = scoreMatches(input.search);
       return scores ? { operation: 'search', scores } : undefined;
     }
     case 'curation':

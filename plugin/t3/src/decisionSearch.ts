@@ -18,6 +18,7 @@ const encoder = new TextEncoder();
 const bytes = (value: unknown) => encoder.encode(JSON.stringify(value)).length;
 const request = Schema.Struct({
   path: Schema.optionalKey(Decision.fields.path),
+  revision: Schema.optionalKey(Decision.fields.revision.check(Schema.isGreaterThan(0))),
   query: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4096), Schema.makeFilter(value => {
     const count = queryTokens(value).length;
     return count > 0 && count <= 64 && encoder.encode(value).length <= 4096;
@@ -108,7 +109,7 @@ const decodeDecision = Schema.decodeUnknownEffect(saved, { onExcessProperty: 'er
 const validRevision = Schema.is(Decision.fields.revision);
 
 export const decisionSearch = implementFeatureOperation(readDecisions, Effect.fn('TraceDecay.decisionSearch')(
-  function* ({ path, query, limit = 8 }) {
+  function* ({ path, query, revision, limit = 8 }) {
     const { scope } = yield* FeatureInvocation;
     const service = yield* FeatureServiceInvocation;
     const evidence = yield* FeatureEvidence;
@@ -128,7 +129,7 @@ export const decisionSearch = implementFeatureOperation(readDecisions, Effect.fn
         record.key !== decisionKey(item.path, item.revision))
         return yield* invalid();
       revisions.add(item.revision);
-      items.push(item);
+      if (revision === undefined || item.revision === revision) items.push(item);
     }
     const results = query === undefined ? {
       mode: 'list' as const,
@@ -140,7 +141,7 @@ export const decisionSearch = implementFeatureOperation(readDecisions, Effect.fn
 
     if (!results) return { state: 'unavailable', mode: 'ranked' } as const;
     const response = {
-      state: 'ready', projectRevision: page.revision, scanned: items.length,
+      state: 'ready', projectRevision: page.revision, scanned: page.records.length,
       coverage: 'complete', more: false, ...results,
     } as const;
     const count = response.decisions.length;
