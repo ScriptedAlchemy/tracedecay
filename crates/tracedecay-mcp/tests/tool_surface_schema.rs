@@ -16,7 +16,7 @@ fn every_tool_description_is_non_empty_and_within_cap() {
     // runaway description growth, not to force terseness.
     const MAX_DESCRIPTION_CHARS: usize = 8192;
     let tools = get_tool_definitions().expect("tool definitions");
-    for tool in &tools {
+    for tool in tools {
         let desc = tool.description.trim();
         assert!(
             !desc.is_empty(),
