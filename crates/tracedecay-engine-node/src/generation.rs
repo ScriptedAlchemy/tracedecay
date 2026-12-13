@@ -21,7 +21,7 @@ use tracedecay_runtime_core::resident_memory::{
     ResidentMemoryReservationV1,
 };
 
-use crate::capture::{SourceFile, capture};
+use crate::capture::{Capture, SourceFile, SourceWindow, capture};
 use crate::{Control, Scope, native_error, production_error};
 
 const RESULT_LIMIT: usize = 256;
@@ -48,6 +48,7 @@ pub struct Coverage {
 pub struct Indexed {
     pub generation: String,
     pub head_commit: Option<String>,
+    pub source_windows: Vec<SourceWindow>,
     pub coverage: Coverage,
 }
 
@@ -83,8 +84,12 @@ pub(crate) fn build_generation(
     commit: Option<CommitId>,
     memory: &Arc<ProcessResidentMemoryV1>,
     control: &Control,
-) -> Result<Generation> {
-    let (snapshot, captured_files) = capture(
+) -> Result<(Generation, Indexed)> {
+    let Capture {
+        snapshot,
+        captured_files,
+        source_windows,
+    } = capture(
         files,
         scope.repository.clone(),
         scope.worktree.clone(),
@@ -183,11 +188,24 @@ pub(crate) fn build_generation(
         test_attribution_limited,
         result_limit_reached: false,
     };
-    Ok(Generation {
-        sealed,
-        _resident_memory: resident_memory,
-        coverage,
-    })
+    let indexed = Indexed {
+        generation: sealed.manifest().generation_id.to_string(),
+        head_commit: sealed
+            .snapshot()
+            .source_revision
+            .as_ref()
+            .map(ToString::to_string),
+        source_windows,
+        coverage: coverage.clone(),
+    };
+    Ok((
+        Generation {
+            sealed,
+            _resident_memory: resident_memory,
+            coverage,
+        },
+        indexed,
+    ))
 }
 
 fn attribution_exceeds_budget(
@@ -234,19 +252,6 @@ fn attribution_exceeds_budget(
 impl Generation {
     pub(crate) fn sealed(&self) -> &CodeIndexPublishedGenerationV1 {
         &self.sealed
-    }
-
-    pub(crate) fn indexed(&self) -> Indexed {
-        Indexed {
-            generation: self.sealed.manifest().generation_id.to_string(),
-            head_commit: self
-                .sealed
-                .snapshot()
-                .source_revision
-                .as_ref()
-                .map(ToString::to_string),
-            coverage: self.coverage.clone(),
-        }
     }
 
     pub(crate) fn impact(

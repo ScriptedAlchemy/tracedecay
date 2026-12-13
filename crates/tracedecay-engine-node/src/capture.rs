@@ -4,6 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use napi::bindgen_prelude::{Array, JsObjectValue, Object};
 use napi::{JsString, Result};
+use napi_derive::napi;
 use serde_json::Value;
 use tracedecay_code_index::chunks::content_digest;
 use tracedecay_code_index::extract::MAX_EXTRACTION_SOURCE_BYTES;
@@ -29,6 +30,57 @@ const MAX_SOURCE_BYTES: usize = 8 * 1024 * 1024;
 pub(crate) struct SourceFile {
     path: String,
     source: String,
+}
+
+// The sanitizer can change byte offsets without changing line numbers. Attest
+// only complete identical lines outside the first and last changed lines.
+#[napi(object, object_from_js = false)]
+pub struct SourceWindow {
+    pub path: String,
+    pub checkout_digest: String,
+    pub sanitized_digest: String,
+    pub sanitized_bytes: u32,
+    pub prefix_bytes: u32,
+    pub suffix_bytes: u32,
+}
+
+fn source_window(
+    path: &str,
+    source: &str,
+    sanitized: &str,
+    digest: String,
+) -> Option<SourceWindow> {
+    let raw = source.split_inclusive('\n');
+    let clean = sanitized.split_inclusive('\n');
+    if raw.clone().count() != clean.clone().count() {
+        return None;
+    }
+    let prefix_bytes = raw
+        .clone()
+        .zip(clean.clone())
+        .take_while(|(a, b)| a == b)
+        .map(|(line, _)| line.len() as u32)
+        .sum::<u32>();
+    let suffix_bytes = raw
+        .rev()
+        .zip(clean.rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(line, _)| line.len() as u32)
+        .sum::<u32>();
+    (prefix_bytes > 0 || suffix_bytes > 0).then(|| SourceWindow {
+        path: path.to_owned(),
+        checkout_digest: content_digest(source.as_bytes()).to_string(),
+        sanitized_digest: digest,
+        sanitized_bytes: sanitized.len() as u32,
+        prefix_bytes,
+        suffix_bytes,
+    })
+}
+
+pub(crate) struct Capture {
+    pub snapshot: SanitizedCodeSnapshotV1,
+    pub captured_files: Vec<CodeIndexCapturedFileV1>,
+    pub source_windows: Vec<SourceWindow>,
 }
 
 pub(crate) fn owned_string(value: JsString<'_>, limit: usize) -> Result<String> {
@@ -85,7 +137,7 @@ pub(crate) fn capture(
     worktree: WorktreeId,
     head_commit: Option<CommitId>,
     control: &Control,
-) -> Result<(SanitizedCodeSnapshotV1, Vec<CodeIndexCapturedFileV1>)> {
+) -> Result<Capture> {
     let captured_at = UtcMicros(
         i64::try_from(
             SystemTime::now()
@@ -101,6 +153,7 @@ pub(crate) fn capture(
     let _scan = code_source_scan_batch();
     let mut roster = Vec::with_capacity(files.len());
     let mut captured = Vec::with_capacity(files.len());
+    let mut source_windows = Vec::new();
     let mut receipts = BTreeSet::<SanitizationReceiptId>::new();
     for SourceFile { path, source } in files {
         control.checkpoint()?;
@@ -134,6 +187,11 @@ pub(crate) fn capture(
                 return Err(native_error("invalid code sanitizer payload"));
             };
             let digest = content_digest(text.as_bytes());
+            if text != source
+                && let Some(window) = source_window(&path, &source, &text, digest.to_string())
+            {
+                source_windows.push(window);
+            }
             let occurrence =
                 canonical_sha256(&("node.source.v1", &repository, &path, &digest, &receipt_id))
                     .map_err(native_error)?;
@@ -183,8 +241,8 @@ pub(crate) fn capture(
     let receipts = receipts.into_iter().collect::<Vec<_>>();
     let identity =
         canonical_sha256(&("node.source-roster.v1", &roster, &receipts)).map_err(native_error)?;
-    Ok((
-        SanitizedCodeSnapshotV1 {
+    Ok(Capture {
+        snapshot: SanitizedCodeSnapshotV1 {
             repository,
             worktree: Some(worktree),
             reference: None,
@@ -197,6 +255,7 @@ pub(crate) fn capture(
             files: roster,
             omitted_sources: Vec::new(),
         },
-        captured,
-    ))
+        captured_files: captured,
+        source_windows,
+    })
 }

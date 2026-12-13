@@ -147,8 +147,7 @@ impl EngineState {
             .as_ref()
             .ok_or_else(|| native_error("code index worker runtime unavailable"))?;
         let _entered = runtime.enter();
-        let next = build_generation(scope, files, commit, memory, control)?;
-        let indexed = next.indexed();
+        let (next, indexed) = build_generation(scope, files, commit, memory, control)?;
         control.finish()?;
         self.generation = Some(next);
         Ok(indexed)

@@ -5,6 +5,7 @@ const { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require(
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 const { test } = require('node:test');
+const { setImmediate: immediate } = require('node:timers/promises');
 
 const addon = process.env.TRACEDECAY_ENGINE_ADDON;
 assert.ok(addon, 'Set TRACEDECAY_ENGINE_ADDON to the Bazel-built .node file');
@@ -194,6 +195,16 @@ test('rankBatch returns MAP-C evidence in candidate order using millisecond time
   assert.deepEqual(await rankBatch('', [], [], now), []);
 });
 
+test('rankBatch keeps the decay floor even under maximum reinforcement', async () => {
+  const now = 1 + 100 * 365 * 86_400_000;
+  const [evidence] = await rankBatch('sqlite', ['sqlite'], [
+    { ...fact, retrievalCount: Number.MAX_SAFE_INTEGER },
+  ], now);
+  assert.equal(evidence.decay, 0.1);
+  assert.equal(evidence.reinforcement, 1.5);
+  assert.equal(evidence.scoreMillionths, 150_000);
+});
+
 test('rankBatch refuses oversized and malformed inputs before queueing work', () => {
   const large = 'é'.repeat(8192);
   for (const args of [
@@ -209,6 +220,20 @@ test('rankBatch refuses oversized and malformed inputs before queueing work', ()
   ]) {
     assert.throws(() => rankBatch(...args), { code: 'InvalidArg' });
   }
+});
+
+test('rankBatch yields to callbacks queued for the same event-loop phase', async () => {
+  const events = [];
+  const ranking = immediate()
+    .then(() => rankBatch('sqlite', ['sqlite'], Array(32).fill(fact), 1))
+    .then(result => {
+      events.push('ranking');
+      return result;
+    });
+  const callback = immediate().then(() => events.push('event loop'));
+  const [results] = await Promise.all([ranking, callback]);
+  assert.deepEqual(events, ['event loop', 'ranking']);
+  assert.equal(results.length, 32);
 });
 
 test('rankBatch bounds outstanding work and releases capacity after cancellation', async () => {
@@ -242,4 +267,24 @@ test('rankBatch preserves MAP-C query roles, entity deduplication and fused scor
     score: 0.24809479074101395,
     scoreMillionths: 248095,
   });
+});
+
+test('rankBatch sorts entities and deduplicates by case while retaining significant spaces', async () => {
+  const entities = ['foo', 'bar', 'baz'];
+  const candidates = [
+    { ...fact, content: 'context', entities },
+    { ...fact, content: 'context', entities: ['BAZ', 'bar', 'foo', 'FOO'] },
+    { ...fact, content: 'context', entities: [...entities, ' foo '] },
+  ];
+  const ranked = await rankBatch('context', entities, candidates, 1);
+  assert.deepEqual(await rankBatch('context', entities.toReversed(), candidates, 1), ranked);
+  assert.deepEqual(ranked[1], ranked[0]);
+  assert.ok(ranked[2].scoreMillionths < ranked[0].scoreMillionths);
+});
+
+test('rankBatch lowercases uppercase Greek sigma without folding final sigma', async () => {
+  const candidates = ['ΟΣ', 'οσ', 'ος'].map(content => ({ ...fact, content, entities: [] }));
+  const [exact, lowercase, finalSigma] = await rankBatch('ΟΣ', [], candidates, 1);
+  assert.deepEqual(lowercase, exact);
+  assert.ok(finalSigma.scoreMillionths < exact.scoreMillionths);
 });
