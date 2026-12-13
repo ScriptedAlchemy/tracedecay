@@ -3,6 +3,9 @@ use super::*;
 /// Applies one source commit against the caller's previously read state. The
 /// caller is responsible for placing this operation inside its authoritative
 /// database transaction.
+///
+/// An exact duplicate returns only the receipt, so a caller that keeps the
+/// state to chain further commits against it must use this borrowed form.
 #[tracing::instrument(name = "store.external_source.apply_commit", level = "trace", skip_all)]
 pub fn apply_source_commit(
     current: Option<&SourceStoreStateV1>,

@@ -470,10 +470,9 @@ pub(crate) async fn collapse_consecutive_goal_ticks(
     if retained.is_empty() {
         return match message {
             Some(message) => Ok(ObservationProjection::Message(message)),
-            None => ObservationProjection::for_skip(
-                observation,
+            None => Ok(ObservationProjection::for_skip(
                 ProjectionSkipReason::NonConversationalRecord,
-            ),
+            )),
         };
     }
     Ok(ObservationProjection::Composite {

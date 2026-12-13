@@ -15,8 +15,7 @@ use crate::{SessionMessageRecord, SessionRecord};
 mod tests;
 
 /// v7 renders a message whose content is a block array as its text blocks.
-pub const SESSION_MESSAGE_PROJECTOR_VERSION_V7: &str = "claude-session-message-v7";
-pub const SESSION_MESSAGE_PROJECTOR_VERSION: &str = SESSION_MESSAGE_PROJECTOR_VERSION_V7;
+pub const SESSION_MESSAGE_PROJECTOR_VERSION: &str = "claude-session-message-v7";
 /// Immutable provider-usage row contract. Usage shares the canonical
 /// observation projection's checkpoint and rebuild transaction, but carries
 /// its own output version so an already-published message checkpoint can never
@@ -156,17 +155,6 @@ impl ObservationProjection {
         }
     }
 
-    pub fn for_message(
-        observation: &DurableObservationV1,
-        session: SessionRecord,
-        message: SessionMessageRecord,
-    ) -> ProjectionStoreResult<Self> {
-        let provenance = ProjectionProvenance::for_observation(observation)?;
-        Ok(Self::Message(Box::new(Self::message_projection(
-            provenance, session, message, 0,
-        ))))
-    }
-
     /// Binds one message output to its observation provenance.
     ///
     /// The deterministic `output_digest` is a pure function of the projector
@@ -227,11 +215,8 @@ impl ObservationProjection {
         }
     }
 
-    pub fn for_skip(
-        _observation: &DurableObservationV1,
-        reason: ProjectionSkipReason,
-    ) -> ProjectionStoreResult<Self> {
-        Ok(Self::Skipped(reason))
+    pub fn for_skip(reason: ProjectionSkipReason) -> Self {
+        Self::Skipped(reason)
     }
 }
 
