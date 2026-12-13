@@ -38,22 +38,6 @@ impl RegisteredGlobalDb {
     }
 
     #[tracing::instrument(
-        name = "global_db.transcript.persist_offset",
-        level = "trace",
-        skip_all
-    )]
-    pub async fn persist_transcript_offset_result(
-        &self,
-        parse_offset_path: &str,
-        expected_offset: ParseOffset,
-        parse_offset: ParseOffset,
-    ) -> Result<(), TranscriptPersistenceError> {
-        SessionStoreAccess::new(self)
-            .persist_transcript_offset_result(parse_offset_path, expected_offset, parse_offset)
-            .await
-    }
-
-    #[tracing::instrument(
         name = "global_db.transcript.get_parse_offset",
         level = "trace",
         skip_all

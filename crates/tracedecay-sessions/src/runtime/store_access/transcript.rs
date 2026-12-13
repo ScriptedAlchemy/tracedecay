@@ -244,21 +244,6 @@ impl<D: SessionRegisteredDb + Sync> SessionStoreAccess<'_, D> {
         }))
     }
 
-    pub async fn persist_transcript_offset_result(
-        &self,
-        parse_offset_path: &str,
-        expected_offset: ParseOffset,
-        parse_offset: ParseOffset,
-    ) -> Result<(), TranscriptPersistenceError> {
-        let transaction = self.begin_transcript_transaction().await?;
-        require_expected_offset(&transaction, parse_offset_path, expected_offset).await?;
-        set_parse_offset(&transaction, parse_offset_path, parse_offset).await?;
-        transaction
-            .commit()
-            .await
-            .map_err(|error| TranscriptPersistenceError::storage("commit transcript batch", error))
-    }
-
     pub async fn get_parse_offset(
         &self,
         path: &str,
@@ -300,8 +285,11 @@ impl<D: SessionRegisteredDb + Sync> SessionStoreAccess<'_, D> {
         })
     }
 
-    /// Exact compare-and-set for versioned parse-offset authorities whose
-    /// numeric fields are not monotonic transcript positions.
+    /// The one exact compare-and-set for a single parse-offset key: the stored
+    /// value (default when absent) must equal `expected`, else the typed
+    /// `Conflict` carries the observed value. Serves transcript cursor batches
+    /// and versioned host frontiers whose numeric fields are not monotonic
+    /// positions.
     pub async fn replace_parse_offset_result(
         &self,
         path: &str,
