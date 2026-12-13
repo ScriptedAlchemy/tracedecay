@@ -253,12 +253,26 @@ impl DaemonSessionRuntimeRegistryV1 {
             .register_target(project_id.clone(), issuer.clone(), binding, locator, path)
             .map_err(|error| session_registry_error("restore project replay target", error))?;
         replacement.restore_old_ready()?;
-        self.registered_schema_convergence.resume_interrupted(
-            &shard_id,
-            &issuer,
-            self.registry.open_cancellation().clone(),
-            Arc::clone(&self.reset_required_stores),
-        );
+        // The same owner serves again, so a rollback returns what the
+        // retirement took and this owner still owes: an interrupted plan runs
+        // again, and a shard that had already failed reports that same
+        // failure. A converged shard owes nothing.
+        match replacement.take_retired_convergence() {
+            Some(super::maintenance::RetiredSchemaConvergence::Interrupted(convergence)) => {
+                self.registered_schema_convergence.resume_interrupted(
+                    &shard_id,
+                    convergence,
+                    &issuer,
+                    self.registry.open_cancellation().clone(),
+                    Arc::clone(&self.reset_required_stores),
+                );
+            }
+            Some(super::maintenance::RetiredSchemaConvergence::Degraded { message, started }) => {
+                self.registered_schema_convergence
+                    .republish_degraded(&shard_id, message, started);
+            }
+            None => {}
+        }
         Ok(())
     }
 

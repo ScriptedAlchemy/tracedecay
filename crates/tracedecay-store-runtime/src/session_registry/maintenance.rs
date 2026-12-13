@@ -46,6 +46,23 @@ type RegisteredSchemaConvergenceMetadata =
     BTreeMap<StoreShardIdV1, (SchemaConvergenceStageV1, i64)>;
 pub(super) type ResetRequiredStores = StdMutex<BTreeMap<StoreShardIdV1, StoreResetRequiredV1>>;
 
+/// The schema-convergence state a retirement took out of the maintenance
+/// authority for one shard. The retirement's reservation owns it from then
+/// on: a rolled-back retirement hands it back to the same owner, and every
+/// other outcome drops it with that owner, so a later owner inherits neither
+/// a stale finding nor a stale plan.
+pub(super) enum RetiredSchemaConvergence {
+    /// The retirement stopped a plan before it finished.
+    Interrupted(RegisteredSchemaConvergence),
+    /// The shard had already stopped on this failure and nothing retries it.
+    Degraded {
+        message: String,
+        /// The stage and start time the shard's finding carried, when it had
+        /// published one.
+        started: Option<(SchemaConvergenceStageV1, i64)>,
+    },
+}
+
 fn lock_registered_schema_convergence_statuses(
     statuses: &StdMutex<RegisteredSchemaConvergenceStatuses>,
 ) -> MutexGuard<'_, RegisteredSchemaConvergenceStatuses> {
@@ -75,8 +92,9 @@ pub(super) struct RegisteredSchemaConvergenceMaintenance {
     concurrency: Arc<Semaphore>,
     statuses: Arc<StdMutex<RegisteredSchemaConvergenceStatuses>>,
     metadata: Arc<StdMutex<RegisteredSchemaConvergenceMetadata>>,
-    /// The plan of each scheduled store, kept past a retirement that interrupted
-    /// it so a retirement rolled back can run it again.
+    /// The plan of each scheduled store, held until its worker retires.
+    /// [`Self::retire`] moves an interrupted plan into the value the
+    /// retirement's rollback hands back.
     plans: StdMutex<BTreeMap<StoreShardIdV1, RegisteredSchemaConvergence>>,
     tasks: StdMutex<BTreeMap<StoreShardIdV1, Arc<NativeTask<()>>>>,
     #[cfg(any(test, feature = "test-helpers"))]
@@ -393,53 +411,85 @@ impl RegisteredSchemaConvergenceMaintenance {
     /// physical retirement: reader-pool quiescence includes outstanding pool
     /// references, and writer shutdown joins its actor before replacement.
     /// Cancellation of this join leaves the handle available for the next retry.
+    ///
+    /// Returns the state the retirement took, for its rollback to hand back.
+    /// A shard that finished converging leaves nothing behind.
     pub(super) async fn retire(
         &self,
         shard_id: &StoreShardIdV1,
-    ) -> std::result::Result<(), String> {
+    ) -> std::result::Result<Option<RetiredSchemaConvergence>, String> {
         let task = {
             let tasks = self
                 .tasks
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(task) = tasks.get(shard_id) else {
-                return Ok(());
-            };
-            Arc::clone(task)
+            tasks.get(shard_id).cloned()
         };
-        task.abort();
-        join_result(task.wait().await).map_err(|error| {
-            format!("registered schema convergence task {shard_id:?} join failed: {error}")
-        })?;
+        if let Some(task) = &task {
+            task.abort();
+            join_result(task.wait().await).map_err(|error| {
+                format!("registered schema convergence task {shard_id:?} join failed: {error}")
+            })?;
+        }
         let mut tasks = self
             .tasks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if tasks
-            .get(shard_id)
-            .is_some_and(|retained| Arc::ptr_eq(retained, &task))
-        {
-            tasks.remove(shard_id);
-            self.metadata
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove(shard_id);
-            let status =
-                lock_registered_schema_convergence_statuses(&self.statuses).remove(shard_id);
-            if !matches!(
-                status,
-                Some(
-                    RegisteredSchemaConvergenceStatus::Pending
-                        | RegisteredSchemaConvergenceStatus::Running
-                )
-            ) {
-                self.plans
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .remove(shard_id);
-            }
+        // A worker scheduled for this shard while the joined one was dropping
+        // its clients owns the state now. A shard without a worker never
+        // started one, or had a rollback publish its failure again.
+        let owns_state = match (task.as_ref(), tasks.get(shard_id)) {
+            (None, None) => true,
+            (Some(joined), Some(retained)) => Arc::ptr_eq(joined, retained),
+            _ => false,
+        };
+        if !owns_state {
+            return Ok(None);
         }
-        Ok(())
+        tasks.remove(shard_id);
+        let started = self
+            .metadata
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(shard_id);
+        let status = lock_registered_schema_convergence_statuses(&self.statuses).remove(shard_id);
+        let plan = self
+            .plans
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(shard_id);
+        Ok(match status {
+            Some(
+                RegisteredSchemaConvergenceStatus::Pending
+                | RegisteredSchemaConvergenceStatus::Running,
+            ) => plan.map(RetiredSchemaConvergence::Interrupted),
+            Some(RegisteredSchemaConvergenceStatus::Degraded { message }) => {
+                Some(RetiredSchemaConvergence::Degraded { message, started })
+            }
+            Some(RegisteredSchemaConvergenceStatus::Complete) | None => None,
+        })
+    }
+
+    /// Publishes again the failure a rolled-back retirement took, exactly as
+    /// the shard reported it before: same cause, same start time. Nothing
+    /// retries a degraded shard, so without this the finding Doctor reported
+    /// would disappear with the refused retirement.
+    pub(super) fn republish_degraded(
+        &self,
+        shard_id: &StoreShardIdV1,
+        message: String,
+        started: Option<(SchemaConvergenceStageV1, i64)>,
+    ) {
+        let mut metadata = self
+            .metadata
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(started) = started {
+            metadata.entry(shard_id.clone()).or_insert(started);
+        }
+        lock_registered_schema_convergence_statuses(&self.statuses)
+            .entry(shard_id.clone())
+            .or_insert(RegisteredSchemaConvergenceStatus::Degraded { message });
     }
 
     /// Runs again the plan a retirement interrupted, now that the retirement has
@@ -448,18 +498,11 @@ impl RegisteredSchemaConvergenceMaintenance {
     pub(super) fn resume_interrupted(
         &self,
         shard_id: &StoreShardIdV1,
+        convergence: RegisteredSchemaConvergence,
         issuer: &RegisteredGlobalDbWeakLeaseIssuerV1,
         cancellation: CancellationToken,
         reset_required_stores: Arc<ResetRequiredStores>,
     ) {
-        let plan = self
-            .plans
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(shard_id);
-        let Some(convergence) = plan else {
-            return;
-        };
         match issuer.issue_lease() {
             Ok(database) => {
                 self.schedule(database, convergence, cancellation, reset_required_stores)
@@ -1066,6 +1109,169 @@ mod tests {
         assert_eq!(
             maintenance.status(&shard_id),
             Some(RegisteredSchemaConvergenceStatus::Pending)
+        );
+    }
+
+    /// A maintenance authority whose one shard reports `message` as the
+    /// failure its convergence stopped on, with the finding that produced.
+    fn degraded_shard(
+        profile: &str,
+        message: &str,
+    ) -> (
+        RegisteredSchemaConvergenceMaintenance,
+        StoreShardIdV1,
+        String,
+        Vec<SchemaConvergenceFindingV1>,
+    ) {
+        let maintenance = RegisteredSchemaConvergenceMaintenance::new();
+        let shard_id = StoreShardIdV1::profile_sessions(
+            BrainId::try_from("brain.schema-convergence".to_owned())
+                .expect("canonical brain identity"),
+            UserProfileId::try_from(profile.to_owned()).expect("canonical profile identity"),
+        );
+        maintenance.defer(shard_id.clone());
+        let message = message.to_owned();
+        lock_registered_schema_convergence_statuses(&maintenance.statuses).insert(
+            shard_id.clone(),
+            RegisteredSchemaConvergenceStatus::Degraded {
+                message: message.clone(),
+            },
+        );
+        let finding = maintenance.observations();
+        (maintenance, shard_id, message, finding)
+    }
+
+    #[tokio::test]
+    async fn retirement_hands_a_stopped_shard_to_its_rollback_which_republishes_the_same_finding() {
+        let (maintenance, shard_id, message, finding) = degraded_shard(
+            "profile.stopped-rollback",
+            "session cursor key rotation state is invalid",
+        );
+        maintenance.tasks.lock().expect("task lock").insert(
+            shard_id.clone(),
+            Arc::new(NativeTask::spawn(async {}).expect("native worker")),
+        );
+
+        let retired = maintenance
+            .retire(&shard_id)
+            .await
+            .expect("retire the stopped shard")
+            .expect("the retirement takes the stopped shard's state");
+        let Some(RetiredSchemaConvergence::Degraded {
+            message: retired_message,
+            started,
+        }) = retired
+        else {
+            panic!("a stopped shard hands its failure to the retirement");
+        };
+        assert_eq!(retired_message, message);
+        assert_eq!(
+            started,
+            Some((
+                SchemaConvergenceStageV1::RegisteredSchema,
+                finding[0].started_at_micros,
+            ))
+        );
+        assert_eq!(maintenance.status(&shard_id), None);
+        assert!(
+            maintenance.observations().is_empty(),
+            "the retired owner stops reporting the finding"
+        );
+
+        maintenance.republish_degraded(&shard_id, retired_message, started);
+        assert_eq!(
+            maintenance.observations(),
+            finding,
+            "a rollback republishes the exact finding, including its start time"
+        );
+        assert_eq!(
+            maintenance.unconverged(),
+            vec![(
+                shard_id.clone(),
+                RegisteredSchemaConvergenceStatus::Degraded { message }
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn retirement_takes_the_failure_of_a_shard_that_has_no_worker() {
+        let (maintenance, shard_id, message, _finding) = degraded_shard(
+            "profile.stopped-without-worker",
+            "registered schema convergence did not start",
+        );
+
+        let retired = maintenance
+            .retire(&shard_id)
+            .await
+            .expect("retire a shard without a worker");
+        assert!(
+            matches!(
+                retired,
+                Some(RetiredSchemaConvergence::Degraded {
+                    message: found,
+                    ..
+                }) if found == message
+            ),
+            "a shard that never started a worker hands over its failure too"
+        );
+        assert_eq!(
+            maintenance.status(&shard_id),
+            None,
+            "a completed retirement leaves no finding for the next owner"
+        );
+    }
+
+    #[tokio::test]
+    async fn retirement_leaves_nothing_to_resume_for_a_converged_shard() {
+        let maintenance = RegisteredSchemaConvergenceMaintenance::new();
+        let shard_id = StoreShardIdV1::profile_sessions(
+            BrainId::try_from("brain.schema-convergence".to_owned())
+                .expect("canonical brain identity"),
+            UserProfileId::try_from("profile.converged-retirement".to_owned())
+                .expect("canonical profile identity"),
+        );
+        maintenance.defer(shard_id.clone());
+        lock_registered_schema_convergence_statuses(&maintenance.statuses).insert(
+            shard_id.clone(),
+            RegisteredSchemaConvergenceStatus::Complete,
+        );
+        maintenance.tasks.lock().expect("task lock").insert(
+            shard_id.clone(),
+            Arc::new(NativeTask::spawn(async {}).expect("native worker")),
+        );
+
+        assert!(
+            maintenance
+                .retire(&shard_id)
+                .await
+                .expect("retire the converged shard")
+                .is_none(),
+            "a converged shard has nothing to resume or republish"
+        );
+        assert_eq!(maintenance.status(&shard_id), None);
+        assert!(maintenance.observations().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_rollback_never_overwrites_a_state_published_after_the_retirement() {
+        let (maintenance, shard_id, _message, _finding) =
+            degraded_shard("profile.stale-rollback", "an earlier failure");
+        let retired = maintenance
+            .retire(&shard_id)
+            .await
+            .expect("retire the stopped shard")
+            .expect("the retirement takes the stopped shard's state");
+        let Some(RetiredSchemaConvergence::Degraded { message, started }) = retired else {
+            panic!("a stopped shard hands its failure to the retirement");
+        };
+        lock_registered_schema_convergence_statuses(&maintenance.statuses)
+            .insert(shard_id.clone(), RegisteredSchemaConvergenceStatus::Running);
+
+        maintenance.republish_degraded(&shard_id, message, started);
+        assert_eq!(
+            maintenance.status(&shard_id),
+            Some(RegisteredSchemaConvergenceStatus::Running),
+            "a handed-back failure is older than a state published since"
         );
     }
 

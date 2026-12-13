@@ -581,6 +581,7 @@ impl ProjectRuntimeOwnerRegistryV1 {
             sessions: Some(sessions),
             memory: owners.memory,
             recovery_proof: None,
+            retired_convergence: None,
             armed: true,
         }))
     }
@@ -1645,10 +1646,25 @@ struct ProjectSessionReplacementReservationV1 {
     /// terminal proofs. Reversible retirement must keep both this proof and
     /// the candidate in `RecoveryRequired`; it must never reopen the candidate.
     recovery_proof: Option<ProjectSessionTerminalProofV1>,
+    /// What the retirement took from the schema-convergence authority for the
+    /// old session shard. Only a rollback hands it back to the same owner;
+    /// every other outcome drops it with that owner.
+    retired_convergence: Option<maintenance::RetiredSchemaConvergence>,
     armed: bool,
 }
 
 impl ProjectSessionReplacementReservationV1 {
+    fn retain_retired_convergence(
+        &mut self,
+        retired: Option<maintenance::RetiredSchemaConvergence>,
+    ) {
+        self.retired_convergence = retired;
+    }
+
+    fn take_retired_convergence(&mut self) -> Option<maintenance::RetiredSchemaConvergence> {
+        self.retired_convergence.take()
+    }
+
     fn replay_descriptor(
         &self,
         path: std::path::PathBuf,
@@ -2647,17 +2663,19 @@ impl DaemonSessionRuntimeRegistryV1 {
         let replacement = self
             .project_owners
             .reserve_session_replacement(project_id)?;
-        if let Some(replacement) = &replacement {
+        if let Some(replacement) = &mut replacement {
             // Read the shard identity from the retained owner. Issuing an old
             // lease here would rebind a counted graph client into the
             // owner-retained slot that `into_retirement` just released.
             let shard_id = replacement.old_shard_id()?;
-            self.registered_schema_convergence
+            let retired = self
+                .registered_schema_convergence
                 .retire(&shard_id)
                 .await
                 .map_err(|error| {
                     session_registry_error("retire project session schema convergence", error)
                 })?;
+            replacement.retain_retired_convergence(retired);
         }
         Ok(replacement)
     }

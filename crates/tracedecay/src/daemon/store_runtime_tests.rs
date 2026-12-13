@@ -908,8 +908,14 @@ async fn background_convergence_failure_remains_observable_as_degraded() {
     let registry = DaemonSessionRuntimeRegistryV1::open_with_session_maintenance(identity, true)
         .await
         .expect("session runtime registry");
-
+    let session_sync =
+        Arc::new(tracedecay_session_runtime::session_sync::DaemonSessionSyncService::default());
     registry
+        .install_session_sync_service(&session_sync)
+        .expect("install session sync lifecycle authority");
+
+    // A caller that still holds the mounted store refuses its close below.
+    let external_old_sessions = registry
         .project_sessions(project_id, [project_root])
         .await
         .expect("minimum schema admission remains available");
@@ -922,6 +928,245 @@ async fn background_convergence_failure_remains_observable_as_degraded() {
                 if message.contains("session cursor key rotation state is invalid")
         ),
         "unexpected convergence status: {status:?}"
+    );
+
+    let degraded = status;
+    let degraded_finding = registry.registered_schema_convergence_observations();
+    assert_eq!(
+        degraded_finding.len(),
+        1,
+        "the one mounted shard publishes one finding: {degraded_finding:?}"
+    );
+    assert_eq!(
+        degraded_finding[0].state,
+        tracedecay_contracts::storage::SchemaConvergenceStateV1::Degraded
+    );
+    let attempts = registry.registered_schema_convergence_execution_count_for_test();
+    let schedules = registry.registered_schema_convergence_schedule_count_for_test();
+
+    // The paired graph and Store retirement needs the relation graph that the
+    // production project open also requires before it serves.
+    registry
+        .settle_project_session_graph_for_serving(&project_id)
+        .await
+        .expect("the session relation graph attaches to the mounted store");
+    let refusal = registry
+        .retire_project_session_relation_graph(&project_id)
+        .await
+        .expect_err("an external lease must refuse the Store close");
+    match refusal {
+        TraceDecayError::Database { operation, message } => {
+            assert_eq!(operation, "reserve project session Store retirement");
+            assert!(
+                message.contains("ClientLeases"),
+                "unexpected close refusal: {message}"
+            );
+        }
+        other => panic!("unexpected close refusal: {other:?}"),
+    }
+
+    assert_eq!(
+        registry.registered_schema_convergence_status(&shard_id),
+        Some(degraded.clone()),
+        "a refused retirement must not erase the failure the same owner still carries"
+    );
+    assert_eq!(
+        registry.registered_schema_convergence_observations(),
+        degraded_finding,
+        "the finding must keep its cause and its original start time"
+    );
+    assert_eq!(
+        (
+            registry.registered_schema_convergence_execution_count_for_test(),
+            registry.registered_schema_convergence_schedule_count_for_test(),
+        ),
+        (attempts, schedules),
+        "a refused retirement must not retry a degraded shard"
+    );
+    let unconverged = registry.unconverged_registered_schemas();
+    assert_eq!(unconverged, vec![(shard_id.clone(), degraded)]);
+    let report =
+        tracedecay_daemon_service::doctor_kernel::schema_convergence_incomplete_read(&unconverged);
+    let tracedecay_contracts::doctor::DoctorStorageFamilyReadV1::Observed { findings } = report
+    else {
+        panic!("a degraded store must stay reported after a refused retirement: {report:?}");
+    };
+    let [finding] = findings.as_slice() else {
+        panic!("one degraded shard is one finding: {findings:?}");
+    };
+    assert_eq!(
+        finding.kind(),
+        tracedecay_contracts::doctor::DoctorStorageFindingKindV1::SchemaConvergenceIncomplete
+    );
+    assert_eq!(
+        finding.finding().state(),
+        tracedecay_contracts::doctor::DoctorEvidenceStateV1::Degraded
+    );
+    assert!(
+        finding.finding().evidence()[0]
+            .reference()
+            .as_str()
+            .contains("session cursor key rotation state is invalid"),
+        "Doctor must still name the original cause: {:?}",
+        finding.finding().evidence()
+    );
+
+    let restored = registry
+        .mounted_project_sessions(&project_id)
+        .await
+        .expect("close refusal restores the ProjectSessions route");
+    assert!(
+        !external_old_sessions.shares_client_with(&restored),
+        "restoration must not reinsert the facade that still leases the old Store client"
+    );
+    let (replay_binding, replay_path) = registry
+        .remote_replay_transaction()
+        .target_descriptor(&project_id)
+        .expect("close refusal restores the replay route");
+    assert_eq!(replay_binding, *restored.binding());
+    assert_eq!(replay_path, restored.db_path());
+    drop(restored);
+
+    drop(external_old_sessions);
+    registry
+        .retire_project_session_relation_graph(&project_id)
+        .await
+        .expect("retry closes the exact graph after the external lease drops");
+    assert_eq!(
+        registry.registered_schema_convergence_status(&shard_id),
+        None,
+        "a closed owner leaves no finding for the next owner"
+    );
+    assert!(
+        registry
+            .registered_schema_convergence_observations()
+            .is_empty(),
+        "a closed owner publishes no convergence observation"
+    );
+    assert!(
+        registry.unconverged_registered_schemas().is_empty(),
+        "a closed owner has no unconverged schema"
+    );
+    assert!(
+        registry
+            .mounted_project_sessions(&project_id)
+            .await
+            .is_none(),
+        "successful retry removes the ProjectSessions route"
+    );
+    assert!(
+        registry
+            .remote_replay_transaction()
+            .target_descriptor(&project_id)
+            .is_err(),
+        "successful retry removes the replay route"
+    );
+}
+
+/// A retirement that a live Store client refuses must give an interrupted
+/// convergence back to the owner it rolled back to. The plan is the only
+/// record of what the aborted attempt still owed the store, so losing it
+/// would leave the store serving without ever finishing its audit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn interrupted_convergence_restarts_after_a_refused_session_retirement() {
+    let (_temporary, identity, project_id, project_root, _sessions_path, _database_scope) =
+        project_sessions_pending_convergence("project.schema-interrupted-rollback").await;
+    let shard_id = StoreShardIdV1::project_sessions(
+        identity.brain_id().clone(),
+        identity.profile_id().clone(),
+        project_id.clone(),
+    );
+    let registry = DaemonSessionRuntimeRegistryV1::open_with_session_maintenance(identity, true)
+        .await
+        .expect("session runtime registry");
+    let session_sync =
+        Arc::new(tracedecay_session_runtime::session_sync::DaemonSessionSyncService::default());
+    registry
+        .install_session_sync_service(&session_sync)
+        .expect("install session sync lifecycle authority");
+    let convergence_gate = registry.block_registered_schema_convergence_for_test();
+
+    let external_old_sessions = registry
+        .project_sessions(project_id.clone(), [project_root])
+        .await
+        .expect("minimum schema admission remains available");
+    convergence_gate.wait_until_blocked().await;
+    assert_eq!(
+        registry.registered_schema_convergence_status(&shard_id),
+        Some(RegisteredSchemaConvergenceStatus::Running)
+    );
+    let schedules = registry.registered_schema_convergence_schedule_count_for_test();
+    registry
+        .settle_project_session_graph_for_serving(&project_id)
+        .await
+        .expect("the session relation graph attaches to the mounted store");
+
+    let refusal = registry
+        .retire_project_session_relation_graph(&project_id)
+        .await
+        .expect_err("an external lease must refuse the Store close");
+    match refusal {
+        TraceDecayError::Database { operation, message } => {
+            assert_eq!(operation, "reserve project session Store retirement");
+            assert!(
+                message.contains("ClientLeases"),
+                "unexpected close refusal: {message}"
+            );
+        }
+        other => panic!("unexpected close refusal: {other:?}"),
+    }
+
+    tokio::time::timeout(MUST_NOT_BLOCK, async {
+        while registry.registered_schema_convergence_execution_count_for_test() != 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the interrupted convergence restarts once the retirement rolls back");
+    assert_eq!(
+        registry.registered_schema_convergence_status(&shard_id),
+        Some(RegisteredSchemaConvergenceStatus::Running),
+        "the rolled-back owner runs its interrupted plan again"
+    );
+    assert_eq!(
+        registry.registered_schema_convergence_schedule_count_for_test(),
+        schedules + 1,
+        "exactly one attempt replaces the one the retirement interrupted"
+    );
+
+    convergence_gate.release();
+    assert_eq!(
+        wait_for_schema_convergence(&registry, &shard_id).await,
+        RegisteredSchemaConvergenceStatus::Complete
+    );
+    // The interrupted attempt stopped before it reached the audit, so the
+    // restarted plan owes the store its whole first pass.
+    let snapshot = external_old_sessions
+        .read_snapshot()
+        .await
+        .expect("read snapshot on the rolled-back owner");
+    assert_eq!(
+        scalar_i64(
+            &snapshot,
+            "SELECT bounded_passes_since_exhaustive
+             FROM authority_audit_checkpoints
+             WHERE audit_name = 'observation-authority'",
+        )
+        .await,
+        0,
+        "the restarted plan must run the audit itself"
+    );
+    drop(snapshot);
+
+    drop(external_old_sessions);
+    registry
+        .retire_project_session_relation_graph(&project_id)
+        .await
+        .expect("retry closes the exact graph after the external lease drops");
+    assert_eq!(
+        registry.registered_schema_convergence_status(&shard_id),
+        None,
+        "a closed owner leaves no convergence state behind"
     );
 }
 
