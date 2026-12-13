@@ -3642,7 +3642,7 @@ fn scope_reconciliation_refuses_to_collect_without_a_proven_live_root_set() {
     // indistinguishable at this layer, and one of those readings deletes the
     // whole store. The planner refuses rather than choosing.
     let proof = ScopeRootLivenessProofV1::new(
-        unproven,
+        BTreeSet::new(),
         ScopeRootAuthorityReceiptV1 {
             revision: "git-fixture".to_owned(),
             terminal_count: 0,
