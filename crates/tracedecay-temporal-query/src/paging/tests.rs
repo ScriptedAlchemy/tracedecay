@@ -21,9 +21,10 @@ use crate::resolution::summary::SummarySourceState;
 use crate::resolution::types::ValidatedAuthorization;
 use crate::snapshot::{
     KernelVersions, MAX_TEMPORAL_PARTICIPANT_MANIFEST_BYTES, MAX_TEMPORAL_PARTICIPANTS,
-    TemporalCandidateFilterV1, TemporalExecutionSnapshot, TemporalParticipantAuthorization,
-    TemporalParticipantGeneration, TemporalParticipantManifest, TemporalPreparedCandidateCohort,
-    TemporalRetrievalScope, TemporalSnapshotRequest, TemporalSourceAccess, TemporalWatermarks,
+    TemporalAuthorizedRoot, TemporalCandidateFilterV1, TemporalExecutionSnapshot,
+    TemporalParticipantAuthorization, TemporalParticipantGeneration, TemporalParticipantManifest,
+    TemporalPreparedCandidateCohort, TemporalRetrievalScope, TemporalSnapshotRequest,
+    TemporalSourceAccess, TemporalWatermarks,
 };
 use crate::test_support::block_on;
 
@@ -66,7 +67,7 @@ fn expired_deadline_fails_at_checkpoint() {
 #[test]
 fn snapshot_request_requires_canonical_bindings() {
     let error = TemporalSnapshotRequest::new(
-        session_id(),
+        TemporalRetrievalScope::Session(session_id()),
         "",
         digest('a'),
         digest('b'),
@@ -252,7 +253,7 @@ fn candidate_record_and_summary_provider_path_observes_frozen_root_scope() {
             observed: Mutex::new(Vec::new()),
         };
         let request = TemporalSnapshotRequest::new(
-            session_id(),
+            TemporalRetrievalScope::AllSessionsInAuthorizedRoot,
             digest('0'),
             digest('1'),
             digest('2'),
@@ -260,8 +261,12 @@ fn candidate_record_and_summary_provider_path_observes_frozen_root_scope() {
             RetrievalGrainV1::LogicalMessage,
         )
         .expect("valid request")
-        .with_retrieval_scope(TemporalRetrievalScope::AllSessionsInAuthorizedRoot);
-        let snapshot = TemporalExecutionSnapshot::new(
+        .with_authorized_root(
+            TemporalAuthorizedRoot::profile("profile-1", "store-1", "root-1")
+                .expect("profile root"),
+        )
+        .expect("authorized root");
+        let snapshot = TemporalExecutionSnapshot::new_authorized(
             request,
             TemporalWatermarks {
                 generation: 1,
@@ -277,6 +282,11 @@ fn candidate_record_and_summary_provider_path_observes_frozen_root_scope() {
                     .expect("valid digest"),
             },
             None,
+            ValidatedAuthorization::Authorized,
+            Some(
+                TemporalParticipantManifest::new(vec![participant("session-1", "source-1", 1)])
+                    .expect("manifest"),
+            ),
         )
         .expect("valid snapshot");
         let mut candidate_state =
@@ -309,7 +319,7 @@ fn candidate_record_and_summary_provider_path_observes_frozen_root_scope() {
 #[test]
 fn snapshot_request_rejects_noncanonical_provider_scope() {
     let request = TemporalSnapshotRequest::new(
-        session_id(),
+        TemporalRetrievalScope::Session(session_id()),
         digest('0'),
         digest('1'),
         digest('2'),
@@ -329,7 +339,7 @@ fn snapshot_request_rejects_noncanonical_provider_scope() {
 #[test]
 fn execution_snapshot_requires_explicit_validated_authorization() {
     let request = TemporalSnapshotRequest::new(
-        session_id(),
+        TemporalRetrievalScope::Session(session_id()),
         digest('0'),
         digest('1'),
         digest('2'),
@@ -356,6 +366,7 @@ fn execution_snapshot_requires_explicit_validated_authorization() {
             },
             None,
             ValidatedAuthorization::Unauthorized,
+            None,
         ),
         Err(TemporalPortError::UnauthorizedSnapshot)
     );
@@ -505,7 +516,7 @@ fn candidate_encoding_binds_page_budget_and_cohort_digest() {
 
 fn snapshot_with_control(control: ExecutionControl) -> TemporalExecutionSnapshot {
     let request = TemporalSnapshotRequest::new(
-        session_id(),
+        TemporalRetrievalScope::Session(session_id()),
         digest('0'),
         digest('1'),
         digest('2'),
@@ -531,6 +542,7 @@ fn snapshot_with_control(control: ExecutionControl) -> TemporalExecutionSnapshot
         },
         None,
         ValidatedAuthorization::Authorized,
+        None,
     )
     .expect("valid snapshot")
 }
@@ -1230,7 +1242,7 @@ fn execution_snapshot_rejects_oversize_execution_limits() {
         ..ExecutionLimits::default()
     };
     let request = TemporalSnapshotRequest::new(
-        session_id(),
+        TemporalRetrievalScope::Session(session_id()),
         digest('0'),
         digest('1'),
         digest('2'),
@@ -1257,6 +1269,7 @@ fn execution_snapshot_rejects_oversize_execution_limits() {
             },
             None,
             ValidatedAuthorization::Authorized,
+            None,
         ),
         Err(TemporalPortError::BudgetExceeded {
             resource: "candidate item count",
@@ -1353,7 +1366,7 @@ fn execution_limit_fields() -> [(&'static str, LimitGetter, LimitSetter); 15] {
 
 fn snapshot_with_limits(limits: ExecutionLimits) -> TemporalExecutionSnapshot {
     let request = TemporalSnapshotRequest::new(
-        session_id(),
+        TemporalRetrievalScope::Session(session_id()),
         digest('0'),
         digest('1'),
         digest('2'),
@@ -1379,6 +1392,7 @@ fn snapshot_with_limits(limits: ExecutionLimits) -> TemporalExecutionSnapshot {
         },
         None,
         ValidatedAuthorization::Authorized,
+        None,
     )
     .expect("valid authorized snapshot")
 }

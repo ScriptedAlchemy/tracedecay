@@ -110,7 +110,7 @@ impl SessionScopeAuthorizer for MismatchedGrantAuthorizer {
         let mismatched = SessionScopeAuthorizationRequest::new(
             request.actor_id().clone(),
             request.identity().clone(),
-            SessionId::new("session.other").unwrap(),
+            SessionRetrievalScope::Session(SessionId::new("session.other").unwrap()),
             request.provider_scope().map(str::to_owned),
             request.temporal_mode(),
             request.grain(),
@@ -437,8 +437,10 @@ impl Default for QuerySpec {
 
 impl QuerySpec {
     fn build(self) -> SessionTemporalQuery {
-        let query = SessionTemporalQuery::new(
-            SessionId::new(self.session_id).unwrap(),
+        SessionTemporalQuery::new(
+            self.retrieval_scope.unwrap_or_else(|| {
+                SessionRetrievalScope::Session(SessionId::new(self.session_id).unwrap())
+            }),
             self.provider.map(str::to_owned),
             self.text,
             self.cursor,
@@ -450,11 +452,7 @@ impl QuerySpec {
         )
         .unwrap()
         .with_execution_limits(self.execution_limits)
-        .with_freshness_policy(self.freshness_policy);
-        match self.retrieval_scope {
-            Some(scope) => query.with_retrieval_scope(scope),
-            None => query,
-        }
+        .with_freshness_policy(self.freshness_policy)
     }
 }
 
@@ -1045,7 +1043,7 @@ async fn replayed_grant_cannot_escape_its_deadline_cancellation_or_budgets() {
     let authorization = SessionScopeAuthorizationRequest::new(
         issued_context.request.actor().clone(),
         issued_context.binding.identity().clone(),
-        SessionId::new("session.temporal.application").unwrap(),
+        SessionRetrievalScope::Session(SessionId::new("session.temporal.application").unwrap()),
         Some("provider.application".to_owned()),
         TemporalModeV1::Current,
         RetrievalGrainV1::Occurrence,

@@ -423,12 +423,16 @@ pub struct TemporalExecutionSnapshot {
 }
 
 impl TemporalExecutionSnapshot {
+    /// Root-wide execution requires the manifest frozen by the authorized store.
+    /// Exact-session snapshots without a store freeze bind the named session
+    /// and watermarks for cursor verification.
     pub fn new_authorized(
         request: TemporalSnapshotRequest,
         watermarks: TemporalWatermarks,
         versions: KernelVersions,
         cursor_key: Option<SignedCursorKeyRefV1>,
         authorization: ValidatedAuthorization,
+        frozen_participants: Option<TemporalParticipantManifest>,
     ) -> Result<Self, TemporalPortError> {
         if !authorization.is_authorized() {
             return Err(TemporalPortError::UnauthorizedSnapshot);
@@ -443,17 +447,34 @@ impl TemporalExecutionSnapshot {
         if versions.ranking == 0 {
             return Err(TemporalPortError::ZeroVersion { field: "ranking" });
         }
-        let participants =
-            TemporalParticipantManifest::new(vec![TemporalParticipantGeneration::new(
-                request.session_id().clone(),
-                request.provider_scope().unwrap_or("all"),
-                watermarks,
-                watermarks.projection,
-                &versions.configuration_digest,
-                request.access_digest(),
-                TemporalParticipantAuthorization::Authorized,
-                TemporalSourceAccess::Available,
-            )?])?;
+        let participant_manifest_authoritative = frozen_participants.is_some();
+        let session_id = request.retrieval_scope().session_id();
+        let participants = match (session_id, frozen_participants) {
+            (Some(session_id), Some(participants)) => {
+                if participants
+                    .entries()
+                    .iter()
+                    .any(|entry| entry.session_id() != session_id)
+                {
+                    return Err(TemporalPortError::UnauthorizedSnapshot);
+                }
+                participants
+            }
+            (None, Some(participants)) if request.authorized_root().is_some() => participants,
+            (None, _) => return Err(TemporalPortError::UnauthorizedSnapshot),
+            (Some(session_id), None) => {
+                TemporalParticipantManifest::new(vec![TemporalParticipantGeneration::new(
+                    session_id.clone(),
+                    request.provider_scope().unwrap_or("all"),
+                    watermarks,
+                    watermarks.projection,
+                    &versions.configuration_digest,
+                    request.access_digest(),
+                    TemporalParticipantAuthorization::Authorized,
+                    TemporalSourceAccess::Available,
+                )?])?
+            }
+        };
         let candidate_cohort_digest = candidate_cohort_digest(&[])?;
         Ok(Self {
             request,
@@ -462,26 +483,10 @@ impl TemporalExecutionSnapshot {
             cursor_key,
             authorization,
             participants,
-            participant_manifest_authoritative: false,
+            participant_manifest_authoritative,
             candidate_cohort_digest,
             prepared_candidate_cohort: None,
         })
-    }
-
-    #[cfg(test)]
-    pub fn new(
-        request: TemporalSnapshotRequest,
-        watermarks: TemporalWatermarks,
-        versions: KernelVersions,
-        cursor_key: Option<SignedCursorKeyRefV1>,
-    ) -> Result<Self, TemporalPortError> {
-        Self::new_authorized(
-            request,
-            watermarks,
-            versions,
-            cursor_key,
-            ValidatedAuthorization::Authorized,
-        )
     }
 
     pub fn request(&self) -> &TemporalSnapshotRequest {
@@ -599,22 +604,6 @@ impl TemporalExecutionSnapshot {
 
     pub const fn authorization(&self) -> ValidatedAuthorization {
         self.authorization
-    }
-
-    pub fn with_participant_manifest(
-        mut self,
-        participants: TemporalParticipantManifest,
-    ) -> Result<Self, TemporalPortError> {
-        if matches!(
-            self.request.retrieval_scope(),
-            TemporalRetrievalScope::Session(session_id)
-                if participants.entries().iter().any(|entry| entry.session_id() != session_id)
-        ) {
-            return Err(TemporalPortError::UnauthorizedSnapshot);
-        }
-        self.participants = participants;
-        self.participant_manifest_authoritative = true;
-        Ok(self)
     }
 
     pub fn participant_manifest(&self) -> &TemporalParticipantManifest {

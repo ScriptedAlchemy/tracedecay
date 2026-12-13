@@ -32,8 +32,8 @@ use crate::context::{
 use crate::session::{
     AuthorizationGrantId, SessionAuthorizationError, SessionAuthorizationGrant,
     SessionDataFreshness, SessionRequestBinding, SessionRetrievalConfiguration,
-    SessionRetrievalOutcome, SessionRetrievalService, SessionScopeAuthorizationRequest,
-    SessionScopeAuthorizer, SessionTemporalQuery,
+    SessionRetrievalOutcome, SessionRetrievalScope, SessionRetrievalService,
+    SessionScopeAuthorizationRequest, SessionScopeAuthorizer, SessionTemporalQuery,
 };
 use tracedecay_runtime_core::cancellation::CancellationToken;
 
@@ -764,7 +764,7 @@ fn application_query(
     limit: usize,
 ) -> SessionTemporalQuery {
     SessionTemporalQuery::new(
-        SessionId::new("session.temporal.application").unwrap(),
+        SessionRetrievalScope::Session(SessionId::new("session.temporal.application").unwrap()),
         Some("provider.application".to_owned()),
         text,
         cursor,
@@ -783,7 +783,7 @@ fn application_query(
 
 fn privacy_query() -> SessionTemporalQuery {
     SessionTemporalQuery::new(
-        SessionId::new("session.temporal.privacy").unwrap(),
+        SessionRetrievalScope::Session(SessionId::new("session.temporal.privacy").unwrap()),
         Some("codex".to_owned()),
         "billing",
         None,

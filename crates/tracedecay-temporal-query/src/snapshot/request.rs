@@ -207,7 +207,6 @@ impl TemporalCandidateFilterV1 {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TemporalSnapshotRequest {
-    session_id: SessionId,
     retrieval_scope: TemporalRetrievalScope,
     authorized_root: Option<TemporalAuthorizedRoot>,
     provider_scope: Option<String>,
@@ -224,7 +223,7 @@ pub struct TemporalSnapshotRequest {
 
 impl TemporalSnapshotRequest {
     pub fn new(
-        session_id: SessionId,
+        retrieval_scope: TemporalRetrievalScope,
         root_digest: impl Into<String>,
         request_digest: impl Into<String>,
         access_digest: impl Into<String>,
@@ -233,8 +232,7 @@ impl TemporalSnapshotRequest {
     ) -> Result<Self, TemporalPortError> {
         let request_digest = BindingDigest::new("request_digest", request_digest)?;
         Ok(Self {
-            retrieval_scope: TemporalRetrievalScope::Session(session_id.clone()),
-            session_id,
+            retrieval_scope,
             authorized_root: None,
             provider_scope: None,
             root_digest: BindingDigest::new("root_digest", root_digest)?,
@@ -252,15 +250,6 @@ impl TemporalSnapshotRequest {
     #[must_use]
     pub fn with_limits(mut self, limits: ExecutionLimits) -> Self {
         self.limits = limits;
-        self
-    }
-
-    #[must_use]
-    pub fn with_retrieval_scope(mut self, retrieval_scope: TemporalRetrievalScope) -> Self {
-        if let TemporalRetrievalScope::Session(session_id) = &retrieval_scope {
-            self.session_id = session_id.clone();
-        }
-        self.retrieval_scope = retrieval_scope;
         self
     }
 
@@ -322,10 +311,6 @@ impl TemporalSnapshotRequest {
     pub fn with_execution_control(mut self, control: ExecutionControl) -> Self {
         self.control = control;
         self
-    }
-
-    pub fn session_id(&self) -> &SessionId {
-        &self.session_id
     }
 
     pub fn retrieval_scope(&self) -> &TemporalRetrievalScope {

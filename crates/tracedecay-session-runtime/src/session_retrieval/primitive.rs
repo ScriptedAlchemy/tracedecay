@@ -13,7 +13,7 @@ use tracedecay_contracts::{
 };
 use tracedecay_domain::{RetrievalGrainV1, UtcMicros};
 use tracedecay_session_memory::session::{
-    SessionCursorRequest, SessionDataFreshness, SessionTemporalQuery,
+    SessionCursorRequest, SessionDataFreshness, SessionRetrievalScope, SessionTemporalQuery,
 };
 use tracedecay_temporal_query::context::ContextBudget;
 use tracedecay_temporal_query::ranking::DiversityLimits;
@@ -53,7 +53,7 @@ impl TemporalRetrievalPort for DaemonSessionLookupPrimitiveV1 {
                 // could correct, and the multi-MiB `ExecutionLimits::default()`
                 // made the advertised minimum page fail admission.
                 let query = SessionTemporalQuery::new(
-                    request.session_id.clone(),
+                    SessionRetrievalScope::Session(request.session_id.clone()),
                     None,
                     "",
                     request

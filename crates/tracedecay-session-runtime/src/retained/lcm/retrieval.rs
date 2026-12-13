@@ -111,7 +111,6 @@ pub(super) async fn execute_load_session(
     })?;
     let query = retrieval_query(
         cursor_request,
-        &session_id,
         provider,
         "",
         cursor(request.cursor.as_deref())?,
@@ -180,19 +179,15 @@ pub(super) async fn execute_grep(
         return Err(RetainedSurfaceExecutionErrorV1::Unsupported);
     }
     let scope = request.scope.unwrap_or(LcmSearchScopeV1::All);
-    let anchor = match scope {
-        LcmSearchScopeV1::All => session_id("session.lcm-grep.root"),
-        LcmSearchScopeV1::Current | LcmSearchScopeV1::Session => request
-            .session_id
-            .as_deref()
-            .ok_or(RetainedSurfaceExecutionErrorV1::InvalidRequest)
-            .and_then(session_id),
-    }?;
     let retrieval_scope = match scope {
         LcmSearchScopeV1::All => SessionRetrievalScope::AllSessionsInAuthorizedRoot,
-        LcmSearchScopeV1::Current | LcmSearchScopeV1::Session => {
-            SessionRetrievalScope::Session(anchor.clone())
-        }
+        LcmSearchScopeV1::Current | LcmSearchScopeV1::Session => SessionRetrievalScope::Session(
+            request
+                .session_id
+                .as_deref()
+                .ok_or(RetainedSurfaceExecutionErrorV1::InvalidRequest)
+                .and_then(session_id)?,
+        ),
     };
     let provider = optional_provider(request.provider.as_deref())?;
     let relationship_scope = relationship_scope(request.relationship_scope);
@@ -228,7 +223,6 @@ pub(super) async fn execute_grep(
     })?;
     let query = retrieval_query(
         cursor_request,
-        &anchor,
         provider,
         query_text,
         cursor(request.cursor.as_deref())?,
@@ -650,7 +644,6 @@ fn clamped_text(
 )]
 fn retrieval_query(
     cursor_request: SessionCursorRequest,
-    session_id: &SessionId,
     provider: Option<&str>,
     query_text: &str,
     cursor: Option<String>,
@@ -676,7 +669,7 @@ fn retrieval_query(
         DiversityLimits::default()
     };
     let query = SessionTemporalQuery::new(
-        session_id.clone(),
+        retrieval_scope,
         provider.map(str::to_owned),
         query_text,
         cursor,
@@ -688,7 +681,6 @@ fn retrieval_query(
     )
     .map_err(|_| RetainedSurfaceExecutionErrorV1::InvalidRequest)?
     .with_cursor_request(cursor_request)
-    .with_retrieval_scope(retrieval_scope)
     .with_execution_limits(crate::session_retrieval::admitted_execution_limits(limit));
     Ok(SessionRetrievalCommand::new(
         query,
@@ -991,7 +983,6 @@ async fn expand_query_from_search(
 > {
     let temporal_query = retrieval_query(
         cursor_request,
-        session_id,
         Some(provider),
         query.unwrap_or(prompt),
         cursor,

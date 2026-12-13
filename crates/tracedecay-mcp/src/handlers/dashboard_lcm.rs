@@ -13,6 +13,7 @@ use tracedecay_session_memory::session::{
 };
 use tracedecay_temporal_query::context::{ContextBudget, MAX_CONTEXT_RECORDS};
 use tracedecay_temporal_query::ranking::DiversityLimits;
+use tracedecay_temporal_query::snapshot::TemporalCandidateFilterV1;
 use tracedecay_tool_catalog::{CapabilityId, UseCaseId};
 
 use tracedecay_dashboard_api::{
@@ -23,7 +24,6 @@ use tracedecay_dashboard_api::{
 };
 use tracedecay_lcm::contracts::{LcmDataFreshness, LcmRetrievalOutcome};
 use tracedecay_lcm::{LcmDescribeResponse, LcmDescribeTarget};
-use tracedecay_sessions::runtime::SessionSearchTimeRange;
 
 use tracedecay_session_memory::context::ResolvedSessionIdentity;
 use tracedecay_session_runtime::session_retrieval::{
@@ -1003,105 +1003,48 @@ fn dashboard_cursor_request(
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "LCM retrieval query is one hydrate-and-page of the selected session store."
-)]
 fn retrieval_query(
     request: &DashboardLcmReadRequestV1,
     cursor: Option<String>,
 ) -> Option<SessionTemporalQuery> {
-    let (session_id, cursor, query_text, limit, retrieval_scope, roles, source, time_range) =
-        match request {
-            DashboardLcmReadRequestV1::Overview { query, .. } => (
-                SessionId::new("session.dashboard-lcm.root").ok()?,
-                cursor,
-                query.as_str(),
-                500,
-                SessionRetrievalScope::AllSessionsInAuthorizedRoot,
-                Vec::new(),
-                None,
-                SessionSearchTimeRange::default(),
-            ),
-            DashboardLcmReadRequestV1::Search {
-                query,
-                limit,
-                cursor: _,
-                role,
-                source,
-                session_id,
-                since,
-                until,
-            } => {
-                let root = session_id
-                    .as_deref()
-                    .map_or("session.dashboard-lcm.root", |session_id| session_id);
-                let session = SessionId::new(root).ok()?;
-                let scope = if session_id.is_some() {
-                    SessionRetrievalScope::Session(session.clone())
-                } else {
-                    SessionRetrievalScope::AllSessionsInAuthorizedRoot
-                };
-                (
-                    session,
-                    cursor,
-                    query.as_str(),
-                    *limit,
-                    scope,
-                    role.iter().cloned().collect(),
-                    source.clone(),
-                    SessionSearchTimeRange {
-                        start_time: *since,
-                        end_time: *until,
-                    },
-                )
-            }
-            DashboardLcmReadRequestV1::Session {
-                session_id,
-                limit,
-                cursor: _,
-            } => {
-                let session = SessionId::new(session_id).ok()?;
-                (
-                    session.clone(),
-                    cursor,
-                    "",
-                    *limit,
-                    SessionRetrievalScope::Session(session),
-                    Vec::new(),
-                    None,
-                    SessionSearchTimeRange::default(),
-                )
-            }
-            DashboardLcmReadRequestV1::Timeline { session_id, .. } => {
-                let root = session_id
-                    .as_deref()
-                    .unwrap_or("session.dashboard-lcm.root");
-                let session = SessionId::new(root).ok()?;
-                let scope = if session_id.is_some() {
-                    SessionRetrievalScope::Session(session.clone())
-                } else {
-                    SessionRetrievalScope::AllSessionsInAuthorizedRoot
-                };
-                (
-                    session,
-                    cursor,
-                    "",
-                    500,
-                    scope,
-                    Vec::new(),
-                    None,
-                    SessionSearchTimeRange::default(),
-                )
-            }
-        };
+    let mut filter = TemporalCandidateFilterV1 {
+        include_summaries: true,
+        ..TemporalCandidateFilterV1::default()
+    };
+    let (query_text, limit, session_id) = match request {
+        DashboardLcmReadRequestV1::Overview { query, .. } => (query.as_str(), 500, None),
+        DashboardLcmReadRequestV1::Search {
+            query,
+            limit,
+            cursor: _,
+            role,
+            source,
+            session_id,
+            since,
+            until,
+        } => {
+            filter.roles = role.iter().cloned().collect();
+            filter.source.clone_from(source);
+            filter.start_time = *since;
+            filter.end_time = *until;
+            (query.as_str(), *limit, session_id.as_deref())
+        }
+        DashboardLcmReadRequestV1::Session {
+            session_id, limit, ..
+        } => ("", *limit, Some(session_id.as_str())),
+        DashboardLcmReadRequestV1::Timeline { session_id, .. } => ("", 500, session_id.as_deref()),
+    };
+    let retrieval_scope = match session_id {
+        Some(id) => SessionRetrievalScope::Session(SessionId::new(id).ok()?),
+        None => SessionRetrievalScope::AllSessionsInAuthorizedRoot,
+    };
     let limit = usize::try_from(limit.max(1)).ok()?.min(MAX_CONTEXT_RECORDS);
     // Selection must fit the canonical context assembler before hydration. Larger
     // dashboard windows advance only through its opaque cursor, preserving the
     // same immutable authorization and frozen participant manifest per page.
     let execution_limits = admitted_execution_limits(limit);
     let query = SessionTemporalQuery::new(
-        session_id,
+        retrieval_scope,
         None,
         query_text,
         cursor,
@@ -1123,18 +1066,8 @@ fn retrieval_query(
     )
     .ok()?
     .with_cursor_request(dashboard_cursor_request(request).ok()?)
-    .with_execution_limits(execution_limits)
-    .with_retrieval_scope(retrieval_scope);
-    Some(query.with_semantic_filter(
-        tracedecay_temporal_query::snapshot::TemporalCandidateFilterV1 {
-            source,
-            include_summaries: true,
-            roles,
-            start_time: time_range.start_time,
-            end_time: time_range.end_time,
-            ..tracedecay_temporal_query::snapshot::TemporalCandidateFilterV1::default()
-        },
-    ))
+    .with_execution_limits(execution_limits);
+    Some(query.with_semantic_filter(filter))
 }
 
 #[cfg(test)]
@@ -1621,6 +1554,42 @@ mod tests {
             DiversityLimits::unbounded(),
             "a transcript page serves every record, never a diversity-capped sample"
         );
+    }
+
+    #[test]
+    fn dashboard_search_never_widens_an_invalid_session_to_the_root() {
+        let search = |session_id: Option<&str>| {
+            retrieval_query(
+                &DashboardLcmReadRequestV1::Search {
+                    query: "task".to_owned(),
+                    limit: 5,
+                    cursor: None,
+                    role: Some("user".to_owned()),
+                    source: Some("cursor".to_owned()),
+                    session_id: session_id.map(str::to_owned),
+                    since: Some(10),
+                    until: Some(20),
+                },
+                None,
+            )
+        };
+        assert!(search(Some("")).is_none());
+        let scoped = search(Some("session.dashboard")).unwrap();
+        assert_eq!(
+            scoped.retrieval_scope(),
+            &SessionRetrievalScope::Session(SessionId::new("session.dashboard").unwrap())
+        );
+        let root = search(None).unwrap();
+        assert_eq!(
+            root.retrieval_scope(),
+            &SessionRetrievalScope::AllSessionsInAuthorizedRoot
+        );
+        assert_eq!(root.semantic_filter(), scoped.semantic_filter());
+        let filter = root.semantic_filter();
+        assert_eq!(filter.roles, ["user"]);
+        assert_eq!(filter.source.as_deref(), Some("cursor"));
+        assert_eq!((filter.start_time, filter.end_time), (Some(10), Some(20)));
+        assert!(filter.include_summaries);
     }
 
     #[test]

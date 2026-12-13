@@ -1018,8 +1018,8 @@ impl<'db, D: SessionTemporalRegisteredDb + Sync>
             },
             cursor_key,
             ValidatedAuthorization::Authorized,
+            Some(participants),
         )
-        .and_then(|snapshot| snapshot.with_participant_manifest(participants))
         .map_err(map_control_error)?;
         if let Some(prepared) = prepared {
             snapshot = snapshot

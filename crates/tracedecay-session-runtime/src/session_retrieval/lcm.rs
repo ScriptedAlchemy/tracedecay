@@ -128,7 +128,6 @@ impl DaemonSessionRetrievalService {
 
     fn lcm_direct_query(
         &self,
-        session_id: SessionId,
         provider: &str,
         grain: RetrievalGrainV1,
         temporal_mode: TemporalModeV1,
@@ -136,7 +135,7 @@ impl DaemonSessionRetrievalService {
         target: LcmDirectTarget,
     ) -> Option<SessionTemporalQuery> {
         let query = SessionTemporalQuery::new(
-            session_id,
+            retrieval_scope,
             Some(provider.to_string()),
             "",
             None,
@@ -151,7 +150,6 @@ impl DaemonSessionRetrievalService {
             },
         )
         .ok()?
-        .with_retrieval_scope(retrieval_scope)
         // The direct query resolves one anchor but must hydrate and
         // hash-verify its whole payload before the caller slices content, so
         // it keeps the default execution limits; the LCM binding's budgets
@@ -274,7 +272,6 @@ impl DaemonSessionRetrievalService {
             TemporalModeV1::Forensic
         };
         let Some(query) = self.lcm_direct_query(
-            command.session_id().clone(),
             command.provider(),
             command.grain(),
             temporal_mode,
@@ -546,7 +543,6 @@ impl DaemonSessionRetrievalService {
             SessionRetrievalScope::Session(command.session_id().clone())
         };
         let Some(query) = self.lcm_direct_query(
-            command.session_id().clone(),
             command.provider(),
             command.grain(),
             TemporalModeV1::Current,

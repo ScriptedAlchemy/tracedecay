@@ -29,8 +29,9 @@ use super::resolution::types::{
     ResolutionAssertion, ResolutionEvidence, ResolutionOccurrence, ValidatedAuthorization,
 };
 use super::snapshot::{
-    KernelVersions, TemporalExecutionSnapshot, TemporalParticipantAuthorization,
-    TemporalParticipantGeneration, TemporalParticipantManifest, TemporalPreparedCandidateCohort,
+    KernelVersions, TemporalAuthorizedRoot, TemporalExecutionSnapshot,
+    TemporalParticipantAuthorization, TemporalParticipantGeneration, TemporalParticipantManifest,
+    TemporalPreparedCandidateCohort, TemporalRetrievalScope, TemporalSnapshotRequest,
     TemporalSourceAccess, TemporalWatermarks,
 };
 use super::{
@@ -40,7 +41,6 @@ use super::{
 use crate::cursor::InMemoryCursorAuthenticator;
 use crate::execution::TemporalPortError;
 use crate::paging::{PortFuture, SummarySourceRecord, TemporalReadPort, TemporalRecord};
-use crate::snapshot::TemporalSnapshotRequest;
 use crate::test_support::block_on;
 
 struct FakeReadPort {
@@ -350,20 +350,30 @@ fn request(mode: TemporalModeV1, limit: usize) -> TemporalKernelRequest {
     request_with_key(mode, limit, cursor_key("key-1", 1))
 }
 
-fn request_with_key(
+fn snapshot_request(
+    scope: TemporalRetrievalScope,
     mode: TemporalModeV1,
-    limit: usize,
-    key: SignedCursorKeyRefV1,
-) -> TemporalKernelRequest {
-    let snapshot_request = TemporalSnapshotRequest::new(
-        SessionId::new("session-1").expect("valid session"),
+) -> TemporalSnapshotRequest {
+    TemporalSnapshotRequest::new(
+        scope,
         digest('0'),
         digest('1'),
         digest('2'),
         mode,
         RetrievalGrainV1::LogicalMessage,
     )
-    .expect("valid request");
+    .expect("valid request")
+}
+
+fn request_with_key(
+    mode: TemporalModeV1,
+    limit: usize,
+    key: SignedCursorKeyRefV1,
+) -> TemporalKernelRequest {
+    let snapshot_request = snapshot_request(
+        TemporalRetrievalScope::Session(SessionId::new("session-1").expect("valid session")),
+        mode,
+    );
     TemporalKernelRequest {
         cursor_binding: tracedecay_domain::CursorBindingV1::new("temporal_kernel_test", Vec::new())
             .expect("cursor binding"),
@@ -384,6 +394,7 @@ fn request_with_key(
             },
             Some(key),
             ValidatedAuthorization::Authorized,
+            None,
         )
         .expect("application-frozen snapshot"),
         query: "\"exact phrase\"".to_string(),
@@ -397,6 +408,22 @@ fn request_with_key(
             estimator_version: "words-v1".to_string(),
         },
     }
+}
+
+fn snapshot_with_manifest(
+    snapshot: &TemporalExecutionSnapshot,
+    request: TemporalSnapshotRequest,
+    participants: TemporalParticipantManifest,
+) -> TemporalExecutionSnapshot {
+    TemporalExecutionSnapshot::new_authorized(
+        request,
+        snapshot.watermarks(),
+        snapshot.versions().clone(),
+        snapshot.cursor_key().cloned(),
+        snapshot.authorization(),
+        Some(participants),
+    )
+    .expect("snapshot with frozen participants")
 }
 
 fn basic_port() -> FakeReadPort {
@@ -434,10 +461,11 @@ fn candidate_export_rejects_oversized_deserialized_manifest_before_candidate_rea
             "e": format!("sha256:{}", "0".repeat(64)),
         }))
         .expect("wire manifest bypasses constructor validation");
-        temporal_request.snapshot = temporal_request
-            .snapshot
-            .with_participant_manifest(manifest)
-            .expect("session-bound manifest");
+        temporal_request.snapshot = snapshot_with_manifest(
+            &temporal_request.snapshot,
+            temporal_request.snapshot.request().clone(),
+            manifest,
+        );
 
         let result = execute_temporal_candidate_export(
             &temporal_request,
@@ -511,12 +539,11 @@ fn candidate_export_projects_lossless_temporal_evidence_without_hydration() {
             TemporalSourceAccess::Available,
         )
         .expect("participant");
-        temporal_request.snapshot = temporal_request
-            .snapshot
-            .with_participant_manifest(
-                TemporalParticipantManifest::new(vec![participant]).expect("manifest"),
-            )
-            .expect("authoritative manifest");
+        temporal_request.snapshot = snapshot_with_manifest(
+            &temporal_request.snapshot,
+            temporal_request.snapshot.request().clone(),
+            TemporalParticipantManifest::new(vec![participant]).expect("manifest"),
+        );
         let export = execute_temporal_candidate_export(
             &temporal_request,
             &port,
@@ -625,20 +652,20 @@ fn root_wide_export_reuses_the_exact_prepared_candidate_cohort() {
             TemporalSourceAccess::Available,
         )
         .expect("participant");
-        request.snapshot = TemporalExecutionSnapshot::new_authorized(
-            request.snapshot.request().clone().with_retrieval_scope(
-                super::snapshot::TemporalRetrievalScope::AllSessionsInAuthorizedRoot,
-            ),
-            request.snapshot.watermarks(),
-            request.snapshot.versions().clone(),
-            request.snapshot.cursor_key().cloned(),
-            ValidatedAuthorization::Authorized,
+        let root_request = snapshot_request(
+            TemporalRetrievalScope::AllSessionsInAuthorizedRoot,
+            TemporalModeV1::Current,
         )
-        .expect("root snapshot")
-        .with_participant_manifest(
+        .with_authorized_root(
+            TemporalAuthorizedRoot::profile("profile-1", "store-1", "root-1")
+                .expect("profile root"),
+        )
+        .expect("authorized root");
+        request.snapshot = snapshot_with_manifest(
+            &request.snapshot,
+            root_request,
             TemporalParticipantManifest::new(vec![participant]).expect("manifest"),
         )
-        .expect("authoritative manifest")
         .with_prepared_candidate_cohort(
             TemporalPreparedCandidateCohort::new(vec![prepared]).expect("prepared cohort"),
         )

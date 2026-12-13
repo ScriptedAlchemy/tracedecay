@@ -329,8 +329,8 @@ mod tests {
     use crate::execution::TemporalPortError;
     use crate::execution::{BindingDigest, ExecutionControl, ExecutionLimits};
     use crate::resolution::types::ValidatedAuthorization;
-    use crate::snapshot::TemporalSnapshotRequest;
     use crate::snapshot::{KernelVersions, TemporalExecutionSnapshot, TemporalWatermarks};
+    use crate::snapshot::{TemporalRetrievalScope, TemporalSnapshotRequest};
     use crate::test_support::block_on;
 
     fn anchor(value: &str) -> RetrievalAnchorId {
@@ -348,7 +348,7 @@ mod tests {
             serde_json::from_str("\"session-1\"").expect("valid session id");
         TemporalExecutionSnapshot::new_authorized(
             TemporalSnapshotRequest::new(
-                session_id,
+                TemporalRetrievalScope::Session(session_id),
                 digest('0'),
                 digest('1'),
                 digest('2'),
@@ -372,6 +372,7 @@ mod tests {
             },
             None,
             ValidatedAuthorization::Authorized,
+            None,
         )
         .expect("valid snapshot")
     }
@@ -641,7 +642,7 @@ mod tests {
                 serde_json::from_str("\"session-1\"").expect("valid session id");
             let snap = TemporalExecutionSnapshot::new_authorized(
                 TemporalSnapshotRequest::new(
-                    session_id,
+                    TemporalRetrievalScope::Session(session_id),
                     digest('0'),
                     digest('1'),
                     digest('2'),
@@ -666,6 +667,7 @@ mod tests {
                 },
                 None,
                 ValidatedAuthorization::Authorized,
+                None,
             )
             .expect("valid snapshot");
             let hydrator = CancelAfterFirstRead {

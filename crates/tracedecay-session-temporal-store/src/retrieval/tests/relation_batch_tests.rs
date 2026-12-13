@@ -139,15 +139,14 @@ fn occurrence(session_id: &str, source: &str, generation: u64, seed: &str) -> Ra
 
 /// Two sessions frozen at different generations under one authorized root.
 fn two_session_snapshot() -> TemporalExecutionSnapshot {
-    root_snapshot_with_mode(99, None, TemporalModeV1::Forensic)
-        .with_participant_manifest(
-            TemporalParticipantManifest::new(vec![
-                participant("session-a", "claude", 1),
-                participant("session-b", "codex", 2),
-            ])
-            .expect("participant manifest"),
-        )
-        .expect("root snapshot")
+    root_snapshot_with_mode(
+        99,
+        TemporalModeV1::Forensic,
+        vec![
+            participant("session-a", "claude", 1),
+            participant("session-b", "codex", 2),
+        ],
+    )
 }
 
 /// A production-sized record page: 64 items plus the lookahead candidate.

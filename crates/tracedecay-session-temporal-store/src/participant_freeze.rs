@@ -557,7 +557,9 @@ mod tests {
 
     fn execution_request() -> AuthorizedTemporalExecutionRequest {
         let snapshot = TemporalSnapshotRequest::new(
-            SessionId::new("session.graph-stale").expect("session"),
+            TemporalRetrievalScope::Session(
+                SessionId::new("session.graph-stale").expect("session"),
+            ),
             digest('1'),
             digest('2'),
             digest('3'),
@@ -623,7 +625,7 @@ mod tests {
         limits: ExecutionLimits,
     ) -> AuthorizedTemporalExecutionRequest {
         let snapshot = TemporalSnapshotRequest::new(
-            SessionId::new("root-anchor").expect("session"),
+            TemporalRetrievalScope::AllSessionsInAuthorizedRoot,
             digest('1'),
             digest('2'),
             digest('3'),
@@ -635,7 +637,6 @@ mod tests {
         .expect("authorized root")
         .with_provider_scope(Some("codex".to_string()))
         .expect("provider scope")
-        .with_retrieval_scope(TemporalRetrievalScope::AllSessionsInAuthorizedRoot)
         .with_limits(limits);
         AuthorizedTemporalExecutionRequest::new(
             snapshot,
@@ -1514,7 +1515,12 @@ mod tests {
             .await
             .expect("rare root hit");
 
-        assert_eq!(snapshot.participant_manifest().entries().len(), 1);
+        assert!(snapshot.retrieval_scope().session_id().is_none());
+        let [participant] = snapshot.participant_manifest().entries() else {
+            panic!("the rare hit must freeze exactly one participant");
+        };
+        assert_eq!(participant.session_id().as_str(), "session.000");
+        assert_eq!(participant.generation(), 1);
         let candidates = snapshot
             .prepared_candidate_cohort()
             .expect("prepared cohort")

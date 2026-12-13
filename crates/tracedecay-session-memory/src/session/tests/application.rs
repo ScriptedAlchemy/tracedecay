@@ -77,11 +77,7 @@ async fn registered_root_scope_isolated_and_provider_filtered() {
     );
 
     let all = service
-        .retrieve(
-            &context,
-            &binding,
-            root_query("session.root.a", None, None, 8),
-        )
+        .retrieve(&context, &binding, root_query(None, None, 8))
         .await;
     let SessionRetrievalOutcome::Complete { items, .. } = all else {
         panic!("root-wide retrieval was not complete: {all:?}");
@@ -90,6 +86,17 @@ async fn registered_root_scope_isolated_and_provider_filtered() {
     assert_eq!(items[0].coverage.visible, 2);
     assert_eq!(items[0].coverage.unknown, 0);
     assert!(items[0].lineage.is_empty());
+    let snapshot = &items[0].snapshot;
+    assert!(snapshot.retrieval_scope().session_id().is_none());
+    assert_eq!(
+        snapshot
+            .participant_manifest()
+            .entries()
+            .iter()
+            .map(|participant| participant.session_id().as_str())
+            .collect::<Vec<_>>(),
+        ["session.root.a", "session.root.b"],
+    );
     assert!(items[0].context.rendered.contains("session alpha"));
     assert!(items[0].context.rendered.contains("session beta"));
     let all_anchors = items[0]
@@ -129,7 +136,7 @@ async fn registered_root_scope_isolated_and_provider_filtered() {
         .retrieve(
             &context,
             &binding,
-            root_query("session.root.a", Some("provider.application"), None, 8),
+            root_query(Some("provider.application"), None, 8),
         )
         .await;
     let SessionRetrievalOutcome::Complete { items, .. } = filtered else {
@@ -146,7 +153,7 @@ async fn registered_root_scope_isolated_and_provider_filtered() {
             &context,
             &binding,
             SessionTemporalQuery::new(
-                SessionId::new("session.root.a").unwrap(),
+                SessionRetrievalScope::Session(SessionId::new("session.root.a").unwrap()),
                 Some("provider.application".to_owned()),
                 "root-wide",
                 None,
@@ -184,11 +191,7 @@ async fn registered_root_cursor_survives_service_restart_and_rejects_scope_drift
         SessionRetrievalConfiguration::new(3, 5).unwrap(),
     );
     let first = service
-        .retrieve(
-            &context,
-            &binding,
-            root_query("session.root.a", None, None, 1),
-        )
+        .retrieve(&context, &binding, root_query(None, None, 1))
         .await;
     let SessionRetrievalOutcome::Partial { items, omitted, .. } = first else {
         panic!("first root page was not partial: {first:?}");
@@ -209,7 +212,7 @@ async fn registered_root_cursor_survives_service_restart_and_rejects_scope_drift
         .retrieve(
             &context,
             &binding,
-            root_query("session.root.b", None, Some(cursor.clone()), 1),
+            root_query(None, Some(cursor.clone()), 1),
         )
         .await;
     let SessionRetrievalOutcome::Complete { items, .. } = resumed else {
@@ -229,7 +232,7 @@ async fn registered_root_cursor_survives_service_restart_and_rejects_scope_drift
                 &context,
                 &binding,
                 SessionTemporalQuery::new(
-                    SessionId::new("session.root.a").unwrap(),
+                    SessionRetrievalScope::Session(SessionId::new("session.root.a").unwrap()),
                     None,
                     "root-wide",
                     Some(cursor.clone()),
@@ -253,7 +256,7 @@ async fn registered_root_cursor_survives_service_restart_and_rejects_scope_drift
             .retrieve(
                 &other_context,
                 &other_binding,
-                root_query("session.root.b", None, Some(cursor), 1),
+                root_query(None, Some(cursor), 1),
             )
             .await,
         SessionRetrievalOutcome::WrongScope
@@ -418,13 +421,12 @@ fn request_context(
 }
 
 fn root_query(
-    anchor_session: &str,
     provider: Option<&str>,
     cursor: Option<String>,
     limit: usize,
 ) -> SessionTemporalQuery {
     SessionTemporalQuery::new(
-        SessionId::new(anchor_session).unwrap(),
+        SessionRetrievalScope::AllSessionsInAuthorizedRoot,
         provider.map(str::to_owned),
         "root-wide",
         cursor,
@@ -435,12 +437,11 @@ fn root_query(
         context_budget(),
     )
     .unwrap()
-    .with_retrieval_scope(SessionRetrievalScope::AllSessionsInAuthorizedRoot)
 }
 
 fn occurrence_query(text: &str, temporal_mode: TemporalModeV1) -> SessionTemporalQuery {
     SessionTemporalQuery::new(
-        SessionId::new("session.temporal.application").unwrap(),
+        SessionRetrievalScope::Session(SessionId::new("session.temporal.application").unwrap()),
         Some("provider.application".to_owned()),
         text,
         None,
