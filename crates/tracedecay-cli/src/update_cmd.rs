@@ -602,7 +602,7 @@ pub(crate) async fn run_post_update_command(
         Ok(lifecycle_lease) => run_post_update_tasks(profile, no_reinstall, lifecycle_lease).await,
         Err(error) => Err(error),
     };
-    let restore_result = guard.finish_after_update();
+    let restore_result = guard.finish();
     join_outcome_and_restore(
         RestoreWording::DaemonState,
         "post-update",
