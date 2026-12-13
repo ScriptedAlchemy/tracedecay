@@ -1,7 +1,23 @@
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
-use super::*;
+use tokio::sync::{Mutex as AsyncMutex, mpsc};
+use tracedecay_contracts::ApplicationContractError;
+use tracedecay_domain::{CoverageStateV1, ObservabilityEnvelopeV1};
+use tracedecay_global_db::{
+    AnalyticsEventInsert, ObservabilityEmissionClaimV1, ObservabilityEmissionOutboxRecordV1,
+    ObservabilityOwnerEmissionWriteOutcomeV1, ObservabilityOwnerEmissionWriteV1,
+    PreparedObservabilityEmissionV1, RegisteredGlobalDb,
+};
+use tracedecay_runtime_core::native_runtime::{TimeoutError, timeout};
+
+use super::{
+    BoundedObservabilityProducerV1, MAX_PRODUCER_CAPACITY, ObservabilityEmissionOutcomeV1,
+    ObservabilityOwnerEmissionOutcomeV1, ObservabilityProducerIdentityV1, ProducerWorkerProgress,
+    QueuedObservation, QueuedOwnerFact, prepare_delivery_with_identity,
+};
 
 impl BoundedObservabilityProducerV1 {
     /// Offer one owner fact without waiting for storage. The worker claims the
@@ -78,7 +94,8 @@ impl BoundedObservabilityProducerV1 {
     }
 
     /// Durably admit one owner-derived fact before offering its exact delivery
-    /// to the bounded worker.
+    /// to the bounded worker. Replays leave pending deliveries with the worker
+    /// or restart recovery, so two carriers cannot race to settle one fact.
     pub fn emit_owner_fact(
         &self,
         envelope: ObservabilityEnvelopeV1,
@@ -115,7 +132,7 @@ impl BoundedObservabilityProducerV1 {
             ))
         })?;
         let owner_event_id = envelope.idempotency_key.clone();
-        if let Some(existing) = self
+        if self
             .core
             .db
             .observability_emission_claim(
@@ -125,8 +142,9 @@ impl BoundedObservabilityProducerV1 {
             )
             .await
             .map_err(ApplicationContractError::Domain)?
+            .is_some()
         {
-            return Ok(replay_owner_claim(existing));
+            return Ok(ObservabilityOwnerEmissionOutcomeV1::Replayed);
         }
 
         let permit = self.core.data.try_reserve().ok();
@@ -167,10 +185,10 @@ impl BoundedObservabilityProducerV1 {
                 }
                 None => Ok(ObservabilityOwnerEmissionOutcomeV1::DeferredDurable),
             },
-            existing @ (ObservabilityEmissionClaimV1::Pending { .. }
-            | ObservabilityEmissionClaimV1::Settled { .. }) => {
+            ObservabilityEmissionClaimV1::Pending { .. }
+            | ObservabilityEmissionClaimV1::Settled { .. } => {
                 drop(permit);
-                Ok(replay_owner_claim(existing))
+                Ok(ObservabilityOwnerEmissionOutcomeV1::Replayed)
             }
         }
     }
@@ -188,9 +206,6 @@ pub(super) async fn claim_and_settle_owner_run(
     progress: &mut ProducerWorkerProgress,
     persistence_deadline: Duration,
 ) {
-    if run.is_empty() {
-        return;
-    }
     let emissions = run
         .iter()
         .map(|(envelope, owner)| ObservabilityOwnerEmissionWriteV1 {
@@ -218,49 +233,27 @@ pub(super) async fn claim_and_settle_owner_run(
             event,
         })
     };
-    match timeout(
+    let result = timeout(
         persistence_deadline,
         db.claim_and_settle_observability_emissions(&emissions, prepare_new),
     )
-    .await
-    {
-        Ok(Ok(outcomes)) => {
-            for outcome in outcomes {
-                match outcome {
-                    ObservabilityOwnerEmissionWriteOutcomeV1::Settled { .. } => {
-                        progress.persisted = progress.persisted.saturating_add(1);
-                    }
-                    ObservabilityOwnerEmissionWriteOutcomeV1::Rejected { error } => {
-                        retain_first_error(
-                            &mut progress.first_error,
-                            ApplicationContractError::Domain(error),
-                        );
-                    }
-                    ObservabilityOwnerEmissionWriteOutcomeV1::Replayed => {}
-                }
+    .await;
+    let Some(outcomes) = progress.record_outbox_result(result, "claim_settle") else {
+        return;
+    };
+    for outcome in outcomes {
+        match outcome {
+            ObservabilityOwnerEmissionWriteOutcomeV1::Settled { .. } => {
+                progress.persisted = progress.persisted.saturating_add(1);
             }
-        }
-        Ok(Err(error)) => {
-            retain_first_error(
-                &mut progress.first_error,
-                ApplicationContractError::Domain(error),
-            );
-        }
-        Err(error) => {
-            tracing::warn!(%error, operation = "claim_settle", "observability persistence failed");
-            retain_first_error(
-                &mut progress.first_error,
-                ApplicationContractError::Domain("observability_persistence_deadline".to_owned()),
-            );
+            ObservabilityOwnerEmissionWriteOutcomeV1::Rejected { error } => {
+                progress
+                    .first_error
+                    .get_or_insert(ApplicationContractError::Domain(error));
+            }
+            ObservabilityOwnerEmissionWriteOutcomeV1::Replayed => {}
         }
     }
-}
-
-fn replay_owner_claim(_claim: ObservabilityEmissionClaimV1) -> ObservabilityOwnerEmissionOutcomeV1 {
-    // A pending delivery is already owned by this worker or by restart
-    // recovery. Re-enqueuing it here would create a second carrier for one
-    // owner fact and could race settlement with delayed-evidence recovery.
-    ObservabilityOwnerEmissionOutcomeV1::Replayed
 }
 
 #[tracing::instrument(
@@ -276,38 +269,19 @@ pub(super) async fn recover_pending(
     progress: &mut ProducerWorkerProgress,
     persistence_deadline: Duration,
 ) {
-    // Admission holds the same lock from lookup through queue handoff. This
-    // prevents the worker from adopting a newly claimed row before its sender
-    // has either enqueued it or returned it as durable deferred work.
+    // Admission holds this lock through queue handoff. An empty queue under
+    // the lock ensures recovery cannot relabel a newly queued claim as delayed.
     let _durable_guard = durable_emission_lock.lock().await;
-    // Check only while holding that admission lock. An async owner admission
-    // holds it through claim and queue send, so an empty queue here proves
-    // recovery cannot steal and relabel a live carrier as delayed.
     if !data.is_empty() {
         return;
     }
-    let pending = match timeout(
+    let result = timeout(
         persistence_deadline,
         db.pending_observability_emissions(&identity.authorized_scope_ref, MAX_PRODUCER_CAPACITY),
     )
-    .await
-    {
-        Ok(Ok(pending)) => pending,
-        Ok(Err(error)) => {
-            retain_first_error(
-                &mut progress.first_error,
-                ApplicationContractError::Domain(error),
-            );
-            return;
-        }
-        Err(error) => {
-            tracing::warn!(%error, operation = "pending_read", "observability persistence failed");
-            retain_first_error(
-                &mut progress.first_error,
-                ApplicationContractError::Domain("observability_persistence_deadline".to_owned()),
-            );
-            return;
-        }
+    .await;
+    let Some(pending) = progress.record_outbox_result(result, "pending_read") else {
+        return;
     };
     for pending in pending {
         recover_pending_record(db, pending, progress, persistence_deadline).await;
@@ -325,14 +299,12 @@ async fn recover_pending_record(
     progress: &mut ProducerWorkerProgress,
     persistence_deadline: Duration,
 ) {
-    let delayed = match delayed_delivery_json(&pending.delivery_envelope_json) {
-        Ok(delayed) => delayed,
-        Err(error) => {
-            retain_first_error(&mut progress.first_error, error);
-            return;
-        }
+    let Some(delayed) =
+        progress.retain_result(delayed_delivery_json(&pending.delivery_envelope_json))
+    else {
+        return;
     };
-    let claim = match timeout(
+    let result = timeout(
         persistence_deadline,
         db.delay_observability_emission(
             &pending.project_id,
@@ -342,49 +314,22 @@ async fn recover_pending_record(
             &delayed,
         ),
     )
-    .await
-    {
-        Ok(Ok(claim)) => claim,
-        Ok(Err(error)) => {
-            retain_first_error(
-                &mut progress.first_error,
-                ApplicationContractError::Domain(error),
-            );
-            return;
-        }
-        Err(error) => {
-            tracing::warn!(%error, operation = "delay_claim", "observability persistence failed");
-            retain_first_error(
-                &mut progress.first_error,
-                ApplicationContractError::Domain("observability_persistence_deadline".to_owned()),
-            );
-            return;
-        }
-    };
-    let ObservabilityEmissionClaimV1::Pending {
+    .await;
+    let Some(ObservabilityEmissionClaimV1::Pending {
         delivery_envelope_json,
-    } = claim
+    }) = progress.record_outbox_result(result, "delay_claim")
     else {
         return;
     };
-    let envelope = match serde_json::from_str(&delivery_envelope_json) {
-        Ok(envelope) => envelope,
-        Err(error) => {
-            retain_first_error(
-                &mut progress.first_error,
-                ApplicationContractError::Domain(format!(
-                    "observability pending delivery decode failed: {error}"
-                )),
-            );
-            return;
-        }
+    let Some(envelope) = progress.retain_result(decode_pending_delivery(&delivery_envelope_json))
+    else {
+        return;
     };
     settle_durable(
         db,
         envelope,
         pending.owner_fact_json,
-        &mut progress.persisted,
-        &mut progress.first_error,
+        progress,
         persistence_deadline,
     )
     .await;
@@ -395,28 +340,23 @@ async fn recover_pending_record(
     level = "trace",
     skip_all
 )]
-pub(super) async fn settle_durable(
+async fn settle_durable(
     db: &RegisteredGlobalDb,
     envelope: ObservabilityEnvelopeV1,
     owner_fact_json: String,
-    persisted: &mut u64,
-    first_error: &mut Option<ApplicationContractError>,
+    progress: &mut ProducerWorkerProgress,
     persistence_deadline: Duration,
 ) {
-    let delivery_envelope_json = match serde_json::to_string(&envelope) {
-        Ok(delivery) => delivery,
-        Err(error) => {
-            retain_first_error(
-                first_error,
-                ApplicationContractError::Domain(format!(
-                    "observability delivery serialization failed: {error}"
-                )),
-            );
-            return;
-        }
+    let delivery = serde_json::to_string(&envelope).map_err(|error| {
+        ApplicationContractError::Domain(format!(
+            "observability delivery serialization failed: {error}"
+        ))
+    });
+    let Some(delivery_envelope_json) = progress.retain_result(delivery) else {
+        return;
     };
     let event = analytics_event_for_delivery(&envelope, delivery_envelope_json.clone());
-    match timeout(
+    let result = timeout(
         persistence_deadline,
         db.settle_observability_emission(
             &envelope.scope_ref,
@@ -426,21 +366,12 @@ pub(super) async fn settle_durable(
             &event,
         ),
     )
-    .await
+    .await;
+    if progress
+        .record_outbox_result(result, "settle_delivery")
+        .is_some()
     {
-        Ok(Ok(_)) => *persisted = persisted.saturating_add(1),
-        Ok(Err(error)) => retain_first_error(first_error, ApplicationContractError::Domain(error)),
-        Err(error) => {
-            tracing::warn!(
-                %error,
-                operation = "settle_delivery",
-                "observability persistence failed"
-            );
-            retain_first_error(
-                first_error,
-                ApplicationContractError::Domain("observability_persistence_deadline".to_owned()),
-            );
-        }
+        progress.persisted = progress.persisted.saturating_add(1);
     }
 }
 
@@ -456,11 +387,10 @@ pub(super) async fn settle_claimed_durable(
     db: &RegisteredGlobalDb,
     envelope: ObservabilityEnvelopeV1,
     owner_fact_json: String,
-    persisted: &mut u64,
-    first_error: &mut Option<ApplicationContractError>,
+    progress: &mut ProducerWorkerProgress,
     persistence_deadline: Duration,
 ) {
-    let claim = match timeout(
+    let result = timeout(
         persistence_deadline,
         db.observability_emission_claim(
             &envelope.scope_ref,
@@ -468,64 +398,42 @@ pub(super) async fn settle_claimed_durable(
             &owner_fact_json,
         ),
     )
-    .await
-    {
-        Ok(Ok(Some(claim))) => claim,
-        Ok(Ok(None)) => {
-            retain_first_error(
-                first_error,
-                ApplicationContractError::Domain(
-                    "observability claimed delivery is unavailable".to_owned(),
-                ),
-            );
-            return;
-        }
-        Ok(Err(error)) => {
-            retain_first_error(first_error, ApplicationContractError::Domain(error));
-            return;
-        }
-        Err(error) => {
-            tracing::warn!(%error, operation = "read_claim", "observability persistence failed");
-            retain_first_error(
-                first_error,
-                ApplicationContractError::Domain("observability_persistence_deadline".to_owned()),
-            );
-            return;
-        }
+    .await;
+    let Some(claim) = progress.record_outbox_result(result, "read_claim") else {
+        return;
     };
     let delivery_envelope_json = match claim {
-        ObservabilityEmissionClaimV1::Pending {
+        Some(ObservabilityEmissionClaimV1::Pending {
             delivery_envelope_json,
-        } => delivery_envelope_json,
-        ObservabilityEmissionClaimV1::Settled { .. } => return,
-        ObservabilityEmissionClaimV1::Claimed { .. } => {
-            retain_first_error(
-                first_error,
+        }) => delivery_envelope_json,
+        Some(ObservabilityEmissionClaimV1::Settled { .. }) => return,
+        Some(ObservabilityEmissionClaimV1::Claimed { .. }) => {
+            progress.first_error.get_or_insert_with(|| {
                 ApplicationContractError::Domain(
                     "observability claimed delivery state is invalid".to_owned(),
-                ),
-            );
+                )
+            });
+            return;
+        }
+        None => {
+            progress.first_error.get_or_insert_with(|| {
+                ApplicationContractError::Domain(
+                    "observability claimed delivery is unavailable".to_owned(),
+                )
+            });
             return;
         }
     };
-    let canonical_envelope = match serde_json::from_str(&delivery_envelope_json) {
-        Ok(envelope) => envelope,
-        Err(error) => {
-            retain_first_error(
-                first_error,
-                ApplicationContractError::Domain(format!(
-                    "observability pending delivery decode failed: {error}"
-                )),
-            );
-            return;
-        }
+    let Some(canonical_envelope) =
+        progress.retain_result(decode_pending_delivery(&delivery_envelope_json))
+    else {
+        return;
     };
     settle_durable(
         db,
         canonical_envelope,
         owner_fact_json,
-        persisted,
-        first_error,
+        progress,
         persistence_deadline,
     )
     .await;
@@ -554,12 +462,30 @@ fn analytics_event_for_delivery(
     }
 }
 
-fn retain_first_error(
-    first_error: &mut Option<ApplicationContractError>,
-    error: ApplicationContractError,
-) {
-    if first_error.is_none() {
-        *first_error = Some(error);
+impl ProducerWorkerProgress {
+    fn retain_result<T>(&mut self, result: Result<T, ApplicationContractError>) -> Option<T> {
+        match result {
+            Ok(value) => Some(value),
+            Err(error) => {
+                self.first_error.get_or_insert(error);
+                None
+            }
+        }
+    }
+
+    fn record_outbox_result<T>(
+        &mut self,
+        result: Result<Result<T, String>, TimeoutError>,
+        operation: &'static str,
+    ) -> Option<T> {
+        let result = match result {
+            Ok(result) => result,
+            Err(error) => {
+                tracing::warn!(%error, operation, "observability persistence failed");
+                Err("observability_persistence_deadline".to_owned())
+            }
+        };
+        self.retain_result(result.map_err(ApplicationContractError::Domain))
     }
 }
 
@@ -588,12 +514,7 @@ pub(super) fn mark_delivery_delayed(envelope: &mut ObservabilityEnvelopeV1) {
 }
 
 fn delayed_delivery_json(delivery: &str) -> Result<String, ApplicationContractError> {
-    let mut envelope: ObservabilityEnvelopeV1 =
-        serde_json::from_str(delivery).map_err(|error| {
-            ApplicationContractError::Domain(format!(
-                "observability pending delivery decode failed: {error}"
-            ))
-        })?;
+    let mut envelope = decode_pending_delivery(delivery)?;
     mark_delivery_delayed(&mut envelope);
     envelope
         .validate()
@@ -601,6 +522,16 @@ fn delayed_delivery_json(delivery: &str) -> Result<String, ApplicationContractEr
     serde_json::to_string(&envelope).map_err(|error| {
         ApplicationContractError::Domain(format!(
             "observability delayed delivery serialization failed: {error}"
+        ))
+    })
+}
+
+fn decode_pending_delivery(
+    delivery: &str,
+) -> Result<ObservabilityEnvelopeV1, ApplicationContractError> {
+    serde_json::from_str(delivery).map_err(|error| {
+        ApplicationContractError::Domain(format!(
+            "observability pending delivery decode failed: {error}"
         ))
     })
 }

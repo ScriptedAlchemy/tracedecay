@@ -10,11 +10,7 @@ use tracedecay_domain::{
     CoverageStateV1, ObservabilityEnvelopeV1, ObservabilityPayloadV1,
     ObservabilityRetentionClassV1, ObservabilityTerminalResultV1, TelemetryDropObservedV1,
 };
-use tracedecay_global_db::{
-    AnalyticsEventInsert, ObservabilityEmissionClaimV1, ObservabilityEmissionOutboxRecordV1,
-    ObservabilityOwnerEmissionWriteOutcomeV1, ObservabilityOwnerEmissionWriteV1,
-    PreparedObservabilityEmissionV1, RegisteredGlobalDb, RegisteredGlobalDbLeaseV1,
-};
+use tracedecay_global_db::{RegisteredGlobalDb, RegisteredGlobalDbLeaseV1};
 use tracedecay_runtime_core::native_runtime::{
     NativeTask, NativeTaskOutcome, sleep_until, timeout, timeout_at,
 };
@@ -852,19 +848,7 @@ async fn record_queued_batch(
                     state.deadlines.persistence,
                 )
                 .await;
-                record_queued(
-                    db,
-                    &state.durable_emission_lock,
-                    &state.next_sequence,
-                    QueuedObservation {
-                        envelope,
-                        carried_drops,
-                        owner_fact: Some(owner),
-                    },
-                    progress,
-                    state.deadlines.persistence,
-                )
-                .await;
+                record_claimed_owner(db, state, envelope, owner.json, progress).await;
             }
             None => {
                 persist_unclaimed_owner_run(db, state, &mut unclaimed, progress).await;
@@ -1121,55 +1105,20 @@ fn push_drop_range(ranges: &mut Vec<DropRange>, range: DropRange) {
     level = "trace",
     skip_all
 )]
-async fn record_queued(
+async fn record_claimed_owner(
     db: &RegisteredGlobalDb,
-    durable_emission_lock: &AsyncMutex<()>,
-    next_sequence: &AtomicU64,
-    observation: QueuedObservation,
+    state: &ProducerWorkerState,
+    envelope: ObservabilityEnvelopeV1,
+    owner_fact_json: String,
     progress: &mut ProducerWorkerProgress,
-    persistence_deadline: Duration,
 ) {
-    if let Some(owner_fact) = observation.owner_fact {
-        let _durable_guard = durable_emission_lock.lock().await;
-        if owner_fact.durable_claimed {
-            settle_claimed_durable(
-                db,
-                observation.envelope,
-                owner_fact.json,
-                &mut progress.persisted,
-                &mut progress.first_error,
-                persistence_deadline,
-            )
-            .await;
-        } else {
-            claim_and_settle_owner_run(
-                db,
-                next_sequence,
-                vec![(observation.envelope, owner_fact)],
-                progress,
-                persistence_deadline,
-            )
-            .await;
-        }
-        return;
-    }
-    for range in observation.carried_drops {
-        let drop_envelope = telemetry_drop_envelope(range, false);
-        record(
-            db,
-            drop_envelope,
-            &mut progress.persisted,
-            &mut progress.first_error,
-            persistence_deadline,
-        )
-        .await;
-    }
-    record(
+    let _durable_guard = state.durable_emission_lock.lock().await;
+    settle_claimed_durable(
         db,
-        observation.envelope,
-        &mut progress.persisted,
-        &mut progress.first_error,
-        persistence_deadline,
+        envelope,
+        owner_fact_json,
+        progress,
+        state.deadlines.persistence,
     )
     .await;
 }
