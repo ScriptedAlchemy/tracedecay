@@ -136,27 +136,6 @@ pub struct PageRequest {
 }
 
 impl PageRequest {
-    #[cfg(any(test, feature = "test-helpers"))]
-    pub const fn for_test(
-        remaining_items: usize,
-        remaining_total_bytes: usize,
-        max_item_bytes: usize,
-        page_item_limit: usize,
-        max_key_bytes: usize,
-    ) -> Self {
-        Self {
-            page_index: 0,
-            keyset: None,
-            remaining_items,
-            remaining_total_bytes,
-            max_item_bytes,
-            page_item_limit,
-            page_total_byte_limit: remaining_total_bytes,
-            max_key_bytes,
-            candidate_field_caps: None,
-        }
-    }
-
     pub const fn page_index(&self) -> usize {
         self.page_index
     }
@@ -484,11 +463,6 @@ impl<T: MeasuredTemporalValue> BoundedPageSink<'_, T> {
 
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn preallocated_capacity(&self) -> usize {
-        self.items.capacity()
     }
 
     pub fn set_continuation_key(&mut self, key: PageKey) -> Result<(), TemporalPortError> {
