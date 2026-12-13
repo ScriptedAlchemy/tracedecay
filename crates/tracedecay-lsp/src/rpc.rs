@@ -114,11 +114,15 @@ pub(crate) fn semantic_response_value(response: SemanticResponse) -> Value {
         SemanticResponse::Hover(value) => hover_value(value),
         SemanticResponse::DocumentSymbols(value) => document_symbols_value(value),
         SemanticResponse::WorkspaceSymbols(value) => workspace_symbols_value(value),
-        SemanticResponse::CallHierarchyItems(value) => call_items_value(value),
+        SemanticResponse::CallHierarchyItems(value) => {
+            Value::Array(value.iter().map(call_item_value).collect())
+        }
         SemanticResponse::IncomingCalls(value) => incoming_calls_value(value),
         SemanticResponse::OutgoingCalls(value) => outgoing_calls_value(value),
         SemanticResponse::SignatureHelp(value) => signature_help_value(value),
-        SemanticResponse::TypeHierarchyItems(value) => type_items_value(value),
+        SemanticResponse::TypeHierarchyItems(value) => {
+            Value::Array(value.iter().map(type_item_value).collect())
+        }
         SemanticResponse::RenameCandidate(value) => rename_candidate_value(value),
     }
 }
@@ -368,10 +372,6 @@ pub(crate) fn workspace_symbols_value(symbols: Vec<WorkspaceSymbol>) -> Value {
     )
 }
 
-pub(crate) fn call_items_value(items: Vec<CallHierarchyItem>) -> Value {
-    Value::Array(items.into_iter().map(call_item_value).collect())
-}
-
 /// The `CallHierarchyItem` wire shape, shared by the response assembler and
 /// the broker request encoder so both directions cannot drift.
 pub(crate) fn call_item_value(item: &CallHierarchyItem) -> Value {
@@ -424,10 +424,6 @@ pub(crate) fn signature_help_value(help: Option<SignatureHelp>) -> Value {
             "activeParameter": help.active_parameter,
         })
     })
-}
-
-pub(crate) fn type_items_value(items: Vec<TypeHierarchyItem>) -> Value {
-    Value::Array(items.iter().map(type_item_value).collect())
 }
 
 /// The `TypeHierarchyItem` wire shape, shared by the response assembler and
@@ -1005,36 +1001,8 @@ mod tests {
         assert!(disabled.get("relatedInformation").is_none());
     }
 
-    /// Call and type hierarchy items are rendered by one shared shape on both
-    /// the broker request and the client response, so the two directions
-    /// cannot drift apart.
     #[test]
-    fn hierarchy_items_render_one_shared_wire_shape_in_both_directions() {
-        let range = |start: u32, end: u32| LspRange {
-            start: LspPosition {
-                line: 4,
-                character: start,
-            },
-            end: LspPosition {
-                line: 4,
-                character: end,
-            },
-        };
-        let call_item = CallHierarchyItem {
-            name: "caller".to_owned(),
-            kind: 12,
-            uri: "file:///root/lib.rs".to_owned(),
-            range: range(0, 9),
-            selection_range: range(3, 9),
-        };
-        let type_item = TypeHierarchyItem {
-            name: "Caller".to_owned(),
-            kind: 23,
-            uri: "file:///root/lib.rs".to_owned(),
-            range: range(0, 6),
-            selection_range: range(5, 11),
-        };
-
+    fn hierarchy_items_round_trip_through_broker_requests_and_client_responses() {
         let call_wire = json!({
             "name": "caller",
             "kind": 12,
@@ -1054,7 +1022,7 @@ mod tests {
             "uri": "file:///root/lib.rs",
             "range": {
                 "start": { "line": 4, "character": 0 },
-                "end": { "line": 4, "character": 6 },
+                "end": { "line": 4, "character": 14 },
             },
             "selectionRange": {
                 "start": { "line": 4, "character": 5 },
@@ -1062,49 +1030,40 @@ mod tests {
             },
         });
 
-        assert_eq!(call_item_value(&call_item), call_wire);
-        assert_eq!(type_item_value(&type_item), type_wire);
+        let call = parse_call_item(&call_wire).unwrap();
+        let ty = parse_type_item(&type_wire).unwrap();
+        let call_request = crate::lsp_semantic_request(&crate::SemanticRequest::IncomingCalls {
+            item: call.clone(),
+        })
+        .unwrap();
+        let type_request =
+            crate::lsp_semantic_request(&crate::SemanticRequest::TypeHierarchySupertypes {
+                item: ty.clone(),
+            })
+            .unwrap();
+        assert_eq!(call_request.params()["item"], call_wire);
+        assert_eq!(type_request.params()["item"], type_wire);
         assert_eq!(
-            semantic_response_value(SemanticResponse::CallHierarchyItems(vec![
-                call_item.clone()
-            ])),
-            json!([call_wire.clone()])
+            semantic_response_value(SemanticResponse::CallHierarchyItems(vec![call.clone()])),
+            json!([call_wire])
         );
         assert_eq!(
-            semantic_response_value(SemanticResponse::TypeHierarchyItems(vec![
-                type_item.clone()
-            ])),
-            json!([type_wire.clone()])
+            semantic_response_value(SemanticResponse::TypeHierarchyItems(vec![ty])),
+            json!([type_wire])
         );
         assert_eq!(
             semantic_response_value(SemanticResponse::IncomingCalls(vec![IncomingCall {
-                from: call_item.clone(),
-                from_ranges: vec![range(1, 2)],
+                from: call.clone(),
+                from_ranges: vec![call.range],
             }])),
-            json!([{ "from": call_wire.clone(), "fromRanges": [range_value(range(1, 2))] }])
+            json!([{ "from": call_wire, "fromRanges": [call_wire["range"]] }])
         );
         assert_eq!(
             semantic_response_value(SemanticResponse::OutgoingCalls(vec![OutgoingCall {
-                to: call_item,
-                from_ranges: vec![range(1, 2)],
+                from_ranges: vec![call.range],
+                to: call,
             }])),
-            json!([{ "fromRanges": [range_value(range(1, 2))], "to": call_wire }])
-        );
-
-        // The broker request encoder must emit the very same item shape it
-        // later parses back, so a round trip is the identity.
-        let request_item = |item: &CallHierarchyItem| {
-            crate::lsp_semantic_request(&crate::SemanticRequest::IncomingCalls {
-                item: item.clone(),
-            })
-            .expect("hierarchy request")
-            .into_params()["item"]
-                .clone()
-        };
-        assert_eq!(request_item(&call_item), call_wire);
-        assert_eq!(
-            parse_call_item(&call_wire).expect("call item round trip"),
-            call_item
+            json!([{ "to": call_wire, "fromRanges": [call_wire["range"]] }])
         );
     }
 }
