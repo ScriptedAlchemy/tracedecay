@@ -321,6 +321,8 @@ def run_phase(
             *launcher, "--lifecycle-label", f"MCP catalog sweep {label} setup",
             "--", *runner_base, "--phase", "prepare",
         ]
+        if (phase == "reads" and read is None) or (effect or read or "").startswith("tracedecay_context_scout_"):
+            prepare.append("--prepare-scout")
         with (root / "prepare.stdout.log").open("wb") as stdout, (root / "prepare.stderr.log").open("wb") as stderr:
             prepared = run_bounded_command(
                 prepare, cwd=repo, environment=environment, remaining_s=deadline.remaining_s(),

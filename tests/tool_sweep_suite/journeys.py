@@ -11,6 +11,7 @@ import time
 from typing import Any, Callable
 
 from outcomes import (
+    duration_us,
     expected_state,
     fact_id_with_content,
     first_value,
@@ -18,6 +19,7 @@ from outcomes import (
     has_true,
     objects,
     response_handle,
+    response_problem_code,
 )
 
 
@@ -27,6 +29,23 @@ class JourneyError(RuntimeError):
 
 Call = Callable[[str, dict[str, Any], int], dict[str, Any]]
 Deadline = Callable[[str], int]
+
+NO_RETAINED_TEST_RESULT = ("not_found_or_not_authorized", "not_found_or_not_authorized")
+
+
+def wait_for_automation_run(call: Call, deadline: Deadline, run_id: str) -> dict[str, Any]:
+    """Wait for the exact admitted run to reach the durable ledger."""
+    listing = "tracedecay_automation_run_list"
+    deadline_ms = deadline(listing)
+    ready_at = time.monotonic() + 10
+    while True:
+        runs = call(listing, {"limit": 10, "format": "json"}, deadline_ms)
+        for value in objects(runs):
+            if value.get("run_id") == run_id and value.get("status") in {"succeeded", "skipped", "failed"}:
+                return value
+        if time.monotonic() >= ready_at:
+            raise JourneyError(f"automation run {run_id} did not publish its terminal")
+        time.sleep(0.5)
 
 
 @dataclass
@@ -1578,6 +1597,28 @@ def _native_effect(
     return PreparedJourney(dict(arguments), cleanup, "contained")
 
 
+def _verified_scout_claim(fixture: dict[str, Any], response: dict[str, Any]) -> dict[str, Any]:
+    payload = _application_payload(response, "effect")
+    work = fixture["context_scout_work"]
+    envelope = fixture["context_scout_envelope"]
+    pin = fixture["context_scout_pin"]
+    claim = payload.get("claim")
+    if payload.get("outcome") != "claimed" or not isinstance(claim, dict):
+        raise JourneyError(
+            f"Context Scout claim outcome={payload.get('outcome')!r} for generation={work.get('generation')} "
+            f"envelope={envelope} configuration={pin}"
+        )
+    suggestion = _object_field(payload, "suggestion")
+    if (not isinstance(envelope, list) or len(envelope) != 16 or not isinstance(pin, list) or len(pin) != 32
+            or claim.get("work") != work or claim.get("envelope_id") != envelope
+            or suggestion.get("work") != work or suggestion.get("envelope_id") != envelope
+            or suggestion.get("configuration_revision") != pin
+            or suggestion.get("delivery_window") != "idle_window"
+            or not isinstance(claim.get("lease_id"), list) or len(claim["lease_id"]) != 16):
+        raise JourneyError("Context Scout claim did not match the observed idle suggestion and lease")
+    return claim
+
+
 def _scout_claim(fixture: dict[str, Any], call: Call, deadline: Deadline, suffix: str) -> dict[str, Any]:
     response = call(
         "tracedecay_context_scout_claim",
@@ -1585,11 +1626,7 @@ def _scout_claim(fixture: dict[str, Any], call: Call, deadline: Deadline, suffix
          "idempotency_key": f"tool-sweep-scout-claim-{suffix}", "format": "json"},
         deadline("tracedecay_context_scout_claim"),
     )
-    claimed = next((value for value in objects(response)
-                    if value.get("outcome") == "claimed" and isinstance(value.get("claim"), dict)), None)
-    if claimed is None:
-        raise JourneyError("Context Scout claim did not return its lease")
-    return claimed["claim"]
+    return _verified_scout_claim(fixture, response)
 
 
 def _prepare_context_scout(name: str, fixture: dict[str, Any], call: Call, deadline: Deadline) -> PreparedJourney:
@@ -1627,12 +1664,9 @@ def _prepare_context_scout(name: str, fixture: dict[str, Any], call: Call, deadl
         arguments = {"address": address, "window": "idle_window",
                      "idempotency_key": f"tool-sweep-scout-claim-{nonce}", "format": "json"}
         def cleanup(response: dict[str, Any]) -> str:
-            claimed = next((value for value in objects(response)
-                            if value.get("outcome") == "claimed" and isinstance(value.get("claim"), dict)), None)
-            if claimed is None:
-                raise JourneyError("Context Scout claim omitted its lease")
+            claim = _verified_scout_claim(fixture, response)
             call("tracedecay_context_scout_delivery",
-                 {"address": address, "claim": claimed["claim"],
+                 {"address": address, "claim": claim,
                   "delivered_at": int(time.time() * 1_000_000), "outcome": "displayed",
                   "idempotency_key": f"tool-sweep-scout-claim-settle-{nonce}", "format": "json"},
                  deadline("tracedecay_context_scout_delivery"))
@@ -1661,8 +1695,12 @@ def _prepare_context_scout(name: str, fixture: dict[str, Any], call: Call, deadl
             recent = call("tracedecay_context_scout_recent",
                           {"address": address, "limit": 8, "format": "json"},
                           deadline("tracedecay_context_scout_recent"))
-            if first_value(recent, {"kind"}) != "explicitly_accepted":
-                raise JourneyError("Context Scout recent omitted recorded feedback")
+            deliveries = _application_payload(recent, "evidence").get("deliveries")
+            if not isinstance(deliveries, list) or not any(
+                isinstance(item, dict) and item.get("feedback") == arguments["feedback"]
+                for item in deliveries
+            ):
+                raise JourneyError("Context Scout recent omitted feedback for the delivered receipt")
             return "delivery receipt produced accepted feedback and recent retained it"
         return PreparedJourney(arguments, cleanup, settlement="contained")
     if name == "tracedecay_context_scout_cancel":
@@ -1982,6 +2020,11 @@ def prepare(
                 for value in objects(response)
             ):
                 raise JourneyError("fact curator run is not bound to the Memory Curator")
+            terminal = wait_for_automation_run(call, deadline, run_id)
+            status = terminal.get("status")
+            allowed = {"failed"} if settled_problem is not None else {"succeeded", "skipped"}
+            if terminal.get("task") != "memory_curator" or status not in allowed:
+                raise JourneyError(f"Memory Curator retained unexpected terminal {status}")
             viewed = call(
                 "tracedecay_automation_run_view",
                 {"run_id": run_id, "format": "json"},
@@ -1993,8 +2036,7 @@ def prepare(
                     for value in objects(viewed)
                     if value.get("run_id") == run_id
                     and value.get("task") == "memory_curator"
-                    and value.get("status")
-                    in ({"failed"} if settled_problem is not None else {"succeeded", "skipped"})
+                    and value.get("status") == status
                 ),
                 None,
             )
@@ -2042,21 +2084,12 @@ def prepare(
                 raise JourneyError(
                     "affected-test run did not report its truthful zero-coverage outcome"
                 )
-            # The journey call helper raises on any typed problem, so the
-            # exact retained-result unavailability arrives as that raise.
-            try:
-                call(
-                    "tracedecay_test_results",
-                    {"format": "json"},
-                    deadline("tracedecay_test_results"),
-                )
-            except Exception as error:
-                if "application.retrieval.unavailable" not in str(error):
-                    raise JourneyError(
-                        f"zero-coverage retention check failed atypically: {error}"
-                    ) from error
-            else:
-                raise JourneyError("zero-coverage run must retain no managed test result")
+            history, _ = client.call_tool(
+                "tracedecay_test_results", {"format": "json"}, deadline("tracedecay_test_results")
+            )
+            problem = response_problem_code(history)
+            if problem != NO_RETAINED_TEST_RESULT or duration_us(history) is None:
+                raise JourneyError(f"zero-coverage run must retain no managed test result: {problem}")
             return "zero-coverage run completed truthfully; no managed result retained"
 
         return PreparedJourney(

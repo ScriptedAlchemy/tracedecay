@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import importlib.util
 import json
+from subprocess import CompletedProcess
 import sys
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 RUNNER = Path(__file__).with_name("runner.py")
@@ -48,6 +50,80 @@ class ManagedSkillReadTests(unittest.TestCase):
             )
 
 
+class CatalogEvidenceReadTests(unittest.TestCase):
+    def read(self, name, fixture, expected_arguments, payload):
+        runner = load_runner()
+        test = self
+        node_ids = {
+            "sweep_peer": "symbol:caller", "sweep_anchor": "symbol:callee",
+            "catalog_clone_first": "symbol:clone-first", "catalog_clone_second": "symbol:clone-second",
+        }
+        producer = "tracedecay_code_symbol_search"
+
+        class Client:
+            def call_tool(self, tool, arguments, _deadline_ms):
+                if tool == producer:
+                    symbol = arguments["query"]
+                    value = {"items": [{"name": symbol, "node_id": node_ids[symbol]}]}
+                else:
+                    test.assertEqual(tool, name)
+                    test.assertEqual(arguments, expected_arguments)
+                    value = payload
+                return {"result": {"content": [{"type": "text", "text": json.dumps(value)}],
+                                   "_meta": {"duration_us": 41}}}, 1
+
+        policy = runner.ToolPolicy(name=name, availability="available", effect="read", deadline_ms=1_000)
+        search = runner.ToolPolicy(name=producer, availability="available", effect="read", deadline_ms=1_000)
+        definition = {"name": name, "inputSchema": {"type": "object"}}
+        if name == "tracedecay_source_lines":
+            original = "first committed line\nsecond committed line\nthird committed line\n"
+            with patch.object(runner, "_run_checked", return_value=CompletedProcess([], 0, stdout=original)) as git:
+                row = runner._read_tool_row(Client(), definition, policy, fixture, {producer: search})
+            self.assertEqual(git.call_args.args[0], ["git", "show", f"{fixture['commit']}:{fixture['file']}"])
+            return row
+        return runner._read_tool_row(Client(), definition, policy, fixture, {producer: search})
+
+    def test_call_chain_requires_real_endpoints_and_the_direct_call_edge(self):
+        args = {"from_node_id": "symbol:caller", "to_node_id": "symbol:callee", "format": "json"}
+        for edge_kinds, verdict in ((["calls"], "PASS"), ([], "FAIL")):
+            with self.subTest(edge_kinds=edge_kinds):
+                row = self.read("tracedecay_call_chain", {"symbol": "sweep_anchor"}, args,
+                                {"node_ids": ["symbol:caller", "symbol:callee"], "edge_kinds": edge_kinds})
+                self.assertEqual(row["verdict"], verdict)
+
+    def test_clone_reads_require_the_fixture_family(self):
+        scope = {"project_id": "project:active", "repository_id": "repository:active"}
+        base = {**scope, "match_classes": ["conservative_exact"], "work_limit": 100, "format": "json"}
+        first, second = "symbol:clone-first", "symbol:clone-second"
+        similar = {**base, "result_limit": 4,
+                   "target": {"kind": "symbol_occurrence", "symbol_occurrence_id": first}}
+        redundancy = {**base, "scope": {"kind": "repository"}, "include_generated_paths": False,
+                      "family_limit": 4, "member_limit": 4}
+        def family(*ids):
+            return {"complete": True, "match_class": "conservative_exact",
+                    "members": [{"symbol_occurrence_id": node_id} for node_id in ids]}
+        cases = (
+            ("tracedecay_similar", similar, {"source": {"symbol_occurrence_id": first}}, family(second)),
+            ("tracedecay_redundancy", redundancy, {}, {"family": family(first, second)}),
+        )
+        for name, args, fields, entry in cases:
+            for families, verdict in (([entry], "PASS"), ([], "FAIL")):
+                with self.subTest(name=name, verdict=verdict):
+                    row = self.read(name, dict(scope), args,
+                                    {**fields, "coverage": {"status": "complete"}, "families": families})
+                    self.assertEqual(row["verdict"], verdict)
+
+    def test_source_lines_requires_the_committed_excerpt(self):
+        revision = "a" * 40
+        args = {"revision": revision, "file": "src/lib.rs", "start_line": 1, "end_line": 2, "format": "json"}
+        fixture = {"commit": revision, "file": "src/lib.rs", "root": "/fixture"}
+        payload = {k: v for k, v in args.items() if k != "format"}
+        for body, verdict in (("first committed line\nsecond committed line\n", "PASS"), ("uncommitted content", "FAIL")):
+            with self.subTest(verdict=verdict):
+                row = self.read("tracedecay_source_lines", fixture, args, {**payload, "body": body})
+                self.assertEqual(row["verdict"], verdict)
+
+
 class ArgumentTests(unittest.TestCase):
     def test_reads_phase_accepts_one_targeted_read(self) -> None:
         runner = load_runner()
@@ -81,6 +157,45 @@ class ArgumentTests(unittest.TestCase):
         ):
             arguments = runner.materialize_tool_arguments({"name": name}, fixture)
             self.assertEqual(arguments["format"], "json")
+
+    def test_context_scout_primes_from_the_opencode_saved_edit_callback(self) -> None:
+        runner = load_runner()
+        source = Path("/fixture/src/lib.rs")
+        fixture = {"binary": "/bin/tracedecay", "root": "/fixture"}
+        address = {"project_id": [3] * 16}
+        work = {"generation": 7}
+
+        def run_hook(command, cwd, stage, *, timeout_s, input_text):
+            self.assertEqual(command, ["/bin/tracedecay", "hook-opencode-tool-after"])
+            self.assertEqual(cwd, source.parent.parent)
+            event = json.loads(input_text)
+            self.assertEqual(event["tool"], "edit")
+            self.assertEqual(event["status"], "completed")
+            self.assertEqual(event["input"]["path"], str(source))
+            self.assertTrue(event["sessionID"])
+            self.assertTrue(event["id"])
+            return runner.subprocess.CompletedProcess(
+                command, 0, stdout=(
+                    "TraceDecay Context Scout address for authorized operations: "
+                    + json.dumps(address)
+                )
+            )
+
+        def read_recent(client, name, arguments, deadline_ms):
+            self.assertEqual(name, "tracedecay_context_scout_recent")
+            self.assertEqual(arguments["address"], address)
+            return {"pending": [{"delivery_window": "next_boundary", "work": work}]}
+
+        with (
+            patch.object(runner, "_publish_context_scout_diagnostic"),
+            patch.object(runner, "_run_checked", side_effect=run_hook),
+            patch.object(runner, "_producer_call", side_effect=read_recent),
+            patch.object(runner.time, "sleep", side_effect=AssertionError("unexpected replay")),
+        ):
+            runner._prime_context_scout_diagnostic(None, fixture, lambda _: 2_000, "revision", source, None)
+
+        self.assertEqual(fixture["context_scout_address"], address)
+        self.assertEqual(fixture["context_scout_work"], work)
 
     def test_context_scout_pending_requires_the_exact_claim_window(self) -> None:
         runner = load_runner()
@@ -117,9 +232,61 @@ class ArgumentTests(unittest.TestCase):
                 "tracedecay_context_scout_recent", response, {"context_scout_work": work}
             )
 
+    def test_context_scout_refuses_configuration_drift_before_the_hook(self) -> None:
+        runner = load_runner()
+        setting = {
+            "revision_id": "new",
+            "effective_value": {"kind": "context_scout_settings", "value": {
+                "state": "active", "mode": "deterministic", "model_path": None,
+            }},
+        }
+        with (
+            patch.object(runner, "scout_configuration", return_value=setting),
+            patch.object(runner, "_prime_context_scout_diagnostic") as hook,
+        ):
+            with self.assertRaisesRegex(runner.SweepError, "prepared deterministic configuration"):
+                runner.prime_context_scout(None, {"prepared_scout_revision": "old"}, lambda _: 2_000, None)
+            hook.assert_not_called()
+
+    def test_scout_claim_refuses_empty_and_replaced_work_without_retrying(self) -> None:
+        runner = load_runner()
+        fixture = {
+            "context_scout_address": {"project_id": [3] * 16},
+            "context_scout_work": {"generation": 7},
+            "context_scout_envelope": [4] * 16,
+            "context_scout_pin": [5] * 32,
+        }
+        suggestion = {
+            "work": fixture["context_scout_work"], "envelope_id": fixture["context_scout_envelope"],
+            "configuration_revision": fixture["context_scout_pin"], "delivery_window": "idle_window",
+        }
+        claim = {"work": suggestion["work"], "envelope_id": suggestion["envelope_id"], "lease_id": [2] * 16}
+        for payload, error in (
+            ({"outcome": "empty"}, "outcome='empty' for generation=7"),
+            ({"outcome": "claimed", "claim": {**claim, "work": {"generation": 8}},
+              "suggestion": suggestion}, "did not match"),
+            ({"outcome": "claimed", "claim": claim,
+              "suggestion": {**suggestion, "configuration_revision": [6] * 32}}, "did not match"),
+        ):
+            calls = []
+
+            def call(tool, _arguments, _deadline_ms):
+                calls.append(tool)
+                return {"outcome": {"outcome": "effect", "value": {"payload": payload}}}
+
+            with self.subTest(error=error), self.assertRaisesRegex(runner.JourneyError, error):
+                runner.prepare_journey("tracedecay_context_scout_feedback", object(), fixture, lambda _: 1_000, call)
+            self.assertEqual(calls, ["tracedecay_context_scout_claim"])
+
     def test_context_scout_delivery_uses_the_public_payload_receipt(self) -> None:
         runner = load_runner()
         receipt_id = [1] * 16
+        fixture = {
+            "context_scout_address": {"project_id": [3] * 16},
+            "context_scout_work": {"generation": 7},
+            "context_scout_envelope": [4] * 16,
+            "context_scout_pin": [5] * 32,
+        }
 
         def response(payload):
             return {
@@ -130,17 +297,16 @@ class ArgumentTests(unittest.TestCase):
 
         def call(tool, _arguments, _deadline_ms):
             self.assertEqual(tool, "tracedecay_context_scout_claim")
-            return response({
+            identity = {"work": fixture["context_scout_work"], "envelope_id": fixture["context_scout_envelope"]}
+            return response({"outcome": {"outcome": "effect", "value": {"payload": {
                 "outcome": "claimed",
-                "claim": {"lease_id": [2] * 16},
-            })
+                "claim": {**identity, "lease_id": [2] * 16},
+                "suggestion": {**identity, "configuration_revision": fixture["context_scout_pin"],
+                               "delivery_window": "idle_window"},
+            }}}})
 
         prepared = runner.prepare_journey(
-            "tracedecay_context_scout_delivery",
-            object(),
-            {"context_scout_address": {"project_id": [3] * 16}},
-            lambda _tool: 1_000,
-            call,
+            "tracedecay_context_scout_delivery", object(), fixture, lambda _tool: 1_000, call,
         )
         wire_response = response({
             "outcome": {
@@ -396,7 +562,7 @@ class ExpectedHermeticDenialTests(unittest.TestCase):
         runner = load_runner()
         name = "tracedecay_test_results"
         self.assertIn(name, runner.EXPECTED_HERMETIC_DENIALS)
-        kind, code = runner.EXPECTED_HERMETIC_DENIALS[name]
+        kind = code = "not_found_or_not_authorized"
 
         row = runner._read_tool_row(
             self.client(f'{{"problem":{{"kind":"{kind}","code":"{code}"}}}}'),
@@ -408,6 +574,28 @@ class ExpectedHermeticDenialTests(unittest.TestCase):
         self.assertEqual(row["verdict"], "PASS")
         self.assertTrue(row["expected_denial"])
         self.assertEqual(row["problem_code"], code)
+
+    def test_automation_artifact_denial_requires_the_exact_missing_artifact(self) -> None:
+        runner = load_runner()
+        name = "tracedecay_automation_run_artifact_view"
+        fixture = {"automation_run_id": "automation.run.fixture"}
+
+        for message, verdict in (
+            ("automation run artifact not found: automation.run.fixture/codex_handoff", "PASS"),
+            ("automation run not found: automation.run.fixture", "FAIL"),
+            ("invalid artifact arguments", "FAIL"),
+        ):
+            with self.subTest(message=message):
+                client = self.client(json.dumps({"problem": {
+                    "kind": "invalid_request",
+                    "code": "application.surface.invalid_request",
+                    "message": message,
+                }}))
+                row = runner._read_tool_row(
+                    client, self.definition(name), self.policy(runner, name), fixture,
+                )
+                self.assertEqual(row["verdict"], verdict)
+                self.assertEqual(row.get("expected_denial", False), verdict == "PASS")
 
     def test_a_different_typed_problem_stays_a_failure(self) -> None:
         """The expected-denial verdict is exact; it is not a blanket allowlist."""
@@ -615,18 +803,20 @@ class ExpectedHermeticDenialTests(unittest.TestCase):
             rollback["target_revision_id"], "configuration.fixture.previous"
         )
 
-    def test_automation_view_consumes_the_list_producer_run_id(self) -> None:
+    def test_automation_consumers_require_the_settled_run_id(self) -> None:
         runner = load_runner()
-        arguments = runner.materialize_tool_arguments(
-            {
-                "name": "tracedecay_automation_run_view",
-                "inputSchema": {"type": "object", "properties": {}, "required": []},
-            },
-            {"automation_run_id": "automation.run.fixture"},
-        )
-        self.assertEqual(
-            arguments, {"run_id": "automation.run.fixture", "format": "json"}
-        )
+        fixture = {"automation_run_id": "automation.run.fixture"}
+        for name, kind in (
+            ("tracedecay_automation_run_view", {}),
+            ("tracedecay_automation_run_artifact_view", {"kind": "codex_handoff"}),
+        ):
+            with self.subTest(name=name):
+                with self.assertRaises(runner.SweepError):
+                    runner.materialize_tool_arguments({"name": name}, {})
+                self.assertEqual(
+                    runner.materialize_tool_arguments({"name": name}, fixture),
+                    {"run_id": fixture["automation_run_id"], "format": "json", **kind},
+                )
 
     def test_lcm_reads_consume_the_captured_session_identity(self) -> None:
         """Neither LCM read may describe or expand an invented provider."""
@@ -1276,6 +1466,14 @@ class MutationJourneyTests(unittest.TestCase):
 
     def test_fact_curate_journey_consumes_its_durable_run(self) -> None:
         runner = load_runner()
+        runs = [
+            {"runs": [{"run_id": "automation.run.other", "status": "succeeded"}]},
+            {"runs": [{
+                "run_id": "automation.run.curator",
+                "task": "memory_curator",
+                "status": "succeeded",
+            }]},
+        ]
 
         def call(tool, arguments, _deadline_ms):
             if tool == "tracedecay_fact_store_add":
@@ -1283,6 +1481,9 @@ class MutationJourneyTests(unittest.TestCase):
                     "fact_id": "fact.v1.curator",
                     "content": arguments["content"],
                 }}}))
+            if tool == "tracedecay_automation_run_list":
+                return self.response(json.dumps(runs.pop(0)))
+            self.assertFalse(runs, "view must wait for the admitted run, not another terminal")
             self.assertEqual(tool, "tracedecay_automation_run_view")
             self.assertEqual(arguments["run_id"], "automation.run.curator")
             return self.response(json.dumps({
@@ -1313,6 +1514,12 @@ class MutationJourneyTests(unittest.TestCase):
                     "fact_id": "fact.v1.curator-denied",
                     "content": arguments["content"],
                 }}}))
+            if tool == "tracedecay_automation_run_list":
+                return self.response(json.dumps({"runs": [{
+                    "run_id": request_id,
+                    "task": "memory_curator",
+                    "status": "failed",
+                }]}))
             self.assertEqual(tool, "tracedecay_automation_run_view")
             self.assertEqual(arguments["run_id"], request_id)
             return self.response(json.dumps({
@@ -1376,34 +1583,38 @@ class MutationJourneyTests(unittest.TestCase):
         self.assertIn("counted", note)
 
     def test_run_affected_tests_journey_proves_zero_coverage_retains_nothing(self) -> None:
-        """A truthful zero-coverage run passes only while test_results stays unavailable."""
+        """A zero-coverage run requires the exact terminal absence response."""
         runner = load_runner()
-        retained = {"unavailable": True}
+        test = self
 
-        def call(tool, _arguments, _deadline_ms):
-            self.assertEqual(tool, "tracedecay_test_results")
-            if retained["unavailable"]:
-                raise RuntimeError(
-                    "tracedecay_test_results journey call failed: application.retrieval.unavailable"
-                )
-            return self.response('{"results":[{"test":"phantom","passed":true}]}')
+        class Client:
+            payload = '{"problem":{"kind":"not_found_or_not_authorized","code":"not_found_or_not_authorized"}}'
 
+            def call_tool(self, tool, arguments, _deadline_ms):
+                test.assertEqual(tool, "tracedecay_test_results")
+                test.assertEqual(arguments, {"format": "json"})
+                response = test.response(self.payload)
+                response["result"]["_meta"] = {"duration_us": 4}
+                return response, 1
+
+        client = Client()
         prepared = runner.prepare_journey(
-            "tracedecay_run_affected_tests",
-            object(),
-            {"file": "src/lib.rs"},
-            lambda _tool: 1_000,
-            call,
+            "tracedecay_run_affected_tests", client, {"file": "src/lib.rs"},
+            lambda _tool: 1_000, None,
         )
         self.assertEqual(prepared.arguments["changed_paths"], ["src/lib.rs"])
 
         zero = '{"passed":0,"failed":0,"results":[],"note":"no tests cover the changed paths (1 file(s))"}'
-        note = prepared.cleanup(self.response(zero))
-        self.assertIn("no managed result retained", note)
+        self.assertIn("no managed result retained", prepared.cleanup(self.response(zero)))
 
-        retained["unavailable"] = False
-        with self.assertRaises(Exception):
-            prepared.cleanup(self.response(zero))
+        for payload in (
+            '{"results":[{"test":"phantom","passed":true}]}',
+            '{"problem":{"kind":"unavailable","code":"application.retrieval.unavailable"}}',
+        ):
+            with self.subTest(payload=payload):
+                client.payload = payload
+                with self.assertRaises(runner.JourneyError):
+                    prepared.cleanup(self.response(zero))
 
     def test_session_refresh_journey_requires_a_durable_terminal_receipt(self) -> None:
         """The refresh rollback is a receipt-backed durable cancel, verified terminal,
@@ -1737,9 +1948,6 @@ class FixturePrimingRetryTests(unittest.TestCase):
                 '["no_review","independent_review","standard_pull_requests"],'
                 '"github_stacked_prs":"disabled"}}}}'
             ),
-            "tracedecay_automation_run_list": cls.response(
-                '{"runs":[{"run_id":"automation.run.fixture"}]}'
-            ),
             "tracedecay_lcm_load_session": cls.response(
                 '{"messages":[{"message_id":"message.fixture",'
                 '"storage_kind":"canonical_occurrence",'
@@ -1812,7 +2020,6 @@ class FixturePrimingRetryTests(unittest.TestCase):
             "tracedecay_retrieve",
             "tracedecay_code_symbol_search",
             "tracedecay_git_hunks",
-            "tracedecay_automation_run_list",
             "tracedecay_lcm_load_session",
             "tracedecay_lcm_expand",
             "tracedecay_session_refresh_begin",
@@ -1873,7 +2080,6 @@ class FixturePrimingRetryTests(unittest.TestCase):
         )
         self.assertNotIn("preview_input_id", fixture)
         self.assertNotIn("tracedecay_git_hunks", [name for name, _ in client.calls])
-        self.assertEqual(fixture["automation_run_id"], "automation.run.fixture")
         self.assertEqual(fixture["lcm_message_id"], "message.fixture")
         self.assertEqual(fixture["session_refresh_handle"], "srh_fixture")
         self.assertEqual(
@@ -1905,18 +2111,16 @@ class FixturePrimingRetryTests(unittest.TestCase):
             ),
         )
 
-    def test_delayed_automation_and_lcm_producers_are_consumed(self) -> None:
+    def test_delayed_lcm_producer_is_consumed(self) -> None:
         runner = load_runner()
         client = self.client([self.response('{"node_id":"function:fixture"}')])
         original = client.call_tool
-        attempts = {"tracedecay_automation_run_list": 0, "tracedecay_lcm_load_session": 0}
+        attempts = {"tracedecay_lcm_load_session": 0}
 
         def delayed(name, arguments, deadline_ms):
             if name in attempts:
                 attempts[name] += 1
                 if attempts[name] == 1:
-                    if name.endswith("run_list"):
-                        return self.response('{"runs":[]}'), 3
                     return self.response(
                         '{"problem":{"kind":"unavailable",'
                         '"code":"application.retained.authority-unavailable"}}',
@@ -1938,11 +2142,52 @@ class FixturePrimingRetryTests(unittest.TestCase):
         runner.prime_fixture_values(client, fixture, self.policies(runner))
 
         self.assertEqual(attempts, {
-            "tracedecay_automation_run_list": 2,
             "tracedecay_lcm_load_session": 2,
         })
-        self.assertEqual(fixture["automation_run_id"], "automation.run.fixture")
         self.assertEqual(fixture["lcm_message_id"], "message.fixture")
+
+    def test_automation_fixture_waits_for_the_ledger_and_launches_only_once(self) -> None:
+        runner = load_runner()
+        runner.MOUNT_RETRY_DELAY_S = 0
+        listing, launch = "tracedecay_automation_run_list", "tracedecay_fact_store_curate"
+        mounting = self.response(json.dumps({"problem": {
+            "kind": "unavailable", "code": "application.runtime.mounting",
+        }}), is_error=True)
+        admitted = {"state": "started", "run_id": "run.fixture", "task": "memory_curator"}
+        terminal = {**admitted, "status": "skipped", "backend": "disabled", "artifact_kinds": []}
+        responses = iter([mounting, self.response('{"runs":[]}'), self.response(json.dumps(admitted)),
+                          self.response(json.dumps({"runs": [terminal]}))])
+        client = self.client([])
+        calls = []
+
+        def call(tool, _args, _limit):
+            calls.append(tool)
+            return next(responses), 1
+
+        client.call_tool = call
+        fixture = {}
+        runner.prime_automation_run(client, fixture, lambda _: 1_000)
+        self.assertEqual(calls, [listing, listing, launch, listing])
+        self.assertEqual(fixture["automation_run_id"], "run.fixture")
+        calls.clear()
+        responses = iter([self.response('{"runs":[]}'), mounting])
+        with self.assertRaisesRegex(runner.SweepError, "application.runtime.mounting"):
+            runner.prime_automation_run(client, {}, lambda _: 1_000)
+        self.assertEqual(calls, [listing, launch])
+
+    def test_curator_effect_requires_disabled_backend_before_admission(self) -> None:
+        from unittest.mock import patch
+        runner = load_runner()
+        client = self.client([])
+        fixture = {"binary": "tracedecay", "root": "/fixture/root"}
+        with patch.object(runner, "_run_checked", side_effect=runner.SweepError("offline")) as configure:
+            with self.assertRaisesRegex(runner.SweepError, "offline"):
+                runner.prime_fixture_values(
+                    client, fixture, self.policies(runner), "tracedecay_fact_store_curate"
+                )
+        self.assertEqual(configure.call_args.args[0],
+                         ["tracedecay", "automation", "config", "set", "--backend", "disabled"])
+        self.assertEqual(client.calls, [])
 
     def test_effect_preparation_skips_read_only_automation_and_lcm_producers(self) -> None:
         runner = load_runner()
@@ -1961,7 +2206,7 @@ class FixturePrimingRetryTests(unittest.TestCase):
         )
 
         names = {name for name, _arguments in client.calls}
-        self.assertNotIn("tracedecay_automation_run_list", names)
+        self.assertNotIn("tracedecay_fact_store_curate", names)
         self.assertNotIn("tracedecay_lcm_load_session", names)
         self.assertNotIn("tracedecay_session_refresh_begin", names)
         self.assertEqual(

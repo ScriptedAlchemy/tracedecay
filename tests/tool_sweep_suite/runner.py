@@ -29,6 +29,7 @@ from journeys import (
     JourneyError,
     LCM_READ_TOOLS,
     NATIVE_LIFECYCLE_EFFECTS,
+    NO_RETAINED_TEST_RESULT,
     api_migration_plan_arguments,
     prepare as prepare_journey,
     prime_fact_read_lifecycle,
@@ -36,6 +37,7 @@ from journeys import (
     profile_refresh_selectors,
     validate_fact_read_response,
     validate_lcm_read_response,
+    wait_for_automation_run,
 )
 from outcomes import (
     duration_us,
@@ -452,7 +454,19 @@ def create_fixture(binary: Path, parent: Path) -> tuple[Path, dict[str, Any]]:
         "\n"
         "pub fn sweep_anchor() -> SweepType { SweepType { value: 7 } }\n"
     )
+    # Compile this source independently. Leaving its contents stable keeps graph
+    # identities valid for the rest of the read phase without importing it into lib.rs.
+    (root / _SCOUT_SOURCE).write_text(_SCOUT_DIAGNOSTIC_FN + "\n")
     (root / "src/relocated.rs").write_text("pub fn relocation_marker() -> i32 { 0 }\n")
+    clone_body = (
+        "    let scaled = input * 7 + 11;\n"
+        "    let bounded = scaled.clamp(0, 120);\n"
+        "    let extra = if bounded % 2 == 0 { bounded / 2 } else { bounded * 3 };\n"
+        "    bounded + extra\n"
+    )
+    (root / "src/catalog_clones.rs").write_text(
+        "".join(f"pub fn {name}(input: i32) -> i32 {{\n{clone_body}}}\n" for name in CLONE_SYMBOLS)
+    )
     (root / "docs/large.md").write_text(
         ("catalog sweep handle source " * 8 + "\n") * 8_192
     )
@@ -684,17 +698,125 @@ _SCOUT_ADDRESS_PREFIX = "TraceDecay Context Scout address for authorized operati
 # The Scout only has something to suggest once a real compiler diagnostic is
 # published against the current code generation, so the fixture grows one
 # genuine `E0308`: an `-> i32` body returning a `&str`.
+# Keep temporary error symbols out of the file that diff_context and code navigation inspect.
+_SCOUT_SOURCE = "src/scout_probe.rs"
 _SCOUT_DIAGNOSTIC_FN = 'pub fn scout_type_error() -> i32 { "not an integer" }'
 _SCOUT_IDLE_DIAGNOSTIC_FN = "pub fn scout_idle_type_error() -> bool { 7 }"
 
 
-def prime_context_scout(
-    client: McpClient,
-    fixture: dict[str, Any],
-    deadline: Callable[[str], int],
-    target: str | None,
-) -> None:
-    """Produce one real Scout address and pending work through an OpenCode hook."""
+def disable_automation(fixture: dict[str, Any]) -> None:
+    # Abort before admitting a real job if the backend cannot be disabled.
+    _run_checked(
+        [fixture["binary"], "automation", "config", "set", "--backend", "disabled"],
+        Path(fixture["root"]),
+        "disable the isolated automation backend",
+    )
+
+
+def seed_configuration(client: McpClient, fixture: dict[str, Any], deadline: Callable[[str], int]) -> None:
+    settings = _producer_call(
+        client, "tracedecay_configuration_list", {"format": "json"},
+        deadline("tracedecay_configuration_list"),
+    )
+    keys = {
+        value["key"]
+        for value in _objects(settings)
+        if isinstance(value.get("key"), str) and value["key"]
+    }
+    configuration_key = "git.review_policy.v1"
+    if configuration_key not in keys:
+        raise SweepError("configuration list producer omitted git.review_policy.v1")
+    fixture["configuration_key"] = configuration_key
+
+    scalar_key = "telemetry.timings.v1"
+    if scalar_key not in keys:
+        raise SweepError("configuration list producer omitted telemetry.timings.v1")
+    scalar = _producer_call(
+        client,
+        "tracedecay_configuration_get",
+        {"key": scalar_key, "format": "json"},
+        deadline("tracedecay_configuration_get"),
+    )
+    scalar_setting = next(
+        (
+            value
+            for value in _objects(scalar)
+            if value.get("key") == scalar_key and isinstance(value.get("effective_value"), dict)
+        ),
+        None,
+    )
+    if (
+        scalar_setting is None
+        or scalar_setting["effective_value"].get("kind") != "boolean"
+        or not isinstance(scalar_setting["effective_value"].get("value"), bool)
+        or not isinstance(scalar_setting.get("revision_id"), str)
+    ):
+        raise SweepError("configuration get producer omitted the scalar value or revision")
+    fixture.update(
+        {
+            "configuration_scalar_key": scalar_key,
+            "configuration_scalar_value": scalar_setting["effective_value"],
+            "configuration_scalar_revision": scalar_setting["revision_id"],
+        }
+    )
+    active_project = _producer_call(
+        client,
+        "tracedecay_active_project",
+        {"format": "json"},
+        deadline("tracedecay_active_project"),
+    )
+    project_id = first_value(active_project, {"project_id"})
+    if not isinstance(project_id, str) or not project_id:
+        raise SweepError("active project producer omitted the fixture project id")
+    repository_id = first_value(active_project, {"repository_id"})
+    if not isinstance(repository_id, str) or not repository_id:
+        raise SweepError("active project producer omitted the fixture repository id")
+    fixture.update({"project_id": project_id, "repository_id": repository_id})
+    toggled = {
+        "kind": "boolean",
+        "value": not fixture["configuration_scalar_value"]["value"],
+    }
+    seed_key = f"tool-sweep-configuration-seed-{time.monotonic_ns()}"
+    seeded = _producer_call(
+        client,
+        "tracedecay_configuration_set",
+        {
+            "layer": {"kind": "project", "project_id": project_id},
+            "key": scalar_key,
+            "value": toggled,
+            "expected_revision": fixture["configuration_scalar_revision"],
+            "idempotency_key": seed_key,
+            "format": "json",
+        },
+        deadline("tracedecay_configuration_set"),
+    )
+    seeded_revision = first_value(seeded, {"result_revision_id"})
+    if not isinstance(seeded_revision, str) or not seeded_revision:
+        raise SweepError("configuration seed mutation omitted its result revision")
+    restored = _producer_call(
+        client,
+        "tracedecay_configuration_unset",
+        {
+            "layer": {"kind": "project", "project_id": project_id},
+            "key": scalar_key,
+            "expected_revision": seeded_revision,
+            "idempotency_key": f"{seed_key}-rollback",
+            "format": "json",
+        },
+        deadline("tracedecay_configuration_unset"),
+    )
+    restored_revision = first_value(restored, {"result_revision_id"})
+    if not isinstance(restored_revision, str) or not restored_revision:
+        raise SweepError("configuration seed rollback omitted its result revision")
+    fixture.update(
+        {
+            "configuration_revision": restored_revision,
+            "configuration_scalar_revision": restored_revision,
+            "configuration_rollback_target_revision": seeded_revision,
+        }
+    )
+
+def scout_configuration(client: McpClient, deadline: Callable[[str], int]) -> dict[str, Any]:
     key = "context_scout.settings.v1"
     current = _producer_call(
         client,
@@ -714,36 +836,63 @@ def prime_context_scout(
     )
     if setting is None or setting["effective_value"].get("kind") != "context_scout_settings":
         raise SweepError("Context Scout configuration producer omitted its typed setting")
-    settings = json.loads(json.dumps(setting["effective_value"]))
-    settings["value"]["state"] = "active"
-    settings["value"]["mode"] = "deterministic"
-    settings["value"]["model_path"] = None
-    settings["value"]["model_id"] = None
-    settings["value"]["model_timeout_secs"] = None
-    activation = _producer_call(
-        client,
-        "tracedecay_configuration_set",
-        {
-            "layer": {"kind": "project", "project_id": fixture["project_id"]},
-            "key": key,
-            "value": settings,
-            "expected_revision": setting["revision_id"],
-            "idempotency_key": f"tool-sweep-scout-activate-{time.monotonic_ns()}",
-            "format": "json",
-        },
-        deadline("tracedecay_configuration_set"),
-    )
-    revision = first_value(activation, {"result_revision_id"})
-    if not isinstance(revision, str) or not revision:
-        raise SweepError("Context Scout activation omitted its configuration revision")
+    return setting
 
-    source = Path(fixture["root"]) / "src/lib.rs"
-    original = source.read_text()
-    source.write_text(f"{original}\n{_SCOUT_DIAGNOSTIC_FN}\n")
+
+def prepare_scout_configuration(binary: Path, root: Path, out: Path, fixture: dict[str, Any]) -> None:
+    """Finish writes before the execution daemon mounts its feedback and Scout policies."""
+    client = McpClient(binary, root, out / "prepare-mcp.log")
     try:
-        _prime_context_scout_diagnostic(client, fixture, deadline, revision, source, target)
+        client.initialize(AUXILIARY_SURFACE_DEADLINE_MS)
+        policies = {tool["name"]: tool_policy(tool) for tool in client.list_tools(AUXILIARY_SURFACE_DEADLINE_MS)}
+        if "tracedecay_context_scout_status" not in policies:
+            return
+        disable_automation(fixture)
+        deadline = producer_deadline(policies)
+        seed_configuration(client, fixture, deadline)
+        setting = scout_configuration(client, deadline)
+        settings = json.loads(json.dumps(setting["effective_value"]))
+        settings["value"]["state"] = "active"
+        settings["value"]["mode"] = "deterministic"
+        settings["value"]["model_path"] = None
+        settings["value"]["model_id"] = None
+        settings["value"]["model_timeout_secs"] = None
+        activation = _producer_call(
+            client,
+            "tracedecay_configuration_set",
+            {
+                "layer": {"kind": "project", "project_id": fixture["project_id"]},
+                "key": setting["key"],
+                "value": settings,
+                "expected_revision": setting["revision_id"],
+                "idempotency_key": f"tool-sweep-scout-activate-{time.monotonic_ns()}",
+                "format": "json",
+            },
+            deadline("tracedecay_configuration_set"),
+        )
+        revision = first_value(activation, {"result_revision_id"})
+        if not isinstance(revision, str) or not revision:
+            raise SweepError("Context Scout activation omitted its configuration revision")
+        fixture["prepared_scout_revision"] = revision
     finally:
-        source.write_text(original)
+        client.close()
+
+
+def prime_context_scout(
+    client: McpClient,
+    fixture: dict[str, Any],
+    deadline: Callable[[str], int],
+    target: str | None,
+) -> None:
+    """Produce one real Scout address and pending work through an OpenCode hook."""
+    setting = scout_configuration(client, deadline)
+    revision = fixture.get("prepared_scout_revision")
+    value = setting["effective_value"]["value"]
+    if (revision != setting["revision_id"] or value["state"] != "active"
+            or value["mode"] != "deterministic" or value.get("model_path") is not None):
+        raise SweepError("Context Scout did not reopen with the prepared deterministic configuration")
+    source = Path(fixture["root"]) / _SCOUT_SOURCE
+    _prime_context_scout_diagnostic(client, fixture, deadline, revision, source, target)
 
 
 def _prime_context_scout_diagnostic(
@@ -757,53 +906,19 @@ def _prime_context_scout_diagnostic(
     _publish_context_scout_diagnostic(client, fixture, deadline)
 
     session_id = f"tool-sweep-scout-{os.getpid()}-{time.monotonic_ns()}"
-    payload = json.dumps(
-        {
-            "input": {
-                "tool": "apply_patch",
-                "sessionID": session_id,
-                "callID": "scout-producer",
-                "args": {"patchText": "*** Begin Patch\n*** Update File: src/lib.rs\n*** End Patch"},
-            },
-            "output": {
-                "title": "Added Scout diagnostic fixture",
-                "metadata": {
-                    "files": [
-                        {
-                            "filePath": str(source),
-                            "relativePath": "src/lib.rs",
-                            "type": "modify",
-                            "additions": 1,
-                            "deletions": 0,
-                        }
-                    ],
-                    "diagnostics": {},
-                    "truncated": False,
-                },
-                "output": "Done",
-            },
-        }
-    )
+    payload = _context_scout_saved_edit(session_id, "scout-producer", source)
     binary = Path(fixture["binary"])
-    _run_checked(
-        [str(binary), "hook-opencode-tool-after"],
-        Path(fixture["root"]),
-        "Context Scout OpenCode producer",
-        timeout_s=60,
-        input_text=payload,
-    )
     ready_at = time.monotonic() + 60
     address: dict[str, Any] | None = None
-    while time.monotonic() < ready_at:
-        time.sleep(MOUNT_RETRY_DELAY_S)
-        replay = _run_checked(
+    while address is None:
+        callback = _run_checked(
             [str(binary), "hook-opencode-tool-after"],
             Path(fixture["root"]),
-            "Context Scout OpenCode address replay",
+            "Context Scout OpenCode saved-edit callback",
             timeout_s=60,
             input_text=payload,
         )
-        for line in replay.stdout.splitlines():
+        for line in callback.stdout.splitlines():
             marker = line.find(_SCOUT_ADDRESS_PREFIX)
             if marker < 0:
                 continue
@@ -812,10 +927,10 @@ def _prime_context_scout_diagnostic(
             if isinstance(candidate, dict):
                 address = candidate
                 break
-        if address is not None:
-            break
-    if address is None:
-        raise SweepError("OpenCode producer never returned its mounted Context Scout address")
+        if address is None:
+            if time.monotonic() >= ready_at:
+                raise SweepError("OpenCode producer never returned its mounted Context Scout address")
+            time.sleep(MOUNT_RETRY_DELAY_S)
 
     pending_at = time.monotonic() + 30
     while True:
@@ -848,14 +963,13 @@ def _prime_context_scout_diagnostic(
     }:
         return
 
-    boundary_payload = json.dumps(
-        {
-            "id": f"scout-boundary-{time.monotonic_ns()}",
-            "created": 0,
-            "type": "session.execution.succeeded",
-            "data": {"sessionID": session_id},
-        }
-    )
+    boundary_event = {
+        "id": f"scout-boundary-{time.monotonic_ns()}",
+        "created": 0,
+        "type": "session.execution.succeeded",
+        "data": {"sessionID": session_id},
+    }
+    boundary_payload = json.dumps(boundary_event)
     boundary_command = [str(binary), "hook-opencode-event"]
     boundary = _run_checked(
         boundary_command,
@@ -924,27 +1038,18 @@ def _prime_context_scout_diagnostic(
         source.read_text().replace(_SCOUT_DIAGNOSTIC_FN, _SCOUT_IDLE_DIAGNOSTIC_FN)
     )
     _publish_context_scout_diagnostic(client, fixture, deadline)
-    saved_edit_payload = json.dumps(
-        {
-            "tool": "edit",
-            "sessionID": session_id,
-            "agent": "build",
-            "messageID": f"scout-saved-edit-message-{time.monotonic_ns()}",
-            "id": f"scout-saved-edit-{time.monotonic_ns()}",
-            "input": {"path": str(source)},
-            "status": "completed",
-            "result": {"content": []},
-        }
-    )
-    _run_checked(
-        [str(binary), "hook-opencode-tool-after"],
-        Path(fixture["root"]),
-        "Context Scout OpenCode idle-window producer",
-        timeout_s=60,
-        input_text=saved_edit_payload,
-    )
+    # A different tool call mounts a different Scout lifecycle address. A new
+    # boundary on this session keeps the delivery and feedback on the same address.
+    idle_payload = json.dumps({**boundary_event, "id": f"scout-idle-{time.monotonic_ns()}"})
     pending_at = time.monotonic() + 30
     while True:
+        _run_checked(
+            boundary_command,
+            Path(fixture["root"]),
+            "Context Scout OpenCode idle-window producer",
+            timeout_s=60,
+            input_text=idle_payload,
+        )
         recent = _producer_call(
             client,
             "tracedecay_context_scout_recent",
@@ -958,6 +1063,8 @@ def _prime_context_scout_diagnostic(
                     "context_scout_address": address,
                     "context_scout_revision": revision,
                     "context_scout_work": pending.get("work"),
+                    "context_scout_envelope": pending.get("envelope_id"),
+                    "context_scout_pin": pending.get("configuration_revision"),
                 }
             )
             if not isinstance(fixture["context_scout_work"], dict):
@@ -966,6 +1073,21 @@ def _prime_context_scout_diagnostic(
         if time.monotonic() >= pending_at:
             raise SweepError("Context Scout producer returned no idle-window suggestion")
         time.sleep(MOUNT_RETRY_DELAY_S)
+
+
+def _context_scout_saved_edit(session_id: str, call_id: str, source: Path) -> str:
+    return json.dumps(
+        {
+            "tool": "edit",
+            "sessionID": session_id,
+            "agent": "build",
+            "messageID": f"{call_id}-message",
+            "id": call_id,
+            "input": {"path": str(source)},
+            "status": "completed",
+            "result": {"content": []},
+        }
+    )
 
 
 def _context_scout_pending(response: dict[str, Any], window: str) -> dict[str, Any] | None:
@@ -1004,7 +1126,7 @@ def _publish_context_scout_diagnostic(
                     "--emit=metadata",
                     "--out-dir",
                     output,
-                    "src/lib.rs",
+                    _SCOUT_SOURCE,
                 ],
                 cwd=fixture["root"],
                 text=True,
@@ -1015,7 +1137,7 @@ def _publish_context_scout_diagnostic(
     except (OSError, subprocess.TimeoutExpired) as error:
         raise SweepError("Context Scout compiler diagnostic producer failed") from error
     compiler_output = f"{compiled.stdout}\n{compiled.stderr}"
-    if compiled.returncode == 0 or "src/lib.rs" not in compiler_output:
+    if compiled.returncode == 0 or _SCOUT_SOURCE not in compiler_output:
         raise SweepError("Context Scout compiler producer returned no source diagnostic")
 
     diagnostic_at = time.monotonic() + 60
@@ -1074,19 +1196,78 @@ def _publish_context_scout_diagnostic(
         time.sleep(MOUNT_RETRY_DELAY_S)
 
 
-def prime_fixture_values(
-    client: McpClient,
-    fixture: dict[str, Any],
-    policies: dict[str, ToolPolicy],
-    effect_target: str | None = None,
-) -> None:
-    """Mint graph, retrieval, configuration, and git identities from real producers."""
+AUTOMATION_RUN_VIEW = "tracedecay_automation_run_view"
+AUTOMATION_RUN_ARTIFACT_VIEW = "tracedecay_automation_run_artifact_view"
+AUTOMATION_RUN_READS = {AUTOMATION_RUN_VIEW, AUTOMATION_RUN_ARTIFACT_VIEW}
+
+
+def prime_automation_run(client: McpClient, fixture: dict[str, Any], deadline) -> None:
+    """Admit a real run and wait until its exact terminal is inspectable."""
+    # The automation owner mounts asynchronously. Probe its ledger before
+    # dispatching the mutation once. Never retry a possibly admitted job.
+    listing = "tracedecay_automation_run_list"
+    limit = deadline(listing)
+    until = time.monotonic() + MOUNT_RETRY_BUDGET_S
+    while True:
+        response, elapsed = client.call_tool(listing, {"limit": 1, "format": "json"}, limit)
+        row = response_row("tool", listing, response, elapsed, limit)
+        if row["verdict"] == "PASS" and duration_us(response) is not None:
+            break
+        if (response_problem_code(response) != ("unavailable", "application.runtime.mounting")
+                or time.monotonic() >= until):
+            raise SweepError(f"automation ledger was not ready: {row['problem_code'] or row['note']}")
+        time.sleep(MOUNT_RETRY_DELAY_S)
+
+    launcher = "tracedecay_fact_store_curate"
+    receipt = _producer_call(client, launcher, {"format": "json"}, deadline(launcher))
+    run_id = next(
+        (
+            value["run_id"]
+            for value in _objects(receipt)
+            if value.get("state") == "started"
+            and value.get("task") == "memory_curator"
+            and isinstance(value.get("run_id"), str)
+            and value["run_id"]
+        ),
+        None,
+    )
+    if run_id is None:
+        raise SweepError("Memory Curator omitted its admitted run identity")
+
+    terminal = wait_for_automation_run(
+        lambda tool, arguments, deadline_ms: _producer_call(client, tool, arguments, deadline_ms),
+        deadline,
+        run_id,
+    )
+    if (
+        terminal.get("task") != "memory_curator"
+        or terminal.get("status") != "skipped"
+        or terminal.get("backend") != "disabled"
+        or terminal.get("artifact_kinds") != []
+    ):
+        raise SweepError("Memory Curator did not settle as an artifact-free offline skip")
+    fixture["automation_run_id"] = run_id
+
+
+def producer_deadline(policies: dict[str, ToolPolicy]) -> Callable[[str], int]:
     def deadline(tool: str) -> int:
         policy = policies.get(tool)
         if policy is None or policy.availability != "available":
             raise SweepError(f"required fixture producer is unavailable: {tool}")
         return policy.deadline_ms
+    return deadline
 
+
+def prime_fixture_values(
+    client: McpClient,
+    fixture: dict[str, Any],
+    policies: dict[str, ToolPolicy],
+    effect_target: str | None = None,
+    *,
+    read_automation: bool = False,
+) -> None:
+    """Mint graph, retrieval, configuration, and git identities from real producers."""
+    deadline = producer_deadline(policies)
     priming_errors: dict[str, dict[str, str]] = {}
     fixture["priming_errors"] = priming_errors
 
@@ -1099,6 +1280,11 @@ def prime_fixture_values(
                 "type": type(error).__name__,
                 "message": str(error),
             }
+
+    # The Scout setup already disabled automation in this profile. A new write
+    # after restart could invalidate the advisory policy while it is mounting.
+    if (read_automation or effect_target == "tracedecay_fact_store_curate") and "prepared_scout_revision" not in fixture:
+        disable_automation(fixture)
 
     # Code-index search returns code anchors. The legacy graph tool needs a
     # graph node ID. Look up the fixture's known qualified name in the live
@@ -1200,108 +1386,9 @@ def prime_fixture_values(
             )
         fixture["handle"] = handle
 
-    with prime_group("configuration"):
-        settings = _producer_call(
-            client, "tracedecay_configuration_list", {"format": "json"},
-            deadline("tracedecay_configuration_list"),
-        )
-        keys = {
-            value["key"]
-            for value in _objects(settings)
-            if isinstance(value.get("key"), str) and value["key"]
-        }
-        configuration_key = "git.review_policy.v1"
-        if configuration_key not in keys:
-            raise SweepError("configuration list producer omitted git.review_policy.v1")
-        fixture["configuration_key"] = configuration_key
-
-        scalar_key = "telemetry.timings.v1"
-        if scalar_key not in keys:
-            raise SweepError("configuration list producer omitted telemetry.timings.v1")
-        scalar = _producer_call(
-            client,
-            "tracedecay_configuration_get",
-            {"key": scalar_key, "format": "json"},
-            deadline("tracedecay_configuration_get"),
-        )
-        scalar_setting = next(
-            (
-                value
-                for value in _objects(scalar)
-                if value.get("key") == scalar_key and isinstance(value.get("effective_value"), dict)
-            ),
-            None,
-        )
-        if (
-            scalar_setting is None
-            or scalar_setting["effective_value"].get("kind") != "boolean"
-            or not isinstance(scalar_setting["effective_value"].get("value"), bool)
-            or not isinstance(scalar_setting.get("revision_id"), str)
-        ):
-            raise SweepError("configuration get producer omitted the scalar value or revision")
-        fixture.update(
-            {
-                "configuration_scalar_key": scalar_key,
-                "configuration_scalar_value": scalar_setting["effective_value"],
-                "configuration_scalar_revision": scalar_setting["revision_id"],
-            }
-        )
-        active_project = _producer_call(
-            client,
-            "tracedecay_active_project",
-            {"format": "json"},
-            deadline("tracedecay_active_project"),
-        )
-        project_id = first_value(active_project, {"project_id"})
-        if not isinstance(project_id, str) or not project_id:
-            raise SweepError("active project producer omitted the fixture project id")
-        repository_id = first_value(active_project, {"repository_id"})
-        if not isinstance(repository_id, str) or not repository_id:
-            raise SweepError("active project producer omitted the fixture repository id")
-        fixture.update({"project_id": project_id, "repository_id": repository_id})
-        toggled = {
-            "kind": "boolean",
-            "value": not fixture["configuration_scalar_value"]["value"],
-        }
-        seed_key = f"tool-sweep-configuration-seed-{time.monotonic_ns()}"
-        seeded = _producer_call(
-            client,
-            "tracedecay_configuration_set",
-            {
-                "layer": {"kind": "project", "project_id": project_id},
-                "key": scalar_key,
-                "value": toggled,
-                "expected_revision": fixture["configuration_scalar_revision"],
-                "idempotency_key": seed_key,
-                "format": "json",
-            },
-            deadline("tracedecay_configuration_set"),
-        )
-        seeded_revision = first_value(seeded, {"result_revision_id"})
-        if not isinstance(seeded_revision, str) or not seeded_revision:
-            raise SweepError("configuration seed mutation omitted its result revision")
-        restored = _producer_call(
-            client,
-            "tracedecay_configuration_unset",
-            {
-                "layer": {"kind": "project", "project_id": project_id},
-                "key": scalar_key,
-                "expected_revision": seeded_revision,
-                "idempotency_key": f"{seed_key}-rollback",
-                "format": "json",
-            },
-            deadline("tracedecay_configuration_unset"),
-        )
-        restored_revision = first_value(restored, {"result_revision_id"})
-        if not isinstance(restored_revision, str) or not restored_revision:
-            raise SweepError("configuration seed rollback omitted its result revision")
-        fixture.update(
-            {
-                "configuration_revision": restored_revision,
-                "configuration_scalar_revision": restored_revision,
-                "configuration_rollback_target_revision": seeded_revision,
-            }
-        )
+    if "prepared_scout_revision" not in fixture:
+        with prime_group("configuration"):
+            seed_configuration(client, fixture, deadline)
 
     if (effect_target is None and "tracedecay_context_scout_status" in policies) or (
         isinstance(effect_target, str)
@@ -1309,6 +1396,10 @@ def prime_fixture_values(
     ):
         with prime_group("context_scout"):
             prime_context_scout(client, fixture, deadline, effect_target)
+
+    if read_automation:
+        with prime_group("automation"):
+            prime_automation_run(client, fixture, deadline)
 
     if effect_target is None and FACT_READ_TOOLS.intersection(policies):
         with prime_group("facts"):
@@ -1321,23 +1412,6 @@ def prime_fixture_values(
             )
 
     if effect_target is None:
-        with prime_group("automation"):
-            ready_at = time.monotonic() + 10
-            while True:
-                runs = _producer_call(
-                    client,
-                    "tracedecay_automation_run_list",
-                    {"limit": 1, "format": "json"},
-                    deadline("tracedecay_automation_run_list"),
-                )
-                run_id = first_value(runs, {"run_id"})
-                if isinstance(run_id, str) and run_id:
-                    fixture["automation_run_id"] = run_id
-                    break
-                if time.monotonic() >= ready_at:
-                    raise SweepError("automation run list producer returned no inspectable run identity")
-                time.sleep(MOUNT_RETRY_DELAY_S)
-
         with prime_group("session_lcm"):
             refresh_selectors = profile_refresh_selectors(fixture)
             refresh_deadline_ms = deadline("tracedecay_session_refresh_begin")
@@ -1655,12 +1729,22 @@ def mint_code_navigation_input(
     """Mint one generation-current symbol identity for its immediate consumer."""
     producer_key = CODE_NAVIGATION_INPUT_PRODUCERS[consumer]
     expected_name = CODE_NAVIGATION_NODE_NAMES[producer_key]
+    kind = "struct" if producer_key == "tracedecay_type_hierarchy" else None
+    node_id = mint_named_symbol(client, expected_name, deadline_ms, kind=kind)
+    fixture.setdefault("code_navigation_node_ids", {})[producer_key] = node_id
+    if consumer in {"tracedecay_node", "tracedecay_rename_preview"}:
+        fixture["node_id"] = node_id
+
+
+def mint_named_symbol(
+    client: McpClient, name: str, deadline_ms: int, *, kind: str | None = None,
+) -> str:
     ends_at = time.monotonic() + CODE_INDEX_READY_TIMEOUT_S
     while True:
         searched, elapsed_ms = client.call_tool(
             "tracedecay_code_symbol_search",
             {
-                "query": expected_name,
+                "query": name,
                 "lazy_index_ignored_dependencies": False,
                 "scope": {},
                 "meta": {"projection": "summary", "order": "relevance"},
@@ -1675,24 +1759,18 @@ def mint_code_navigation_input(
             value
             for value in _objects(searched)
             if isinstance(value.get("node_id"), str)
-            and value.get("name") == expected_name
+            and value["node_id"]
+            and value.get("name") == name
+            and (kind is None or value.get("kind") == kind)
         ]
-        if producer_key == "tracedecay_type_hierarchy":
-            matches = [value for value in matches if value.get("kind") == "struct"]
         if row["verdict"] == "PASS" and len(matches) == 1:
             if duration_us(searched) is None:
                 raise SweepError(
                     "code symbol-search producer omitted the enabled _meta.duration_us receipt"
                 )
-            identities = fixture.setdefault("code_navigation_node_ids", {})
-            identities[producer_key] = matches[0]["node_id"]
-            if consumer in {"tracedecay_node", "tracedecay_rename_preview"}:
-                fixture["node_id"] = matches[0]["node_id"]
-            return
+            return matches[0]["node_id"]
         if time.monotonic() >= ends_at:
-            raise SweepError(
-                f"code symbol-search producer did not mint {expected_name} for {consumer}"
-            )
+            raise SweepError(f"code symbol-search producer did not mint {name}")
         time.sleep(MOUNT_RETRY_DELAY_S)
 
 
@@ -1753,6 +1831,10 @@ CODE_NAVIGATION_INPUT_PRODUCERS = {
     "tracedecay_rename_preview": "tracedecay_code_declaration",
 }
 
+CLONE_SYMBOLS = ("catalog_clone_first", "catalog_clone_second")
+CLONE_READS = {"tracedecay_similar", "tracedecay_redundancy"}
+CATALOG_EVIDENCE_READS = CLONE_READS | {"tracedecay_call_chain", "tracedecay_source_lines"}
+
 # Expected hermetic typed-denial verdicts. Each entry asserts the EXACT
 # (kind, code) problem a tool must return inside the hermetic fixture because
 # its success path consumes state no hermetic producer can mint:
@@ -1767,9 +1849,8 @@ CODE_NAVIGATION_INPUT_PRODUCERS = {
 # - feedback_* reads and affected_tests consume daemon-minted request handles
 #   produced only by live LSP context projections or durable advisory cycles
 #   with findings; clients cannot reconstruct them by design.
-# - automation_run_artifact_view reads durable artifacts that
-#   only real automation runs create; the isolated profile
-#   has none, so an unknown identity must stay a typed not-found.
+# - automation_run_artifact_view probes a real offline run without artifacts.
+#   The application maps the missing handoff to an invalid-request problem.
 # - test_results reads daemon-retained managed test results that only a
 #   covered run_affected_tests execution retains; the fixture has no covered
 #   tests, and its zero-coverage journey verifies nothing is retained.
@@ -1784,8 +1865,8 @@ EXPECTED_HERMETIC_DENIALS: dict[str, tuple[str, str]] = {
     "tracedecay_feedback_get": ("not_found_or_not_authorized", "not_found_or_not_authorized"),
     "tracedecay_feedback_impact": ("not_found_or_not_authorized", "not_found_or_not_authorized"),
     "tracedecay_feedback_list": ("not_found_or_not_authorized", "not_found_or_not_authorized"),
-    "tracedecay_automation_run_artifact_view": ("failed", "not_found"),
-    "tracedecay_test_results": ("unavailable", "application.retrieval.unavailable"),
+    AUTOMATION_RUN_ARTIFACT_VIEW: ("invalid_request", "application.surface.invalid_request"),
+    "tracedecay_test_results": NO_RETAINED_TEST_RESULT,
 
 }
 
@@ -1854,6 +1935,30 @@ def validate_managed_skill_read(response: dict[str, Any], fixture: dict[str, Any
 def materialize_tool_arguments(definition: dict[str, Any], fixture: dict[str, Any]) -> dict[str, Any]:
     """Produce valid ordinary inputs from the negotiated schema; opaque values are never invented."""
     name = definition.get("name")
+    if name == "tracedecay_call_chain":
+        caller, callee = fixture["call_chain_nodes"]
+        return {"from_node_id": caller, "to_node_id": callee, "format": "json"}
+    if name == "tracedecay_source_lines":
+        return {
+            "revision": fixture["commit"], "file": fixture["file"],
+            "start_line": 1, "end_line": 2, "format": "json",
+        }
+    if name in CLONE_READS:
+        scope = {
+            "project_id": fixture["project_id"], "repository_id": fixture["repository_id"],
+            "match_classes": ["conservative_exact"], "work_limit": 100, "format": "json",
+        }
+        if name == "tracedecay_similar":
+            return {
+                **scope, "result_limit": 4,
+                "target": {"kind": "symbol_occurrence", "symbol_occurrence_id": fixture["clone_nodes"][0]},
+            }
+        return {
+            **scope, "scope": {"kind": "repository"}, "include_generated_paths": False,
+            "family_limit": 4, "member_limit": 4,
+        }
+    if name == "tracedecay_test_results":
+        return {"format": "json"}
     if name == "tracedecay_skill_view":
         return {"id": fixture["managed_skill"]["metadata"]["id"], "include_support_files": True, "format": "json"}
     if name in {
@@ -1909,8 +2014,14 @@ def materialize_tool_arguments(definition: dict[str, Any], fixture: dict[str, An
             "mode": "all_or_nothing",
             "format": "json",
         }
-    if name == "tracedecay_automation_run_view":
-        return {"run_id": fixture["automation_run_id"], "format": "json"}
+    if name in AUTOMATION_RUN_READS:
+        run_id = fixture.get("automation_run_id")
+        if not isinstance(run_id, str) or not run_id:
+            raise SweepError("automation read requires a settled Memory Curator run")
+        arguments = {"run_id": run_id, "format": "json"}
+        if name == AUTOMATION_RUN_ARTIFACT_VIEW:
+            arguments["kind"] = "codex_handoff"
+        return arguments
     if name == "tracedecay_lcm_expand":
         return {
             "provider": "codex",
@@ -2249,13 +2360,22 @@ def _reconcile_effect(
     return row
 
 
-def _expected_denial_row(row: dict[str, Any], name: str, response: dict[str, Any]) -> dict[str, Any]:
+def _expected_denial_row(
+    row: dict[str, Any], name: str, response: dict[str, Any], arguments: dict[str, Any],
+) -> dict[str, Any]:
     """Rewrite one row against the tool's cataloged exact hermetic denial."""
     expected = EXPECTED_HERMETIC_DENIALS.get(name)
     if expected is None:
         return row
     problem = response_problem_code(response)
     if row["verdict"] == "FAIL" and problem == expected:
+        if name == AUTOMATION_RUN_ARTIFACT_VIEW:
+            message = f"automation run artifact not found: {arguments['run_id']}/{arguments['kind']}"
+            if not any(
+                (value.get("kind"), value.get("code")) == expected and value.get("message") == message
+                for value in _objects(response)
+            ):
+                return row
         row.update(
             {
                 "verdict": "PASS",
@@ -2293,7 +2413,7 @@ def _effect_denial_row(
     except Exception as error:
         return _call_failure_row("tool", policy.name, policy.deadline_ms, error)
     row = _expected_denial_row(
-        response_row("tool", policy.name, response, elapsed_ms, policy.deadline_ms), policy.name, response,
+        response_row("tool", policy.name, response, elapsed_ms, policy.deadline_ms), policy.name, response, arguments,
     )
     if row.get("expected_denial"):
         row["rollback"] = "not_required"
@@ -2407,6 +2527,57 @@ MOUNT_RETRY_DELAY_S = 0.5
 MOUNT_RETRY_BUDGET_OVERRIDES_S = {"tracedecay_branch_diff": 180}
 
 
+def validate_catalog_read(
+    name: str, response: dict[str, Any], fixture: dict[str, Any], arguments: dict[str, Any],
+) -> None:
+    values = _objects(response)
+    if name == "tracedecay_call_chain":
+        if any(
+            value.get("node_ids") == list(fixture["call_chain_nodes"])
+            and value.get("edge_kinds") == ["calls"] for value in values
+        ):
+            return
+        raise SweepError("call chain did not return the fixture's direct call edge")
+    if name == "tracedecay_source_lines":
+        revision, path = arguments["revision"], arguments["file"]
+        content = _run_checked(
+            ["git", "show", f"{revision}:{path}"], Path(fixture["root"]), "fixture committed source"
+        ).stdout
+        expected = "".join(content.splitlines(keepends=True)[:2])
+        if expected and any(
+            value.get("revision") == revision and value.get("file") == path
+            and value.get("start_line") == 1 and value.get("end_line") == 2
+            and value.get("body") == expected for value in values
+        ):
+            return
+        raise SweepError("source lines did not return the fixture's committed excerpt")
+    first, second = fixture["clone_nodes"]
+    expected = {second} if name == "tracedecay_similar" else {first, second}
+    for value in values:
+        coverage, families = value.get("coverage"), value.get("families")
+        if not isinstance(coverage, dict) or coverage.get("status") != "complete" or not isinstance(families, list):
+            continue
+        if name == "tracedecay_similar":
+            source = value.get("source")
+            if not isinstance(source, dict) or source.get("symbol_occurrence_id") != first:
+                continue
+        for entry in families:
+            family = entry.get("family", entry) if isinstance(entry, dict) else None
+            if not isinstance(family, dict):
+                continue
+            members = family.get("members")
+            if not isinstance(members, list) or len(members) != len(expected):
+                continue
+            member_ids = {
+                member["symbol_occurrence_id"] for member in members
+                if isinstance(member, dict) and isinstance(member.get("symbol_occurrence_id"), str)
+            }
+            if (family.get("match_class") == "conservative_exact"
+                and family.get("complete") is True and member_ids == expected):
+                return
+    raise SweepError("clone read did not return the complete fixture clone family")
+
+
 def _read_tool_row(
     client: McpClient,
     definition: dict[str, Any],
@@ -2415,6 +2586,15 @@ def _read_tool_row(
     policies: dict[str, ToolPolicy] | None = None,
 ) -> dict[str, Any]:
     try:
+        if policy.name == "tracedecay_call_chain" or policy.name in CLONE_READS:
+            search_policy = (policies or {}).get("tracedecay_code_symbol_search")
+            if search_policy is None or search_policy.availability != "available":
+                raise SweepError("read has no advertised code symbol-search producer")
+            if policy.name == "tracedecay_call_chain":
+                key, names = "call_chain_nodes", ("sweep_peer", fixture["symbol"])
+            else:
+                key, names = "clone_nodes", CLONE_SYMBOLS
+            fixture[key] = tuple(mint_named_symbol(client, name, search_policy.deadline_ms) for name in names)
         if policy.name == "tracedecay_skill_view" and "managed_skill" not in fixture:
             prime_managed_skill(fixture)
         if policy.name in CODE_NAVIGATION_INPUT_PRODUCERS:
@@ -2490,7 +2670,18 @@ def _read_tool_row(
                 return _call_failure_row("tool", policy.name, policy.deadline_ms, error)
             row = response_row("tool", policy.name, response, elapsed_ms, policy.deadline_ms)
             row = _require_navigation_evidence(row, policy.name, response)
-    row = _expected_denial_row(row, policy.name, response)
+    row = _expected_denial_row(row, policy.name, response, arguments)
+    if row["verdict"] == "PASS" and policy.name == AUTOMATION_RUN_VIEW and not any(
+        isinstance(value.get("run"), dict)
+        and value["run"].get("run_id") == arguments["run_id"]
+        and value["run"].get("status") == "skipped"
+        for value in _objects(response)
+    ):
+        row.update({
+            "verdict": "FAIL",
+            "problem_code": "tool_sweep.consumer_unverified",
+            "note": "automation run view omitted the exact offline terminal",
+        })
     if row["verdict"] == "PASS" and (
         policy.name in FACT_READ_TOOLS or policy.name in LCM_READ_TOOLS
     ):
@@ -2516,6 +2707,11 @@ def _read_tool_row(
                     "note": str(error),
                 }
             )
+    if row["verdict"] == "PASS" and policy.name in CATALOG_EVIDENCE_READS:
+        try:
+            validate_catalog_read(policy.name, response, fixture, arguments)
+        except SweepError as error:
+            row.update({"verdict": "FAIL", "problem_code": "tool_sweep.consumer_unverified", "note": str(error)})
     if row["verdict"] == "PASS" and policy.name == "tracedecay_skill_view":
         try:
             validate_managed_skill_read(response, fixture)
@@ -2689,6 +2885,12 @@ def run_phase(args: argparse.Namespace) -> int:
             fixture,
             policy_index,
             args.effect if args.phase == "effect" else args.read,
+            read_automation=args.phase == "reads" and any(
+                name in policy_index
+                and policy_index[name].availability == "available"
+                and args.read in {None, name}
+                for name in AUTOMATION_RUN_READS
+            ),
         )
         if fixture["priming_errors"]:
             report["priming_errors"] = fixture["priming_errors"]
@@ -2743,7 +2945,9 @@ def run_phase(args: argparse.Namespace) -> int:
 def prepare_fixture(args: argparse.Namespace) -> int:
     """Create and configure the fixture whose next daemon runs the sweep."""
     try:
-        _root, fixture = create_fixture(args.bin, args.out)
+        root, fixture = create_fixture(args.bin, args.out)
+        if args.prepare_scout:
+            prepare_scout_configuration(args.bin, root, args.out, fixture)
         (args.out / "fixture.json").write_text(
             json.dumps(fixture, indent=2, sort_keys=True) + "\n"
         )
@@ -2758,6 +2962,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--bin", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--phase", choices=("prepare", "discovery", "reads", "effect"), required=True)
+    parser.add_argument("--prepare-scout", action="store_true")
     parser.add_argument("--read")
     parser.add_argument("--effect")
     parser.add_argument("--catalog", type=Path)
@@ -2766,6 +2971,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     args.out = args.out.resolve()
     if not args.bin.is_file() or not args.bin.stat().st_mode & 0o111:
         parser.error("--bin must name an executable release binary")
+    if args.prepare_scout and args.phase != "prepare":
+        parser.error("--prepare-scout requires --phase prepare")
     if args.phase == "effect" and (not args.effect or args.catalog is None):
         parser.error("--phase effect requires --effect and --catalog")
     if args.phase == "reads" and args.catalog is not None:
