@@ -62,7 +62,7 @@ fn native_project_path_alias_refuses_other_platform_and_malformed_hex() {
     let foreign = format!(
         "{}-other-platform-{}",
         super::NATIVE_PROJECT_PATH_ALIAS_PREFIX,
-        hex::encode([b'/', b't', b'm', b'p'])
+        hex::encode(b"/tmp")
     );
     assert!(super::decode_native_project_path_alias(&foreign).is_err());
 
