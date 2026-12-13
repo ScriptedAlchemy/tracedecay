@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 use tracedecay_code_index::graph_projection::{
     CodeGraphProjectionStore, HermeticCodeGraphProjectionStore,
@@ -18,6 +19,7 @@ use tracedecay_graph_query::{
     CodeGraphReadAdmissionFuture, CodeGraphReadFreshnessV1, CodeGraphReadFuture,
     VerifiedCodeGraphRead,
 };
+use tracedecay_lsp::analyzer as lsp;
 use tracedecay_lsp::analyzer::adapters::{DiagnosticMode, LspAdapterDefinition};
 use tracedecay_runtime_core::native_runtime::block_on;
 
@@ -230,6 +232,19 @@ fn reported(snapshot: &DiagnosticsSnapshot) -> Vec<(&str, &str)> {
         .collect()
 }
 
+fn fake_lsp_document(
+    relative_path: &str,
+    text: &str,
+) -> tracedecay_lsp::analyzer::client::LspDocument {
+    tracedecay_lsp::analyzer::client::LspDocument {
+        language: "fake".to_owned(),
+        language_id: "fake".to_owned(),
+        relative_path: relative_path.to_owned(),
+        text: text.to_owned(),
+        snapshot: None,
+    }
+}
+
 #[test]
 fn language_refresh_settles_diagnostics_from_a_plain_thread() {
     let project = tempfile::tempdir().expect("project root");
@@ -244,6 +259,147 @@ fn language_refresh_settles_diagnostics_from_a_plain_thread() {
     assert_eq!(
         reported(&snapshot),
         vec![("src/lib.fake", "fake type error")]
+    );
+}
+
+#[test]
+fn stale_dashboard_refresh_cannot_update_newer_backfill_progress() {
+    let project = tempfile::tempdir().expect("project root");
+    let authority = fake_analyzer_authority(project.path());
+    let broker = authority.inner.broker.clone();
+    block_on(async {
+        broker
+            .lock()
+            .await
+            .update_project_languages(BTreeSet::from(["fake".to_owned()]));
+    })
+    .expect("native runtime");
+
+    let stale = block_on(async {
+        broker
+            .lock()
+            .await
+            .prepare_refresh("fake", vec![fake_lsp_document("src/stale.fake", "stale")])
+            .await
+            .expect("stale preparation succeeds")
+            .expect("stale refresh is active")
+    })
+    .expect("native runtime");
+    let latest = block_on(async {
+        broker
+            .lock()
+            .await
+            .prepare_refresh("fake", vec![fake_lsp_document("src/latest.fake", "latest")])
+            .await
+            .expect("latest preparation succeeds")
+            .expect("latest refresh is active")
+    })
+    .expect("native runtime");
+
+    let latest_completed = block_on(latest.collect_diagnostics_with_timeouts(
+        lsp::client::LspRefreshTimeouts::new(
+            Duration::from_millis(150),
+            Duration::from_secs(10),
+            Duration::from_secs(10),
+            Duration::from_millis(150),
+        ),
+    ))
+    .expect("native runtime");
+    assert!(latest_completed.is_ok());
+    let latest_snapshot = block_on(async {
+        let mut broker = broker.lock().await;
+        DashboardDiagnosticsAuthorityV1::settle_refresh_completion(
+            &mut broker,
+            "fake",
+            1,
+            latest_completed,
+            |_| async { Vec::new() },
+        )
+        .await
+        .expect("latest refresh applies");
+        broker.snapshot()
+    })
+    .expect("native runtime");
+    assert!(
+        latest_snapshot
+            .backfill
+            .get("fake")
+            .is_some_and(|progress| progress.queued_files == 1
+                && progress.opened_files == 1
+                && progress.last_completed_sweep.is_some()),
+        "the newer refresh owns the completed progress: {:?}",
+        latest_snapshot.backfill.get("fake")
+    );
+    // Give the newer owner a distinctive progress receipt so a stale write is
+    // detectable even when both completions land in the same wall-clock second.
+    block_on(async {
+        broker
+            .lock()
+            .await
+            .record_backfill_progress("fake", 7, 6, 5, Some(123));
+    })
+    .expect("native runtime");
+    let newer_progress =
+        block_on(async { broker.lock().await.snapshot().backfill["fake"].clone() })
+            .expect("native runtime");
+
+    let stale_completed = block_on(stale.collect_diagnostics_with_timeouts(
+        lsp::client::LspRefreshTimeouts::new(
+            Duration::from_millis(150),
+            Duration::from_secs(10),
+            Duration::from_secs(10),
+            Duration::from_millis(150),
+        ),
+    ))
+    .expect("native runtime");
+    assert!(stale_completed.is_ok());
+    let stale_node_lookups = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let lookup_counter = Arc::clone(&stale_node_lookups);
+    block_on(async {
+        let mut broker = broker.lock().await;
+        DashboardDiagnosticsAuthorityV1::settle_refresh_completion(
+            &mut broker,
+            "fake",
+            1,
+            stale_completed,
+            move |_| {
+                let lookup_counter = Arc::clone(&lookup_counter);
+                async move {
+                    lookup_counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Vec::new()
+                }
+            },
+        )
+        .await
+    })
+    .expect("native runtime")
+    .expect("a superseded completion is not an error");
+    assert_eq!(
+        stale_node_lookups.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "a superseded refresh must not resolve nodes"
+    );
+
+    let final_snapshot =
+        block_on(async { broker.lock().await.snapshot() }).expect("native runtime");
+    assert_eq!(
+        final_snapshot.backfill.get("fake"),
+        Some(&newer_progress),
+        "the stale completion must not overwrite the newer owner's progress"
+    );
+    assert!(
+        final_snapshot
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.file == "src/latest.fake"),
+        "the newer committed diagnostics remain visible"
+    );
+    assert!(
+        !final_snapshot
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.file == "src/stale.fake"),
+        "the stale epoch must not commit its diagnostics"
     );
 }
 

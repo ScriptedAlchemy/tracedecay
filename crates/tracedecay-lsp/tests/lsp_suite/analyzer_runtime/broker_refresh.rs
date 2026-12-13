@@ -935,13 +935,21 @@ async fn broker_ignores_stale_refresh_completion() {
         .collect_diagnostics_with_timeouts(loaded_runner_fake_lsp_timeouts())
         .await;
     assert!(latest_completed.is_ok());
-    broker.finish_refresh(latest_completed).unwrap();
+    let latest_outcome = broker.finish_refresh_snapshot(latest_completed).unwrap();
+    assert!(matches!(
+        latest_outcome,
+        lsp::broker::RefreshCommitOutcome::Applied(_)
+    ));
 
     let stale_completed = stale
         .collect_diagnostics_with_timeouts(loaded_runner_fake_lsp_timeouts())
         .await;
     assert!(stale_completed.is_ok());
-    broker.finish_refresh(stale_completed).unwrap();
+    let stale_outcome = broker.finish_refresh_snapshot(stale_completed).unwrap();
+    assert!(matches!(
+        stale_outcome,
+        lsp::broker::RefreshCommitOutcome::Superseded
+    ));
 
     let snapshot = broker.snapshot();
     assert!(
@@ -1131,7 +1139,11 @@ async fn broker_ignores_refresh_completion_after_language_is_disabled() {
 
     broker.set_language_enabled(FAKE_LANGUAGE, false);
     let completed = prepared.collect_diagnostics(FAKE_LSP_TIMEOUT).await;
-    broker.finish_refresh(completed).unwrap();
+    let outcome = broker.finish_refresh_snapshot(completed).unwrap();
+    assert!(matches!(
+        outcome,
+        lsp::broker::RefreshCommitOutcome::Superseded
+    ));
 
     let snapshot = broker.snapshot();
     assert_engine_state(&snapshot, FAKE_LANGUAGE, lsp::broker::EngineState::Disabled);
@@ -2925,7 +2937,11 @@ async fn queued_closed_overlays_preserve_the_analyzer_and_sibling_diagnostics() 
             ));
             assert_eq!(refresh.diagnostics.len(), 1);
         }
-        broker.finish_refresh(completed).unwrap();
+        let outcome = broker.finish_refresh_snapshot(completed).unwrap();
+        assert!(matches!(
+            outcome,
+            lsp::broker::RefreshCommitOutcome::Applied(_)
+        ));
         let snapshot = broker.snapshot();
         assert_eq!(
             snapshot
@@ -3144,7 +3160,11 @@ while True:
         refresh.coverage.documents["src/a.fake"],
         lsp::client::DiagnosticDocumentCoverage::StalePublication
     );
-    broker.finish_refresh(completed).unwrap();
+    let outcome = broker.finish_refresh_snapshot(completed).unwrap();
+    assert!(matches!(
+        outcome,
+        lsp::broker::RefreshCommitOutcome::Applied(_)
+    ));
     assert_eq!(
         broker.snapshot().diagnostics,
         retained,
