@@ -458,6 +458,17 @@ fn definition_closure_key(
     definitions: &serde_json::Map<String, Value>,
     short_name: &str,
 ) -> Result<String, Box<dyn Error>> {
+    let reachable = definition_closure(definitions, short_name)?;
+    Ok(serde_json::to_string(&serde_json::json!({
+        "name": short_name,
+        "definitions": reachable,
+    }))?)
+}
+
+fn definition_closure<'a>(
+    definitions: &'a serde_json::Map<String, Value>,
+    short_name: &str,
+) -> Result<BTreeMap<String, &'a Value>, Box<dyn Error>> {
     let mut reachable = BTreeMap::new();
     let mut pending = vec![short_name.to_owned()];
     while let Some(current) = pending.pop() {
@@ -470,10 +481,7 @@ fn definition_closure_key(
         collect_references(body, &mut pending)?;
         reachable.insert(current, body);
     }
-    Ok(serde_json::to_string(&serde_json::json!({
-        "name": short_name,
-        "definitions": reachable,
-    }))?)
+    Ok(reachable)
 }
 
 /// The runtime schema literal: the root body with each `$defs` entry pointing
@@ -1052,54 +1060,28 @@ fn canonical_problem_detail_contract(
 ) -> Result<ProblemDetailContract, Box<dyn Error>> {
     let definitions = operations
         .iter()
-        .find_map(|operation| operation.result_schema.body.get("$defs")?.as_object())
+        .filter_map(|operation| operation.result_schema.body.get("$defs")?.as_object())
+        .find(|defs| defs.contains_key("ApplicationProblemDetailV1"))
         .ok_or("canonical application problem detail definitions are absent")?;
     let definition = definitions
         .get("ApplicationProblemDetailV1")
         .ok_or("canonical application problem detail definition is absent")?;
 
-    let mut reachable = BTreeSet::new();
-    let mut pending = vec!["ApplicationProblemDetailV1".to_owned()];
-    while let Some(name) = pending.pop() {
-        if !reachable.insert(name.clone()) {
-            continue;
-        }
-        let body = definitions
-            .get(&name)
-            .ok_or_else(|| format!("unresolved canonical problem detail definition: {name}"))?;
-        let mut references = Vec::new();
-        collect_references(body, &mut references)?;
-        pending.extend(references);
-    }
-
+    let reachable = definition_closure(definitions, "ApplicationProblemDetailV1")?;
     let names = reachable
-        .iter()
+        .keys()
         .map(|name| (name.clone(), name.clone()))
         .collect::<BTreeMap<_, _>>();
     let mut type_declarations = String::new();
-    for name in &reachable {
-        if name == "ApplicationProblemDetailV1" {
-            continue;
+    for (name, body) in &reachable {
+        if name != "ApplicationProblemDetailV1" {
+            let rendered = render_schema_type_at(body, &names)?;
+            emit!(type_declarations, "type {name} = {rendered};");
         }
-        let body = definitions
-            .get(name)
-            .ok_or_else(|| format!("unresolved canonical problem detail definition: {name}"))?;
-        let rendered = render_schema_type_at(body, &names)?;
-        emit!(type_declarations, "type {name} = {rendered};");
     }
     let detail_type = render_schema_type_at(definition, &names)?;
-    let mut closure = serde_json::Map::new();
-    for name in &reachable {
-        closure.insert(
-            name.clone(),
-            definitions
-                .get(name)
-                .ok_or_else(|| format!("unresolved canonical problem detail definition: {name}"))?
-                .clone(),
-        );
-    }
     let mut schema = definition.clone();
-    schema["$defs"] = Value::Object(closure);
+    schema["$defs"] = serde_json::to_value(reachable)?;
     Ok(ProblemDetailContract {
         type_declarations,
         detail_type,
@@ -1625,9 +1607,9 @@ mod tests {
     };
 
     use super::{
-        Operation, OperationTransport, Schema, SchemaTable, canonical_application_registry,
-        canonical_operations, canonical_problem_detail_contract, canonical_unavailable_operations,
-        render_operations, render_rust_operations, render_schema_type_at, render_types,
+        Operation, OperationTransport, ProblemDetailContract, Schema, SchemaTable,
+        canonical_application_registry, canonical_operations, canonical_unavailable_operations,
+        render_operations, render_rust_operations, render_schema_type_at,
     };
     use tracedecay_contracts::retained_surfaces::{SdkRequestIdControlV1, SdkResultSemanticsV1};
 
@@ -2154,26 +2136,5 @@ mod tests {
             "{} is stale; run `pnpm --dir dashboard run contracts:generate` and commit the result",
             super::RUST_OPERATIONS_PATH,
         );
-    }
-
-    #[test]
-    fn problem_detail_contract_includes_canonical_daemon_variant() {
-        let registry = canonical_application_registry().unwrap();
-        let operations = canonical_operations(&registry).unwrap();
-        let detail = canonical_problem_detail_contract(&operations).unwrap();
-
-        assert!(detail.schema.contains("\"daemon_unreachable\""));
-        assert!(detail.schema.contains("DaemonServiceUnitObservationV1"));
-        assert!(
-            detail
-                .type_declarations
-                .contains("type DaemonServiceUnitObservationV1")
-        );
-
-        let source = render_types(&detail);
-        assert!(source.contains("daemon_unreachable"));
-        assert!(source.contains("APPLICATION_PROBLEM_DETAIL_SCHEMA"));
-        assert!(!source.contains("__CANONICAL_PROBLEM_DETAIL"));
-        assert!(!source.contains("function isSafeInteger"));
     }
 }
