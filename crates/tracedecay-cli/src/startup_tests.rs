@@ -674,9 +674,8 @@ fn claude_and_kiro_hooks_skip_startup_maintenance() {
 
 #[test]
 fn every_supported_hook_token_has_exact_typed_routing_and_skips_startup() {
-    const CAPTURE_ONLY: [&str; 9] = [
+    const CAPTURE_ONLY: [&str; 8] = [
         "hook-claude-subagent-start",
-        "hook-cursor-pre-compact",
         "hook-cursor-after-file-edit",
         "hook-cursor-session-end",
         "hook-cursor-after-shell",
@@ -729,6 +728,10 @@ fn every_supported_hook_token_has_exact_typed_routing_and_skips_startup() {
         (
             "hook-cursor-session-start",
             HookResponseCommand::CursorSessionStart,
+        ),
+        (
+            "hook-cursor-pre-compact",
+            HookResponseCommand::CursorPreCompact,
         ),
         (
             "hook-codex-session-start",

@@ -501,6 +501,9 @@ pub(crate) enum HookResponseCommand {
     /// Cursor sessionStart hook handler (called by Cursor, not by users directly)
     #[command(name = "hook-cursor-session-start", hide = true)]
     CursorSessionStart,
+    /// Cursor preCompact hook handler for typed pressure evidence.
+    #[command(name = "hook-cursor-pre-compact", hide = true)]
+    CursorPreCompact,
     /// Codex SessionStart hook handler (called by Codex, not by users directly)
     #[command(name = "hook-codex-session-start", hide = true)]
     CodexSessionStart,

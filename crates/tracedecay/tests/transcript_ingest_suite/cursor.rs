@@ -1,9 +1,9 @@
 use std::hash::BuildHasher;
 use std::io::Write;
+#[cfg(unix)]
+use std::process::Stdio;
 
 use tempfile::TempDir;
-#[cfg(unix)]
-use tracedecay_agent_hosts::hooks::cursor_pre_compact_via_daemon;
 use tracedecay_contracts::doctor::IngestRefusalCensusReadV1;
 use tracedecay_project::test_support::host_admission::HostAdmissionTestRuntimeV1;
 use tracedecay_runtime_core::config::ProfileRoot;
@@ -18,7 +18,7 @@ use tracedecay_sessions::runtime::source::TranscriptIngestResult;
 use tracedecay_sessions::runtime::with_transcript_source_profile;
 
 #[cfg(unix)]
-use crate::common::{spawn_tracedecay_daemon, tracedecay_command_with_home};
+use crate::common::{spawn_tracedecay_daemon_logged, tracedecay_command_with_home};
 use crate::restart_atomicity::{
     ProjectSessionTestRuntime, assert_secret_absent_from_observation_sinks, fixture_project_id,
     mark_test_project, open_project_session_db,
@@ -288,7 +288,7 @@ async fn user_cursor_hook_event_without_workspace_fails_closed_on_slug_collision
 
 #[cfg(unix)]
 #[tokio::test]
-async fn cursor_pre_compact_without_native_payload_is_read_only_and_reports_no_backlog() {
+async fn cursor_pre_compact_cli_callback_routes_pressure_and_does_not_ingest_transcript() {
     let tmp = TempDir::new().unwrap();
     let home = tmp.path().join("home");
     let profile = home.join(".tracedecay");
@@ -299,12 +299,9 @@ async fn cursor_pre_compact_without_native_payload_is_read_only_and_reports_no_b
     // initialized-store gate, exactly like production installs: `init` creates
     // the project store, and only then does the daemon mount a project LCM
     // authority. Enrollment alone leaves the route reporting `unavailable`.
+    let daemon_log = tmp.path().join("cursor-pre-compact-daemon.log");
+    let mut daemon = spawn_tracedecay_daemon_logged(&home, &daemon_log, |_| {});
     crate::common::initialize_tracedecay_cli_project(&home, &project);
-    crate::common::stop_managed_daemon(&home);
-    let enrollment = HostAdmissionTestRuntimeV1::project(&profile, &project, project_id.clone())
-        .await
-        .unwrap();
-    drop(enrollment);
 
     let transcript = tmp.path().join("cursor-session.jsonl");
     std::fs::write(
@@ -317,24 +314,6 @@ async fn cursor_pre_compact_without_native_payload_is_read_only_and_reports_no_b
     )
     .unwrap();
 
-    let _daemon = spawn_tracedecay_daemon(&home);
-    let hook_runtime = tracedecay::hook_runtime(crate::common::isolated_profile_under_home(&home));
-    // Native pressure needs the registered graph scope as well as the session
-    // shard. An empty graph-file marker bypasses init and never publishes that
-    // scope; exercise the same enrollment that precedes real host callbacks.
-    let init = tracedecay_command_with_home(&home)
-        .arg("init")
-        .current_dir(&project)
-        .output()
-        .unwrap();
-    assert!(init.status.success(), "project init failed: {init:?}");
-
-    // In production a preCompact event only fires mid-session, after earlier
-    // hook traffic has already admitted the project session store. A freshly
-    // spawned debug daemon still owes that first-touch admission, which costs
-    // more than the strict hook acknowledgement budget, so replay that history
-    // first: drive best-effort pressure events on a separate warmup session
-    // until the daemon acknowledges within budget.
     let warmup_event = serde_json::json!({
         "hook_event_name": "preCompact",
         "session_id": "warmup-session",
@@ -348,28 +327,53 @@ async fn cursor_pre_compact_without_native_payload_is_read_only_and_reports_no_b
     })
     .to_string();
     let warmup_deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    loop {
-        let warmup = cursor_pre_compact_via_daemon(&hook_runtime, &warmup_event).await;
-        let retryable = match (warmup.status.as_str(), warmup.reason.as_str()) {
-            ("error", reason) => {
-                assert_eq!(reason, "timed out", "warmup hit a non-budget error");
-                true
-            }
-            // The daemon-owned LCM authority mounts asynchronously after
-            // spawn; until it does, the route truthfully reports unavailable.
-            // That is a startup state to warm through, not the pressure
-            // behavior under test.
-            ("unavailable", "lcm_daemon_authority_unavailable") => true,
-            _ => false,
-        };
-        if !retryable {
-            break;
+    let warmup_outcome = loop {
+        let mut hook = tracedecay_command_with_home(&home);
+        let mut child = hook
+            .arg("hook-cursor-pre-compact")
+            .current_dir(&project)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(child.stdin.take().unwrap(), "{warmup_event}").unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "warmup CLI hook failed: {output:?}"
+        );
+        assert_eq!(output.stdout, b"{}\n");
+        let analytics = find_hook_analytics_rows(&profile);
+        let row = latest_pre_compact_row(&analytics, "warmup-session")
+            .expect("warmup completion telemetry");
+        let reason = row["disposition"]["reason_code"].as_str().unwrap_or("");
+        if reason == "no_backlog_to_compress" {
+            break reason.to_owned();
         }
+        let retryable = matches!(
+            (
+                row["disposition"]["status"].as_str(),
+                row["disposition"]["class"].as_str(),
+                reason
+            ),
+            (Some("unavailable"), _, "lcm_daemon_authority_unavailable")
+                | (Some("degraded"), Some("timeout"), "hook_timeout")
+                | (Some("unavailable"), Some("transport"), _)
+        );
+        assert!(
+            retryable,
+            "unexpected warmup preCompact outcome: {row:?}; daemon log: {}",
+            std::fs::read_to_string(&daemon_log).unwrap_or_default()
+        );
         assert!(
             std::time::Instant::now() < warmup_deadline,
-            "daemon never acknowledged pressure within the warmup deadline: {warmup:?}"
+            "daemon never warmed through startup: {analytics:?}; daemon log: {}",
+            std::fs::read_to_string(&daemon_log).unwrap_or_default()
         );
-    }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert_eq!(warmup_outcome, "no_backlog_to_compress");
 
     let event = serde_json::json!({
         "hook_event_name": "preCompact",
@@ -382,21 +386,78 @@ async fn cursor_pre_compact_without_native_payload_is_read_only_and_reports_no_b
         "context_tokens": 124000,
         "context_window_size": 128000
     });
-    let outcome = cursor_pre_compact_via_daemon(&hook_runtime, &event.to_string()).await;
-    // Pressure-only preCompact never carries Cursor's own summary text. The
-    // daemon still runs its owned compaction route against the (empty)
-    // session store and reports no backlog instead of treating the missing
-    // host payload as unavailable.
-    assert_eq!(
-        (outcome.status.as_str(), outcome.reason.as_str()),
-        ("ok", "no_backlog_to_compress"),
+    let mut hook = tracedecay_command_with_home(&home);
+    let mut child = hook
+        .arg("hook-cursor-pre-compact")
+        .current_dir(&project)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(child.stdin.take().unwrap(), "{}", event).unwrap();
+    let output = child.wait_with_output().unwrap();
+    let daemon_diagnostics = std::fs::read_to_string(&daemon_log)
+        .unwrap_or_else(|error| format!("daemon log unavailable: {error}"));
+    assert!(
+        output.status.success(),
+        "Cursor preCompact CLI callback failed: {}; daemon log: {daemon_diagnostics}",
+        String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(outcome.summary_nodes_created, 0);
-    assert!(outcome.summary_node_ids.is_empty());
+    assert_eq!(
+        output.stdout, b"{}\n",
+        "Cursor preCompact must preserve the fail-open host acknowledgement"
+    );
+    assert!(
+        output.stderr.is_empty(),
+        "Cursor preCompact must stay quiet unless RUST_LOG is explicit: {:?}",
+        output.stderr
+    );
+    // The project shard path is storage-layout derived; search the isolated
+    // profile for the bounded length-only telemetry rows instead of assuming
+    // the shard's directory name.
+    let analytics = find_hook_analytics_rows(&profile);
+    let final_outcome = latest_pre_compact_row(&analytics, "cursor-session")
+        .expect("final preCompact completion telemetry");
+    assert_eq!(
+        final_outcome["disposition"]["reason_code"].as_str(),
+        Some("no_backlog_to_compress")
+    );
+    assert!(
+        analytics.iter().any(|row| {
+            row["event"] == "hook_invoked"
+                && row["agent"] == "cursor"
+                && row["hook_name"] == "preCompact"
+                && row["session_id"] == "cursor-session"
+                && row["payload_bytes"].as_u64().is_some_and(|bytes| bytes > 0)
+        }),
+        "preCompact invocation must retain bounded telemetry: {analytics:?}"
+    );
+    assert!(
+        analytics.iter().any(|row| {
+            row["event"] == "hook_completed"
+                && row["agent"] == "cursor"
+                && row["hook_name"] == "preCompact"
+                && row["session_id"] == "cursor-session"
+                && row["daemon_call_count"] == 1
+        }),
+        "preCompact completion must record the one typed daemon call: {analytics:?}"
+    );
+    assert!(
+        analytics.iter().any(|row| {
+            row["event"] == "hook_completed"
+                && row["agent"] == "cursor"
+                && row["hook_name"] == "preCompact"
+                && row["session_id"] == "cursor-session"
+                && row["disposition"]["status"] == "supported"
+                && row["disposition"]["reason_code"] == "no_backlog_to_compress"
+        }),
+        "the actual CLI callback must observe the daemon pressure effect: {analytics:?}"
+    );
 
     // The daemon is the sole writer authority for its session store. Stop it
     // before mounting the persisted database for post-run assertions.
-    drop(_daemon);
+    daemon.kill_and_wait().unwrap();
     let runtime = HostAdmissionTestRuntimeV1::project(&profile, &project, project_id)
         .await
         .unwrap();
@@ -410,6 +471,53 @@ async fn cursor_pre_compact_without_native_payload_is_read_only_and_reports_no_b
         0,
         "pressure-only compaction must not ingest the transcript"
     );
+    let lcm_status = runtime
+        .lcm_status_for_test("cursor", Some("cursor-session"))
+        .await
+        .unwrap();
+    assert_eq!(lcm_status.raw_message_count, 0);
+    assert_eq!(lcm_status.summary_node_count, 0);
+}
+
+#[cfg(unix)]
+fn find_hook_analytics_rows(profile: &std::path::Path) -> Vec<serde_json::Value> {
+    let mut rows = Vec::new();
+    let mut stack = vec![profile.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path
+                .file_name()
+                .is_some_and(|name| name == "hook_analytics.jsonl")
+            {
+                let contents = std::fs::read_to_string(&path).unwrap_or_default();
+                rows.extend(
+                    contents
+                        .lines()
+                        .filter_map(|line| serde_json::from_str(line).ok()),
+                );
+            }
+        }
+    }
+    rows
+}
+
+#[cfg(unix)]
+fn latest_pre_compact_row<'a>(
+    rows: &'a [serde_json::Value],
+    session_id: &str,
+) -> Option<&'a serde_json::Value> {
+    rows.iter().rev().find(|row| {
+        row["event"] == "hook_completed"
+            && row["agent"] == "cursor"
+            && row["hook_name"] == "preCompact"
+            && row["session_id"] == session_id
+    })
 }
 
 #[tokio::test]

@@ -25,11 +25,6 @@ const NATIVE_CAPTURE_COMMANDS: &[(&str, NativeHookCaptureSourceV1, Option<&str>)
         Some("SubagentStart"),
     ),
     (
-        "hook-cursor-pre-compact",
-        NativeHookCaptureSourceV1::Host(NativeHostIdentityV1::CursorDesktop),
-        Some("preCompact"),
-    ),
-    (
         "hook-cursor-after-file-edit",
         NativeHookCaptureSourceV1::Host(NativeHostIdentityV1::CursorDesktop),
         Some("afterFileEdit"),
@@ -430,6 +425,7 @@ mod tests {
             "hook-kiro-prompt-submit",
             "hook-cursor-post-tool-use",
             "hook-cursor-session-start",
+            "hook-cursor-pre-compact",
             "hook-codex-session-start",
             "hook-codex-user-prompt-submit",
             "hook-codex-post-tool-use",
@@ -449,7 +445,6 @@ mod tests {
         }
         for capture in [
             "hook-claude-subagent-start",
-            "hook-cursor-pre-compact",
             "hook-cursor-after-file-edit",
             "hook-cursor-session-end",
             "hook-cursor-after-shell",

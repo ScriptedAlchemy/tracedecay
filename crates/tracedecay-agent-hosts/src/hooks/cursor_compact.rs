@@ -5,12 +5,18 @@
 //! which reports native summary content as unavailable without ingesting the
 //! transcript. It never substitutes `cursor-agent` output.
 
+use std::path::Path;
 use std::time::Duration;
 
+use serde_json::Value;
 use tracedecay_contracts::retrieval::HookRuntimeSurfaceRequestV1;
+use tracedecay_domain::{HostIntegrationIdV1, NativeHostIdentityV1};
 use tracedecay_lcm::LcmRelationProjectionStatus;
+use tracedecay_sessions::admission::{HostAdmissionStatus, HostAdmissionTelemetryDisposition};
 
 use crate::ports::hook_runtime::HookRuntimeV1;
+
+use super::{read_hook_event, record_hook_invoked_parsed};
 
 /// A hook only waits for the daemon's typed pressure acknowledgement; the
 /// daemon owns any eventual transcript capture and compaction work. The budget
@@ -50,11 +56,65 @@ impl CursorPreCompactOutcome {
     }
 }
 
-pub async fn cursor_pre_compact_via_daemon(
-    runtime: &HookRuntimeV1,
-    event_json: &str,
-) -> CursorPreCompactOutcome {
-    cursor_pre_compact_via_daemon_with_telemetry(runtime, event_json, None).await
+/// Shipped CLI entry point for Cursor `preCompact`.
+///
+/// The host owns the process boundary and expects the fail-open `{}` acknowledgement.
+/// Pressure dispatch remains bounded and telemetry-bearing; a missing root or daemon
+/// failure must not turn the host hook into a user-visible failure.
+#[tracing::instrument(name = "hosts.hooks.cursor.pre_compact", level = "trace", skip_all)]
+pub async fn hook_cursor_pre_compact(runtime: &HookRuntimeV1) -> i32 {
+    let event = read_hook_event!(runtime, NativeHostIdentityV1::CursorDesktop, "preCompact");
+    let parsed = serde_json::from_str::<Value>(&event).unwrap_or(Value::Null);
+    let root = super::cursor::cursor_project_root_from_parsed_event(&runtime.profile, &parsed);
+    let telemetry = record_hook_invoked_parsed(
+        runtime,
+        root.as_deref(),
+        HostIntegrationIdV1::Cursor,
+        "preCompact",
+        &event,
+        &parsed,
+    );
+    let outcome =
+        cursor_pre_compact_via_daemon(runtime, root.as_deref(), &event, Some(&telemetry)).await;
+    note_outcome_telemetry(&telemetry, &outcome);
+    if !super::write_hook_output(
+        &runtime.profile,
+        root.as_deref(),
+        NativeHostIdentityV1::CursorDesktop,
+        &event,
+        "{}",
+    )
+    .await
+    {
+        return 1;
+    }
+    0
+}
+
+fn note_outcome_telemetry(
+    telemetry: &super::analytics::HookTimingSpan,
+    outcome: &CursorPreCompactOutcome,
+) {
+    let disposition = match (outcome.status.as_str(), outcome.reason.as_str()) {
+        ("ok", reason) => HostAdmissionTelemetryDisposition::from_parts(
+            HostAdmissionStatus::Supported,
+            Some(false),
+            Some(reason.to_owned()),
+        ),
+        ("skipped", reason) => HostAdmissionTelemetryDisposition::from_parts(
+            HostAdmissionStatus::NotApplicable,
+            Some(false),
+            Some(reason.to_owned()),
+        ),
+        ("unavailable", reason) => HostAdmissionTelemetryDisposition::from_parts(
+            HostAdmissionStatus::Unavailable,
+            Some(true),
+            Some(reason.to_owned()),
+        ),
+        ("error", "timed out") => HostAdmissionTelemetryDisposition::timeout("hook_timeout"),
+        _ => return,
+    };
+    telemetry.note_disposition(disposition);
 }
 
 #[tracing::instrument(
@@ -62,8 +122,9 @@ pub async fn cursor_pre_compact_via_daemon(
     level = "trace",
     skip_all
 )]
-pub(super) async fn cursor_pre_compact_via_daemon_with_telemetry(
+async fn cursor_pre_compact_via_daemon(
     runtime: &HookRuntimeV1,
+    root: Option<&Path>,
     event_json: &str,
     telemetry: Option<&super::analytics::HookTimingSpan>,
 ) -> CursorPreCompactOutcome {
@@ -72,7 +133,7 @@ pub(super) async fn cursor_pre_compact_via_daemon_with_telemetry(
     }
     if let Ok(outcome) = tokio::time::timeout(
         CURSOR_PRE_COMPACT_BUDGET,
-        cursor_pre_compact_via_daemon_inner(runtime, event_json, telemetry),
+        cursor_pre_compact_via_daemon_inner(runtime, root, event_json, telemetry),
     )
     .await
     {
@@ -90,21 +151,16 @@ pub(super) async fn cursor_pre_compact_via_daemon_with_telemetry(
 
 async fn cursor_pre_compact_via_daemon_inner(
     runtime: &HookRuntimeV1,
+    root: Option<&Path>,
     event_json: &str,
     telemetry: Option<&super::analytics::HookTimingSpan>,
 ) -> CursorPreCompactOutcome {
-    let root = serde_json::from_str::<serde_json::Value>(event_json)
-        .ok()
-        .as_ref()
-        .and_then(|parsed| {
-            super::cursor::cursor_project_root_from_parsed_event(&runtime.profile, parsed)
-        });
     let Some(root) = root else {
         return CursorPreCompactOutcome::skipped("no project root");
     };
     let result = match super::daemon_hook_action(
         runtime,
-        Some(&root),
+        Some(root),
         HookRuntimeSurfaceRequestV1::CursorCompact {
             event_json: event_json.to_owned(),
         },
@@ -157,7 +213,11 @@ mod tests {
         let runtime = crate::ports::hook_runtime::crate_test_runtime(ProfileRoot::under_home(
             profile_home.path(),
         ));
-        let outcome = cursor_pre_compact_via_daemon(&runtime, &event_json).await;
+        let parsed = serde_json::from_str(&event_json).unwrap();
+        let root =
+            super::super::cursor::cursor_project_root_from_parsed_event(&runtime.profile, &parsed);
+        let outcome =
+            cursor_pre_compact_via_daemon(&runtime, root.as_deref(), &event_json, None).await;
 
         assert!(
             started.elapsed() < Duration::from_millis(100),
