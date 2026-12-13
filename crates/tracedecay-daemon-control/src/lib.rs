@@ -80,9 +80,10 @@ impl RemoteBrainTlsConfig {
 mod service;
 
 pub use service::{
-    DaemonProcessProofV1, DaemonServiceMemoryLimitsV1, DaemonServiceSpec, DaemonServiceState,
-    DaemonServiceStatus, MaintenanceWindowOutcome, QuiescedDaemonLifecycle, daemon_reachable,
-    daemon_reset_required_stores, daemon_socket_connectable, default_socket_path, install_service,
+    DaemonProcessProofV1, DaemonServiceMemoryLimitsV1, DaemonServiceRefreshResult,
+    DaemonServiceSpec, DaemonServiceState, DaemonServiceStatus, MaintenanceWindowOutcome,
+    QuiescedDaemonLifecycle, daemon_reachable, daemon_reset_required_stores,
+    daemon_socket_connectable, default_socket_path, install_service,
     installed_service_process_proof, installed_service_socket_path, installed_service_state,
     prepare_scoop_package_service, refresh_installed_service_under_lease_with_state,
     restore_scoop_package_service, service_spec, service_spec_with_remote_tls, service_status,
