@@ -7,7 +7,7 @@
 //! host artifacts, so a separate `tracedecay reinstall` is not needed after an
 //! upgrade. Pass `--no-reinstall` to skip that agent-integration refresh.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use tracedecay_runtime_core::config::ProfileRoot;
 
 use crate::agent_cmd::{
@@ -19,12 +19,11 @@ use tracedecay_daemon_control as daemon_control;
 use tracedecay_domain::errors::StoreResetRequiredV1;
 
 /// Rewrites the installed daemon service while preserving its captured
-/// lifecycle state, returning the service path and socket or `None` when no
-/// service is installed.
+/// lifecycle state. `None` means no service is installed.
 fn refresh_daemon_service(
     profile: &ProfileRoot,
     previous_state: daemon_control::DaemonServiceState,
-) -> tracedecay_domain::errors::Result<Option<(PathBuf, PathBuf)>> {
+) -> tracedecay_domain::errors::Result<Option<daemon_control::DaemonServiceRefreshResult>> {
     if !cfg!(any(target_os = "linux", target_os = "macos", windows)) {
         return Ok(None);
     }
@@ -35,23 +34,10 @@ fn refresh_daemon_service(
             }
         })?;
     let spec = daemon_control::service_spec(profile, tracedecay_bin, None)?;
-    refresh_daemon_service_with_spec(profile, previous_state, &spec)
-}
-
-fn refresh_daemon_service_with_spec(
-    profile: &ProfileRoot,
-    previous_state: daemon_control::DaemonServiceState,
-    spec: &daemon_control::DaemonServiceSpec,
-) -> tracedecay_domain::errors::Result<Option<(PathBuf, PathBuf)>> {
-    let socket_path = daemon_control::installed_service_socket_path(profile)?
-        .unwrap_or_else(|| spec.socket_path.clone());
-    Ok(
-        daemon_control::refresh_installed_service_under_lease_with_state(
-            spec,
-            previous_state,
-            crate::product_runtime::PRODUCT_BUILD_VERSION,
-        )?
-        .map(|service_path| (service_path, socket_path)),
+    daemon_control::refresh_installed_service_under_lease_with_state(
+        &spec,
+        previous_state,
+        crate::product_runtime::PRODUCT_BUILD_VERSION,
     )
 }
 
@@ -71,12 +57,12 @@ fn refresh_daemon_service_after_update(
     previous_state: daemon_control::DaemonServiceState,
 ) -> tracedecay_domain::errors::Result<()> {
     match refresh_daemon_service(profile, previous_state)? {
-        Some((service_path, socket_path)) => {
+        Some(refreshed) => {
             eprintln!(
                 "\x1b[32m✔\x1b[0m Daemon service refreshed at {}",
-                service_path.display()
+                refreshed.service_path.display()
             );
-            print_daemon_transport_location(&socket_path);
+            print_daemon_transport_location(&refreshed.endpoint_path);
         }
         None if daemon_control::daemon_reachable(
             profile,
@@ -148,7 +134,7 @@ pub(crate) fn restart_daemon_service(
         })
     });
     let restore_result = guard.finish_with_state(desired_state);
-    let (service_path, socket_path) = join_outcome_and_restore(
+    let refreshed = join_outcome_and_restore(
         RestoreWording::DaemonState,
         "daemon restart",
         operation_result,
@@ -156,9 +142,9 @@ pub(crate) fn restart_daemon_service(
     )?;
     eprintln!(
         "\x1b[32m✔\x1b[0m Daemon service restarted at {}",
-        service_path.display()
+        refreshed.service_path.display()
     );
-    print_daemon_transport_location(&socket_path);
+    print_daemon_transport_location(&refreshed.endpoint_path);
     Ok(())
 }
 

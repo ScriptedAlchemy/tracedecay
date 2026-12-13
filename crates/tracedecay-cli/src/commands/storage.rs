@@ -362,6 +362,20 @@ pub(crate) fn take_profile_offline(
     profile_root: &Path,
     operation: &'static str,
 ) -> tracedecay_domain::errors::Result<ProfileOfflineAuthority> {
+    take_profile_offline_with_timeout(
+        profile,
+        profile_root,
+        operation,
+        PROFILE_OFFLINE_LEASE_TIMEOUT,
+    )
+}
+
+fn take_profile_offline_with_timeout(
+    profile: &ProfileRoot,
+    profile_root: &Path,
+    operation: &'static str,
+    lease_timeout: Duration,
+) -> tracedecay_domain::errors::Result<ProfileOfflineAuthority> {
     use tracedecay_runtime_core::lifecycle_lease::ExclusiveLeaseAttempt;
 
     match tracedecay_runtime_core::lifecycle_lease::try_acquire_exclusive_for_profile(
@@ -375,13 +389,13 @@ pub(crate) fn take_profile_offline(
                 .map_or_else(String::new, |owner| format!(" (held by {owner})"));
             eprintln!(
                 "The profile lifecycle lease is busy{holder}; stopping the managed TraceDecay \
-                 daemon service to take the profile offline. The previous service state is \
-                 restored when {operation} finishes."
+                 daemon service to take the profile offline. Restoration of the previous service state is \
+                 attempted when {operation} finishes."
             );
             match tracedecay_daemon_control::QuiescedDaemonLifecycle::acquire_with_timeout(
                 profile,
                 operation,
-                PROFILE_OFFLINE_LEASE_TIMEOUT,
+                lease_timeout,
                 crate::product_runtime::PRODUCT_BUILD_VERSION,
             ) {
                 Ok(guard) => {
@@ -391,10 +405,9 @@ pub(crate) fn take_profile_offline(
                 Err(error) => Err(tracedecay_domain::errors::TraceDecayError::Config {
                     message: format!(
                         "{operation} could not take the profile offline within its \
-                         {}s lease bound: {error}. The previous daemon service state was \
-                         restored. If an unmanaged daemon or another maintenance command \
+                         {}s lease bound: {error}. If an unmanaged daemon or another maintenance command \
                          holds the profile, stop it and re-run.",
-                        PROFILE_OFFLINE_LEASE_TIMEOUT.as_secs()
+                        lease_timeout.as_secs()
                     ),
                 }),
             }
@@ -1182,6 +1195,80 @@ mod wipe_safety_tests {
             join_outcome_and_restore(RestoreWording::DaemonState, "op", Ok(7), Ok(())).unwrap(),
             7
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn offline_acquisition_failure_reports_combined_restore_failure_without_false_claim() {
+        use tracedecay_runtime_core::config::HostProgramSearchPathGuard;
+        use tracedecay_runtime_core::lifecycle_lease::acquire_shared_for_profile;
+        use tracedecay_runtime_core::test_executable::write_executable_script;
+
+        let root = tempfile::TempDir::new().expect("temporary fixture root");
+        let home = root.path().join("home");
+        let config_home = root.path().join("config");
+        let fake_bin = root.path().join("bin");
+        std::fs::create_dir_all(&fake_bin).expect("fake binary directory");
+        let profile = tracedecay_runtime_core::config::ProfileRoot::under_home(&home)
+            .with_xdg_config_home(&config_home);
+        std::fs::create_dir_all(profile.data_dir()).expect("profile directory");
+
+        let service_path = config_home.join("systemd/user/tracedecay.service");
+        std::fs::create_dir_all(service_path.parent().expect("unit parent"))
+            .expect("systemd unit directory");
+        let custom_socket = root.path().join("custom-offline.sock");
+        std::fs::write(
+            &service_path,
+            format!(
+                "[Service]\nExecStart=/old/tracedecay daemon run --socket {}\n",
+                custom_socket.display()
+            ),
+        )
+        .expect("installed unit");
+
+        let systemctl = fake_bin.join("systemctl");
+        let config_home = config_home.display();
+        let script = format!(
+            "#!/bin/sh\n\
+             [ \"$2\" = show ] && {{ unit=\"{config_home}/systemd/user/$5\"; [ -e \"$unit\" ] && printf '%s\\n' \"$unit\"; exit 0; }}\n\
+             [ \"$2\" = is-enabled ] && echo enabled\n\
+             [ \"$2\" = is-active ] && echo active\n\
+             if [ \"$2\" = start ]; then echo simulated restore failure >&2; exit 7; fi\n\
+             exit 0\n"
+        );
+        write_executable_script(&systemctl, script).expect("fake systemctl");
+        let _path_guard = HostProgramSearchPathGuard::set(&fake_bin);
+
+        let holder = acquire_shared_for_profile(profile.data_dir(), "test daemon")
+            .expect("shared daemon lease");
+        let marker = profile.data_dir().join("keep.txt");
+        std::fs::write(&marker, b"keep").expect("write refusal marker");
+        let error =
+            take_profile_offline_with_timeout(&profile, profile.data_dir(), "wipe", Duration::ZERO)
+                .err()
+                .expect("a held lease and failed restore must fail closed");
+        drop(holder);
+
+        let message = error.to_string();
+        assert!(
+            message.contains("wipe could not take the profile offline within its 0s lease bound"),
+            "{message}"
+        );
+        assert!(
+            message.contains("cannot start wipe")
+                && message.contains("another lifecycle operation is already active"),
+            "{message}"
+        );
+        assert!(
+            message.contains("daemon state restoration also failed")
+                && message.contains("simulated restore failure"),
+            "{message}"
+        );
+        assert!(
+            !message.contains("The previous daemon service state was restored"),
+            "a failed combined acquisition must not claim restoration: {message}"
+        );
+        assert!(marker.exists(), "failed admission must precede deletion");
     }
 
     #[cfg(unix)]

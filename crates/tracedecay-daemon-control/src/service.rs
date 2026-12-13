@@ -122,6 +122,15 @@ pub struct DaemonServiceSpec {
     pub memory: DaemonServiceMemoryLimitsV1,
 }
 
+/// The unit and endpoint the refreshed service actually uses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DaemonServiceRefreshResult {
+    /// Exact unit file rewritten by the refresh.
+    pub service_path: PathBuf,
+    /// Endpoint parsed from the installed unit or retained from the spec.
+    pub endpoint_path: PathBuf,
+}
+
 /// Memory bounds of the managed service, sized from physical RAM.
 ///
 /// `max_bytes` is half of RAM up to [`DAEMON_MEMORY_MAX_CEILING_BYTES`]:
@@ -1129,7 +1138,7 @@ pub fn refresh_installed_service_under_lease_with_state(
     spec: &DaemonServiceSpec,
     previous_state: DaemonServiceState,
     expected_version: &str,
-) -> Result<Option<PathBuf>> {
+) -> Result<Option<DaemonServiceRefreshResult>> {
     refresh_installed_service_with_state_and_runner(
         &ServiceRunner::current_for_installed_unit(&spec.profile)?,
         spec,
@@ -1143,7 +1152,7 @@ fn refresh_installed_service_with_state_and_runner(
     spec: &DaemonServiceSpec,
     previous_state: DaemonServiceState,
     expected_version: &str,
-) -> Result<Option<PathBuf>> {
+) -> Result<Option<DaemonServiceRefreshResult>> {
     if !cfg!(any(target_os = "linux", target_os = "macos", windows)) {
         return Ok(None);
     }
@@ -1166,7 +1175,12 @@ fn refresh_installed_service_with_state_and_runner(
     if let Some(socket_path) = socket_path_from_unit_text(&unit) {
         refreshed_spec.socket_path = socket_path;
     }
-    refresh_service_with_runner(runner, &refreshed_spec, previous_state, expected_version).map(Some)
+    let service_path =
+        refresh_service_with_runner(runner, &refreshed_spec, previous_state, expected_version)?;
+    Ok(Some(DaemonServiceRefreshResult {
+        service_path,
+        endpoint_path: refreshed_spec.socket_path,
+    }))
 }
 
 /// Stops the managed daemon before an exclusive lifecycle lease is acquired.

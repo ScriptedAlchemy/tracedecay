@@ -316,7 +316,7 @@ fn launchd_stop_refuses_a_foreign_loaded_plist_before_mutating_it() {
 fn refresh_in_quiesced_window(
     runner: ServiceRunner,
     spec: &DaemonServiceSpec,
-) -> tracedecay_domain::errors::Result<Option<PathBuf>> {
+) -> tracedecay_domain::errors::Result<Option<super::DaemonServiceRefreshResult>> {
     let mut guard = QuiescedDaemonLifecycle::acquire_with_runner_and_timeout(
         &spec.profile,
         "daemon service refresh",
@@ -2526,7 +2526,13 @@ fn refresh_installed_service_preserves_existing_socket_path() {
     )
     .expect("restore service state");
 
-    assert_eq!(outcome, Some(service_path.clone()));
+    assert_eq!(
+        outcome,
+        Some(super::DaemonServiceRefreshResult {
+            service_path: service_path.clone(),
+            endpoint_path: custom_socket.clone(),
+        })
+    );
     let unit = std::fs::read_to_string(service_path).expect("service unit");
     assert!(unit.contains(&format!(
         "ExecStart=/opt/tracedecay/bin/tracedecay daemon run --socket {}",
