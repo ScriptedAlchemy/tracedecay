@@ -2,16 +2,14 @@ import * as T from 'three';
 import { squadHash } from '../layout.ts';
 import { atlas } from './atlas.ts';
 import { buildHome } from './architecture.ts';
-import { workshop } from './history.ts';
+import { estateSlots, folderLandmark } from './estateLayout.ts';
 import { brush } from './paint.ts';
-import { fileStreet, flag, treeAt } from './fileStreet.ts';
+import { fileStreet, flag, folderBuilding, treeAt } from './fileStreet.ts';
 import { ball, batch, box, disc, dispose, group, v } from './models.ts';
 import { weather } from './overgrowth.ts';
 import { region } from './region.ts';
 import type { Plot } from './Repository.tsx';
 
-// Keep the camera orthographic and the four signs on a predictable grid, even
-// on a narrow split pane. Each cluster represents siblings in one directory.
 export function estate(canvas: HTMLCanvasElement, seed: number) {
   const renderer = new T.WebGLRenderer({
     canvas,
@@ -31,6 +29,8 @@ export function estate(canvas: HTMLCanvasElement, seed: number) {
   let plots: readonly Plot[] = [];
   let overview = false;
   let prior: T.Group | undefined;
+  let districts: ReadonlyMap<string, number> = new Map();
+  let street: ReadonlyMap<string, number> = new Map();
   const anchors = new Map<string, { x: number; y: number; size: number }>();
   let frame = 0;
   let focus: string | null = null;
@@ -76,31 +76,37 @@ export function estate(canvas: HTMLCanvasElement, seed: number) {
     if (prior) dispose(prior);
     const town = group(scene);
     prior = town;
+    const signs = canvas.parentElement?.querySelectorAll<HTMLButtonElement>('button[data-plot]');
+    function placeSign(index: number, x: number, z: number) {
+      const sign = signs?.[index];
+      if (!sign) return;
+      sign.style.setProperty('--plot-x', (0.5 + x / width) * 100 + '%');
+      sign.style.setProperty('--plot-y', (0.5 + (z * Math.sin(pitch)) / height) * 100 + '%');
+      sign.dataset.positioned = 'true';
+    }
     if (overview) {
-      const chart = atlas(plots.length, seed, v(), width, height / Math.sin(pitch));
+      const capacity = Math.max(6, plots.length);
+      districts = estateSlots(plots.map((plot) => plot.key), capacity, districts);
+      const chart = atlas(capacity, seed, v(), width, height / Math.sin(pitch));
       town.add(chart.surface);
       const buildings = group(town);
-      const signs = canvas.parentElement!.querySelectorAll('button');
       for (const [index, plot] of plots.entries()) {
-        const position = chart.positions[index]!;
+        const position = chart.positions[districts.get(plot.key)!]!;
         const marker = group(buildings, position.x, 0, position.z);
+        marker.name = plot.key;
         const entry = plot.entry!;
         const stamp = squadHash(plot.key) ^ seed;
-        const size = 0.82 + Math.min(0.62, Math.log2(entry.files + 1) / 22);
-        marker.scale.setScalar(chart.scale * size);
-        marker.rotation.y = position.x < 0 ? 0.38 : -0.38;
+        const landmark = folderLandmark(entry);
+        const size = chart.scale * landmark.scale;
+        marker.scale.setScalar(size);
         anchors.set(plot.key, {
           x: position.x,
-          y: 1.14 * marker.scale.x - position.z * Math.sin(pitch),
-          size: marker.scale.x,
+          y: 1.14 * size - position.z * Math.sin(pitch),
+          size,
         });
-        const style = workshop(entry.path + '/item' + entry.extension, stamp);
-        buildHome(marker, style, stamp, entry.files >= 1000 ? 3 : entry.files >= 100 ? 2 : 1, false);
-        if (entry.changed) flag(marker);
-        const sign = signs[index];
-        if (!sign) continue;
-        sign.style.setProperty('--plot-x', (0.5 + position.x / width) * 100 + '%');
-        sign.style.setProperty('--plot-y', (0.5 + (position.z * Math.sin(pitch)) / height) * 100 + '%');
+        folderBuilding(marker, landmark, stamp);
+        if (entry.changed) flag(marker, entry.changed);
+        placeSign(index, position.x, position.z);
       }
       batch(buildings);
       settle(false);
@@ -113,9 +119,12 @@ export function estate(canvas: HTMLCanvasElement, seed: number) {
         seed,
         width,
         height / Math.sin(pitch),
+        street,
       );
-      for (const { entry, x, z, size } of sites) {
+      street = new Map(sites.map(({ entry, slot }) => [entry.path, slot]));
+      for (const [index, { entry, x, z, size }] of sites.entries()) {
         anchors.set(entry.path, { x, y: 1.19 * size - z * Math.sin(pitch), size });
+        placeSign(index, x, z);
       }
       batch(town);
       settle(false);

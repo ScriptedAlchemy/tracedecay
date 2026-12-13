@@ -119,6 +119,7 @@ export function Repository({
   const overview = hasAtlas && !streets;
   const offset = query.offset + first;
   const trail = useRef<{ query: MapQuery; first: number; streets: boolean }[]>([]);
+  const pendingFocus = useRef<{ kind: 'first' } | { kind: 'path'; path: string } | null>(null);
   function travel(directory: string, branches = false, at = 0, search = '', filesOnly = false) {
     if (directory !== query.directory || branches !== query.branches || search !== (query.search ?? ''))
       trail.current = [];
@@ -180,6 +181,28 @@ export function Repository({
     graphics.current?.focus(latest.current.focus);
   }, [spot?.key]);
   useEffect(() => {
+    if (value && selected && !spot) choose(null);
+  }, [value, selected, spot]);
+  useEffect(() => {
+    const intent = pendingFocus.current;
+    if (!intent || !value) return;
+    pendingFocus.current = null;
+    const active = document.activeElement;
+    if (active && active !== document.body && !map.current?.contains(active)) return;
+    const at = intent.kind === 'first' ? 0 : Math.max(0, plots.findIndex((plot) => plot.key === intent.path));
+    map.current?.querySelector<HTMLElement>('button[data-plot="' + at + '"]')?.focus({ preventScroll: true });
+  }, [value, plots]);
+  useEffect(() => {
+    const lost = () => {
+      graphics.current?.close();
+      graphics.current = null;
+      flat(true);
+    };
+    const surface = canvas.current;
+    surface?.addEventListener('webglcontextlost', lost);
+    return () => surface?.removeEventListener('webglcontextlost', lost);
+  }, []);
+  useEffect(() => {
     let closed = false;
     void import('./estate.ts')
       .then(({ estate }) => {
@@ -203,6 +226,8 @@ export function Repository({
       return;
     }
     trail.current.push({ query, first, streets });
+    pendingFocus.current = { kind: 'first' };
+    setDraft('');
     choose(null);
     list(false);
     start(0);
@@ -213,14 +238,24 @@ export function Repository({
       travel(query.directory);
       return;
     }
+    pendingFocus.current = { kind: 'path', path: query.directory };
     const last = trail.current.pop();
     if (!last) travel(query.directory.split('/').slice(0, -1).join('/'));
     else {
+      setDraft(last.query.search ?? '');
       choose(null);
       list(last.streets);
       start(last.first);
       go(last.query);
     }
+  }
+  function climb(ancestor: string) {
+    const priorPath = query.directory
+      .split('/')
+      .slice(0, ancestor.split('/').length + 1)
+      .join('/');
+    pendingFocus.current = { kind: 'path', path: priorPath };
+    travel(ancestor);
   }
   function zoomIn(index: number) {
     if (spot) {
@@ -364,6 +399,25 @@ export function Repository({
                     .join(' · ')}
         </span>
       </header>
+      {query.directory.includes('/') && !query.branches && !query.search && !query.filesOnly && (
+        <nav aria-label="Path" className="td-estate-path">
+          <ol>
+            {query.directory
+              .split('/')
+              .slice(0, -1)
+              .map((name, i, parts) => {
+                const path = parts.slice(0, i + 1).join('/');
+                return (
+                  <li key={path}>
+                    <button type="button" aria-label={'Open ' + path} title={path} onClick={() => climb(path)}>
+                      {name}
+                    </button>
+                  </li>
+                );
+              })}
+          </ol>
+        </nav>
+      )}
       <div className="td-estate-zoom">
         <span>
           {spot
@@ -395,7 +449,7 @@ export function Repository({
         data-close={!!spot && !fallback}
         onKeyDown={(event) => {
           if (event.ctrlKey || event.metaKey || event.altKey) return;
-          if (event.key === 'Escape' || event.key === '-') {
+          if (event.key === 'Escape' || event.key === 'Backspace' || event.key === '-') {
             if (zoomOut()) event.preventDefault();
           } else if (event.key === '+' || event.key === '=') {
             const index = Number((event.target as HTMLElement).closest('button')?.dataset.plot);
@@ -535,7 +589,13 @@ export function Repository({
                   </button>
                 )}
               {(query.search || query.filesOnly) && spot.entry && (
-                <button type="button" onClick={() => travel(spot.key.split('/').slice(0, -1).join('/'))}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    pendingFocus.current = { kind: 'path', path: spot.key };
+                    travel(spot.key.split('/').slice(0, -1).join('/'));
+                  }}
+                >
                   Open folder
                 </button>
               )}

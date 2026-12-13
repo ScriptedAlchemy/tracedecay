@@ -15,13 +15,16 @@ export interface Resident {
   readonly lot?: number;
 }
 
-interface Address {
+interface Slot {
+  readonly lot: number;
+  readonly place: number;
+}
+interface Address extends Slot {
   readonly district: string | null;
   readonly checkoutId: string | null;
   readonly area: string | null;
   readonly branch: string | null;
-  readonly lot: number;
-  readonly place: number;
+  readonly reserved?: ReadonlyMap<string | null, Slot>;
 }
 export type Districts = ReadonlyMap<string, Address>;
 
@@ -45,14 +48,18 @@ export function assignDistricts(
   const pending = actors.filter((a) => !placed(a));
   if (!pending.length) return previous;
   const parents = new Set(actors.filter((a) => a.link === 'linked').map((a) => a.parentId));
-  const free = new Map<string | null, { lot: number; place: number }>();
+  const free = new Map<string | null, Slot>();
   const occupied = new Set<number>();
   let nextLot = 0;
-  for (const { district, lot, place } of previous.values()) {
+  function reserve(district: string | null, { lot, place }: Slot) {
     occupied.add(lot);
     const old = free.get(district);
     if (!old || old.lot < lot || (old.lot === lot && old.place <= place))
       free.set(district, { lot, place: place + 1 });
+  }
+  for (const address of previous.values()) {
+    reserve(address.district, address);
+    for (const [district, slot] of address.reserved ?? []) reserve(district, slot);
   }
 
   function vacantLot() {
@@ -80,10 +87,19 @@ export function assignDistricts(
           : checkoutId
             ? JSON.stringify([checkoutId, branch, family])
             : family;
+      const before = next.get(member.id);
+      const existing = before?.district === district ? before : before?.reserved?.get(district);
       const last = free.get(district);
-      const slot = last && last.place < 4 ? last : { lot: vacantLot(), place: 0 };
-      next.set(member.id, { ...slot, district, checkoutId, area, branch });
-      free.set(district, { lot: slot.lot, place: slot.place + 1 });
+      const { lot, place } = existing ?? (last && last.place < 4 ? last : { lot: vacantLot(), place: 0 });
+      let reserved = before?.reserved;
+      if (before && before.district !== district) {
+        const old = new Map(reserved);
+        old.set(before.district, { lot: before.lot, place: before.place });
+        old.delete(district);
+        reserved = old;
+      }
+      next.set(member.id, { lot, place, district, checkoutId, area, branch, ...(reserved?.size && { reserved }) });
+      if (!existing) free.set(district, { lot, place: place + 1 });
     }
   }
   return next;

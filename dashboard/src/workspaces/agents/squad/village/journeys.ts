@@ -56,7 +56,7 @@ export function journeys(scene: T.Object3D) {
       entries.filter((d) => d.item.kind === 'issue' && d.residents.length),
       centers.length,
     );
-    const wild = entries.filter((d) => !d.residents.length);
+    const wild = entries.filter((d) => d.item.kind !== 'pr' && !d.residents.length);
     const grove = orchardCenter(centers);
     const showGrove = wild.length > 0 || homes.size === 0;
     if (orchard && (!showGrove || !orchard.position.equals(grove))) {

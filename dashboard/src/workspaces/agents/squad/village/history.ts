@@ -126,50 +126,70 @@ export function currentHomes(actors: readonly Actor[], git?: ChangeSet) {
   type Parcel = { path: string | null; movedAt?: number };
   const plots = new Map<string, Map<string, Parcel>>();
   const owners = new Map<string, Map<FileObservation, Parcel>>();
-  const events = actors.flatMap((actor) =>
-    observations(actor)
-      .filter(completed)
-      .map((file) => ({ actor, file })),
-  );
-  const address = (id: string, branch: string | null) => JSON.stringify([id, branch]);
-  function move(paths: Map<string, Parcel>, from: string, to: string | null, at: string) {
-    const plot = paths.get(from);
-    if (!plot || from === to) return;
-    paths.delete(from);
-    plot.path = to;
-    plot.movedAt = Date.parse(at);
-    if (to) paths.set(to, plot);
-  }
-  for (const { actor, file } of events.sort(
-    (a, b) =>
-      Date.parse(a.file.at) - Date.parse(b.file.at) ||
-      a.file.id.localeCompare(b.file.id) ||
-      a.file.path.localeCompare(b.file.path),
-  )) {
-    const key = file.checkoutId
-      ? address(file.checkoutId, actor.checkout?.branch ?? null)
-      : JSON.stringify([actor.id]);
-    const paths = plots.get(key) ?? new Map<string, Parcel>();
-    plots.set(key, paths);
-    const owned = owners.get(actor.id) ?? new Map<FileObservation, Parcel>();
-    owners.set(actor.id, owned);
-    if (file.action === 'delete') {
-      owned.set(file, { path: null });
-      move(paths, file.path, null, file.at);
-      continue;
-    }
-    if (file.previousPath && file.action === 'rename') move(paths, file.previousPath, file.path, file.at);
-    const plot = paths.get(file.path) ?? { path: file.path };
-    paths.set(file.path, plot);
-    owned.set(file, plot);
-  }
-  // Git sends final destinations newest first. Match each observation independently.
-  // Two residents can touch the same name on opposite sides of a move.
-  const moves = new Map<string, ChangeSet['changes'][number][]>();
+  // The survey lists final destinations, newest first.
+  type Move = ChangeSet['changes'][number];
+  const moves = new Map<string, Move[]>();
   for (const change of git?.changes ?? []) {
     const list = moves.get(change.from) ?? [];
     list.push(change);
     moves.set(change.from, list);
+  }
+  function moveAt(path: string, at: number) {
+    let selected: Move | undefined;
+    for (const change of moves.get(path) ?? []) {
+      if (change.before !== undefined) {
+        if (change.before === null || (at >= change.before && at < change.before + 1000)) return null;
+        if (at >= change.before) break;
+      }
+      selected = change;
+    }
+    return selected;
+  }
+  function parcelKey(path: string, at: number, surveyed: boolean) {
+    const change = surveyed ? moveAt(path, at) : undefined;
+    return change === null ? null : JSON.stringify([path, change?.before]);
+  }
+  const events = actors.flatMap((actor) =>
+    observations(actor)
+      .filter(completed)
+      .map((file) => ({ actor, file, at: Date.parse(file.at) })),
+  );
+  for (const { actor, file, at } of events.sort(
+    (a, b) =>
+      a.at - b.at ||
+      a.file.id.localeCompare(b.file.id) ||
+      a.file.path.localeCompare(b.file.path),
+  )) {
+    const key = file.checkoutId === null
+      ? JSON.stringify([actor.id])
+      : JSON.stringify([file.checkoutId, actor.checkout?.branch ?? null]);
+    const paths = plots.get(key) ?? new Map<string, Parcel>();
+    plots.set(key, paths);
+    const owned = owners.get(actor.id) ?? new Map<FileObservation, Parcel>();
+    owners.set(actor.id, owned);
+    const surveyed = git !== undefined && file.checkoutId === git.checkoutId && actor.checkout?.branch === git.branch;
+    const to = parcelKey(file.path, at, surveyed);
+    const occupant = to === null ? undefined : paths.get(to);
+    if (file.action === 'delete') {
+      if (occupant) occupant.path = null;
+      if (to !== null) paths.delete(to);
+      owned.set(file, { path: null });
+      continue;
+    }
+    let plot = occupant;
+    if (file.action === 'rename' && file.previousPath && file.previousPath !== file.path) {
+      const from = parcelKey(file.previousPath, at, surveyed);
+      plot = from === null ? undefined : paths.get(from);
+      if (from !== null) paths.delete(from);
+      if (occupant) occupant.path = null;
+      if (plot) {
+        plot.path = file.path;
+        plot.movedAt = at;
+      }
+    }
+    plot ??= { path: file.path };
+    if (to !== null) paths.set(to, plot);
+    owned.set(file, plot);
   }
   return new Map(
     actors.map((actor) => {
@@ -178,16 +198,11 @@ export function currentHomes(actors: readonly Actor[], git?: ChangeSet) {
       const files = [...(owners.get(actor.id) ?? [])].flatMap(([file, plot]) => {
         let path = plot.path;
         if (git && path && file.checkoutId === git.checkoutId && actor.checkout?.branch === git.branch) {
-          const at = Math.max(Date.parse(file.at), plot.movedAt ?? 0);
-          for (const change of moves.get(path) ?? []) {
-            if (change.before !== undefined) {
-              if (change.before === null || (at >= change.before && at < change.before + 1000)) {
-                uncertain.add(file);
-                path = null;
-                break;
-              }
-              if (at >= change.before) break;
-            }
+          const change = moveAt(path, Math.max(Date.parse(file.at), plot.movedAt ?? -Infinity));
+          if (change === null) {
+            uncertain.add(file);
+            path = null;
+          } else if (change) {
             path = change.to;
           }
         }

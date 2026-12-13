@@ -199,6 +199,15 @@
   touch-action: pan-y;
   overflow: hidden;
 }
+.td-estate-map[data-street]:not([data-flat='true']) button:where([data-positioned='true']) {
+  position: absolute;
+  top: var(--plot-y);
+  left: var(--plot-x);
+  transform: translate(-50%, -50%);
+  width: 48%;
+  height: 48%;
+  padding: 0;
+}
 .td-estate-map[data-close='true'] button[aria-hidden='true'] {
   visibility: hidden;
 }
@@ -228,5 +237,28 @@
 }
 .td-estate-map[data-street] button small {
   margin-top: 2px;
+  font-size: 12px;
+}
+.td-estate .td-estate-path {
+  justify-content: start;
+  padding-block: 0 8px;
+}
+.td-estate-path ol {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.td-estate-path li + li::before {
+  content: '›';
+  margin-right: 4px;
+  color: #add0c1;
+}
+.td-estate-path button {
+  padding: 3px 8px;
   font-size: 12px;
 }

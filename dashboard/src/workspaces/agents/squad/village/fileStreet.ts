@@ -2,7 +2,8 @@ import * as T from 'three';
 import { squadHash } from '../layout.ts';
 import type { RepositoryEntry } from '../model.ts';
 import { buildHome, type HomeStyle } from './architecture.ts';
-import { fileWorkshop, workshop } from './history.ts';
+import { estateSlots, folderLandmark } from './estateLayout.ts';
+import { fileWorkshop } from './history.ts';
 import { ball, box, disc, group, panel, point } from './models.ts';
 import { brush, paper } from './paint.ts';
 import { region } from './region.ts';
@@ -35,10 +36,11 @@ export function treeAt(parent: T.Group, land: Land, x: number, z: number, seed: 
   }
 }
 
-export function flag(parent: T.Group) {
+export function flag(parent: T.Group, changed = 1) {
+  const width = 0.97 + Math.min(0.45, 0.13 * Math.log2(Math.max(1, changed)));
   box(parent, '#714331', 2.61, 1.74, 1.26, 0.09, 3.48, 0.09);
   ball(parent, '#fbab35', 2.61, 3.57, 1.26, 0.13);
-  box(parent, '!#ffcd47', 3.09, 3.06, 1.26, 0.97, 0.65, 0.08);
+  box(parent, '!#ffcd47', 2.605 + width / 2, 3.06, 1.26, width, 0.65, 0.08);
 }
 
 const enamel: Record<HomeStyle, string> = {
@@ -52,7 +54,7 @@ const enamel: Record<HomeStyle, string> = {
 
 // A small painted tile faces the camera at the gate. It belongs to the
 // model, so it stays with the right building throughout a zoom.
-function plaque(lot: T.Group, entry: RepositoryEntry, style: HomeStyle, stamp: number) {
+function plaque(lot: T.Group, style: HomeStyle, label: string, stamp: number) {
   const side = style === 'mill' ? 1 : -1;
   const sign = group(lot, side * 1.97, 1.07, 2.66);
   for (const x of [-0.54, 0.54]) box(sign, '#653524', x, -0.6, 0, 0.12, 1.2, 0.12);
@@ -67,10 +69,20 @@ function plaque(lot: T.Group, entry: RepositoryEntry, style: HomeStyle, stamp: n
   c.fillStyle = '#fff4cd';
   c.textAlign = 'center';
   c.textBaseline = 'middle';
-  const label = entry.extension.slice(1).toUpperCase();
   c.font = 'bold 65px monospace';
-  c.fillText(label.length > 5 || !label ? 'FILE' : label, 96, 61, 158);
+  c.fillText(label, 96, 61, 158);
   panel(tile, new T.MeshBasicMaterial({ map: finish() }), 0, 0, 0.081, 1.71, 0.99);
+}
+
+export function folderBuilding(lot: T.Group, landmark: ReturnType<typeof folderLandmark>, stamp: number) {
+  const { style, label, stage, height } = landmark;
+  disc(lot, '#916b46', 0, 0.02, 0, 2.91, 0.1).scale.z *= 0.88;
+  disc(lot, '#f7db9a', 0, 0.075, 0, 2.8, 0.05).scale.z *= 0.88;
+  const home = buildHome(lot, style, stamp, stage, false);
+  home.position.y = 0.1;
+  home.scale.y = height;
+  home.rotation.y = (((stamp >>> 10) % 9) - 4) * 0.04;
+  plaque(lot, style, label, stamp);
 }
 
 export function fileBuilding(lot: T.Group, entry: RepositoryEntry, stamp: number) {
@@ -86,7 +98,8 @@ export function fileBuilding(lot: T.Group, entry: RepositoryEntry, stamp: number
   );
   house.rotation.y = (((stamp >>> 10) % 9) - 4) * 0.057;
   house.scale.y = 0.9 + ((stamp >>> 16) % 6) * 0.032;
-  plaque(lot, entry, style, stamp);
+  const extension = entry.extension.slice(1).toUpperCase();
+  plaque(lot, style, extension.length > 0 && extension.length <= 5 ? extension : 'FILE', stamp);
   if (style === 'mill') {
     ball(house, '#3f918b', -1.6, 0.028, 1.68, 1.27, 0.06, 0.95);
     for (let i = 0; i < 5; i++)
@@ -100,18 +113,21 @@ export function fileStreet(
   seed: number,
   width: number,
   depth: number,
+  previous?: ReadonlyMap<string, number>,
 ) {
   const land = region(seed);
   const random = brush(seed);
-  const rows = entries.length > 2 ? 2 : 1;
-  const columns = entries.length === 1 ? 1 : 2;
+  const columns = 2;
+  const rows = Math.max(2, Math.ceil(entries.length / columns));
   const size = Math.min(width / columns / 9.4, depth / rows / 14.6);
-  const sites = entries.map((entry, i) => ({
-    entry,
-    size,
-    x: columns === 1 || (entries.length === 3 && i === 2) ? 0 : ((i % 2 ? 1 : -1) * width) / 4,
-    z: (rows === 1 ? 0 : ((i < 2 ? -1 : 1) * depth) / 4) + 0.83 * size,
-  }));
+  const slots = estateSlots(entries.map((entry) => entry.path), rows * columns, previous);
+  const sites = entries.map((entry) => {
+    const slot = slots.get(entry.path)!;
+    const landmark = entry.folder ? folderLandmark(entry) : undefined;
+    const x = ((slot % columns ? 1 : -1) * width) / 4;
+    const z = ((Math.floor(slot / columns) + 0.5) / rows - 0.5) * depth;
+    return { entry, slot, x, z, landmark, size: size * (landmark?.scale ?? 1) };
+  });
 
   // Let the camera look past the outer plots when framing a corner lot.
   const w = width * 1.6,
@@ -137,10 +153,8 @@ export function fileStreet(
   for (const { x, z } of sites) {
     paths.moveTo(x, z);
     paths.bezierCurveTo(x, z + size * 4.6, x * 0.75, z + size * 4, 0, z + size * 3.5);
-    if (x !== 0) {
-      paths.moveTo(x, z + size * 3.28);
-      paths.quadraticCurveTo(x * 1.5, z + size * 3.9, x * 3.2, z + size * 2.6);
-    }
+    paths.moveTo(x, z + size * 3.28);
+    paths.quadraticCurveTo(x * 1.5, z + size * 3.9, x * 3.2, z + size * 2.6);
     dab('#394a2c66', x + size * 0.31, z, size * 3.04, size * 2.33, -0.1);
   }
   c.lineCap = 'round';
@@ -153,35 +167,33 @@ export function fileStreet(
     c.strokeStyle = color;
     c.stroke(paths);
   }
-  for (const { x, z } of sites) {
+  for (const { entry, x, z } of sites) {
+    const paving = brush(squadHash(entry.path) ^ seed);
     dab('#39351f59', x + size * 0.27, z, size * 2.6, size * 1.86, 0.11);
     for (let i = 0; i < 5; i++)
       dab(
         '#fff0ba99',
         x,
         z + size * (1.46 + i * 0.42),
-        size * (0.29 + random() * 0.19),
+        size * (0.29 + paving() * 0.19),
         0.16 * size,
-        random() * 0.35 - 0.15,
+        paving() * 0.35 - 0.15,
       );
   }
   panel(town, new T.MeshBasicMaterial({ map: finish(20) }), 0, -0.015, 0, w, d).rotation.x = -Math.PI / 2;
 
-  for (const { entry, x, z } of sites) {
+  for (const { entry, x, z, landmark } of sites) {
     const stamp = squadHash(entry.path) ^ seed;
     const r = brush(stamp);
     const lot = group(town, x, 0, z);
+    lot.name = entry.path;
     lot.scale.setScalar(size);
-    if (entry.folder) {
-      buildHome(
-        lot,
-        workshop(entry.path + '/item' + entry.extension, stamp),
-        stamp,
-        entry.files >= 100 ? 3 : entry.files >= 25 ? 2 : entry.files >= 5 ? 1 : 0,
-        false,
-      );
+    if (landmark) {
+      const building = group(lot);
+      building.scale.setScalar(landmark.scale);
+      folderBuilding(building, landmark, stamp);
     } else fileBuilding(lot, entry, stamp);
-    if (entry.changed) flag(lot);
+    if (entry.changed) flag(lot, entry.changed);
     for (const side of [-1, 1]) {
       for (let i = 0; i < 3; i++) {
         const tx = side * (2.85 + r() * 0.85),
