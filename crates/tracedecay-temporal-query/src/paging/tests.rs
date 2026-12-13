@@ -1544,7 +1544,7 @@ fn bounded_page_sink_caps_initial_capacity_for_attacker_limits() {
     let mut state = CandidateReadState::new(limits);
     let control = ExecutionControl::default();
     let sink = state.begin_page(&control, 256, None, CANDIDATE_READ_BUDGET);
-    assert!(sink.items.capacity() <= MAX_BOUNDED_PAGE_PREALLOC);
+    assert!(sink.items.capacity() <= MAX_BOUNDED_PAGE_PREALLOC.min(MAX_PAGE_ITEMS_CAP));
 }
 
 #[test]
