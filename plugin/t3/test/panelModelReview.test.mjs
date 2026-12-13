@@ -34,7 +34,7 @@ test('emitted assisted review is explicit, recovers a lost receipt, and hides on
             return ok({ state: 'pending' });
           }
           if (command.localId === 'cancel-review') {
-            s.modelState = 'cancelled';
+            s.modelState = s.interruptAfterDispatch ? 'uncertain' : 'cancelled';
             return ok({ state: 'cancelled' });
           }
           return { ok: false, commandId, code: 'unavailable', retryable: false };
@@ -49,13 +49,15 @@ test('emitted assisted review is explicit, recovers a lost receipt, and hides on
             review: s.verdict === 'unhelpful' ? [{ decisionRevision: 5, verdict: 'unhelpful' }] : [],
           } };
           if (operation.localId === 'generation-models') return { ok: true, value: [
-            { instanceId: 'other', model: 'model-b' }, { instanceId: 'generator', model: 'model-a' },
+            { instanceId: 'other', model: 'model-b', revision: 'other-account' },
+            { instanceId: 'generator', model: 'model-a', revision: 'selected-account' },
           ] };
           if (operation.localId === 'model-review') {
             s.modelReads.push({ scope, input });
             return { ok: true, value: s.modelState === 'ready'
               ? { state: 'ready', recommendation: 'revise', explanation: 'The cited interface was replaced.' }
-              : { state: s.modelState } };
+              : { state: s.modelState, ...(s.modelState === 'uncertain' && { attempt: 'previous-attempt' }),
+                ...(s.modelState === 'cancelled' && { beforeDispatch: true }) } };
           }
           if (operation.localId !== 'impact') return { ok: false, code: 'unavailable', retryable: false };
           return { ok: true, value: { projectRevision: 5, more: false,
@@ -125,15 +127,40 @@ test('emitted assisted review is explicit, recovers a lost receipt, and hides on
     assert.equal(requests.length, 2);
     assert.deepEqual(requests[1], requests[0]);
     assert.deepEqual(requests[0], { domain: 'decision-review', command: 'request-review', commandId: requests[0].commandId,
-      scope, input: { ...target, modelSelection: { instanceId: 'generator', model: 'model-a', source: 'provider' } } });
+      scope, input: { ...target, modelSelection: { instanceId: 'generator', model: 'model-a', source: 'provider', revision: 'selected-account' } } });
     assert.equal(await page.getByLabel('Repository path').isDisabled(), false);
 
     await page.getByRole('button', { name: 'Stop review' }).click();
     await request.waitFor();
+    await page.getByText('Review stopped before sending the note.').waitFor();
     const cancel = (await state()).commands.at(-1);
     assert.equal(cancel.command, 'cancel-review');
     assert.deepEqual(cancel.input, target);
     assert.notEqual(cancel.commandId, requests[0].commandId);
+
+    await page.evaluate(() => { window.s.modelState = 'selection-unavailable'; });
+    await page.getByRole('button', { name: 'Refresh assisted review' }).click();
+    await page.getByText(/The note was not sent/).waitFor();
+    await request.waitFor();
+    assert.equal(await page.getByLabel('Provider instance').inputValue(), '');
+    assert.equal((await state()).commands.filter(c => c.command === 'request-review').length, 2);
+
+    await page.evaluate(() => { window.s.modelState = 'pending'; window.s.interruptAfterDispatch = true; });
+    await page.getByRole('button', { name: 'Refresh assisted review' }).click();
+    await page.getByRole('button', { name: 'Stop review' }).click();
+    await page.getByText(/The provider may have processed it and charged for it/).waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Stop review' }).count(), 0);
+    await page.getByLabel('Provider instance').selectOption('generator');
+    await models.selectOption('model-a');
+    const requestAnother = page.getByRole('button', { name: 'Request another review' });
+    await requestAnother.click();
+    assert.equal((await state()).commands.filter(c => c.command === 'request-review').length, 2);
+    await page.getByRole('checkbox', { name: /a new review may incur another charge/ }).check();
+    await requestAnother.click();
+    await page.getByText('A T3 model is reviewing this decision.').waitFor();
+    const again = (await state()).commands.at(-1);
+    assert.deepEqual(again.input, { ...requests[0].input, confirmUncertainAttempt: 'previous-attempt' });
+    assert.notEqual(again.commandId, requests[0].commandId);
 
     await page.evaluate(() => { window.s.modelState = 'ready'; });
     await page.getByRole('button', { name: 'Refresh assisted review' }).click();
@@ -161,7 +188,51 @@ test('emitted assisted review is explicit, recovers a lost receipt, and hides on
     assert.equal(await assistCount(), 0, 'changed feedback hides assisted review');
     const final = await state();
     assert.deepEqual(final.commands.at(-1).input, { ...binding, decisionRevision: 5, feedbackRevision: 1, verdict: null });
-    assert.equal(final.commands.filter(c => c.command === 'request-review').length, 2);
+    assert.equal(final.commands.filter(c => c.command === 'request-review').length, 3);
     for (const read of final.modelReads) assert.deepEqual(read, { scope, input: target });
     assert.deepEqual(errors, []);
+  });
+
+test('emitted summaries disclose interrupted attempts and keep Refresh and Disable available',
+  { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
+    const page = await openPanel(t);
+    const scope = { environmentId: 'env', projectId: 'project', threadId: 'thread' };
+    await page.evaluate(async scope => {
+      const s = window.summaryState = { enabled: true, reads: 0, commands: [] };
+      await window.mount({
+        availability: () => ({ available: true }),
+        commandAvailability: () => ({ available: true }),
+        async invoke(_identity, operation) {
+          if (operation.localId === 'squad') return { ok: true, value: {
+            revision: 1, state: 'ready', threads: [], next: null,
+          } };
+          if (operation.localId === 'thread-summary') {
+            s.reads++;
+            return { ok: true, value: s.enabled
+              ? { state: 'empty', generationIssue: 'interrupted', modelSelection: { instanceId: 'fixture', model: 'model-a' } }
+              : { state: 'disabled' } };
+          }
+          if (operation.localId === 'generation-models') return { ok: true, value: [] };
+          return { ok: false, code: 'unavailable', retryable: false };
+        },
+        async command(_identity, domain, command, input, { commandId, scope }) {
+          s.commands.push({ domain, command: command.localId, input, scope });
+          s.enabled = input.enabled;
+          return { ok: true, commandId, replayed: false, value: input };
+        },
+      }, { scope, activity: { subscribe: () => () => {} }, actions: {} });
+    }, scope);
+    await page.getByText('Thread summary', { exact: true }).click();
+    const disclosure = page.getByText(/T3 has no confirmed outcome for the latest summary attempt/);
+    await disclosure.waitFor();
+    assert.match(await disclosure.innerText(), /may have processed it and charged for it/);
+    await page.getByRole('button', { name: 'Refresh summary' }).click();
+    await disclosure.waitFor();
+    assert.deepEqual(await page.evaluate(() => window.summaryState), { enabled: true, reads: 2, commands: [] });
+    await page.getByRole('button', { name: 'Disable summaries' }).click();
+    await page.getByText('Automatic summaries are off for this thread.').waitFor();
+    assert.equal(await disclosure.count(), 0);
+    assert.deepEqual(await page.evaluate(() => window.summaryState.commands), [
+      { domain: 'summary', command: 'configure', input: { enabled: false }, scope },
+    ]);
   });

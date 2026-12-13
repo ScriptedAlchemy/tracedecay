@@ -151,6 +151,12 @@ function fixture(t, generate) {
   const provide = effect => effect.pipe(
     Effect.provideService(FeatureEvidence, evidence),
     Effect.provideService(FeatureProjectStorage, {
+      list: (collectionId, { prefix }) => Effect.sync(() => {
+        assert.equal(collectionId, hostedSummaryCollection.localId);
+        const records = db.prepare('SELECT * FROM records WHERE key LIKE ?').all(prefix + '%')
+          .map(({ key, value }) => ({ key, schemaVersion: 1, value: JSON.parse(value) }));
+        return { revision: storageRevision(), records, complete: true };
+      }),
       read: (collectionId, key) => Effect.sync(() => {
         assert.equal(collectionId, hostedSummaryCollection.localId);
         const row = db.prepare('SELECT value FROM records WHERE key = ?').get(key);
@@ -197,7 +203,12 @@ function fixture(t, generate) {
     },
     archive: () => { archived = true; },
     restart: () => { db.close(); db = new DatabaseSync(databasePath); },
-    records: () => db.prepare('SELECT value FROM records').all().map(row => JSON.parse(row.value)),
+    restoreLegacyReservations: () => {
+      db.prepare("DELETE FROM records WHERE key LIKE 'latest-attempt/%'").run();
+      const { tracksLatestAttempt, ...legacy } = state;
+      state = legacy;
+    },
+    records: () => db.prepare("SELECT value FROM records WHERE key LIKE 'run/%'").all().map(row => JSON.parse(row.value)),
     requests: () => ({ calls, capabilities }),
   };
 }
@@ -292,7 +303,7 @@ test('rejects changed evidence during generation and consumes the uncertain rese
   app.changeEvidence((messages, items) => { messages[0].text = items[0].text = 'Changed while running.'; }, false);
   await Effect.runPromise(Deferred.succeed(output, generated));
   await Effect.runPromise(Fiber.join(running));
-  assert.deepEqual(await app.read(), { state: 'empty', modelSelection });
+  assert.deepEqual(await app.read(), { state: 'empty', modelSelection, generationIssue: 'no-publication' });
   await Effect.runPromise(app.execute('other-task'));
   assert.equal(app.requests().calls, 1);
 });
@@ -322,13 +333,18 @@ test('keeps a dispatched interrupted reservation through a database restart and 
   await Effect.runPromise(Deferred.await(started));
   await Effect.runPromise(app.execute('concurrent-claim'));
   await Effect.runPromise(Fiber.interrupt(running));
-  assert.deepEqual(await app.read(), { state: 'empty', modelSelection });
+  assert.deepEqual(await app.read(), { state: 'empty', modelSelection, generationIssue: 'interrupted' });
   assert.equal(app.records()[0].status, 'reserved');
   app.restart();
   await Effect.runPromise(app.execute('task-one', 2));
   await Effect.runPromise(app.execute('fresh-claim'));
   assert.deepEqual(app.requests(), { calls: 1, capabilities: 1 });
-  assert.deepEqual(await app.read(), { state: 'empty', modelSelection });
+  assert.deepEqual(await app.read(), { state: 'empty', modelSelection, generationIssue: 'interrupted' });
+  app.restoreLegacyReservations();
+  app.restart();
+  assert.deepEqual(await app.read(), { state: 'empty', modelSelection, generationIssue: 'interrupted' });
+  await Effect.runPromise(app.execute('legacy-claim'));
+  assert.deepEqual(app.requests(), { calls: 1, capabilities: 1 });
 });
 
 

@@ -78,6 +78,9 @@ function fixture() {
     return { revision: ++storageRevision, replayed: false };
   });
   const withStorage = effect => effect.pipe(Effect.provideService(FeatureProjectStorage, {
+    list: (_collectionId, { prefix }) => Effect.sync(() => ({
+      revision: storageRevision, records: [...records.values()].filter(row => row.key.startsWith(prefix)), complete: true,
+    })),
     read: (collectionId, key) => Effect.sync(() => {
       assert.equal(collectionId, hostedSummaryCollection.localId);
       return { revision: storageRevision, record: records.get(key) ?? null };
@@ -172,8 +175,9 @@ function fixture() {
     restoreV3Publications: () => {
       const sha = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
       const { configuration, enabledSince, publication } = state;
-      for (const entry of records.values()) {
+      for (const [key, entry] of records) {
         const row = entry.value;
+        if (row.status === 'latest-attempt') { records.delete(key); continue; }
         row.interval = sha([1, sha([scope.environmentId, scope.projectId, scope.threadId]), row.checkout, row.sources.map(source => source.key)]);
         row.revision = sha([row.interval, modelSelection.instanceId, modelSelection.model, row.statements.map(({ text, sourceKeys }) => [text, sourceKeys])]);
         if (publication.runId === row.runId) publication.revision = row.revision;

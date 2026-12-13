@@ -21,7 +21,7 @@ const Config = Schema.Union([
   Schema.Struct({ enabled: Schema.Literal(true), modelSelection: Model }),
 ]);
 const Publication = Schema.Struct({ runId: RunId, ordinal: Position, revision: Digest });
-const generationIssue = Schema.optionalKey(Schema.Literals(['generator-unavailable', 'no-publication']));
+const generationIssue = Schema.optionalKey(Schema.Literals(['generator-unavailable', 'no-publication', 'interrupted']));
 export const HostedSummaryState = Schema.Struct({
   generationIssue,
   configuration: Schema.Union([
@@ -31,6 +31,7 @@ export const HostedSummaryState = Schema.Struct({
   ]),
   enabledSince: Schema.optionalKey(Schema.String),
   optInRevision: Schema.optionalKey(Position),
+  tracksLatestAttempt: Schema.optionalKey(Schema.Literal(true)),
   publication: Schema.optionalKey(Publication),
   previousPublications: Schema.optionalKey(Schema.Array(Publication).check(Schema.isMaxLength(maxHistoryPrevious))),
 });
@@ -71,9 +72,13 @@ const Published = Schema.Struct({
   revision: Digest,
 });
 export const HostedSummaryRecord = Schema.Union([
-  Schema.Struct({ ...lineage, status: Schema.Literal('reserved') }),
+  Schema.Struct({ ...lineage, status: Schema.Literal('reserved'),
+    outcome: Schema.optionalKey(Schema.Literals(['completed', 'not-dispatched'])),
+  }),
   Published,
 ]);
+
+export const HostedSummaryLatestAttempt = Schema.Struct({ status: Schema.Literal('latest-attempt'), runId: RunId });
 
 export const hostedSummaryCollection = {
   localId: 'summaries', schemaVersion: 1, minimumReaderVersion: 1, migrations: [],

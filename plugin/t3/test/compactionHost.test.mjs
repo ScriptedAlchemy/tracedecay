@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
 import { squadForProject, threadKey } from '../src/projection.ts';
+import { identity } from '../src/schema.ts';
 import { fixtureHost } from './fixtureHost.mjs';
 
 const marker = 'private-native-compaction-summary-fixture-only';
@@ -58,7 +59,7 @@ test('the emitted roster tracks a compaction through completion without copying 
       const [active] = (yield* host.Runtime.FeatureRuntime).catalog;
       assert.ok(active?.available);
       assert.equal(active.pluginId, 'tracedecay/workspace');
-      assert.equal(active.releaseId, 'tracedecay-v5');
+      assert.equal(active.releaseId, identity.releaseId);
       yield* host.createProject;
       const sink = yield* host.Sink.EventSinkV2;
       yield* sink.write({ events: [host.threadCreated(scope), compactionEvent(threadId, 'running', runningAt)] });

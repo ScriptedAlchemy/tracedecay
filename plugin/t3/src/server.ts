@@ -21,11 +21,11 @@ import type { FileObservation, ToolObservation } from '../../../dashboard/src/wo
 
 import { codeQuery } from './codeQuery.ts';
 import { decisionContext } from './context.ts';
-import { decisionReview, modelReviewReader } from './curation/assist.ts';
+import { decisionReview, decisionReviewReceiptStorage, modelReviewReader } from './curation/assist.ts';
 import { decisionCuration, decisionCurationReader, decisionFeedbackStorage } from './curation/host.ts';
 import { decisionSearch } from './decisionSearch.ts';
 import { readThread } from './evidence.ts';
-import { ModelTarget } from './generationModel.ts';
+import { ProviderChoice } from './generationModel.ts';
 import { Decision, decisions } from './impact.ts';
 import { issueWork } from './threadWork.ts';
 import { impact, inspectBoat, knowledge } from './impactHost.ts';
@@ -355,7 +355,7 @@ const checkoutMap = implementFeatureOperation(threadSurvey, Effect.fn('TraceDeca
 const modelChoices = implementFeatureOperation(generationModels, Effect.fn('TraceDecay.modelChoices')(function* () {
   const { generationModels } = yield* FeatureInvocation;
   // One unsupported model ID must not hide other usable choices.
-  return generationModels ? (yield* generationModels).filter(Schema.is(ModelTarget)) : [];
+  return generationModels ? (yield* generationModels).filter(Schema.is(ProviderChoice)) : [];
 }));
 
 export const featurePlugin = {
@@ -365,7 +365,7 @@ export const featurePlugin = {
   projectStorage: [
     { declaration: collection, schema: Schema.Union([Checkpoint, ThreadSummary]), migrations: [] },
     { declaration: decisions, schema: Decision, migrations: [] },
-    hostedSummaryStorage, adoptionCollection, decisionFeedbackStorage,
+    hostedSummaryStorage, adoptionCollection, decisionFeedbackStorage, decisionReviewReceiptStorage,
   ],
   projectWorkers: [{ declaration: worker, run: synchronize }],
   activate: Effect.succeed([read, impact, orchard, inspectBoat, projectMap, checkoutMap,

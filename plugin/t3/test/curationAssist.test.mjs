@@ -5,7 +5,7 @@ import {
 } from '@t3tools/plugin-api/feature-domain';
 import { FeatureEvidence } from '@t3tools/plugin-api/feature-evidence';
 import { FeatureGeneration, FeatureGenerationError } from '@t3tools/plugin-api/feature-generation';
-import { FeatureProjectStorage } from '@t3tools/plugin-api/feature-project-storage';
+import { FeatureProjectStorage, FeatureProjectStorageError, FeatureProjectStorageWriter } from '@t3tools/plugin-api/feature-project-storage';
 import { FeatureInvocation } from '@t3tools/plugin-api/feature-server';
 import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
 import * as Effect from 'effect/Effect';
@@ -40,6 +40,8 @@ const decodePayload = Schema.decodeUnknownSync(task.payload);
 function fixture() {
   let state = domain.initialState;
   let revision = 0;
+  let receiptRevision = 0;
+  const receipts = new Map();
   const live = {
     digest, worktree, feedbackRevision: 8, verdict: 'unhelpful', exists: true,
     checkoutBinding: 'c'.repeat(64),
@@ -48,6 +50,10 @@ function fixture() {
   };
   const calls = [];
   const read = (collectionId, key) => Effect.sync(() => {
+    if (collectionId === 'decision-review-receipts') {
+      const value = receipts.get(key);
+      return { revision: receiptRevision, record: value ? { key, schemaVersion: 1, value } : null };
+    }
     assert.equal(key, decisionKey(path, binding.decisionRevision));
     if (collectionId === 'decisions') return {
       revision: 5, record: live.exists ? { key, schemaVersion: 1, value: {
@@ -108,7 +114,7 @@ function fixture() {
     live, calls, validate,
     request: (options) => Effect.gen(function* () {
       yield* validate(options?.command);
-      const plan = yield* Effect.fromResult(request.decideValidated(inputFor(decodeRequest(input), options)));
+      const plan = yield* Effect.fromResult(request.decideValidated(inputFor(decodeRequest(options?.command ?? input), options)));
       return commit(plan);
     }),
     cancel: (target = binding) => Result.map(cancel.decide(inputFor(target)), commit),
@@ -118,6 +124,15 @@ function fixture() {
         Effect.provideService(FeatureTaskContext, {
           snapshot: original, queryProjectWorker, beginThreadRevalidation: Effect.succeed(true),
           claim: { scope, attempt: 1 }, ...context,
+        }),
+        Effect.provideService(FeatureProjectStorageWriter, {
+          commit: (collection, { expectedRevision, changes }) => Effect.gen(function* () {
+            assert.equal(collection, 'decision-review-receipts');
+            if (original.revision !== revision || expectedRevision !== receiptRevision)
+              return yield* new FeatureProjectStorageError({ reason: 'conflict' });
+            for (const { key, value } of changes) receipts.set(key, value);
+            return { revision: ++receiptRevision, replayed: false };
+          }),
         }),
         Effect.provideService(FeatureGeneration, {
           generate: request => Effect.suspend(() => {
@@ -243,10 +258,10 @@ test('stop hides pending work and changes during generation suppress publication
     assert.deepEqual(Result.getOrThrow(stopped.cancel()).intents, [{ type: 'work.cancel', key: job.key }]);
     yield* stopped.run(job);
     assert.deepEqual(stopped.calls, []);
-    assert.deepEqual(yield* stopped.read(), { state: 'cancelled' });
+    assert.deepEqual(yield* stopped.read(), { state: 'cancelled', beforeDispatch: true });
 
     for (const [mutate, expected] of [
-      [host => host.cancel(), 'cancelled'],
+      [host => host.cancel(), 'uncertain'],
       [host => Object.assign(host.live, { verdict: 'helpful', feedbackRevision: 9 }), 'stale'],
       [host => { host.live.digest = 'd'.repeat(64); }, 'stale'],
     ]) {
@@ -255,22 +270,43 @@ test('stop hides pending work and changes during generation suppress publication
       host.live.generate = () => Effect.sync(() => { mutate(host); return recommendation; });
       yield* host.run(next);
       assert.equal(host.calls.length, 1);
-      assert.deepEqual(yield* host.read(), { state: expected });
+      assert.equal((yield* host.read()).state, expected);
     }
+  })));
+
+test('a lost generation response requires confirmation tied to that review attempt', () =>
+  Effect.runPromise(Effect.gen(function* () {
+    const host = fixture();
+    const { jobs: [job] } = yield* host.request();
+    host.live.generate = () => Effect.fail(new FeatureGenerationError({ code: 'provider', retryable: true }));
+    yield* host.run(job);
+    const uncertain = yield* host.read();
+    assert.equal(uncertain.state, 'uncertain');
+    assert.equal(typeof uncertain.attempt, 'string');
+    assert.equal(yield* host.request().pipe(Effect.flip), 'conflict');
+    assert.equal(yield* host.request({ command: { ...input, confirmUncertainAttempt: 'different-attempt' } })
+      .pipe(Effect.flip), 'conflict');
+    assert.equal(host.calls.length, 1);
+    host.live.generate = () => Effect.succeed(recommendation);
+    const { jobs: [again] } = yield* host.request({ command: { ...input, confirmUncertainAttempt: uncertain.attempt } });
+    yield* host.run(again);
+    assert.deepEqual(yield* host.read(), { state: 'ready', ...recommendation });
+    yield* host.run(job);
+    assert.equal(host.calls.length, 2);
   })));
 
 test('unsupported, malformed and abandoned generations settle without retries', () =>
   Effect.runPromise(Effect.gen(function* () {
-    for (const generate of [
-      () => Effect.fail(new FeatureGenerationError({ code: 'unsupported', retryable: false })),
-      () => Effect.succeed({ ...recommendation, tool: 'perform-an-action' }),
-      () => Effect.succeed({ ...recommendation, explanation: 'a'.repeat(361) }),
+    for (const [generate, expected] of [
+      [() => Effect.fail(new FeatureGenerationError({ code: 'unsupported', retryable: false })), 'unavailable'],
+      [() => Effect.succeed({ ...recommendation, tool: 'perform-an-action' }), 'no-recommendation'],
+      [() => Effect.succeed({ ...recommendation, explanation: 'a'.repeat(361) }), 'no-recommendation'],
     ]) {
       const host = fixture();
       const { jobs: [job] } = yield* host.request();
       host.live.generate = generate;
       yield* host.run(job);
-      assert.deepEqual(yield* host.read(), { state: 'unavailable' });
+      assert.deepEqual(yield* host.read(), { state: expected });
       yield* host.run(job);
       assert.equal(host.calls.length, 1);
     }

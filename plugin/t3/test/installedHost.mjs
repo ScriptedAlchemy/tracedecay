@@ -166,7 +166,7 @@ test('T3 selects and activates packaged Node, web and worker artifacts without a
         }).pipe(Effect.flip);
         assert.equal(comparison.code, 'unavailable');
       }
-      const supportsFeedback = id => ['tracedecay-v4', 'tracedecay-v5'].includes(id);
+      const supportsFeedback = id => !['tracedecay-v1', 'tracedecay-v2', 'tracedecay-v3'].includes(id);
       if (supportsFeedback(releaseId)) {
         assert.deepEqual(yield* invokeTool('thread-summary-history', { query: 'checkout' }, viewer), { state: 'disabled' });
         const binding = { path, worktree: report.analysis.worktree, digest: report.analysis.digest };

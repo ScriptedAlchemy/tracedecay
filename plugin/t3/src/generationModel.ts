@@ -1,13 +1,17 @@
 import { ProviderInstanceId } from '@t3tools/contracts';
+import { FeatureProviderSelection } from '@t3tools/plugin-api/feature-generation';
 import * as Schema from 'effect/Schema';
 
 export const ModelTarget = Schema.Struct({
   instanceId: ProviderInstanceId,
   model: Schema.String.check(Schema.isNonEmpty(), Schema.isTrimmed(), Schema.isMaxLength(256)),
 });
+const { revision } = FeatureProviderSelection.fields;
+export const ProviderChoice = Schema.Struct({ ...ModelTarget.fields, revision });
 export const Model = Schema.Struct({
   ...ModelTarget.fields,
   source: Schema.optionalKey(Schema.Literal('provider')),
+  revision: Schema.optionalKey(revision),
 });
 type Selection = typeof Model.Type;
 
@@ -19,13 +23,18 @@ export const providerFields = {
 };
 export const generatorFields = {
   providerSelection: Schema.optionalKey(Schema.Never),
-  modelSelection: Schema.Struct({ ...Model.fields, source: Schema.optionalKey(Schema.Never) }),
+  modelSelection: Schema.Struct({
+    ...Model.fields, source: Schema.optionalKey(Schema.Never), revision: Schema.optionalKey(Schema.Never),
+  }),
 };
-export const storeModel = ({ instanceId, model, source }: Selection) =>
-  source === 'provider' ? { providerSelection: { instanceId, model, source } } : { modelSelection: { instanceId, model } };
+export const storeModel = ({ instanceId, model, source, revision }: Selection) =>
+  source === 'provider'
+    ? { providerSelection: { instanceId, model, source, ...(revision === undefined ? {} : { revision }) } }
+    : { modelSelection: { instanceId, model } };
 
 export const configuredModel = (stored: ReturnType<typeof storeModel>): Selection =>
   stored.providerSelection ?? stored.modelSelection;
 
-export const sameModel = (left: Selection, right: Selection) =>
-  left.source === right.source && left.instanceId === right.instanceId && left.model === right.model;
+export const sameGenerationConsent = (left: Selection, right: Selection) =>
+  left.source === right.source && left.instanceId === right.instanceId && left.model === right.model &&
+  left.revision === right.revision;

@@ -33,7 +33,9 @@ export async function providerLayer(selection, generate, otherModels = []) {
   const { ProviderInstanceRegistry } = await load('provider/ProviderInstanceRegistry');
   const { layerTest } = await load('serverSettings');
   const providers = await load('textGeneration/FeatureProviders');
+  const config = await load('config');
   const platform = await import(require.resolve('@effect/platform-node/NodeServices'));
+  const crypto = await import(require.resolve('@effect/platform-node/NodeCrypto'));
   const { instanceId, model } = selection;
   const driver = 'fixture';
   const instance = {
@@ -47,13 +49,14 @@ export async function providerLayer(selection, generate, otherModels = []) {
   return Layer.merge(
     Layer.succeed(TextGenerators, { runner: () => Effect.die('Unexpected HTTP generator lookup') }),
     providers.layer.pipe(Layer.provide(Layer.mergeAll(
-      platform.layer,
+      crypto.layer,
+      config.layerTest(process.cwd(), { prefix: 'tracedecay-feature-providers-' }),
       layerTest({ providerInstances: { [instanceId]: { driver, enabled: true, config: {} } } }),
       Layer.succeed(ProviderInstanceRegistry, {
         listInstances: Effect.succeed([instance]),
         getInstance: id => Effect.succeed(id === instanceId ? instance : undefined),
       }),
-    ))),
+    ).pipe(Layer.provideMerge(platform.layer)))),
   );
 }
 

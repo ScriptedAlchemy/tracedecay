@@ -40,9 +40,10 @@ acrossHosts('compares metadata for the requested peer despite matching project a
   assert.deepEqual(forwarded, { ...target, input: {} });
 }));
 
-acrossHosts('admits the existing linked read and refuses an incoming comparison or a private forwarding selector', fixture => Effect.gen(function* () {
+acrossHosts('refuses an unversioned linked read, an incoming comparison and a private forwarding selector', fixture => Effect.gen(function* () {
   const activity = yield* fixture.incoming(fixture.activity, {});
-  assert.deepEqual(decode(activity).value, peer);
+  expectFailure(activity, 'capability_denied');
+  assert.deepEqual(fixture.remoteReads, []);
   const comparison = yield* Effect.result(fixture.incoming());
   if (comparison._tag === 'Failure') assert.ok(comparison.failure instanceof McpSchema.InvalidParams);
   else expectFailure(comparison.success, 'capability_denied');

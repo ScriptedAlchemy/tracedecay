@@ -2,6 +2,7 @@ import { defineFeatureOperation } from '@t3tools/plugin-api/feature';
 import {
   defineFeatureCommand, FeatureDomainIdentifier, type FeatureDomainDeclaration, type FeatureTaskDeclaration,
 } from '@t3tools/plugin-api/feature-domain';
+import type { FeatureProjectCollectionDeclaration } from '@t3tools/plugin-api/feature-project-storage';
 import * as Schema from 'effect/Schema';
 import { generatorFields, Model, providerFields } from '../generationModel.ts';
 import { Decision } from '../impact.ts';
@@ -20,7 +21,16 @@ const binding = {
   path, worktree, digest, decisionRevision: selected, feedbackRevision: selected,
 };
 export const ReviewBinding = exact(binding);
-const ReviewRequest = exact({ ...binding, modelSelection: exact(Model.fields) });
+const confirmation = { confirmUncertainAttempt: Schema.optionalKey(FeatureDomainIdentifier) };
+const ReviewRequest = exact({ ...binding, ...confirmation, modelSelection: exact(Model.fields) });
+
+export const ReviewReceipt = Schema.Struct({
+  attempt: FeatureDomainIdentifier,
+  outcome: Schema.Literals(['dispatched', 'completed', 'not-dispatched']),
+});
+export const decisionReviewReceiptCollection = {
+  localId: 'decision-review-receipts', schemaVersion: 1, minimumReaderVersion: 1, migrations: [],
+} as const satisfies FeatureProjectCollectionDeclaration;
 
 const recommendation = {
   recommendation: Schema.Literals(['keep', 'revise', 'retire']),
@@ -32,12 +42,17 @@ export const ReviewJob = exact({ key: FeatureDomainIdentifier });
 const settled = Schema.Literals(['cancelled', 'stale', 'unavailable']);
 const pending = {
   state: Schema.Literal('pending'), binding: ReviewBinding, key: FeatureDomainIdentifier, expiresAt: Schema.Int,
+  ...confirmation,
+  recordsDispatch: Schema.optionalKey(Schema.Literal(true)),
 };
 export const ReviewState = Schema.Union([
   Schema.Struct({ state: Schema.Literal('empty') }),
   Schema.Struct({ ...pending, ...providerFields }),
   Schema.Struct({ ...pending, ...generatorFields }),
-  Schema.Struct({ state: settled, binding: ReviewBinding }),
+  Schema.Struct({
+    state: settled, binding: ReviewBinding, key: Schema.optionalKey(FeatureDomainIdentifier),
+    selectionUnavailable: Schema.optionalKey(Schema.Literal(true)),
+  }),
   Schema.Struct({
     state: Schema.Literal('ready'), binding: ReviewBinding, checkoutBinding: digest, ...recommendation,
   }),
@@ -66,7 +81,9 @@ export const decisionReviewDomain = {
 export const readModelReview = defineFeatureOperation({
   localId: 'model-review', version: '1', scope: 'thread', access: 'read', input: ReviewBinding,
   output: Schema.Union([
-    Schema.Struct({ state: Schema.Literals(['empty', 'pending', ...settled.literals]) }),
+    Schema.Struct({ state: Schema.Literals(['empty', 'pending', 'no-recommendation', 'selection-unavailable', 'stale', 'unavailable']) }),
+    Schema.Struct({ state: Schema.Literal('cancelled'), beforeDispatch: Schema.optionalKey(Schema.Literal(true)) }),
+    Schema.Struct({ state: Schema.Literal('uncertain'), attempt: FeatureDomainIdentifier }),
     Schema.Struct({ state: Schema.Literal('ready'), ...recommendation }),
   ]),
   error: Schema.Never,

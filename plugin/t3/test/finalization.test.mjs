@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as DateTime from 'effect/DateTime';
+import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
+import * as Fiber from 'effect/Fiber';
 import * as Layer from 'effect/Layer';
 import * as Option from 'effect/Option';
 import {
@@ -9,7 +11,7 @@ import {
 } from '../src/lcm/hostedDefinition.ts';
 import { generationModels, identity } from '../src/schema.ts';
 import { drainGeneration, generationWorker, providerLayer } from './generationFixture.mjs';
-import { fixtureHost } from './fixtureHost.mjs';
+import { fixtureHost, serverImports } from './fixtureHost.mjs';
 
 const modelSelection = { instanceId: 'fixture', model: 'simulated' };
 const question = 'How do we keep the decision?';
@@ -52,7 +54,7 @@ function exchange(threadId, ordinal, startedAt) {
 for (const mode of ['generator', 'concurrent', 'provider']) {
   const concurrent = mode === 'concurrent';
   const provider = mode === 'provider';
-  const selected = provider ? { ...modelSelection, source: 'provider' } : modelSelection;
+  let selected = modelSelection;
   const name = provider ? 'the emitted provider summary retains its route and citations across restart' : concurrent ? 'the next run starting during generation preserves an unchanged cited summary' :
     'the emitted remote summarizes opted-in completions once and rechecks citations after a host restart';
   test(name, { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
@@ -71,8 +73,8 @@ for (const mode of ['generator', 'concurrent', 'provider']) {
     const providers = provider ? await providerLayer(modelSelection, generate, [
       'm'.repeat(257), longest.model,
     ]) : undefined;
-    const services = providers && host.Domain.layer.pipe(Layer.provideMerge(host.selected), Layer.provide(providers));
-    const drain = providers ? await drainGeneration(providers) : await generationWorker(modelSelection.instanceId, generate);
+    const services = providers && host.Domain.layer.pipe(Layer.provideMerge(host.selected), Layer.provideMerge(providers));
+    const drain = providers ? await drainGeneration(Layer.empty) : await generationWorker(modelSelection.instanceId, generate);
     let next = 0;
     const read = (op = readHostedSummary, input = {}) => Effect.gen(function* () {
       const runtime = yield* host.Runtime.FeatureRuntime;
@@ -91,7 +93,12 @@ for (const mode of ['generator', 'concurrent', 'provider']) {
       yield* host.createProject;
       const sink = yield* host.Sink.EventSinkV2;
       yield* sink.write({ events: [host.threadCreated(scope)] });
-      assert.deepEqual(yield* read(generationModels), provider ? [modelSelection, longest] : []);
+      const choices = yield* read(generationModels);
+      if (provider) {
+        assert.deepEqual(choices.map(({ revision, ...choice }) => choice), [modelSelection, longest]);
+        assert.equal(typeof choices[0].revision, 'string');
+        selected = { ...choices[0], source: 'provider' };
+      } else assert.deepEqual(choices, []);
       assert.equal(calls.length, 0, 'discovering providers cannot start generation');
       const off = exchange(scope.threadId, 1, host.threadCreated(scope).occurredAt);
       yield* sink.write({ events: [off.started] });
@@ -172,7 +179,7 @@ for (const mode of ['generator', 'concurrent', 'provider']) {
       assert.deepEqual(yield* read(hostedSummarySourceDefinition, source), { state: 'unavailable' });
       assert.deepEqual(yield* read(hostedSummaryHistoryDefinition, match), { state: 'disabled' });
       assert.equal(calls.length, 1);
-    }));
+    }), services);
   });
 }
 
@@ -198,5 +205,66 @@ test('a missing T3 generator leaves a visible failure and never falls back to an
       const { value } = yield* runtime.invoke({ ...target, requestId: 'check', operationId: readHostedSummary.localId,
         operationVersion: readHostedSummary.version, input: {} }, host.principal);
       assert.deepEqual(value, { state: 'empty', modelSelection, generationIssue: 'generator-unavailable' });
+    }));
+  });
+
+test('an interrupted summary is visible after startup reconciliation and the next eligible run sends once',
+  { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
+    const projectId = 'interrupted-summary';
+    const host = await fixtureHost(t, projectId);
+    const scope = { environmentId: host.environmentId, projectId, threadId: 'conversation' };
+    const entered = Deferred.makeUnsafe();
+    let calls = 0;
+    const drain = await generationWorker(modelSelection.instanceId, ({ prompt }) => Effect.gen(function* () {
+      if (++calls === 1) {
+        yield* Deferred.succeed(entered, undefined);
+        return yield* Effect.never;
+      }
+      const [first] = JSON.parse(prompt.split('\n')[1]);
+      return { statements: [{ text: 'Persist the decision.', sourceKeys: [first.key] }] };
+    }));
+    let reads = 0;
+    const read = Effect.gen(function* () {
+      const runtime = yield* host.Runtime.FeatureRuntime;
+      return (yield* runtime.invoke({ ...identity, generation: runtime.catalog[0].generation, scope,
+        requestId: 'summary-' + ++reads, operationId: readHostedSummary.localId,
+        operationVersion: readHostedSummary.version, input: {},
+      }, host.principal)).value;
+    });
+    const first = await host.run(Effect.gen(function* () {
+      yield* host.createProject;
+      const sink = yield* host.Sink.EventSinkV2;
+      yield* sink.write({ events: [host.threadCreated(scope)] });
+      const runtime = yield* host.Runtime.FeatureRuntime;
+      yield* (yield* host.Domain.DomainCommit).execute({ ...identity, generation: runtime.catalog[0].generation,
+        scope, commandId: 'enable', requestId: 'enable', domainId: 'summary', commandName: 'configure',
+        commandVersion: '1', input: { enabled: true, modelSelection },
+      }, host.principal);
+      const turn = exchange(scope.threadId, 1, yield* DateTime.now);
+      yield* sink.write({ events: [turn.started] });
+      yield* sink.write({ events: turn.terminal });
+      yield* Effect.forkChild(drain);
+      yield* Deferred.await(entered).pipe(Effect.timeout('8 seconds'));
+      return turn;
+    }));
+    const { EffectOutboxV2 } = await serverImports().load('orchestration-v2/EffectOutbox');
+    await host.run(Effect.gen(function* () {
+      yield* (yield* EffectOutboxV2).reconcileAfterProcessLoss;
+      const interrupted = { state: 'empty', modelSelection, generationIssue: 'interrupted' };
+      assert.deepEqual(yield* read, interrupted);
+      const sink = yield* host.Sink.EventSinkV2;
+      yield* sink.write({ events: [first.duplicate] });
+      assert.equal(yield* drain, 0);
+      assert.deepEqual(yield* read, interrupted);
+      const next = exchange(scope.threadId, 2, first.duplicate.occurredAt);
+      yield* sink.write({ events: [next.started] });
+      yield* sink.write({ events: next.terminal });
+      assert.equal(yield* drain, 1);
+      const ready = yield* read;
+      assert.equal(ready.state, 'ready');
+      assert.equal(ready.summary.runId, next.started.runId);
+      assert.equal(ready.generationIssue, undefined);
+      assert.equal(yield* drain, 0);
+      assert.equal(calls, 2);
     }));
   });

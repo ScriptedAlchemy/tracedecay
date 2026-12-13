@@ -112,8 +112,10 @@ function SummaryDetails({ scope: { environmentId, projectId, threadId }, activit
         report.state === 'stale' ? 'The sources changed. The previous summary is hidden.' : ''}
       {report && 'generationIssue' in report && report.generationIssue && <p>
         {report.generationIssue === 'generator-unavailable'
-          ? 'T3 could not use the selected model. Check the provider or generator settings.'
-          : 'The latest attempt produced no usable summary. The provider may have charged for it. This attempt will not repeat.'}
+          ? 'T3 could not use the selected model. To choose again, disable summaries and then enable them with a current selection.'
+          : report.generationIssue === 'interrupted'
+            ? 'T3 has no confirmed outcome for the latest summary attempt. The provider may have processed it and charged for it. T3 will send each eligible run at most once.'
+            : 'The latest attempt produced no usable summary. The provider may have charged for it. T3 will send each eligible run at most once.'}
       </p>}
       {model && <p>Automatic summaries use {model.source === 'provider' ? 'T3 provider' : 'HTTP generator'} {model.instanceId} / {model.model}.</p>}
       {notice && <p>{notice}</p>}

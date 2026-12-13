@@ -2,7 +2,7 @@ import type { FeatureProjectWorkerResource } from '@t3tools/plugin-api/feature-p
 import type { FeaturePluginRelease } from '@t3tools/plugin-api/feature-release';
 import { featureHostCompatibility } from '@t3tools/plugin-api/feature-sharing';
 import { adoptionCollection } from './adoption/store.ts';
-import { decisionReviewDomain, readModelReview } from './curation/assistDefinition.ts';
+import { decisionReviewDomain, decisionReviewReceiptCollection, readModelReview } from './curation/assistDefinition.ts';
 import { decisionCurationDomain, decisionFeedbackCollection, readDecisionCuration } from './curation/definition.ts';
 import {
   hostedSummaryCollection, hostedSummaryDomain, hostedSummaryFinalization, hostedSummaryHistoryDefinition,
@@ -39,7 +39,8 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
     ...identity, ...featureHostCompatibility, format: 29,
     evidence: { version: '3', openIssues: true },
     projectWorkers: [projectWorker(resources)],
-    projectStorage: [collection, decisions, hostedSummaryCollection, adoptionCollection.declaration, decisionFeedbackCollection],
+    projectStorage: [collection, decisions, hostedSummaryCollection, adoptionCollection.declaration, decisionFeedbackCollection,
+      decisionReviewReceiptCollection],
     domains: [decisionDomain, hostedSummaryDomain, decisionCurationDomain, decisionReviewDomain], contexts: [recall],
     finalizations: [hostedSummaryFinalization],
     providedServices: [

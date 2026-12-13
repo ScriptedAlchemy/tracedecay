@@ -109,10 +109,11 @@ export function ModelReview({ scope, target, note, disabled, onLock }: {
       if (active.current === controller) active.current = null;
       if (!signal.aborted) setBusy(false);
     }
-    if (confirmed) await read(request.kind === 'request' ? 'Review requested. ' : 'Review stopped. ');
+    if (confirmed) await read(request.kind === 'request' ? 'Review requested. ' : '');
   }
 
   const idle = busy || disabled || !!pending;
+  const uncertain = result?.state === 'uncertain' ? result : undefined;
   return <details className="td-model-review" onToggle={event => {
     const next = event.currentTarget.open;
     setOpen(next);
@@ -132,10 +133,18 @@ export function ModelReview({ scope, target, note, disabled, onLock }: {
         <small>A suggestion only. The decision does not change unless you change it.</small>
       </section>}
       {result?.state === 'pending' && <p>A T3 model is reviewing this decision.</p>}
-      {(result?.state === 'empty' || result?.state === 'cancelled') && canRequest && !pending &&
+      {result?.state === 'cancelled' && <p>{result.beforeDispatch ? 'Review stopped before sending the note.' : 'Review stopped.'}</p>}
+      {result?.state === 'selection-unavailable' && <p>The note was not sent. Choose an available provider and model again.</p>}
+      {result?.state === 'no-recommendation' && <p>The review finished without a usable recommendation. The provider may have charged for it.</p>}
+      {uncertain && <p>T3 could not confirm the outcome of the previous review. The provider may have processed it and charged for it.</p>}
+      {(result?.state === 'empty' || result?.state === 'cancelled' ||
+        result?.state === 'selection-unavailable' || result?.state === 'no-recommendation' || uncertain) && canRequest && !pending &&
         <form onSubmit={event => {
           event.preventDefault();
-          const input = { ...target, modelSelection: selectedModel(event.currentTarget) };
+          if (uncertain && !new FormData(event.currentTarget).has('confirmUncertainAttempt')) return;
+          const input = { ...target, modelSelection: selectedModel(event.currentTarget),
+            ...(uncertain && { confirmUncertainAttempt: uncertain.attempt }),
+          };
           if (!valid(input)) return setNotice('Choose a provider and model or enter a configured generator.');
           void write({ id: crypto.randomUUID(), kind: 'request', input });
         }}>
@@ -146,7 +155,11 @@ export function ModelReview({ scope, target, note, disabled, onLock }: {
           <code>{target.path}</code>
           <fieldset disabled={idle}>
             <GenerationChoice scope={scope} />
-            <button type="submit">Request review</button>
+            {uncertain && <label>
+              <input type="checkbox" name="confirmUncertainAttempt" required />
+              I understand a new review may incur another charge.
+            </label>}
+            <button type="submit">{uncertain ? 'Request another review' : 'Request review'}</button>
           </fieldset>
         </form>}
       {result?.state === 'pending' && canCancel && !pending && <button type="button" disabled={idle}

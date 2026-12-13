@@ -2,7 +2,7 @@ import { IsoDateTime, OrchestrationV2TurnItemStatus, PullRequestChecksState, Pul
 import { defineFeatureOperation } from '@t3tools/plugin-api/feature';
 import { FeatureProjectStorageCursor, FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import * as Schema from 'effect/Schema';
-import { ModelTarget } from './generationModel.ts';
+import { ProviderChoice } from './generationModel.ts';
 import { Survey, surveyInput } from './core/survey.ts';
 
 export { Survey };
@@ -82,13 +82,13 @@ export const Checkpoint = Schema.Struct({
 });
 
 export const identity = {
-  pluginId: 'tracedecay/workspace', releaseId: 'tracedecay-v5', hostApiVersion: '1',
+  pluginId: 'tracedecay/workspace', releaseId: 'tracedecay-v6', hostApiVersion: '1',
 } as const;
 
 export const generationModels = defineFeatureOperation({
   localId: 'generation-models', version: '1', scope: 'thread', access: 'read',
   input: Schema.Record(Schema.String, Schema.Never),
-  output: Schema.Array(ModelTarget),
+  output: Schema.Array(ProviderChoice),
   error: Schema.Never,
 });
 
