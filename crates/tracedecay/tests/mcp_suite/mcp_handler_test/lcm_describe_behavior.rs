@@ -15,6 +15,7 @@ use serde_json::{Map, Value, json};
 use tracedecay::mcp::McpServer;
 use tracedecay_domain::canonical_text::sha256_hex;
 use tracedecay_lcm::{LcmSourceRef, LcmSummaryNodeDraft};
+use tracedecay_project::test_support::host_admission::LcmLineageFaultForTest;
 use tracedecay_runtime_core::path_safety::canonical_root_identity;
 use tracedecay_sessions::admission::HostAdmissionScope;
 
@@ -285,6 +286,127 @@ async fn tracedecay_lcm_describe_counts_messages_beyond_the_published_generation
     assert_eq!(overview["status"], "partial", "{overview}");
     assert_eq!(overview["retrieval"]["outcome"], "partial", "{overview}");
     assert!(overview["omitted"].as_u64().unwrap() >= 1, "{overview}");
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn tracedecay_lcm_describe_hydrates_summary_overviews_from_canonical_authority() {
+    const SESSION: &str = "summary-hydration-regression";
+    const VALID_SUMMARY: &str = "valid canonical summary preview";
+    const DENIED_SUMMARY: &str = "denied summary private canary";
+    const TAMPERED_SUMMARY: &str = "tampered summary private canary";
+
+    let (cg, _env, _dir) = setup_empty_project().await;
+    let projection = seed_temporal_lcm_session_message(
+        &cg,
+        SESSION,
+        "summary-regression-source",
+        "source used only to activate the generation",
+        1,
+    )
+    .await;
+    let db = open_active_project_session_db(&cg).await;
+    activate_test_temporal_generation(&db, SESSION, vec![projection]).await;
+    let store_id = db
+        .lcm_load_raw_message_for_test("cursor", "summary-regression-source")
+        .await
+        .expect("source raw message")
+        .store_id;
+    let summary_draft = |text: &str| LcmSummaryNodeDraft {
+        provider: "cursor".to_string(),
+        conversation_id: "summary-regression-conversation".to_string(),
+        session_id: SESSION.to_string(),
+        depth: 0,
+        summary_text: text.to_string(),
+        source_refs: vec![LcmSourceRef::RawMessage { store_id }],
+        source_token_count: 1,
+        summary_token_count: 1,
+        source_time_start: Some(1),
+        source_time_end: Some(2),
+        expand_hint: None,
+        metadata_json: None,
+    };
+    let valid = db
+        .lcm_insert_summary_node_for_test(HostAdmissionScope::Project, summary_draft(VALID_SUMMARY))
+        .await
+        .expect("valid summary");
+    let denied = db
+        .lcm_insert_summary_node_for_test(
+            HostAdmissionScope::Project,
+            summary_draft(DENIED_SUMMARY),
+        )
+        .await
+        .expect("denied summary");
+    let tampered = db
+        .lcm_insert_summary_node_for_test(
+            HostAdmissionScope::Project,
+            summary_draft(TAMPERED_SUMMARY),
+        )
+        .await
+        .expect("tampered summary");
+
+    // Summary overviews hydrate through their own admitted anchors even when
+    // retention has removed the compatibility raw-message row.
+    db.registered_database(HostAdmissionScope::Project)
+        .expect("project database")
+        .writer_connection()
+        .expect("project writer")
+        .execute(
+            "DELETE FROM lcm_raw_messages",
+            tracedecay_runtime_core::db::engine::params![],
+        )
+        .await
+        .expect("remove raw overview rows");
+
+    db.apply_lcm_lineage_fault_for_test(LcmLineageFaultForTest::CorruptRetrievalAnchorOwner {
+        summary_id: denied.node_id.clone(),
+    })
+    .await
+    .expect("deny summary owner");
+    db.apply_lcm_lineage_fault_for_test(LcmLineageFaultForTest::CorruptSummaryText {
+        node_id: tampered.node_id.clone(),
+        text: "tampered summary body after publication".to_string(),
+    })
+    .await
+    .expect("tamper summary text");
+
+    let server = real_mcp_server(cg).await;
+    let response = describe(
+        &server,
+        json!({"provider": "cursor", "session_id": SESSION}),
+    )
+    .await;
+    let rendered = serde_json::to_string(&response).expect("serialize describe response");
+
+    assert_eq!(
+        response["description"]["raw_messages"]
+            .as_array()
+            .map(Vec::len),
+        Some(0),
+        "{response}"
+    );
+    let summaries = response["description"]["summary_nodes"]
+        .as_array()
+        .expect("summary nodes");
+    assert_eq!(summaries.len(), 1, "{response}");
+    assert_eq!(summaries[0]["node_id"], valid.node_id, "{response}");
+    assert_eq!(summaries[0]["summary_preview"], VALID_SUMMARY, "{response}");
+    assert!(
+        !summaries
+            .iter()
+            .any(|node| node["node_id"] == denied.node_id || node["node_id"] == tampered.node_id),
+        "denied and tampered overviews must be omitted: {response}"
+    );
+    assert!(!rendered.contains(DENIED_SUMMARY));
+    assert!(!rendered.contains(TAMPERED_SUMMARY));
+    assert!(!rendered.contains("tampered summary body after publication"));
+    assert_eq!(response["status"], "partial", "{response}");
+    assert_eq!(response["retrieval"]["outcome"], "partial", "{response}");
+    assert!(
+        response["omitted"].as_u64().is_some_and(|count| count >= 2),
+        "both bad summaries must count as typed omissions: {response}"
+    );
+
     server.shutdown().await;
 }
 

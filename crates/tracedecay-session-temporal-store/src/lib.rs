@@ -69,7 +69,7 @@ use self::execution::{
 };
 use self::render::{
     CanonicalLcmSourceHydration, apply_canonical_description_content,
-    apply_canonical_summary_source_content,
+    apply_canonical_description_summaries, apply_canonical_summary_source_content,
 };
 use tracedecay_lcm::contracts::{
     LcmContentSlice, LcmDescribeRequest, LcmDescribeResponse, LcmDescribeTarget, LcmError,
@@ -732,23 +732,100 @@ impl<'db, D: SessionTemporalRegisteredDb + Sync>
         session_id: &SessionId,
         description: &mut LcmDescribeResponse,
     ) -> Result<u64, SessionTemporalExecutionError> {
-        let sources = description
+        let raw_sources = description
             .raw_messages
             .iter()
             .map(|message| LcmSourceRef::RawMessage {
                 store_id: message.store_id,
             })
             .collect::<Vec<_>>();
-        let hydration = self
-            .hydrate_lcm_sources(snapshot, provider, session_id, &sources)
+        let raw_hydration = self
+            .hydrate_lcm_sources(snapshot, provider, session_id, &raw_sources)
             .await?;
-        apply_canonical_description_content(&mut description.raw_messages, &hydration).map_err(
-            |error| {
-                SessionTemporalExecutionError::storage(
-                    "apply description content",
-                    format!("{error:?}"),
+        let raw_omitted =
+            apply_canonical_description_content(&mut description.raw_messages, &raw_hydration)
+                .map_err(|error| {
+                    SessionTemporalExecutionError::storage(
+                        "apply description content",
+                        format!("{error:?}"),
+                    )
+                })?;
+
+        let summary_sources = description
+            .summary_nodes
+            .iter()
+            .map(|summary| LcmSourceRef::SummaryNode {
+                node_id: summary.node_id.clone(),
+            })
+            .collect::<Vec<_>>();
+        let summary_hydration = match self
+            .hydrate_lcm_sources(snapshot, provider, session_id, &summary_sources)
+            .await
+        {
+            Ok(hydration) => hydration,
+            Err(error) if Self::is_nonfatal_hydration_error(&error) => {
+                self.hydrate_lcm_summary_sources_isolated(
+                    snapshot,
+                    provider,
+                    session_id,
+                    &summary_sources,
                 )
-            },
+                .await?
+            }
+            Err(error) => return Err(error),
+        };
+        let summary_omitted = apply_canonical_description_summaries(
+            &mut description.summary_nodes,
+            &summary_hydration,
+        )
+        .map_err(|error| {
+            SessionTemporalExecutionError::storage(
+                "apply description summary content",
+                format!("{error:?}"),
+            )
+        })?;
+        Ok(raw_omitted.saturating_add(summary_omitted))
+    }
+
+    async fn hydrate_lcm_summary_sources_isolated(
+        &self,
+        snapshot: &TemporalExecutionSnapshot,
+        provider: &str,
+        session_id: &SessionId,
+        sources: &[LcmSourceRef],
+    ) -> Result<Vec<CanonicalLcmSourceHydration>, SessionTemporalExecutionError> {
+        let mut hydration = Vec::with_capacity(sources.len());
+        for source in sources {
+            match self
+                .hydrate_lcm_sources(snapshot, provider, session_id, std::slice::from_ref(source))
+                .await
+            {
+                Ok(mut one) => hydration.extend(one.drain(..1)),
+                Err(SessionTemporalExecutionError::Kernel(
+                    tracedecay_temporal_query::TemporalKernelError::Hydration(
+                        tracedecay_temporal_query::hydration::HydrationError::Unavailable
+                        | tracedecay_temporal_query::hydration::HydrationError::InvalidDenial,
+                    ),
+                )) => hydration.push(CanonicalLcmSourceHydration {
+                    source_ref: source.clone(),
+                    state: HydrationStateV1::Unverifiable,
+                    content: None,
+                }),
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(hydration)
+    }
+
+    fn is_nonfatal_hydration_error(error: &SessionTemporalExecutionError) -> bool {
+        matches!(
+            error,
+            SessionTemporalExecutionError::Kernel(
+                tracedecay_temporal_query::TemporalKernelError::Hydration(
+                    tracedecay_temporal_query::hydration::HydrationError::Unavailable
+                        | tracedecay_temporal_query::hydration::HydrationError::InvalidDenial
+                )
+            )
         )
     }
 
