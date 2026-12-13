@@ -184,16 +184,6 @@ impl CodeIndexSchedulerRegistryV1 {
         authority.compose(request, query_view, lanes, anchor_tiers, page_size, cursor)
     }
 
-    pub async fn generation_for(
-        &self,
-        scope: &tracedecay_contracts::ResolvedScope,
-        generation_id: &CodeGenerationId,
-    ) -> Result<Option<LatestCompleteCodeIndexV1>, code_search::CodeIndexSearchUnavailableReasonV1>
-    {
-        self.generation_for_controlled(scope, generation_id, None)
-            .await
-    }
-
     #[tracing::instrument(name = "query.generation.resolve", level = "trace", skip_all)]
     pub async fn generation_for_controlled(
         &self,
@@ -312,48 +302,70 @@ impl CodeIndexSchedulerRegistryV1 {
         page: &tracedecay_contracts::PageRequest,
         authority: &tracedecay_query::retrieval::QueryAuthorityV1,
         routing: &PreparedQueryRoutingBindingsV1,
-    ) -> Result<LatestCompleteCodeIndexV1, CallableCodeCursorError> {
+    ) -> Result<LatestCompleteCodeIndexV1, PreparedQueryErrorV1> {
         let wait = remaining_generation_resolution_wait(request)
-            .ok_or(CallableCodeCursorError::Unavailable)?;
+            .ok_or(PreparedQueryErrorV1::Unavailable)?;
         let deadline = std::time::Instant::now() + wait;
         let resolution = async {
             if let Some(cursor) = page.cursor.as_ref() {
                 let expected_generation = (!is_unpinned_latest(requested)).then_some(requested);
-                let scope = request.scope().clone();
                 route_authenticated_prepared_query_cursor(
                     authority,
                     routing,
                     cursor.as_str(),
                     current_utc_micros()?,
                     expected_generation,
-                    |generation| async move { self.generation_for(&scope, &generation).await },
+                    |generation| async move {
+                        self.generation_for_controlled(request.scope(), &generation, None)
+                            .await
+                            .map_err(|_| PreparedQueryErrorV1::Unavailable)
+                    },
                 )?
-                .await
-                .map_err(|_| CallableCodeCursorError::Unavailable)?
+                .await?
                 // The generation this authenticated cursor pages is no
                 // longer held, so no later retry can serve it either.
-                .ok_or(CallableCodeCursorError::Stale)
+                .ok_or(PreparedQueryErrorV1::Stale)
             } else if is_unpinned_latest(requested) {
                 self.latest_complete_fresh_for_scope_awaiting_seat(request.scope(), deadline)
                     .await
-                    .ok_or(CallableCodeCursorError::Unavailable)
+                    .ok_or(PreparedQueryErrorV1::Unavailable)
             } else {
-                self.generation_for(request.scope(), requested)
+                self.generation_for_controlled(request.scope(), requested, None)
                     .await
-                    .map_err(|_| CallableCodeCursorError::Unavailable)?
-                    .ok_or(CallableCodeCursorError::GenerationNotHeld)
+                    .map_err(|_| PreparedQueryErrorV1::Unavailable)?
+                    .ok_or(PreparedQueryErrorV1::GenerationNotHeld)
             }
         };
         let latest = native_runtime::timeout_at(deadline, resolution)
             .await
-            .map_err(|_| CallableCodeCursorError::Unavailable)??;
+            .map_err(|_| PreparedQueryErrorV1::Unavailable)??;
         if !matches!(
             request.admission_at(current_utc_micros()?),
             RequestAdmission::Admitted
         ) {
-            return Err(CallableCodeCursorError::Unavailable);
+            return Err(PreparedQueryErrorV1::Unavailable);
         }
         Ok(latest)
+    }
+
+    /// A matching text generation avoids taking the scheduler mutex and
+    /// decoding a sealed generation from storage.
+    async fn exact_text_generation_for_route(
+        &self,
+        scope: &tracedecay_contracts::ResolvedScope,
+        generation: &CodeGenerationId,
+    ) -> Result<Option<LatestCodeTextGenerationV1>, PreparedQueryErrorV1> {
+        if let Some(latest) = self
+            .latest_text_serving_for_scope(scope)
+            .await
+            .filter(|latest| latest.metadata().manifest().generation_id == *generation)
+        {
+            return Ok(Some(latest));
+        }
+        self.generation_for_controlled(scope, generation, None)
+            .await
+            .map_err(|_| PreparedQueryErrorV1::Unavailable)
+            .map(|latest| latest.map(|latest| latest.text_generation_handle()))
     }
 
     async fn resolve_text_serving_generation(
@@ -363,13 +375,12 @@ impl CodeIndexSchedulerRegistryV1 {
         page: &tracedecay_contracts::PageRequest,
         authority: &tracedecay_query::retrieval::QueryAuthorityV1,
         routing: &PreparedQueryRoutingBindingsV1,
-    ) -> Result<LatestCodeTextGenerationV1, CallableCodeCursorError> {
+    ) -> Result<LatestCodeTextGenerationV1, PreparedQueryErrorV1> {
         let wait = remaining_generation_resolution_wait(request)
-            .ok_or(CallableCodeCursorError::Unavailable)?;
+            .ok_or(PreparedQueryErrorV1::Unavailable)?;
         let resolution = async {
             if let Some(cursor) = page.cursor.as_ref() {
                 let expected_generation = (!is_unpinned_latest(requested)).then_some(requested);
-                let scope = request.scope().clone();
                 route_authenticated_prepared_query_cursor(
                     authority,
                     routing,
@@ -377,53 +388,52 @@ impl CodeIndexSchedulerRegistryV1 {
                     current_utc_micros()?,
                     expected_generation,
                     |generation| async move {
-                        if let Some(latest) = self
-                            .latest_text_serving_for_scope(&scope)
+                        self.exact_text_generation_for_route(request.scope(), &generation)
                             .await
-                            .filter(|latest| {
-                                latest.metadata().manifest().generation_id == generation
-                            })
-                        {
-                            return Ok::<_, code_search::CodeIndexSearchUnavailableReasonV1>(Some(
-                                latest,
-                            ));
-                        }
-                        self.generation_for(&scope, &generation)
-                            .await
-                            .map(|latest| latest.map(|latest| latest.text_generation_handle()))
                     },
                 )?
-                .await
-                .map_err(|_| CallableCodeCursorError::Unavailable)?
-                .ok_or(CallableCodeCursorError::Stale)
+                .await?
+                .ok_or(PreparedQueryErrorV1::Stale)
             } else if is_unpinned_latest(requested) {
                 self.latest_text_fresh_for_scope(request.scope())
                     .await
-                    .ok_or(CallableCodeCursorError::Unavailable)
-            } else if let Some(latest) = self
-                .latest_text_serving_for_scope(request.scope())
-                .await
-                .filter(|latest| latest.metadata().manifest().generation_id == *requested)
-            {
-                Ok(latest)
+                    .ok_or(PreparedQueryErrorV1::Unavailable)
             } else {
-                self.generation_for(request.scope(), requested)
-                    .await
-                    .map_err(|_| CallableCodeCursorError::Unavailable)?
-                    .map(|latest| latest.text_generation_handle())
-                    .ok_or(CallableCodeCursorError::GenerationNotHeld)
+                self.exact_text_generation_for_route(request.scope(), requested)
+                    .await?
+                    .ok_or(PreparedQueryErrorV1::GenerationNotHeld)
             }
         };
         let latest = native_runtime::timeout(wait, resolution)
             .await
-            .map_err(|_| CallableCodeCursorError::Unavailable)??;
+            .map_err(|_| PreparedQueryErrorV1::Unavailable)??;
         if !matches!(
             request.admission_at(current_utc_micros()?),
             RequestAdmission::Admitted
         ) {
-            return Err(CallableCodeCursorError::Unavailable);
+            return Err(PreparedQueryErrorV1::Unavailable);
         }
         Ok(latest)
+    }
+
+    /// A cursor or pin can still name a retained graph after the text owner
+    /// has advanced to a newer generation.
+    async fn exact_graph_generation_for_route(
+        &self,
+        scope: &tracedecay_contracts::ResolvedScope,
+        generation: &CodeGenerationId,
+    ) -> Result<Option<LatestCodeTextGenerationV1>, PreparedQueryErrorV1> {
+        if let Some(latest) = self
+            .retained_text_owner_freshness_for_scope(scope)
+            .await
+            .map(|(latest, _)| latest)
+            .filter(|latest| latest.metadata().manifest().generation_id == *generation)
+        {
+            return Ok(Some(latest));
+        }
+        self.retained_graph_generation_for_scope(scope, generation)
+            .await
+            .map_err(|_| PreparedQueryErrorV1::Unavailable)
     }
 
     async fn resolve_graph_serving_generation(
@@ -433,14 +443,13 @@ impl CodeIndexSchedulerRegistryV1 {
         page: &tracedecay_contracts::PageRequest,
         authority: &tracedecay_query::retrieval::QueryAuthorityV1,
         routing: &PreparedQueryRoutingBindingsV1,
-    ) -> Result<LatestCodeTextGenerationV1, CallableCodeCursorError> {
+    ) -> Result<LatestCodeTextGenerationV1, PreparedQueryErrorV1> {
         let wait = remaining_generation_resolution_wait(request)
-            .ok_or(CallableCodeCursorError::Unavailable)?;
+            .ok_or(PreparedQueryErrorV1::Unavailable)?;
         let deadline = std::time::Instant::now() + wait;
         let resolution = async {
             if let Some(cursor) = page.cursor.as_ref() {
                 let expected_generation = (!is_unpinned_latest(requested)).then_some(requested);
-                let scope = request.scope().clone();
                 route_authenticated_prepared_query_cursor(
                     authority,
                     routing,
@@ -448,54 +457,30 @@ impl CodeIndexSchedulerRegistryV1 {
                     current_utc_micros()?,
                     expected_generation,
                     |generation| async move {
-                        if let Some(latest) = self
-                            .retained_text_owner_freshness_for_scope(&scope)
+                        self.exact_graph_generation_for_route(request.scope(), &generation)
                             .await
-                            .map(|(latest, _)| latest)
-                            .filter(|latest| {
-                                latest.metadata().manifest().generation_id == generation
-                            })
-                        {
-                            return Ok::<_, code_search::CodeIndexSearchUnavailableReasonV1>(Some(
-                                latest,
-                            ));
-                        }
-                        self.retained_graph_generation_for_scope(&scope, &generation)
-                            .await
-                            .map_err(|_| {
-                                code_search::CodeIndexSearchUnavailableReasonV1::GenerationUnavailable
-                            })
                     },
                 )?
-                .await
-                .map_err(|_| CallableCodeCursorError::Unavailable)?
-                .ok_or(CallableCodeCursorError::Stale)
+                .await?
+                .ok_or(PreparedQueryErrorV1::Stale)
             } else if is_unpinned_latest(requested) {
                 self.current_text_owner_for_scope(request.scope(), deadline)
                     .await
-                    .ok_or(CallableCodeCursorError::Unavailable)
-            } else if let Some(latest) = self
-                .retained_text_owner_freshness_for_scope(request.scope())
-                .await
-                .map(|(latest, _)| latest)
-                .filter(|latest| latest.metadata().manifest().generation_id == *requested)
-            {
-                Ok(latest)
+                    .ok_or(PreparedQueryErrorV1::Unavailable)
             } else {
-                self.retained_graph_generation_for_scope(request.scope(), requested)
-                    .await
-                    .map_err(|_| CallableCodeCursorError::Unavailable)?
-                    .ok_or(CallableCodeCursorError::GenerationNotHeld)
+                self.exact_graph_generation_for_route(request.scope(), requested)
+                    .await?
+                    .ok_or(PreparedQueryErrorV1::GenerationNotHeld)
             }
         };
         let latest = native_runtime::timeout(wait, resolution)
             .await
-            .map_err(|_| CallableCodeCursorError::Unavailable)??;
+            .map_err(|_| PreparedQueryErrorV1::Unavailable)??;
         if !matches!(
             request.admission_at(current_utc_micros()?),
             RequestAdmission::Admitted
         ) {
-            return Err(CallableCodeCursorError::Unavailable);
+            return Err(PreparedQueryErrorV1::Unavailable);
         }
         Ok(latest)
     }
@@ -524,11 +509,11 @@ fn prepared_routing_bindings(
     temporal_mode: TemporalModeV1,
     query_binding: CursorBindingV1,
     page_size: u32,
-) -> Result<PreparedQueryRoutingBindingsV1, CallableCodeCursorError> {
+) -> Result<PreparedQueryRoutingBindingsV1, PreparedQueryErrorV1> {
     Ok(PreparedQueryRoutingBindingsV1 {
         scope_digest: context.request.scope().scope_digest.clone(),
         principal: typed::<PrincipalId>(context.request.actor().to_string())
-            .map_err(|_| CallableCodeCursorError::Unavailable)?,
+            .map_err(|_| PreparedQueryErrorV1::Unavailable)?,
         root: SingleRootScopeV1 {
             repository: context.request.scope().repository_id.clone(),
             worktree: Some(context.request.scope().worktree_id.clone()),
@@ -541,15 +526,13 @@ fn prepared_routing_bindings(
             "authorization.grant.{}",
             context.request.grant().revision
         ))
-        .map_err(|_| CallableCodeCursorError::Unavailable)?,
+        .map_err(|_| PreparedQueryErrorV1::Unavailable)?,
     })
 }
 
 pub fn maximum_retrieval_budget() -> RetrievalBudget {
     retrieval_budget(tracedecay_contracts::MAX_APPLICATION_PAGE_SIZE)
 }
-
-type CallableCodeCursorError = PreparedQueryErrorV1;
 
 fn query_finished_at() -> UtcMicros {
     current_utc_micros().unwrap_or(UtcMicros(0))
@@ -641,16 +624,29 @@ fn unavailable_for_generation<T>(
     finished_at: tracedecay_domain::UtcMicros,
     generation: CodeGenerationId,
 ) -> RetrievalPortOutcome<T> {
-    let RetrievalPortOutcome::Unavailable(mut evidence) = unavailable(finished_at) else {
-        unreachable!("unavailable helper returns the unavailable variant")
-    };
+    RetrievalPortOutcome::Unavailable(terminal_lane_evidence(
+        finished_at,
+        generation,
+        OmissionReason::Unavailable,
+    ))
+}
+
+fn terminal_lane_evidence<T>(
+    finished_at: UtcMicros,
+    generation: CodeGenerationId,
+    reason: OmissionReason,
+) -> RetrievalEvidence<T> {
+    let mut evidence = unanswered_evidence(finished_at);
     evidence.temporal.source_generation = Some(generation);
     evidence.omissions.push(Omission {
         domain: EvidenceDomain::Symbol,
         count: 0,
-        reason: OmissionReason::Unavailable,
+        reason,
     });
-    RetrievalPortOutcome::Unavailable(evidence)
+    if reason == OmissionReason::Stale {
+        evidence.temporal.freshness = FreshnessState::Stale;
+    }
+    evidence
 }
 
 /// A relation or navigation seed the caller named that this generation cannot
@@ -663,11 +659,9 @@ fn refused_start_symbol<T>(problem: ApplicationProblem) -> RetrievalPortOutcome<
 fn rejected_cursor<T>(
     finished_at: UtcMicros,
     generation: CodeGenerationId,
-    error: CallableCodeCursorError,
+    error: PreparedQueryErrorV1,
 ) -> RetrievalPortOutcome<T> {
-    let RetrievalPortOutcome::Unavailable(mut evidence) = unavailable(finished_at) else {
-        unreachable!("unavailable helper returns the unavailable variant")
-    };
+    let mut evidence = unanswered_evidence(finished_at);
     // The unpinned sentinel asks this authority to resolve a generation; it
     // is never itself a source generation. If resolution fails before a
     // serving generation is selected, leave the source identity unbound so
@@ -677,13 +671,13 @@ fn rejected_cursor<T>(
         evidence.temporal.source_generation = Some(generation);
     }
     let reason = match error {
-        CallableCodeCursorError::Stale => OmissionReason::CursorExpired,
-        CallableCodeCursorError::Foreign => OmissionReason::CursorForeign,
-        CallableCodeCursorError::Unavailable => OmissionReason::Unavailable,
-        CallableCodeCursorError::Invalid | CallableCodeCursorError::ParameterChanged { .. } => {
+        PreparedQueryErrorV1::Stale => OmissionReason::CursorExpired,
+        PreparedQueryErrorV1::Foreign => OmissionReason::CursorForeign,
+        PreparedQueryErrorV1::Unavailable => OmissionReason::Unavailable,
+        PreparedQueryErrorV1::Invalid | PreparedQueryErrorV1::ParameterChanged { .. } => {
             return RetrievalPortOutcome::Refused(evidence, Box::new(cursor_refusal(&error)));
         }
-        CallableCodeCursorError::GenerationNotHeld => {
+        PreparedQueryErrorV1::GenerationNotHeld => {
             return RetrievalPortOutcome::Refused(
                 evidence,
                 Box::new(ApplicationProblem::not_found_or_not_authorized(
@@ -707,10 +701,10 @@ fn rejected_cursor<T>(
 }
 
 /// A cursor this request cannot redeem as presented.
-fn cursor_refusal(error: &CallableCodeCursorError) -> ApplicationProblem {
+fn cursor_refusal(error: &PreparedQueryErrorV1) -> ApplicationProblem {
     tracing::info!(%error, "callable code query refused its continuation cursor");
     let mismatch = match error {
-        CallableCodeCursorError::ParameterChanged { parameter } => {
+        PreparedQueryErrorV1::ParameterChanged { parameter } => {
             CursorBindingMismatchV1::ParameterChanged { parameter }
         }
         _ => CursorBindingMismatchV1::Foreign,
@@ -1614,7 +1608,7 @@ trait CallableServingGenerationV1: Sized {
         page: &tracedecay_contracts::PageRequest,
         authority: &tracedecay_query::retrieval::QueryAuthorityV1,
         routing: &PreparedQueryRoutingBindingsV1,
-    ) -> Result<Self, CallableCodeCursorError>;
+    ) -> Result<Self, PreparedQueryErrorV1>;
 }
 
 impl CallableServingGenerationV1 for LatestCompleteCodeIndexV1 {
@@ -1633,7 +1627,7 @@ impl CallableServingGenerationV1 for LatestCompleteCodeIndexV1 {
         page: &tracedecay_contracts::PageRequest,
         authority: &tracedecay_query::retrieval::QueryAuthorityV1,
         routing: &PreparedQueryRoutingBindingsV1,
-    ) -> Result<Self, CallableCodeCursorError> {
+    ) -> Result<Self, PreparedQueryErrorV1> {
         registry
             .resolve_serving_generation(request, requested, page, authority, routing)
             .await
@@ -1656,7 +1650,7 @@ impl CallableServingGenerationV1 for LatestCodeTextGenerationV1 {
         page: &tracedecay_contracts::PageRequest,
         authority: &tracedecay_query::retrieval::QueryAuthorityV1,
         routing: &PreparedQueryRoutingBindingsV1,
-    ) -> Result<Self, CallableCodeCursorError> {
+    ) -> Result<Self, PreparedQueryErrorV1> {
         registry
             .resolve_text_serving_generation(request, requested, page, authority, routing)
             .await
@@ -1866,11 +1860,11 @@ impl CodeIndexSchedulerRegistryV1 {
         page: &tracedecay_contracts::PageRequest,
         temporal: TemporalModeV1,
         query_binding: CursorBindingV1,
-    ) -> Result<PreparedCallableQueryV1<L>, CallableCodeCursorError> {
+    ) -> Result<PreparedCallableQueryV1<L>, PreparedQueryErrorV1> {
         let authority = self
             .query_authority_for_scope(context.request.scope())
             .await
-            .ok_or(CallableCodeCursorError::Unavailable)?;
+            .ok_or(PreparedQueryErrorV1::Unavailable)?;
         let routing = prepared_routing_bindings(context, temporal, query_binding, page.page_size)?;
         let latest = L::resolve(
             self,
@@ -1882,7 +1876,7 @@ impl CodeIndexSchedulerRegistryV1 {
         )
         .await?;
         let base = base_request(context, &latest, temporal, authority.profile())
-            .map_err(|_| CallableCodeCursorError::Unavailable)?;
+            .map_err(|_| PreparedQueryErrorV1::Unavailable)?;
         let query = PreparedQueryV1::prepare(
             authority,
             base,
@@ -1903,11 +1897,11 @@ impl CodeIndexSchedulerRegistryV1 {
         temporal: TemporalModeV1,
         query_binding: CursorBindingV1,
         seed: Option<&str>,
-    ) -> Result<PreparedGraphCallableQueryV1, CallableCodeCursorError> {
+    ) -> Result<PreparedGraphCallableQueryV1, PreparedQueryErrorV1> {
         let authority = self
             .query_authority_for_scope(context.request.scope())
             .await
-            .ok_or(CallableCodeCursorError::Unavailable)?;
+            .ok_or(PreparedQueryErrorV1::Unavailable)?;
         let routing = prepared_routing_bindings(context, temporal, query_binding, page.page_size)?;
         let latest = self
             .resolve_graph_serving_generation(
@@ -1919,7 +1913,7 @@ impl CodeIndexSchedulerRegistryV1 {
             )
             .await?;
         let base = base_request(context, &latest, temporal, authority.profile())
-            .map_err(|_| CallableCodeCursorError::Unavailable)?;
+            .map_err(|_| PreparedQueryErrorV1::Unavailable)?;
         let query = PreparedQueryV1::prepare(
             authority,
             base,
@@ -1927,7 +1921,7 @@ impl CodeIndexSchedulerRegistryV1 {
         )?;
         let store = latest
             .interactive_graph_store()
-            .map_err(|_| CallableCodeCursorError::Unavailable)?;
+            .map_err(|_| PreparedQueryErrorV1::Unavailable)?;
         // A parked worktree released the engine and catalog beside its
         // decode; their re-warm runs in the background, so a callable
         // admitted while they warm would refuse a cold store instead of
@@ -1937,7 +1931,7 @@ impl CodeIndexSchedulerRegistryV1 {
         // the wait task answers the typed unavailable rather than opening
         // a reader on a store it never waited out.
         let seed_budget = remaining_generation_resolution_wait(context.request)
-            .ok_or(CallableCodeCursorError::Unavailable)?;
+            .ok_or(PreparedQueryErrorV1::Unavailable)?;
         let requirement = match seed {
             Some(seed) if !seed_is_served(&store, &latest, seed, seed_budget).await? => {
                 CodeGraphReadinessRequirement::Engine
@@ -1947,7 +1941,7 @@ impl CodeIndexSchedulerRegistryV1 {
         // The seed point read may have spent part of the budget. A released
         // catalog must not consume the rest of the enclosing MCP deadline.
         let budget = remaining_generation_resolution_wait(context.request)
-            .ok_or(CallableCodeCursorError::Unavailable)?;
+            .ok_or(PreparedQueryErrorV1::Unavailable)?;
         let catalog_retain = Some(await_callable_rewarm(&store, requirement, budget).await?);
         let cost = CodeGraphReadCostMeter::start();
         let reader = store
@@ -1955,7 +1949,7 @@ impl CodeIndexSchedulerRegistryV1 {
                 &latest.metadata().manifest().generation_id,
                 Arc::new(tracedecay_graph_db::NeverCancelled),
             )
-            .map_err(|_| CallableCodeCursorError::Unavailable)?
+            .map_err(|_| PreparedQueryErrorV1::Unavailable)?
             .metered(&cost);
         let cursor_retention = self
             .graph_cursor_retention_for_scope(context.request.scope())
@@ -1985,13 +1979,13 @@ async fn await_callable_rewarm(
     store: &Arc<CodeGraphProjectionStore>,
     requirement: CodeGraphReadinessRequirement,
     remaining: Duration,
-) -> Result<Arc<InteractiveCatalogReaderLeaseV1>, CallableCodeCursorError> {
+) -> Result<Arc<InteractiveCatalogReaderLeaseV1>, PreparedQueryErrorV1> {
     // Even a zero-budget probe can wait for the synchronous serving-engine
     // mutex while a background engine open holds it. Keep both the probe and
     // the measured wait off Tokio workers. Bound the *whole* admission to
     // half the remaining deadline, not merely the wait after the probe.
     let admission_budget =
-        callable_rewarm_admission_budget(remaining).ok_or(CallableCodeCursorError::Unavailable)?;
+        callable_rewarm_admission_budget(remaining).ok_or(PreparedQueryErrorV1::Unavailable)?;
     let waiting = Arc::clone(store);
     let admission = native_runtime::timeout(
         admission_budget,
@@ -2001,10 +1995,10 @@ async fn await_callable_rewarm(
                 Err(pending) => pending,
             };
             let budget = crate::project_reads::rewarm_wait_budget(remaining, pending.retry_after)
-                .ok_or(CallableCodeCursorError::Unavailable)?;
+                .ok_or(PreparedQueryErrorV1::Unavailable)?;
             waiting
                 .await_rewarm_and_retain_for(budget, requirement)
-                .map_err(|_| CallableCodeCursorError::Unavailable)
+                .map_err(|_| PreparedQueryErrorV1::Unavailable)
         }),
     )
     .await;
@@ -2016,9 +2010,9 @@ async fn await_callable_rewarm(
                 %error,
                 "a callable's graph re-warm wait did not finish"
             );
-            Err(CallableCodeCursorError::Unavailable)
+            Err(PreparedQueryErrorV1::Unavailable)
         }
-        Err(_) => Err(CallableCodeCursorError::Unavailable),
+        Err(_) => Err(PreparedQueryErrorV1::Unavailable),
     }
 }
 
@@ -2029,7 +2023,7 @@ async fn seed_is_served(
     latest: &LatestCodeTextGenerationV1,
     seed: &str,
     budget: Duration,
-) -> Result<bool, CallableCodeCursorError> {
+) -> Result<bool, PreparedQueryErrorV1> {
     let Ok(seed) = typed::<SymbolOccurrenceId>(seed) else {
         return Ok(false);
     };
@@ -2045,10 +2039,10 @@ async fn seed_is_served(
             .interactive_reader_with_cancellation(&generation, Arc::clone(&cancellation))
             .and_then(|reader| reader.symbol_summary(&seed, cancellation))
             .map(|summary| summary.is_some())
-            .map_err(|_| CallableCodeCursorError::Unavailable)
+            .map_err(|_| PreparedQueryErrorV1::Unavailable)
     })
     .await
-    .map_err(|_| CallableCodeCursorError::Unavailable)?
+    .map_err(|_| PreparedQueryErrorV1::Unavailable)?
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2616,23 +2610,6 @@ fn retrieval_failure_omission(reason: &RetrievalFailure) -> OmissionReason {
     }
 }
 
-fn terminal_lane_evidence<T>(
-    finished_at: UtcMicros,
-    generation: CodeGenerationId,
-    reason: OmissionReason,
-) -> RetrievalEvidence<CodeQueryPage<T>> {
-    let RetrievalPortOutcome::Unavailable(mut evidence) =
-        unavailable_for_generation::<CodeQueryPage<T>>(finished_at, generation)
-    else {
-        unreachable!("generation unavailable helper returns unavailable evidence")
-    };
-    evidence.omissions[0].reason = reason;
-    if reason == OmissionReason::Stale {
-        evidence.temporal.freshness = FreshnessState::Stale;
-    }
-    evidence
-}
-
 #[allow(clippy::too_many_arguments)]
 fn finish_native_lane_page<T, N>(
     prepared: &impl PreparedCallableQueryStateV1,
@@ -2759,11 +2736,9 @@ where
                 | RetrievalFailure::StaleSource => RetrievalPortOutcome::Unavailable(evidence),
             }
         }
-        RetrieverOutcome::Denied => RetrievalPortOutcome::Unavailable(terminal_lane_evidence(
-            finished_at,
-            prepared.generation().clone(),
-            OmissionReason::Unavailable,
-        )),
+        RetrieverOutcome::Denied => {
+            unavailable_for_generation(finished_at, prepared.generation().clone())
+        }
         RetrieverOutcome::Stale(_) => RetrievalPortOutcome::Unavailable(terminal_lane_evidence(
             finished_at,
             prepared.generation().clone(),
@@ -4570,11 +4545,59 @@ mod tests {
     }
 
     #[test]
+    fn rejected_exact_generation_errors_keep_their_typed_refusal_contracts() {
+        let generation = CodeGenerationId::new("generation.cursor-refusal").expect("generation");
+
+        let failed = |error: PreparedQueryErrorV1| match rejected_cursor::<CodeQueryPage<String>>(
+            UtcMicros(1),
+            generation.clone(),
+            error,
+        ) {
+            RetrievalPortOutcome::Failed(evidence) => evidence,
+            outcome => panic!("expected a terminal failed outcome: {outcome:?}"),
+        };
+        let refused = |error: PreparedQueryErrorV1| match rejected_cursor::<CodeQueryPage<String>>(
+            UtcMicros(1),
+            generation.clone(),
+            error,
+        ) {
+            RetrievalPortOutcome::Refused(_, problem) => problem,
+            outcome => panic!("expected a typed refusal: {outcome:?}"),
+        };
+
+        assert_eq!(
+            failed(PreparedQueryErrorV1::Stale).omissions[0].reason,
+            OmissionReason::CursorExpired
+        );
+        assert_eq!(
+            failed(PreparedQueryErrorV1::Foreign).omissions[0].reason,
+            OmissionReason::CursorForeign
+        );
+
+        let not_held = refused(PreparedQueryErrorV1::GenerationNotHeld);
+        assert!(
+            matches!(
+                not_held.as_ref(),
+                ApplicationProblem::NotFoundOrNotAuthorized { .. }
+            ),
+            "generation-not-held must stay not-found/not-authorized: {not_held:?}"
+        );
+
+        let invalid = refused(PreparedQueryErrorV1::Invalid);
+        assert_eq!(
+            invalid
+                .diagnostic()
+                .map(|diagnostic| diagnostic.code.as_str()),
+            Some("cursor.invalid")
+        );
+    }
+
+    #[test]
     fn rejected_unpinned_query_does_not_claim_the_request_sentinel_as_source() {
         let outcome = rejected_cursor::<CodeQueryPage<String>>(
             UtcMicros(1),
             unpinned_latest_generation(),
-            CallableCodeCursorError::Unavailable,
+            PreparedQueryErrorV1::Unavailable,
         );
         let RetrievalPortOutcome::Unavailable(evidence) = outcome else {
             panic!("a rejected unpinned query must remain unavailable");

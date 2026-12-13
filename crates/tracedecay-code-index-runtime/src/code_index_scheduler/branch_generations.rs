@@ -920,7 +920,9 @@ mod tests {
             Err(CodeIndexSearchUnavailableReasonV1::CorruptionResetRequired)
         ));
         assert!(matches!(
-            registry.generation_for(&scope, &base_generation_id).await,
+            registry
+                .generation_for_controlled(&scope, &base_generation_id, None)
+                .await,
             Err(CodeIndexSearchUnavailableReasonV1::CorruptionResetRequired)
         ));
     }

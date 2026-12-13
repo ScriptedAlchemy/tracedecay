@@ -78,7 +78,7 @@ mod worker_plan_isolation_tests;
 use mount::StoreReleaseWaitStopV1;
 pub use scope_identity::latest_matches_scope_identity;
 
-const GENERATION_PUBLICATION_CHANNEL_CAPACITY: usize = 128;
+pub(super) const GENERATION_PUBLICATION_CHANNEL_CAPACITY: usize = 128;
 /// Page/finalization operations one background worker pass hints to the text
 /// projection.
 ///
@@ -3506,7 +3506,7 @@ impl CodeIndexSchedulerRegistryV1 {
 
     /// Push one synthetic publication for scheduler integration tests.
     #[cfg(test)]
-    pub fn push_generation_publication_for_test(
+    pub(super) fn push_generation_publication_for_test(
         &self,
         publication: CodeIndexGenerationPublishedV1,
     ) {

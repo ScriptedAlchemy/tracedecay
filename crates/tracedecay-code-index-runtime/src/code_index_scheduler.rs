@@ -254,13 +254,12 @@ pub use registry::CodeIndexSchedulerRegistryV1;
 pub use registry::RetainedGraphRecoveryPauseV1;
 pub use registry::watch_ingress::GitStateChangeRequestV1;
 pub use registry::{
-    CodeIndexOwnerActivityV1, CodeIndexOwnerSignalsClosedV1, CodeIndexOwnerSignalsV1,
-    CodeIndexSeatParkV1, CodeIndexSeatWaitV1, CodeIndexWorkerPhaseV1,
+    CodeIndexGenerationPublishedV1, CodeIndexOwnerActivityV1, CodeIndexOwnerSignalsClosedV1,
+    CodeIndexOwnerSignalsV1, CodeIndexSeatParkV1, CodeIndexSeatWaitV1, CodeIndexWorkerPhaseV1,
     ScopedFeedbackDocumentIdentityV1, ServingGenerationInstallationOutcomeV1,
     ServingGenerationRollbackOutcomeV1, feedback_document_identity_from_generation,
 };
 pub(crate) use residency::ServingReadLeaseV1;
-pub type CodeIndexGenerationPublishedV1 = registry::CodeIndexGenerationPublishedV1;
 
 // The scheduler body is split by seam: `publication_store` (durable sealed
 // generations), `serving` (the latest complete generation's query owners and
