@@ -349,8 +349,8 @@ mod tests {
     use crate::session_retrieval::DaemonSessionRetrievalRoot;
     use serde_json::json;
     use tracedecay_contracts::retained_surfaces::{
-        MemoryScopeV1, MemoryStatusRequestV1, MessageSearchRequestV1, RetainedOutcomeStatusV1,
-        SessionGitRefV1, SessionsForRequestV1,
+        LcmGrepRequestV1, LcmSearchScopeV1, MemoryScopeV1, MemoryStatusRequestV1,
+        MessageSearchRequestV1, RetainedOutcomeStatusV1, SessionGitRefV1, SessionsForRequestV1,
     };
     use tracedecay_contracts::{
         ApplicationOutcome, ApplicationProblemKind, CancellationSignal, Deadline, RequestId,
@@ -859,6 +859,245 @@ mod tests {
                 .all(|hit| hit.message.message_id != "message.project-decoy"),
             "profile search must not read project sessions",
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn profile_retained_lcm_grep_reauthorizes_and_binds_each_continuation() {
+        let temporary = tempfile::tempdir().unwrap();
+        let profile_root = temporary.path().join("profile");
+        let profile_identity = profile_identity::load_or_create(&profile_root).unwrap();
+        let _database_scope = tracedecay_runtime_core::db::enter_daemon_database_scope(
+            &profile_root,
+            1,
+            "profile retained LCM continuation",
+        )
+        .unwrap();
+        let registry = tracedecay_store_runtime::DaemonSessionRuntimeRegistryV1::open(
+            profile_identity.clone(),
+        )
+        .await
+        .unwrap();
+        let database = registry.profile_sessions().await.unwrap();
+        for (session_id, message_id) in [
+            ("session.orchard.a", "message.orchard.a"),
+            ("session.orchard.b", "message.orchard.b"),
+        ] {
+            seed_temporal_message(
+                database.as_ref(),
+                ObservationScopeV1::Profile,
+                session_id,
+                message_id,
+                "orchard note from the profile store",
+            )
+            .await;
+        }
+        let session_root = profile_retrieval_root(&profile_identity);
+        let session_identity = session_root.identity().clone();
+        let connection =
+            profile_retained_connection_authority(&profile_identity, &session_identity).unwrap();
+        let authorities = ProfileRetainedAuthoritiesV1 {
+            profile_sessions: Some(Arc::new(|| Box::pin(registry.profile_sessions()))),
+            session_identity,
+            configuration_digest: connection.configuration_digest().clone(),
+            lcm_authority: None,
+            session_refresh: None,
+            refresh_status: None,
+            memory: None,
+        };
+        let run = |label: &str, query: LcmGrepRequestV1, expired: bool| {
+            let request_id = RequestId::new(format!("request.lcm-grep.{label}")).unwrap();
+            let cancellation =
+                CancellationSignal::active(format!("cancel.lcm-grep.{label}")).unwrap();
+            let authorities = authorities.clone();
+            let connection = &connection;
+            async move {
+                let expires_at = now_micros().0 + if expired { -1 } else { 30_000_000 };
+                execute_profile_retained_application(
+                    authorities,
+                    connection,
+                    RetainedSurfaceRequestV1::LcmGrep(query),
+                    request_id,
+                    Deadline::new(UtcMicros(expires_at)).unwrap(),
+                    cancellation,
+                )
+                .await
+                .unwrap()
+                .outcome
+            }
+        };
+        let query: LcmGrepRequestV1 =
+            serde_json::from_value(json!({"query": "orchard", "limit": 1})).unwrap();
+        let ApplicationOutcome::Evidence(first) = run("first", query.clone(), false).await.unwrap()
+        else {
+            panic!("LCM grep must return first-page evidence");
+        };
+        let Some(RetainedSurfaceResultV1::LcmGrep(first_hits)) = first.payload else {
+            panic!("first LCM grep must return hits");
+        };
+        assert_eq!(first_hits.hits.len(), 1);
+        let continuation = LcmGrepRequestV1 {
+            cursor: Some(
+                first
+                    .page
+                    .cursor
+                    .unwrap()
+                    .as_opaque()
+                    .unwrap()
+                    .as_str()
+                    .to_owned(),
+            ),
+            ..query.clone()
+        };
+        let ApplicationOutcome::Evidence(next) =
+            run("next", continuation.clone(), false).await.unwrap()
+        else {
+            panic!("LCM grep must return continuation evidence");
+        };
+        let Some(RetainedSurfaceResultV1::LcmGrep(next_hits)) = next.payload else {
+            panic!("continued LCM grep must return hits");
+        };
+        assert_eq!(next_hits.hits.len(), 1);
+        assert_eq!(
+            [
+                first_hits.hits[0].message_id.as_deref(),
+                next_hits.hits[0].message_id.as_deref(),
+            ]
+            .into_iter()
+            .collect::<BTreeSet<_>>(),
+            BTreeSet::from([Some("message.orchard.a"), Some("message.orchard.b")]),
+        );
+        assert!(next.page.cursor.is_none());
+        assert_ne!(first.authority.grant_id, next.authority.grant_id);
+        assert_eq!(
+            first.authority.authorized_scope_digest,
+            next.authority.authorized_scope_digest
+        );
+
+        for (label, changed) in [
+            (
+                "matching-query",
+                LcmGrepRequestV1 {
+                    query: "orchard note".to_owned(),
+                    ..continuation.clone()
+                },
+            ),
+            (
+                "empty-query",
+                LcmGrepRequestV1 {
+                    query: "nonmatching".to_owned(),
+                    ..continuation.clone()
+                },
+            ),
+            (
+                "empty-provider",
+                LcmGrepRequestV1 {
+                    provider: Some("claude".to_owned()),
+                    ..continuation.clone()
+                },
+            ),
+            (
+                "empty-session",
+                LcmGrepRequestV1 {
+                    scope: Some(LcmSearchScopeV1::Session),
+                    session_id: Some("session.absent".to_owned()),
+                    ..continuation.clone()
+                },
+            ),
+        ] {
+            let problem = run(label, changed, false).await.expect_err(label);
+            assert_eq!(
+                problem.diagnostic().unwrap().code,
+                "cursor.parameter_changed",
+                "{label}"
+            );
+        }
+        let expired = run("expired", continuation.clone(), true)
+            .await
+            .unwrap_err();
+        assert_eq!(expired.kind(), ApplicationProblemKind::TimedOut);
+
+        let observed_at = now_micros();
+        let cancellation = CancellationSignal::active("cancel.lcm-grep.authority").unwrap();
+        let deadline = Deadline::new(UtcMicros(observed_at.0 + 30_000_000)).unwrap();
+        let status_operation = tracedecay_contracts::retained_surface_application_operation(
+            RetainedSurfaceOperation::MemoryStatus,
+        )
+        .unwrap();
+        let status_context = connection
+            .admit_request(
+                &status_operation,
+                RequestId::new("request.lcm-grep.denied").unwrap(),
+                deadline.clone(),
+                &cancellation,
+                observed_at,
+            )
+            .unwrap();
+        let service =
+            RetainedSurfaceServiceV1::new(profile_retained_surface_ports(&authorities).unwrap());
+        let retained_continuation = RetainedSurfaceRequestV1::LcmGrep(continuation);
+        let denied = service
+            .execute(
+                &status_context,
+                &cancellation,
+                observed_at,
+                &retained_continuation,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            denied.kind(),
+            ApplicationProblemKind::NotFoundOrNotAuthorized
+        );
+        let grep_operation = tracedecay_contracts::retained_surface_application_operation(
+            RetainedSurfaceOperation::LcmGrep,
+        )
+        .unwrap();
+        let revised_context = connection
+            .admit_request(
+                &grep_operation,
+                RequestId::new("request.lcm-grep.revised").unwrap(),
+                deadline.clone(),
+                &cancellation,
+                observed_at,
+            )
+            .unwrap();
+        let revised_grant = CapabilityGrantSnapshot {
+            revision: revised_context.grant().revision + 1,
+            digest: digest('b'),
+            ..revised_context.grant().clone()
+        };
+        let revised_context = RequestContext::new(
+            revised_context.actor().clone(),
+            revised_context.scope().clone(),
+            revised_grant,
+            revised_context.request_id().clone(),
+            deadline,
+            cancellation.context(),
+        )
+        .unwrap();
+        let revised = service
+            .execute(
+                &revised_context,
+                &cancellation,
+                observed_at,
+                &retained_continuation,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(revised.diagnostic().unwrap().code, "cursor.invalid");
+
+        let empty_query = LcmGrepRequestV1 {
+            query: "nonmatching".to_owned(),
+            ..query
+        };
+        let ApplicationOutcome::Evidence(empty) = run("empty", empty_query, false).await.unwrap()
+        else {
+            panic!("cursorless empty search must return evidence");
+        };
+        let Some(RetainedSurfaceResultV1::LcmGrep(empty_hits)) = empty.payload else {
+            panic!("cursorless empty search must return a grep result");
+        };
+        assert!(empty_hits.hits.is_empty());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -7,7 +7,7 @@ use tracedecay_domain::{
     SessionCursorVersionV1, SessionId, SignedCursorKeyRefV1, TemporalModeV1,
 };
 
-use super::snapshot::{TemporalExecutionSnapshot, TemporalRetrievalScope};
+use super::snapshot::{TemporalExecutionSnapshot, TemporalRetrievalScope, TemporalSnapshotRequest};
 
 mod authentication;
 
@@ -283,6 +283,34 @@ fn verify_cursor_at(
     authenticator: &(impl SessionCursorAuthenticator + ?Sized),
     now_micros: i64,
 ) -> Result<CursorPosition, CursorError> {
+    let (payload, routed_key) = authenticate_cursor(encoded, binding, authenticator, now_micros)?;
+    verify_key(&routed_key, expected.cursor_key())?;
+    verify_bindings(&payload, expected)?;
+    validate_position(&payload.position)?;
+    Ok(payload.position)
+}
+
+/// Verify the request a cursor belongs to when no candidate snapshot is available.
+pub fn verify_cursor_request(
+    encoded: &str,
+    request: &TemporalSnapshotRequest,
+    key: &SignedCursorKeyRefV1,
+    binding: &CursorBindingV1,
+    authenticator: &(impl SessionCursorAuthenticator + ?Sized),
+) -> Result<(), CursorError> {
+    let (payload, routed_key) =
+        authenticate_cursor(encoded, binding, authenticator, now_micros()?)?;
+    verify_key(&routed_key, Some(key))?;
+    verify_request_bindings(&payload, request)?;
+    validate_position(&payload.position)
+}
+
+fn authenticate_cursor(
+    encoded: &str,
+    binding: &CursorBindingV1,
+    authenticator: &(impl SessionCursorAuthenticator + ?Sized),
+    now_micros: i64,
+) -> Result<(CursorPayload, SignedCursorKeyRefV1), CursorError> {
     let mut parts = encoded.split('.');
     let version = parts.next().ok_or(CursorError::Malformed)?;
     let key_id_hex = parts.next().ok_or(CursorError::Malformed)?;
@@ -337,26 +365,31 @@ fn verify_cursor_at(
         .check(&payload.binding)
         .map_err(CursorError::Binding)?;
     verify_validity_window(&payload, now_micros)?;
-    let expected_key = expected.cursor_key().ok_or(CursorError::KeyUnavailable)?;
+    Ok((payload, routed_key))
+}
+
+fn verify_key(
+    routed_key: &SignedCursorKeyRefV1,
+    expected_key: Option<&SignedCursorKeyRefV1>,
+) -> Result<(), CursorError> {
+    let expected_key = expected_key.ok_or(CursorError::KeyUnavailable)?;
     if routed_key.key_id != expected_key.key_id {
         return Err(CursorError::KeyIdMismatch);
     }
     if routed_key.version != expected_key.version {
         return Err(CursorError::KeyVersionMismatch);
     }
-    verify_bindings(&payload, expected)?;
-    validate_position(&payload.position)?;
-    Ok(payload.position)
+    Ok(())
 }
 
-fn verify_bindings(
+fn verify_request_bindings(
     payload: &CursorPayload,
-    expected: &TemporalExecutionSnapshot,
+    expected: &TemporalSnapshotRequest,
 ) -> Result<(), CursorError> {
     if payload.root_digest != expected.root_digest().as_str() {
         return Err(CursorError::RootMismatch);
     }
-    let expected_scope = expected.request().retrieval_scope();
+    let expected_scope = expected.retrieval_scope();
     if payload.scope_kind != cursor_scope_kind(expected_scope) {
         return Err(CursorError::SessionMismatch);
     }
@@ -383,6 +416,14 @@ fn verify_bindings(
     if payload.grain != expected.grain().as_str() {
         return Err(CursorError::GrainMismatch);
     }
+    Ok(())
+}
+
+fn verify_bindings(
+    payload: &CursorPayload,
+    expected: &TemporalExecutionSnapshot,
+) -> Result<(), CursorError> {
+    verify_request_bindings(payload, expected.request())?;
     let expected_watermarks = expected.watermarks();
     if payload.generation != expected_watermarks.generation {
         return Err(CursorError::GenerationMismatch);
