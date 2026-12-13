@@ -178,6 +178,9 @@ pub struct CallHierarchyItem {
     pub uri: String,
     pub range: LspRange,
     pub selection_range: LspRange,
+    /// The provider's opaque `data`, which the LSP contract requires to
+    /// reach the follow-up `incomingCalls`/`outgoingCalls` request unchanged.
+    pub data: Option<Value>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -207,6 +210,9 @@ pub struct TypeHierarchyItem {
     pub uri: String,
     pub range: LspRange,
     pub selection_range: LspRange,
+    /// The provider's opaque `data`, which the LSP contract requires to
+    /// reach the follow-up `supertypes`/`subtypes` request unchanged.
+    pub data: Option<Value>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -472,6 +478,21 @@ impl LspSemanticRequest {
 
     pub fn params(&self) -> &Value {
         &self.params
+    }
+
+    /// The URI of the document this standard request addresses. Position
+    /// requests carry it in `params.textDocument.uri`; hierarchy follow-ups
+    /// carry the prepared item and so address `params.item.uri`.
+    /// `workspace/symbol` addresses none.
+    pub(crate) fn document_uri(&self) -> Option<&str> {
+        let holder = match self.method {
+            "callHierarchy/incomingCalls"
+            | "callHierarchy/outgoingCalls"
+            | "typeHierarchy/supertypes"
+            | "typeHierarchy/subtypes" => "item",
+            _ => "textDocument",
+        };
+        self.params.get(holder)?.get("uri")?.as_str()
     }
 
     pub fn document_snapshot(&self) -> Option<&LspSemanticDocumentSnapshot> {
@@ -984,6 +1005,7 @@ fn parse_call_item(value: &Value) -> Result<CallHierarchyItem, String> {
         uri: required_string(value, "uri")?,
         range: parse_required_range(value, "range")?,
         selection_range: parse_required_range(value, "selectionRange")?,
+        data: value.get("data").cloned(),
     })
 }
 
@@ -1039,6 +1061,7 @@ fn parse_type_items(value: Value) -> Result<Vec<TypeHierarchyItem>, String> {
             uri: required_string(value, "uri")?,
             range: parse_required_range(value, "range")?,
             selection_range: parse_required_range(value, "selectionRange")?,
+            data: value.get("data").cloned(),
         })
     })
 }

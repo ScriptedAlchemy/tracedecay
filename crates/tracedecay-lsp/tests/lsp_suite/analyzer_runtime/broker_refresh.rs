@@ -1,4 +1,9 @@
-use tracedecay_lsp::LspSemanticRequestAuthority;
+use tracedecay_lsp::{
+    ClientCapabilities, DaemonLspGateway, FeedbackCyclePort, FeedbackCycleRequest,
+    FeedbackCycleResponse, GatewayCapabilities, GatewayResponse, LspRuntimeFuture,
+    LspRuntimeSpawner, LspRuntimeTask, LspSemanticDocumentSnapshot, LspSemanticRequestAuthority,
+    SemanticCapability, SemanticProviderAdapter, UpstreamCapabilities, negotiate_capabilities,
+};
 
 use super::*;
 
@@ -1866,64 +1871,82 @@ while True:
     );
 }
 
+struct NoopFeedback;
+
+impl FeedbackCyclePort for NoopFeedback {
+    fn request_feedback_cycle(&self, _request: FeedbackCycleRequest) -> FeedbackCycleResponse {
+        FeedbackCycleResponse::Deferred {
+            reason: "test-not-configured".to_owned(),
+        }
+    }
+}
+
+struct TokioTask(tokio::task::JoinHandle<()>);
+
+impl LspRuntimeTask for TokioTask {
+    fn abort(&self) {
+        self.0.abort();
+    }
+}
+
+struct TokioSpawner;
+
+impl LspRuntimeSpawner for TokioSpawner {
+    fn spawn(&self, future: LspRuntimeFuture<()>) -> Box<dyn LspRuntimeTask> {
+        Box::new(TokioTask(tokio::spawn(future)))
+    }
+}
+
+/// A gateway whose semantic provider is the broker's retained analyzer
+/// authority, with every semantic capability negotiated.
+fn analyzer_semantic_gateway(
+    root_uri: &str,
+    authority: &Arc<lsp::broker::StdioLspSemanticAuthority>,
+) -> DaemonLspGateway<NoopFeedback, SemanticProviderAdapter> {
+    let upstream = UpstreamCapabilities {
+        supports_diagnostics: true,
+        semantic: SemanticCapability::ALL.into_iter().collect(),
+    };
+    let client = ClientCapabilities {
+        semantic: SemanticCapability::ALL.into_iter().collect(),
+        ..ClientCapabilities::default()
+    };
+    let capabilities = negotiate_capabilities(&client, &GatewayCapabilities::default(), &upstream);
+    let semantic_authority: Arc<dyn tracedecay_lsp::LspSemanticRequestAuthority> =
+        authority.clone();
+    DaemonLspGateway::new(
+        AdmittedRoot::new(root_uri),
+        capabilities,
+        NoopFeedback,
+        SemanticProviderAdapter::new(Arc::new(TokioSpawner), semantic_authority),
+    )
+}
+
+async fn complete_semantic_request<P, S>(
+    gateway: &DaemonLspGateway<P, S>,
+    request_id: &LspRequestId,
+    request: &SemanticRequest,
+    snapshot: Option<&LspSemanticDocumentSnapshot>,
+) -> SemanticResponse
+where
+    P: FeedbackCyclePort,
+    S: SemanticProviderPort,
+{
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            match gateway.semantic_request_with_document(request_id, request, snapshot, None) {
+                GatewayResponse::Pending => tokio::task::yield_now().await,
+                GatewayResponse::Value(value) => return value,
+                other => panic!("semantic request did not complete: {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("semantic request should complete")
+}
+
 #[tokio::test]
 async fn semantic_gateway_preserves_overlay_identity_until_its_session_closes() {
-    use tracedecay_lsp::{
-        ClientCapabilities, DaemonLspGateway, FeedbackCyclePort, FeedbackCycleRequest,
-        FeedbackCycleResponse, GatewayCapabilities, GatewayResponse, LspRuntimeFuture,
-        LspRuntimeSpawner, LspRuntimeTask, LspSemanticDocumentSnapshot, SemanticCapability,
-        SemanticProviderAdapter, SemanticResponse, UpstreamCapabilities, negotiate_capabilities,
-    };
-
-    struct NoopFeedback;
-
-    impl FeedbackCyclePort for NoopFeedback {
-        fn request_feedback_cycle(&self, _request: FeedbackCycleRequest) -> FeedbackCycleResponse {
-            FeedbackCycleResponse::Deferred {
-                reason: "test-not-configured".to_owned(),
-            }
-        }
-    }
-
-    struct TokioTask(tokio::task::JoinHandle<()>);
-
-    impl LspRuntimeTask for TokioTask {
-        fn abort(&self) {
-            self.0.abort();
-        }
-    }
-
-    struct TokioSpawner;
-
-    impl LspRuntimeSpawner for TokioSpawner {
-        fn spawn(&self, future: LspRuntimeFuture<()>) -> Box<dyn LspRuntimeTask> {
-            Box::new(TokioTask(tokio::spawn(future)))
-        }
-    }
-
-    async fn complete_semantic_request<P, S>(
-        gateway: &DaemonLspGateway<P, S>,
-        request_id: &LspRequestId,
-        request: &SemanticRequest,
-        snapshot: Option<&LspSemanticDocumentSnapshot>,
-    ) -> SemanticResponse
-    where
-        P: FeedbackCyclePort,
-        S: SemanticProviderPort,
-    {
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            loop {
-                match gateway.semantic_request_with_document(request_id, request, snapshot, None) {
-                    GatewayResponse::Pending => tokio::task::yield_now().await,
-                    GatewayResponse::Value(value) => return value,
-                    other => panic!("semantic request did not complete: {other:?}"),
-                }
-            }
-        })
-        .await
-        .expect("semantic request should complete")
-    }
-
     let temp = tempfile::tempdir().unwrap();
     let document_path = temp.path().join(FAKE_PATH);
     std::fs::create_dir_all(document_path.parent().unwrap()).unwrap();
@@ -2038,24 +2061,7 @@ while True:
         .await
         .unwrap()
         .expect("fake analyzer is executable");
-    let upstream = UpstreamCapabilities {
-        supports_diagnostics: true,
-        semantic: SemanticCapability::ALL.into_iter().collect(),
-    };
-    let client = ClientCapabilities {
-        semantic: SemanticCapability::ALL.into_iter().collect(),
-        ..ClientCapabilities::default()
-    };
-    let capabilities = negotiate_capabilities(&client, &GatewayCapabilities::default(), &upstream);
-    let semantic_authority: Arc<dyn tracedecay_lsp::LspSemanticRequestAuthority> =
-        authority.clone();
-    let semantic = SemanticProviderAdapter::new(Arc::new(TokioSpawner), semantic_authority);
-    let gateway = DaemonLspGateway::new(
-        AdmittedRoot::new(root_uri.clone()),
-        capabilities,
-        NoopFeedback,
-        semantic,
-    );
+    let gateway = analyzer_semantic_gateway(&root_uri, &authority);
     #[cfg(unix)]
     let presentation_root = {
         let alias = temp.path().join("root-alias");
@@ -2644,6 +2650,270 @@ while True:
             .map(|event| event["text"].as_str().unwrap())
             .collect::<Vec<_>>(),
         ["saved version one", "saved version two"]
+    );
+}
+
+/// A prepared hierarchy item names a document the analyzer was never asked
+/// about, and its follow-up must carry the provider's opaque `data` back
+/// unchanged while that document is synchronized the way a position request's
+/// is: from the open overlay when there is one, from disk otherwise.
+#[tokio::test]
+async fn hierarchy_follow_ups_return_opaque_data_and_synchronize_the_item_document() {
+    use tracedecay_lsp::{CallHierarchyItem, LspPosition};
+
+    let temp = tempfile::tempdir().unwrap();
+    for (path, text) in [
+        (FAKE_PATH, "lib disk text"),
+        ("src/callee.fake", "callee disk text"),
+        ("src/types.fake", "types disk text"),
+    ] {
+        let path = temp.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let root_uri = url::Url::from_directory_path(temp.path())
+        .unwrap()
+        .to_string();
+    let lib_uri = format!("{root_uri}{FAKE_PATH}");
+    let callee_uri = format!("{root_uri}src/callee.fake");
+    let types_uri = format!("{root_uri}src/types.fake");
+    let script_path = temp.path().join("hierarchy_lsp.py");
+    let events_path = temp.path().join("hierarchy_events.jsonl");
+    std::fs::write(
+        &script_path,
+        r#"
+import json
+import sys
+
+documents = {}
+DATA = {"cursor": [1, {"nested": None}], "token": "opaque-token"}
+RANGE = {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}
+PREPARED = {
+    "textDocument/prepareCallHierarchy": __CALLEE_URI__,
+    "textDocument/prepareTypeHierarchy": __TYPES_URI__,
+}
+
+def read_message():
+    headers = {}
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line:
+            return None
+        if line in (b"\r\n", b"\n"):
+            break
+        name, value = line.decode("ascii").split(":", 1)
+        headers[name.lower()] = value.strip()
+    length = int(headers["content-length"])
+    return json.loads(sys.stdin.buffer.read(length).decode("utf-8"))
+
+def send(payload):
+    body = json.dumps(payload).encode("utf-8")
+    sys.stdout.buffer.write(b"Content-Length: " + str(len(body)).encode("ascii") + b"\r\n\r\n" + body)
+    sys.stdout.buffer.flush()
+
+def record(event):
+    with open(__EVENTS_PATH__, "a", encoding="utf-8") as output:
+        output.write(json.dumps(event) + "\n")
+
+def item(name, uri, data):
+    value = {"name": name, "kind": 12, "uri": uri, "range": RANGE, "selectionRange": RANGE}
+    if data is not None:
+        value["data"] = data
+    return value
+
+while True:
+    message = read_message()
+    if message is None:
+        break
+    method = message.get("method")
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": message["id"], "result": {"capabilities": {}}})
+    elif method == "textDocument/didOpen":
+        document = message["params"]["textDocument"]
+        documents[document["uri"]] = document["text"]
+        record({"method": "open", "uri": document["uri"], "text": document["text"]})
+    elif method in PREPARED:
+        send({"jsonrpc": "2.0", "id": message["id"], "result": [item("prepared", PREPARED[method], DATA)]})
+    elif method in ("callHierarchy/incomingCalls", "typeHierarchy/supertypes"):
+        received = message["params"]["item"]
+        text = documents.get(received["uri"], "missing document")
+        record({"method": "follow-up", "request": method, "text": text, "data": received.get("data")})
+        related = item(text, received["uri"], received.get("data"))
+        result = [{"from": related, "fromRanges": [RANGE]}] if method == "callHierarchy/incomingCalls" else [related]
+        send({"jsonrpc": "2.0", "id": message["id"], "result": result})
+"#
+        .replace("__CALLEE_URI__", &format!("{callee_uri:?}"))
+        .replace("__TYPES_URI__", &format!("{types_uri:?}"))
+        .replace(
+            "__EVENTS_PATH__",
+            &format!("{:?}", events_path.display().to_string()),
+        ),
+    )
+    .unwrap();
+    let mut broker = lsp::broker::DiagnosticBroker::new_for_test(
+        temp.path(),
+        vec![fake_python_adapter(FAKE_LANGUAGE, "fake", &script_path)],
+    );
+    let authority = broker
+        .semantic_authority_if_available(
+            FAKE_LANGUAGE,
+            temp.path().to_path_buf(),
+            root_uri.clone(),
+            recovery_fake_lsp_timeouts(),
+        )
+        .await
+        .unwrap()
+        .expect("fake analyzer is executable");
+    let gateway = analyzer_semantic_gateway(&root_uri, &authority);
+    let position = LspPosition {
+        line: 0,
+        character: 0,
+    };
+    let expected_data = serde_json::json!({
+        "cursor": [1, { "nested": null }],
+        "token": "opaque-token",
+    });
+
+    let SemanticResponse::CallHierarchyItems(call_items) = complete_semantic_request(
+        &gateway,
+        &LspRequestId::Number(31),
+        &SemanticRequest::PrepareCallHierarchy {
+            document_uri: lib_uri.clone(),
+            position,
+        },
+        None,
+    )
+    .await
+    else {
+        panic!("prepareCallHierarchy answered with another response shape");
+    };
+    let [call_item] = call_items.as_slice() else {
+        panic!("one prepared call item was expected: {call_items:?}");
+    };
+    assert_eq!(call_item.uri, callee_uri);
+    assert_eq!(call_item.data.as_ref(), Some(&expected_data));
+
+    // The editor's unsaved buffer of the item's document is what the
+    // analyzer must see, even though no `textDocument` request named it.
+    let mut overlays = tracedecay_lsp::OverlayStore::default();
+    let callee_overlay = overlays
+        .open(
+            &AdmittedRoot::new(root_uri.clone()),
+            callee_uri.clone(),
+            "fake",
+            7,
+            "unsaved callee",
+        )
+        .unwrap();
+    let SemanticResponse::IncomingCalls(calls) = complete_semantic_request(
+        &gateway,
+        &LspRequestId::Number(32),
+        &SemanticRequest::IncomingCalls {
+            item: call_item.clone(),
+        },
+        Some(&LspSemanticDocumentSnapshot::from_overlay(&callee_overlay)),
+    )
+    .await
+    else {
+        panic!("incomingCalls answered with another response shape");
+    };
+    let [call] = calls.as_slice() else {
+        panic!("one incoming call was expected: {calls:?}");
+    };
+    assert_eq!(call.from.name, "unsaved callee");
+    assert_eq!(call.from.uri, callee_uri);
+    assert_eq!(call.from.data.as_ref(), Some(&expected_data));
+
+    // With no overlay the item's document is read from disk instead.
+    let SemanticResponse::TypeHierarchyItems(type_items) = complete_semantic_request(
+        &gateway,
+        &LspRequestId::Number(33),
+        &SemanticRequest::PrepareTypeHierarchy {
+            document_uri: lib_uri.clone(),
+            position,
+        },
+        None,
+    )
+    .await
+    else {
+        panic!("prepareTypeHierarchy answered with another response shape");
+    };
+    let [type_item] = type_items.as_slice() else {
+        panic!("one prepared type item was expected: {type_items:?}");
+    };
+    assert_eq!(type_item.data.as_ref(), Some(&expected_data));
+    let SemanticResponse::TypeHierarchyItems(supertypes) = complete_semantic_request(
+        &gateway,
+        &LspRequestId::Number(34),
+        &SemanticRequest::TypeHierarchySupertypes {
+            item: type_item.clone(),
+        },
+        None,
+    )
+    .await
+    else {
+        panic!("supertypes answered with another response shape");
+    };
+    let [supertype] = supertypes.as_slice() else {
+        panic!("one supertype was expected: {supertypes:?}");
+    };
+    assert_eq!(supertype.name, "types disk text");
+    assert_eq!(supertype.data.as_ref(), Some(&expected_data));
+
+    // An item without `data` stays without it rather than gaining a null.
+    let bare = CallHierarchyItem {
+        data: None,
+        ..call_item.clone()
+    };
+    let SemanticResponse::IncomingCalls(bare_calls) = complete_semantic_request(
+        &gateway,
+        &LspRequestId::Number(35),
+        &SemanticRequest::IncomingCalls { item: bare },
+        Some(&LspSemanticDocumentSnapshot::from_overlay(&callee_overlay)),
+    )
+    .await
+    else {
+        panic!("incomingCalls answered with another response shape");
+    };
+    assert_eq!(bare_calls[0].from.data, None);
+
+    let events = std::fs::read_to_string(&events_path)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    let opened = events
+        .iter()
+        .filter(|event| event["method"] == "open")
+        .map(|event| {
+            (
+                event["uri"].as_str().unwrap(),
+                event["text"].as_str().unwrap(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        opened,
+        [
+            (lib_uri.as_str(), "lib disk text"),
+            (callee_uri.as_str(), "unsaved callee"),
+            (types_uri.as_str(), "types disk text"),
+        ],
+        "each follow-up opens its item's document exactly once, from overlay or disk",
+    );
+    let follow_ups = events
+        .iter()
+        .filter(|event| event["method"] == "follow-up")
+        .map(|event| (event["request"].as_str().unwrap(), event["data"].clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        follow_ups,
+        [
+            ("callHierarchy/incomingCalls", expected_data.clone()),
+            ("typeHierarchy/supertypes", expected_data),
+            ("callHierarchy/incomingCalls", serde_json::Value::Null),
+        ],
+        "the analyzer receives the opaque data it issued, and none when it issued none",
     );
 }
 
