@@ -10,7 +10,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use thiserror::Error;
 use tracedecay_contracts::{ResolvedScope, now_micros};
 use tracedecay_domain::{
     AuthorizationRevision, BrainId, CapabilityId, PrincipalId, ProjectId, UserProfileId, UtcMicros,
@@ -47,30 +46,12 @@ pub struct QueryMcpReadAdmissionProviderV1 {
     route_registered: Arc<AtomicBool>,
 }
 
-#[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
-pub enum QueryMcpAdmissionUnavailableV1 {
-    #[error("the MCP route has no daemon-authenticated profile actor")]
-    Unauthenticated,
-    #[error("the MCP read grant is invalid")]
-    InvalidGrant,
-    #[error("the MCP read grant does not cover the requested capability")]
-    CapabilityMismatch,
-    #[error("the MCP read grant does not cover the requested project scope")]
-    ScopeMismatch,
-    #[error("the MCP read grant authorization revision is stale")]
-    AuthorizationStale,
-    #[error("the MCP read grant expired")]
-    Expired,
-    #[error("the MCP read grant was revoked")]
-    Revoked,
-}
-
 pub fn admit_query_mcp_read(
     identity: Option<&LocalProfileIdentityAuthorityV1>,
     project_id: &ProjectId,
     scope: &ResolvedScope,
     route_registered: Arc<AtomicBool>,
-) -> Result<QueryMcpReadAdmissionV1, QueryMcpAdmissionUnavailableV1> {
+) -> Result<QueryMcpReadAdmissionV1, CodeIndexMcpAdmissionUnavailableV1> {
     match identity {
         Some(identity) => admit_query_mcp_read_at(
             identity.brain_id(),
@@ -80,7 +61,7 @@ pub fn admit_query_mcp_read(
             now_micros(),
             route_registered,
         ),
-        None => Err(QueryMcpAdmissionUnavailableV1::Unauthenticated),
+        None => Err(CodeIndexMcpAdmissionUnavailableV1::Unauthenticated),
     }
 }
 
@@ -96,22 +77,6 @@ impl QueryMcpReadAdmissionProviderV1 {
             route_registered,
         }
     }
-
-    pub fn admit_current(
-        &self,
-        scope: &ResolvedScope,
-    ) -> Result<QueryMcpReadAdmissionV1, QueryMcpAdmissionUnavailableV1> {
-        admit_query_mcp_read(
-            Some(&self.identity),
-            &self.project_id,
-            scope,
-            Arc::clone(&self.route_registered),
-        )
-    }
-
-    pub fn route_is_registered(&self) -> bool {
-        self.route_registered.load(Ordering::Acquire)
-    }
 }
 
 #[tracing::instrument(name = "daemon.query_mcp.admit", level = "trace", skip_all)]
@@ -122,31 +87,31 @@ fn admit_query_mcp_read_at(
     scope: &ResolvedScope,
     issued_at: UtcMicros,
     route_registered: Arc<AtomicBool>,
-) -> Result<QueryMcpReadAdmissionV1, QueryMcpAdmissionUnavailableV1> {
+) -> Result<QueryMcpReadAdmissionV1, CodeIndexMcpAdmissionUnavailableV1> {
     scope
         .validate()
-        .map_err(|_| QueryMcpAdmissionUnavailableV1::InvalidGrant)?;
+        .map_err(|_| CodeIndexMcpAdmissionUnavailableV1::InvalidGrant)?;
     if scope.project_id != *project_id || issued_at.0 <= 0 {
-        return Err(QueryMcpAdmissionUnavailableV1::InvalidGrant);
+        return Err(CodeIndexMcpAdmissionUnavailableV1::InvalidGrant);
     }
     let expires_at =
         UtcMicros(issued_at.0.saturating_add(
             i64::try_from(QUERY_MCP_GRANT_HORIZON.as_micros()).unwrap_or(i64::MAX),
         ));
     if expires_at <= issued_at {
-        return Err(QueryMcpAdmissionUnavailableV1::InvalidGrant);
+        return Err(CodeIndexMcpAdmissionUnavailableV1::InvalidGrant);
     }
     let capabilities = std::iter::once(QUERY_MCP_READ_CAPABILITY_V1)
         .map(CapabilityId::new)
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| QueryMcpAdmissionUnavailableV1::InvalidGrant)?;
+        .map_err(|_| CodeIndexMcpAdmissionUnavailableV1::InvalidGrant)?;
     let principal_digest = canonical_sha256(&(PRINCIPAL_DOMAIN_V1, brain_id, profile_id))
-        .map_err(|_| QueryMcpAdmissionUnavailableV1::InvalidGrant)?;
+        .map_err(|_| CodeIndexMcpAdmissionUnavailableV1::InvalidGrant)?;
     let principal = PrincipalId::new(format!(
         "principal.query-mcp.{}",
         principal_digest.as_str().trim_start_matches("sha256:")
     ))
-    .map_err(|_| QueryMcpAdmissionUnavailableV1::InvalidGrant)?;
+    .map_err(|_| CodeIndexMcpAdmissionUnavailableV1::InvalidGrant)?;
     let revision_digest = canonical_sha256(&(
         AUTHORIZATION_REVISION_DOMAIN_V1,
         brain_id,
@@ -156,12 +121,12 @@ fn admit_query_mcp_read_at(
         &scope.worktree_id,
         &capabilities,
     ))
-    .map_err(|_| QueryMcpAdmissionUnavailableV1::InvalidGrant)?;
+    .map_err(|_| CodeIndexMcpAdmissionUnavailableV1::InvalidGrant)?;
     let authorization_revision = AuthorizationRevision::new(format!(
         "authorization.query-mcp.{}",
         revision_digest.as_str().trim_start_matches("sha256:")
     ))
-    .map_err(|_| QueryMcpAdmissionUnavailableV1::InvalidGrant)?;
+    .map_err(|_| CodeIndexMcpAdmissionUnavailableV1::InvalidGrant)?;
     Ok(QueryMcpReadAdmissionV1 {
         project_id: project_id.clone(),
         scope: scope.clone(),
@@ -174,31 +139,20 @@ fn admit_query_mcp_read_at(
     })
 }
 
-impl From<QueryMcpAdmissionUnavailableV1> for CodeIndexMcpAdmissionUnavailableV1 {
-    fn from(value: QueryMcpAdmissionUnavailableV1) -> Self {
-        match value {
-            QueryMcpAdmissionUnavailableV1::Unauthenticated => Self::Unauthenticated,
-            QueryMcpAdmissionUnavailableV1::InvalidGrant => Self::InvalidGrant,
-            QueryMcpAdmissionUnavailableV1::CapabilityMismatch => Self::CapabilityMismatch,
-            QueryMcpAdmissionUnavailableV1::ScopeMismatch => Self::ScopeMismatch,
-            QueryMcpAdmissionUnavailableV1::AuthorizationStale => Self::AuthorizationStale,
-            QueryMcpAdmissionUnavailableV1::Expired => Self::Expired,
-            QueryMcpAdmissionUnavailableV1::Revoked => Self::Revoked,
-        }
-    }
-}
-
 impl CodeIndexMcpReadGrantV1 for QueryMcpReadAdmissionV1 {
     fn authorize(
         &self,
         scope: &ResolvedScope,
         authority: Option<&code_search::CodeIndexSearchAuthorityV1>,
     ) -> Result<code_search::CodeIndexSearchAuthorityV1, CodeIndexMcpAdmissionUnavailableV1> {
-        QueryMcpReadAdmissionV1::authorize(self, scope, authority).map_err(Into::into)
+        self.authorize_at(scope, authority, QUERY_MCP_READ_CAPABILITY_V1, now_micros())
     }
 
     fn search_authority(&self) -> code_search::CodeIndexSearchAuthorityV1 {
-        QueryMcpReadAdmissionV1::search_authority(self)
+        code_search::CodeIndexSearchAuthorityV1 {
+            principal: self.principal.clone(),
+            authorization_revision: self.authorization_revision.clone(),
+        }
     }
 }
 
@@ -206,33 +160,23 @@ impl CodeIndexMcpReadAdmissionV1 for QueryMcpReadAdmissionProviderV1 {
     type Grant = QueryMcpReadAdmissionV1;
 
     fn route_is_registered(&self) -> bool {
-        QueryMcpReadAdmissionProviderV1::route_is_registered(self)
+        self.route_registered.load(Ordering::Acquire)
     }
 
     fn admit_current(
         &self,
         scope: &ResolvedScope,
     ) -> Result<Self::Grant, CodeIndexMcpAdmissionUnavailableV1> {
-        QueryMcpReadAdmissionProviderV1::admit_current(self, scope).map_err(Into::into)
+        admit_query_mcp_read(
+            Some(&self.identity),
+            &self.project_id,
+            scope,
+            Arc::clone(&self.route_registered),
+        )
     }
 }
 
 impl QueryMcpReadAdmissionV1 {
-    pub fn search_authority(&self) -> code_search::CodeIndexSearchAuthorityV1 {
-        code_search::CodeIndexSearchAuthorityV1 {
-            principal: self.principal.clone(),
-            authorization_revision: self.authorization_revision.clone(),
-        }
-    }
-
-    pub fn authorize(
-        &self,
-        scope: &ResolvedScope,
-        supplied: Option<&code_search::CodeIndexSearchAuthorityV1>,
-    ) -> Result<code_search::CodeIndexSearchAuthorityV1, QueryMcpAdmissionUnavailableV1> {
-        self.authorize_at(scope, supplied, QUERY_MCP_READ_CAPABILITY_V1, now_micros())
-    }
-
     #[tracing::instrument(name = "daemon.query_mcp.authorize", level = "trace", skip_all)]
     fn authorize_at(
         &self,
@@ -240,30 +184,30 @@ impl QueryMcpReadAdmissionV1 {
         supplied: Option<&code_search::CodeIndexSearchAuthorityV1>,
         requested_capability: &str,
         observed_at: UtcMicros,
-    ) -> Result<code_search::CodeIndexSearchAuthorityV1, QueryMcpAdmissionUnavailableV1> {
+    ) -> Result<code_search::CodeIndexSearchAuthorityV1, CodeIndexMcpAdmissionUnavailableV1> {
         if !self.route_registered.load(Ordering::Acquire) {
-            return Err(QueryMcpAdmissionUnavailableV1::Revoked);
+            return Err(CodeIndexMcpAdmissionUnavailableV1::Revoked);
         }
         if observed_at < self.issued_at || observed_at >= self.expires_at {
-            return Err(QueryMcpAdmissionUnavailableV1::Expired);
+            return Err(CodeIndexMcpAdmissionUnavailableV1::Expired);
         }
         if !self
             .capabilities
             .iter()
             .any(|capability| capability.as_str() == requested_capability)
         {
-            return Err(QueryMcpAdmissionUnavailableV1::CapabilityMismatch);
+            return Err(CodeIndexMcpAdmissionUnavailableV1::CapabilityMismatch);
         }
         if scope.validate().is_err()
             || scope.project_id != self.project_id
             || !scope.identifies_same_checkout(&self.scope)
         {
-            return Err(QueryMcpAdmissionUnavailableV1::ScopeMismatch);
+            return Err(CodeIndexMcpAdmissionUnavailableV1::ScopeMismatch);
         }
-        let supplied = supplied.ok_or(QueryMcpAdmissionUnavailableV1::Unauthenticated)?;
+        let supplied = supplied.ok_or(CodeIndexMcpAdmissionUnavailableV1::Unauthenticated)?;
         let expected = self.search_authority();
         if supplied != &expected {
-            return Err(QueryMcpAdmissionUnavailableV1::AuthorizationStale);
+            return Err(CodeIndexMcpAdmissionUnavailableV1::AuthorizationStale);
         }
         Ok(expected)
     }
@@ -274,6 +218,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    use tracedecay_code_index_runtime::mcp_admission::CodeIndexMcpReadGrantV1;
     use tracedecay_contracts::ResolvedScope;
     use tracedecay_domain::{
         AuthorizationRevision, BrainId, ProjectId, RefId, RepositoryId, UserProfileId, UtcMicros,
@@ -281,7 +226,7 @@ mod tests {
     };
     use tracedecay_query::code_search;
 
-    use super::{QueryMcpAdmissionUnavailableV1, admit_query_mcp_read_at};
+    use super::{CodeIndexMcpAdmissionUnavailableV1, admit_query_mcp_read_at};
 
     use tracedecay_domain::test_fixtures::id;
 
@@ -377,7 +322,7 @@ mod tests {
                 super::QUERY_MCP_READ_CAPABILITY_V1,
                 UtcMicros(11),
             ),
-            Err(QueryMcpAdmissionUnavailableV1::ScopeMismatch)
+            Err(CodeIndexMcpAdmissionUnavailableV1::ScopeMismatch)
         );
         assert_eq!(
             admitted.authorize_at(
@@ -386,7 +331,7 @@ mod tests {
                 super::QUERY_MCP_READ_CAPABILITY_V1,
                 UtcMicros(11),
             ),
-            Err(QueryMcpAdmissionUnavailableV1::ScopeMismatch)
+            Err(CodeIndexMcpAdmissionUnavailableV1::ScopeMismatch)
         );
         assert_eq!(
             admitted.authorize_at(
@@ -395,7 +340,7 @@ mod tests {
                 super::QUERY_MCP_READ_CAPABILITY_V1,
                 UtcMicros(11),
             ),
-            Err(QueryMcpAdmissionUnavailableV1::ScopeMismatch)
+            Err(CodeIndexMcpAdmissionUnavailableV1::ScopeMismatch)
         );
     }
 
@@ -425,7 +370,7 @@ mod tests {
                 super::QUERY_MCP_READ_CAPABILITY_V1,
                 UtcMicros(11),
             ),
-            Err(QueryMcpAdmissionUnavailableV1::AuthorizationStale)
+            Err(CodeIndexMcpAdmissionUnavailableV1::AuthorizationStale)
         );
         assert_eq!(
             admission.authorize_at(
@@ -434,7 +379,7 @@ mod tests {
                 super::QUERY_MCP_READ_CAPABILITY_V1,
                 admission.expires_at,
             ),
-            Err(QueryMcpAdmissionUnavailableV1::Expired)
+            Err(CodeIndexMcpAdmissionUnavailableV1::Expired)
         );
         route_registered.store(false, Ordering::Release);
         assert_eq!(
@@ -444,7 +389,7 @@ mod tests {
                 super::QUERY_MCP_READ_CAPABILITY_V1,
                 UtcMicros(11),
             ),
-            Err(QueryMcpAdmissionUnavailableV1::Revoked)
+            Err(CodeIndexMcpAdmissionUnavailableV1::Revoked)
         );
     }
 
@@ -481,14 +426,20 @@ mod tests {
     #[test]
     fn absent_authenticated_actor_is_unavailable() {
         let scope = scope("project.one", "worktree.one");
-        assert!(matches!(
-            super::admit_query_mcp_read(
-                None,
-                &scope.project_id,
-                &scope,
-                Arc::new(AtomicBool::new(true)),
-            ),
-            Err(QueryMcpAdmissionUnavailableV1::Unauthenticated)
-        ));
+        let refusal = super::admit_query_mcp_read(
+            None,
+            &scope.project_id,
+            &scope,
+            Arc::new(AtomicBool::new(true)),
+        )
+        .err()
+        .expect("an absent actor must not be admitted");
+
+        assert_eq!(refusal, CodeIndexMcpAdmissionUnavailableV1::Unauthenticated);
+        assert_eq!(refusal.reason(), "mcp_route_unauthenticated");
+        assert_eq!(
+            refusal.to_string(),
+            "the MCP route has no daemon-authenticated profile actor"
+        );
     }
 }

@@ -45,6 +45,7 @@ use tracedecay_code_index_runtime::code_index_executor::{
     code_index_redundancy_executor, code_index_search_executor, code_index_similar_executor,
 };
 use tracedecay_code_index_runtime::code_index_scheduler;
+use tracedecay_code_index_runtime::mcp_admission::CodeIndexMcpReadGrantV1;
 use tracedecay_daemon_identity::profile_identity;
 use tracedecay_daemon_protocol::DaemonHandshake;
 use tracedecay_daemon_service::daemon_owned_project_source_access_at;
