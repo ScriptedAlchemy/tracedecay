@@ -39,6 +39,9 @@ fn handle_hook_command_inner(
             HookResponseCommand::CursorSessionStart => {
                 tracedecay_agent_hosts::hooks::hook_cursor_session_start(&runtime).await
             }
+            HookResponseCommand::CursorPreCompact => {
+                tracedecay_agent_hosts::hooks::hook_cursor_pre_compact(&runtime).await
+            }
             HookResponseCommand::CodexSessionStart => {
                 tracedecay_agent_hosts::hooks::hook_codex_session_start(&runtime).await
             }
