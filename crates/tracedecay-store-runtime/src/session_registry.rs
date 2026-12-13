@@ -906,10 +906,8 @@ impl ProjectRuntimeOwnerStateV1 {
     }
 }
 
-/// Terminal or abandoned replacement state retains the exact old owners until
-/// a recovery authority can resolve their typed outcome. This deliberately
-/// preserves the paired graph Store target rather than inventing a replacement
-/// that can restore the old identity.
+/// Recovery must retain the exact paired graph and Store owners until their
+/// retirement outcome is known.
 struct ProjectSessionRecoveryRequiredV1 {
     sessions: Option<ProjectSessionRetirementOwnerV1>,
     candidate_sessions: Option<RegisteredSessionOwnerV1>,
@@ -1953,8 +1951,7 @@ impl ProjectSessionReplacementVacancyV1 {
                 memory: self.memory.take(),
             }),
         );
-        // The live proof is the sole disarm indicator. Taking it after the
-        // successful map commit means Drop must not overwrite Ready.
+        // Until Ready is committed, Drop must retain the proof for recovery.
         self.proof.take();
         Ok(())
     }

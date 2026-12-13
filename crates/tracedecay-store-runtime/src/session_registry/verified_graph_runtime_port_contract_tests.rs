@@ -953,6 +953,13 @@ async fn pending_replacement_drop_fences_recovery_and_isolates_sibling() {
     let first_binding = first_sessions.binding().clone();
     let second_binding = second_sessions.binding().clone();
 
+    fixture
+        .registry
+        .settle_project_session_graph_for_serving(&second_id)
+        .await
+        .expect("sibling session graph settles");
+    let sibling_graph = second_sessions.session_relation_graph_identity().unwrap();
+
     let replacement = fixture
         .registry
         .reserve_project_session_replacement(&first_id)
@@ -965,7 +972,8 @@ async fn pending_replacement_drop_fences_recovery_and_isolates_sibling() {
         .registry
         .project_sessions(first_id.clone(), fixture.project_roots(&first_id))
         .await
-        .expect_err("recovery fence must reject a new owner lease");
+        .err()
+        .expect("recovery fence must reject a new owner lease");
     let (owner_reason, owner_retryable, owner_detail) = owner_error
         .project_route_context()
         .expect("typed owner route refusal");
@@ -994,17 +1002,18 @@ async fn pending_replacement_drop_fences_recovery_and_isolates_sibling() {
         .await
         .expect("sibling remains serving");
     assert_eq!(second_lease.binding(), &second_binding);
-    assert!(
-        second_lease.session_relation_graph_identity().is_ok(),
-        "sibling lease retains its exact relation graph"
+    assert_eq!(
+        second_lease.session_relation_graph_identity().unwrap(),
+        sibling_graph
     );
 
-    // The pre-native drop retains the exact old session owner in recovery.
-    // Release the external counted leases, then run the real shutdown drain
-    // and close both project graph identities without a lease conflict.
-    drop((first_sessions, second_sessions, second_lease));
-    drop(first_memory);
-    drop(second_memory);
+    drop((
+        first_sessions,
+        second_sessions,
+        second_lease,
+        first_memory,
+        second_memory,
+    ));
     fixture.registry.cancel_memory_graph_reconciliation_tasks();
     fixture
         .registry
