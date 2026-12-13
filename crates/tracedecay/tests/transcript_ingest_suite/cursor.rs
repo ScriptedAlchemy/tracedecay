@@ -1556,8 +1556,15 @@ async fn cursor_sweep_skips_toplevel_duplicate_whose_subagent_copy_is_past_the_w
     let hook = ingest_cursor_transcript_event(&event.to_string(), &db).await;
     assert_eq!(hook.messages_upserted, 4);
 
-    // The fixture spans more than one sweep page, so the first pass stops at
-    // the durable frontier and only the next pass completes the lap.
+    // Only a sweep that reaches the parent directory can see this late line.
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(parent_dir.join(format!("{parent}.jsonl")))
+        .unwrap()
+        .write_all(
+            b"{\"role\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Orchard finalpageproof.\"}]}}\n",
+        )
+        .unwrap();
     let first_page = try_ingest_cursor_project_sweep_capped(
         &project,
         &db,
@@ -1570,6 +1577,11 @@ async fn cursor_sweep_skips_toplevel_duplicate_whose_subagent_copy_is_past_the_w
         first_page.source_deferred,
         "the fixture must span more than one sweep page"
     );
+    assert!(
+        db.search_session_messages("cursor", None, "finalpageproof", 10)
+            .await
+            .is_empty()
+    );
     let second_page = try_ingest_cursor_project_sweep_capped(
         &project,
         &db,
@@ -1581,6 +1593,12 @@ async fn cursor_sweep_skips_toplevel_duplicate_whose_subagent_copy_is_past_the_w
     assert!(
         !second_page.source_deferred,
         "the next pass must finish the lap the first one started"
+    );
+    assert_eq!(
+        db.search_session_messages("cursor", None, "finalpageproof", 10)
+            .await
+            .len(),
+        1
     );
 
     let census = db
