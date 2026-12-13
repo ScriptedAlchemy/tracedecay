@@ -13,8 +13,7 @@ use tracedecay_store::cursor_dispatch::cursor_model_string;
 
 use crate::git_facts::append_diff_and_pull_request_facts;
 use crate::{
-    ObservationRecordParseErrorV1, parse::canonical_u64_i64, parse_rfc3339_timestamp,
-    parse_rfc3339_timestamp_micros,
+    ObservationRecordParseErrorV1, parse::canonical_u64_i64, parse_rfc3339_timestamp_micros,
 };
 
 const PROVIDER: &str = "cursor";
@@ -632,18 +631,12 @@ fn composer_created_at_secs(value: Option<&Value>) -> Option<i64> {
     composer_created_at_micros(value).map(|micros| micros / 1_000_000)
 }
 
-/// Session envelope timestamps copied into synthetic bubble fields. Older
-/// envelopes carry positive epoch milliseconds; current envelopes carry
-/// RFC3339 text. Keep integer division direct so overflow has the same
-/// saturating-free result as the historical millisecond-only conversion.
+/// These session fields store seconds. Converting numeric milliseconds
+/// directly keeps values that would overflow an intermediate microsecond count.
 fn composer_session_time_secs(value: Option<&Value>) -> Option<i64> {
-    match value? {
-        Value::Number(millis) => millis
-            .as_i64()
-            .filter(|millis| *millis > 0)
-            .map(|millis| millis / 1_000),
-        Value::String(text) => parse_rfc3339_timestamp(text),
-        _ => None,
+    match value?.as_i64() {
+        Some(millis) => (millis > 0).then_some(millis / 1_000),
+        None => composer_created_at_secs(value),
     }
 }
 
@@ -678,7 +671,12 @@ fn composer_edit_tool_path(tool: &Value) -> Option<String> {
 mod tests {
     use serde_json::json;
 
-    use super::*;
+    use tracedecay_domain::{CanonicalObservationFactV1, ObservationSourceRangeV1};
+
+    use super::{
+        composer_observation_with_session, composer_session_time_secs,
+        cursor_composer_native_record_id, normalize_cursor_composer_observation_with_message_id,
+    };
 
     #[test]
     fn session_envelope_times_accept_both_epoch_millis_and_rfc3339() {
@@ -747,7 +745,7 @@ mod tests {
         assert_eq!(
             composer_session_time_secs(Some(&json!("1700000000000"))),
             None,
-            "synthetic session fields historically accepted JSON numbers only"
+            "epoch milliseconds must be JSON numbers"
         );
         assert_eq!(composer_session_time_secs(Some(&json!("not-a-time"))), None);
     }

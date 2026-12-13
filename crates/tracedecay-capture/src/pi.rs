@@ -414,9 +414,13 @@ fn non_empty_str<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
         .filter(|text| !text.is_empty())
 }
 
+const fn invalid() -> ObservationRecordParseErrorV1 {
+    ObservationRecordParseErrorV1::InvalidCanonicalEnvelope
+}
+
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::parse_session_header;
 
     #[test]
     fn parses_identity_scope_and_parent_filename() {
@@ -464,8 +468,4 @@ mod tests {
         .unwrap();
         assert_eq!(header.parent_session_id.as_deref(), Some("parent"));
     }
-}
-
-const fn invalid() -> ObservationRecordParseErrorV1 {
-    ObservationRecordParseErrorV1::InvalidCanonicalEnvelope
 }
