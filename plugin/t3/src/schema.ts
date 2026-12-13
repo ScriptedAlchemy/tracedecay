@@ -82,7 +82,7 @@ export const Checkpoint = Schema.Struct({
 });
 
 export const identity = {
-  pluginId: 'tracedecay/workspace', releaseId: 'tracedecay-v6', hostApiVersion: '1',
+  pluginId: 'tracedecay/workspace', releaseId: 'tracedecay-v7', hostApiVersion: '1',
 } as const;
 
 export const generationModels = defineFeatureOperation({
@@ -107,11 +107,13 @@ export const readSquad = defineFeatureOperation({
   input: Schema.Struct({
     cursor: Schema.optionalKey(FeatureProjectStorageCursor),
     knownRevision: Schema.optionalKey(Schema.Int),
+    countActors: Schema.optionalKey(Schema.Boolean),
   }),
   output: Schema.Struct({
     revision: Schema.Int,
     state: Schema.Literals(['ready', 'updating', 'unchanged', 'retrying']),
     threads: Schema.Array(ThreadSummary),
+    actorCount: Schema.optionalKey(Schema.Int),
     next: Schema.NullOr(FeatureProjectStorageCursor),
   }),
   error: FeatureProjectStorageError,

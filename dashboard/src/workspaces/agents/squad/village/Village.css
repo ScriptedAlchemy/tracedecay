@@ -25,6 +25,10 @@
 .td-town[data-ready='false'] .td-town-label {
   display: none !important;
 }
+.td-town-map-counts {
+  margin: 0;
+  padding: .4rem .75rem;
+}
 .td-town-title,
 .td-town-tools,
 .td-town-camera,

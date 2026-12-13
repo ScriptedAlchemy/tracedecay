@@ -221,7 +221,10 @@ test('honors the page cap and marks the result truncated', async () => {
     threads: [thread(`page-${index}`)],
     next: { revision: 7, afterKey: `key-${index}` },
   }));
+  script[2].value.actorCount = 9;
   const { result, calls } = await run(script, { maxPages: 3 });
+  assert.deepEqual(calls.map(input => input.countActors), [undefined, undefined, true]);
+  assert.equal(result.actorCount, 9);
 
   assert.equal(result.status, 'complete');
   assert.equal(result.truncated, true);

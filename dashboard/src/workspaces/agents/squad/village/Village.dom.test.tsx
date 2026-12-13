@@ -51,6 +51,7 @@ it('follows roster selection across streets, keeps both calls and returns to the
     onUnavailable: vi.fn(),
     stale: false,
     discriminators: new Map<string, string>(),
+    omissions: '0 omitted',
   };
   const { container, rerender, unmount } = render(<Village {...props} selectedId={null} />);
   await waitFor(() =>
@@ -98,6 +99,7 @@ it('follows a linked agent and clears the destination when the last link is remo
     onUnavailable: vi.fn(),
     stale: false,
     discriminators: new Map<string, string>(),
+    omissions: '0 omitted',
   };
   const { container, rerender } = render(<Village {...props} streets={[[row]]} />);
   await waitFor(() => expect(container.querySelector('.td-town')?.getAttribute('data-ready')).toBe('true'));
@@ -148,6 +150,7 @@ function villageFixture() {
     selectedId: null,
     stale: false,
     discriminators: new Map<string, string>(),
+    omissions: '0 omitted',
   };
 }
 

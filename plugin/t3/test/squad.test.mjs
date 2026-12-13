@@ -465,10 +465,13 @@ async function readSquadPage(store, input = {}, readRevision = () => store.commi
       read: (_, key) => Effect.succeed({
         revision: readRevision(key), record: store.records.has(key) ? { value: store.records.get(key) } : null,
       }),
-      list: (_, { prefix = '', cursor, limit = 32 }) => Effect.succeed({
-        revision: store.commits.length, complete: true,
-        records: [...store.records].filter(([key]) => key.startsWith(prefix) && key > (cursor?.afterKey ?? ''))
-          .slice(0, limit).map(([key, value]) => ({ key, schemaVersion: 1, value })),
+      list: (_, { prefix = '', cursor, limit = 32 }) => Effect.sync(() => {
+        const rows = [...store.records].filter(([key]) => key.startsWith(prefix) && key > (cursor?.afterKey ?? ''))
+          .sort(([a], [b]) => a < b ? -1 : 1);
+        const records = rows.slice(0, limit).map(([key, value]) => ({ key, schemaVersion: 1, value }));
+        const revision = store.commits.length;
+        return { revision, complete: rows.length <= limit, records,
+          ...(rows.length > limit && { nextCursor: { afterKey: records.at(-1).key, revision } }) };
       }),
     }),
     Effect.provideService(FeatureServiceInvocation, {
@@ -646,6 +649,23 @@ test('forge aliases and equivalent repository escaping identify the same saved P
   ] });
   const summary = await Effect.runPromise(readThread(sourceFor('lead', { thread: [thread] }), 'lead'));
   assert.deepEqual(summary.actors[0].work.map(entry => entry.key), ['#12', '#13', '#14']);
+});
+
+test('a capped roster counts a shared actor once and withholds an incomplete total', async () => {
+  const store = workerStore();
+  const ids = Array.from({ length: 34 }, (_, i) => 'worker-' + (100 + i));
+  await store.run(ids, undefined, { records: { thread: ids.map(id => appThread(id)) }, onReady: async () => {
+    const last = store.records.get('thread/' + ids.at(-1));
+    const first = store.records.get('thread/' + ids[0]);
+    store.records.set('thread/' + ids.at(-1), { ...last, actors: [...last.actors, first.actors[0]] });
+    const page = await readSquadPage(store, { countActors: true });
+    assert.ok(page.next);
+    assert.equal(page.actorCount, 34);
+    const squad = squadForProject('project', page.threads, true, page.actorCount);
+    assert.equal(squad.coverage.omittedActors, 34 - squad.actors.length);
+    store.records.set('thread/' + ids.at(-1), { ...last, gaps: ['Incomplete evidence'] });
+    assert.equal((await readSquadPage(store, { countActors: true })).actorCount, undefined);
+  } });
 });
 
 test('a sender read on a newer revision invalidates the entire squad page', async () => {

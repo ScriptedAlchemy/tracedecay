@@ -5,7 +5,7 @@ import type { ThreadId } from '@t3tools/contracts';
 import { FeatureEvidenceError, FeatureProjectEvidence } from '@t3tools/plugin-api/feature-evidence';
 import {
   FeatureProjectStorage, FeatureProjectStorageWriter, FeatureProjectStorageError, FeatureProjectStorageRecord,
-  type FeatureProjectStorageCommit,
+  type FeatureProjectStorageCommit, type FeatureProjectStoragePage,
 } from '@t3tools/plugin-api/feature-project-storage';
 import {
   FeatureProjectWorker, FeatureProjectWorkerError,
@@ -259,6 +259,32 @@ export const synchronize = Effect.gen(function* () {
   })));
 });
 
+const countProjectActors = Effect.fn('TraceDecay.countProjectActors')(function* (revision: number) {
+  const storage = yield* FeatureProjectStorage;
+  const ids = new Set<string>();
+  let cursor: FeatureProjectStoragePage['nextCursor'];
+  let remaining = 4 * 1024 * 1024;
+  for (let pages = 0; pages < 64; pages++) {
+    const page: FeatureProjectStoragePage = yield* storage.list(collection.localId, {
+      prefix: PREFIX, limit: 32, ...(cursor && { cursor }),
+    });
+    if (page.revision !== revision) return yield* new FeatureProjectStorageError({ reason: 'conflict' });
+    for (const entry of page.records) {
+      remaining -= byteLength(entry.value);
+      if (remaining < 0) return undefined;
+      const thread = yield* decodeThread(entry.value).pipe(
+        Effect.mapError(() => new FeatureProjectStorageError({ reason: 'invalid-record' })));
+      if (entry.key !== PREFIX + thread.threadId || thread.gaps.some(gap => !gap.startsWith('Message receipts')))
+        return undefined;
+      for (const actor of thread.actors) ids.add(actor.id);
+    }
+    if (page.complete) return ids.size;
+    if (!page.nextCursor || page.nextCursor.afterKey === cursor?.afterKey) return undefined;
+    cursor = page.nextCursor;
+  }
+  return undefined;
+});
+
 const read = implementFeatureOperation(readSquad, Effect.fn('TraceDecay.squad')(function* (input) {
   const storage = yield* FeatureProjectStorage;
   const { scope } = yield* FeatureServiceInvocation;
@@ -304,6 +330,7 @@ const read = implementFeatureOperation(readSquad, Effect.fn('TraceDecay.squad')(
     senders = candidates;
     threads.push(thread);
   }
+  const actorCount = input.countActors && next ? yield* countProjectActors(revision) : undefined;
   const members = new Set(threads.map(thread => thread.threadId));
   for (const id of senders) {
     if (members.has(id) || !id || !isStorageKey(PREFIX + id)) continue;
@@ -324,7 +351,7 @@ const read = implementFeatureOperation(readSquad, Effect.fn('TraceDecay.squad')(
     if (deliveries.length === thread.deliveries.length) return thread;
     return { ...thread, deliveries, gaps: [...thread.gaps, 'Message receipts outside the project were omitted.'] };
   });
-  return { revision, state: 'ready' as const, threads: visible, next };
+  return { revision, state: 'ready' as const, threads: visible, next, ...(actorCount !== undefined && { actorCount }) };
 }));
 
 const orchard = implementFeatureOperation(openIssues, Effect.fn('TraceDecay.orchard')(function* () {

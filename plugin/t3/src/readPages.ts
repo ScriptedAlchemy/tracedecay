@@ -20,7 +20,7 @@ interface Options {
 }
 
 type Outcome =
-  | { status: 'complete'; revision: number; threads: ThreadSummary[]; truncated: boolean; attempts: number; pages: number }
+  | { status: 'complete'; revision: number; threads: ThreadSummary[]; truncated: boolean; actorCount?: number; attempts: number; pages: number }
   | { status: 'unchanged'; revision: number }
   | { status: 'busy'; state: 'updating' | 'retrying' }
   | { status: 'cancelled' }
@@ -93,7 +93,7 @@ export async function readPages(options: Options): Promise<Outcome> {
     const visited = new Set<string>();
     let input: Input = attempts === 1 && knownRevision !== undefined ? { knownRevision } : {};
     for (let pages = 1; ; pages++) {
-      const page = await fetchPage(input);
+      const page = await fetchPage(pages === maxPages ? { ...input, countActors: true } : input);
       if (signal.aborted || page === 'cancelled') return cancelled;
       if (page === 'conflict') break;
       if (typeof page === 'string')
@@ -108,7 +108,8 @@ export async function readPages(options: Options): Promise<Outcome> {
       if (next && (next.revision !== revision || visited.has(next.afterKey))) break;
       threads.push(...page.threads);
       if (next === null || pages >= maxPages)
-        return { status: 'complete', revision, threads, truncated: next !== null, attempts, pages };
+        return { status: 'complete', revision, threads, truncated: next !== null, attempts, pages,
+          ...(next && page.actorCount !== undefined && { actorCount: page.actorCount }) };
       visited.add(next.afterKey);
       input = { cursor: next };
     }

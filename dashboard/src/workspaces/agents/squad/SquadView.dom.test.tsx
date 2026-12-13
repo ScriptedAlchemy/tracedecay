@@ -305,6 +305,7 @@ describe('SquadView', () => {
     />);
 
     expect(board().getAllByRole('button')).toHaveLength(4);
+    expect(board().getByText(`0 visible · ${size} folded · 0 omitted`)).toBeTruthy();
     expect(board().getByRole('button', { name: /1 request/ })).toBeTruthy();
     expect(selected().getByRole('heading', { name: 'agent-50' })).toBeTruthy();
     expect(selected().getByText('Review change')).toBeTruthy();
@@ -316,6 +317,8 @@ describe('SquadView', () => {
 
     await user.click(selected().getByRole('button', { name: 'Locate on map' }));
     expect(board().getByRole('button', { name: /agent-50, idle, 1 active operations/ })).toBeTruthy();
+    const visible = board().getAllByRole('button').filter(button => button.className === 'td-squad-marker-button').length;
+    expect(board().getByText(`${visible} visible · ${size - visible} folded · 0 omitted`)).toBeTruthy();
     expect(board().getAllByRole('button').length).toBeLessThanOrEqual(10);
     await user.click(board().getByRole('button', { name: 'All sectors' }));
     expect(board().getAllByRole('button')).toHaveLength(4);
@@ -387,6 +390,19 @@ describe('SquadView', () => {
       render(<ControlledSquad model={squad({ coverage: coverage('partial') })} />);
       expect(roster().queryByText(/^Showing /)).toBeNull();
       expect(roster().getByText('No agents observed.')).toBeTruthy();
+    });
+
+    it('keeps partial coverage visible on the map when the roster is filtered', async () => {
+      const user = userEvent.setup();
+      render(<ControlledSquad model={squad({
+        actors: crowd(10), coverage: coverage('partial'),
+      })} />);
+
+      expect(board().getByText('10 visible · 0 folded · Omitted: unknown')).toBeTruthy();
+      expect(summary()).toBe('Showing 1–8 of 10 observed · Omitted: unknown');
+      await user.type(roster().getByRole('searchbox'), 'agent-10');
+      expect(summary()).toBe('Showing 1 of 1 matching · 9 filtered out · 10 observed · Omitted: unknown');
+      expect(board().getByText('10 visible · 0 folded · Omitted: unknown')).toBeTruthy();
     });
   });
 

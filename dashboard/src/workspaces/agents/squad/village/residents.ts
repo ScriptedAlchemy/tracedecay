@@ -1,6 +1,7 @@
 import { currentHomes, homeFor, type Home } from './history.ts';
 import type { RecordedActivity } from './activity.ts';
 import type { Actor, BranchTip, Operation } from '../model.ts';
+import { retainAssignments } from '../layout.ts';
 
 export interface Resident {
   readonly actor: Actor;
@@ -28,15 +29,18 @@ interface Address extends Slot {
 }
 export type Districts = ReadonlyMap<string, Address>;
 
-// A district owns whole four-home lots. Reserve individual places through departures
-// so a checkout move or the fifth arrival never renumbers an unrelated street.
+const PAST_ADDRESSES = 4;
+
+// Keep occupied lots and recent reservations stable without growing with every
+// departure or checkout a resident has ever used.
 export function assignDistricts(
   actors: readonly Actor[],
   previous: Districts,
   homes = currentHomes(actors),
 ): Districts {
   const byId = new Map(actors.map((a) => [a.id, a]));
-  const next = new Map(previous);
+  const retained = retainAssignments(new Set(byId.keys()), previous);
+  const next = new Map(retained);
   const placed = (a: Actor) => {
     const before = next.get(a.id);
     return (
@@ -46,7 +50,7 @@ export function assignDistricts(
     );
   };
   const pending = actors.filter((a) => !placed(a));
-  if (!pending.length) return previous;
+  if (!pending.length) return retained;
   const parents = new Set(actors.filter((a) => a.link === 'linked').map((a) => a.parentId));
   const free = new Map<string | null, Slot>();
   const occupied = new Set<number>();
@@ -57,7 +61,7 @@ export function assignDistricts(
     if (!old || old.lot < lot || (old.lot === lot && old.place <= place))
       free.set(district, { lot, place: place + 1 });
   }
-  for (const address of previous.values()) {
+  for (const address of retained.values()) {
     reserve(address.district, address);
     for (const [district, slot] of address.reserved ?? []) reserve(district, slot);
   }
@@ -96,6 +100,7 @@ export function assignDistricts(
         const old = new Map(reserved);
         old.set(before.district, { lot: before.lot, place: before.place });
         old.delete(district);
+        if (old.size > PAST_ADDRESSES) old.delete(old.keys().next().value!);
         reserved = old;
       }
       next.set(member.id, { lot, place, district, checkoutId, area, branch, ...(reserved?.size && { reserved }) });

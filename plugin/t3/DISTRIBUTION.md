@@ -115,8 +115,8 @@ package when the two differ or the file is missing. A bundle that implements wor
 version 10 can therefore never ship under a version 11 descriptor. Rebuild and package
 from the same sources.
 
-The current build is `tracedecay-v6`. It keeps the plugin ID
-`tracedecay/workspace` used by `tracedecay-v5`. Before shipping a different
+The current build is `tracedecay-v7`. It keeps the plugin ID
+`tracedecay/workspace` used by `tracedecay-v6`. Before shipping a different
 build, set a new `identity.releaseId` in `src/schema.ts` and rebuild every
 target under that ID. The native resource directory also derives from the
 release ID. Keep each published release and its pin immutable.
@@ -136,9 +136,21 @@ data and delivery receipts. T3 refuses access to a project collection if the
 selected release falls below the collection's persisted reader compatibility
 floor.
 
-V5 and v6 use project worker version 11. Use a T3 host with the file preview action,
+V5, v6 and v7 use project worker version 11. Use a T3 host with the file preview action,
 validated project reads, a checkout-bound task query, provider generation,
 provider selection revisions and compaction metadata. Keep the same compatible host for upgrade and rollback.
+
+**Before upgrading to v7**, stop pending generation work and back up the
+profile with T3 shut down. Use a host with provider dispatch accounting
+and migration 153. Keep that host when selecting an earlier plugin. An
+older host may refuse the newer database.
+
+The first summary access in a thread upgrades its summary state to version 2.
+Earlier plugins cannot read or publish summaries for migrated threads. Select
+v7 again to restore access. Keep older writers away from untouched threads.
+If an old writer has already discarded history pointers, records without
+verifiable consent remain unavailable. Preserve the original store for
+review. Starting a new opt-in cannot recover earlier consent.
 
 **When upgrading to v6**, select the connected provider and model again.
 V5 selections lack the revision that T3 checks before dispatch. Select again

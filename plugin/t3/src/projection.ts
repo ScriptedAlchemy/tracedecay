@@ -27,7 +27,7 @@ function newer(a: Observation, b: Observation) {
   return a.thread < b.thread;
 }
 
-export function squadForProject(scope: string, threads: readonly ThreadSummary[], incomplete: boolean): Squad {
+export function squadForProject(scope: string, threads: readonly ThreadSummary[], incomplete: boolean, actorCount?: number): Squad {
   const profiles = new Map<string, Observation>();
   const statuses = new Map<string, Observation>();
   const threadOwners = new Map<string, Observation>();
@@ -122,6 +122,8 @@ export function squadForProject(scope: string, threads: readonly ThreadSummary[]
     ...(deliveries.length && { deliveries }),
     coverage: {
       actors: coverage, requests: coverage, operations: 'partial',
+      ...(incomplete && actorCount !== undefined && actorCount >= actors.length &&
+        { omittedActors: actorCount - actors.length }),
       stale: threads.some(thread => thread.watermark === undefined),
       reasons: [...reasons, 'Operations show current calls and recorded background tasks.'],
     },

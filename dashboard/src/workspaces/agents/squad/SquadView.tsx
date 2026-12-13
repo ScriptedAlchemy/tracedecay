@@ -1,8 +1,8 @@
 import { checkoutLabel, workName, workStatus } from './village/work.ts';
 import { Fragment, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode, RefObject } from 'react';
-import { assignSlots, SECTORS, slotPosition } from './layout.ts';
-import { actorLabel, actorStatus, sessionDiscriminators, type Actor, type AttentionRequest, type DeliveryReceipt, type Operation, type Squad, type SquadViewProps } from './model.ts';
+import { assignSlots, mapSlots, SECTORS, slotPosition } from './layout.ts';
+import { actorLabel, actorOmissions, actorStatus, sessionDiscriminators, type Actor, type AttentionRequest, type DeliveryReceipt, type Operation, type Squad, type SquadViewProps } from './model.ts';
 import './SquadView.css';
 import { Repository, useSurvey } from './village/Repository.tsx';
 import { currentHomes } from './village/history.ts';
@@ -10,6 +10,7 @@ import { Village } from './village/Village.tsx';
 import { assignDistricts, streets, type Districts, type Resident } from './village/residents.ts';
 
 const EMPTY_SLOTS: ReadonlyMap<string, number> = new Map();
+const SLOT_SCOPES = 8;
 const ROSTER_PAGE_SIZE = 8;
 const DELIVERY_PAGE_SIZE = 8;
 
@@ -272,11 +273,12 @@ function Paging({ index, count, label, onChange }: {
   );
 }
 
-function Roster({ agents, selectedId, onSelect, coverage, discriminators }: {
+function Roster({ agents, selectedId, onSelect, coverage, omissions, discriminators }: {
   agents: readonly AgentOnBoard[];
   selectedId: string | null;
   onSelect: SquadViewProps['onSelect'];
   coverage: Squad['coverage']['actors'];
+  omissions: string;
   discriminators: ReadonlyMap<string, string>;
 }) {
   const [search, setSearch] = useState('');
@@ -299,7 +301,7 @@ function Roster({ agents, selectedId, onSelect, coverage, discriminators }: {
   const counts = [
     `Showing ${shown} of ${filtering ? `${matches.length} matching` : `${agents.length} observed`}`,
     ...filtering ? [`${agents.length - matches.length} filtered out`, `${agents.length} observed`] : [],
-    coverage === 'complete' ? '0 omitted' : 'Omitted: unknown',
+    omissions,
   ].join(' · ');
 
   return (
@@ -470,6 +472,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
       && typeof ResizeObserver === 'function' ? 'village' : 'fallback',
   );
   const { coverage } = model;
+  const omissions = actorOmissions(coverage);
   const requestsBlocked = coverage.stale || coverage.requests === 'unavailable';
   const discriminators = useMemo(() => sessionDiscriminators(model.actors), [model.actors]);
   const deliveryIndex = useMemo(() => indexDeliveries(model.actors, model.deliveries), [model.actors, model.deliveries]);
@@ -489,6 +492,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   const { agents, neighborhoods, byId, childrenByParent, unattributed } = useMemo(() => {
     const operations = groupByActor(model.operations, (operation) => operation.actorId);
     const requests = groupByActor(model.requests, (request) => request.implicated?.actorId ?? null);
+    const positions = mapSlots(model.scope, model.actors.map(({ id }) => id), slots);
     const neighborhoods = streets(model.actors.map((actor) => {
       const observed = operations.get(actor.id) ?? [];
       const tip = snapshot?.tips.find(row => row.checkoutId === actor.checkout?.id && row.name === actor.checkout?.branch);
@@ -496,7 +500,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
         actor,
         home: homes.get(actor.id)!,
         ...(tip && snapshot && { tip: { value: tip, observed:snapshot.observedAt, baseline:snapshot.baseline } }),
-        position: slotPosition(slots.get(actor.id)!),
+        position: slotPosition(positions.get(actor.id)!),
         operations: observed,
         active: observed.filter((operation) => isActive(operation.status)),
         requests: requests.get(actor.id)?.length ?? 0,
@@ -584,11 +588,13 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
                 onUnavailable={() => setMode('fallback')}
                 stale={coverage.stale}
                 discriminators={discriminators}
+                omissions={omissions}
               />
             ) : (
               <>
                 <div className="td-squad-board-bar">
                   <h3 ref={mapHeading} tabIndex={-1}>{opened ? opened.name : 'Deployment map'}</h3>
+                  <p className="td-squad-map-counts">{visible.length} visible · {agents.length - visible.length} folded · {omissions}</p>
                   {opened && (
                     <>
                       <Paging
@@ -718,7 +724,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
               </ul>
             )}
           </section>
-          <Roster agents={agents} selectedId={selectedId} onSelect={onSelect} coverage={coverage.actors} discriminators={discriminators} />
+          <Roster agents={agents} selectedId={selectedId} onSelect={onSelect} coverage={coverage.actors} omissions={omissions} discriminators={discriminators} />
         </aside>
       </div>
     </section>
@@ -730,7 +736,13 @@ export function SquadView(props: SquadViewProps) {
   const [history, setHistory] = useState<ReadonlyMap<string, ReadonlyMap<string, number>>>(() => new Map());
   const previous = history.get(model.scope) ?? EMPTY_SLOTS;
   const slots = assignSlots(model.scope, model.actors.map(({ id }) => id), previous);
-  if (slots !== previous) setHistory(new Map(history).set(model.scope, slots));
+  if (slots !== previous) {
+    const next = new Map(history);
+    next.delete(model.scope);
+    next.set(model.scope, slots);
+    if (next.size > SLOT_SCOPES) next.delete(next.keys().next().value!);
+    setHistory(next);
+  }
 
   return <SquadBoard key={model.scope} {...props} slots={slots} />;
 }

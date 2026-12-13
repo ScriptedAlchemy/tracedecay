@@ -8,7 +8,7 @@ async function mountSquad(t) {
   const page = await openPanel(t);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  await page.evaluate(async scope => {
+  const install = () => page.evaluate(scope => {
     const actorId = id => JSON.stringify(['thread', id]);
     const actor = (id, name, parent = null, status = 'idle') => ({
       id: actorId(id), name, provider: 'codex', parentId: parent && actorId(parent),
@@ -45,7 +45,8 @@ async function mountSquad(t) {
     });
     window.show = (next = scope) => window.mount(window.client, window.props(next));
   }, scope);
-  return { page, errors };
+  await install();
+  return { page, errors, install };
 }
 
 const selectedHeading = page => page.getByRole('region', { name: 'Selected agent' }).locator('h3');
@@ -120,6 +121,27 @@ test('a remembered selection never leaks into a foreign scope and returns with i
   }
   await remount(page);
   assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
+  assert.deepEqual(errors, []);
+});
+
+test('a browser reload restores the scoped selection without replaying request navigation', {
+  skip: !process.env.T3_ROOT, timeout: 90000,
+}, async t => {
+  const { page, errors, install } = await mountSquad(t);
+  await page.evaluate(() => window.show());
+  await attention(page).getByRole('button', { name: 'Grandchild', exact: true }).click();
+  await attention(page).getByRole('button', { name: 'Open request' }).click();
+
+  await page.reload();
+  await page.waitForFunction(() => typeof window.mount === 'function');
+  await install();
+  await page.evaluate(next => window.show(next), { ...scope, environmentId: 'other-env' });
+  await attention(page).waitFor();
+  assert.equal(await selectedHeading(page).count(), 0);
+  await remount(page);
+  assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
+  assert.doesNotMatch(await focusedRequest(page), /root-approval/);
+  assert.deepEqual(await page.evaluate(() => window.opened), []);
   assert.deepEqual(errors, []);
 });
 

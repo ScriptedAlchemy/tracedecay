@@ -101,3 +101,21 @@ it('lets a new delegate join a reserved home district and moves only the changed
   expect(moved.get(neighbor.id)).toEqual(old.get(neighbor.id));
   expect(moved.get(guest.id)).toEqual(joined.get(guest.id));
 });
+
+it.each([10, 50, 200])('recycles expired lots through rolling %i-agent snapshots and checkout moves', size => {
+  const steady = agent('steady').actor;
+  let districts: Districts = new Map();
+  const capacity = Math.max(32, size) + size + 5;
+  for (let round = 0; round < 100; round++) {
+    const moved = { ...agent('moving').actor, checkout: { id: `branch-${round}`, name: 'Checkout', branch: 'main' } };
+    const guests = Array.from({ length: size - 2 }, (_, i) => ({
+      ...agent(`guest:${round}:${i}`).actor,
+      checkout: { id: `checkout-${i}`, name: 'Checkout', branch: 'main' },
+    }));
+    const earlier = districts.get(steady.id);
+    districts = assignDistricts([steady, moved, ...guests], districts);
+    if (earlier) expect(districts.get(steady.id)).toBe(earlier);
+    expect(districts.size).toBeLessThanOrEqual(capacity);
+    expect(Math.max(...Array.from(districts.values(), ({ lot }) => lot))).toBeLessThan(capacity);
+  }
+});

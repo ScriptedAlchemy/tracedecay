@@ -183,11 +183,17 @@ export interface Squad {
   readonly deliveries?: readonly DeliveryReceipt[];
   readonly coverage: {
     readonly actors: 'complete' | 'partial' | 'unavailable';
+    readonly omittedActors?: number;
     readonly operations: 'complete' | 'partial' | 'unavailable';
     readonly requests: 'complete' | 'partial' | 'unavailable';
     readonly stale: boolean;
     readonly reasons: readonly string[];
   };
+}
+
+export function actorOmissions(coverage: Squad['coverage']): string {
+  if (coverage.actors === 'complete') return '0 omitted';
+  return coverage.omittedActors === undefined ? 'Omitted: unknown' : coverage.omittedActors + ' omitted';
 }
 
 export interface SquadViewProps {

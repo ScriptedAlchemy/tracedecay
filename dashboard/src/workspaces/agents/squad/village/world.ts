@@ -30,9 +30,15 @@ export interface Tag {
   x: number;
   y: number;
 }
+export interface WorldView {
+  tags: Tag[];
+  level: 'district' | 'street' | 'home';
+  detailed: number;
+  residents: number;
+}
 export function mountWorld(
   canvas: HTMLCanvasElement,
-  show: (snapshot: { tags: Tag[]; far: boolean }) => void,
+  show: (snapshot: WorldView) => void,
   select: (id: string) => void,
   visitWork: (id: string) => void,
   walk: (street: number, district: boolean) => void,
@@ -63,7 +69,7 @@ export function mountWorld(
   let affected = new Set<string>();
   const distant = group(scene);
   let pages: ReturnType<typeof neighborhoods> = [];
-  let level: 'district' | 'street' | 'home' = 'home';
+  let level: WorldView['level'] = 'home';
   const detailed = new Map<
     string,
     { rig: ReturnType<typeof creature>; building: T.Group; key: string; location: T.Vector3 }
@@ -259,10 +265,10 @@ export function mountWorld(
           level === 'district' ? 20 : 47,
         );
     }
-    const stamp = level + JSON.stringify(tags);
+    const stamp = JSON.stringify([level, detailed.size, citizens.length, tags]);
     if (lastTags !== stamp) {
       lastTags = stamp;
-      show({ tags, far: level === 'district' });
+      show({ tags, level, detailed: detailed.size, residents: citizens.length });
     }
     sun.position.copy(aim).add(v(-21, 36, 16));
     sun.target.position.copy(aim);
@@ -457,6 +463,7 @@ export function mountWorld(
       scenery = landscape(centers, seed);
       scene.add(scenery);
     }
+    canvas.dataset.lots = String(centers.length);
     pages = neighborhoods(streets);
     districtCount = pages.filter((p) => p.area.first === p.index).length;
     markerKey = '';
@@ -677,8 +684,9 @@ export function mountWorld(
       if (fence) gl.deleteSync(fence);
       dispose(scene);
 
-      renderer.dispose();
       sun.shadow.dispose();
+      renderer.dispose();
+      renderer.forceContextLoss();
     },
   };
 }

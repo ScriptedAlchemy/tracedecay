@@ -16,7 +16,7 @@ import { region } from './region.ts';
 import { tipLabel, boatWear, wearNames, wearGuide } from './wear.ts';
 import { squadHash } from '../layout.ts';
 import type { Actor, ProjectWork } from '../model.ts';
-import type { Tag } from './world.ts';
+import type { WorldView } from './world.ts';
 import './Village.css';
 
 interface VillageProps {
@@ -31,6 +31,7 @@ interface VillageProps {
   visitFile?: ((path: string) => void) | undefined;
   inspect?: ((actor: Actor, path: string) => void) | undefined;
   discriminators: ReadonlyMap<string, string>;
+  omissions: string;
 }
 type Scene = ReturnType<typeof mountWorld>;
 type Recording = Replay & { readonly speed: number };
@@ -87,6 +88,7 @@ export function Village({
   visitFile,
   projectWork,
   discriminators,
+  omissions,
 }: VillageProps) {
   const habitat = region(squadHash(scope ?? 'Bramblewick'));
   const live = scope !== 'codex-replay';
@@ -94,7 +96,9 @@ export function Village({
   const host = useRef<HTMLCanvasElement>(null);
   const graphics = useRef<Scene | null>(null);
   const replayWasOpen = useRef(false);
-  const [{ tags, far }, show] = useState<{ tags: Tag[]; far: boolean }>({ tags: [], far: false });
+  const [view, show] = useState<WorldView | null>(null);
+  const tags = view?.tags ?? [];
+  const far = view?.level === 'district';
   const people = useMemo(() => streets.flat(), [streets]);
   const [recording, setRecording] = useState<Recording | null>(null);
   const [replayNotice, setReplayNotice] = useState<string | null>(null);
@@ -520,6 +524,12 @@ export function Village({
             </span>
           )}
         </div>
+        {!replay && view && (
+          <p className="td-town-map-counts">
+            {view.detailed} visible · {view.residents - view.detailed}{' '}
+            {view.level === 'home' ? 'outside view' : 'folded'} · {omissions}
+          </p>
+        )}
         {(people.length > 0 || replayNotice) && (
           <PlaybackBar
             replay={replay}

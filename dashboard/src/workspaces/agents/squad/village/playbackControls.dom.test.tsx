@@ -81,6 +81,7 @@ function fixture() {
       onUnavailable: vi.fn(),
       stale: false,
       discriminators: new Map<string, string>(),
+      omissions: '0 omitted',
     },
   };
 }

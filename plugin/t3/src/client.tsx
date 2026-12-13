@@ -14,14 +14,41 @@ import { identity, openIssues, readSquad, projectSurvey, threadSurvey, type Thre
 declare const __TRACEDECAY_HAS_ENGINE__: boolean;
 
 type PanelState = { selectedId: string | null; focus?: RequestOwner };
-const panelStates = new Map<string, PanelState>();
+const panelStateKey = 'tracedecay.workspace.selection';
+const panelLimit = 64;
+
+function restorePanelStates(): Map<string, PanelState> {
+  try {
+    const entries: unknown = JSON.parse(window.sessionStorage.getItem(panelStateKey) ?? '[]');
+    if (Array.isArray(entries)) {
+      return new Map(entries.slice(-panelLimit).flatMap(entry =>
+        Array.isArray(entry) && typeof entry[0] === 'string' && typeof entry[1] === 'string'
+          ? [[entry[0], { selectedId: entry[1] }] as const] : [],
+      ));
+    }
+  } catch {
+    // Panel selection remains available in memory when browser storage is unavailable.
+  }
+  return new Map();
+}
+
+const panelStates = restorePanelStates();
 
 function savePanelState(panel: string, state: PanelState) {
   panelStates.delete(panel);
-  if (state.selectedId === null && !state.focus) return;
-  panelStates.set(panel, state);
+  if (state.selectedId !== null || state.focus) panelStates.set(panel, state);
   const oldest = panelStates.keys().next();
-  if (panelStates.size > 64 && !oldest.done) panelStates.delete(oldest.value);
+  if (panelStates.size > panelLimit && !oldest.done) panelStates.delete(oldest.value);
+  try {
+    // Pending request focus is consumed by a panel remount in this document.
+    const selections = [...panelStates].flatMap(([scope, { selectedId }]) =>
+      selectedId === null ? [] : [[scope, selectedId]],
+    );
+    if (selections.length) window.sessionStorage.setItem(panelStateKey, JSON.stringify(selections));
+    else window.sessionStorage.removeItem(panelStateKey);
+  } catch {
+    // Keep using the in-memory selection when browser storage is unavailable.
+  }
 }
 
 function ProjectPanel({ environmentId, projectId, workspace }: {
@@ -112,7 +139,7 @@ function ProjectPanel({ environmentId, projectId, workspace }: {
             setCanInspect(false);
             select(null);
             setReturning(undefined);
-            panelStates.delete(panel);
+            savePanelState(panel, { selectedId: null });
             setNotice('Project evidence is unavailable for this project.');
           } else setNotice(outcome.kind === 'conflict' ? changed : offline);
           return;
@@ -124,7 +151,7 @@ function ProjectPanel({ environmentId, projectId, workspace }: {
         }
         if (outcome.status === 'complete') {
           setCompaction(outcome.threads.find(thread => thread.threadId === threadId)?.compaction);
-          setModel(squadForProject(JSON.stringify([environmentId, projectId]), outcome.threads, outcome.truncated));
+          setModel(squadForProject(JSON.stringify([environmentId, projectId]), outcome.threads, outcome.truncated, outcome.actorCount));
         }
         revision = outcome.revision;
         setNotice(null);
