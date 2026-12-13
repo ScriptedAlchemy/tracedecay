@@ -675,10 +675,12 @@ mod cursor_tests {
 
     #[test]
     fn user_cursor_run_unions_cross_source_session_identity() {
-        let mut composer = CursorComposerSweepOutcome::default();
-        composer.sessions_upserted = 1;
-        composer.messages_upserted = 2;
-        composer.bytes_consumed = 10;
+        let composer = CursorComposerSweepOutcome {
+            sessions_upserted: 1,
+            messages_upserted: 2,
+            bytes_consumed: 10,
+            ..Default::default()
+        };
         let sweep = CursorSweepIngestOutcome {
             stats: CursorTranscriptIngestStats {
                 sessions_upserted: 1,
