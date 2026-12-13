@@ -211,7 +211,7 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
         <p>Pull request head <code>{checks.headSha ?? 'Unknown'}</code>{checks.headRef && <> on <code>{checks.headRef}</code></>}{checks.baseRef && <> · base <code>{checks.baseRef}</code></>} · Compared with the local commit {checks.comparedToLocalCommit}</p>
         <p>Checks observed {checks.observedAt !== null ? new Date(checks.observedAt).toLocaleString() : 'time unavailable'} · Detail observed {checks.detailObservedAt !== null ? new Date(checks.detailObservedAt).toLocaleString() : 'time unavailable'} · The host does not say which commit the checks ran on.</p>
         {checks.activity && <p>Activity · {checks.activity.commentsShown} of {checks.activity.commentCount} comments shown{checks.activity.commentsTruncated && ' · comments truncated'}{checks.activity.reviewThreadsTruncated === null ? ' · review thread coverage not reported' : checks.activity.reviewThreadsTruncated && ' · review threads truncated'} · {checks.activity.commitCount} commits listed</p>}
-        <small>{checks.parts.map(part => part.part + ' ' + part.state).join(' · ')} · {checks.incomplete ? 'Incomplete results' : 'Partial coverage'}. Uncommitted edits are outside this comparison.</small>
+        <small>{checks.parts.map(part => part.part + ' ' + part.state + (part.part === 'activity' && part.observedAt !== null ? ' ' + new Date(part.observedAt).toLocaleString() : '')).join(' · ')} · {checks.incomplete ? 'Incomplete results' : 'Partial coverage'}. Uncommitted edits are outside this comparison.</small>
       </> : <p>Checks {checks.state}</p>}
     </section>}
     {report && <section>

@@ -1,4 +1,4 @@
-import { useFeatureClient, type FeatureResult } from '@t3tools/plugin-api/feature-client';
+import { useFeatureClient, type FeatureClient, type FeatureResult } from '@t3tools/plugin-api/feature-client';
 import type { UiViewProps } from '@t3tools/plugin-api/ui';
 import * as Schema from 'effect/Schema';
 import { useLayoutEffect, useRef, useState } from 'react';
@@ -14,12 +14,13 @@ type Status = 'reading' | 'denied' | 'unavailable' | 'unindexed' | 'stale' | 'no
 type Reply = FeatureResult<Result, never>;
 
 const isRelativePath = Schema.is(codePath);
+const freshnessIntervalMs = 5000;
 const label = (symbol: Symbol) => `${symbol.name} · ${symbol.path}:${symbol.startLine}`;
 const notices = {
   denied: 'T3 declined this read. File relationships need filesystem read access for this thread.',
   unavailable: 'File relationships are unavailable for this checkout right now.',
   unindexed: 'This checkout has not been indexed, so no relationships can be reported.',
-  stale: 'The index is older than this checkout. Relationships are hidden until it is current.',
+  stale: 'The index or checkout changed. Relationships are hidden until refreshed.',
   'not-found': 'That symbol is no longer in this file. Choose another.',
   ambiguous: 'Several definitions share this name, so its relationships cannot be attributed to one.',
 } as const;
@@ -51,7 +52,30 @@ async function sourceDigest(text: string) {
   return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
-function Relationships({ scope, path, text }: { scope: Scope; path: string; text: string }) {
+function sameGeneration(view: Result, definitions: Result) {
+  return view.index.state === 'partial' && view.coverage.state === 'partial' &&
+    view.checkoutPath === definitions.checkoutPath && view.index.generation === definitions.index.generation &&
+    view.index.indexedCommit === definitions.index.indexedCommit && view.index.indexedAt === definitions.index.indexedAt;
+}
+
+function failureStatus(reply: Reply): 'denied' | 'unavailable' {
+  return !reply.ok && reply.code === 'forbidden' ? 'denied' : 'unavailable';
+}
+
+function request(client: FeatureClient, scope: Scope, input: typeof readCode.input.Type, signal: AbortSignal): Promise<Reply> {
+  return client.invoke(identity, readCode, input, { scope, signal, deadlineMs: 20000 });
+}
+
+async function validate(client: FeatureClient, scope: Scope, definitions: Result, signal: AbortSignal) {
+  const reply = await request(client, scope, { operation: 'freshness' }, signal);
+  if (!reply.ok) return failureStatus(reply);
+  if (reply.value.index.state === 'unindexed') return 'unindexed';
+  return sameGeneration(reply.value, definitions) ? 'ready' : 'stale';
+}
+
+function Relationships({ scope, path, text, workspaceRevision }: {
+  scope: Scope; path: string; text: string; workspaceRevision: string | null;
+}) {
   const client = useFeatureClient();
   const [definitions, setDefinitions] = useState<Result>();
   const symbols = definitions?.nodes ?? [];
@@ -60,40 +84,96 @@ function Relationships({ scope, path, text }: { scope: Scope; path: string; text
   const [callers, setCallers] = useState<Result>();
   const [tests, setTests] = useState<Result>();
   const active = useRef<AbortController | null>(null);
+  const checking = useRef<AbortController | null>(null);
   // Set synchronously so two toggle events in one tick cannot start two reads.
   const opened = useRef(false);
   const details = useRef<HTMLDetailsElement>(null);
-  function discard() {
-    opened.current = false;
-    active.current?.abort();
+  const revision = useRef(workspaceRevision);
+  function clearResults(next: Status | 'idle') {
     setDefinitions(undefined);
     select(undefined);
     setCallers(undefined);
     setTests(undefined);
-    setStatus('idle');
+    setStatus(next);
+  }
+  function abortReads() {
+    active.current?.abort();
+    checking.current?.abort();
+  }
+  function discard() {
+    opened.current = false;
+    abortReads();
+    clearResults('idle');
   }
   useLayoutEffect(() => {
     if (details.current) details.current.open = false;
     discard();
-    return () => active.current?.abort();
+    return abortReads;
   }, [text, client]);
+  useLayoutEffect(() => {
+    if (workspaceRevision === revision.current) return;
+    revision.current = workspaceRevision;
+    if (!opened.current) return;
+    abortReads();
+    clearResults('stale');
+  }, [workspaceRevision]);
 
-  function send(input: typeof readCode.input.Type, signal: AbortSignal): Promise<Reply> {
-    return client.invoke(identity, readCode, input, { scope, signal, deadlineMs: 20000 });
-  }
-  const symbolsOf = (file: string, signal: AbortSignal) => send({ operation: 'symbols', filePath: file }, signal);
+  // The host hints at reported mutations. The retained index must also be checked for edits
+  // from outside the active thread or for a generation advanced by another query.
+  const { environmentId, projectId, threadId } = scope;
+  useLayoutEffect(() => {
+    const baseline = definitions;
+    const element = details.current;
+    const document = element?.ownerDocument;
+    const window = document?.defaultView;
+    if (!baseline || !element || !document || !window) return;
+    const scope = { environmentId, projectId, threadId };
+    let timer: number | undefined;
+    let disposed = false;
+    const schedule = () => {
+      window.clearTimeout(timer);
+      if (!disposed && document.visibilityState === 'visible')
+        timer = window.setTimeout(() => void check(), freshnessIntervalMs);
+    };
+    const check = async () => {
+      window.clearTimeout(timer);
+      if (disposed || document.visibilityState !== 'visible' || !element.open) return;
+      if (checking.current) return;
+      if (active.current || element.getClientRects().length === 0) return schedule();
+      const controller = new AbortController();
+      checking.current = controller;
+      const next = await validate(client, scope, baseline, controller.signal).catch(() => 'unavailable' as const);
+      if (checking.current === controller) checking.current = null;
+      if (disposed) return;
+      if (controller.signal.aborted || next === 'ready') schedule();
+      else clearResults(next);
+    };
+    const onVisibility = () => void check();
+    schedule();
+    window.addEventListener('focus', onVisibility);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+      const controller = checking.current;
+      checking.current = null;
+      controller?.abort();
+      window.removeEventListener('focus', onVisibility);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [client, environmentId, projectId, threadId, definitions]);
   const relationships = (operation: 'callers' | 'tests', symbol: Symbol, signal: AbortSignal) =>
-    send({ operation, symbol: { name: symbol.name, filePath: symbol.path, line: symbol.startLine } }, signal);
+    request(client, scope, { operation, symbol: { name: symbol.name, filePath: symbol.path, line: symbol.startLine } }, signal);
 
-  // One read runs at a time. A newer choice aborts the older read, whose result is then discarded.
+  // A newer choice aborts the previous selection read.
   async function read(work: (signal: AbortSignal) => Promise<void>) {
-    active.current?.abort();
+    abortReads();
     const controller = new AbortController();
     active.current = controller;
     try {
       await work(controller.signal);
     } catch {
-      if (!controller.signal.aborted) setStatus('unavailable');
+      if (!controller.signal.aborted) clearResults('unavailable');
     } finally {
       if (active.current === controller) active.current = null;
     }
@@ -101,9 +181,11 @@ function Relationships({ scope, path, text }: { scope: Scope; path: string; text
 
   async function loadSymbols(signal: AbortSignal) {
     setStatus('reading');
-    const [result, digest] = await Promise.all([symbolsOf(path, signal), sourceDigest(text)]);
+    const [result, digest] = await Promise.all([
+      request(client, scope, { operation: 'symbols', filePath: path }, signal), sourceDigest(text),
+    ]);
     if (signal.aborted) return;
-    if (!result.ok) return setStatus(result.code === 'forbidden' ? 'denied' : 'unavailable');
+    if (!result.ok) return setStatus(failureStatus(result));
     const value = result.value;
     if (value.index.state === 'unindexed') return setStatus('unindexed');
     if (value.index.state !== 'partial' || value.coverage.state !== 'partial' ||
@@ -122,23 +204,24 @@ function Relationships({ scope, path, text }: { scope: Scope; path: string; text
       relationships('callers', symbol, signal), relationships('tests', symbol, signal),
     ]);
     if (signal.aborted) return;
-    const failed = [called, reached].find(result => !result.ok);
-    if (failed && !failed.ok) return setStatus(failed.code === 'forbidden' ? 'denied' : 'unavailable');
-    if (!called.ok || !reached.ok) return setStatus('unavailable');
-    if (!definitions) return setStatus('stale');
+    if (!called.ok || !reached.ok) return clearResults(
+      failureStatus(called) === 'denied' || failureStatus(reached) === 'denied' ? 'denied' : 'unavailable',
+    );
+    if (!definitions) return clearResults('stale');
     const source = definitions.sourceDigests.find(row => row.path === path);
     for (const view of [called.value, reached.value]) {
-      if (view.index.state === 'unindexed') return setStatus('unindexed');
-      if (view.index.state !== 'partial' || view.coverage.state !== 'partial' ||
-          view.checkoutPath !== definitions.checkoutPath || view.index.generation !== definitions.index.generation ||
-          view.index.indexedCommit !== definitions.index.indexedCommit ||
+      if (view.index.state === 'unindexed') return clearResults('unindexed');
+      if (!sameGeneration(view, definitions) ||
           !view.sourceDigests.some(row => row.path === path && row.verified && row.digest === source?.digest))
-        return setStatus('stale');
+        return clearResults('stale');
       if (view.selection.state === 'not-found') return setStatus('not-found');
       if (view.selection.state === 'ambiguous') return setStatus('ambiguous');
       if (view.selection.state !== 'matched' || view.selection.candidates[0]?.id !== symbol.id)
-        return setStatus('stale');
+        return clearResults('stale');
     }
+    const next = await validate(client, scope, definitions, signal);
+    if (signal.aborted) return;
+    if (next !== 'ready') return clearResults(next);
     setCallers(called.value);
     setTests(reached.value);
     setStatus('ready');
@@ -150,7 +233,7 @@ function Relationships({ scope, path, text }: { scope: Scope; path: string; text
     if (!event.currentTarget.open) discard();
     else if (!opened.current) {
       opened.current = true;
-      void read(signal => loadSymbols(signal));
+      void read(loadSymbols);
     }
   }}>
     <summary>Callers and tests</summary>
@@ -170,9 +253,10 @@ function Relationships({ scope, path, text }: { scope: Scope; path: string; text
       </select>
     </label>}
     {status !== 'ready' && status !== 'reading' && status !== 'idle' && <p role="status">{notices[status]}
-      {status === 'unavailable' && <>{' '}
-        <button type="button" onClick={() => void read(signal => selected
-          ? loadRelationships(selected, signal) : loadSymbols(signal))}>Try again</button></>}
+      {(status === 'unavailable' || status === 'stale') && <>{' '}
+        <button type="button" onClick={() => void read(loadSymbols)}>
+          {status === 'stale' ? 'Refresh relationships' : 'Try again'}
+        </button></>}
     </p>}
     {status === 'ready' && selected && callers && tests && target && coverage && <>
       <List title="Callers" entries={directCallers(callers, target)} empty="No callers in this index." />
@@ -188,5 +272,6 @@ export function FileRelationships({ scope, data }: UiViewProps<'file.preview.act
   // A read needs the whole scope and a repository-relative path. Anything else renders nothing.
   if (!environmentId || !projectId || !threadId || !isRelativePath(data.path)) return null;
   return <Relationships key={JSON.stringify([environmentId, projectId, threadId, data.path])}
-    scope={{ environmentId, projectId, threadId }} path={data.path} text={data.text} />;
+    scope={{ environmentId, projectId, threadId }} path={data.path} text={data.text}
+    workspaceRevision={data.workspaceRevision} />;
 }

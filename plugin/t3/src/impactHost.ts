@@ -111,7 +111,7 @@ const readChecks = Effect.fn('TraceDecay.readChecks')(function* (
     part,
     state: values[part] ? 'observed' : 'unavailable',
     observedAt: part === 'detail' ? detail?.observedAt ?? null
-      : part === 'checks' ? checksValue?.observedAt ?? null : null,
+      : part === 'checks' ? checksValue?.observedAt ?? null : activityValue?.activityObservedAt ?? null,
   } as const));
   const headSha = detail?.headSha ?? null;
   return {

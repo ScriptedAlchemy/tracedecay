@@ -21,6 +21,7 @@ function views(generation, callerName) {
     edges: [{ source: caller.id, target: symbol.id, evidenceGrade: 'static-candidate' }],
   };
   return {
+    freshness: { ...base, nodes: [], symbolGroups: [] },
     symbols: { ...base, nodes: [symbol], symbolGroups: [] },
     callers: { ...base, nodes: [caller], symbolGroups: [] },
     tests: { ...base, nodes: [caller, test], symbolGroups: [{ symbol: symbol.id, tests: [test.id] }] },
@@ -36,20 +37,23 @@ async function mountRelationships(t) {
     window.held = {};
     window.signals = {};
     window.release = {};
+    window.denied = false;
     window.makeClient = (name, table) => ({
       async invoke(_identity, _operation, query, { scope, signal }) {
         window.calls.push({ client: name, operation: query.operation, scope });
+        if (window.denied) return { ok: false, code: 'forbidden' };
+        const value = structuredClone(table[query.operation]);
         if (window.held[name]?.includes(query.operation)) {
           window.signals[name] = signal;
           await new Promise(resolve => { window.release[name] = resolve; });
         }
-        return { ok: true, value: structuredClone(table[query.operation]) };
+        return { ok: true, value };
       },
     });
     window.clients = Object.fromEntries(Object.entries(tables).map(([name, table]) => [name, window.makeClient(name, table)]));
-    window.file = { path, text, initialLine: null };
-    window.show = (name, data = window.file) =>
-      window.mount(window.clients[name], { scope, data }, 'view.contribution');
+    window.file = { path, text, initialLine: null, workspaceRevision: null };
+    window.show = (name, data = window.file, owner = scope) =>
+      window.mount(window.clients[name], { scope: owner, data }, 'view.contribution');
   }, { scope, path, text, tables: { first: views(7, 'runOld'), second: views(8, 'runNew') } });
   return { page, errors };
 }
@@ -74,7 +78,7 @@ test('replacing the host client hides relationships read through the old client 
     await page.evaluate(() => window.show('first', { ...window.file, initialLine: 2 }));
     assert.equal(await details.evaluate(element => element.open), true);
     assert.deepEqual(await entries(page), ['runOld src/lib.ts:2', 'covers runOld src/lib.test.ts:3']);
-    assert.equal((await callsFor(page, 'first')).length, 3);
+    assert.equal((await callsFor(page, 'first')).length, 4);
 
     await page.evaluate(() => window.show('second'));
     await page.waitForFunction(() => !document.querySelector('details')?.open);
@@ -89,8 +93,8 @@ test('replacing the host client hides relationships read through the old client 
     await page.getByText('Tests that may reach this symbol').waitFor();
     assert.deepEqual(await entries(page), ['runNew src/lib.ts:2', 'covers runNew src/lib.test.ts:3']);
     assert.deepEqual((await callsFor(page, 'second')).map(call => [call.operation, call.scope]),
-      ['symbols', 'callers', 'tests'].map(operation => [operation, scope]));
-    assert.equal((await callsFor(page, 'first')).length, 3, 'the old client was read again');
+      ['symbols', 'callers', 'tests', 'freshness'].map(operation => [operation, scope]));
+    assert.equal((await callsFor(page, 'first')).length, 4, 'the old client was read again');
     assert.deepEqual(errors, []);
   });
 
@@ -123,5 +127,67 @@ test('a read still running when the client is replaced cannot show its answer', 
   assert.equal(await page.getByText('Tests that may reach this symbol').count(), 0);
   assert.equal(await page.getByRole('status').count(), 0);
   assert.deepEqual(await callsFor(page, 'second'), []);
+  assert.deepEqual(errors, []);
+});
+
+test('a workspace revision aborts late answers and a freshness check enforces revoked access', {
+  skip: !process.env.T3_ROOT, timeout: 60000,
+}, async t => {
+  const { page, errors } = await mountRelationships(t);
+  await page.evaluate(() => window.show('first'));
+  await toggle(page).click();
+  await choose(page);
+  await page.getByText('Tests that may reach this symbol').waitFor();
+  const details = page.locator('details');
+  await details.evaluate(element => { element.dataset.identity = 'kept'; });
+
+  await page.evaluate(() => {
+    window.held.first = ['freshness'];
+    window.dispatchEvent(new Event('focus'));
+  });
+  await page.waitForFunction(() => window.signals.first);
+  const revision = () => page.evaluate(() => {
+    window.file = { ...window.file, workspaceRevision: 'changed elsewhere' };
+    return window.show('first');
+  });
+  await revision();
+  await page.getByText(/Relationships are hidden/).waitFor();
+  assert.equal(await page.evaluate(() => window.signals.first.aborted), true);
+  assert.equal(await details.evaluate(element => element.open && element.dataset.identity === 'kept'), true);
+  assert.deepEqual(await entries(page), []);
+
+  await page.evaluate(() => {
+    window.held.first = ['callers'];
+    window.release.first();
+    window.signals.first = null;
+  });
+  await page.getByRole('button', { name: 'Refresh relationships' }).click();
+  await choose(page);
+  await page.waitForFunction(() => window.signals.first);
+  await page.evaluate(() => {
+    window.file = { ...window.file, workspaceRevision: 'changed again' };
+    return window.show('first');
+  });
+  await page.getByText(/Relationships are hidden/).waitFor();
+  assert.equal(await page.evaluate(() => window.signals.first.aborted), true);
+  await page.evaluate(() => {
+    window.held.first = [];
+    window.release.first();
+  });
+  await page.getByRole('button', { name: 'Refresh relationships' }).click();
+  await choose(page);
+  await page.getByText('Tests that may reach this symbol').waitFor();
+  assert.equal((await callsFor(page, 'first')).filter(call => call.operation === 'freshness').length, 3);
+
+  await page.evaluate(() => {
+    window.denied = true;
+    window.dispatchEvent(new Event('focus'));
+  });
+  await page.getByText(/T3 declined/).waitFor();
+  assert.deepEqual(await entries(page), []);
+  assert.equal(await select(page).count(), 0);
+  const count = (await callsFor(page, 'first')).length;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  assert.equal((await callsFor(page, 'first')).length, count, 'revoked access kept issuing reads');
   assert.deepEqual(errors, []);
 });

@@ -97,6 +97,15 @@ const serve = (parts, seen) => ({ part: name }) => {
   return Effect.isEffect(entry) ? entry : Effect.succeed(entry);
 };
 
+test('impact preserves the independent observation time of cached activity', async () => {
+  const parts = fullParts();
+  parts.activity = part('activity', activityValue({ activityObservedAt: 122 }));
+  const { linkedChecks } = await runImpact(serve(parts, []));
+  assert.equal(linkedChecks.parts.find(row => row.part === 'activity').observedAt, 122);
+  assert.equal(linkedChecks.detailObservedAt, 123);
+  assert.equal(linkedChecks.observedAt, 124);
+});
+
 test('impact joins detail, activity and checks from one link and revision without attributing checks to a commit', async () => {
   const seen = [];
   const value = await runImpact(serve(fullParts(), seen));

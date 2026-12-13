@@ -14,7 +14,7 @@ const decodeQuery = Schema.decodeUnknownSync(readCode.input);
 const decodeResult = Schema.decodeUnknownSync(readCode.output, { onExcessProperty: 'error' });
 const scope = { environmentId: 'env', projectId: 'project', threadId: 'thread' };
 const text = 'export function load() {}\nexport function run() { load(); }\n';
-const data = { path: 'lib.ts', text, initialLine: null };
+const data = { path: 'lib.ts', text, initialLine: null, workspaceRevision: null };
 const symbol = { name: 'load', filePath: data.path, line: 1 };
 const queries = [
   { operation: 'symbols', filePath: data.path },
@@ -43,17 +43,19 @@ async function fixture(t) {
   await writeFile(join(root, 'lib.test.ts'), "import { run } from './lib';\nit('works', () => { run(); });\n");
   const reader = createReader({ projectId: scope.projectId, workspaceRoot: root }, addon);
   t.after(() => reader.close());
-  const results = {};
-  for (const query of queries) {
-    results[query.operation] = decodeResult(await reader.query(null, { projectCode: query }));
-  }
-  assert.equal(results.tests.symbolGroups[0].tests.length, 1);
-  return results;
+  return { root, query: async input => decodeResult(await reader.query(null, { projectCode: input })) };
 }
 
 test('the emitted file action distinguishes native direct callers from transitive tests and discards stale reads',
   { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
-    const results = await fixture(t);
+  const { query } = await fixture(t);
+  const results = {};
+  for (const input of queries) {
+    results[input.operation] = await query(input);
+  }
+  const freshness = { operation: 'freshness' };
+  results.freshness = await query(freshness);
+  assert.equal(results.tests.symbolGroups[0].tests.length, 1);
     const page = await openPanel(t);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
@@ -89,7 +91,7 @@ test('the emitted file action distinguishes native direct callers from transitiv
     assert.deepEqual(await groups.nth(0).locator('li').allTextContents(), ['run lib.ts:2']);
     assert.deepEqual(await groups.nth(1).locator('li').allTextContents(), ['works lib.test.ts:2']);
     assert.deepEqual(await page.evaluate(() => window.calls),
-      queries.map(query => ({ query, scope, operation: 'code-query' })));
+      [...queries, freshness].map(query => ({ query, scope, operation: 'code-query' })));
     await page.evaluate(() => { window.mode = 'changed'; return window.show('second'); });
     await page.waitForSelector('details:not([open])');
     await toggle.click();
@@ -117,5 +119,64 @@ test('the emitted file action distinguishes native direct callers from transitiv
     await toggle.waitFor({ state: 'detached' });
     await page.evaluate(() => window.show(null));
     assert.equal(await toggle.count(), 0);
+    assert.deepEqual(errors, []);
+  });
+
+test('an edit outside the preview invalidates native callers and reaching tests with the same client and saved text',
+  { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
+    const { root, query } = await fixture(t);
+    const edit = async (caller, testName) => {
+      await writeFile(join(root, 'consumer.ts'),
+        `import { load } from './lib';\nexport function ${caller}() { load(); }\n`);
+      await writeFile(join(root, 'lib.test.ts'),
+        `import { ${caller} } from './consumer';\nit('${testName}', () => { ${caller}(); });\n`);
+    };
+    await edit('beforeEdit', 'old reach');
+    const page = await openPanel(t);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    let pending = Promise.resolve();
+    await page.exposeFunction('nativeQuery', input => {
+      const result = pending.then(() => query(input));
+      pending = result.catch(() => {});
+      return result;
+    });
+    await page.evaluate(async ({ scope, data }) => {
+      const client = {
+        async invoke(_identity, _operation, query) {
+          return { ok: true, value: await window.nativeQuery(query) };
+        },
+      };
+      await window.mount(client, { scope, data }, 'view.contribution');
+    }, { scope, data });
+    const details = page.locator('details');
+    await page.getByText('Callers and tests', { exact: true }).click();
+    const selectLoad = () => page.getByRole('combobox', { name: 'Symbol' }).selectOption({ label: 'load · lib.ts:1' });
+    await selectLoad();
+    const entry = name => page.locator('section li').filter({ hasText: name });
+    await entry('beforeEdit consumer.ts:2').waitFor();
+    await entry('old reach lib.test.ts:2').waitFor();
+    await details.evaluate(element => { element.dataset.identity = 'kept'; });
+
+    await edit('afterEdit', 'new reach');
+    assert.equal((await query({ operation: 'freshness' })).index.state, 'stale');
+    await page.getByText(/Relationships are hidden/).waitFor();
+    assert.equal(await page.locator('section li').count(), 0);
+    assert.equal(await details.evaluate(element => element.open && element.dataset.identity === 'kept'), true);
+
+    await page.getByRole('button', { name: 'Refresh relationships' }).click();
+    await selectLoad();
+    await entry('afterEdit consumer.ts:2').waitFor();
+    await entry('new reach lib.test.ts:2').waitFor();
+
+    const previous = await query({ operation: 'freshness' });
+    await edit('afterReindex', 'newer reach');
+    const rebuilt = await query({ operation: 'status' });
+    assert.equal(rebuilt.index.state, 'partial');
+    assert.ok(rebuilt.index.generation > previous.index.generation);
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await page.getByText(/Relationships are hidden/).waitFor();
+    assert.equal(await page.locator('section li').count(), 0);
+    assert.equal(await details.evaluate(element => element.open && element.dataset.identity === 'kept'), true);
     assert.deepEqual(errors, []);
   });
