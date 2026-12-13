@@ -313,7 +313,7 @@ fn deliver_frames(
     partial: &AtomicBool,
 ) {
     let mut reader = ContentLengthFrameReader::new(read, |is_partial| {
-        partial.store(is_partial, Ordering::Release)
+        partial.store(is_partial, Ordering::Release);
     });
     while let Some(frame) = reader.next_frame() {
         if frames.send_blocking(frame).is_err() {
