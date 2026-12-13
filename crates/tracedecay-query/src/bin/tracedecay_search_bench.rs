@@ -389,7 +389,7 @@ fn run(options: &Options) -> Result<String, String> {
     // bytes here rather than reusing the receipt's section identity.
     let open_started = Instant::now();
     let (file_digest, file_size_bytes) = hash_file(&artifact_path)?;
-    let reader = CodeLexicalArtifactReaderV1::open_content_addressed(
+    let reader = CodeLexicalArtifactReaderV1::open_content_addressed_fully_verified(
         &artifact_path,
         &file_digest,
         file_size_bytes,

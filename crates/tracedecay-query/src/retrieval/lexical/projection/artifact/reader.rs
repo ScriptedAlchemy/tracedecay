@@ -366,9 +366,15 @@ impl CodeLexicalArtifactReaderV1 {
         self
     }
 
-    /// Explicit corpus-wide verification for diagnostics, repair, and
-    /// publication checks. Unlike the bounded cold-restore path, this streams
-    /// the whole file twice around SQLite's receipt and section verification.
+    /// Open a published artifact whose trust anchor is its content address:
+    /// the durable head names the artifact file's size and SHA-256 digest,
+    /// the embedded receipt is decoded only after the whole file matches that
+    /// digest, and the standard receipt-bound verification then runs
+    /// unchanged. This is the reopen path for a durable text head that
+    /// survived a daemon restart, and the explicit corpus-wide verification
+    /// for diagnostics, repair, and publication checks. Unlike the bounded
+    /// cold-restore path, this streams the whole file twice around SQLite's
+    /// receipt and section verification.
     #[tracing::instrument(
         name = "query.artifact.open_content_addressed_full_verify",
         level = "trace",
@@ -474,35 +480,6 @@ impl CodeLexicalArtifactReaderV1 {
             control,
         )?;
         Ok((reader, witness))
-    }
-
-    /// Open a published artifact whose trust anchor is its content address:
-    /// the durable head names the artifact file's size and SHA-256 digest,
-    /// the embedded receipt is decoded only after the whole file matches
-    /// that digest, and the standard receipt-bound verification then runs
-    /// unchanged. This is the reopen path for a durable text head that
-    /// survived a daemon restart.
-    #[tracing::instrument(
-        name = "query.artifact.open_content_addressed",
-        level = "trace",
-        skip_all
-    )]
-    pub fn open_content_addressed(
-        path: impl AsRef<Path>,
-        expected_file_digest: &ManifestDigest,
-        expected_file_size_bytes: u64,
-        authority: &super::super::CodeLexicalProjectionMetadataV1,
-        cache_budget_bytes: usize,
-        control: &dyn CodeIndexExecutionControlV1,
-    ) -> Result<Self, CodeLexicalArtifactErrorV1> {
-        Self::open_content_addressed_fully_verified(
-            path,
-            expected_file_digest,
-            expected_file_size_bytes,
-            authority,
-            cache_budget_bytes,
-            control,
-        )
     }
 
     /// Restore a publisher-verified immutable artifact with bounded

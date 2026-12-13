@@ -532,8 +532,7 @@ async fn call_tool_with_project_open_retry(
 /// owner still mounting behind its core publication, still retries for at
 /// most the 15s open grace, never past this envelope. A completed result that
 /// is not that mounting refusal is returned on the first observation.
-/// Callers that need a different budget use [`call_default_tool_within`] or
-/// [`call_default_tool_awaiting_project_open`].
+/// Callers that own a deadline use [`call_default_tool_awaiting_project_open`].
 pub async fn call_default_tool(
     profile: &ProfileRoot,
     handshake: &DaemonHandshake,
@@ -565,22 +564,6 @@ pub async fn call_default_tool(
     )
     .await
     .map_err(|error| with_unavailable_daemon_advice(profile, &socket_path, error))
-}
-
-pub async fn call_default_tool_within(
-    profile: &ProfileRoot,
-    handshake: &DaemonHandshake,
-    tool_name: &str,
-    arguments: serde_json::Value,
-    deadline: Instant,
-) -> Result<serde_json::Value> {
-    let socket_path = default_available_socket_path(profile)?;
-    // Deadline-aware application callers need the daemon's typed warming
-    // response. Retrying that response until `deadline` turns a useful
-    // temporary state into a client-side timeout with no response body.
-    call_tool_within(&socket_path, handshake, tool_name, arguments, deadline)
-        .await
-        .map_err(|error| with_unavailable_daemon_advice(profile, &socket_path, error))
 }
 
 /// Calls a daemon tool, waiting out a warming project, and the owners that

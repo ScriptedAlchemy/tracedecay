@@ -370,13 +370,15 @@ pub async fn patch_user_settings(
         .user_profile_id()
         .cloned()
         .ok_or_else(configuration_authority_unavailable_error)?;
-    let current = state
+    // The profile settings authority must be readable before a write is
+    // planned: an unavailable store refuses here rather than admitting a
+    // mutation whose current revision cannot be served.
+    state
         .user_settings
         .read()
         .await
         .map_err(|_| configuration_authority_unavailable_error())?;
     let plan = plan_user_settings_mutation(
-        &current,
         profile_id,
         UserSettingsMutationV1 {
             watcher_debounce_ms: admitted.watcher_debounce_ms,

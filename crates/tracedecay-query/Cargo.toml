@@ -34,13 +34,9 @@ tracedecay-private-fs = { path = "../tracedecay-private-fs" }
 # For `git_open`, the one authority that opens a `gix` repository. Already in
 # this crate's tree through `tracedecay-code-index`, so the edge costs no build.
 tracedecay-runtime-core = { path = "../tracedecay-runtime-core" }
-tracedecay-temporal-query = { path = "../tracedecay-temporal-query" }
 zeroize.workspace = true
 
 [features]
-# Explicit opt-in (same policy as `test-transport` on the runtime crate):
-# exposes `*_for_test` constructors to dependent crates' test builds only.
-test-helpers = ["tracedecay-temporal-query/test-helpers"]
 # The grammar tier the shipped product indexes with, forwarded exactly as
 # `tracedecay-cli`'s `production` forwards `tracedecay/production`. Only the
 # `tracedecay-index-bench` binary needs it: a profiling run must parse the

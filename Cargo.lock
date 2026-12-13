@@ -6521,7 +6521,6 @@ dependencies = [
  "tokio",
  "toml",
  "tracedecay-agent-hosts",
- "tracedecay-api",
  "tracedecay-application",
  "tracedecay-automation",
  "tracedecay-automation-runtime",
@@ -6701,7 +6700,6 @@ dependencies = [
  "tracedecay-graph-db",
  "tracedecay-private-fs",
  "tracedecay-runtime-core",
- "tracedecay-temporal-query",
  "tracing",
  "zeroize",
 ]
@@ -6834,7 +6832,6 @@ dependencies = [
  "thiserror",
  "tokio",
  "toml",
- "tracedecay-automation",
  "tracedecay-contracts",
  "tracedecay-domain",
  "tracedecay-global-db",

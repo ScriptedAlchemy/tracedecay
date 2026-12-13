@@ -2,14 +2,13 @@
 //!
 //! Editable values come only from the profile's resolved snapshot. The
 //! profile `config.toml` is read only for fields that are not settings
-//! (installed agents, cached version state, and automation discovery);
+//! (installed agents and cached version state);
 //! transports cannot obtain a write capability for it.
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 
-use tracedecay_automation::config::AutomationSettingsV1;
 use tracedecay_domain::configuration::{
     ConfigurationLayerIdV1, ConfigurationValueV1, SettingKey,
     USER_EXTRACTION_TIMEOUT_SECS_SETTING_KEY, USER_WATCHER_DEBOUNCE_MS_SETTING_KEY, UserProfileId,
@@ -29,11 +28,9 @@ pub struct UserSettingsSnapshotV1 {
     pub configuration_snapshot_id: String,
     pub configuration_revision_id: String,
     pub watcher_debounce: String,
-    pub watcher_debounce_ms: u64,
     pub extraction_timeout_secs: u64,
     pub installed_agents: Vec<String>,
     pub cached_latest_version: String,
-    pub automation: AutomationSettingsV1,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -122,7 +119,6 @@ impl UserSettingsDaemonClient for ProductionUserSettingsDaemonClient {
 struct UserMetadata {
     installed_agents: Vec<String>,
     cached_latest_version: String,
-    automation: AutomationSettingsV1,
 }
 
 fn read_user_metadata(profile_root: &Path) -> Result<UserMetadata, UserSettingsAuthorityError> {
@@ -131,7 +127,6 @@ fn read_user_metadata(profile_root: &Path) -> Result<UserMetadata, UserSettingsA
     Ok(UserMetadata {
         installed_agents: config.installed_agents,
         cached_latest_version: config.cached_latest_version,
-        automation: config.automation,
     })
 }
 
@@ -146,11 +141,9 @@ fn user_settings_snapshot(
         configuration_snapshot_id: current.snapshot.snapshot_id.as_str().to_owned(),
         configuration_revision_id: current.revision_id.as_str().to_owned(),
         watcher_debounce: format_duration_millis(watcher_debounce_ms),
-        watcher_debounce_ms,
         extraction_timeout_secs,
         installed_agents: metadata.installed_agents,
         cached_latest_version: metadata.cached_latest_version,
-        automation: metadata.automation,
     })
 }
 
@@ -160,7 +153,6 @@ fn user_settings_snapshot(
     skip_all
 )]
 pub fn plan_user_settings_mutation(
-    _current: &UserSettingsSnapshotV1,
     profile_id: UserProfileId,
     mutation: UserSettingsMutationV1,
 ) -> Result<UserSettingsMutationPlanV1, UserSettingsAuthorityError> {
@@ -245,24 +237,10 @@ fn unavailable(authority: impl Into<String>) -> UserSettingsAuthorityError {
 mod tests {
     use super::*;
 
-    fn snapshot() -> UserSettingsSnapshotV1 {
-        UserSettingsSnapshotV1 {
-            configuration_snapshot_id: "configuration.snapshot.fixture".to_owned(),
-            configuration_revision_id: "configuration.revision.fixture".to_owned(),
-            watcher_debounce: "2s".to_owned(),
-            watcher_debounce_ms: 2_000,
-            extraction_timeout_secs: 60,
-            installed_agents: Vec::new(),
-            cached_latest_version: String::new(),
-            automation: AutomationSettingsV1::default(),
-        }
-    }
-
     #[test]
     fn profile_plan_targets_only_the_exact_profile_and_classifies_restart() {
         let profile_id = UserProfileId::new("profile.fixture").unwrap();
         let plan = plan_user_settings_mutation(
-            &snapshot(),
             profile_id.clone(),
             UserSettingsMutationV1 {
                 watcher_debounce_ms: Some(15_000),
@@ -297,5 +275,6 @@ mod tests {
         assert_eq!(parse_duration_millis("1m"), Some(60_000));
         assert_eq!(format_duration_millis(60_000), "1m");
         assert_eq!(parse_duration_millis("0s"), None);
+        assert_eq!(parse_duration_millis("307445734561825861m"), None);
     }
 }
