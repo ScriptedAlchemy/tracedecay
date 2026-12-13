@@ -30,6 +30,7 @@ export async function openPanel(t) {
       const { Component } = uiPlugin.contributions.find(item => item.kind === kind);
       root.render(createElement(FeatureClientProvider, { client }, createElement(Component, props)));
     };
+    window.unmount = () => root.render(null);
   `);
   const host = join(root, 'host');
   const builder = await createRsbuild({
@@ -48,7 +49,7 @@ export async function openPanel(t) {
   const page = await browser.newPage({ viewport: { width: 460, height: 840 } });
   page.setDefaultTimeout(8000);
   const origin = 'http://127.0.0.1:41273';
-  const remote = resolve(import.meta.dirname, '../dist/web');
+  const remote = process.env.TRACEDECAY_WEB_DIST ?? resolve(import.meta.dirname, '../dist/web');
   await page.route('**/*', route => {
     const url = new URL(route.request().url());
     if (url.origin !== origin) return route.abort();

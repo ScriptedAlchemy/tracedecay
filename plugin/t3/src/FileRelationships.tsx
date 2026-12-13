@@ -63,10 +63,20 @@ function Relationships({ scope, path, text }: { scope: Scope; path: string; text
   // Set synchronously so two toggle events in one tick cannot start two reads.
   const opened = useRef(false);
   const details = useRef<HTMLDetailsElement>(null);
+  function discard() {
+    opened.current = false;
+    active.current?.abort();
+    setDefinitions(undefined);
+    select(undefined);
+    setCallers(undefined);
+    setTests(undefined);
+    setStatus('idle');
+  }
   useLayoutEffect(() => {
     if (details.current) details.current.open = false;
+    discard();
     return () => active.current?.abort();
-  }, [text]);
+  }, [text, client]);
 
   function send(input: typeof readCode.input.Type, signal: AbortSignal): Promise<Reply> {
     return client.invoke(identity, readCode, input, { scope, signal, deadlineMs: 20000 });
@@ -137,15 +147,8 @@ function Relationships({ scope, path, text }: { scope: Scope; path: string; text
   const target = callers?.selection.candidates[0];
   const coverage = callers?.coverage;
   return <details ref={details} className="td-impact td-relationships" onToggle={event => {
-    if (!event.currentTarget.open) {
-      opened.current = false;
-      active.current?.abort();
-      setDefinitions(undefined);
-      select(undefined);
-      setCallers(undefined);
-      setTests(undefined);
-      setStatus('idle');
-    } else if (!opened.current) {
+    if (!event.currentTarget.open) discard();
+    else if (!opened.current) {
       opened.current = true;
       void read(signal => loadSymbols(signal));
     }

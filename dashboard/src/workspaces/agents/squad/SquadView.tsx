@@ -292,6 +292,15 @@ function Roster({ agents, selectedId, onSelect, coverage, discriminators }: {
   });
   const pageCount = Math.ceil(matches.length / ROSTER_PAGE_SIZE);
   const index = Math.min(page, Math.max(0, pageCount - 1));
+  const first = index * ROSTER_PAGE_SIZE + 1;
+  const last = Math.min((index + 1) * ROSTER_PAGE_SIZE, matches.length);
+  const shown = matches.length === 0 ? '0' : first === last ? `${first}` : `${first}–${last}`;
+  const filtering = filter !== '' || exceptionsOnly;
+  const counts = [
+    `Showing ${shown} of ${filtering ? `${matches.length} matching` : `${agents.length} observed`}`,
+    ...filtering ? [`${agents.length - matches.length} filtered out`, `${agents.length} observed`] : [],
+    coverage === 'complete' ? '0 omitted' : 'Omitted: unknown',
+  ].join(' · ');
 
   return (
     <section className="td-squad-card td-squad-roster" aria-label="Agent roster">
@@ -312,6 +321,7 @@ function Roster({ agents, selectedId, onSelect, coverage, discriminators }: {
           onChange={(event) => { setSearch(event.target.value); setPage(0); }}
         />
       )}
+      {agents.length > 0 && <p className="td-squad-muted">{counts}</p>}
       {matches.length === 0 && (
         <p className="td-squad-muted">
           {filter || exceptionsOnly ? 'No matching agents.' : coverage === 'unavailable' ? 'Agent observations are unavailable.' : 'No agents observed.'}

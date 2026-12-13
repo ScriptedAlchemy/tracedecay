@@ -335,6 +335,61 @@ describe('SquadView', () => {
     expect(roster.getByRole('button', { name: `agent-${size}, codex, idle` })).toBeTruthy();
   });
 
+  describe('roster counts', () => {
+    const roster = () => within(screen.getByRole('region', { name: 'Agent roster' }));
+    const crowd = (size: number) => Array.from({ length: size }, (_, index) => actor(`agent-${index + 1}`));
+    const summary = () => roster().getByText(/^Showing /).textContent;
+    const coverage = (actors: Squad['coverage']['actors']): Squad['coverage'] => ({
+      ...squad().coverage, actors, reasons: actors === 'complete' ? [] : ['Only part of the project was loaded.'],
+    });
+
+    it.each([50, 200])('reconciles the page, the matching agents and the %i observed ones as the filter changes', async (size) => {
+      const user = userEvent.setup();
+      render(<ControlledSquad model={squad({ actors: crowd(size) })} />);
+
+      expect(summary()).toBe(`Showing 1–8 of ${size} observed · 0 omitted`);
+      await user.click(roster().getByRole('button', { name: 'Next' }));
+      expect(summary()).toBe(`Showing 9–16 of ${size} observed · 0 omitted`);
+
+      await user.type(roster().getByRole('searchbox'), `agent-${size}`);
+      expect(roster().getAllByRole('listitem')).toHaveLength(1);
+      expect(summary()).toBe(`Showing 1 of 1 matching · ${size - 1} filtered out · ${size} observed · 0 omitted`);
+
+      await user.clear(roster().getByRole('searchbox'));
+      await user.type(roster().getByRole('searchbox'), 'nobody');
+      expect(roster().getByText('No matching agents.')).toBeTruthy();
+      expect(summary()).toBe(`Showing 0 of 0 matching · ${size} filtered out · ${size} observed · 0 omitted`);
+    });
+
+    it('counts agents set aside by the exceptions filter as filtered out', async () => {
+      const user = userEvent.setup();
+      const agents = [...crowd(9), actor('broken', { status: 'failed' })];
+      render(<ControlledSquad model={squad({ actors: agents })} />);
+
+      await user.click(roster().getByRole('button', { name: 'Exceptions' }));
+      expect(summary()).toBe('Showing 1 of 1 matching · 9 filtered out · 10 observed · 0 omitted');
+      await user.click(roster().getByRole('button', { name: 'Exceptions' }));
+      expect(summary()).toBe('Showing 1–8 of 10 observed · 0 omitted');
+    });
+
+    it.each(['partial', 'unavailable'] as const)(
+      'says the omitted number is unknown when %s coverage has no total, and never invents one', async (state) => {
+        const user = userEvent.setup();
+        render(<ControlledSquad model={squad({ actors: crowd(32), coverage: coverage(state) })} />);
+
+        expect(summary()).toBe('Showing 1–8 of 32 observed · Omitted: unknown');
+        await user.type(roster().getByRole('searchbox'), 'agent-1');
+        expect(summary()).toBe('Showing 1–8 of 11 matching · 21 filtered out · 32 observed · Omitted: unknown');
+        expect(summary()).not.toMatch(/\b0 omitted/);
+      });
+
+    it('reports nothing about counts when no agent was observed', () => {
+      render(<ControlledSquad model={squad({ coverage: coverage('partial') })} />);
+      expect(roster().queryByText(/^Showing /)).toBeNull();
+      expect(roster().getByText('No agents observed.')).toBeTruthy();
+    });
+  });
+
   it('shows partial and unavailable observations without turning absent observations into zero', () => {
     const model = squad();
     render(<ControlledSquad model={squad({

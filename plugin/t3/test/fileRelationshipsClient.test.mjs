@@ -1,0 +1,127 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { test } from 'node:test';
+import { openPanel } from './openPanel.mjs';
+
+const scope = { environmentId: 'env', projectId: 'project', threadId: 'thread' };
+const path = 'src/lib.ts';
+const text = 'export function load() {}\nexport function run() { load(); }\n';
+const digest = createHash('sha256').update(text).digest('hex');
+const symbol = { id: 'load', name: 'load', path, startLine: 1 };
+
+function views(generation, callerName) {
+  const caller = { id: 'caller-' + generation, name: callerName, path, startLine: 2 };
+  const test = { id: 'test-' + generation, name: 'covers ' + callerName, path: 'src/lib.test.ts', startLine: 3 };
+  const base = {
+    checkoutPath: '/checkout',
+    index: { state: 'partial', generation, indexedCommit: 'a' },
+    sourceDigests: [{ verified: true, path, digest }],
+    coverage: { state: 'partial', filesIndexed: 2, filesListed: 2, resultLimitReached: false },
+    selection: { state: 'matched', candidates: [symbol] },
+    edges: [{ source: caller.id, target: symbol.id, evidenceGrade: 'static-candidate' }],
+  };
+  return {
+    symbols: { ...base, nodes: [symbol], symbolGroups: [] },
+    callers: { ...base, nodes: [caller], symbolGroups: [] },
+    tests: { ...base, nodes: [caller, test], symbolGroups: [{ symbol: symbol.id, tests: [test.id] }] },
+  };
+}
+
+async function mountRelationships(t) {
+  const page = await openPanel(t);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.evaluate(({ scope, path, text, tables }) => {
+    window.calls = [];
+    window.held = {};
+    window.signals = {};
+    window.release = {};
+    window.makeClient = (name, table) => ({
+      async invoke(_identity, _operation, query, { scope, signal }) {
+        window.calls.push({ client: name, operation: query.operation, scope });
+        if (window.held[name]?.includes(query.operation)) {
+          window.signals[name] = signal;
+          await new Promise(resolve => { window.release[name] = resolve; });
+        }
+        return { ok: true, value: structuredClone(table[query.operation]) };
+      },
+    });
+    window.clients = Object.fromEntries(Object.entries(tables).map(([name, table]) => [name, window.makeClient(name, table)]));
+    window.file = { path, text, initialLine: null };
+    window.show = (name, data = window.file) =>
+      window.mount(window.clients[name], { scope, data }, 'view.contribution');
+  }, { scope, path, text, tables: { first: views(7, 'runOld'), second: views(8, 'runNew') } });
+  return { page, errors };
+}
+
+const toggle = page => page.getByText('Callers and tests', { exact: true });
+const select = page => page.getByRole('combobox', { name: 'Symbol' });
+const entries = page => page.locator('section li').allTextContents();
+const callsFor = (page, client) => page.evaluate(client => window.calls.filter(call => call.client === client), client);
+const choose = page => select(page).selectOption({ label: 'load · src/lib.ts:1' });
+
+test('replacing the host client hides relationships read through the old client without touching the file view',
+  { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
+    const { page, errors } = await mountRelationships(t);
+    await page.evaluate(() => window.show('first'));
+    await toggle(page).click();
+    await choose(page);
+    await page.getByText('Tests that may reach this symbol').waitFor();
+    assert.deepEqual(await entries(page), ['runOld src/lib.ts:2', 'covers runOld src/lib.test.ts:3']);
+    const details = page.locator('details');
+    await details.evaluate(element => { element.dataset.identity = 'kept'; });
+
+    await page.evaluate(() => window.show('first', { ...window.file, initialLine: 2 }));
+    assert.equal(await details.evaluate(element => element.open), true);
+    assert.deepEqual(await entries(page), ['runOld src/lib.ts:2', 'covers runOld src/lib.test.ts:3']);
+    assert.equal((await callsFor(page, 'first')).length, 3);
+
+    await page.evaluate(() => window.show('second'));
+    await page.waitForFunction(() => !document.querySelector('details')?.open);
+    assert.deepEqual(await entries(page), []);
+    assert.equal(await select(page).count(), 0);
+    assert.equal(await page.getByText('Tests that may reach this symbol').count(), 0);
+    assert.deepEqual(await callsFor(page, 'second'), []);
+    assert.equal(await details.evaluate(element => element.dataset.identity), 'kept', 'the view was remounted');
+
+    await toggle(page).click();
+    await choose(page);
+    await page.getByText('Tests that may reach this symbol').waitFor();
+    assert.deepEqual(await entries(page), ['runNew src/lib.ts:2', 'covers runNew src/lib.test.ts:3']);
+    assert.deepEqual((await callsFor(page, 'second')).map(call => [call.operation, call.scope]),
+      ['symbols', 'callers', 'tests'].map(operation => [operation, scope]));
+    assert.equal((await callsFor(page, 'first')).length, 3, 'the old client was read again');
+    assert.deepEqual(errors, []);
+  });
+
+test('a read still running when the client is replaced cannot show its answer', {
+  skip: !process.env.T3_ROOT, timeout: 60000,
+}, async t => {
+  const { page, errors } = await mountRelationships(t);
+  const replaced = async () => {
+    await page.evaluate(() => window.show('second'));
+    await page.waitForFunction(() => window.signals.first.aborted);
+    await page.evaluate(() => window.release.first());
+    await page.waitForTimeout(100);
+  };
+
+  await page.evaluate(() => { window.held.first = ['symbols']; return window.show('first'); });
+  await toggle(page).click();
+  await page.waitForFunction(() => window.signals.first);
+  await replaced();
+  assert.equal(await select(page).count(), 0, 'a reply for the old client populated the symbol list');
+  assert.equal(await page.getByRole('status').count(), 0);
+  assert.deepEqual(await callsFor(page, 'second'), []);
+
+  await page.evaluate(() => { window.held.first = ['callers']; window.signals.first = null; return window.show('first'); });
+  await page.waitForFunction(() => !document.querySelector('details')?.open);
+  await toggle(page).click();
+  await choose(page);
+  await page.waitForFunction(() => window.signals.first);
+  await replaced();
+  assert.deepEqual(await entries(page), []);
+  assert.equal(await page.getByText('Tests that may reach this symbol').count(), 0);
+  assert.equal(await page.getByRole('status').count(), 0);
+  assert.deepEqual(await callsFor(page, 'second'), []);
+  assert.deepEqual(errors, []);
+});

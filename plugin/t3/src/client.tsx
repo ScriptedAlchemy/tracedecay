@@ -13,7 +13,16 @@ import { identity, openIssues, readSquad, projectSurvey, threadSurvey, type Thre
 
 declare const __TRACEDECAY_HAS_ENGINE__: boolean;
 
-let handoff: { panel: string; selectedId: string | null; owner: RequestOwner } | null = null;
+type PanelState = { selectedId: string | null; focus?: RequestOwner };
+const panelStates = new Map<string, PanelState>();
+
+function savePanelState(panel: string, state: PanelState) {
+  panelStates.delete(panel);
+  if (state.selectedId === null && !state.focus) return;
+  panelStates.set(panel, state);
+  const oldest = panelStates.keys().next();
+  if (panelStates.size > 64 && !oldest.done) panelStates.delete(oldest.value);
+}
 
 function ProjectPanel({ environmentId, projectId, workspace }: {
   environmentId: string;
@@ -41,14 +50,14 @@ function ProjectPanel({ environmentId, projectId, workspace }: {
   }, [client, environmentId, projectId, threadId]);
   const [canInspect, setCanInspect] = useState(false);
   const panel = JSON.stringify([environmentId, projectId, workspace?.scope.threadId]);
-  const [returning, setReturning] = useState(() => handoff?.panel === panel ? handoff : null);
-  const [selectedId, select] = useState<string | null>(returning?.selectedId ?? null);
+  const [returning, setReturning] = useState(() => panelStates.get(panel)?.focus);
+  const [selectedId, select] = useState<string | null>(() => panelStates.get(panel)?.selectedId ?? null);
   useEffect(() => {
     if (returning && model) {
-      if (handoff === returning) handoff = null;
-      setReturning(null);
+      if (panelStates.get(panel)?.focus === returning) savePanelState(panel, { selectedId });
+      setReturning(undefined);
     }
-  }, [returning, model]);
+  }, [returning, model, panel, selectedId]);
 
   useEffect(() => {
     const scope = { type: 'project' as const, environmentId, projectId };
@@ -102,8 +111,8 @@ function ProjectPanel({ environmentId, projectId, workspace }: {
             setModel(null);
             setCanInspect(false);
             select(null);
-            setReturning(null);
-            if (handoff?.panel === panel) handoff = null;
+            setReturning(undefined);
+            panelStates.delete(panel);
             setNotice('Project evidence is unavailable for this project.');
           } else setNotice(outcome.kind === 'conflict' ? changed : offline);
           return;
@@ -146,7 +155,7 @@ function ProjectPanel({ environmentId, projectId, workspace }: {
     });
     if (result.status === 'refused') throw new Error(`T3 declined to open this request (${result.reason}).`);
     if (result.status !== 'completed') throw new Error('T3 could not open this request.');
-    handoff = { panel, selectedId, owner };
+    savePanelState(panel, { selectedId, focus: owner });
   }
 
   return <div style={{ minHeight: 0, minWidth: 0, height: '100%', overflow: 'auto', flex: 1 }}>
@@ -188,8 +197,12 @@ function ProjectPanel({ environmentId, projectId, workspace }: {
       {...(current && selectedId === current.id && canInspect && !notice && !model.coverage.stale && {
         onInspectFile: (actor, path) => { if (actor.id === current.id) inspect.current?.(path); },
       })}
-      {...(returning && { returnToRequest: returning.owner })}
-      onSelect={(id) => select((current) => current === id ? null : id)}
+      {...(returning && { returnToRequest: returning })}
+      onSelect={id => {
+        const next = selectedId === id ? null : id;
+        savePanelState(panel, { selectedId: next });
+        select(next);
+      }}
       {...(workspace && !notice && !model.coverage.stale && { onOpenRequest: openRequest })}
     />}
   </div>;
