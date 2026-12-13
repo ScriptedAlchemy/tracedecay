@@ -543,13 +543,12 @@ async fn configuration_http_sdk(
         project_root,
         scope,
     ));
-    let router =
-        tracedecay_daemon_service::application_surface::http_application_router_with_executor(
-            executor,
-            resources.invocation.service.operation_events(),
-            target.project_id.clone(),
-        )
-        .expect("canonical HTTP application router");
+    let router = tracedecay_daemon_service::application_surface::assemble_http_application_router(
+        executor,
+        resources.invocation.service.operation_events(),
+        target.project_id.clone(),
+    )
+    .expect("canonical HTTP application router");
     let registry = crate::daemon::http_application::DaemonHttpApplicationRegistry::default();
     registry
         .mount(target.project_id.as_str(), router)

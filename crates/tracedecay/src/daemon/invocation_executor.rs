@@ -5,13 +5,12 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use tokio::time::Duration;
 
 use serde::Deserialize;
 use serde_json::Value;
-use tokio_stream::StreamExt;
 use tracedecay_tool_catalog::ApplicationSurfaceOperation;
 
-use tracedecay_application::operation_stream::OperationRequestControls;
 use tracedecay_daemon_protocol::DAEMON_TOOL_RESPONSE_GRACE;
 use tracedecay_daemon_service::{
     DaemonInvocationOperation, DaemonInvocationPayload, DaemonInvocationProblem,
@@ -25,7 +24,6 @@ use super::invocation_dispatch::{
     git_service_for_project_path, native_integration_service_for_project_path,
 };
 use super::invocation_state::DaemonInvocationState;
-use tokio::time::Duration;
 use tracedecay_daemon_protocol::{
     DaemonInvocationOutcome, DaemonInvocationRequest, DaemonInvocationResponse,
 };
@@ -283,10 +281,6 @@ impl InProcessDaemonInvocationExecutor {
 }
 
 impl tracedecay_contracts::ApplicationInvocationExecutor for InProcessDaemonInvocationExecutor {
-    #[expect(
-        clippy::too_many_lines,
-        reason = "The executor resolves the invocation target against this server's scope before any surface or daemon payload is dispatched."
-    )]
     fn invoke(
         &self,
         invocation: tracedecay_contracts::ApplicationInvocation,
@@ -336,141 +330,6 @@ impl tracedecay_contracts::ApplicationInvocationExecutor for InProcessDaemonInvo
                     } else {
                         Err(tracedecay_contracts::InvocationError::Unavailable)
                     }
-                }
-                tracedecay_contracts::ApplicationRequest::OperationEvents {
-                    operation_id,
-                    max_events,
-                    after_sequence,
-                } => {
-                    let (request_id, _, deadline, cancellation) = context.into_parts();
-                    let target =
-                        tracedecay_contracts::InvocationTarget::Resolved(self.scope.clone());
-                    let operation_id =
-                        tracedecay_application::operation_stream::OperationId::from_request(
-                            operation_id.clone(),
-                        );
-                    let observed_at = tracedecay_contracts::now_micros();
-                    let authority = self.invocation.service.operation_events();
-                    let admitted = authority
-                        .resolve_invocation_context(
-                            &operation_id,
-                            &target,
-                            OperationRequestControls::new(
-                                request_id,
-                                deadline,
-                                cancellation.context(),
-                                observed_at,
-                                None,
-                            ),
-                        )
-                        .await
-                        .map_err(map_operation_event_invocation_error)?;
-                    let requested_next_sequence =
-                        after_sequence.map_or(0, |sequence| sequence.saturating_add(1));
-                    let subscription = authority
-                        .subscribe(
-                            &operation_id,
-                            &admitted,
-                            observed_at,
-                            requested_next_sequence,
-                            None,
-                        )
-                        .await
-                        .map_err(map_operation_event_invocation_error)?;
-                    let (_correlation_id, frontier, mut stream) = subscription.into_sse_parts();
-                    let mut events = Vec::with_capacity(max_events as usize);
-                    let mut terminated = false;
-                    for _ in 0..max_events {
-                        let Ok(Some(event)) =
-                            native_runtime::timeout(Duration::from_millis(1), stream.next()).await
-                        else {
-                            break;
-                        };
-                        terminated = matches!(
-                            &event.kind,
-                            tracedecay_contracts::StreamEventKind::Terminal(_)
-                        );
-                        let kind = match event.kind {
-                            tracedecay_contracts::StreamEventKind::Item(item) => {
-                                tracedecay_contracts::StreamEventKind::Item(
-                                    serde_json::to_value(item).map_err(|_| {
-                                        tracedecay_contracts::InvocationError::Unavailable
-                                    })?,
-                                )
-                            }
-                            tracedecay_contracts::StreamEventKind::Progress {
-                                completed,
-                                total,
-                            } => {
-                                tracedecay_contracts::StreamEventKind::Progress { completed, total }
-                            }
-                            tracedecay_contracts::StreamEventKind::Gap(gap) => {
-                                tracedecay_contracts::StreamEventKind::Gap(gap)
-                            }
-                            tracedecay_contracts::StreamEventKind::Terminal(terminal) => {
-                                tracedecay_contracts::StreamEventKind::Terminal(terminal)
-                            }
-                        };
-                        events.push(tracedecay_contracts::StreamEvent {
-                            sequence: event.sequence,
-                            kind,
-                        });
-                        if terminated {
-                            break;
-                        }
-                    }
-                    let next_sequence = (!terminated).then_some(frontier.next_sequence);
-                    Ok(tracedecay_contracts::ApplicationResponse::Stream(
-                        tracedecay_contracts::ApplicationStreamResponse {
-                            stream: tracedecay_contracts::ApplicationStream {
-                                operation_id: operation_id.request_id().clone(),
-                                events,
-                                frontier,
-                                next_sequence,
-                                terminated,
-                            },
-                        },
-                    ))
-                }
-                tracedecay_contracts::ApplicationRequest::OperationCancel { operation_id } => {
-                    let (request_id, _, deadline, cancellation) = context.into_parts();
-                    let target =
-                        tracedecay_contracts::InvocationTarget::Resolved(self.scope.clone());
-                    let operation_id =
-                        tracedecay_application::operation_stream::OperationId::from_request(
-                            operation_id.clone(),
-                        );
-                    let observed_at = tracedecay_contracts::now_micros();
-                    let authority = self.invocation.service.operation_events();
-                    let admitted = authority
-                        .resolve_invocation_context(
-                            &operation_id,
-                            &target,
-                            OperationRequestControls::new(
-                                request_id,
-                                deadline,
-                                cancellation.context(),
-                                observed_at,
-                                None,
-                            ),
-                        )
-                        .await
-                        .map_err(map_operation_event_invocation_error)?;
-                    let cancelled = match authority
-                        .cancel(&operation_id, &admitted, observed_at)
-                        .await
-                        .map_err(map_operation_event_invocation_error)?
-                    {
-                        tracedecay_application::operation_stream::OperationCancelOutcome::Requested
-                        | tracedecay_application::operation_stream::OperationCancelOutcome::AlreadyRequested => true,
-                        tracedecay_application::operation_stream::OperationCancelOutcome::AlreadyTerminal => false,
-                    };
-                    Ok(tracedecay_contracts::ApplicationResponse::Cancellation(
-                        tracedecay_contracts::InvocationCancellation {
-                            operation_id: operation_id.request_id().clone(),
-                            cancelled,
-                        },
-                    ))
                 }
             }
         })
@@ -578,40 +437,6 @@ fn invocation_response(
         native_runtime::NativeTaskOutcome::Cancelled
         | native_runtime::NativeTaskOutcome::Panicked(_) => {
             Err(tracedecay_daemon_protocol::DaemonInvocationError::Unavailable)
-        }
-    }
-}
-
-fn map_operation_event_invocation_error(
-    error: tracedecay_application::operation_stream::OperationEventError,
-) -> tracedecay_contracts::InvocationError {
-    match error {
-        tracedecay_application::operation_stream::OperationEventError::NotFoundOrNotAuthorized => {
-            tracedecay_contracts::InvocationError::Denied
-        }
-        tracedecay_application::operation_stream::OperationEventError::CursorRefused(mismatch) => {
-            tracedecay_contracts::InvocationError::Problem(Box::new(
-                tracedecay_contracts::ApplicationProblem::cursor_refused(&mismatch),
-            ))
-        }
-        tracedecay_application::operation_stream::OperationEventError::RequestNotAdmitted => {
-            tracedecay_contracts::InvocationError::DeadlineExceeded
-        }
-        tracedecay_application::operation_stream::OperationEventError::InvalidFrontier
-        | tracedecay_application::operation_stream::OperationEventError::FrontierExpired
-        | tracedecay_application::operation_stream::OperationEventError::ResumeExpired => {
-            tracedecay_contracts::InvocationError::Conflict
-        }
-        tracedecay_application::operation_stream::OperationEventError::InvalidConfiguration
-        | tracedecay_application::operation_stream::OperationEventError::InvalidContext(_)
-        | tracedecay_application::operation_stream::OperationEventError::AlreadyBound
-        | tracedecay_application::operation_stream::OperationEventError::Saturated
-        | tracedecay_application::operation_stream::OperationEventError::ResumeUnavailable
-        | tracedecay_application::operation_stream::OperationEventError::InvalidProgress
-        | tracedecay_application::operation_stream::OperationEventError::TerminalAlreadyPublished
-        | tracedecay_application::operation_stream::OperationEventError::InvalidTerminal(_)
-        | tracedecay_application::operation_stream::OperationEventError::InvalidTestRunEvent => {
-            tracedecay_contracts::InvocationError::Unavailable
         }
     }
 }

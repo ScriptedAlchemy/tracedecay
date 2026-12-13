@@ -35,7 +35,8 @@ pub(super) struct HttpOperationEventState {
     pub(super) authority: OperationEventAuthority,
     pub(super) active_project_id: ProjectId,
     pub(super) cancellations: HttpCancellationRegistry,
-    pub(super) executor: Option<Arc<dyn tracedecay_daemon_protocol::DaemonInvocationExecutor>>,
+    pub(super) feedback_executor:
+        Option<Arc<dyn tracedecay_daemon_protocol::DaemonInvocationExecutor>>,
 }
 
 pub(super) struct SseDisconnectObserver {
@@ -130,7 +131,7 @@ pub(super) fn http_operation_event_router(
     authority: OperationEventAuthority,
     active_project_id: ProjectId,
     cancellations: HttpCancellationRegistry,
-    executor: Option<Arc<dyn tracedecay_daemon_protocol::DaemonInvocationExecutor>>,
+    feedback_executor: Option<Arc<dyn tracedecay_daemon_protocol::DaemonInvocationExecutor>>,
 ) -> axum::Router {
     axum::Router::new()
         .route(
@@ -145,7 +146,7 @@ pub(super) fn http_operation_event_router(
             authority,
             active_project_id,
             cancellations: Arc::clone(&cancellations),
-            executor,
+            feedback_executor,
         })
         .layer(axum::middleware::from_fn_with_state(
             cancellations,
@@ -197,7 +198,7 @@ pub(super) async fn emit_http_feedback_observation(
     observed_at: UtcMicros,
     event: FeedbackSourceEventV1,
 ) {
-    if let (Some(subject), Some(executor)) = (subject, state.executor.as_ref()) {
+    if let (Some(subject), Some(executor)) = (subject, state.feedback_executor.as_ref()) {
         let _ = executor
             .observe_feedback(subject.clone(), observed_at, event)
             .await;
@@ -225,135 +226,6 @@ pub(super) fn feedback_sse_stream_event<T>(
             0,
             true,
         )),
-    }
-}
-
-pub(super) async fn http_operation_events_through_executor(
-    executor: &dyn tracedecay_daemon_protocol::DaemonInvocationExecutor,
-    operation_id: &OperationId,
-    request_id: &RequestId,
-    controls: &HttpApplicationControls,
-    next_sequence: u64,
-) -> Response {
-    let context = match tracedecay_contracts::ApplicationInvocationContext::new(
-        request_id.clone(),
-        tracedecay_contracts::InvocationTarget::CurrentProject,
-        controls.deadline.clone(),
-        controls.cancellation.clone(),
-    ) {
-        Ok(context) => context,
-        Err(error) => {
-            return operation_event_problem(
-                request_id,
-                OperationEventError::InvalidContext(error.to_string()),
-            );
-        }
-    };
-    let request = match tracedecay_contracts::ApplicationRequest::operation_events(
-        operation_id.request_id().clone(),
-        256,
-        next_sequence.checked_sub(1),
-    ) {
-        Ok(request) => request,
-        Err(error) => {
-            return operation_event_problem(
-                request_id,
-                OperationEventError::InvalidContext(error.to_string()),
-            );
-        }
-    };
-    let invocation = match tracedecay_contracts::ApplicationInvocation::new(context, request) {
-        Ok(invocation) => invocation,
-        Err(error) => {
-            return operation_event_problem(
-                request_id,
-                OperationEventError::InvalidContext(error.to_string()),
-            );
-        }
-    };
-    let response = tracing::Instrument::instrument(
-        tracedecay_contracts::ApplicationInvocationExecutor::invoke(executor, invocation),
-        tracing::trace_span!("application_surface.http.events.invoke"),
-    )
-    .await;
-    let tracedecay_contracts::ApplicationResponse::Stream(response) = (match response {
-        Ok(response) => response,
-        Err(error) => return operation_event_invocation_failure(request_id, error),
-    }) else {
-        return operation_event_problem(request_id, OperationEventError::ResumeUnavailable);
-    };
-    sse_response(
-        request_id.clone(),
-        response.stream.frontier,
-        tokio_stream::iter(response.stream.events),
-    )
-    .into_response()
-}
-
-pub(super) enum OperationEventInvocationFailure {
-    Stream(OperationEventError),
-    Application(ApplicationProblem),
-}
-
-pub(super) fn operation_event_failure_from_invocation(
-    error: tracedecay_contracts::InvocationError,
-) -> OperationEventInvocationFailure {
-    match error {
-        tracedecay_contracts::InvocationError::Denied => {
-            OperationEventInvocationFailure::Stream(OperationEventError::NotFoundOrNotAuthorized)
-        }
-        tracedecay_contracts::InvocationError::Cancelled
-        | tracedecay_contracts::InvocationError::DeadlineExceeded => {
-            OperationEventInvocationFailure::Stream(OperationEventError::RequestNotAdmitted)
-        }
-        tracedecay_contracts::InvocationError::Conflict => {
-            OperationEventInvocationFailure::Stream(OperationEventError::InvalidFrontier)
-        }
-        tracedecay_contracts::InvocationError::InvalidRequest
-        | tracedecay_contracts::InvocationError::Unavailable
-        | tracedecay_contracts::InvocationError::Unreachable { .. } => {
-            OperationEventInvocationFailure::Stream(OperationEventError::ResumeUnavailable)
-        }
-        tracedecay_contracts::InvocationError::Problem(problem) => match problem.kind() {
-            tracedecay_contracts::ApplicationProblemKind::NotFoundOrNotAuthorized => {
-                OperationEventInvocationFailure::Stream(
-                    OperationEventError::NotFoundOrNotAuthorized,
-                )
-            }
-            tracedecay_contracts::ApplicationProblemKind::Cancelled
-            | tracedecay_contracts::ApplicationProblemKind::TimedOut => {
-                OperationEventInvocationFailure::Stream(OperationEventError::RequestNotAdmitted)
-            }
-            tracedecay_contracts::ApplicationProblemKind::Conflict
-            | tracedecay_contracts::ApplicationProblemKind::Stale => {
-                OperationEventInvocationFailure::Stream(OperationEventError::InvalidFrontier)
-            }
-            tracedecay_contracts::ApplicationProblemKind::InvalidRequest
-            | tracedecay_contracts::ApplicationProblemKind::Unsupported
-            | tracedecay_contracts::ApplicationProblemKind::Unavailable
-            | tracedecay_contracts::ApplicationProblemKind::Saturated => {
-                OperationEventInvocationFailure::Stream(OperationEventError::ResumeUnavailable)
-            }
-            tracedecay_contracts::ApplicationProblemKind::PartialEffect
-            | tracedecay_contracts::ApplicationProblemKind::ExecutionFailed
-            | tracedecay_contracts::ApplicationProblemKind::ResetRequired => {
-                OperationEventInvocationFailure::Application(*problem)
-            }
-        },
-    }
-}
-
-pub(super) fn operation_event_invocation_failure(
-    request_id: &RequestId,
-    error: tracedecay_contracts::InvocationError,
-) -> Response {
-    match operation_event_failure_from_invocation(error) {
-        OperationEventInvocationFailure::Stream(error) => {
-            operation_event_problem(request_id, error)
-        }
-        OperationEventInvocationFailure::Application(problem) => {
-            operation_event_application_problem(request_id, problem)
-        }
     }
 }
 
@@ -416,19 +288,6 @@ pub(super) async fn http_operation_events(
     {
         Ok(context) => context,
         Err(error) => {
-            if matches!(error, OperationEventError::NotFoundOrNotAuthorized)
-                && query.resume_token.is_none()
-                && let Some(executor) = state.executor.as_deref()
-            {
-                return http_operation_events_through_executor(
-                    executor,
-                    &operation_id,
-                    &request_id,
-                    &controls,
-                    next_sequence,
-                )
-                .await;
-            }
             emit_http_feedback_observation(
                 &state,
                 observation_subject.as_ref(),
@@ -523,7 +382,7 @@ pub(super) async fn http_operation_events(
     .await;
     let (correlation_id, frontier, stream) = subscription.into_sse_parts();
     let observer = observation_subject
-        .zip(state.executor.clone())
+        .zip(state.feedback_executor.clone())
         .map(|(subject, executor)| {
             Arc::new(SseDisconnectObserver {
                 executor,
@@ -561,86 +420,6 @@ pub(super) async fn http_operation_events(
         }
     });
     sse_response(correlation_id, frontier, observed_stream).into_response()
-}
-
-pub(super) async fn http_operation_cancel_through_executor(
-    state: &HttpOperationEventState,
-    executor: &dyn tracedecay_daemon_protocol::DaemonInvocationExecutor,
-    operation_id: &OperationId,
-    request_id: &RequestId,
-    controls: &HttpApplicationControls,
-    observed_at: UtcMicros,
-) -> Response {
-    let context = match tracedecay_contracts::ApplicationInvocationContext::new(
-        request_id.clone(),
-        tracedecay_contracts::InvocationTarget::CurrentProject,
-        controls.deadline.clone(),
-        controls.cancellation.clone(),
-    ) {
-        Ok(context) => context,
-        Err(error) => {
-            return operation_event_problem(
-                request_id,
-                OperationEventError::InvalidContext(error.to_string()),
-            );
-        }
-    };
-    let request = match tracedecay_contracts::ApplicationRequest::operation_cancel(
-        operation_id.request_id().clone(),
-    ) {
-        Ok(request) => request,
-        Err(error) => {
-            return operation_event_problem(
-                request_id,
-                OperationEventError::InvalidContext(error.to_string()),
-            );
-        }
-    };
-    let invocation = match tracedecay_contracts::ApplicationInvocation::new(context, request) {
-        Ok(invocation) => invocation,
-        Err(error) => {
-            return operation_event_problem(
-                request_id,
-                OperationEventError::InvalidContext(error.to_string()),
-            );
-        }
-    };
-    let response = tracing::Instrument::instrument(
-        tracedecay_contracts::ApplicationInvocationExecutor::invoke(executor, invocation),
-        tracing::trace_span!("application_surface.http.cancel.invoke"),
-    )
-    .await;
-    let tracedecay_contracts::ApplicationResponse::Cancellation(response) = (match response {
-        Ok(response) => response,
-        Err(error) => return operation_event_invocation_failure(request_id, error),
-    }) else {
-        return operation_event_problem(request_id, OperationEventError::ResumeUnavailable);
-    };
-    if response.cancelled {
-        if let Some(cancellation) = state
-            .cancellations
-            .lock()
-            .ok()
-            .and_then(|active| active.get(operation_id.request_id()).cloned())
-        {
-            let _ = cancellation.cancel(observed_at);
-        }
-        (
-            StatusCode::ACCEPTED,
-            Json(HttpOperationCancelResponse {
-                status: "requested",
-            }),
-        )
-            .into_response()
-    } else {
-        (
-            StatusCode::OK,
-            Json(HttpOperationCancelResponse {
-                status: "already_terminal",
-            }),
-        )
-            .into_response()
-    }
 }
 
 #[tracing::instrument(name = "application_surface.http.cancel", level = "trace", skip_all)]
@@ -700,19 +479,6 @@ pub(super) async fn http_operation_cancel(
     {
         Ok(context) => context,
         Err(error) => {
-            if matches!(error, OperationEventError::NotFoundOrNotAuthorized)
-                && let Some(executor) = state.executor.as_deref()
-            {
-                return http_operation_cancel_through_executor(
-                    &state,
-                    executor,
-                    &operation_id,
-                    &request_id,
-                    &controls,
-                    observed_at,
-                )
-                .await;
-            }
             emit_http_feedback_observation(
                 &state,
                 observation_subject.as_ref(),
@@ -912,24 +678,6 @@ pub(super) fn operation_event_problem(
         envelope
     };
     application_problem_response(envelope)
-}
-
-pub(super) fn operation_event_application_problem(
-    request_id: &RequestId,
-    problem: ApplicationProblem,
-) -> Response {
-    let Ok(schema_id) = SchemaId::new("schema.tracedecay.operation-event.problem.v1") else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
-    let Ok(contract) = ResultContractRef::new(schema_id, 1) else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
-    match ApplicationProblemEnvelope::new(contract, request_id.clone(), problem) {
-        Ok(envelope) => {
-            application_problem_response(envelope.with_owning_layer(ProblemOwningLayer::Runtime))
-        }
-        Err(error) => application_contract_error_response(error),
-    }
 }
 
 #[cfg(test)]

@@ -59,7 +59,7 @@ impl DashboardApplicationRuntime for DashboardConfigurationRuntimeForTestV1 {
         let http =
             tracedecay_daemon_service::application_surface::assemble_http_application_router(
                 Arc::new(self.clone()),
-                tracedecay_application::operation_stream::OperationEventAuthority::default(),
+                self.service.operation_events(),
                 active_project_id,
             )
             .map_err(|error| error.to_string())?;

@@ -206,7 +206,7 @@ mod tests {
     use tower::ServiceExt;
     use tracedecay_domain::ProjectId;
 
-    use crate::application_surface::http_application_router_with_executor;
+    use crate::application_surface::assemble_http_application_router;
     use tracedecay_application::operation_stream::OperationEventAuthority;
 
     /// Records the daemon operation every mounted multi-root route reaches,
@@ -317,7 +317,7 @@ mod tests {
         let executor = Arc::new(RecordingMultiRootExecutor::default());
         let application_executor: Arc<dyn tracedecay_daemon_protocol::DaemonInvocationExecutor> =
             executor.clone();
-        let router = http_application_router_with_executor(
+        let router = assemble_http_application_router(
             application_executor,
             OperationEventAuthority::default(),
             ProjectId::new("project.http-multi-root").expect("project"),
@@ -370,7 +370,7 @@ mod tests {
         let executor = Arc::new(RecordingMultiRootExecutor::default());
         let application_executor: Arc<dyn tracedecay_daemon_protocol::DaemonInvocationExecutor> =
             executor.clone();
-        let router = http_application_router_with_executor(
+        let router = assemble_http_application_router(
             application_executor,
             OperationEventAuthority::default(),
             ProjectId::new("project.http-multi-root").expect("project"),
@@ -419,7 +419,7 @@ mod tests {
         let executor = Arc::new(RecordingMultiRootExecutor::default());
         let application_executor: Arc<dyn tracedecay_daemon_protocol::DaemonInvocationExecutor> =
             executor.clone();
-        let router = http_application_router_with_executor(
+        let router = assemble_http_application_router(
             application_executor,
             OperationEventAuthority::default(),
             ProjectId::new("project.http-multi-root").expect("project"),

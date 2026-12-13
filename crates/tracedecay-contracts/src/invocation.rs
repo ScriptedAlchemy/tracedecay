@@ -158,14 +158,6 @@ pub enum ApplicationRequest {
         binding: ApplicationInvocationBinding,
         payload: Value,
     },
-    OperationEvents {
-        operation_id: RequestId,
-        max_events: u32,
-        after_sequence: Option<u64>,
-    },
-    OperationCancel {
-        operation_id: RequestId,
-    },
     FeedbackObservation {
         configuration_digest: ManifestDigest,
         observed_at: UtcMicros,
@@ -184,27 +176,6 @@ impl ApplicationRequest {
             });
         }
         Ok(Self::Surface { binding, payload })
-    }
-
-    pub fn operation_events(
-        operation_id: RequestId,
-        max_events: u32,
-        after_sequence: Option<u64>,
-    ) -> Result<Self, ApplicationContractError> {
-        if max_events == 0 {
-            return Err(ApplicationContractError::ZeroValue {
-                field: "operation event page size",
-            });
-        }
-        Ok(Self::OperationEvents {
-            operation_id,
-            max_events,
-            after_sequence,
-        })
-    }
-
-    pub fn operation_cancel(operation_id: RequestId) -> Result<Self, ApplicationContractError> {
-        Ok(Self::OperationCancel { operation_id })
     }
 
     pub fn feedback_observation(
@@ -232,23 +203,15 @@ impl ApplicationRequest {
     pub fn binding(&self) -> Option<&ApplicationInvocationBinding> {
         match self {
             Self::Surface { binding, .. } => Some(binding),
-            Self::OperationEvents { .. }
-            | Self::OperationCancel { .. }
-            | Self::FeedbackObservation { .. } => None,
+            Self::FeedbackObservation { .. } => None,
         }
     }
 
     pub fn surface_payload(&self) -> Option<&Value> {
         match self {
             Self::Surface { payload, .. } => Some(payload),
-            Self::OperationEvents { .. }
-            | Self::OperationCancel { .. }
-            | Self::FeedbackObservation { .. } => None,
+            Self::FeedbackObservation { .. } => None,
         }
-    }
-
-    pub const fn is_cancellation(&self) -> bool {
-        matches!(self, Self::OperationCancel { .. })
     }
 }
 
@@ -320,37 +283,12 @@ impl From<ApplicationProblem> for InvocationError {
     }
 }
 
-/// Stream page for an in-flight operation.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ApplicationStream {
-    pub operation_id: RequestId,
-    pub events: Vec<crate::StreamEvent<Value>>,
-    pub frontier: crate::StreamFrontier,
-    pub next_sequence: Option<u64>,
-    pub terminated: bool,
-}
-
-/// Stream response wrapper kept distinct from unary responses.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ApplicationStreamResponse {
-    pub stream: ApplicationStream,
-}
-
-/// Cancellation acknowledgement for an in-flight operation.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct InvocationCancellation {
-    pub operation_id: RequestId,
-    pub cancelled: bool,
-}
-
 /// Closed successful responses from the invocation executor.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ApplicationResponse {
     Unary {
         envelope: Box<ApplicationEnvelope<Value>>,
     },
-    Stream(ApplicationStreamResponse),
-    Cancellation(InvocationCancellation),
     ObservationAccepted,
 }
 
@@ -364,7 +302,7 @@ impl ApplicationResponse {
     pub fn envelope(&self) -> Option<&ApplicationEnvelope<Value>> {
         match self {
             Self::Unary { envelope } => Some(envelope.as_ref()),
-            Self::Stream(_) | Self::Cancellation(_) | Self::ObservationAccepted => None,
+            Self::ObservationAccepted => None,
         }
     }
 }

@@ -864,8 +864,6 @@ impl ApplicationInvocationExecutor for DaemonInvocationClient {
                         .map_err(|_| InvocationError::Unavailable)?;
                     Ok(ApplicationResponse::ObservationAccepted)
                 }
-                ApplicationRequest::OperationEvents { .. }
-                | ApplicationRequest::OperationCancel { .. } => Err(InvocationError::Unavailable),
             }
         })
     }

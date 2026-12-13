@@ -243,16 +243,7 @@ pub fn http_application_router(
     operation_events: OperationEventAuthority,
     active_project_id: ProjectId,
 ) -> Result<axum::Router, ApplicationSurfaceAdapterError> {
-    http_application_router_with_executor(Arc::new(client), operation_events, active_project_id)
-}
-
-#[tracing::instrument(name = "application_surface.http.router", level = "trace", skip_all)]
-pub fn http_application_router_with_executor(
-    executor: Arc<dyn tracedecay_daemon_protocol::DaemonInvocationExecutor>,
-    operation_events: OperationEventAuthority,
-    active_project_id: ProjectId,
-) -> Result<axum::Router, ApplicationSurfaceAdapterError> {
-    assemble_http_application_router(executor, operation_events, active_project_id)
+    assemble_http_application_router(Arc::new(client), operation_events, active_project_id)
 }
 
 /// Complete HTTP application routes without the process HTTP-server layer.
