@@ -134,7 +134,7 @@ mod tests {
         let schema = EngineSchema(&connection);
 
         schema
-            .schema_execute_batch("CREATE TABLE ordered_values(id INTEGER PRIMARY KEY)")
+            .schema_execute_batch("CREATE TABLE ordered_values(id INTEGER NOT NULL)")
             .await
             .expect("create ordered values table");
         for id in [3_i64, 1, 2] {
@@ -159,7 +159,7 @@ mod tests {
             ]
         );
         let insertion_order = schema
-            .schema_query("SELECT id FROM ordered_values", &[])
+            .schema_query("SELECT id FROM ordered_values ORDER BY rowid", &[])
             .await
             .expect("insertion-order query");
         assert_eq!(
