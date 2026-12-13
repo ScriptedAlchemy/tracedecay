@@ -6834,7 +6834,6 @@ dependencies = [
  "thiserror",
  "tokio",
  "toml",
- "tracedecay-automation",
  "tracedecay-contracts",
  "tracedecay-domain",
  "tracedecay-global-db",

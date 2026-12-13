@@ -275,5 +275,6 @@ mod tests {
         assert_eq!(parse_duration_millis("1m"), Some(60_000));
         assert_eq!(format_duration_millis(60_000), "1m");
         assert_eq!(parse_duration_millis("0s"), None);
+        assert_eq!(parse_duration_millis("307445734561825861m"), None);
     }
 }

@@ -336,9 +336,7 @@ impl UserConfig {
 
 /// Parse a human-readable duration string like "15s" or "1m" into a Duration.
 ///
-/// A minute count whose seconds do not fit a `u64` is rejected rather than
-/// wrapped: this parses an operator-supplied dashboard value, and a wrapped
-/// duration would silently persist a debounce nobody asked for.
+/// Reject overflow before converting an operator-supplied debounce to seconds.
 pub fn parse_duration(s: &str) -> Option<std::time::Duration> {
     let s = s.trim();
     if let Some(secs) = s.strip_suffix('s') {
@@ -585,10 +583,8 @@ mod tests {
 
     #[test]
     fn save_preserves_an_automation_table_no_reader_owns() {
-        // Automation settings are served from the pinned configuration
-        // snapshot, never from this file. A profile that still carries the
-        // table keeps it byte-for-byte across a save instead of having it
-        // silently dropped, and a load does not reject the profile for it.
+        // The pinned snapshot owns automation settings. A profile save
+        // must still preserve the values of unowned tables.
         let temp = TempDir::new().unwrap();
         let profile = temp.path();
         let path = config_path(profile);
@@ -599,12 +595,9 @@ mod tests {
         config.last_version_check_at = 3;
         config.save(profile).expect("save should succeed");
 
-        let saved = std::fs::read_to_string(&path).unwrap();
-        assert!(
-            saved.contains("[automation]") && saved.contains("enabled = true"),
-            "the unowned table must survive a save:\n{saved}"
-        );
-        assert!(saved.contains("last_version_check_at = 3"));
+        let saved = UserConfig::load(profile).unwrap();
+        assert_eq!(saved.extra["automation"]["enabled"].as_bool(), Some(true));
+        assert_eq!(saved.last_version_check_at, 3);
     }
 
     #[test]

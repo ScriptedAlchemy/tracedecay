@@ -13,6 +13,16 @@ fn dashboard_three_request_chain_cannot_enable_and_run_a_shell_command() {
         let marker = tmp_root.join("dashboard-command-ran");
         let profile = ProfileRoot::new(&profile_root).with_global_db_override(&global_db_path);
 
+        // An enabled entry in the profile file cannot override the pinned settings.
+        let mut config = tracedecay_session_memory::user_config::UserConfig::default();
+        let automation = tracedecay_automation_runtime::automation::config::AutomationSettingsV1 {
+            enabled: true,
+            backend: tracedecay_automation_runtime::automation::config::AutomationBackendV1::CodexAppServer,
+            ..Default::default()
+        };
+        config.extra.insert("automation".to_owned(), toml::Value::try_from(automation).unwrap());
+        config.save(&profile_root).expect("save profile metadata");
+
         let (cg, host_runtime) = setup_project(&profile, &project_root).await;
         let agent = http_agent();
         let (endpoint, base_url) = dashboard_endpoint().await;
