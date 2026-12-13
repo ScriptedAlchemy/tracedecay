@@ -321,7 +321,7 @@ impl QuiescedDaemonLifecycle {
         outcome.value
     }
 
-    pub fn finish_without_restore(mut self) {
+    fn finish_without_restore(mut self) {
         drop(self.lifecycle_lease.take());
         self.settlement = RestoreSettlement::Complete;
     }
@@ -1041,7 +1041,7 @@ pub fn install_service(
         "daemon service install",
         expected_version,
     )?;
-    let operation_result = install_service_under_lease(spec, false, expected_version);
+    let operation_result = install_service_under_lease(spec, expected_version);
     let restore_result = if start {
         guard.finish_with_state(DaemonServiceState::RunningEnabled)
     } else {
@@ -1050,14 +1050,11 @@ pub fn install_service(
     combine_operation_and_restore("daemon service install", operation_result, restore_result)
 }
 
-/// Install the managed service unit while the caller already holds the
-/// quiesced daemon lifecycle lease. The public [`install_service`] wrapper
-/// acquires that lease itself and would deadlock if called from a
-/// lease-holding context.
+/// Installs the managed service unit stopped while [`install_service`] holds
+/// the quiesced daemon lifecycle lease; the guard's restore owns activation.
 #[tracing::instrument(name = "daemon.service.install", level = "trace", skip_all)]
-pub fn install_service_under_lease(
+fn install_service_under_lease(
     spec: &DaemonServiceSpec,
-    start: bool,
     expected_version: &str,
 ) -> Result<PathBuf> {
     let runner = ServiceRunner::current(&spec.profile)?;
@@ -1076,12 +1073,7 @@ pub fn install_service_under_lease(
         #[cfg(not(windows))]
         let materialized_spec = spec.clone();
         let service_path = write_service_unit(&materialized_spec)?;
-        runner.install(
-            &service_path,
-            start,
-            &materialized_spec.socket_path,
-            expected_version,
-        )?;
+        runner.install(expected_version)?;
         Ok(service_path)
     })();
     if operation_result.is_err() && new_windows_task {

@@ -160,38 +160,26 @@ impl ServiceRunner {
         })
     }
 
+    /// Registers the just-written unit without running it. Activation is the
+    /// quiesced lifecycle restore's job, so every platform installs stopped.
     #[tracing::instrument(name = "daemon.service.runner.install", level = "trace", skip_all)]
-    pub(super) fn install(
-        &self,
-        service_path: &Path,
-        start: bool,
-        socket_path: &Path,
-        expected_version: &str,
-    ) -> Result<()> {
+    pub(super) fn install(&self, expected_version: &str) -> Result<()> {
         match self {
-            // The unit file was just (re)written, so systemd must re-read it
-            // even under `--no-start`; otherwise a later `start` launches
-            // whatever stale definition systemd last loaded.
-            Self::Systemd { systemctl, unit } => {
+            // The unit file was just (re)written, so systemd must re-read it;
+            // otherwise a later `start` launches whatever stale definition
+            // systemd last loaded.
+            Self::Systemd { systemctl, .. } => {
                 run_systemctl(systemctl.as_deref(), &["daemon-reload"])?;
-                if start {
-                    let name = owned_systemd_unit(systemctl.as_deref(), unit)?;
-                    run_systemctl(systemctl.as_deref(), &["enable", "--now", name])?;
-                }
                 Ok(())
             }
             Self::Launchd {
                 launchctl,
                 id,
                 profile,
-            } => launchd_install(profile, launchctl, id, service_path, start, socket_path),
+            } => launchd_install(profile, launchctl, id),
             Self::WindowsTask { profile } => windows_task::apply_state(
                 profile,
-                if start {
-                    DaemonServiceState::RunningEnabled
-                } else {
-                    DaemonServiceState::StoppedDisabled
-                },
+                DaemonServiceState::StoppedDisabled,
                 expected_version,
             ),
         }
@@ -1071,24 +1059,14 @@ fn ensure_launchd_runtime_dirs(profile: &ProfileRoot) -> Result<()> {
     })
 }
 
-fn launchd_install(
-    profile: &ProfileRoot,
-    launchctl: &Path,
-    id: &Path,
-    service_path: &Path,
-    start: bool,
-    socket_path: &Path,
-) -> Result<()> {
+fn launchd_install(profile: &ProfileRoot, launchctl: &Path, id: &Path) -> Result<()> {
     ensure_launchd_runtime_dirs(profile)?;
     let target = launchd_service_target(id, profile)?;
-    if !start {
-        // launchd bootstraps every plist in ~/Library/LaunchAgents at login,
-        // so persist a disabled state to keep --no-start meaning "do not run".
-        launchd_owned_service_activity(launchctl, &target, profile)?;
-        run_launchctl(launchctl, &["disable", &target])?;
-        return Ok(());
-    }
-    launchd_start(launchctl, id, profile, &target, service_path, socket_path)
+    // launchd bootstraps every plist in ~/Library/LaunchAgents at login, so
+    // persist a disabled state; only the lifecycle restore may run the unit.
+    launchd_owned_service_activity(launchctl, &target, profile)?;
+    run_launchctl(launchctl, &["disable", &target])?;
+    Ok(())
 }
 
 fn launchd_refresh(

@@ -83,13 +83,12 @@ pub use service::{
     DaemonProcessProofV1, DaemonServiceMemoryLimitsV1, DaemonServiceSpec, DaemonServiceState,
     DaemonServiceStatus, MaintenanceWindowOutcome, QuiescedDaemonLifecycle, daemon_reachable,
     daemon_reset_required_stores, daemon_socket_connectable, default_socket_path, install_service,
-    install_service_under_lease, installed_service_process_proof, installed_service_socket_path,
-    installed_service_state, prepare_scoop_package_service,
-    refresh_installed_service_under_lease_with_state, restore_scoop_package_service, service_spec,
-    service_spec_with_remote_tls, service_status, socket_path_or_default, start_service,
-    stop_service, systemd_unit_name, uninstall_service, unreachable_daemon_detail,
-    verify_installed_service_quiesced_under_lease, with_exclusive_maintenance_window,
-    with_unavailable_daemon_advice,
+    installed_service_process_proof, installed_service_socket_path, installed_service_state,
+    prepare_scoop_package_service, refresh_installed_service_under_lease_with_state,
+    restore_scoop_package_service, service_spec, service_spec_with_remote_tls, service_status,
+    socket_path_or_default, start_service, stop_service, systemd_unit_name, uninstall_service,
+    unreachable_daemon_detail, verify_installed_service_quiesced_under_lease,
+    with_exclusive_maintenance_window, with_unavailable_daemon_advice,
 };
 
 /// The daemon client identity of `profile`.

@@ -1369,11 +1369,9 @@ fn install_names_foreground_daemon_when_user_manager_is_unreachable() {
     .expect("fake systemctl");
     let profile = fixture_profile(dir.path());
     let runner = ServiceRunner::systemd(&systemctl, &profile).expect("fixture systemd runner");
-    let service_path = dir.path().join("tracedecay.service");
-    let socket = dir.path().join("daemon.sock");
 
     let error = runner
-        .install(&service_path, true, &socket, TEST_BUILD_VERSION)
+        .install(TEST_BUILD_VERSION)
         .expect_err("install cannot talk to an unreachable user manager");
     let message = error.to_string();
     assert!(message.contains("Failed to connect to bus"), "{message}");
@@ -2704,7 +2702,7 @@ fn no_start_install_then_refresh_and_restore_has_no_activation_commands() {
     };
 
     runner
-        .install(&service_path, false, &spec.socket_path, TEST_BUILD_VERSION)
+        .install(TEST_BUILD_VERSION)
         .expect("install service without starting it");
     super::refresh_installed_service_with_state_and_runner(
         &runner,
