@@ -2,50 +2,82 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
+import { gunzipSync } from 'node:zlib';
 
-const cli = resolve(import.meta.dirname, '../standalone.mjs');
+const source = resolve(import.meta.dirname, '..');
+const addonPath = 'bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node';
+const require = createRequire(import.meta.url);
 
 // Record attempts as well as rejecting them so optional imports cannot hide a dependency.
 const boundaryHook = `
 import { registerHooks } from 'node:module';
 import { writeFileSync } from 'node:fs';
 
-const t3Imports = [];
+const rejected = [];
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier.startsWith('@t3tools/')) {
-      t3Imports.push(specifier);
+      rejected.push(specifier);
       throw new Error('portable CLI must not resolve ' + specifier);
     }
-    return nextResolve(specifier, context);
+    const result = nextResolve(specifier, context);
+    if (!result.url.startsWith('node:') && !result.url.startsWith(process.env.TD_PORTABLE_ROOT)) {
+      rejected.push(result.url);
+      throw new Error('portable CLI resolved outside its installation: ' + result.url);
+    }
+    return result;
   },
 });
 
 process.on('exit', () => {
   if (process.env.TD_T3_CALL_LOG) {
-    writeFileSync(process.env.TD_T3_CALL_LOG, JSON.stringify(t3Imports));
+    writeFileSync(process.env.TD_T3_CALL_LOG, JSON.stringify(rejected));
   }
 });
 `;
 const boundaryHookUrl = 'data:text/javascript;base64,' + Buffer.from(boundaryHook).toString('base64');
 
-function runCli(scratch, label, args) {
+export async function installStandalone(scratch) {
+  const root = join(scratch, 'standalone');
+  const plugin = join(root, 'plugin/t3');
+  const addon = join(root, addonPath);
+  const home = join(scratch, 'standalone-home');
+  const cli = join(plugin, 'standalone.mjs');
+  const modules = join(plugin, 'node_modules');
+  await Promise.all([mkdir(join(plugin, 'src'), { recursive: true }), mkdir(modules, { recursive: true }),
+    mkdir(dirname(addon), { recursive: true }), mkdir(home)]);
+  await Promise.all([
+    copyFile(join(source, 'standalone.mjs'), cli),
+    copyFile(join(source, 'engine.mjs'), join(plugin, 'engine.mjs')),
+    cp(join(source, 'src/core'), join(plugin, 'src/core'), { recursive: true, dereference: true }),
+    cp(dirname(require.resolve('effect/package.json')), join(modules, 'effect'),
+      { recursive: true, dereference: true }),
+    process.env.TD_PORTABLE_ADDON_GZ
+      ? writeFile(addon, gunzipSync(readFileSync(process.env.TD_PORTABLE_ADDON_GZ)))
+      : copyFile(resolve(source, '../..', addonPath), addon),
+  ]);
+  const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
+    HOME: home, CODEX_HOME: home, XDG_CONFIG_HOME: home, TMPDIR: tmpdir(),
+    NODE_NO_WARNINGS: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  return { cli, env, root };
+}
+
+export function runCli({ cli, env, root }, scratch, label, args) {
   const callLog = join(scratch, `${label}.t3-imports.json`);
   const result = spawnSync(process.execPath, ['--import', boundaryHookUrl, cli, ...args], {
     cwd: scratch,
     encoding: 'utf8',
     timeout: 30_000,
     env: {
-      ...process.env,
-      TMPDIR: process.env.TMPDIR || '/tmp',
-      NODE_NO_WARNINGS: '1',
-      GIT_CONFIG_GLOBAL: '/dev/null',
-      GIT_CONFIG_NOSYSTEM: '1',
+      ...env,
       TD_T3_CALL_LOG: callLog,
+      TD_PORTABLE_ROOT: pathToFileURL(root + '/').href,
     },
   });
 
@@ -54,16 +86,18 @@ function runCli(scratch, label, args) {
   assert.deepEqual(
     JSON.parse(readFileSync(callLog, 'utf8')),
     [],
-    `${label} resolved an @t3tools package`,
+    `${label} attempted an import outside the standalone installation`,
   );
   return JSON.parse(result.stdout);
 }
 
-test('standalone queries, maps, impact and citations run without T3 imports', {
+if (import.meta.main) test('standalone queries, maps, impact and citations run without T3 packages', {
   timeout: 60_000,
 }, async t => {
-  const scratch = await mkdtemp(join(tmpdir(), 'td-standalone-portable-'));
+  const scratch = await realpath(await mkdtemp(join(tmpdir(), 'td-standalone-portable-')));
   t.after(() => rm(scratch, { recursive: true, force: true }));
+  const install = await installStandalone(scratch);
+  const read = (label, args) => runCli(install, scratch, label, args);
 
   const repository = join(scratch, 'synthetic-repository');
   await mkdir(repository, { recursive: true });
@@ -77,14 +111,9 @@ test('standalone queries, maps, impact and citations run without T3 imports', {
   ].join('\n');
   await writeFile(source, initialSource);
 
-  const gitEnv = {
-    ...process.env,
-    GIT_CONFIG_GLOBAL: '/dev/null',
-    GIT_CONFIG_NOSYSTEM: '1',
-  };
   const git = (...args) => execFileSync('git', args, {
     cwd: repository,
-    env: gitEnv,
+    env: install.env,
     encoding: 'utf8',
   });
   git('init', '-q', '-b', 'main');
@@ -101,18 +130,18 @@ test('standalone queries, maps, impact and citations run without T3 imports', {
   const worktreeIdentity = createHash('sha256').update(realRepository).digest('hex');
   const note = 'Keep the portable caller citation stable';
 
-  const symbols = runCli(scratch, 'symbols', [
+  const symbols = read('symbols', [
     repository, '--project-code', JSON.stringify({ operation: 'symbols', filePath: 'lib.rs' }),
   ]);
   assert.deepEqual(symbols.nodes.map(node => node.name), ['cited_decision', 'invoke_cited_decision']);
   assert.deepEqual(symbols.sourceDigests, [{ path: 'lib.rs', digest: citedDigest, verified: true }]);
-  const survey = runCli(scratch, 'survey', [
+  const survey = read('survey', [
     repository, '--survey', JSON.stringify({ directory: '', offset: 0, branches: false }),
   ]);
   assert.equal(survey.head, head);
   assert.deepEqual(survey.entries.map(entry => entry.path), ['lib.rs']);
 
-  const saved = runCli(scratch, 'save', [
+  const saved = read('save', [
     repository,
     'lib.rs',
     'cited_decision',
@@ -142,7 +171,7 @@ test('standalone queries, maps, impact and citations run without T3 imports', {
   assert.equal(saved.decisions[0].digest, citedDigest);
   assert.ok(Number.isFinite(Date.parse(saved.decisions[0].authoredAt)));
 
-  const reopened = runCli(scratch, 'reopen', [
+  const reopened = read('reopen', [
     repository,
     'lib.rs',
     'cited_decision',
@@ -164,7 +193,7 @@ test('standalone queries, maps, impact and citations run without T3 imports', {
   await writeFile(source, editedSource);
   const changedDigest = createHash('sha256').update(editedSource).digest('hex');
 
-  const stale = runCli(scratch, 'edit', [
+  const stale = read('edit', [
     repository,
     'lib.rs',
     'cited_decision',

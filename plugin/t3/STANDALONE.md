@@ -15,10 +15,16 @@ Use Node with TypeScript type stripping, `node:sqlite`, and `import.meta.main`
 enabled. This checkout uses Effect 4.2.0 and Git on `PATH`. For code analysis,
 build the native addon at `bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node`.
 
-All commands use local schemas in `src/core`. They run without T3 packages,
-a T3 server, or a TraceDecay daemon. This checkout links `effect` from the
-paired T3 checkout. A standalone installation needs Effect available to
-`standalone.mjs` and the core modules.
+All commands use local schemas in `src/core`. Node loads the addon in process,
+and Git runs as a subprocess. The standalone runtime needs Effect and Git.
+
+For an independent directory, copy `plugin/t3/standalone.mjs`,
+`plugin/t3/engine.mjs`, `plugin/t3/src/core`, and the native addon, preserving
+their paths relative to the repository root. Put Effect 4.2.0 under
+`plugin/t3/node_modules/effect` in that directory. Use a package directory
+instead of a symlink if you want to move the installation. Run the commands
+below from the independent directory. The development checkout may supply Effect
+through a symlink into a paired T3 checkout.
 
 ## Impact and decisions
 
@@ -34,6 +40,9 @@ save with `--remember`. A decision is saved only when the source is indexed, and
 the result is read again after the write. Every worktree of one repository shares
 the main checkout's decision sequence. Each decision reports `matching`,
 `changed`, `other-worktree` or `unavailable` against the current source.
+Impact returns the four newest decisions for the selected path and sets `more`
+when older decisions exist. Standalone decisions have a null `threadId`. The
+host records the authoring thread and can include linked pull request checks.
 
 A linked worktree with decisions from an older, checkout-local history fails
 with reason `incompatible`. Set `LINKED_CHECKOUT` to its root and adopt that
@@ -78,12 +87,17 @@ node plugin/t3/standalone.mjs "$CHECKOUT" --survey \
 Each command accepts one JSON request of up to 65,536 bytes and prints one JSON
 result. Use a checkout-relative path in a code query. In a map request, set
 `directory` to `""` for the root. With `filesOnly: true`, a directory page includes
-files in nested directories. Use `offset` to read the next page.
+files in nested directories. Use `offset` to read the next page. Survey entries
+count changed files. The `changes` list tracks recent renames and deletions.
 
-These commands read the selected checkout and keep the native query index in
-memory. Each CLI command starts a fresh reader. A CLI `freshness` request reports
-an unindexed checkout. To inspect changes against a prior query, reuse one
-reader through the API.
+Each CLI invocation starts a fresh in-memory index. A CLI `freshness` request
+reports an unindexed checkout. To inspect changes against a prior graph query,
+reuse one reader through the API. The hosted project worker retains its reader
+across requests and can report a stale generation before the next graph read.
+Graph coverage describes a bounded sample in both environments. Survey checkout
+IDs are scoped to the environment. Native generation and graph symbol IDs are
+scoped to the project. Compare graph evidence across environments by source
+path and span.
 
 ### Read within an Effect scope
 
