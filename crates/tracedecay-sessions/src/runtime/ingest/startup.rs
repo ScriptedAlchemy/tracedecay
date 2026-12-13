@@ -188,6 +188,21 @@ pub async fn ingest_user_global_sources_for_startup_with_db_and_codex_state<
             vec![TranscriptCatchUpFailure::pass_cancelled()],
         );
     }
+    let registry_shard = &registry_db.shard_id();
+    if registry_shard.brain_id != *brain_id
+        || registry_shard.profile_id != *profile_id
+        || registry_shard.scope != StoreShardScopeV1::Profile
+    {
+        return TranscriptIngestOutcome::new(
+            TranscriptIngestStats::default(),
+            vec![TranscriptCatchUpFailure::new(
+                "all",
+                "project_registry",
+                "project_registry_authority_mismatch",
+                false,
+            )],
+        );
+    }
     let mut guard = match StartupUserIngestGuard::claim(profile_root.to_path_buf()) {
         StartupUserIngestClaim::Acquired(guard) => guard,
         StartupUserIngestClaim::Running => {
@@ -208,24 +223,6 @@ pub async fn ingest_user_global_sources_for_startup_with_db_and_codex_state<
         return TranscriptIngestOutcome::new(
             TranscriptIngestStats::default(),
             vec![TranscriptCatchUpFailure::pass_cancelled()],
-        );
-    }
-    // The registry must be this profile's own authority. A foreign registry
-    // would exclude the wrong projects from user scope and copy project
-    // evidence into user memory, so refuse before reading any roots.
-    let registry_shard = &registry_db.shard_id();
-    if registry_shard.brain_id != *brain_id
-        || registry_shard.profile_id != *profile_id
-        || registry_shard.scope != StoreShardScopeV1::Profile
-    {
-        return TranscriptIngestOutcome::new(
-            TranscriptIngestStats::default(),
-            vec![TranscriptCatchUpFailure::new(
-                "all",
-                "project_registry",
-                "project_registry_authority_mismatch",
-                false,
-            )],
         );
     }
     let roots = erase_send!(

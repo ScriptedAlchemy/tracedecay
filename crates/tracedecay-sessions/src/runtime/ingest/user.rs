@@ -20,11 +20,9 @@ use super::failure::{
 };
 use super::quarantine::SourceSweep;
 use super::scheduler::{
-    USER_CATCH_UP_PROVIDERS, USER_INGEST_PROVIDER_FRONTIER_KEY, default_ingest_pass_bounds,
-    finish_user_provider_coverage, plan_provider_rotation_admission, read_ingest_frontier,
-    write_ingest_frontier,
+    USER_CATCH_UP_PROVIDERS, USER_INGEST_PROVIDER_FRONTIER_KEY, finish_user_provider_coverage,
+    plan_provider_rotation_admission, read_ingest_frontier, write_ingest_frontier,
 };
-use super::startup::TranscriptIngestOutcome;
 use super::user_provider::UserProviderUnit;
 
 pub fn user_sessions_db_path(profile_root: &Path) -> PathBuf {
