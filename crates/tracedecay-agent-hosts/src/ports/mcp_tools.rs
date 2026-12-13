@@ -56,7 +56,7 @@ pub fn advertised_tools() -> Result<Vec<AdvertisedToolV1>> {
         )
     })?;
     Ok(definitions
-        .into_iter()
+        .iter()
         .map(|tool| {
             let read_only = tool
                 .annotations
@@ -65,9 +65,9 @@ pub fn advertised_tools() -> Result<Vec<AdvertisedToolV1>> {
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             AdvertisedToolV1 {
-                name: tool.name,
-                description: tool.description,
-                input_schema: tool.input_schema,
+                name: tool.name.clone(),
+                description: tool.description.clone(),
+                input_schema: tool.input_schema.clone(),
                 read_only,
             }
         })

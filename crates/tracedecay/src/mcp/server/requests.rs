@@ -2094,7 +2094,7 @@ mod git_read_control_tests {
                 );
             }
         }
-        for operation in tracedecay_contracts::RetainedSurfaceOperation::CALLABLE {
+        for operation in tracedecay_contracts::RetainedSurfaceOperation::ALL {
             let tool_name = format!("tracedecay_{}", operation.as_str());
             assert!(
                 requires_application_invocation_executor(&tool_name),

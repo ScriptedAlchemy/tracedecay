@@ -879,7 +879,7 @@ pub(super) fn project_open_retained_grant(
     access: &ProjectSourceAccessSnapshot,
     observed_at: UtcMicros,
 ) -> std::result::Result<tracedecay_contracts::CapabilityGrantSnapshot, ApplicationContractError> {
-    let operations = tracedecay_contracts::RetainedSurfaceOperation::CALLABLE
+    let operations = tracedecay_contracts::RetainedSurfaceOperation::ALL
         .into_iter()
         .map(tracedecay_contracts::retained_surface_application_operation)
         .collect::<std::result::Result<Vec<_>, _>>()?;

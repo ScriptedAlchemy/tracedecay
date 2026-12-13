@@ -84,10 +84,6 @@ pub fn application_operation_deadline_ceiling(
     ))
 }
 
-pub fn application_surface_catalog() -> Result<CatalogSnapshotV1, ApplicationSurfaceAdapterError> {
-    application_surface_catalog_ref().cloned()
-}
-
 pub(super) fn resolve_application_binding(
     resolver: &CatalogBindingResolver<'_>,
     surface: BindingSurface,

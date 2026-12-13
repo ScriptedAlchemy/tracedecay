@@ -361,8 +361,8 @@ fn non_memory_edits_get_no_memory_store_hint() {
 fn every_tool_a_hint_names_is_cataloged() {
     let catalog = tracedecay_mcp_catalog::get_tool_definitions()
         .unwrap()
-        .into_iter()
-        .map(|definition| definition.name)
+        .iter()
+        .map(|definition| definition.name.as_str())
         .collect::<std::collections::BTreeSet<_>>();
     for spec in CATEGORY_SPECS {
         for text in [spec.message, spec.context] {

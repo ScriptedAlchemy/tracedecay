@@ -15,14 +15,15 @@ use tracedecay_tool_catalog::{
     BindingId, BindingSurface, ProfileId, SchemaId, SurfaceOperationName,
 };
 
-fn defs() -> Vec<ToolDefinition> {
+fn defs() -> &'static [ToolDefinition] {
     tracedecay_mcp::get_tool_definitions().expect("tool definitions")
 }
 
 fn def(name: &str) -> ToolDefinition {
     defs()
-        .into_iter()
+        .iter()
         .find(|d| d.name == format!("tracedecay_{name}"))
+        .cloned()
         .unwrap()
 }
 
@@ -1119,7 +1120,7 @@ fn dry_run_flag_is_forwarded_when_the_tool_declares_it() {
 
 #[test]
 fn unknown_tool_suggestion_finds_nearest_name() {
-    let suggestion = nearest_tool_name("tracedecay_dead_coed", &defs());
+    let suggestion = nearest_tool_name("tracedecay_dead_coed", defs());
     assert_eq!(suggestion.as_deref(), Some("dead_code"));
 }
 
@@ -2013,7 +2014,7 @@ fn tool_status_exit_follows_the_wait_outcome() {
 
 #[test]
 fn tool_listing_has_no_catch_all_group() {
-    let listing = render_tool_list(&defs());
+    let listing = render_tool_list(defs());
     let mut groups: BTreeMap<&str, usize> = BTreeMap::new();
     let mut current = None;
     for line in listing.lines() {

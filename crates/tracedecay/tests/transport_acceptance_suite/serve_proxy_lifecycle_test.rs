@@ -43,7 +43,7 @@ async fn proxy_delivers_in_flight_response_after_host_closes() {
     let (write_response_tx, write_response_rx) = tokio::sync::oneshot::channel();
     let definition = get_tool_definitions()
         .expect("canonical tool definitions")
-        .into_iter()
+        .iter()
         .find(|tool| tool.name == "tracedecay_grep")
         .expect("core grep tool");
     let daemon_tool = serde_json::to_value(definition).expect("daemon tool");

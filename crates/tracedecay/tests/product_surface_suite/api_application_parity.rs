@@ -60,9 +60,9 @@ async fn catalog_advertised_specialized_http_routes_invoke_the_application_owner
             cancellation: CancellationSignal::active("cancel.feedback-http-parity")
                 .expect("cancellation"),
         }));
-    let catalog = tracedecay_daemon_service::application_surface::application_surface_catalog()
+    let catalog = tracedecay_daemon_service::application_surface::application_surface_catalog_ref()
         .expect("catalog snapshot");
-    let resolver = CatalogBindingResolver::new(&catalog);
+    let resolver = CatalogBindingResolver::new(catalog);
 
     for (route, operation) in [
         (
@@ -231,9 +231,9 @@ fn cli_mcp_and_http_dispatch_feedback_list_to_one_callable_contract() {
 
 #[test]
 fn extended_primitive_reads_bind_cli_mcp_and_http() {
-    let catalog = tracedecay_daemon_service::application_surface::application_surface_catalog()
+    let catalog = tracedecay_daemon_service::application_surface::application_surface_catalog_ref()
         .expect("application catalog");
-    let resolver = CatalogBindingResolver::new(&catalog);
+    let resolver = CatalogBindingResolver::new(catalog);
     for operation in [
         ApplicationSurfaceOperation::CodeSymbolSearch,
         ApplicationSurfaceOperation::CodeSignatureSearch,

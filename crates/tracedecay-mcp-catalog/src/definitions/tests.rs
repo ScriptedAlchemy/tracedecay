@@ -10,7 +10,7 @@ fn source_lines_advertises_complete_selectors_with_supported_transport_controls(
 
     let definition = get_tool_definitions()
         .unwrap()
-        .into_iter()
+        .iter()
         .find(|definition| definition.name == "tracedecay_source_lines")
         .unwrap();
     let schema = &definition.input_schema;
@@ -120,7 +120,7 @@ fn removed_work_orchestration_tools_are_absent_while_workflow_history_remains() 
 fn stack_snapshot_requires_an_exact_selection_binding() {
     let definition = get_tool_definitions()
         .expect("tool definitions")
-        .into_iter()
+        .iter()
         .find(|definition| definition.name == "tracedecay_stack_snapshot")
         .expect("stack snapshot definition");
     assert_eq!(
@@ -158,7 +158,7 @@ fn stack_snapshot_requires_an_exact_selection_binding() {
 fn health_read_accepts_the_empty_argument_object_on_every_surface() {
     let definition = get_tool_definitions()
         .expect("tool definitions")
-        .into_iter()
+        .iter()
         .find(|definition| definition.name == "tracedecay_health_read")
         .expect("health read is advertised");
     assert_eq!(
@@ -191,7 +191,7 @@ fn health_read_accepts_the_empty_argument_object_on_every_surface() {
 fn health_description_points_agents_at_the_weakest_dimension() {
     let definition = get_tool_definitions()
         .expect("tool definitions")
-        .into_iter()
+        .iter()
         .find(|definition| definition.name == "tracedecay_health")
         .expect("health is advertised");
     let description = definition.description.to_lowercase();
@@ -339,7 +339,7 @@ fn lcm_history_reads_accept_an_as_of_cutoff() {
 fn ast_grep_rewrite_is_advertised_for_structural_edits() {
     let rewrite = get_tool_definitions()
         .expect("tool definitions")
-        .into_iter()
+        .iter()
         .find(|definition| definition.name == "tracedecay_ast_grep_rewrite")
         .expect("tracedecay_ast_grep_rewrite must be advertised");
     assert_eq!(
@@ -358,7 +358,7 @@ fn ast_grep_rewrite_is_advertised_for_structural_edits() {
 #[test]
 fn search_cli_definition_matches_the_advertised_contract() {
     let definition = cli_tool_definition("tracedecay_search").expect("search CLI definition");
-    let advertised = get_tool_definitions_ref()
+    let advertised = get_tool_definitions()
         .expect("advertised catalog")
         .iter()
         .find(|definition| definition.name == "tracedecay_search")
@@ -429,10 +429,10 @@ pub(super) fn handwritten(name: &str) -> ToolDefinition {
     )
 }
 
-fn advertised(name: &str) -> ToolDefinition {
+fn advertised(name: &str) -> &'static ToolDefinition {
     get_tool_definitions()
         .expect("tool definitions")
-        .into_iter()
+        .iter()
         .find(|definition| definition.name == name)
         .unwrap_or_else(|| panic!("{name} is advertised"))
 }
@@ -443,7 +443,7 @@ fn advertised(name: &str) -> ToolDefinition {
 fn every_advertised_tool_name_is_unique() {
     let definitions = get_tool_definitions().expect("tool definitions");
     let mut names = BTreeSet::new();
-    for definition in &definitions {
+    for definition in definitions {
         assert!(
             names.insert(definition.name.as_str()),
             "{} is advertised twice",
@@ -501,10 +501,11 @@ mod search_schema_tests {
     fn search_schema() -> serde_json::Value {
         crate::get_tool_definitions()
             .expect("tool definitions")
-            .into_iter()
+            .iter()
             .find(|definition| definition.name == "tracedecay_search")
             .expect("tracedecay_search definition")
             .input_schema
+            .clone()
     }
 
     /// The schema a `$ref` into the tool schema's `$defs` names, or `node`.
@@ -571,11 +572,11 @@ mod search_schema_tests {
 
 #[test]
 fn every_catalog_tool_has_a_category() {
-    let unclassified: Vec<String> = get_tool_definitions()
+    let unclassified: Vec<&str> = get_tool_definitions()
         .expect("tool definitions")
-        .into_iter()
+        .iter()
         .filter(|definition| crate::ToolCategory::of(&definition.name).is_none())
-        .map(|definition| definition.name)
+        .map(|definition| definition.name.as_str())
         .collect();
     assert!(
         unclassified.is_empty(),
@@ -587,10 +588,10 @@ fn every_catalog_tool_has_a_category() {
 /// vocabulary is routed by description, never by dropping a tool.
 #[test]
 fn advanced_workflow_and_overlapping_tools_stay_advertised() {
-    let advertised: std::collections::BTreeSet<String> = get_tool_definitions()
+    let advertised: std::collections::BTreeSet<&str> = get_tool_definitions()
         .expect("tool definitions")
-        .into_iter()
-        .map(|definition| definition.name)
+        .iter()
+        .map(|definition| definition.name.as_str())
         .collect();
     let missing: Vec<&str> = [
         "port_status",
@@ -623,7 +624,10 @@ fn advanced_workflow_and_overlapping_tools_stay_advertised() {
         "signature",
     ]
     .into_iter()
-    .filter(|name| !advertised.contains(&format!("tracedecay_{name}")))
+    .filter(|name| {
+        let expected = format!("tracedecay_{name}");
+        !advertised.contains(expected.as_str())
+    })
     .collect();
     assert!(missing.is_empty(), "no longer advertised: {missing:?}");
 }

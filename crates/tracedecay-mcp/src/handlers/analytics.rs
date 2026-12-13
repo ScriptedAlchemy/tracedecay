@@ -105,18 +105,20 @@ fn tool_tier(tool_name: &str) -> &'static str {
 }
 
 /// Maps host-neutral public names and short aliases to their canonical route.
-fn public_name_to_canonical(definitions: &[String]) -> BTreeMap<String, String> {
+fn public_name_to_canonical<'a>(
+    definitions: impl IntoIterator<Item = &'a str>,
+) -> BTreeMap<String, &'a str> {
     let mut names = BTreeMap::new();
     for canonical_name in definitions {
         names.insert(
             tracedecay_automation::analytics::normalize_tool_name(canonical_name),
-            canonical_name.clone(),
+            canonical_name,
         );
         names
             .entry(tracedecay_automation::analytics::normalize_tool_name(
                 crate::short_tool_name(canonical_name),
             ))
-            .or_insert_with(|| canonical_name.clone());
+            .or_insert(canonical_name);
     }
     names
 }
@@ -127,10 +129,11 @@ fn public_name_to_canonical(definitions: &[String]) -> BTreeMap<String, String> 
 /// name and never advertised, are the authority for whether a persisted event
 /// name was a real daemon route. Subtracting advertised definitions leaves the
 /// private host/runtime routes without duplicating a route inventory here.
-fn bound_but_unadvertised_tool_names(defined: &[String]) -> BTreeSet<&'static str> {
+fn bound_but_unadvertised_tool_names<'a>(
+    defined: impl Iterator<Item = &'a str>,
+) -> BTreeSet<&'static str> {
     let public_names: BTreeSet<String> = defined
-        .iter()
-        .map(|name| tracedecay_automation::analytics::normalize_tool_name(name))
+        .map(tracedecay_automation::analytics::normalize_tool_name)
         .collect();
     crate::tools::binding::MCP_TOOL_BINDINGS
         .iter()
@@ -375,14 +378,13 @@ fn tools_section(rows: &[AnalyticsToolCounts]) -> Result<AnalyticsToolsSectionV1
         counts.errors += row.errors;
     }
 
-    let available_defined: Vec<String> = crate::get_tool_definitions()
-        .map_err(config_error)?
-        .into_iter()
-        .map(|definition| definition.name)
-        .collect();
-    let available_public_name_to_canonical = public_name_to_canonical(&available_defined);
-    let bound_but_unadvertised = bound_but_unadvertised_tool_names(&available_defined);
-    let mut called_available_defined = BTreeSet::new();
+    let available_defined = crate::get_tool_definitions().map_err(config_error)?;
+    let names = available_defined
+        .iter()
+        .map(|definition| definition.name.as_str());
+    let available_public_name_to_canonical = public_name_to_canonical(names.clone());
+    let bound_but_unadvertised = bound_but_unadvertised_tool_names(names);
+    let mut called_available_defined: BTreeSet<&'static str> = BTreeSet::new();
     let mut aliased_call_names = Vec::new();
     let mut bound_internal_call_names = Vec::new();
     let mut unknown_or_retired_call_names = Vec::new();
@@ -390,9 +392,9 @@ fn tools_section(rows: &[AnalyticsToolCounts]) -> Result<AnalyticsToolsSectionV1
     for (event_name, counts) in &per_tool {
         let normalized_event_name =
             tracedecay_automation::analytics::normalize_tool_name(event_name);
-        let canonical = |canonical_tool_name: &String| AnalyticsCanonicalCallNameV1 {
+        let canonical = |canonical_tool_name: &str| AnalyticsCanonicalCallNameV1 {
             event_name: event_name.clone(),
-            canonical_tool_name: canonical_tool_name.clone(),
+            canonical_tool_name: canonical_tool_name.to_owned(),
             calls: counts.calls,
             errors: counts.errors,
         };
@@ -404,21 +406,19 @@ fn tools_section(rows: &[AnalyticsToolCounts]) -> Result<AnalyticsToolsSectionV1
         let logical_tool_name = if let Some(canonical_tool_name) =
             available_public_name_to_canonical.get(&normalized_event_name)
         {
-            called_available_defined.insert(canonical_tool_name.clone());
-            if event_name != canonical_tool_name {
+            called_available_defined.insert(*canonical_tool_name);
+            if event_name != *canonical_tool_name {
                 aliased_call_names.push(canonical(canonical_tool_name));
             }
-            canonical_tool_name
+            (*canonical_tool_name).to_owned()
         } else if bound_but_unadvertised.contains(normalized_event_name.as_str()) {
             bound_internal_call_names.push(event());
-            event_name
+            event_name.clone()
         } else {
             unknown_or_retired_call_names.push(event());
-            event_name
+            event_name.clone()
         };
-        let logical_counts = logical_tool_counts
-            .entry(logical_tool_name.clone())
-            .or_default();
+        let logical_counts = logical_tool_counts.entry(logical_tool_name).or_default();
         logical_counts.calls += counts.calls;
         logical_counts.errors += counts.errors;
     }
@@ -455,16 +455,17 @@ fn tools_section(rows: &[AnalyticsToolCounts]) -> Result<AnalyticsToolsSectionV1
         })
         .collect();
 
-    let mut zero_call: Vec<&String> = available_defined
+    let mut zero_call: Vec<&str> = available_defined
         .iter()
+        .map(|definition| definition.name.as_str())
         .filter(|name| !called_available_defined.contains(*name))
         .collect();
-    zero_call.sort();
+    zero_call.sort_unstable();
     let zero_call_count = zero_call.len();
     let sample: Vec<String> = zero_call
         .into_iter()
         .take(ZERO_CALL_SAMPLE_LIMIT)
-        .cloned()
+        .map(str::to_owned)
         .collect();
 
     Ok(AnalyticsToolsSectionV1 {
@@ -616,13 +617,13 @@ mod tests {
 
     #[test]
     fn bound_unadvertised_tool_names_use_the_public_catalog() {
-        let defined: Vec<String> = crate::get_tool_definitions()
+        let defined = crate::get_tool_definitions()
             .expect("tool definitions are available")
-            .into_iter()
-            .map(|definition| definition.name)
-            .collect();
+            .iter()
+            .map(|definition| definition.name.as_str())
+            .collect::<Vec<_>>();
 
-        let bound_unadvertised = bound_but_unadvertised_tool_names(&defined);
+        let bound_unadvertised = bound_but_unadvertised_tool_names(defined.iter().copied());
 
         // Served by name as an internal owner operation, with no dispatch
         // binding row and no advertised definition.
@@ -631,34 +632,27 @@ mod tests {
                 .iter()
                 .any(|binding| binding.name == "tracedecay_admin_cli")
         );
-        assert!(!defined.iter().any(|name| name == "tracedecay_admin_cli"));
+        assert!(!defined.contains(&"tracedecay_admin_cli"));
         assert!(bound_unadvertised.contains("tracedecay_admin_cli"));
         assert!(bound_unadvertised.contains("tracedecay_admin_sync"));
-        assert!(
-            defined
-                .iter()
-                .any(|name| name == "tracedecay_ast_grep_rewrite")
-        );
+        assert!(defined.contains(&"tracedecay_ast_grep_rewrite"));
         assert!(!bound_unadvertised.contains("tracedecay_ast_grep_rewrite"));
     }
 
     #[test]
     fn public_lookup_normalizes_host_namespaces() {
-        let defined: Vec<String> = crate::get_tool_definitions()
+        let defined = crate::get_tool_definitions()
             .expect("tool definitions are available")
-            .into_iter()
-            .map(|definition| definition.name)
-            .collect();
+            .iter()
+            .map(|definition| definition.name.as_str())
+            .collect::<Vec<_>>();
 
-        let names = public_name_to_canonical(&defined);
+        let names = public_name_to_canonical(defined.iter().copied());
 
         let namespaced_context = tracedecay_automation::analytics::normalize_tool_name(
             "mcp__tracedecay__tracedecay_context",
         );
-        assert_eq!(
-            names.get(&namespaced_context),
-            Some(&"tracedecay_context".to_string())
-        );
+        assert_eq!(names.get(&namespaced_context), Some(&"tracedecay_context"));
     }
 
     #[test]
@@ -686,12 +680,12 @@ mod tests {
 
     #[test]
     fn every_catalog_tool_reports_a_named_tier() {
-        let other: Vec<String> = crate::get_tool_definitions()
+        let other = crate::get_tool_definitions()
             .expect("tool definitions are available")
-            .into_iter()
-            .map(|definition| definition.name)
+            .iter()
+            .map(|definition| definition.name.as_str())
             .filter(|name| tool_tier(name) == "other")
-            .collect();
+            .collect::<Vec<_>>();
         assert!(
             other.is_empty(),
             "catalog tools in the other tier: {other:?}"
