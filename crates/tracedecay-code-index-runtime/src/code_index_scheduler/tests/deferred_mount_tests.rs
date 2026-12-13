@@ -12,10 +12,9 @@ use crate::code_index_scheduler::query_runtime::{
 };
 use crate::code_index_scheduler::{
     CodeIndexGenerationPublishedV1, CodeIndexOwnerSignalsV1, CodeIndexSchedulerRegistryV1,
+    registry::GENERATION_PUBLICATION_CHANNEL_CAPACITY,
 };
 use tracedecay_runtime_core::path_safety::canonical_existing_identity;
-
-const GENERATION_PUBLICATION_CHANNEL_CAPACITY: usize = 128;
 
 fn synthetic_publication(project_root: &Path, index: usize) -> CodeIndexGenerationPublishedV1 {
     CodeIndexGenerationPublishedV1 {
@@ -298,6 +297,19 @@ async fn owner_signals_wake_on_their_own_roots_publication() {
             .is_err(),
         "a foreign root's publication must not wake this root's waiter"
     );
+
+    // The timed-out wait consumed the one foreign event above. Fill past the
+    // broadcast ring without awaiting the subscriber so the next wait takes
+    // the typed lag wake rather than polling.
+    for index in 0..=GENERATION_PUBLICATION_CHANNEL_CAPACITY {
+        registry.push_generation_publication_for_test(synthetic_publication(foreign.path(), index));
+    }
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), signals.changed()).await,
+        Ok(Ok(())),
+        "enough foreign publications must wake through broadcast lag"
+    );
+
     let canonical = canonical_existing_identity(root.path()).expect("canonical project root");
     registry.push_generation_publication_for_test(synthetic_publication(&canonical, 2));
     assert_eq!(
