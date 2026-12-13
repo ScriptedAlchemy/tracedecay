@@ -80,11 +80,10 @@ pub use scope_set::{
 };
 
 pub use tracedecay_store::{
-    CodeReadOperationV1, CodeReadResultV1, DiagnosticReadOperationV1, DiagnosticReadResultV1,
-    ExternalSourceReadOperationV1, ExternalSourceReadResultV1, FactReadOperationV1,
-    FactReadResultV1, ObservationReadOperationV1, ObservationReadResultV1, ProfileReadOperationV1,
-    ProfileReadResultV1, ProjectReadOperationV1, ProjectReadResultV1, RepositoryReadOperationV1,
-    RepositoryReadResultV1, StoredObservationRowV1,
+    DiagnosticReadOperationV1, DiagnosticReadResultV1, ExternalSourceReadOperationV1,
+    ExternalSourceReadResultV1, FactReadOperationV1, FactReadResultV1, ObservationReadOperationV1,
+    ObservationReadResultV1, ProfileReadOperationV1, ProfileReadResultV1, ProjectReadOperationV1,
+    ProjectReadResultV1, RepositoryReadOperationV1, RepositoryReadResultV1, StoredObservationRowV1,
 };
 
 #[derive(Default)]
@@ -235,9 +234,6 @@ impl ConcreteRepositoryReadExecutor {
                 .external_source
                 .execute_read(snapshot, operation)
                 .map(RepositoryReadResultV1::ExternalSource),
-            RepositoryReadOperationV1::Code(_) => Err(rusqlite::Error::InvalidParameterName(
-                "repository attachment does not own code reads".to_owned(),
-            )),
         }
     }
 

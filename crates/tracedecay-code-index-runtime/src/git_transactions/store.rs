@@ -15,11 +15,10 @@ use tracedecay_domain::{
     GitIndexTransactionId, GitIndexTransactionJournalV1, GitIndexTransactionReceiptV1,
     RepositoryId, UtcMicros,
 };
-use tracedecay_global_db::{GitIndexReadExecutor, RegisteredGlobalDbLeaseV1};
+use tracedecay_global_db::RegisteredGlobalDbLeaseV1;
 use tracedecay_runtime_core::native_runtime::{self, NativeTask, TimeoutError};
 use tracedecay_store::{
-    CodeReadOperationV1, CodeReadResultV1, CodeRecoveryCandidatesQueryV1,
-    CodeRecoveryRepositoriesQueryV1, GitIndexPreviewInputReadV1, GitIndexTransactionBeginRequestV1,
+    GitIndexPreviewInputReadV1, GitIndexTransactionBeginRequestV1,
     GitIndexTransactionBeginResultV1, GitIndexTransactionRecordV1, GitIndexTransactionStore,
     GitIndexTransactionStoreError, GitIndexTransactionStoreResult,
     GitIndexTransactionTerminalWriteV1, MAX_GIT_INDEX_PREVIEW_INPUT_GC_BATCH,
@@ -242,21 +241,6 @@ impl DaemonGitIndexTransactionStore {
     fn database(&self) -> GitIndexTransactionStoreResult<RegisteredGlobalDbLeaseV1> {
         self.inner.shared.database()
     }
-
-    async fn execute_code_read(
-        &self,
-        operation: CodeReadOperationV1,
-    ) -> GitIndexTransactionStoreResult<CodeReadResultV1> {
-        let database = self.database()?;
-        let store = database.git_index_transaction_store();
-        GitIndexReadExecutor::new(&store)
-            .execute_read(&operation)
-            .await
-    }
-}
-
-fn unexpected_read_result() -> GitIndexTransactionStoreError {
-    GitIndexTransactionStoreError::unavailable("git index store returned an unexpected read result")
 }
 
 impl GitIndexTransactionStore for DaemonGitIndexTransactionStore {
@@ -284,17 +268,6 @@ impl GitIndexTransactionStore for DaemonGitIndexTransactionStore {
             .await
     }
 
-    async fn purge_expired_preview_inputs(
-        &self,
-        observed_at: UtcMicros,
-        limit: usize,
-    ) -> GitIndexTransactionStoreResult<usize> {
-        self.database()?
-            .git_index_transaction_store()
-            .purge_expired_preview_inputs(observed_at, limit)
-            .await
-    }
-
     async fn save_preview(&self, preview: GitIndexPreviewV1) -> GitIndexTransactionStoreResult<()> {
         self.database()?
             .git_index_transaction_store()
@@ -306,28 +279,20 @@ impl GitIndexTransactionStore for DaemonGitIndexTransactionStore {
         &self,
         preview_id: &GitIndexPreviewId,
     ) -> GitIndexTransactionStoreResult<Option<GitIndexPreviewV1>> {
-        match self
-            .execute_code_read(CodeReadOperationV1::Preview(preview_id.clone()))
-            .await?
-        {
-            CodeReadResultV1::Preview(preview) => Ok(*preview),
-            _ => Err(unexpected_read_result()),
-        }
+        self.database()?
+            .git_index_transaction_store()
+            .read_preview(preview_id)
+            .await
     }
 
     async fn read_record(
         &self,
         idempotency_key: &GitIndexIdempotencyKey,
     ) -> GitIndexTransactionStoreResult<Option<GitIndexTransactionRecordV1>> {
-        match self
-            .execute_code_read(CodeReadOperationV1::TransactionRecord(
-                idempotency_key.clone(),
-            ))
-            .await?
-        {
-            CodeReadResultV1::TransactionRecord(record) => Ok(*record),
-            _ => Err(unexpected_read_result()),
-        }
+        self.database()?
+            .git_index_transaction_store()
+            .read_record(idempotency_key)
+            .await
     }
 
     async fn begin_or_replay(
@@ -366,34 +331,17 @@ impl GitIndexTransactionStore for DaemonGitIndexTransactionStore {
         &self,
         repository_id: &RepositoryId,
     ) -> GitIndexTransactionStoreResult<Vec<GitIndexTransactionRecordV1>> {
-        match self
-            .execute_code_read(CodeReadOperationV1::RecoveryCandidates(
-                CodeRecoveryCandidatesQueryV1 {
-                    repository_id: repository_id.clone(),
-                    after: None,
-                    limit: u32::MAX,
-                },
-            ))
-            .await?
-        {
-            CodeReadResultV1::RecoveryCandidates(page) => Ok(page.records),
-            _ => Err(unexpected_read_result()),
-        }
+        self.database()?
+            .git_index_transaction_store()
+            .recovery_candidates(repository_id)
+            .await
     }
 
     async fn recovery_repositories(&self) -> GitIndexTransactionStoreResult<Vec<RepositoryId>> {
-        match self
-            .execute_code_read(CodeReadOperationV1::RecoveryRepositories(
-                CodeRecoveryRepositoriesQueryV1 {
-                    after: None,
-                    limit: u32::MAX,
-                },
-            ))
-            .await?
-        {
-            CodeReadResultV1::RecoveryRepositories(page) => Ok(page.repositories),
-            _ => Err(unexpected_read_result()),
-        }
+        self.database()?
+            .git_index_transaction_store()
+            .recovery_repositories()
+            .await
     }
 
     async fn quarantine_repository(
