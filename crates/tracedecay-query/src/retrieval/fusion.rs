@@ -202,28 +202,6 @@ impl RetrievalCursorKeyringV1 {
         self.active.0.clone()
     }
 
-    pub(crate) fn verify_query_digest_for(
-        &self,
-        key_id: &RetrievalCursorKeyId,
-        request: &RetrievalRequest,
-        query_view: &EphemeralSanitizedQueryViewV1,
-        digest: &QueryDigest,
-    ) -> Result<(), QueryDigestAuthenticationError> {
-        if request.scope.privacy_domain != self.privacy_domain
-            || digest.privacy_domain != self.privacy_domain
-        {
-            return Err(QueryDigestAuthenticationError::PrivacyDomainMismatch);
-        }
-        let material = self.key_material(key_id, digest.key_epoch)?;
-        let bytes = self.query_mac_input_bytes(digest.key_epoch, query_view)?;
-        let signature = query_mac_bytes(&digest.mac)?;
-        let mut mac = Hmac::<Sha256>::new_from_slice(&material.secret)
-            .map_err(|_| QueryDigestAuthenticationError::InvalidKeyMaterial)?;
-        mac.update(&bytes);
-        mac.verify_slice(&signature)
-            .map_err(|_| QueryDigestAuthenticationError::AuthenticationFailed)
-    }
-
     pub(crate) fn verify_prepared_cursor_payload_for(
         &self,
         key_id: &RetrievalCursorKeyId,

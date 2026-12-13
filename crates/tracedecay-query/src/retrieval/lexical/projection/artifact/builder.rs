@@ -44,9 +44,8 @@ use admission::{CanonicalBatchLimitLedgerV1, TERM_INSERT_CONTROL_INTERVAL, sort_
 use admission::{
     admit_page_batch_within_memory_budget, admit_prepared_page_batch, batch_ledger_overflow,
     batch_limit, largest_exact_prepared_prefix, page_batch_ledger_charge_bytes,
-    page_preparation_upper_bound_bytes, page_prepared_retained_upper_bound_bytes,
-    prepare_exact_insert_plan, prepare_page_batch_admission, prepare_term_insert_plan,
-    prepared_batch_memory_with_posting_plans_required_bytes, validate_prepared_page_batch,
+    page_prepared_retained_upper_bound_bytes, prepare_exact_insert_plan,
+    prepare_page_batch_admission, prepare_term_insert_plan, validate_prepared_page_batch,
     validated_fixed_ledger_charge,
 };
 pub(super) use append::stored_digest_key;
@@ -485,25 +484,6 @@ impl CodeLexicalArtifactBuilderV1 {
         self.fixed_ledger_charge_bytes
     }
 
-    /// The deterministic ledger charge admitting `page` would add on top of
-    /// the fixed charge: the page's retained owned bytes plus the
-    /// summed per-record preparation upper bound (projected rows, postings,
-    /// serialization, and n-gram scratch), without allocating during
-    /// admission.
-    pub fn page_ledger_charge_bytes(
-        &self,
-        page: &VerifiedSealedLexicalPageV1,
-    ) -> Result<usize, CodeLexicalArtifactErrorV1> {
-        let transient = page_preparation_upper_bound_bytes(&self.metadata, page)?;
-        page.retained_owned_bytes()
-            .checked_add(transient)
-            .ok_or_else(|| {
-                CodeLexicalArtifactErrorV1::Contract(
-                    "lexical artifact page ledger charge overflowed".to_owned(),
-                )
-            })
-    }
-
     /// Conservative pre-preparation charge for retaining `pages` and every
     /// page's derived output/scratch upper bound. The exact post-preparation
     /// charge is carried by [`PreparedCodeLexicalArtifactPageV1`].
@@ -512,18 +492,6 @@ impl CodeLexicalArtifactBuilderV1 {
         pages: &[VerifiedSealedLexicalPageV1],
     ) -> Result<usize, CodeLexicalArtifactErrorV1> {
         page_batch_ledger_charge_bytes(&self.metadata, pages)
-    }
-
-    /// Exact memory charge used to admit already-prepared pages, including
-    /// the fixed builder ledger and both posting insertion plans.
-    pub fn prepared_batch_ledger_charge_bytes(
-        &self,
-        pages: &[PreparedCodeLexicalArtifactPageV1],
-    ) -> Result<usize, CodeLexicalArtifactErrorV1> {
-        prepared_batch_memory_with_posting_plans_required_bytes(
-            self.fixed_ledger_charge_bytes,
-            pages,
-        )
     }
 
     /// Return the largest contiguous input prefix whose complete retained,
