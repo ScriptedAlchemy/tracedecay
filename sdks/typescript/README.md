@@ -133,9 +133,9 @@ release platform package in `optionalDependencies` at the exact SDK version.
 The development manifest is unlinked and fails this check; publish the
 conformance-tested tarball staged by the release workflow. The hook also
 requires `pnpm run test:installed`,
-a check that requires a prebuilt production `tracedecay` executable at
-`target/debug/tracedecay`, or at the absolute path supplied through
-`TRACEDECAY_TEST_BIN`; the check does not build the daemon. It starts that
+a check that requires `TRACEDECAY_TEST_BIN` to contain the absolute path of
+a prebuilt production `tracedecay` executable staged from the exact Bazel CLI
+output; the check does not build or locate a default binary. It starts that
 binary with an isolated profile, packs the SDK, installs it into an isolated
 consumer project, and exercises it as an installed dependency. Do not treat
 the fast unit suite alone as publish-ready conformance. `prepublishOnly` is a

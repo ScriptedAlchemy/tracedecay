@@ -860,9 +860,9 @@ jobs:
           echo "6666b48816b39b86c3febac7b51a4ee4de6c5ca589c382ad8004b6b113f86677  npm-12.2.0.tgz" \
             | sha256sum -c -
 
-      # The conformance suite spawns target/debug/tracedecay; Bazel builds the
-      # dashboard bundle the daemon embeds.
-      - name: Build the real production daemon for conformance
+      # Bazel builds the dashboard bundle the daemon embeds.
+      - name: Build and stage the real production daemon for conformance
+        id: conformance-daemon
         uses: ./.github/actions/build-cli
         with:
           config: ci
@@ -873,6 +873,7 @@ jobs:
         working-directory: sdks/typescript
         run: pnpm run test:installed
         env:
+          TRACEDECAY_TEST_BIN: ${{ steps.conformance-daemon.outputs.path }}
           TRACEDECAY_SDK_TARBALL: ${{ github.workspace }}/sdks/typescript/${{ steps.pack.outputs.filename }}
 
       - name: Record artifact digests
