@@ -6,13 +6,13 @@ pub(super) fn real_world_prompt_cases() -> Vec<HintEval> {
         prompt_eval(
             "raw-codex-jsonl-transcripts",
             "look at raw codex jsonl transcript files if needed as well",
-            Some(HintCategory::SessionRecall),
+            Some(ContextScoutIntentKindV1::SessionRecall),
             &["tracedecay_message_search", "tracedecay_lcm_grep"],
         ),
         prompt_eval(
             "hook-verbosity-adversarial-review",
             "analyze the hook usage and verbosity and repetition in transcripts with codex where we have hints displayed",
-            Some(HintCategory::SessionRecall),
+            Some(ContextScoutIntentKindV1::SessionRecall),
             &["tracedecay_message_search", "tracedecay_lcm_grep"],
         ),
         prompt_eval(
@@ -42,13 +42,13 @@ pub(super) fn real_world_prompt_cases() -> Vec<HintEval> {
         prompt_eval(
             "what-did-we-decide-before",
             "where did we decide how memory curation should work before?",
-            Some(HintCategory::SessionRecall),
+            Some(ContextScoutIntentKindV1::SessionRecall),
             &["tracedecay_message_search"],
         ),
         prompt_eval(
             "informal-prior-session-recall",
             "remind me what we concluded about hook hints last time",
-            Some(HintCategory::SessionRecall),
+            Some(ContextScoutIntentKindV1::SessionRecall),
             &["tracedecay_message_search"],
         ),
         prompt_eval(
@@ -67,31 +67,31 @@ pub(super) fn real_world_prompt_cases() -> Vec<HintEval> {
         prompt_eval(
             "render-model-visible-hook-input",
             "write a parser renderer to render cases where you can see what model gets with extra input from hooks vs what user submitted",
-            Some(HintCategory::SessionRecall),
+            Some(ContextScoutIntentKindV1::SessionRecall),
             &["tracedecay_message_search"],
         ),
         prompt_eval(
             "prior-automation-run",
             "what happened in the last memory curator automation run?",
-            Some(HintCategory::SessionRecall),
+            Some(ContextScoutIntentKindV1::SessionRecall),
             &["tracedecay_message_search"],
         ),
         prompt_eval(
             "unexpected-test-file-on-branch",
             "my branch has a dashboard test file I didn't write and commits I didn't make — who committed this?",
-            Some(HintCategory::UnexpectedChanges),
+            Some(ContextScoutIntentKindV1::UnexpectedChanges),
             &["tracedecay_sessions_for"],
         ),
         prompt_eval(
             "branch-amended-under-me",
             "the branch appears to have been rebased and someone amended my branch while I was working — figure out where it came from",
-            Some(HintCategory::UnexpectedChanges),
+            Some(ContextScoutIntentKindV1::UnexpectedChanges),
             &["tracedecay_sessions_for", "tracedecay_message_search"],
         ),
         prompt_eval(
             "sibling-rsncc-repo",
             "look in the rsncc sibling repo and check the open PR status there",
-            Some(HintCategory::ProjectContext),
+            Some(ContextScoutIntentKindV1::ProjectContext),
             &["tracedecay_project_search"],
         ),
         prompt_eval(
@@ -103,7 +103,7 @@ pub(super) fn real_world_prompt_cases() -> Vec<HintEval> {
         prompt_eval(
             "sibling-repo-absolute-path-is-cross-project",
             "/fast/projects/rsncc/src/lib.rs in the sibling repo fails to compile, look at it",
-            Some(HintCategory::ProjectContext),
+            Some(ContextScoutIntentKindV1::ProjectContext),
             &["tracedecay_project_search"],
         ),
         prompt_eval("what-repo-is-this", "what repo is this?", None, &[]),

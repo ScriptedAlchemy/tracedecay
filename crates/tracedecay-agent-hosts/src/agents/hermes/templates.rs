@@ -4,7 +4,7 @@
 //! `tracedecay install --agent hermes`, keeping the installer flow in
 //! `super::write_plugin_files` focused on filesystem orchestration.
 
-use crate::ports::mcp_tools::{AdvertisedToolV1, format_capable_tool_names};
+use crate::ports::mcp_tools::AdvertisedToolV1;
 
 pub(super) fn plugin_manifest(
     generator_commit: &str,
@@ -50,7 +50,7 @@ with Path(__file__).with_name("schemas.json").open("r", encoding="utf-8") as sch
 pub(super) fn plugin_tools(tracedecay_bin: &str) -> String {
     let bin =
         serde_json::to_string(tracedecay_bin).unwrap_or_else(|_| "\"tracedecay\"".to_string());
-    let format_tools = format_capable_tool_names()
+    let format_tools = tracedecay_mcp_catalog::format_capable_tool_names()
         .iter()
         .map(|name| format!("    {name:?},"))
         .collect::<Vec<_>>()

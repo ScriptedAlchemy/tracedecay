@@ -612,7 +612,7 @@ fn json_flag_set(matches: &ArgMatches) -> bool {
 /// command keeps the crate default of `warn`.
 fn stderr_tracing_default(command: Option<&Commands>) -> StderrTracingDefault {
     match command {
-        Some(command) if CommandFamily::for_command(command) == CommandFamily::Hook => {
+        Some(command) if matches!(CommandFamily::for_command(command), CommandFamily::Hook(_)) => {
             StderrTracingDefault::Silent
         }
         _ => StderrTracingDefault::Warn,
@@ -768,7 +768,7 @@ enum CommandFamily {
     Project,
     Runtime,
     Agent,
-    Hook,
+    Hook(HookResponseCommand),
     Update,
     Configuration,
     Diagnostics,
@@ -781,7 +781,7 @@ impl CommandFamily {
             Self::Project => "project",
             Self::Runtime => "runtime",
             Self::Agent => "agent",
-            Self::Hook => "hook",
+            Self::Hook(_) => "hook",
             Self::Update => "update",
             Self::Configuration => "configuration",
             Self::Diagnostics => "diagnostics",
@@ -810,32 +810,7 @@ impl CommandFamily {
             | Commands::Reinstall { .. }
             | Commands::UpdatePlugin { .. }
             | Commands::Uninstall { .. } => Self::Agent,
-            Commands::HookStop
-            | Commands::HookClaudeSessionStart
-            | Commands::HookClaudePostToolUse
-            | Commands::HookClaudePostCompact
-            | Commands::HookClaudeSubagentStart
-            | Commands::HookKiroPromptSubmit
-            | Commands::HookCursorPostToolUse
-            | Commands::HookCursorPreCompact
-            | Commands::HookCursorAfterFileEdit
-            | Commands::HookCursorSessionStart
-            | Commands::HookCursorSessionEnd
-            | Commands::HookCursorAfterShell
-            | Commands::HookCursorWorkspaceOpen
-            | Commands::HookCursorStop
-            | Commands::HookCodexSessionStart
-            | Commands::HookCodexUserPromptSubmit
-            | Commands::HookCodexSubagentStart
-            | Commands::HookCodexPostToolUse
-            | Commands::HookCodexPostCompact
-            | Commands::HookCodexStop
-            | Commands::HookHermesTerminalReceipt
-            | Commands::HookKimiEvent
-            | Commands::HookOpenCodeEvent
-            | Commands::HookOpenCodeToolAfter
-            | Commands::HookPiEvent
-            | Commands::HookDroidEvent => Self::Hook,
+            Commands::HookResponse(hook) => Self::Hook(*hook),
             Commands::Upgrade { .. }
             | Commands::Update { .. }
             | Commands::PostUpdate { .. }
@@ -991,7 +966,9 @@ async fn dispatch_command(
         CommandFamily::Agent => dispatch_agent_command(profile, command, host_bundle)
             .await
             .map(lifecycle_command_outcome),
-        CommandFamily::Hook => dispatch_hook_command(profile, command).await,
+        CommandFamily::Hook(hook) => hook_cmd::handle_hook_command(profile.clone(), hook)
+            .await
+            .map(CommandOutcome::Exit),
         CommandFamily::Update => dispatch_update_command(profile, command, host_bundle.dry_run)
             .await
             .map(lifecycle_command_outcome),
@@ -1523,44 +1500,6 @@ async fn dispatch_agent_command(
     Ok(completion)
 }
 
-async fn dispatch_hook_command(
-    profile: &ProfileRoot,
-    command: Commands,
-) -> tracedecay_domain::errors::Result<CommandOutcome> {
-    let code = match command {
-        hook_command @ (Commands::HookStop
-        | Commands::HookClaudeSessionStart
-        | Commands::HookClaudePostToolUse
-        | Commands::HookClaudePostCompact
-        | Commands::HookClaudeSubagentStart
-        | Commands::HookKiroPromptSubmit
-        | Commands::HookCursorPostToolUse
-        | Commands::HookCursorPreCompact
-        | Commands::HookCursorAfterFileEdit
-        | Commands::HookCursorSessionStart
-        | Commands::HookCursorSessionEnd
-        | Commands::HookCursorAfterShell
-        | Commands::HookCursorWorkspaceOpen
-        | Commands::HookCursorStop
-        | Commands::HookCodexSessionStart
-        | Commands::HookCodexUserPromptSubmit
-        | Commands::HookCodexSubagentStart
-        | Commands::HookCodexPostToolUse
-        | Commands::HookCodexPostCompact
-        | Commands::HookCodexStop
-        | Commands::HookHermesTerminalReceipt
-        | Commands::HookKimiEvent
-        | Commands::HookOpenCodeEvent
-        | Commands::HookOpenCodeToolAfter
-        | Commands::HookPiEvent
-        | Commands::HookDroidEvent) => {
-            hook_cmd::handle_hook_command(profile.clone(), hook_command).await?
-        }
-        _ => unreachable!("non-hook command passed to hook dispatcher"),
-    };
-    Ok(CommandOutcome::Exit(code))
-}
-
 async fn dispatch_update_command(
     profile: &ProfileRoot,
     command: Commands,
@@ -1771,7 +1710,7 @@ enum CommandStartupPolicy {
 
 impl CommandStartupPolicy {
     fn for_command(command: &Commands) -> Self {
-        if CommandFamily::for_command(command) == CommandFamily::Hook {
+        if matches!(CommandFamily::for_command(command), CommandFamily::Hook(_)) {
             return Self::SkipAll;
         }
 

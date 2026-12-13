@@ -1,4 +1,6 @@
-use super::tool_hints::{HintCategory, MAX_HINTS_PER_SESSION};
+use tracedecay_domain::configuration::ContextScoutIntentKindV1;
+
+use super::tool_hints::MAX_HINTS_PER_SESSION;
 use super::{
     HostIntegrationIdV1, Path, PathBuf, ToolHint, Value, deduped_project_hint_with_id,
     mint_hint_id, record_hint_emitted, record_hook_invoked,
@@ -18,7 +20,7 @@ const TERMINAL_EVENTS: &[&str] = &[
 
 fn test_hint() -> ToolHint {
     ToolHint {
-        category: HintCategory::Impact,
+        category: ContextScoutIntentKindV1::Impact,
         message: "use tracedecay_impact".to_string(),
         context: "context".to_string(),
         nonblocking: true,
@@ -310,9 +312,9 @@ fn budget_exhaustion_records_suppressed_budget_terminal() {
     let session = "session-budget".to_string();
     // Fill the budget with distinct categories.
     let categories = [
-        HintCategory::Search,
-        HintCategory::FileRead,
-        HintCategory::Impact,
+        ContextScoutIntentKindV1::Search,
+        ContextScoutIntentKindV1::FileRead,
+        ContextScoutIntentKindV1::Impact,
     ];
     assert_eq!(categories.len(), MAX_HINTS_PER_SESSION);
     for category in categories {
@@ -346,7 +348,7 @@ fn budget_exhaustion_records_suppressed_budget_terminal() {
         Some(session.clone()),
         &over_id,
         ToolHint {
-            category: HintCategory::CallGraph,
+            category: ContextScoutIntentKindV1::CallGraph,
             message: "m".to_string(),
             context: "c".to_string(),
             nonblocking: true,

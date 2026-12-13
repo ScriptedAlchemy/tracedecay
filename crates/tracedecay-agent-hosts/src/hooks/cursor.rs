@@ -406,10 +406,10 @@ fn cursor_tool_hint_input(parsed: &Value) -> ToolHintInput {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use std::time::Duration;
+    use tracedecay_domain::configuration::ContextScoutIntentKindV1;
 
     use tracedecay_runtime_core::config::ProfileRoot;
 
-    use super::super::tool_hints::HintCategory;
     use super::{cursor_tool_hint_input, decide_hint};
 
     #[tokio::test]
@@ -454,7 +454,7 @@ mod tests {
         );
     }
 
-    fn post_tool_use_category(event: serde_json::Value) -> Option<HintCategory> {
+    fn post_tool_use_category(event: serde_json::Value) -> Option<ContextScoutIntentKindV1> {
         decide_hint(&cursor_tool_hint_input(&event)).map(|hint| hint.category)
     }
 
@@ -464,7 +464,7 @@ mod tests {
             "tool_name": "Grep",
             "tool_input": { "pattern": "impact", "path": "src" },
         }));
-        assert_eq!(category, Some(HintCategory::Search));
+        assert_eq!(category, Some(ContextScoutIntentKindV1::Search));
     }
 
     #[test]

@@ -47,7 +47,7 @@ use tracedecay_contracts::{
     HintOutcomeCorrelationPort, HintOutcomeObservation, HintOutcomePortError, HintOutcomeResolution,
 };
 
-use super::tool_hints::expected_tools_for_key;
+use tracedecay_policy::intent_catalog::expected_tools_for_key;
 
 /// Registered-store port composition and the post-ingest settlement pass.
 pub mod settlement;
