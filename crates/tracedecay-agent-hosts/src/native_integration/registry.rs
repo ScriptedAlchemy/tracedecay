@@ -187,10 +187,6 @@ impl DaemonNativeIntegrationOwner {
         &self.service
     }
 
-    pub fn service_arc(&self) -> Arc<DaemonProjectNativeIntegrationService> {
-        Arc::clone(&self.service)
-    }
-
     pub fn worktree_service_arc(&self) -> Option<Arc<DaemonProjectNativeWorktreeService>> {
         self.worktrees.as_ref().map(Arc::clone)
     }
@@ -338,7 +334,7 @@ impl DaemonNativeIntegrationOwner {
             database,
             coordinator,
             registration,
-            self.service_arc(),
+            Arc::clone(&self.service),
             self.store.clone(),
         )?;
         runtimes.insert(scope.scope_digest.clone(), Arc::clone(&runtime));
@@ -1114,7 +1110,7 @@ mod tests {
             )
             .await
             .expect("second ensure");
-        assert!(Arc::ptr_eq(&owner.service_arc(), &second.service_arc()));
+        assert!(Arc::ptr_eq(&owner.service, &second.service));
 
         // Shutdown fences composition and resolution fail closed.
         registry.shutdown().await.expect("shutdown");
