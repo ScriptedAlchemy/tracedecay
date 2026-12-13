@@ -131,7 +131,10 @@ where
                     match (self.source)(&mut self.chunk) {
                         Ok(0) => {
                             self.ended = true;
-                            self.codec.decode_eof(&mut self.buffered)
+                            match self.codec.decode_eof(&mut self.buffered) {
+                                Ok(None) => return None,
+                                outcome => outcome,
+                            }
                         }
                         Ok(read) => {
                             self.buffered.extend_from_slice(&self.chunk[..read]);
