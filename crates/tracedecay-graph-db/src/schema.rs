@@ -527,7 +527,6 @@ pub(crate) fn projection_properties(
 pub(crate) fn publication_properties(
     namespace: &GraphNamespace,
     key: &GraphIdempotencyKey,
-    publication_digest: &str,
     input_digest: &str,
     commit: &GraphCommit,
 ) -> Result<Vec<(String, Value)>, GraphDbError> {
@@ -546,7 +545,7 @@ pub(crate) fn publication_properties(
         ),
         (
             PUBLICATION_DIGEST_PROPERTY.to_owned(),
-            Value::from(publication_digest),
+            Value::from(commit.digest.as_str()),
         ),
         (
             PUBLICATION_INPUT_DIGEST_PROPERTY.to_owned(),

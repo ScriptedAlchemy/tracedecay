@@ -70,7 +70,6 @@ pub(crate) struct StoredRelation {
 
 #[derive(Clone, Debug)]
 pub(crate) struct StoredPublication {
-    pub(crate) digest: String,
     pub(crate) input_digest: String,
     pub(crate) commit: GraphCommit,
 }
@@ -1209,11 +1208,13 @@ pub(crate) fn publication(
             message: "publication index does not match its scalar identity".to_owned(),
         });
     }
+    // The native format still requires the publication digest even though
+    // staging checks replay against the input digest and the commit.
+    required_string(
+        record.get_property(PUBLICATION_DIGEST_PROPERTY),
+        "publication digest",
+    )?;
     Ok(Some(StoredPublication {
-        digest: required_string(
-            record.get_property(PUBLICATION_DIGEST_PROPERTY),
-            "publication digest",
-        )?,
         input_digest: required_string(
             record.get_property(PUBLICATION_INPUT_DIGEST_PROPERTY),
             "publication input digest",
@@ -1858,7 +1859,6 @@ mod tests {
                                 generation_dependency_digest: None,
                                 publication_record: Some((
                                     key.clone(),
-                                    digest.clone(),
                                     PUBLICATION_INPUT_DIGEST.to_owned(),
                                 )),
                             },
@@ -1952,7 +1952,7 @@ mod tests {
                 .unwrap();
             assert_eq!(stored.commit.watermark.as_str(), watermark);
             assert_eq!(&stored.commit, commit);
-            assert_eq!(&stored.digest, digest);
+            assert_eq!(&stored.commit.digest, digest);
             assert_eq!(stored.input_digest, PUBLICATION_INPUT_DIGEST);
             assert_eq!(&projection.commit, commit);
             let traversed = database

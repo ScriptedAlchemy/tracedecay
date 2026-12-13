@@ -40,7 +40,7 @@ pub(crate) struct CommitMetadata {
     pub(crate) digest: String,
     pub(crate) generation_dependency_digest:
         Option<tracedecay_store::runtime::GraphDependencyGenerationClosureDigestV1>,
-    pub(crate) publication_record: Option<(GraphIdempotencyKey, String, String)>,
+    pub(crate) publication_record: Option<(GraphIdempotencyKey, String)>,
 }
 
 impl CommitMetadata {
@@ -139,7 +139,7 @@ fn apply_in_transaction(
     batch: &GraphWriteBatch,
     commit: &GraphCommit,
     previous_projection: Option<grafeo_common::types::NodeId>,
-    publication_record: Option<&(GraphIdempotencyKey, String, String)>,
+    publication_record: Option<&(GraphIdempotencyKey, String)>,
     existing: &ExistingBatchState,
     external_endpoints: &ResolvedRelationEndpoints,
     check: &dyn Fn() -> Result<(), GraphDbError>,
@@ -264,9 +264,8 @@ fn apply_in_transaction(
             )?;
         }
     }
-    if let Some((key, digest, input_digest)) = publication_record {
-        let properties =
-            publication_properties(&batch.namespace, key, digest, input_digest, commit)?;
+    if let Some((key, input_digest)) = publication_record {
+        let properties = publication_properties(&batch.namespace, key, input_digest, commit)?;
         tracked_create_node(
             session,
             &[PUBLICATION_LABEL.to_owned()],
