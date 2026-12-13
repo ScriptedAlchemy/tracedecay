@@ -20,6 +20,7 @@ use tracedecay_store::{
 
 use crate::fact_store::DatabaseFactStore;
 use crate::fact_store::crud::{initial_batch, sanitize_payload};
+use crate::fact_store::primitives::payload_access_label;
 use tracedecay_privacy::{MemoryFactSanitizationV1, sanitize_memory_fact_payload};
 use tracedecay_runtime_core::db::engine::params;
 use tracedecay_runtime_core::db::{Database, DatabaseAuthority, TestDatabaseRuntimeMode};
@@ -143,8 +144,11 @@ async fn add_fact(
         outcome.commit_receipt().is_some(),
         "fixture content was suppressed as a normalized duplicate"
     );
-    ProjectMemoryFactIdV1::new(owner, outcome.fact().fact_id().clone())
-        .expect("entity-count parity fact target")
+    ProjectMemoryFactIdV1::new(
+        outcome.fact().owner().clone(),
+        outcome.fact().fact_id().clone(),
+    )
+    .expect("entity-count parity fact target")
 }
 
 async fn overview_entity_count(store: &DatabaseFactStore<'_>, owner: &FactOwnerV1) -> (u64, u64) {
@@ -401,7 +405,7 @@ async fn entity_counts_exclude_facts_that_are_not_eligible_or_have_no_active_ass
             transaction
                 .execute(
                     "UPDATE memory_v2_current_facts SET payload_access = ?1 WHERE fact_id = ?2",
-                    params![*state, target.fact_id().as_str()],
+                    params![payload_access_label(*state), target.fact_id().as_str()],
                 )
                 .await
                 .unwrap_or_else(|error| panic!("set {label} payload state: {error}")),
