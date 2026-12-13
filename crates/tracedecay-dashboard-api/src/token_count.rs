@@ -482,6 +482,18 @@ pub fn spawn_warm(state: &DashboardState) {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "token-counting")]
+    #[test]
+    fn displayed_content_keeps_special_markers_as_ordinary_text() {
+        let text = "雪\n<|endoftext|>";
+        let expected = count_ordinary_tokens(text).unwrap();
+        assert_eq!(
+            count_text_tokens(text),
+            Some(i64::try_from(expected).unwrap())
+        );
+        assert_eq!(count_text_tokens(""), Some(0));
+    }
+
     fn test_conn() -> (
         tempfile::TempDir,
         tracedecay_runtime_core::db::engine::TestConnection,

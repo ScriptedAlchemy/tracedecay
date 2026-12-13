@@ -1691,6 +1691,17 @@ mod tests {
     use tempfile::TempDir;
     use tracedecay_contracts::context_scout::ContextScoutCandidateEvidenceV1;
 
+    #[cfg(feature = "token-counting")]
+    #[test]
+    fn scout_counts_ordinary_tokens_in_serialized_json() {
+        let value = serde_json::json!({"text": "雪\n<|endoftext|>"});
+        let expected = count_ordinary_tokens(r#"{"text":"雪\n<|endoftext|>"}"#).unwrap();
+        assert_eq!(
+            serialized_token_count(&value),
+            Some(usize::try_from(expected).unwrap())
+        );
+    }
+
     fn address() -> ContextScoutAddressV1 {
         ContextScoutAddressV1 {
             profile_id: [1; 16],
