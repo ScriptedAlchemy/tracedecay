@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 use tracedecay_application::lsp_runtime::LspCodeIndexProjectionIdentityPort;
@@ -24,8 +24,9 @@ use tracedecay_code_index_runtime::code_index_executor::code_index_search_execut
 use tracedecay_code_index_runtime::code_index_scheduler::{
     CodeGraphActivationAuthorityV1, CodeGraphActivationPolicyV1, CodeIndexDemandAdmissionV1,
     CodeIndexIgnoredDependencyRequestV1, CodeIndexOwnerSignalsV1, CodeIndexReconcileOutcomeV1,
-    CodeIndexSchedulerRegistryV1, CodeIndexWorktreeSchedulerV1, RetainedGraphRecoveryPauseV1,
-    SharedCodeIndexBytePoolV1, install_injected_catalog_warm_gate, scoped_code_index_store_root,
+    CodeIndexSchedulerRegistryV1, CodeIndexWorkerPhaseV1, CodeIndexWorktreeSchedulerV1,
+    RetainedGraphRecoveryPauseV1, SharedCodeIndexBytePoolV1, install_injected_catalog_warm_gate,
+    scoped_code_index_store_root,
 };
 use tracedecay_code_index_runtime::mcp_admission::{
     CodeIndexMcpAdmissionUnavailableV1, CodeIndexMcpReadAdmissionV1, CodeIndexMcpReadGrantV1,
@@ -2295,6 +2296,7 @@ struct PersistentGraphMountV1 {
     graph_runtime: Arc<DaemonSessionRuntimeRegistryV1>,
     scope: ResolvedScope,
     generation_id: CodeGenerationId,
+    ready_after: Duration,
     _database_scope: tracedecay_runtime_core::db::DaemonDatabaseScope,
     _profile: TempDir,
 }
@@ -2336,6 +2338,7 @@ impl PersistentGraphMountV1 {
         )
         .await
         .expect("bound project graph runtime");
+        let publish_started = Instant::now();
         registry
             .mount_worktree_with_graph_runtime(
                 project_id.clone(),
@@ -2365,8 +2368,10 @@ impl PersistentGraphMountV1 {
                 reached,
                 tracedecay_contracts::code_index_freshness::CodeIndexReadinessWaitReadV1::Reached { .. }
             ),
-            "the first index must reach fresh with graph serving: {reached:?}"
+            "the first index must reach fresh with graph serving after {:?}: {reached:?}",
+            publish_started.elapsed()
         );
+        let ready_after = publish_started.elapsed();
         let text = registry
             .retained_text_owner_for_root(fixture.path())
             .await
@@ -2384,6 +2389,7 @@ impl PersistentGraphMountV1 {
             graph_runtime,
             scope,
             generation_id: text.metadata().manifest().generation_id.clone(),
+            ready_after,
             _database_scope: database_scope,
             _profile: profile,
         }
@@ -2433,18 +2439,24 @@ async fn initial_publisher_parks_and_releases_its_graph(
         .await
         .expect("mounted owner activity");
     let mut headroom = owners.subscribe_headroom();
+    let started = Instant::now();
+    let mut first_park_after = None;
+    let mut last_owner_sample = None;
     tokio::time::timeout(Duration::from_secs(30), async {
         loop {
-            if activity.worker_phase()
-                == tracedecay_code_index_runtime::code_index_scheduler::CodeIndexWorkerPhaseV1::Parked
-                && !activity.wake_pending()
-                && serving_graph_owners(
-                    &owners.report(std::time::Instant::now()),
-                    mount.generation_id.as_str(),
-                )
-                .is_empty()
-            {
-                break;
+            if activity.worker_phase() == CodeIndexWorkerPhaseV1::Parked {
+                first_park_after.get_or_insert_with(|| started.elapsed());
+                if !activity.wake_pending() {
+                    let sampled_at = Instant::now();
+                    let remaining = serving_graph_owners(
+                        &owners.report(sampled_at),
+                        mount.generation_id.as_str(),
+                    );
+                    if remaining.is_empty() {
+                        break;
+                    }
+                    last_owner_sample = Some((sampled_at - started, remaining));
+                }
             }
             tokio::select! {
                 changed = activity.changed() => changed.expect("live owner activity"),
@@ -2453,7 +2465,18 @@ async fn initial_publisher_parks_and_releases_its_graph(
         }
     })
     .await
-    .expect("initial publisher parks and releases its graph");
+    .unwrap_or_else(|error| {
+        panic!(
+            "initial publisher parks and releases its graph: {error:?}; ready_after={:?}, \
+             waited={:?}, first_park_observed_after={first_park_after:?}, phase={:?}, \
+             passes={:?}, wake_pending={}, last_retained_graph_owners={last_owner_sample:?}",
+            mount.ready_after,
+            started.elapsed(),
+            activity.worker_phase(),
+            activity.passes(),
+            activity.wake_pending(),
+        );
+    });
 }
 
 /// Status reads the generation census and freshness on every poll. Neither
