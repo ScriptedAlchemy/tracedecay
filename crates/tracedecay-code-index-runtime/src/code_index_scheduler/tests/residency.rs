@@ -1,17 +1,29 @@
 use std::fmt::Write as _;
 use std::num::NonZeroU64;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
+use tracedecay_code_index::graph_projection::{
+    CODE_GRAPH_PROJECTOR_REVISION, CodeGraphProjectionStore, CodeGraphReadinessRequirement,
+    build_code_graph_manifest, code_graph_idempotency_key, code_graph_projection_identity,
+};
 use tracedecay_code_index::parallelism::CodeIndexWorkerRuntimeV1;
+use tracedecay_contracts::CancellationSignal;
 use tracedecay_contracts::code_index_freshness::{
     CodeGraphServingReadinessV1, CodeIndexBuildBlockedReasonV1, CodeIndexStalenessStateV1,
 };
 use tracedecay_domain::configuration::CodeIndexWorkerSelectionV1;
 use tracedecay_domain::{CodeGenerationId, ProjectId, WorktreeId};
+use tracedecay_graph_db::{
+    GraphDbOwnerRegistrationV1, GraphDbRegistration, GraphDbRegistry, GraphDbRegistryConfig,
+    GraphNamespace, GraphProjectorRevision, NeverCancelled,
+};
+use tracedecay_runtime_core::db::{
+    Database, DatabaseAuthority, TestDatabaseRuntimeMode, TestDatabaseRuntimeScope,
+};
 use tracedecay_runtime_core::path_safety::canonical_existing_identity;
 use tracedecay_runtime_core::resident_memory::{
     ProcessResidentMemoryV1, ProcessResidentSampleV1, ProcessSharedMemoryReservationV1,
@@ -19,6 +31,17 @@ use tracedecay_runtime_core::resident_memory::{
     ResidentMemoryReservationV1, ResidentOwnerBytesV1, ResidentOwnerKindV1,
     ResidentOwnerReleaseCauseV1, ResidentOwnerReleaseV1, ResidentOwnerSampleV1,
     ResidentOwnerScopeV1, ResidentOwnerV1, ResidentOwnersReportV1, ResidentOwnersV1,
+};
+use tracedecay_runtime_core::shard_runtime::registry::{
+    LifecycleShardRuntimePublisher, ResolvedStoreLocator, StoreRuntimeKey, StoreRuntimeOpenMode,
+    StoreRuntimeRegistry, StoreRuntimeRegistryFailure, StoreRuntimeRegistryFuture,
+    StoreRuntimeResolver,
+};
+use tracedecay_store::{
+    GraphPublicationInputDigestV1, GraphPublicationOperationContextV1, GraphPublicationStoreV1,
+    RuntimeCancellationIdV1, RuntimeCancellationIdentityV1, RuntimeDeadlineIdV1, RuntimeDeadlineV1,
+    RuntimeInterruptionV1, RuntimeRequestControlV1, RuntimeRequestProbeV1, VerifiedStoreLocatorV1,
+    canonical_store_locator_digest,
 };
 
 use super::super::{
@@ -273,6 +296,273 @@ async fn a_parked_worktree_releases_catalog_and_engine_and_reports_warming() {
     );
 
     registry.shutdown().await;
+}
+
+struct ParkGraphLocation(PathBuf);
+
+impl StoreRuntimeResolver for ParkGraphLocation {
+    fn resolve<'a>(
+        &'a self,
+        key: &'a StoreRuntimeKey,
+        _mode: StoreRuntimeOpenMode,
+        _authority: Option<&'a DatabaseAuthority>,
+    ) -> StoreRuntimeRegistryFuture<'a, Result<ResolvedStoreLocator, StoreRuntimeRegistryFailure>>
+    {
+        self.resolve_graph(key)
+    }
+
+    fn resolve_graph<'a>(
+        &'a self,
+        key: &'a StoreRuntimeKey,
+    ) -> StoreRuntimeRegistryFuture<'a, Result<ResolvedStoreLocator, StoreRuntimeRegistryFailure>>
+    {
+        let locator = VerifiedStoreLocatorV1::new(
+            key.shard_id().clone(),
+            key.incarnation(),
+            canonical_store_locator_digest(&self.0).expect("graph path digest"),
+        );
+        let location = ResolvedStoreLocator::new(locator, self.0.clone());
+        Box::pin(async move { Ok(location) })
+    }
+}
+
+struct ParkGraphPublicationProbe<'a> {
+    control: &'a RuntimeRequestControlV1,
+    committed: AtomicBool,
+}
+
+impl RuntimeRequestProbeV1 for ParkGraphPublicationProbe<'_> {
+    fn cancellation_identity(&self) -> &RuntimeCancellationIdentityV1 {
+        &self.control.cancellation
+    }
+
+    fn deadline_identity(&self) -> &RuntimeDeadlineV1 {
+        &self.control.deadline
+    }
+
+    fn interruption(&self) -> Option<RuntimeInterruptionV1> {
+        None
+    }
+
+    fn try_begin_commit(&self) -> bool {
+        !self.committed.swap(true, Ordering::AcqRel)
+    }
+}
+
+async fn install_releasable_park_graph(
+    text: &super::super::LatestCodeTextGenerationV1,
+    latest: &super::super::LatestCompleteCodeIndexV1,
+    scratch: &Path,
+) -> Arc<CodeGraphProjectionStore> {
+    crate::register_test_schema_installer();
+    let relational = scratch.join("project.db");
+    let authority = DatabaseAuthority::acquire_test(&relational, "park graph fixture")
+        .expect("fixture authority");
+    let (database, _) = Database::publish_registered_test_runtime(
+        &relational,
+        &authority,
+        TestDatabaseRuntimeMode::Initialize,
+        TestDatabaseRuntimeScope::Project {
+            project_id: test_project_id(),
+        },
+    )
+    .await
+    .expect("project database");
+    let binding = database.registered_binding();
+    let key = StoreRuntimeKey::new(binding.shard_id.clone(), binding.incarnation);
+    let store_registry = StoreRuntimeRegistry::new(
+        tokio::runtime::Handle::current(),
+        Arc::new(ParkGraphLocation(scratch.join("graph.grafeo"))),
+        Arc::new(LifecycleShardRuntimePublisher),
+    )
+    .expect("store registry");
+    let graph_lease = store_registry
+        .retain_graph_store(key.clone())
+        .await
+        .expect("retained graph store");
+    let (attachment, _) = store_registry
+        .attach_graph_store_owner(key)
+        .await
+        .expect("graph store owner");
+    let registration = || GraphDbRegistration {
+        authority_lease: graph_lease.clone(),
+        cancellation: Arc::new(NeverCancelled),
+        lifecycle_cancellation: Arc::new(NeverCancelled),
+        deadline: Instant::now() + SERVING_SEAT_FAILURE_CEILING,
+    };
+    let graphs = GraphDbRegistry::new(GraphDbRegistryConfig { max_open: 1 }).expect("graphs");
+    let owner = graphs
+        .resolve_lazy_owner_attachment(GraphDbOwnerRegistrationV1 {
+            operation: registration(),
+            authority_attachment: Box::new(attachment),
+        })
+        .expect("lazy graph owner");
+
+    let generation = latest.generation().manifest().generation_id.clone();
+    let projection = code_graph_projection_identity(GraphNamespace::new("code-graph").unwrap())
+        .expect("graph projection");
+    let revision = GraphProjectorRevision::try_from(CODE_GRAPH_PROJECTOR_REVISION.to_owned())
+        .expect("projector revision");
+    let manifest = Arc::new(
+        build_code_graph_manifest(
+            projection,
+            &generation,
+            latest.generation().edges(),
+            latest.generation().chunks().chunks(),
+            &revision,
+            Arc::new(NeverCancelled),
+        )
+        .expect("graph manifest"),
+    );
+    let replay = manifest
+        .relational_replay(
+            binding.shard_id.clone(),
+            code_graph_idempotency_key(&generation, &revision).expect("publication key"),
+            GraphPublicationInputDigestV1::new(format!("sha256:{}", "a".repeat(64))).unwrap(),
+            None,
+            &|| Ok(()),
+        )
+        .expect("graph replay");
+    let mut authority = database
+        .graph_publication_storage()
+        .expect("publication storage");
+    let control = RuntimeRequestControlV1 {
+        requested_at: tracedecay_contracts::clock::now_micros(),
+        deadline: RuntimeDeadlineV1 {
+            deadline_id: RuntimeDeadlineIdV1::new("deadline.park-graph").unwrap(),
+        },
+        cancellation: RuntimeCancellationIdentityV1 {
+            cancellation_id: RuntimeCancellationIdV1::new("cancel.park-graph").unwrap(),
+            generation: 1,
+        },
+    };
+    let probe = || ParkGraphPublicationProbe {
+        control: &control,
+        committed: AtomicBool::new(false),
+    };
+    authority
+        .append_replay(
+            &replay,
+            &GraphPublicationOperationContextV1::new(&control, &probe()).unwrap(),
+        )
+        .expect("journal graph replay");
+    let lease = owner.issue_lease().expect("publication lease");
+    let commit = graphs
+        .publish_verified_with_lease(
+            &lease,
+            &mut authority,
+            &GraphPublicationOperationContextV1::new(&control, &probe()).unwrap(),
+            &replay.key,
+        )
+        .expect("publish verified graph");
+    let graph = Arc::new(
+        CodeGraphProjectionStore::from_verified_snapshot(commit.snapshot, generation.clone())
+            .expect("graph store"),
+    );
+    graph.warm_serving_engine().expect("warm engine");
+    let evidence = graph
+        .evidence_reader_with_cancellation(
+            &generation,
+            Some(latest.generation().snapshot().repository.clone()),
+            latest.source_freshness().expect("source freshness"),
+            Arc::new(NeverCancelled),
+        )
+        .expect("graph evidence reader");
+    text.install_graph_serving(
+        evidence,
+        Some(Arc::clone(&graph)),
+        super::super::CodeGraphServingAuthorityV1::Memory,
+    )
+    .expect("seat releasable graph");
+    graph
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_parked_worktree_releases_the_remaining_graph_owner_when_a_reader_drains() {
+    for held in [
+        ResidentOwnerKindV1::GraphEngine,
+        ResidentOwnerKindV1::GraphCatalog,
+    ] {
+        let fixture = GitFixture::new(ALPHA_LIB_V1);
+        let store = TempDir::new().expect("store root");
+        let scratch = TempDir::new().expect("graph fixture root");
+        let owners = Arc::new(ResidentOwnersV1::new(IDLE_WINDOW));
+        let (registry, _) = mounted_core_query_worktree_in(
+            CodeIndexSchedulerRegistryV1::new(1).with_resident_owners(Arc::clone(&owners)),
+            &fixture,
+            &store,
+        )
+        .await;
+        let latest = wait_for_live_complete_generation(&registry, fixture.path()).await;
+        let text = wait_for_queryable_text_generation(&registry, fixture.path()).await;
+        wait_for_settled_owner(&registry, fixture.path()).await;
+        wait_for_worker_phase(&registry, fixture.path(), CodeIndexWorkerPhaseV1::Parked).await;
+        let graph = install_releasable_park_graph(&text, &latest, scratch.path()).await;
+        assert!(matches!(
+            text.code_graph_serving_readiness(),
+            CodeGraphServingReadinessV1::Warming { .. }
+        ));
+        registry
+            .release_decode_when_parked_for_test(fixture.path())
+            .await;
+        assert!(graph.serving_engine_bytes().unwrap().is_some());
+
+        let engine_reader = (held == ResidentOwnerKindV1::GraphEngine).then(|| {
+            graph
+                .try_retain_resident_for(CodeGraphReadinessRequirement::Engine)
+                .expect("engine-only reader admitted during first catalog warm")
+        });
+        graph
+            .warm_interactive_catalog_with_cancellation(None, Arc::new(NeverCancelled))
+            .expect("finish first catalog warm");
+        let catalog_reader = (held == ResidentOwnerKindV1::GraphCatalog).then(|| {
+            graph
+                .interactive_reader(
+                    graph.generation(),
+                    &CancellationSignal::active("cancel.test.park-catalog-reader").unwrap(),
+                )
+                .expect("catalog reader admitted")
+        });
+        assert_eq!(
+            text.code_graph_serving_readiness(),
+            CodeGraphServingReadinessV1::Ready
+        );
+        let mut headroom = owners.subscribe_headroom();
+        text.note_catalog_warm_settled();
+        tokio::time::timeout(SERVING_SEAT_FAILURE_CEILING, headroom.changed())
+            .await
+            .expect("first catalog warm retries park release")
+            .expect("partial park release reports headroom");
+        assert_eq!(graph_copy_kinds(&owners.report(Instant::now())), [held]);
+
+        drop(engine_reader);
+        drop(catalog_reader);
+        tokio::time::timeout(SERVING_SEAT_FAILURE_CEILING, headroom.changed())
+            .await
+            .unwrap_or_else(|_| panic!("{held:?} stayed resident after its reader drained"))
+            .expect("park release reports headroom");
+        assert!(graph_copy_kinds(&owners.report(Instant::now())).is_empty());
+
+        let reader = graph
+            .await_rewarm_and_retain_for(
+                SERVING_SEAT_FAILURE_CEILING,
+                CodeGraphReadinessRequirement::Catalog,
+            )
+            .expect("next graph read reseats both graph owners");
+        drop(reader);
+        assert_eq!(
+            text.code_graph_serving_readiness(),
+            CodeGraphServingReadinessV1::Ready
+        );
+        registry
+            .release_decode_when_parked_for_test(fixture.path())
+            .await;
+        assert_eq!(
+            text.code_graph_serving_readiness(),
+            CodeGraphServingReadinessV1::Ready
+        );
+        registry.shutdown().await;
+    }
 }
 
 /// Park during the first catalog warm must not leave catalog/engine resident
