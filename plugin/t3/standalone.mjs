@@ -5,29 +5,35 @@ import { lstat, realpath } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { parseArgs, promisify } from 'node:util';
-import { PLUGIN_OPERATION_MAX_BYTES, ProjectCodeQuery, ProjectCodeQueryResult } from '@t3tools/contracts';
-import { FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import * as Semaphore from 'effect/Semaphore';
 
 import { createReader } from './engine.mjs';
-import { Analysis, CodeAnalysis, Decision, DecisionHistory, inspect, readImpact, remember } from './src/impact.ts';
-import { projectSurvey } from './src/schema.ts';
+import { Analysis, Decision, ImpactQuery, makeImpact, RememberInput } from './src/core/impact.ts';
+import { ProjectCodeQuery, ProjectCodeQueryResult, queryFrameBytes } from './src/core/projectCode.ts';
+import { Survey, surveyInput } from './src/core/survey.ts';
 
+class StandaloneError extends Schema.TaggedError()('FeatureProjectStorageError', {
+  reason: Schema.Literals(['unavailable', 'invalid-input', 'invalid-record', 'incompatible', 'conflict']),
+}) {}
+
+const invalidInput = () => new StandaloneError({ reason: 'invalid-input' });
+const invalidRecord = () => new StandaloneError({ reason: 'invalid-record' });
+const unavailable = () => new StandaloneError({ reason: 'unavailable' });
+const { CodeAnalysis, DecisionHistory, inspect } = makeImpact('standalone', invalidRecord);
 const parseDecision = Schema.decodeUnknownSync(Decision);
 const decodeRecord = Schema.decodeUnknownEffect(Schema.fromJsonString(Decision));
 
 const execute = promisify(execFile);
 const identity = root => createHash('sha256').update(root).digest('hex');
 const addon = resolve(import.meta.dirname, '../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node');
-const invalidInput = () => new FeatureProjectStorageError({ reason: 'invalid-input' });
-const unavailable = () => new FeatureProjectStorageError({ reason: 'unavailable' });
 const strict = { onExcessProperty: 'error' };
+
 const decodeCodeQuery = Schema.decodeUnknownEffect(ProjectCodeQuery, strict);
-const decodeCodeResult = Schema.decodeUnknownEffect(ProjectCodeQueryResult);
-const decodeSurveyQuery = Schema.decodeUnknownEffect(projectSurvey.input, strict);
-const decodeSurveyResult = Schema.decodeUnknownEffect(projectSurvey.output);
+const decodeCodeResult = Schema.decodeUnknownEffect(ProjectCodeQueryResult, strict);
+const decodeSurveyInput = Schema.decodeUnknownEffect(surveyInput, strict);
+const decodeSurvey = Schema.decodeUnknownEffect(Survey);
 
 export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries')(function* (options) {
   const root = options?.root;
@@ -48,16 +54,17 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
     catch: unavailable,
   }).pipe(Effect.onInterrupt(() => closeReader(reader))));
   return {
-    projectCode: input => decodeCodeQuery(input).pipe(
-      Effect.mapError(invalidInput),
-      Effect.flatMap(projectCode => query({ projectCode })),
-      Effect.flatMap(value => decodeCodeResult(value).pipe(Effect.mapError(unavailable))),
-    ),
-    survey: input => decodeSurveyQuery(input).pipe(
-      Effect.mapError(invalidInput),
-      Effect.flatMap(survey => query({ survey: { ...survey, environmentId: 'standalone' } })),
-      Effect.flatMap(value => decodeSurveyResult(value).pipe(Effect.mapError(unavailable))),
-    ),
+    projectCode: input => Effect.gen(function* () {
+      const projectCode = yield* decodeCodeQuery(input).pipe(Effect.mapError(invalidInput));
+      const result = yield* decodeCodeResult(yield* query({ projectCode })).pipe(Effect.mapError(unavailable));
+      if (result.operation !== projectCode.operation || result.checkoutPath !== workspaceRoot) return yield* unavailable();
+      return result;
+    }),
+    survey: input => Effect.gen(function* () {
+      const survey = yield* decodeSurveyInput(input).pipe(Effect.mapError(invalidInput));
+      const value = yield* query({ survey: { ...survey, environmentId: 'standalone' } });
+      return yield* decodeSurvey(value).pipe(Effect.mapError(unavailable));
+    }),
   };
 });
 
@@ -72,8 +79,7 @@ async function projectRoot(workspaceRoot, signal) {
       GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null' },
   });
   const paths = stdout.split('\0').filter(line => line.startsWith('worktree ')).map(line => line.slice(9));
-  if (!paths[0] || !paths.includes(workspaceRoot))
-    throw new FeatureProjectStorageError({ reason: 'invalid-input' });
+  if (!paths[0] || !paths.includes(workspaceRoot)) throw invalidInput();
   return realpath(paths[0]);
 }
 
@@ -81,11 +87,11 @@ async function projectRoot(workspaceRoot, signal) {
 // preserved alongside the new shared sequence, even when both started at one.
 export async function adoptHistory({ root, history, signal }) {
   signal?.throwIfAborted();
-  if (!history || history === ':memory:') throw new FeatureProjectStorageError({ reason: 'invalid-input' });
+  if (!history || history === ':memory:') throw invalidInput();
   const workspaceRoot = await realpath(root);
   const project = identity(await projectRoot(workspaceRoot, signal));
   const checkout = identity(workspaceRoot);
-  if (checkout === project) throw new FeatureProjectStorageError({ reason: 'invalid-input' });
+  if (checkout === project) throw invalidInput();
   const db = new DatabaseSync(await realpath(history));
   try {
     db.exec('BEGIN IMMEDIATE');
@@ -94,26 +100,25 @@ export async function adoptHistory({ root, history, signal }) {
     const old = db.prepare(`SELECT revision, path, record FROM tracedecay_decisions
       WHERE project=? ORDER BY revision`);
     let count = 0;
-    const invalid = () => new FeatureProjectStorageError({ reason: 'invalid-record' });
     for (const row of old.iterate(checkout)) {
       signal?.throwIfAborted();
       let decision;
       try {
-        decision = parseDecision(JSON.parse(row.record), { onExcessProperty: 'error' });
+        decision = parseDecision(JSON.parse(row.record), strict);
       } catch {
-        throw invalid();
+        throw invalidRecord();
       }
       count++;
       if (decision.threadId !== null || decision.worktree !== checkout || decision.path !== row.path ||
           decision.checkoutRevision !== undefined || decision.revision !== row.revision ||
-          row.revision !== count || !Number.isSafeInteger(latest + count)) throw invalid();
+          row.revision !== count || !Number.isSafeInteger(latest + count)) throw invalidRecord();
     }
     signal?.throwIfAborted();
     const moved = db.prepare(`UPDATE tracedecay_decisions
       SET project=?, revision=revision+?,
           record=json_set(record, '$.checkoutRevision', revision, '$.revision', revision+?)
       WHERE project=?`).run(project, latest, latest, checkout);
-    if (moved.changes !== count) throw invalid();
+    if (moved.changes !== count) throw invalidRecord();
     db.exec('COMMIT');
     return { moved: count, projectRevision: latest + count };
   } finally {
@@ -124,7 +129,7 @@ export async function adoptHistory({ root, history, signal }) {
 
 export async function standalone({ root, history, path, symbol, note, signal }) {
   signal?.throwIfAborted();
-  const request = Schema.decodeUnknownSync(readImpact.input)({ path, ...(symbol && { symbol }) });
+  const request = Schema.decodeUnknownSync(ImpactQuery)({ path, ...(symbol && { symbol }) });
   const workspaceRoot = await realpath(root);
   const primary = history ? await projectRoot(workspaceRoot, signal) : workspaceRoot;
   const projectId = identity(primary);
@@ -139,7 +144,7 @@ export async function standalone({ root, history, path, symbol, note, signal }) 
       'SELECT 1 FROM tracedecay_decisions WHERE project=? LIMIT 1',
     ).get(identity(workspaceRoot))) {
       // An older checkout-local history can have conflicting revisions. Never silently shadow it.
-      throw new FeatureProjectStorageError({ reason: 'incompatible' });
+      throw new StandaloneError({ reason: 'incompatible' });
     }
     // The collection revision and the path's records must come from the same SQLite snapshot.
     const list = db.prepare(`SELECT latest.revision AS projectRevision, recent.revision, recent.record
@@ -151,11 +156,10 @@ export async function standalone({ root, history, path, symbol, note, signal }) 
       read: path => Effect.gen(function* () {
         const rows = list.all(projectId, projectId, path);
         const items = [];
-        const invalid = () => new FeatureProjectStorageError({ reason: 'invalid-record' });
         for (const row of rows.slice(0, 4)) {
           if (row.record === null) break;
-          const item = yield* decodeRecord(row.record).pipe(Effect.mapError(invalid));
-          if (row.revision !== item.revision) return yield* invalid();
+          const item = yield* decodeRecord(row.record).pipe(Effect.mapError(invalidRecord));
+          if (row.revision !== item.revision) return yield* invalidRecord();
           items.push(item);
         }
         return { revision: rows[0].projectRevision, more: rows.length > 4, items };
@@ -180,7 +184,7 @@ export async function standalone({ root, history, path, symbol, note, signal }) 
       if (!history || result.analysis.state !== 'ready')
         return yield* Effect.fail(new Error('Saving a decision requires --history and an indexed source.'));
       const { digest, worktree } = result.analysis;
-      const input = Schema.decodeUnknownSync(remember.input)({
+      const input = Schema.decodeUnknownSync(RememberInput)({
         path, digest, worktree, note, projectRevision: result.projectRevision,
       });
       const record = parseDecision({ ...input, revision: result.projectRevision + 1,
@@ -189,7 +193,7 @@ export async function standalone({ root, history, path, symbol, note, signal }) 
       const saved = db.prepare(`INSERT INTO tracedecay_decisions (project,revision,path,record)
         SELECT ?,?,?,? WHERE (SELECT coalesce(max(revision), 0) FROM tracedecay_decisions WHERE project=?)=?`)
         .run(projectId, record.revision, path, JSON.stringify(record), projectId, result.projectRevision);
-      if (!saved.changes) return yield* new FeatureProjectStorageError({ reason: 'conflict' });
+      if (!saved.changes) return yield* new StandaloneError({ reason: 'conflict' });
       return yield* read;
     });
     return await Effect.runPromise(Effect.scoped(program), { signal });
@@ -216,17 +220,13 @@ if (import.meta.main) {
     if (positionals.length !== 1 || inputs.length !== 1 || adopt ||
         values.history !== undefined || values.remember !== undefined)
       throw new Error('Usage: standalone.mjs <checkout> (--project-code JSON | --survey JSON)');
-    if (Buffer.byteLength(inputs[0]) > PLUGIN_OPERATION_MAX_BYTES) throw invalidInput();
-    let input;
-    try {
-      input = JSON.parse(inputs[0]);
-    } catch {
-      throw invalidInput();
-    }
     const method = values.survey ? 'survey' : 'projectCode';
-    result = await Effect.runPromise(Effect.scoped(openStandaloneQueries({ root }).pipe(
-      Effect.flatMap(reader => reader[method](input)),
-    )), { signal: controller.signal });
+    result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      if (Buffer.byteLength(inputs[0]) > queryFrameBytes) return yield* invalidInput();
+      const input = yield* Effect.try({ try: () => JSON.parse(inputs[0]), catch: invalidInput });
+      const reader = yield* openStandaloneQueries({ root });
+      return yield* reader[method](input);
+    })), { signal: controller.signal });
   } else {
     if (adopt && (positionals.length !== 1 || !values.history || values.remember !== undefined))
       throw new Error('Usage: standalone.mjs <linked checkout> --history file --adopt-history');

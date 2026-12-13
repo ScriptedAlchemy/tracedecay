@@ -3,13 +3,13 @@ import { test } from 'node:test';
 import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
-import { fixtureHost, serverImports } from './fixtureHost.mjs';
+import { fixtureHost, serverImports } from '../../fixtureHost.mjs';
 
 test('the emitted TraceDecay planner bounds T3 summary generation by UTF-8 bytes',
-  { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
+  { timeout: 60000 }, async t => {
     const projectId = 'summary-project';
     const scope = { projectId, threadId: 'planned-thread' };
-    const fallbackScope = { projectId, threadId: 'fallback-thread' };
+    const waitingScope = { projectId, threadId: 'waiting-thread' };
     const { run, createProject, threadCreated, workspaceRoot, Sink, Runtime, disabled } =
       await fixtureHost(t, projectId);
     const { load } = serverImports();
@@ -158,19 +158,33 @@ test('the emitted TraceDecay planner bounds T3 summary generation by UTF-8 bytes
     await withSummaries(Effect.gen(function* () {
       assert.equal((yield* Runtime.FeatureRuntime).catalog[0].available, false);
       const service = yield* Summaries.ConversationSummaries;
+      const retained = yield* service.describe(replacement);
+      assert.equal(retained.state, 'available');
+      assert.equal(retained.summary.id, replacement.summaryId);
+      for (const read of [search(service, scope), service.expand(replacement)]) {
+        const error = yield* read.pipe(Effect.flip);
+        assert.equal(error._tag, 'ConversationSummaryError');
+        assert.equal(error.reason, 'unavailable');
+      }
+
+      yield* seedThread(waitingScope, yield* Sink.EventSinkV2);
+      assert.equal((yield* summarize(waitingScope, 'disabled-pass')).hasMore, false);
+      expectCalls([]);
+      assert.deepEqual(yield* service.list(waitingScope), {
+        enabled: true, lastPass: null, summaries: [], nextCursor: null,
+      });
+    }), disabled);
+
+    await withSummaries(Effect.gen(function* () {
+      const service = yield* Summaries.ConversationSummaries;
       const expanded = yield* service.expand(replacement);
       assert.equal(expanded.summary.state, 'available');
       assert.equal(expanded.sources[0].result.text, editedText);
-
-      yield* seedThread(fallbackScope, yield* Sink.EventSinkV2);
-      assert.equal((yield* summarize(fallbackScope, 'fallback-pass')).hasMore, false);
-      // The host planner measures characters and can send the same ten settled sources together.
-      expectCalls([sourceText.slice(0, 10)]);
-      const list = yield* service.list(fallbackScope);
-      assert.equal(list.enabled, true);
-      assert.equal(list.lastPass.generated, 1);
-      assert.equal(list.summaries.length, 1);
-      assert.equal(list.summaries[0].state, 'available');
-      assert.equal(list.summaries[0].summary.sources.length, 10);
-    }), disabled);
+      assert.ok((yield* search(service, scope)).summaries.some(hit => hit.id === replacement.summaryId));
+      assert.equal((yield* summarize(waitingScope, 'restored-pass')).hasMore, false);
+      expectCalls([sourceText.slice(0, 2), sourceText.slice(2, 10)]);
+      const list = yield* service.list(waitingScope);
+      assert.equal(list.lastPass.generated, 2);
+      assert.deepEqual(list.summaries.map(read => read.summary.sources.length), [2, 8]);
+    }));
   });

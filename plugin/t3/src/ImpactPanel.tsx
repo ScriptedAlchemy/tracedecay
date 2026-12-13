@@ -1,7 +1,7 @@
 import type { LinkedWork } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { useFeatureClient } from '@t3tools/plugin-api/feature-client';
 import type { WorkspacePanelProps } from '@t3tools/plugin-api/ui';
-import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
+import { useEffect, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from 'react';
 import { decisionDomain, readImpact, remember } from './impact.ts';
 import { identity } from './schema.ts';
 import './ImpactPanel.css';
@@ -72,7 +72,7 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
   const [report, setReport] = useState<Report>();
   const [note, setNote] = useState('');
   const [pending, setPending] = useState<Pending>();
-  const [message, setMessage] = useState('');
+  const [message, setMessage] = useState<ReactNode>('');
   const [busy, setBusy] = useState<'read' | 'save'>();
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => active.current?.abort(), []);
@@ -146,6 +146,12 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
       if (result.ok) {
         setPending(undefined);
         setNote('');
+        if (result.replayed) {
+          setReport(undefined);
+          setMessage(<>Decision saved against this snapshot. Inspect again to check the current source.
+            <br /><span>{result.value.note}</span></>);
+          return;
+        }
         setReport({ ...report, projectRevision: result.value.revision,
           decisions: [{ ...result.value, source: 'matching' as const }, ...report.decisions].slice(0, 4),
           more: report.more || report.decisions.length >= 4 });

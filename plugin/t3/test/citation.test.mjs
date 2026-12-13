@@ -1,0 +1,61 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import * as Effect from 'effect/Effect';
+import { codeAnalysis, validateCitation } from '../src/citation.ts';
+
+const worktree = 'a'.repeat(64);
+const digest = 'b'.repeat(64);
+const command = { path: 'src/defs.ts', worktree, digest, note: 'Keep this function', projectRevision: 0 };
+const ready = {
+  state: 'ready', path: command.path, worktree, digest, sourceDigest: 'source', generation: 'g1', head: null,
+  reused: false, selection: 'file', symbols: [], callers: [], tests: [], omitted: 0,
+  coverage: {
+    state: 'partial', scope: 'supplied_files', relationSemantics: 'static_candidates', filesListed: 1,
+    filesIndexed: 1, filesPartial: 0, filesUnsupported: 0, filesWithheld: 0, edgeAbstentions: 0,
+    testProviderState: 'ready', testAttributionLimited: false, resultLimitReached: false,
+  },
+};
+
+async function validate(answer, cited = command) {
+  const calls = [];
+  const queryProjectWorker = (...args) => {
+    calls.push(args);
+    return typeof answer === 'function' ? answer() : Effect.succeed(answer);
+  };
+  const exit = await Effect.runPromise(Effect.result(validateCitation({ command: cited, queryProjectWorker })));
+  return { outcome: exit._tag === 'Success' ? 'saved' : exit.failure, calls };
+}
+
+test('a citation matching the engine checkout and source is accepted', async () => {
+  const { outcome, calls } = await validate(ready);
+  assert.equal(outcome, 'saved');
+  assert.deepEqual(calls, [['project', 'engine', { path: command.path }]]);
+});
+
+test('a forged or stale worktree or digest is a conflict', async () => {
+  assert.equal((await validate(ready, { ...command, worktree: 'c'.repeat(64) })).outcome, 'conflict');
+  assert.equal((await validate(ready, { ...command, digest: 'c'.repeat(64) })).outcome, 'conflict');
+  assert.equal((await validate({ ...ready, digest: 'd'.repeat(64) })).outcome, 'conflict');
+});
+
+test('a missing, invalid or changing source is a conflict', async () => {
+  for (const state of ['missing', 'invalid-path', 'changed'])
+    assert.equal((await validate({ state })).outcome, 'conflict', state);
+});
+
+test('analysis the engine cannot vouch for is unavailable, never saved', async () => {
+  for (const state of ['unavailable', 'unindexed'])
+    assert.equal((await validate({ state })).outcome, 'unavailable', state);
+  assert.equal((await validate({ ...ready, path: 'src/other.ts' })).outcome, 'unavailable');
+  assert.equal((await validate({ ...ready, worktree: 'A'.repeat(64) })).outcome, 'unavailable');
+  assert.equal((await validate({ ...ready, digest: undefined })).outcome, 'unavailable');
+  assert.equal((await validate({ ...ready, state: 'fresh' })).outcome, 'unavailable');
+  assert.equal((await validate(null)).outcome, 'unavailable');
+  assert.equal((await validate('ready')).outcome, 'unavailable');
+  assert.equal((await validate(() => Effect.fail('unavailable'))).outcome, 'unavailable');
+});
+
+test('without a project worker, impact analysis is unavailable', async () => {
+  assert.deepEqual(await Effect.runPromise(codeAnalysis(undefined).read({ path: command.path })),
+    { state: 'unavailable' });
+});

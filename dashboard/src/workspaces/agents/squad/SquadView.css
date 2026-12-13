@@ -405,6 +405,29 @@
   overflow-wrap: anywhere;
 }
 
+.td-squad-deliveries { margin-block: .65rem; }
+
+.td-squad-deliveries li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: .15rem .7rem;
+  padding-block: .35rem;
+  border-block-start: 1px solid var(--squad-edge);
+  font-size: .8rem;
+  overflow-wrap: anywhere;
+}
+
+.td-squad-deliveries li > span { min-inline-size: 0; }
+.td-squad-deliveries .td-squad-link { max-inline-size: 100%; }
+.td-squad-deliveries time { color: var(--squad-muted); font-size: .75rem; }
+
+.td-squad-main:has(> .td-squad-board .td-town-seek) .td-squad-deliveries,
+.td-squad-main:has(> .td-squad-board .td-town-scrub > button) .td-squad-deliveries {
+  display: none;
+}
+
 .td-squad-operations li {
   display: flex;
   align-items: baseline;

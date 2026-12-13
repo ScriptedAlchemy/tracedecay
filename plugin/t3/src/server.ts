@@ -2,9 +2,9 @@ import { summaryReader } from './summaryRead.ts';
 import { memoryPlanner } from './memoryPlan.ts';
 import { summaryPlanner } from './summaryPlan.ts';
 import type { ThreadId } from '@t3tools/contracts';
-import { FeatureEvidenceError, FeatureProjectEvidence } from '@t3tools/plugin-api/feature-evidence';
+import { FeatureEvidence, FeatureEvidenceError, FeatureProjectEvidence } from '@t3tools/plugin-api/feature-evidence';
 import {
-  FeatureProjectStorage, FeatureProjectStorageWriter, FeatureProjectStorageError,
+  FeatureProjectStorage, FeatureProjectStorageWriter, FeatureProjectStorageError, FeatureProjectStorageRecord,
   type FeatureProjectStorageCommit,
 } from '@t3tools/plugin-api/feature-project-storage';
 import {
@@ -19,13 +19,15 @@ import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import type { FileObservation, ToolObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 
+import { codeQuery } from './codeQuery.ts';
 import { decisionContext } from './context.ts';
+import { decisionSearch } from './decisionSearch.ts';
 import { readThread } from './evidence.ts';
 import { Decision, decisions } from './impact.ts';
 import { issueWork } from './threadWork.ts';
 import { impact, inspectBoat, knowledge } from './impactHost.ts';
 import { fileOrder, toolOrder } from './projection.ts';
-import { collection, worker } from './release.ts';
+import { activityLimit, collection, readActivity, worker } from './release.ts';
 import { Checkpoint, ThreadSummary, identity, openIssues, readSquad, projectSurvey, threadSurvey, Survey } from './schema.ts';
 
 const PREFIX = 'thread/';
@@ -36,6 +38,8 @@ const decodeThread = Schema.decodeUnknownEffect(ThreadSummary);
 const encodeThread = Schema.encodeSync(ThreadSummary);
 const byteLength = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
 const threadDisplayBudget = 48000;
+const maxSendersPerPage = 32;
+const isStorageKey = Schema.is(FeatureProjectStorageRecord.fields.key);
 
 const isEvidenceError = Schema.is(FeatureEvidenceError);
 const isWorkerError = Schema.is(FeatureProjectWorkerError);
@@ -58,6 +62,10 @@ function bounded(thread: ThreadSummary) {
   const requests = [...thread.requests];
   const gaps = [...thread.gaps];
   const value = { ...thread, actors, operations, requests, gaps };
+  if (value.deliveries?.length && byteLength(value) > threadDisplayBudget) {
+    delete value.deliveries;
+    gaps.push('Message receipts exceeded the thread display budget.');
+  }
   if (byteLength(value) > threadDisplayBudget) {
     gaps.push('Some records exceeded the thread display budget.');
     const history = actors.flatMap(({ id, files, tools }) => [
@@ -266,11 +274,19 @@ const read = implementFeatureOperation(readSquad, Effect.fn('TraceDecay.squad')(
   if (workers.get(key) !== progress || progress.state !== 'ready' || revision !== page.revision)
     return yield* new FeatureProjectStorageError({ reason: 'conflict' });
   const threads: ThreadSummary[] = [];
+  let senders = new Set<string>();
   let next = page.nextCursor ?? null;
   let bytes = 0;
   for (const entry of page.records) {
     bytes += byteLength(entry.value);
-    if (bytes > 56000) {
+    const thread = yield* decodeThread(entry.value).pipe(Effect.mapError(invalid));
+    if (entry.key !== PREFIX + thread.threadId) return yield* invalid();
+    const candidates = new Set(senders);
+    for (const { senderThreadId, recipientThreadId } of thread.deliveries ?? []) {
+      if (recipientThreadId === thread.threadId && senderThreadId !== thread.threadId)
+        candidates.add(senderThreadId);
+    }
+    if (bytes > 56000 || candidates.size > maxSendersPerPage) {
       const last = threads.at(-1);
       if (!last) return yield* invalid();
       const afterKey = PREFIX + last.threadId;
@@ -278,11 +294,30 @@ const read = implementFeatureOperation(readSquad, Effect.fn('TraceDecay.squad')(
         projectId: scope.projectId, revision, afterKey, prefix: PREFIX };
       break;
     }
-    const thread = yield* decodeThread(entry.value).pipe(Effect.mapError(invalid));
-    if (entry.key !== PREFIX + thread.threadId) return yield* invalid();
+    senders = candidates;
     threads.push(thread);
   }
-  return { revision, state: 'ready' as const, threads, next };
+  const members = new Set(threads.map(thread => thread.threadId));
+  for (const id of senders) {
+    if (members.has(id) || !id || !isStorageKey(PREFIX + id)) continue;
+    const sender = yield* storage.read(collection.localId, PREFIX + id);
+    if (sender.revision !== revision)
+      return yield* new FeatureProjectStorageError({ reason: 'conflict' });
+    if (!sender.record) continue;
+    const owner = yield* decodeThread(sender.record.value).pipe(Effect.mapError(invalid));
+    if (owner.threadId !== id) return yield* invalid();
+    members.add(id);
+  }
+  if (workers.get(key) !== progress || progress.state !== 'ready')
+    return yield* new FeatureProjectStorageError({ reason: 'conflict' });
+  const visible = threads.map(thread => {
+    if (!thread.deliveries) return thread;
+    const deliveries = thread.deliveries.filter(row => row.recipientThreadId === thread.threadId &&
+      row.senderThreadId !== thread.threadId && members.has(row.senderThreadId));
+    if (deliveries.length === thread.deliveries.length) return thread;
+    return { ...thread, deliveries, gaps: [...thread.gaps, 'Message receipts outside the project were omitted.'] };
+  });
+  return { revision, state: 'ready' as const, threads: visible, next };
 }));
 
 const orchard = implementFeatureOperation(openIssues, Effect.fn('TraceDecay.orchard')(function* () {
@@ -310,6 +345,21 @@ const checkoutMap = implementFeatureOperation(threadSurvey, Effect.fn('TraceDeca
     .pipe(Effect.flatMap(decodeSurvey), Effect.mapError(unavailableMap));
 }));
 
+const threadActivity = implementFeatureOperation(readActivity, Effect.fn('TraceDecay.threadActivity')(function* () {
+  const evidence = yield* FeatureEvidence;
+  const workspace = yield* evidence.readWorkspace;
+  if (workspace.threadArchived || workspace.threadDeleted || workspace.projectArchived || workspace.projectDeleted)
+    return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
+  const { revision } = workspace;
+  const messages = yield* evidence.query({ kind: 'message', revision, limit: activityLimit });
+  const runs = yield* evidence.query({ kind: 'run', revision, limit: activityLimit });
+  return {
+    revision,
+    counts: { messages: messages.items.length, runs: runs.items.length },
+    coverage: messages.completeness === 'more' || runs.completeness === 'more' ? 'partial' : 'complete',
+  } as const;
+}));
+
 export const featurePlugin = {
   ...identity, target: 'node',
   providedServices: [summaryPlanner, summaryReader, memoryPlanner],
@@ -319,5 +369,6 @@ export const featurePlugin = {
     { declaration: decisions, schema: Decision, migrations: [] },
   ],
   projectWorkers: [{ declaration: worker, run: synchronize }],
-  activate: Effect.succeed([read, impact, orchard, inspectBoat, projectMap, checkoutMap]),
+  activate: Effect.succeed([read, impact, orchard, inspectBoat, projectMap, checkoutMap,
+    codeQuery, decisionSearch, threadActivity]),
 } satisfies ServerFeaturePlugin;

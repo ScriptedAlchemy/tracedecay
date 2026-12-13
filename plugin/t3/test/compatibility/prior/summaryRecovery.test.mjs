@@ -3,16 +3,33 @@ import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { TextGenerationError } from '@t3tools/contracts';
 import * as DateTime from 'effect/DateTime';
+import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
+import * as Fiber from 'effect/Fiber';
 import * as Layer from 'effect/Layer';
-import { fixtureHost, serverImports } from './fixtureHost.mjs';
+import { traceDecayRelease } from '../../../src/release.ts';
+import { featurePlugin } from '../../../src/server.ts';
+import { fixtureHost, serverImports } from '../../fixtureHost.mjs';
 
-test('committed summaries survive interruption, planner loss and restore with citation order intact',
-  { skip: !process.env.T3_ROOT, timeout: 120000 }, async t => {
+async function sourceHost(t, projectId) {
+  const release = traceDecayRelease('https://fixture.invalid/mf-manifest.json', '/fixture/mf-manifest.json');
+  const host = await fixtureHost(t, projectId, {
+    ...release, projectWorkers: [{ ...release.projectWorkers[0], resources: [] }],
+  });
+  const selected = enabled => host.Runtime.layerFromSelectionWithDomains(
+    { format: 1, plugins: [{ enabled, release }] }, async () => ({ featurePlugin }),
+  ).pipe(Layer.provideMerge(host.infrastructure));
+  const active = host.Domain.layer.pipe(Layer.provideMerge(selected(true)));
+  return { ...host, disabled: selected(false), run: (effect, services = active) => host.run(effect, services) };
+}
+
+for (const [composition, openHost] of [['source', sourceHost], ['release', fixtureHost]]) {
+  test(`${composition} summaries survive interruption, planner loss and restore with citation order intact`,
+  { timeout: 120000 }, async t => {
     const projectId = 'recovery-project';
     const thread = name => ({ projectId, threadId: name + '-thread' });
     const { run, createProject, threadCreated, Sink, Runtime, disabled } =
-      await fixtureHost(t, projectId);
+      await openHost(t, projectId);
     const { load, require } = serverImports();
     const [Summaries, Schedule, Knowledge, HolographicMemory, ThreadSearch, Settings, TextGeneration, { SqlClient }] =
       await Promise.all([
@@ -25,6 +42,7 @@ test('committed summaries survive interruption, planner loss and restore with ci
         'textGeneration/TextGeneration',
       ].map(load).concat(import(pathToFileURL(require.resolve('effect/sql/SqlClient')))));
 
+    const hanging = Deferred.makeUnsafe();
     const script = [];
     const modelCalls = [];
     const summaryLayer = Summaries.layerRuntime.pipe(
@@ -38,7 +56,7 @@ test('committed summaries survive interruption, planner loss and restore with ci
         generateConversationSummary: input => {
           modelCalls.push(input.messages.map(source => source.text));
           const behavior = script.shift() ?? 'ok';
-          if (behavior === 'hang') return Effect.never;
+          if (behavior === 'hang') return Deferred.succeed(hanging, undefined).pipe(Effect.andThen(Effect.never));
           if (behavior === 'fail')
             return Effect.fail(new TextGenerationError({ operation: 'generateConversationSummary', detail: 'model outage' }));
           return Effect.succeed({ statements: [{
@@ -51,13 +69,12 @@ test('committed summaries survive interruption, planner loss and restore with ci
     const withSummaries = (program, hostLayer) => run(program.pipe(Effect.provide(summaryLayer)), hostLayer);
 
     const startedAt = DateTime.makeUnsafe('2026-12-01T00:00:00Z');
-    // The fallback budgets UTF-16 code units. TraceDecay budgets UTF-8 bytes.
     const longSourceBody = '界'.repeat(4_998);
     const sourceText = Array.from({ length: 16 }, (_, index) =>
       index < 4 ? `${index} ${longSourceBody}` : `${index} Reply detail`);
-    const seed = (target, sink) => sink.write({ events: [
+    const seed = (target, sink, texts = sourceText) => sink.write({ events: [
       threadCreated(target),
-      ...sourceText.map((text, index) => {
+      ...texts.map((text, index) => {
         const user = index % 2 === 0;
         const at = DateTime.add(startedAt, { minutes: index });
         return {
@@ -67,6 +84,22 @@ test('committed summaries survive interruption, planner loss and restore with ci
             id: `${target.threadId}-message-${index}`, threadId: target.threadId, runId: null, nodeId: null,
             createdBy: user ? 'user' : 'agent', creationSource: user ? 'web' : 'provider',
             role: user ? 'user' : 'assistant', text, streaming: false, attachments: [], createdAt: at, updatedAt: at,
+          },
+        };
+      }),
+      ...texts.map((text, index) => {
+        const user = index % 2 === 0;
+        const at = DateTime.add(startedAt, { minutes: index });
+        return {
+          id: `${target.threadId}-item-event-${index}`, type: 'turn-item.updated', threadId: target.threadId,
+          providerInstanceId: 'codex', occurredAt: at,
+          payload: {
+            id: `${target.threadId}-item-${index}`, threadId: target.threadId, runId: null, nodeId: null,
+            messageId: `${target.threadId}-message-${index}`, ordinal: index, status: 'completed', text,
+            providerThreadId: null, providerTurnId: null, nativeItemRef: null, parentItemId: null,
+            title: null, startedAt: at, completedAt: at, updatedAt: at,
+            ...(user ? { type: 'user_message', createdBy: 'user', creationSource: 'web',
+              inputIntent: 'turn_start', attachments: [] } : { type: 'assistant_message', streaming: false }),
           },
         };
       }),
@@ -91,9 +124,14 @@ test('committed summaries survive interruption, planner loss and restore with ci
           assert.equal(row.project_id, projectId);
           assert.equal(payload.id, row.summary_id);
           assert.match(payload._revision, /^[0-9a-f]{32}$/);
+          const isRollup = payload.sources[0].kind === 'summary';
           return { id: row.summary_id, position: row.position, createdAt: row.created_at,
-            sources: indexes(payload.sources.map(source => source.messageId)),
-            statements: payload.statements.map(({ text, citations }) => ({ text, citations: indexes(citations) })) };
+            revision: payload._revision,
+            sources: isRollup ? payload.sources.map(source => source.summaryId)
+              : indexes(payload.sources.map(source => source.messageId)),
+            statements: payload.statements.map(({ text, citations }) => ({
+              text, citations: isRollup ? citations : indexes(citations),
+            })) };
         }),
         pass: passes[0] && JSON.parse(passes[0].payload_json),
       };
@@ -101,6 +139,15 @@ test('committed summaries survive interruption, planner loss and restore with ci
     const pluginRecords = () => Effect.gen(function* () {
       const sql = yield* SqlClient;
       return yield* sql`SELECT collection_id, record_key, value_json FROM plugin_project_records`;
+    });
+
+    const handoff = (target, count) => Effect.gen(function* () {
+      const runtime = yield* Schedule.ConversationSummaryRuntime;
+      const offered = yield* runtime.forHandoff({
+        projectId, handoffs: [target],
+        itemIds: new Set(Array.from({ length: count }, (_, index) => `${target.threadId}-item-${index}`)),
+      });
+      return offered.map(offer => ({ id: offer.id, sources: indexes(offer.coveredItemIds) }));
     });
 
     const observe = target => Effect.gen(function* () {
@@ -130,11 +177,12 @@ test('committed summaries survive interruption, planner loss and restore with ci
       statements: [{ text: 'Orchard 2', citations: [9, 8, 7, 6, 5, 4, 3, 2] }] };
     const calls = () => modelCalls.splice(0);
 
+    const rollup = thread('rollup');
     const base = thread('base');
     const interrupted = thread('interrupted');
-    const fallback = thread('fallback');
+    const waiting = thread('waiting');
     const failed = thread('failed');
-    await seedThreads(base, interrupted, fallback, failed);
+    await seedThreads(base, interrupted, waiting, failed);
 
     const baseline = await withSummaries(Effect.gen(function* () {
       assert.equal((yield* Runtime.FeatureRuntime).catalog[0].available, true);
@@ -143,6 +191,11 @@ test('committed summaries survive interruption, planner loss and restore with ci
       const rows = yield* stored(base);
       assert.deepEqual(rows.summaries.map(({ sources, statements }) => ({ sources, statements })),
         [expectedFirst, expectedSecond]);
+      assert.deepEqual(yield* handoff(base, 10), [
+        { id: rows.summaries[1].id, sources: expectedSecond.sources },
+        { id: rows.summaries[0].id, sources: expectedFirst.sources },
+      ]);
+      assert.deepEqual(yield* handoff(base, 9), [{ id: rows.summaries[0].id, sources: expectedFirst.sources }]);
       assert.deepEqual(rows.pass && { result: rows.pass.result, generated: rows.pass.generated,
         waitingMessages: rows.pass.waitingMessages, retries: rows.pass.retries, chunkFailures: rows.pass.chunkFailures },
       { result: 'ran', generated: 2, waitingMessages: 0, retries: undefined, chunkFailures: undefined });
@@ -152,10 +205,27 @@ test('committed summaries survive interruption, planner loss and restore with ci
       return rows;
     }));
 
+    const backlog = Array.from({ length: 23 }, (_, i) => `${i} ${'界'.repeat(2400)}`);
+    const lineage = await withSummaries(Effect.gen(function* () {
+      yield* seed(rollup, yield* Sink.EventSinkV2, backlog);
+      assert.equal((yield* summarize(rollup, 'rollup-pass')).hasMore, true);
+      assert.equal((yield* summarize(rollup, 'rollup-pass')).hasMore, false);
+      const generated = calls();
+      assert.deepEqual(generated.slice(0, 4), [0, 4, 8, 12].map(start => backlog.slice(start, start + 4)));
+      assert.deepEqual(generated.slice(4), [['- Orchard 0', '- Orchard 4', '- Orchard 8', '- Orchard 12']]);
+      const service = yield* Summaries.ConversationSummaries;
+      const [root, ...leaves] = (yield* service.list(rollup)).summaries.map(read => read.summary);
+      assert.deepEqual(root.sources.map(source => source.summaryId), leaves.map(leaf => leaf.id));
+      assert.deepEqual(yield* handoff(rollup, 16), [
+        { id: root.id, sources: Array.from({ length: 16 }, (_, i) => i) },
+      ]);
+      return { root, leaves, rows: yield* stored(rollup) };
+    }));
     script.push('ok', 'hang', 'ok');
     const interruptedRows = await withSummaries(Effect.gen(function* () {
-      const outcome = yield* summarize(interrupted, 'interrupted-pass').pipe(Effect.timeoutOption('1500 millis'));
-      assert.equal(outcome._tag, 'None', 'the pass was interrupted, not completed');
+      const pass = yield* Effect.forkChild(summarize(interrupted, 'interrupted-pass'));
+      yield* Deferred.await(hanging).pipe(Effect.timeout('10 seconds'));
+      yield* Fiber.interrupt(pass);
       assert.deepEqual(calls(), [sourceText.slice(0, 2), sourceText.slice(2, 10)]);
       return yield* stored(interrupted);
     }));
@@ -178,25 +248,52 @@ test('committed summaries survive interruption, planner loss and restore with ci
     assert.deepEqual(committed.described, ['available']);
     assert.deepEqual(committed.expanded, [sourceText.slice(0, 2)]);
 
-    const withoutPlanner = await withSummaries(Effect.gen(function* () {
+    await withSummaries(Effect.gen(function* () {
       assert.equal((yield* Runtime.FeatureRuntime).catalog[0].available, false);
-      const seen = yield* observe(interrupted);
-      assert.deepEqual(shape(seen), committed);
-      assert.deepEqual(seen.list.lastPass, reopened.list.lastPass);
-      yield* summarize(fallback, 'fallback-pass');
-      assert.deepEqual(calls(), [sourceText.slice(0, 10)]);
-      const rows = yield* stored(fallback);
-      assert.deepEqual(rows.summaries.map(({ sources }) => sources), [[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]]);
-      assert.deepEqual(rows.summaries[0].statements, [{ text: 'Orchard 0', citations: [9, 8, 7, 6, 5, 4, 3, 2] }]);
-      assert.equal(rows.pass.generated, 1);
-      return seen;
+      const service = yield* Summaries.ConversationSummaries;
+      const leaf = { ...interrupted, summaryId: committed.reads[0].id };
+      const root = { ...rollup, summaryId: lineage.root.id };
+      assert.deepEqual(yield* service.list(interrupted), reopened.list);
+      assert.deepEqual(yield* service.describe(leaf), reopened.describes[0]);
+      assert.deepEqual(yield* service.describe(root), { state: 'available', summary: lineage.root });
+      for (const read of [service.search({ ...interrupted, query: 'Orchard' }),
+        service.expand(leaf), service.expand(root)]) {
+        const error = yield* read.pipe(Effect.flip);
+        assert.equal(error._tag, 'ConversationSummaryError');
+        assert.equal(error.reason, 'unavailable');
+      }
+      assert.deepEqual(yield* handoff(base, 10), []);
+      assert.deepEqual(yield* handoff(rollup, 16), []);
+      for (const target of [waiting, interrupted, rollup]) {
+        assert.equal((yield* summarize(target, 'disabled-pass')).hasMore, false);
+      }
+      assert.deepEqual(calls(), []);
+      assert.deepEqual(yield* stored(waiting), { summaries: [], pass: undefined });
+      assert.deepEqual(yield* stored(interrupted), interruptedRows);
+      assert.deepEqual(yield* stored(rollup), lineage.rows);
     }), disabled);
-    assert.deepEqual(shape(withoutPlanner), committed);
 
-    // Restore the planner and resume the interrupted thread.
     await withSummaries(Effect.gen(function* () {
       assert.equal((yield* Runtime.FeatureRuntime).catalog[0].available, true);
       assert.deepEqual(shape(yield* observe(interrupted)), committed);
+      assert.deepEqual(yield* handoff(base, 10), [
+        { id: baseline.summaries[1].id, sources: expectedSecond.sources },
+        { id: baseline.summaries[0].id, sources: expectedFirst.sources },
+      ]);
+      assert.deepEqual(yield* handoff(rollup, 16), [
+        { id: lineage.root.id, sources: Array.from({ length: 16 }, (_, i) => i) },
+      ]);
+      const service = yield* Summaries.ConversationSummaries;
+      const page = yield* service.expand({ ...rollup, summaryId: lineage.root.id });
+      assert.deepEqual(page.sources.map(source => source.ref.summaryId), lineage.leaves.map(leaf => leaf.id));
+      const original = [];
+      for (const leaf of lineage.leaves) {
+        const expanded = yield* service.expand({ ...rollup, summaryId: leaf.id });
+        original.push(...expanded.sources.map(source => source.result.text));
+      }
+      assert.deepEqual(original, backlog.slice(0, 16));
+      assert.equal((yield* summarize(rollup, 'rollup-replay')).hasMore, false);
+      assert.deepEqual(calls(), []);
       assert.equal((yield* summarize(interrupted, 'resumed-pass')).hasMore, false);
       assert.deepEqual(calls(), [sourceText.slice(2, 10)]);
       const rows = yield* stored(interrupted);
@@ -236,3 +333,4 @@ test('committed summaries survive interruption, planner loss and restore with ci
     }));
     t.diagnostic(JSON.stringify({ baseline, interruptedRows, afterOutage }));
   });
+}

@@ -4,11 +4,11 @@ import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
-import { ProjectCodeQuery, ProjectCodeQueryResult } from '@t3tools/contracts';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { createReader } from '../engine.mjs';
-import { projectSurvey } from '../src/schema.ts';
+import { ProjectCodeQuery, ProjectCodeQueryResult } from '../src/core/projectCode.ts';
+import { Survey } from '../src/core/survey.ts';
 import { openStandaloneQueries } from '../standalone.mjs';
 
 const cli = resolve(import.meta.dirname, '../standalone.mjs');
@@ -19,7 +19,7 @@ const callers = { operation: 'callers', symbol };
 const street = { directory: 'src', offset: 0, branches: false, filesOnly: true };
 const decodeQuery = Schema.decodeUnknownSync(ProjectCodeQuery);
 const decodeCode = Schema.decodeUnknownSync(ProjectCodeQueryResult);
-const decodeSurvey = Schema.decodeUnknownSync(projectSurvey.output);
+const decodeSurvey = Schema.decodeUnknownSync(Survey);
 const invalid = { _tag: 'FeatureProjectStorageError', reason: 'invalid-input' };
 const unavailable = { _tag: 'FeatureProjectStorageError', reason: 'unavailable' };
 
@@ -132,9 +132,10 @@ test('standalone queries refuse malformed input, path escape, and options that w
     for (const input of [{ ...callers, worktreePath: linked }, { operation: 'search', text: 'x'.repeat(2049) }]) {
       yield* Effect.promise(() => assert.rejects(Effect.runPromise(service.projectCode(input)), invalid));
     }
-    for (const filePath of ['../linked checkout/src/nested/defs.ts', join(linked, symbol.filePath), alias]) {
-      yield* Effect.promise(() => assert.rejects(Effect.runPromise(service.projectCode({ ...symbols, filePath })), unavailable));
+    for (const filePath of ['../linked checkout/src/nested/defs.ts', join(linked, symbol.filePath)]) {
+      yield* Effect.promise(() => assert.rejects(Effect.runPromise(service.projectCode({ ...symbols, filePath })), invalid));
     }
+    yield* Effect.promise(() => assert.rejects(Effect.runPromise(service.projectCode({ ...symbols, filePath: alias })), unavailable));
     for (const input of [{ ...street, directory: '../linked checkout' }, { ...street, filesOnly: 'true' }]) {
       yield* Effect.promise(() => assert.rejects(Effect.runPromise(service.survey(input)), invalid));
     }

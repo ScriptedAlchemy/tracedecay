@@ -6,9 +6,10 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
-import { PluginOperationJson, ProjectCodeQuery, ProjectCodeQueryResult } from '@t3tools/contracts';
+import { PluginOperationJson } from '@t3tools/contracts';
 import * as Schema from 'effect/Schema';
 import { createReader } from '../engine.mjs';
+import { ProjectCodeQuery, ProjectCodeQueryResult } from '../src/core/projectCode.ts';
 
 const addon = resolve(import.meta.dirname, '../../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node');
 const definition = 'export function greet() {\n  return "hello";\n}\nexport function separate() {}\n';
@@ -406,4 +407,115 @@ test('imported-by resolves nearby relative modules before unrelated same-name pa
     'import { different } from "./elsewhere/defs";\nexport const unrelated' + i + ' = different;\n')));
   const result = await run({ operation: 'dependencies', filePath: symbol.filePath, direction: 'imported-by' });
   assert.deepEqual(result.files.map(f => f.path).sort(), ['src/defs.ts', 'src/use.ts']);
+});
+
+test('callers and importers beyond the old 64-file sample stay in one fresh roster', async t => {
+  const { root, run } = await fixture(t);
+  await mkdir(join(root, 'callers'));
+  await Promise.all([
+    ...Array.from({ length: 80 }, (_, i) => writeFile(join(root, 'src', 'b' + i + '.ts'),
+      'export function spacer' + i + '() {}\n')),
+    ...Array.from({ length: 90 }, (_, i) => writeFile(join(root, 'callers', 'c' + i + '.ts'),
+      'import { greet } from "../src/defs";\nexport function c' + i + '() { greet(); }\n')),
+    writeFile(join(root, 'callers', 'zz.test.ts'),
+      'import { greet } from "../src/defs";\nexport function lateTest() { greet(); }\n'),
+  ]);
+  // Unrelated context keeps the original sample size.
+  const unrelated = await run({ operation: 'symbols', filePath: 'lib.rs' });
+  assert.equal(unrelated.stats.files, 64);
+
+  const importers = await run({ operation: 'dependencies', filePath: symbol.filePath, direction: 'imported-by', limit: 200 });
+  const paths = importers.files.map(file => file.path);
+  assert.equal(paths.filter(path => path.startsWith('callers/')).length, 91);
+  assert.ok(paths.includes('src/use.ts'));
+  assert.equal(importers.coverage.state, 'partial');
+  assert.ok(importers.coverage.filesSkipped > 0);
+  assert.equal(importers.coverage.limitations.some(text => text.includes('matching the query were not analyzed')), false);
+
+  const callers = await run({ operation: 'callers', symbol, limit: 200 });
+  assert.equal(callers.stats.files, 93);
+  assert.ok(names(callers).length > 64);
+  const tests = await run({ operation: 'tests', symbol });
+  assert.ok(groupNames(tests, 'tests').includes('lateTest'));
+
+  const late = 'callers/c89.ts';
+  await writeFile(join(root, late), 'export function c89() {}\n');
+  const stale = await run({ operation: 'freshness' });
+  assert.equal(stale.index.state, 'stale');
+  assert.deepEqual(stale.index.changedPaths, [late]);
+  const next = await run({ operation: 'callers', symbol, limit: 200 });
+  assert.equal(next.index.generation, tests.index.generation + 1);
+  assert.equal(names(next).includes('c89'), false);
+});
+
+test('large matching sources yield to the byte budget and the omission is reported', async t => {
+  const { root, run } = await fixture(t);
+  const padding = ('// ' + 'x'.repeat(76) + '\n').repeat(3000);
+  await Promise.all(['big', 'zfar', 'fill'].map(name => mkdir(join(root, name))));
+  await Promise.all([
+    ...Array.from({ length: 70 }, (_, i) => writeFile(join(root, 'fill', 'f' + i + '.ts'),
+      'export function filler' + i + '() {}\n')),
+    ...Array.from({ length: 5 }, (_, i) => writeFile(join(root, 'big', 'm' + i + '.ts'),
+      'import { greet } from "../src/defs";\nexport function big' + i + '() { greet(); }\n' + padding)),
+    writeFile(join(root, 'zfar', 'late.ts'), 'import { greet } from "../src/defs";\nexport function late() { greet(); }\n'),
+  ]);
+  const callers = await run({ operation: 'callers', symbol });
+  assert.ok(names(callers).includes('late'));
+  assert.ok(names(callers).includes('caller'));
+  const bigs = names(callers).filter(name => name.startsWith('big'));
+  assert.ok(bigs.length >= 1 && bigs.length < 5);
+  assert.equal(callers.coverage.state, 'partial');
+  const omission = callers.coverage.limitations.find(text => text.includes('matching the query were not analyzed'));
+  assert.match(omission, new RegExp('^' + (5 - bigs.length) + ' of 7 source files'));
+  const status = await run({ operation: 'status' });
+  assert.ok(status.coverage.limitations.includes(omission));
+  await writeFile(join(root, 'zfar', 'late.ts'), 'export function late() {}\n');
+  const stale = await run({ operation: 'freshness' });
+  assert.equal(stale.index.state, 'stale');
+  assert.ok(stale.coverage.limitations.includes(omission));
+});
+
+test('large checkout discovery reports its scope and keeps explicit untracked endpoints outside it', async t => {
+  const { root, run, git } = await fixture(t);
+  // Populate only the Git index, like a checkout with an absent vendor tree.
+  const blob = git('-C', root, 'hash-object', '-w', symbol.filePath).toString().trim();
+  execFileSync('git', ['-C', root, 'update-index', '--index-info'], {
+    input: Array.from({ length: 4200 }, (_, i) => `100644 ${blob}\tvendor/file${i}.ts\n`).join(''),
+    env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+  });
+  await mkdir(join(root, 'client'));
+  await writeFile(join(root, 'client/remote.ts'),
+    'import { greet } from "../src/defs";\nexport function outside() { greet(); }\n');
+  const callers = await run({ operation: 'callers', symbol });
+  assert.equal(callers.coverage.state, 'partial');
+  assert.ok(callers.coverage.limitations.some(text => text.includes('src/')));
+  assert.deepEqual(names(callers), ['greet', 'caller']);
+  const path = await run({ operation: 'path', from: { name: 'outside', filePath: 'client/remote.ts' }, to: symbol });
+  assert.equal(path.pathSearch.found, true);
+  assert.deepEqual(names(path), ['outside', 'greet']);
+  await writeFile(join(root, symbol.filePath), 'export function replacement() {}\n');
+  assert.deepEqual((await run({ operation: 'freshness' })).index.changedPaths, [symbol.filePath]);
+});
+
+test('redacted lines cannot supply declarations or shift verified call sites on later lines', async t => {
+  const { root, run } = await fixture(t);
+  const filePath = 'src/partially-redacted.ts';
+  const credential = ['sk', '-test-', '1234567890abcdef'].join('');
+  const call = 'export function invoke() { const label = "😀"; return lookup(); }';
+  const source = [
+    'export function lookup() { return 1; }',
+    'export const deploymentKey = "' + credential + '";',
+    call,
+    '',
+  ].join('\n');
+  await writeFile(join(root, filePath), source);
+  const outline = await run({ operation: 'symbols', filePath });
+  assert.deepEqual(names(outline), ['lookup', 'invoke']);
+  assert.equal(outline.coverage.state, 'partial');
+  assert.deepEqual(outline.sourceDigests, [{ path: filePath, verified: true,
+    digest: createHash('sha256').update(source).digest('hex') }]);
+  const calls = await run({ operation: 'callers', symbol: { name: 'lookup', filePath } });
+  assert.deepEqual(names(calls), ['lookup', 'invoke']);
+  assert.deepEqual(calls.edges.map(edge => [edge.line, edge.column]), [[3, call.indexOf('lookup()')]]);
+  assert.ok(!JSON.stringify([outline, calls]).includes(credential));
 });

@@ -132,12 +132,12 @@ test('emitted T3 workspace serves project evidence and the selected analysis cap
         initializePayload: { protocolVersion, capabilities: {}, clientInfo },
         getClient: Effect.die('Unexpected client callback'),
       });
-      const call = (capabilities, extra = {}) => server.callTool({
+      const call = (extra = {}) => server.callTool({
         name: tool.name, arguments: { threadId, input: { path, symbol: 'target', ...extra } },
       }).pipe(
         Effect.provideService(McpSchema.McpServerClient, client),
         Effect.provideService(McpInvocationContext, {
-          environmentId, capabilities: new Set(capabilities), issuedAt: 0, requestNamespace: 'td-proof',
+          environmentId, capabilities: new Set(['orchestration']), issuedAt: 0, requestNamespace: 'td-proof',
           client: { sessionId: 'fixture', label: 'Fixture', access: 'read-only' },
         }),
         Effect.map(response => {
@@ -145,10 +145,13 @@ test('emitted T3 workspace serves project evidence and the selected analysis cap
           return JSON.parse(response.content.find(row => row.type === 'text').text).value;
         }),
       );
-      assert.equal((yield* call(['orchestration'])).analysis.state, 'unavailable');
-      assert.deepEqual((yield* call(['orchestration', 'project-code'])).analysis, warm.analysis);
+      assert.equal((yield* call()).analysis.state, 'unavailable');
+      const authorized = () => runtime.invokeTool({
+        name: tool.name, threadId, environmentId, requestId: 'authorized-impact', input: { path, symbol: 'target' },
+      }, principal).pipe(Effect.map(result => result.value));
+      assert.deepEqual((yield* authorized()).analysis, warm.analysis);
       assert.equal(providerReads(), 0);
-      const withChecks = () => call(['orchestration', 'project-code'], { linkedPullRequest: linkKey });
+      const withChecks = () => call({ linkedPullRequest: linkKey });
       const checked = yield* withChecks();
       assert.equal(checked.linkedChecks.state, 'observed');
       assert.equal(checked.linkedChecks.comparedToLocalCommit, 'unknown');
@@ -200,7 +203,7 @@ test('emitted T3 workspace serves project evidence and the selected analysis cap
       assert.equal(cited.decisions.length, 1);
       assert.equal(cited.decisions[0].threadId, threadId);
       assert.equal(cited.decisions[0].source, 'matching');
-      const agent = yield* call(['orchestration', 'project-code']);
+      const agent = yield* authorized();
       assert.deepEqual(agent.decisions, cited.decisions);
       yield* Effect.promise(() => edit(2));
       const updated = yield* read;

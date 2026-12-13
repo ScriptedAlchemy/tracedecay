@@ -1,26 +1,28 @@
 import type { PullRequestCheckStatus, ThreadPullRequestKey } from '@t3tools/contracts';
 import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
-import { implementFeatureDomainCommand, type FeatureDomainImplementation } from '@t3tools/plugin-api/feature-domain';
+import {
+  implementValidatedFeatureDomainCommand, type FeatureDomainImplementation,
+} from '@t3tools/plugin-api/feature-domain';
 import { FeatureEvidence, FeatureEvidenceError } from '@t3tools/plugin-api/feature-evidence';
-import { FeatureProjectStorage, FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
+import { FeatureProjectStorage, FeatureProjectStorageError, type FeatureProjectStoragePage } from '@t3tools/plugin-api/feature-project-storage';
 import { FeatureInvocation, implementFeatureOperation } from '@t3tools/plugin-api/feature-server';
 import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
+import { codeAnalysis, validateCitation } from './citation.ts';
 import {
-  Analysis, boatChecks, CodeAnalysis, Decision, DecisionHistory, decisionDomain, decisions, inspect, readImpact, remember,
+  boatChecks, CodeAnalysis, Decision, DecisionHistory, decisionDomain, decisions, inspect, readImpact, remember,
 } from './impact.ts';
 
-const prefix = (path: string) => `${path.length}/${path}/`;
-const decisionKey = (path: string, revision: number) =>
+export const prefix = (path: string) => `${path.length}/${path}/`;
+export const decisionKey = (path: string, revision: number) =>
   prefix(path) + String(Number.MAX_SAFE_INTEGER - revision).padStart(16, '0');
 const decodeDecision = Schema.decodeUnknownEffect(Decision);
-const decodeAnalysis = Schema.decodeUnknownEffect(Analysis);
 const unavailable = { state: 'unavailable' } as const;
 
 export const knowledge: FeatureDomainImplementation = {
   declaration: decisionDomain, initialState: {}, state: Schema.Struct({}), tasks: [], events: [],
-  commands: [implementFeatureDomainCommand(remember, ({ command, snapshot, logicalTime }) => {
+  commands: [implementValidatedFeatureDomainCommand(remember, validateCitation, ({ command, snapshot, logicalTime }) => {
     const { projectRevision, ...citation } = command;
     const revision = projectRevision + 1;
     const value = { ...citation, threadId: snapshot.scope.threadId, authoredAt: logicalTime, revision };
@@ -47,7 +49,8 @@ const readChecks = Effect.fn('TraceDecay.readChecks')(function* (
   }
   const part = observed.success;
   if (part.part !== 'checks' || !part.value) return unavailable;
-  const { checks, state, headSha, observedAt } = part.value;
+  const { checks, state, observedAt } = part.value;
+  const headSha = 'headSha' in part.value && typeof part.value.headSha === 'string' ? part.value.headSha : null;
   const attention = [];
   const counts = new Map<PullRequestCheckStatus, number>();
   for (const check of checks) {
@@ -58,7 +61,7 @@ const readChecks = Effect.fn('TraceDecay.readChecks')(function* (
   }
   return {
     state: 'observed', linkKey: part.linkKey, revision: part.revision, pullRequestState: state,
-    headSha: headSha ?? null, observedAt: observedAt ?? null,
+    headSha, observedAt: observedAt ?? null,
     comparedToLocalCommit: !localCommit || !headSha ? 'unknown' : localCommit === headSha ? 'same' : 'different',
     counts: [...counts].map(([status, count]) => ({ status, count })),
     attention: attention.slice(0, 8), approvals: part.value.workflowApprovalsRequired ?? null,
@@ -79,22 +82,36 @@ export const inspectBoat = implementFeatureOperation(boatChecks, Effect.fn('Trac
   return result;
 }));
 
-export const projectDecisionHistory = Effect.gen(function* () {
+export const projectDecisionHistory = Effect.fn('TraceDecay.projectDecisionHistory')(function* (worktree?: string) {
   const storage = yield* FeatureProjectStorage;
   const invocation = yield* FeatureServiceInvocation;
   return DecisionHistory.of({
     read: Effect.fn('TraceDecay.decisions')(function* (path: string) {
-      const page = yield* storage.list(decisions.localId, { prefix: prefix(path), limit: 4 }).pipe(
-        Effect.provideService(FeatureServiceInvocation, invocation),
-      );
       const items: Decision[] = [];
       const invalid = () => new FeatureProjectStorageError({ reason: 'invalid-record' });
-      for (const record of page.records) {
-        const item = yield* decodeDecision(record.value).pipe(Effect.mapError(invalid));
-        if (record.key !== decisionKey(path, item.revision)) return yield* invalid();
-        items.push(item);
+      let cursor: FeatureProjectStoragePage['nextCursor'];
+      let remaining = 64;
+      while (remaining > 0) {
+        const page: FeatureProjectStoragePage = yield* storage.list(decisions.localId, {
+          prefix: prefix(path), limit: cursor ? Math.min(16, remaining) : 4, ...(cursor && { cursor }),
+        }).pipe(Effect.provideService(FeatureServiceInvocation, invocation));
+        if (cursor && page.revision !== cursor.revision)
+          return yield* new FeatureProjectStorageError({ reason: 'stale' });
+        for (const record of page.records) {
+          const item = yield* decodeDecision(record.value).pipe(Effect.mapError(invalid));
+          if (item.path !== path || record.key !== decisionKey(path, item.revision)) return yield* invalid();
+          if (worktree === undefined || item.worktree === worktree) items.push(item);
+          if (items.length === 4) break;
+        }
+        if (worktree === undefined || items.length === 4 || page.complete)
+          return { revision: page.revision, items, more: !page.complete };
+        if (!page.nextCursor || !page.records.length || page.nextCursor.afterKey === cursor?.afterKey)
+          return yield* invalid();
+        remaining -= page.records.length;
+        cursor = page.nextCursor;
       }
-      return { revision: page.revision, items, more: !page.complete };
+      if (items.length && cursor) return { revision: cursor.revision, items, more: true };
+      return yield* new FeatureProjectStorageError({ reason: 'unavailable' });
     }),
   });
 });
@@ -107,16 +124,8 @@ export const impact = implementFeatureOperation(readImpact, Effect.fn('TraceDeca
     return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
   const { linkedPullRequest, ...query } = input;
   const result = yield* inspect(query).pipe(
-    Effect.provideService(CodeAnalysis, {
-      read: request => queryProjectWorker
-        ? queryProjectWorker('project', 'engine', { ...request }).pipe(
-          Effect.flatMap(decodeAnalysis),
-          Effect.map(value => value.state === 'ready' && value.path !== request.path ? unavailable : value),
-          Effect.catch(() => Effect.succeed(unavailable)),
-        )
-        : Effect.succeed(unavailable),
-    }),
-    Effect.provideService(DecisionHistory, yield* projectDecisionHistory),
+    Effect.provideService(CodeAnalysis, codeAnalysis(queryProjectWorker)),
+    Effect.provideService(DecisionHistory, yield* projectDecisionHistory()),
   );
   const linkedChecks = linkedPullRequest && (yield* readChecks(evidence, linkedPullRequest,
     result.analysis.state === 'ready' ? result.analysis.head : null));

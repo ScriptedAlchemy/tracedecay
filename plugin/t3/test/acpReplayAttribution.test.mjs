@@ -14,7 +14,7 @@ const pkg = name => import(pathToFileURL(resolve(t3, 'packages', name)));
 async function replayLaunchedCommand() {
   const { load } = serverImports();
   const { findReplayFixture, readReplayFixtureTranscript } = await load('orchestration-v2/testkit/ProviderReplayFixtures');
-  const { runOrchestratorV2ProviderReplayScenario, enabledInstanceSettings } = await load('orchestration-v2/testkit/ProviderReplayHarness');
+  const { runOrchestratorV2ProviderReplayScenario } = await load('orchestration-v2/testkit/ProviderReplayHarness');
   const { materializeReplayTranscriptRuntimeInstructions } = await load('orchestration-v2/testkit/ReplayRuntimeInstructions');
   const { materializeFixtureInput } = await load('orchestration-v2/testkit/fixtures/shared');
   const { provideDeterministicTestRuntime } = await load('orchestration-v2/testkit/DeterministicRuntime');
@@ -52,7 +52,7 @@ async function replayLaunchedCommand() {
       name: 'simple/acpRegistry', transcript, commands: materialized.commands, steps: deferredLaunchSteps,
       projectionThreadIds: materialized.projectionThreadIds,
       runtimePolicyOverride: { ...driver.runtimePolicyOverride, cwd: workspace },
-    }, harness, { settings: enabledInstanceSettings(driver) }).pipe(provideDeterministicTestRuntime);
+    }, harness).pipe(provideDeterministicTestRuntime);
   }).pipe(Effect.scoped, Effect.provide(SecureRandom.layerWebCrypto)));
 }
 

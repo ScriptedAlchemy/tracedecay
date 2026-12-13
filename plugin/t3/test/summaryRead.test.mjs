@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ConversationSummaryExpandInput } from '@t3tools/contracts';
 import { FeatureServiceError } from '@t3tools/plugin-api/feature-services';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
@@ -38,12 +37,8 @@ test('search scores stay aligned across a full page and a one-document continuat
 });
 
 test('expand caps requests at 24 lengths and can resume a partially read source', () => {
-  const parseRequest = Schema.decodeUnknownSync(ConversationSummaryExpandInput);
   const parse = Schema.decodeUnknownSync(summaryReader.definition.input);
-  const request = { projectId: 'project', threadId: 'thread', summaryId: 'summary:' + 'a'.repeat(64) };
   const lengths = [...Array(23).fill(null), 12];
-  assert.equal(parseRequest({ ...request, limit: 24 }).limit, 24);
-  assert.throws(() => parseRequest({ ...request, limit: 25 }));
   assert.throws(() => parse({ ...expand, lengths: [...lengths, 3] }));
   assert.deepEqual(retrieveSummaries(parse({ ...expand, lengths })).lengths,
     [...Array(23).fill(0), 10]);

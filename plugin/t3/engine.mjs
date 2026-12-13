@@ -14,11 +14,17 @@ const unavailable = Object.freeze({ state: 'unavailable' });
 const frameBytes = 65_536;
 const resultBytes = frameBytes - 64; // Reserve the query-v1 envelope and numeric request ID.
 const maxFile = 1024 * 1024;
-const interactiveBytes = 512 * 1024;
-const interactiveFiles = 64;
+// Nearby context shares the roster with query matches. Only matches can
+// spend the larger budget.
+const sample = Object.freeze({
+  context: { files: 64, bytes: 512 * 1024 },
+  relevant: { files: 256, bytes: 1024 * 1024 },
+  opens: 512,
+  discoveryFiles: 4096,
+});
 const extensions = new Set('rs ts tsx js jsx cjs mjs cts mts py go java kt c cpp h hpp rb cs swift scala php sh vue svelte'.split(' '));
 const source = name => extensions.has(extname(name).slice(1).toLowerCase());
-const sourcePatterns = [...extensions].map(ext => ':(icase)*.' + ext);
+const sourcePatterns = prefix => [...extensions].map(ext => ':(icase)' + prefix + '*.' + ext);
 const declarationPrefixes = 'class|def|enum|fn|func|function|function*|interface|mod|struct|trait|export const|export let|export type|export var'.split('|');
 
 function logicalPath(path) {
@@ -65,13 +71,15 @@ function sameCheckout(a, b) {
   return b !== null && a.root === b.root && a.rootIdentity === b.rootIdentity && sameCommonDirectory(a, b);
 }
 
-async function readSource(root, path) {
+// A file larger than `budget` is declined after fstat, before its bytes are read.
+async function readSource(root, path, budget = maxFile) {
   const file = join(root, path);
   if (await realpath(file) !== file) throw new Error('Noncanonical source');
   const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const stat = await handle.stat();
     if (!stat.isFile() || stat.size > maxFile) throw new Error('Unsupported source');
+    if (stat.size > budget) return null;
     const bytes = Buffer.alloc(stat.size + 1);
     let read = 0;
     while (read < bytes.length) {
@@ -90,14 +98,14 @@ async function readSource(root, path) {
 // Matching filenames only steer extraction. Git never supplies symbol evidence.
 // Keep patterns literal and disable external conversions. A timeout must
 // not silently change an unchanged query to a different sample.
-async function matchingPaths(root, signal, terms, identifiers, ignoreCase = true) {
+async function matchingPaths(root, signal, prefix, terms, identifiers, ignoreCase = true) {
   if (!terms?.length) return new Set();
   try {
     const patterns = identifiers
       ? ['-w', '(', ...identifiers.flatMap(name => ['-e', name]), ')', '--and', '(', '-f', '-', ')']
       : ['-f', '-'];
     const names = await git(root, ['grep', '--no-textconv', '--untracked', '--exclude-standard',
-      '--threads=4', '-I', '-F', ...(ignoreCase ? ['-i'] : []), '-l', '-z', ...patterns, '--', ...sourcePatterns], signal, terms);
+      '--threads=4', '-I', '-F', ...(ignoreCase ? ['-i'] : []), '-l', '-z', ...patterns, '--', ...sourcePatterns(prefix)], signal, terms);
     return new Set(names.split('\0').filter(Boolean));
   } catch (error) {
     signal.throwIfAborted();
@@ -106,13 +114,13 @@ async function matchingPaths(root, signal, terms, identifiers, ignoreCase = true
   }
 }
 
-async function captureHints(root, signal, terms) {
-  const mentions = await matchingPaths(root, signal, terms?.literals);
+async function captureHints(root, signal, prefix, terms) {
+  const mentions = await matchingPaths(root, signal, prefix, terms?.literals);
   const identifiers = terms?.identifiers;
-  if (mentions.size < interactiveFiles || !identifiers?.length) return { mentions };
-  const patterns = identifiers.flatMap(name => declarationPrefixes.flatMap(prefix =>
-    [prefix + ' ' + name, prefix + '\t' + name]));
-  const declarations = await matchingPaths(root, signal, patterns, identifiers, terms.ignoreCase);
+  if (mentions.size < sample.context.files || !identifiers?.length) return { mentions };
+  const patterns = identifiers.flatMap(name => declarationPrefixes.flatMap(keyword =>
+    [keyword + ' ' + name, keyword + '\t' + name]));
+  const declarations = await matchingPaths(root, signal, prefix, patterns, identifiers, terms.ignoreCase);
   return { mentions, declarations };
 }
 
@@ -140,12 +148,28 @@ async function verified(root, snapshot, signal) {
 }
 
 async function capture(root, path, signal, other, compare = false, terms, knownHints) {
-  const names = await git(root, ['ls-files', '--cached', '--others', '--exclude-standard', '-z'], signal);
+  const names = await git(root, ['ls-files', '--cached', '-z', ...(path ? [] : ['--others', '--exclude-standard'])], signal);
   const listed = new Set(names.split('\0').filter(Boolean));
+  let prefix = '';
+  if (path) {
+    // On large checkouts the untracked walk alone can exhaust the Git deadline.
+    // Narrow it and grep together, keeping both explicitly requested endpoints.
+    let nearby = [...listed].filter(source);
+    for (const segment of path.split('/').slice(0, -1)) {
+      if (nearby.length <= sample.discoveryFiles || /[?*\[]/.test(segment)) break;
+      prefix += segment + '/';
+      nearby = nearby.filter(name => name.startsWith(prefix));
+    }
+    const additional = prefix ? [prefix] : [];
+    if (other && !other.startsWith(prefix)) additional.push(other);
+    const untracked = await git(root, ['--literal-pathspecs', 'ls-files', '--others',
+      '--exclude-standard', '-z', '--', ...additional], signal);
+    for (const name of untracked.split('\0')) if (name) listed.add(name);
+  }
   const paths = new Set([...listed].filter(name => logicalPath(name) && source(name)));
   if (!compare && ((path && !paths.has(path)) || (other && !paths.has(other)))) return null;
   const head = await headOf(root, signal);
-  const hints = knownHints ?? (paths.size > interactiveFiles ? await captureHints(root, signal, terms) : {});
+  const hints = knownHints ?? (paths.size > sample.context.files ? await captureHints(root, signal, prefix, terms) : {});
   const directory = path ? dirname(path).split('/') : [];
   const language = path && extname(path);
   const rank = name => {
@@ -165,21 +189,35 @@ async function capture(root, path, signal, other, compare = false, terms, knownH
     rank: rank(name),
   })).sort((a, b) => a.priority - b.priority || a.rank - b.rank || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   const files = [];
-  let size = 0, failed = 0;
-  for (const { name } of candidates.slice(0, interactiveFiles)) {
-    if (size >= interactiveBytes) break;
+  let size = 0, failed = 0, opens = 0, matched = 0, relevantOmitted = 0;
+  for (const { name, priority } of candidates) {
+    const relevant = priority < 3;
+    const limit = relevant ? sample.relevant : sample.context;
+    if (relevant && priority) matched++;
+    if (files.length >= limit.files || size >= limit.bytes || opens >= sample.opens) {
+      if (!relevant) break;
+      if (priority) relevantOmitted++;
+      continue;
+    }
     signal.throwIfAborted();
-    const file = await readSource(root, name).catch(() => null);
-    if (!file) failed++;
-    if (!file || (files.length && file.size + size > interactiveBytes)) {
+    opens++;
+    let file;
+    try {
+      file = await readSource(root, name, files.length ? limit.bytes - size : maxFile);
+    } catch {
+      failed++;
+    }
+    if (!file) {
       if (!compare && (name === path || name === other)) return null;
+      if (relevant && priority) relevantOmitted++;
       continue;
     }
     size += file.size;
     files.push(file);
   }
   const fingerprint = digest(JSON.stringify([root, head, files.map(file => [file.path, file.sha]).sort()]));
-  return { files, head, fingerprint, hints, omitted: paths.size - files.length, listed: listed.size, failed };
+  return { files, head, fingerprint, hints, omitted: paths.size - files.length, listed: listed.size, failed,
+    relevant: { matched, omitted: relevantOmitted, prefix } };
 }
 
 function bounded(value) {
@@ -541,7 +579,7 @@ export function createReader({ workspaceRoot, projectId }, addon) {
   async function read(worktreePath, input) {
     if (input?.memoryRank !== undefined) {
       const { query, tokens, candidates, now } = input.memoryRank;
-      if (stop.signal.aborted || worktreePath !== null || !Array.isArray(candidates) ||
+      if (stop.signal.aborted || !projectId || !Array.isArray(candidates) ||
           candidates.length === 0 || candidates.length > 32 || typeof rankBatch !== 'function') return unavailable;
       const scores = await rankBatch(query, tokens, candidates, now, stop.signal);
       stop.signal.throwIfAborted();
@@ -600,13 +638,12 @@ export function createReader({ workspaceRoot, projectId }, addon) {
     const inspect = compare || code?.operation === 'status';
     const path = inspect ? retained?.path : focus;
     const other = inspect ? retained?.other : code?.to?.filePath;
-    // A qualified symbol narrows the declaration, not the locations of its callers.
     // For path-only impact, prioritize files mentioning the module in an import.
     const module = path && posix.basename(path, posix.extname(path));
     const imported = module && module !== 'index' ? '/' + module : undefined;
     const terms = inspect ? retained?.terms : {
       literals: [
-        code?.text, code?.name, code?.symbol?.name, code?.from?.name, code?.to?.name,
+        code?.text, !code?.filePath && code?.name, code?.symbol?.name, code?.from?.name, code?.to?.name,
         code ? (code.operation === 'affected' || code.direction === 'imported-by') && imported :
           input.symbol ?? imported,
       ].filter(value => typeof value === 'string' && value.trim() && !/[\0\n\r]/.test(value)),
@@ -628,11 +665,11 @@ export function createReader({ workspaceRoot, projectId }, addon) {
       const indexed = await current.engine.index(snapshot.files, snapshot.head);
       signal.throwIfAborted();
       current = { worktree, engine: current.engine, path, other, indexed, indexedAt: Date.now(),
-        generation: ++generation, fingerprint: snapshot.fingerprint, roster: roster(snapshot),
-        listed: snapshot.listed, failed: snapshot.failed };
+        generation: ++generation, fingerprint: snapshot.fingerprint, roster: roster(snapshot) };
     }
     // Identical samples can have distinct selectors. Refresh follows the most recent one.
-    Object.assign(current, { path, other, terms, hints: snapshot.hints });
+    Object.assign(current, { path, other, terms, hints: snapshot.hints,
+      listed: snapshot.listed, failed: snapshot.failed, relevant: snapshot.relevant });
     if (code) {
       if (code.operation === 'tests' && current.indexed.coverage.testAttributionLimited) return unavailable;
       // The native facts include every edge and symbol. A status refresh only
@@ -650,10 +687,8 @@ export function createReader({ workspaceRoot, projectId }, addon) {
           file.digest !== 'sha256:' + current.roster.get(file.path));
       }
       const report = projectReport(checkoutPath, code.operation, languages, snapshot, current);
-      if (current.unverified)
-        report.coverage.limitations.push('Sanitized source differs from checkout bytes. Its coordinates are unavailable.');
       if (code.operation === 'status') return report;
-      return projectQuery(code, report, facts, snapshot);
+      return projectQuery(code, report, facts, snapshot, current.indexed.sourceWindows);
     }
     const impact = await current.engine.impact(input.path, input.symbol);
     signal.throwIfAborted();
@@ -738,12 +773,18 @@ function projectReport(checkoutPath, operation, languages, snapshot, current) {
   ];
   if (!indexed) limitations.push('This worker has no retained generation for this checkout.');
   if (stale) limitations.push('The checkout differs from the retained generation.');
+  if (current?.unverified) limitations.push('Sanitized files omit declarations outside verified unchanged lines and imports without source spans.');
   if (coverage?.filesWithheld) limitations.push(coverage.filesWithheld + ' files were withheld by source sanitization.');
   if (coverage?.filesPartial) limitations.push(coverage.filesPartial + ' files have partial extraction.');
   if (coverage?.edgeAbstentions) limitations.push(coverage.edgeAbstentions + ' parser relations could not be bound.');
   if (coverage?.testAttributionLimited) limitations.push('Native test attribution exceeded its work budget.');
   const filesListed = stale ? current.listed : snapshot.listed;
   const filesFailed = stale ? current.failed : snapshot.failed;
+  const relevant = stale ? current.relevant : snapshot.relevant;
+  if (relevant?.prefix) limitations.push('Untracked file discovery and query matching were scoped to ' + relevant.prefix +
+    '. Other tracked files may contribute nearby context.');
+  if (relevant?.omitted) limitations.push(`${relevant.omitted} of ${relevant.matched} source files matching the query were not analyzed. ` +
+    `Query matches are limited to ${sample.relevant.files} files, ${sample.relevant.bytes / 1024} KiB and ${sample.opens} opened candidates.`);
   const filesIndexed = coverage?.filesIndexed ?? 0;
   const filesUnsupported = coverage?.filesUnsupported ?? 0;
   return {
@@ -766,9 +807,12 @@ function projectReport(checkoutPath, operation, languages, snapshot, current) {
   };
 }
 
-// Convert only offsets attested by the generation, against identical source bytes.
-function coordinates(file) {
+function coordinates(file, window) {
   const bytes = Buffer.from(file.source);
+  const suffix = window ? window.sanitizedBytes - window.suffixBytes : Infinity;
+  const checkoutByte = offset => offset < suffix ? offset : offset + bytes.length - window.sanitizedBytes;
+  const contains = row => !window || row.endByte <= window.prefixBytes ||
+    (row.startByte >= suffix && row.endByte <= window.sanitizedBytes);
   const lines = [0];
   for (let i = 0; i < bytes.length; i++) if (bytes[i] === 10) lines.push(i + 1);
   function position(offset) {
@@ -782,8 +826,8 @@ function coordinates(file) {
   }
   function declaration(row) {
     // Published chunks can absorb neighboring whitespace windows.
-    let startByte = Math.max(row.startByte, lines[row.startLine - 1]);
-    let endByte = Math.min(row.endByte, lines[row.endLine] ?? bytes.length);
+    let startByte = Math.max(checkoutByte(row.startByte), lines[row.startLine - 1]);
+    let endByte = Math.min(checkoutByte(row.endByte), lines[row.endLine] ?? bytes.length);
     const space = byte => byte === 32 || (byte >= 9 && byte <= 13);
     while (startByte < endByte && space(bytes[startByte])) startByte++;
     while (endByte > startByte && space(bytes[endByte - 1])) endByte--;
@@ -791,7 +835,7 @@ function coordinates(file) {
     if (!(startByte < endByte) || start.line !== row.startLine || end.line !== row.endLine) return null;
     return { startColumn: start.column, endColumn: end.column };
   }
-  return { declaration, position };
+  return { contains, declaration, position: offset => position(checkoutByte(offset)) };
 }
 
 // Breadth-first traversal over the sealed edges. A predecessor is retained
@@ -819,22 +863,26 @@ function walk(start, adjacency, next, depth, accepts, stop) {
   return { via, edges, truncated: false };
 }
 
-function projectQuery(query, report, facts, snapshot) {
+function projectQuery(query, report, facts, snapshot, sourceWindows) {
   const { operation } = query;
   const { limitations } = report.coverage;
   const sources = new Map(snapshot.files.map(file => [file.path, file]));
+  const windows = new Map(sourceWindows?.map(row => [row.path, row]));
   const indexed = new Map();
   for (const file of facts.files) {
     const captured = sources.get(file.path);
-    if (!captured || file.digest !== 'sha256:' + captured.sha) {
-      continue;
-    }
-    indexed.set(file.path, { ...coordinates(captured), language: file.language, digest: captured.sha });
+    if (!captured) continue;
+    const checkoutDigest = 'sha256:' + captured.sha;
+    const window = windows.get(file.path);
+    if (window) {
+      if (window.checkoutDigest !== checkoutDigest || window.sanitizedDigest !== file.digest) continue;
+    } else if (file.digest !== checkoutDigest) continue;
+    indexed.set(file.path, { ...coordinates(captured, window), language: file.language, digest: captured.sha });
   }
   if ([query.filePath, query.symbol?.filePath, query.from?.filePath, query.to?.filePath]
     .some(path => path && !indexed.has(path))) return unavailable;
   if (!indexed.size) return unavailable;
-  const symbols = new Map(facts.symbols.filter(row => indexed.has(row.path)).map(row => [row.id, row]));
+  const symbols = new Map(facts.symbols.filter(row => indexed.get(row.path)?.contains(row)).map(row => [row.id, row]));
   const incoming = new Map(), outgoing = new Map();
   for (const edge of facts.relations) {
     if (!symbols.has(edge.source) || !symbols.has(edge.target)) continue;
@@ -987,7 +1035,7 @@ function projectQuery(query, report, facts, snapshot) {
         if (query.direction === 'imported-by' && to === query.filePath) related.add(from);
       }
       for (const { path, specifier } of facts.imports) {
-        if (!indexed.has(path) || !/^\.\.?\//.test(specifier)) continue;
+        if (!indexed.has(path) || windows.has(path) || !/^\.\.?\//.test(specifier)) continue;
         const target = posix.join(posix.dirname(path), specifier);
         const matches = [...indexed.keys()].filter(file => file === target ||
           file.slice(0, -extname(file).length) === target || file.slice(0, -extname(file).length) === target + '/index');

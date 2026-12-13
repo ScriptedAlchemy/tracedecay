@@ -10,12 +10,13 @@ import {
 } from '@t3tools/plugin-api/feature-evidence';
 import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
+import * as Option from 'effect/Option';
 import * as Schema from 'effect/Schema';
 import * as Result from 'effect/Result';
-import type { Actor, FileObservation, Operation, ToolObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
+import type { Actor, DeliveryReceipt, FileObservation, Operation, ToolObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { decodeFileItem, fileObservations, turnItemType, type FileItem } from './fileEvidence.ts';
 import type { ThreadSummary } from './schema.ts';
-import { fileOrder, threadKey, toolOrder } from './projection.ts';
+import { deliveryOrder, fileOrder, sameDelivery, threadKey, toolOrder } from './projection.ts';
 import { decodeToolItem, isToolItemType, isWorkspacePreparation, toolObservation, type ToolItem } from './toolEvidence.ts';
 import { threadCheckout, threadLinkedWork } from './threadWork.ts';
 
@@ -35,6 +36,102 @@ const stamp = (date: DateTime.Utc | null) => date === null ? null : DateTime.for
 const maxRecordCharacters = 131072;
 const itemHeaderCharacters = 2048;
 const historyCharacters = 524288;
+const messagePageLimit = 50;
+const maxMessagePages = 4;
+const maxDeliveries = 32;
+const deliveryBytes = 4096;
+
+function receiptFor(
+  row: FeatureEvidencePage['items'][number], threadId: ThreadId, gaps: Set<string>,
+): DeliveryReceipt | null {
+  const message = row.message;
+  if (!message) {
+    gaps.add('Message receipts lack provenance for some source records.');
+    return null;
+  }
+  if (message.threadId !== threadId) {
+    gaps.add('Message receipts with mismatched recipients were omitted.');
+    return null;
+  }
+  // Provider adapters can stamp a parent thread ID on reconstructed child messages.
+  if (message.role !== 'user' || message.createdBy !== 'agent' ||
+    (message.creationSource !== 'mcp' && message.creationSource !== 'server')) return null;
+  const { senderThreadId, linkedSender, createdAt } = message;
+  if (linkedSender !== undefined) {
+    if (senderThreadId !== undefined) gaps.add('Message receipts with ambiguous senders were omitted.');
+    return null;
+  }
+  if (senderThreadId === undefined) {
+    gaps.add('Message receipts with unknown senders were omitted.');
+    return null;
+  }
+  if (senderThreadId === threadId) return null;
+  const at = DateTime.make(createdAt);
+  if (Option.isNone(at) || DateTime.formatIso(at.value) !== createdAt) {
+    gaps.add('Message receipts with invalid timestamps were omitted.');
+    return null;
+  }
+  return { messageId: row.id, senderThreadId, recipientThreadId: threadId, at: createdAt };
+}
+
+const readDeliveries = Effect.fn('TraceDecay.readDeliveries')(function* (
+  source: FeatureEvidence['Service'], threadId: ThreadId, revision: string, gaps: Set<string>,
+) {
+  const byId = new Map<string, DeliveryReceipt | null>();
+  const visited = new Set<string>();
+  let cursor: string | null = null;
+  for (let i = 0; i < maxMessagePages; i++) {
+    const result: Result.Result<FeatureEvidencePage, FeatureEvidenceError> = yield* source.query({
+      kind: 'message', messageMetadata: true, revision, limit: messagePageLimit,
+      ...(cursor === null ? {} : { cursor }),
+    }).pipe(Effect.result);
+    if (Result.isFailure(result)) {
+      if (result.failure.reason !== 'invalid-input' && result.failure.reason !== 'undeclared')
+        return yield* result.failure;
+      gaps.add('Message receipts are unavailable from this host.');
+      break;
+    }
+    const page: FeatureEvidencePage = result.success;
+    if (page.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
+    if (page.items.length > messagePageLimit) {
+      gaps.add('Message receipts exceeded the source page limit.');
+      break;
+    }
+    for (const row of page.items) {
+      const receipt = receiptFor(row, threadId, gaps);
+      const previous = byId.get(row.id);
+      if (previous === undefined) byId.set(row.id, receipt);
+      else if ((previous === null) !== (receipt === null) || (previous && receipt && !sameDelivery(previous, receipt))) {
+        byId.set(row.id, null);
+        gaps.add('Message receipts with conflicting source identities were omitted.');
+      }
+    }
+    cursor = page.nextCursor;
+    if (cursor === null) {
+      if (page.completeness === 'more') gaps.add('Message receipts lack a continuation for some source records.');
+      break;
+    }
+    if (!page.items.length || visited.has(cursor) || page.completeness !== 'more') {
+      gaps.add('Message receipts lack a continuation for some source records.');
+      break;
+    }
+    visited.add(cursor);
+    if (i + 1 === maxMessagePages) gaps.add('Message receipts exceeded the source history limit.');
+  }
+  const receipts = [...byId.values()].filter(receipt => receipt !== null).sort((a, b) => deliveryOrder(b, a));
+  const encoder = new TextEncoder();
+  const retained: DeliveryReceipt[] = [];
+  let remaining = deliveryBytes - encoder.encode(JSON.stringify({ deliveries: [] })).length;
+  for (const receipt of receipts) {
+    if (retained.length === maxDeliveries) break;
+    const bytes = encoder.encode(JSON.stringify(receipt)).length + (retained.length ? 1 : 0);
+    if (bytes > remaining) continue;
+    retained.push(receipt);
+    remaining -= bytes;
+  }
+  if (retained.length < receipts.length) gaps.add('Message receipts exceeded the thread metadata limit.');
+  return retained.reverse();
+});
 
 export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   source: FeatureEvidence['Service'], threadId: ThreadId,
@@ -381,10 +478,12 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   });
   if (actors.some((actor) => actor.link === 'missing_parent')) gaps.add('Some delegation links were unavailable.');
   if (operations.some((operation) => operation.actorId === null)) gaps.add('Some operations have no known actor.');
+  const deliveries = yield* readDeliveries(source, threadId, revision, gaps);
   const latest = yield* source.readWorkspace;
   if (latest.revision !== revision || latest.threadArchived || latest.threadDeleted || latest.projectDeleted ||
     latest.scope.threadId !== threadId || latest.scope.environmentId !== scope.environmentId ||
     latest.scope.projectId !== scope.projectId)
     return yield* new FeatureEvidenceError({ reason: 'stale' });
-  return { type: 'thread', threadId, revision, watermark, actors, operations, requests, gaps: [...gaps] } satisfies ThreadSummary;
+  return { type: 'thread', threadId, revision, watermark, actors, operations, requests,
+    ...(deliveries.length && { deliveries }), gaps: [...gaps] } satisfies ThreadSummary;
 });

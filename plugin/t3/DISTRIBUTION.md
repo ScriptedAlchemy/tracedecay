@@ -1,0 +1,137 @@
+# Distributing the T3 feature release
+
+`package.mjs` turns one native build into an offline T3 distribution. It also writes a
+pinned companion manifest that lets a T3 execution host install the matching addon
+from a URL.
+
+## Layout
+
+```
+<distribution>/
+  federation-artifacts.json      server-only companion, pinned by SHA-256
+  public/federation/installed/<inventory>/web/...      browser remote only
+  plugin-artifacts/
+    installed/<inventory>/inventory.json
+    installed/<inventory>/files/{node,web,resources/...}
+    lock.json, selection.json    single-target distributions only
+```
+
+`public/` holds the web remote and the license and attribution files. Each
+inventory pins `web/LICENSE`, `web/NOTICE` and `web/LICENSE-APACHE-2.0` in
+the installed store so both the offline distribution and browser copy include them.
+The Node remote, the worker helper and the
+compressed addon stay under `plugin-artifacts/`. The companion sits outside
+`public/`, so the browser never receives it.
+
+## Companion manifest
+
+```ts
+{
+  format: 1,
+  pluginId: string,
+  releaseId: string,
+  variants: Array<{
+    platform: "darwin" | "linux",
+    architecture: "arm64" | "x64",
+    libc?: "glibc" | "musl",       // Linux only
+    minNapi: number,               // Node-API level of the addon
+    release: FeaturePluginRelease, // prepared release: installed web entry, target resources
+    inventorySha256: string        // plugin-artifacts/installed/<this>/inventory.json
+  }>
+}
+```
+
+The file is canonical JSON: keys sorted, no whitespace, variants ordered by target.
+The pin is the SHA-256 of its exact bytes. Each variant's release hashes to the
+`descriptorSha256` that T3's lock expects. Each inventory hashes to its directory
+name.
+
+The target identity comes from the addon bytes, not from the machine that packages
+them. `distribution.mjs` reads the Mach-O or ELF header for the platform and CPU. For
+Linux it reads the C library from the addon's `DT_NEEDED` and interpreter entries.
+Packaging fails if the addon disagrees with its declared worker resources, or if the
+C library is missing or ambiguous. `minNapi` is the highest `napiN` feature of the
+`napi` crate in `crates/tracedecay-engine-node/Cargo.toml`. The current value is 8.
+
+A companion holds one release. Every variant must have the same plugin ID, release
+ID and descriptor, apart from its installed web entry and its worker resources. Two
+variants cannot share a target.
+
+## Commands
+
+Build the native release on each target first (`node plugin/t3/build.mjs <t3-root> --engine`).
+
+```sh
+# One target. Prints the lock, the target and the companion pin.
+node plugin/t3/package.mjs <t3-root> <new-directory>
+
+# Combine per-target distributions of the same release into one.
+node plugin/t3/distribution.mjs merge <t3-root> <new-directory> <distribution>...
+```
+
+Both commands refuse an existing output directory. The merge copies each variant
+through T3's `ArtifactFiles` seed install, which checks every inventory and file
+again. A failed merge removes the directory it created. A merged distribution has no
+`lock.json` or `selection.json`, because it selects no single target.
+
+On the T3 side, the execution host installs one variant:
+
+```sh
+node scripts/install-plugin-artifacts.ts --manifest <https-url> --sha256 <pin> --output <new-directory>
+```
+
+That consumer is maintained in T3. The JS-only release and the local offline
+installer (the `public/` and `plugin-artifacts/` output above) still work without
+the companion.
+
+## Supported targets and limits
+
+| Target | Producer | Built and tested here |
+| --- | --- | --- |
+| darwin arm64 | yes | yes, real addon and worker |
+| darwin x64 | yes | header detection only |
+| linux arm64/x64, glibc or musl | yes | synthetic addon for detection and merge |
+| win32, 32-bit, universal Mach-O | no | rejected |
+
+- One file is at most 64 MiB and one inventory at most 512 MiB (T3 limits). The
+  compressed addon is about 17 MiB.
+- The uncompressed addon is at most 192 MiB.
+
+## Recovery
+
+- If the pin check fails, the manifest bytes differ from what was published. Fetch
+  the pin again from its trusted source. Do not edit the manifest.
+- If packaging or a merge fails, nothing is published, so run it again into a new
+  directory.
+- A host that cannot match exactly one variant reports the target as unsupported.
+  Install the JS-only release, or package that target on a matching machine.
+
+## Versioning
+
+`build.mjs` writes `dist/release.json` beside the bundle it compiled. The file holds
+the canonical descriptor for the build's resources, before installation fills in the
+artifact entries. `package.mjs` recomputes that descriptor from `src/` and refuses to
+package when the two differ or the file is missing. A bundle that implements worker
+version 8 can therefore never ship under a version 9 descriptor. Rebuild and package
+from the same sources.
+
+The paired release is `tracedecay-v2`. It keeps the plugin ID
+`tracedecay/workspace` used by `tracedecay-v1`. Before shipping a different
+build, set a new `identity.releaseId` in `src/schema.ts` and rebuild every
+target under that ID. The native resource directory also derives from the
+release ID. Keep each published release and its pin immutable.
+
+## Select a release or roll back
+
+Keep the two distributions in separate directories. Set
+`T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE` to the chosen distribution's
+`plugin-artifacts/` directory and serve its matching `public/` files. Clear
+explicit `T3CODE_FEATURE_PLUGINS`, `T3CODE_PLUGIN_ARTIFACT_STORE`, and
+`T3CODE_PLUGIN_ARTIFACT_LOCK` overrides to use the package's selection and
+lock. Select one release of `tracedecay/workspace` per T3 process.
+
+To roll back, stop T3, select the previous distribution's artifact store and
+public files, and restart with the same T3 profile. The profile owns project
+data and delivery receipts. T3 refuses access to a project collection if the
+selected release falls below the collection's persisted reader compatibility
+floor.

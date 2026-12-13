@@ -1,49 +1,15 @@
 import { PullRequestCheckStatus, PullRequestState, ThreadPullRequestKey } from '@t3tools/contracts';
 import { defineFeatureOperation } from '@t3tools/plugin-api/feature';
 import { defineFeatureCommand } from '@t3tools/plugin-api/feature-domain';
-import { FeatureProjectStorageCommit, FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
-import * as Context from 'effect/Context';
-import * as Effect from 'effect/Effect';
+import { FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import * as Schema from 'effect/Schema';
+import { Decision, ImpactQuery, ImpactResult, makeImpact, RememberInput } from './core/impact.ts';
 
-const path = Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(360),
-  Schema.makeFilter(value => !/[\\:\x00-\x1f]/.test(value) && value.split('/').every(
-    part => part !== '' && part !== '.' && part !== '..' && part.toLowerCase() !== '.git')));
-const sha = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
-const revision = FeatureProjectStorageCommit.fields.expectedRevision;
-const query = Schema.Struct({
-  path, symbol: Schema.optionalKey(Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(256))),
-});
-const entry = Schema.Struct({ path, name: Schema.String, line: Schema.Int.check(Schema.isGreaterThan(0)) });
-const coverage = Schema.Struct({
-  state: Schema.Literal('partial'), scope: Schema.Literal('supplied_files'),
-  relationSemantics: Schema.Literal('static_candidates'),
-  filesListed: Schema.Int, filesIndexed: Schema.Int, filesPartial: Schema.Int,
-  filesUnsupported: Schema.Int, filesWithheld: Schema.Int, edgeAbstentions: Schema.Int,
-  testProviderState: Schema.String, testAttributionLimited: Schema.Boolean, resultLimitReached: Schema.Boolean,
-});
-export const Analysis = Schema.Union([
-  Schema.Struct({ state: Schema.Literals(['missing', 'unavailable', 'invalid-path', 'unindexed', 'changed']) }),
-  Schema.Struct({
-    state: Schema.Literal('ready'), path, worktree: sha, digest: sha, sourceDigest: Schema.String,
-    generation: Schema.String, head: Schema.NullOr(Schema.String), reused: Schema.Boolean,
-    selection: Schema.Literals(['file', 'symbol', 'symbol_not_found', 'symbol_ambiguous']),
-    symbols: Schema.Array(entry), callers: Schema.Array(entry), tests: Schema.Array(entry),
-    coverage, omitted: Schema.Int,
-  }),
-]);
-const citation = {
-  path, worktree: sha, digest: sha,
-  note: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(768), Schema.makeFilter(value => !!value.trim())),
-};
-export const Decision = Schema.Struct({
-  ...citation, threadId: Schema.NullOr(Schema.String), authoredAt: Schema.String, revision,
-  checkoutRevision: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
-});
-export type Decision = typeof Decision.Type;
+export { Analysis, Decision } from './core/impact.ts';
+
 export const remember = defineFeatureCommand({
   localId: 'remember', version: '1',
-  input: Schema.Struct({ ...citation, projectRevision: revision }),
+  input: RememberInput,
   output: Decision, error: Schema.Never,
 });
 export const decisionDomain = {
@@ -73,41 +39,18 @@ export const boatChecks = defineFeatureOperation({
   input: ThreadPullRequestKey, output: checks, error: FeatureProjectStorageError,
 });
 
+const { decisions: citedDecisions, ...impactFields } = ImpactResult.fields;
 export const readImpact = defineFeatureOperation({
   localId: 'impact', version: '1', scope: 'thread', access: 'read',
-  input: Schema.Struct({ ...query.fields, linkedPullRequest: Schema.optionalKey(ThreadPullRequestKey) }),
+  input: Schema.Struct({ ...ImpactQuery.fields, linkedPullRequest: Schema.optionalKey(ThreadPullRequestKey) }),
   output: Schema.Struct({
-    analysis: Analysis, projectRevision: revision, more: Schema.Boolean,
-    linkedChecks: Schema.optionalKey(checks),
-    decisions: Schema.Array(Schema.Struct({
-      ...Decision.fields, source: Schema.Literals(['matching', 'changed', 'other-worktree', 'unavailable']),
-    })),
+    ...impactFields, linkedChecks: Schema.optionalKey(checks), decisions: citedDecisions,
   }),
   error: FeatureProjectStorageError,
 });
 
-export class CodeAnalysis extends Context.Service<CodeAnalysis, {
-  read: (input: typeof query.Type) => Effect.Effect<typeof Analysis.Type>;
-}>()('tracedecay/CodeAnalysis') {}
-
-export class DecisionHistory extends Context.Service<DecisionHistory, {
-  read: (path: string) => Effect.Effect<{
-    revision: number; items: readonly Decision[]; more: boolean;
-  }, FeatureProjectStorageError>;
-}>()('tracedecay/DecisionHistory') {}
-
-export const inspect = Effect.fn('TraceDecay.inspect')(function* (input: typeof query.Type) {
-  const analysis = yield* (yield* CodeAnalysis).read(input);
-  const page = yield* (yield* DecisionHistory).read(input.path);
-  if (page.items.some(item => item.path !== input.path || item.revision < 1 || item.revision > page.revision))
-    return yield* new FeatureProjectStorageError({ reason: 'invalid-record' });
-  function source(item: Decision) {
-    if (analysis.state !== 'ready') return 'unavailable';
-    if (item.worktree !== analysis.worktree) return 'other-worktree';
-    return item.digest === analysis.digest ? 'matching' : 'changed';
-  }
-  return {
-    analysis, projectRevision: page.revision, more: page.more,
-    decisions: page.items.map(item => ({ ...item, source: source(item) })),
-  } satisfies typeof readImpact.output.Type;
-});
+export const { CodeAnalysis, DecisionHistory, inspect } = makeImpact('hosted',
+  () => new FeatureProjectStorageError({ reason: 'invalid-record' }),
+);
+export type CodeAnalysis = (typeof CodeAnalysis)['Identifier'];
+export type DecisionHistory = (typeof DecisionHistory)['Identifier'];

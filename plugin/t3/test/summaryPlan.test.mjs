@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { FeatureServiceError } from '@t3tools/plugin-api/feature-services';
 import * as Effect from 'effect/Effect';
+import {
+  SUMMARY_SOURCE_FRAME_BYTES,
+  planTextSummaries,
+  summarySourceByteLength,
+} from '../src/lcm/plan.ts';
 import { planSummaries, summaryPlanner } from '../src/summaryPlan.ts';
 
 const range = { bytes: 10, covered: false, endsReply: false, fragment: false };
@@ -76,4 +81,58 @@ test('oversized ranges return a typed service rejection', async () => {
   })));
   assert.ok(failure instanceof FeatureServiceError);
   assert.equal(failure.reason, 'invalid-input');
+});
+
+test('standalone text planning uses exact UTF-8 sizes and 128-byte framing at boundaries', () => {
+  assert.equal(SUMMARY_SOURCE_FRAME_BYTES, 128);
+  assert.equal(summarySourceByteLength('界'), 131);
+
+  const asciiLimits = { rootDepths: [], maxBytes: 256, maxSources: 24, fanIn: 4 };
+  assert.deepEqual(
+    planTextSummaries({ ...asciiLimits, sources: [{ text: 'a'.repeat(128), fragment: true }] }),
+    { leaves: [{ start: 0, end: 1 }], rollups: [] },
+  );
+  assert.equal(
+    planTextSummaries({ ...asciiLimits, sources: [{ text: 'a'.repeat(129), fragment: true }] }),
+    undefined,
+  );
+
+  const utf8Limits = { rootDepths: [], maxBytes: 386, maxSources: 24, fanIn: 4 };
+  assert.deepEqual(
+    planTextSummaries({ ...utf8Limits, sources: [{ text: '界'.repeat(86), fragment: true }] }),
+    { leaves: [{ start: 0, end: 1 }], rollups: [] },
+  );
+  assert.equal(
+    planTextSummaries({ ...utf8Limits, sources: [{ text: '界'.repeat(87), fragment: true }] }),
+    undefined,
+  );
+});
+
+test('standalone text and hosted range inputs produce identical mixed-depth plans', async () => {
+  const sources = [
+    { text: 'opening', endsReply: true },
+    { text: '界'.repeat(100), endsReply: true },
+    { text: 'reply detail' },
+    { text: 'already covered', covered: true },
+    { text: 'fragment middle', fragment: true },
+    { text: '尾', fragment: true, endsReply: true },
+  ];
+  const rootDepths = [3, 3, 3, 3, 1, 1, 1, 1, 0, 0, 0, 0];
+  const limits = { maxBytes: 12_000, maxSources: 4, fanIn: 4 };
+  const ranges = sources.map(source => ({
+    bytes: summarySourceByteLength(source.text),
+    covered: source.covered ?? false,
+    endsReply: source.endsReply ?? false,
+    fragment: source.fragment ?? false,
+  }));
+  const expected = { leaves: [{ start: 0, end: 3 }, { start: 4, end: 6 }], rollups: [8, 4, 5, 0, 1] };
+
+  assert.deepEqual(planTextSummaries({ sources, rootDepths, ...limits }), expected);
+  assert.deepEqual(planSummaries({ ranges, rootDepths, ...limits }), expected);
+
+  const hosted = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const invoke = yield* summaryPlanner.acquire;
+    return yield* invoke({ ranges, rootDepths, ...limits });
+  })));
+  assert.deepEqual(hosted, expected);
 });

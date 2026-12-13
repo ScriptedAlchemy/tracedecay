@@ -98,6 +98,9 @@ async function stageEngine() {
 
 async function build() {
   const resources = await stageEngine();
+  // The descriptor this bundle implements; packaging refuses a release that differs from it.
+  const { releaseSnapshot } = await import("./distribution.mjs");
+  const release = releaseSnapshot(resources);
   const { createRslib, loadConfig } = await import("@rslib/core");
   const targets = [
     ["rslib.node.config.ts", "node", "tracedecay_node", "./feature"],
@@ -112,6 +115,7 @@ async function build() {
     await verify(target, container, expose);
   }
   await writeFile(path.join(packageRoot, "dist/resources.json"), JSON.stringify(resources));
+  await writeFile(path.join(packageRoot, "dist/release.json"), release);
 }
 
 async function verify(target, container, expose) {

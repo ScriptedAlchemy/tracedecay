@@ -2,6 +2,9 @@ import { PullRequestChecksState, PullRequestReviewDecision, PullRequestState } f
 import { defineFeatureOperation } from '@t3tools/plugin-api/feature';
 import { FeatureProjectStorageCursor, FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import * as Schema from 'effect/Schema';
+import { Survey, surveyInput } from './core/survey.ts';
+
+export { Survey };
 
 const nullable = Schema.NullOr(Schema.String);
 const checkout = Schema.Struct({ id: Schema.String, name: Schema.String, branch: nullable });
@@ -61,6 +64,9 @@ export const ThreadSummary = Schema.Struct({
   actors: Schema.Array(actor),
   operations: Schema.Array(operation),
   requests: Schema.Array(request),
+  deliveries: Schema.optionalKey(Schema.Array(Schema.Struct({
+    messageId: Schema.String, senderThreadId: Schema.String, recipientThreadId: Schema.String, at: Schema.String,
+  }))),
   gaps: Schema.Array(Schema.String),
 });
 export type ThreadSummary = typeof ThreadSummary.Type;
@@ -72,7 +78,7 @@ export const Checkpoint = Schema.Struct({
 });
 
 export const identity = {
-  pluginId: 'tracedecay/workspace', releaseId: 'tracedecay-v1', hostApiVersion: '1',
+  pluginId: 'tracedecay/workspace', releaseId: 'tracedecay-v2', hostApiVersion: '1',
 } as const;
 
 export const openIssues = defineFeatureOperation({
@@ -100,32 +106,6 @@ export const readSquad = defineFeatureOperation({
   error: FeatureProjectStorageError,
 });
 
-const nonnegative = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
-const relativePath = Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(360),
-  Schema.makeFilter(value => !/[\\:\x00-\x1f]/.test(value) && value.split('/').every(
-    part => part !== '' && part !== '.' && part !== '..' && part.toLowerCase() !== '.git')));
-const surveyInput = Schema.Struct({
-  directory: Schema.Union([Schema.Literal(''), relativePath]), offset: nonnegative, branches: Schema.Boolean,
-  search: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(360))),
-  filesOnly: Schema.optionalKey(Schema.Boolean),
-});
-const repositoryEntry = Schema.Struct({
-  path: relativePath, folder: Schema.Boolean, files: nonnegative, changed: nonnegative, extension: Schema.String,
-});
-export const Survey = Schema.Struct({
-  checkoutId: Schema.String, branch: nullable, head: nullable, baseline: nullable, shallow: Schema.Boolean,
-  count: nonnegative, total: nonnegative, partial: Schema.Boolean, observedAt: nonnegative,
-  tips: Schema.Array(Schema.Struct({
-    name: nullable, checkoutId: nullable, worktree: nullable, current: Schema.Boolean, prunable: Schema.Boolean,
-    at: Schema.NullOr(Schema.Int), primary: Schema.Boolean,
-    ahead: Schema.NullOr(nonnegative), behind: Schema.NullOr(nonnegative),
-  })),
-  entries: Schema.Array(repositoryEntry),
-  largest: Schema.Array(repositoryEntry),
-  changes: Schema.Array(Schema.Struct({
-    from: relativePath, to: Schema.NullOr(relativePath), before: Schema.optionalKey(Schema.NullOr(Schema.Int)),
-  })),
-});
 const survey = {
   version: '1', access: 'read', input: surveyInput, output: Survey, error: FeatureProjectStorageError,
 } as const;

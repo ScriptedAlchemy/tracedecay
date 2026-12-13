@@ -158,11 +158,20 @@ export interface AttentionRequest {
     | { readonly type: 'not_resumable'; readonly reason: string };
 }
 
+/** A message recorded in its recipient thread. */
+export interface DeliveryReceipt {
+  readonly messageId: string;
+  readonly senderThreadId: string;
+  readonly recipientThreadId: string;
+  readonly at: string;
+}
+
 export interface Squad {
   readonly scope: string;
   readonly actors: readonly Actor[];
   readonly operations: readonly Operation[];
   readonly requests: readonly AttentionRequest[];
+  readonly deliveries?: readonly DeliveryReceipt[];
   readonly coverage: {
     readonly actors: 'complete' | 'partial' | 'unavailable';
     readonly operations: 'complete' | 'partial' | 'unavailable';

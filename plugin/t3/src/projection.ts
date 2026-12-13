@@ -1,10 +1,15 @@
-import type { Actor, AttentionRequest, FileObservation, Operation, Squad, ToolObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
+import type { Actor, AttentionRequest, DeliveryReceipt, FileObservation, Operation, Squad, ToolObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import type { ThreadSummary } from './schema.ts';
 
 export const threadKey = (id: string) => JSON.stringify(['thread', id]);
 export const toolOrder = (a: Pick<ToolObservation, 'at' | 'id'>, b: Pick<ToolObservation, 'at' | 'id'>) =>
   a.at.localeCompare(b.at) || a.id.localeCompare(b.id);
 export const fileOrder = (a: FileObservation, b: FileObservation) => toolOrder(a, b) || a.path.localeCompare(b.path);
+export const deliveryOrder = (a: DeliveryReceipt, b: DeliveryReceipt) =>
+  a.at.localeCompare(b.at) || a.messageId.localeCompare(b.messageId);
+export const sameDelivery = (a: DeliveryReceipt, b: DeliveryReceipt) =>
+  a.messageId === b.messageId && a.senderThreadId === b.senderThreadId &&
+  a.recipientThreadId === b.recipientThreadId && a.at === b.at;
 
 interface Observation {
   actor: Actor;
@@ -84,12 +89,37 @@ export function squadForProject(scope: string, threads: readonly ThreadSummary[]
       status: current.status, startedAt: current.startedAt, endedAt: current.endedAt,
     });
   }
-  const coverage = incomplete || reasons.size > 0 ? 'partial' : 'complete';
+  const deliveriesById = new Map<string, DeliveryReceipt | null>();
+  for (const thread of threads) {
+    for (const delivery of thread.deliveries ?? []) {
+      if (delivery.recipientThreadId !== thread.threadId || delivery.senderThreadId === thread.threadId) {
+        deliveriesById.set(delivery.messageId, null);
+        reasons.add('Message receipts with conflicting source identities were omitted.');
+        continue;
+      }
+      const previous = deliveriesById.get(delivery.messageId);
+      if (previous === undefined) deliveriesById.set(delivery.messageId, delivery);
+      else if (previous !== null && !sameDelivery(previous, delivery)) {
+        deliveriesById.set(delivery.messageId, null);
+        reasons.add('Message receipts with conflicting source identities were omitted.');
+      }
+    }
+  }
+  const deliveries: DeliveryReceipt[] = [];
+  for (const delivery of deliveriesById.values()) {
+    if (delivery === null) continue;
+    if (threadOwners.has(threadKey(delivery.senderThreadId)) && threadOwners.has(threadKey(delivery.recipientThreadId)))
+      deliveries.push(delivery);
+    else reasons.add('Message receipts require both owning threads in the loaded project.');
+  }
+  deliveries.sort(deliveryOrder);
+  const coverage = incomplete || [...reasons].some(reason => !reason.startsWith('Message receipts')) ? 'partial' : 'complete';
   return {
     scope,
     actors,
     operations: [...operations.values()],
     requests,
+    ...(deliveries.length && { deliveries }),
     coverage: {
       actors: coverage, requests: coverage, operations: 'partial',
       stale: threads.some(thread => thread.watermark === undefined),

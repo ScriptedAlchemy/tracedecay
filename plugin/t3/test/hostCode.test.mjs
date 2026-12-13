@@ -1,127 +1,32 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { createHash } from 'node:crypto';
+import { readFile, realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { AuthOrchestrationReadScope } from '@t3tools/contracts';
 import * as Effect from 'effect/Effect';
-import * as Layer from 'effect/Layer';
-import { fixtureHost, serverImports } from './fixtureHost.mjs';
+import { hostCode, symbol } from './hostCodeFixture.mjs';
 
-const definition = 'export function greet() {\n  return "hello";\n}\nexport function separate() {}\n';
-const caller = 'import { greet } from "./defs";\nexport function caller() { return greet(); }\n';
-const reaching = 'import { caller } from "./use";\nexport function reaches() { caller(); }\n';
-const symbol = { name: 'greet', filePath: 'src/defs.ts' };
 const names = result => result.nodes.map(node => node.name);
 const groupNames = (result, key) => result.symbolGroups[0][key].map(id =>
   result.nodes.find(node => node.id === id).name);
-const gitEnv = { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
-
-/**
- * The real host service over the real emitted remote and its query-v1 worker. Nothing in the
- * project-code path is mocked: the worker binding comes from the runtime's own context, as in
- * server.ts, and WorkspacePaths is the production layer.
- */
-async function hostCode(t, existingRoot, alias = false) {
-  const projectId = 'host-code';
-  const host = await fixtureHost(t, projectId);
-  const { load } = serverImports();
-  const Intelligence = await load('project/knowledge/CodeIntelligence');
-  const { layer: workspacePaths } = await load('workspace/WorkspacePaths');
-  const { WorkspaceEntries } = await load('workspace/WorkspaceEntries');
-  const { VcsDriver } = await load('vcs/VcsDriver');
-  const { ProjectStoreV2 } = await load('orchestration-v2/ProjectStore');
-  const { ProjectionStoreV2 } = await load('orchestration-v2/ProjectionStore');
-  const { indexRootFor, listGenerations } = await load('project/knowledge/codeIndexLayout');
-  const config = await load('config');
-  const settings = await load('serverSettings');
-  const { FeatureProjectWorkers } = await load('plugins/FeatureProjectWorkers');
-  const scratch = await realpath(await mkdtemp(join(tmpdir(), 'tracedecay-host-code-')));
-  t.after(() => rm(scratch, { recursive: true, force: true }));
-  const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', env: gitEnv }).trim();
-  // An existing checkout is only ever read. Disposable fixtures are written for every other test.
-  const workspaceRoot = existingRoot ?? join(scratch, alias ? 'alias' : 'repo');
-  if (alias) {
-    const actual = join(scratch, 'repo');
-    await mkdir(actual);
-    await symlink(actual, workspaceRoot, 'dir');
-  }
-  let head;
-  let edit;
-  if (existingRoot === undefined) {
-    await mkdir(join(workspaceRoot, 'src'), { recursive: true });
-    edit = version => writeFile(join(workspaceRoot, symbol.filePath),
-      definition.replace('"hello"', JSON.stringify(version)));
-    await edit('hello');
-    await writeFile(join(workspaceRoot, 'src/use.ts'), caller);
-    await writeFile(join(workspaceRoot, 'src/reach.test.ts'), reaching);
-    git(workspaceRoot, 'init', '-q', '-b', 'main');
-    git(workspaceRoot, 'add', '.');
-    git(workspaceRoot, '-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid',
-      'commit', '-qm', 'start');
-    head = git(workspaceRoot, 'rev-parse', 'HEAD');
-  }
-  // The worker supervisor reconciles real project rows, so the project exists in the store.
-  await host.run(host.createProjectAt(projectId, workspaceRoot), host.infrastructure);
-  /** Waits, inside a run that provides the runtime, for this project's real worker to be running. */
-  const workerRunning = Effect.gen(function* () {
-    const workers = yield* FeatureProjectWorkers;
-    const end = performance.now() + 15000;
-    while (workers.statuses().every(row => row.projectId !== projectId || row.status !== 'running')) {
-      if (performance.now() > end)
-        return yield* Effect.die(new Error('The TraceDecay project worker did not start: ' +
-          JSON.stringify(workers.statuses())));
-      yield* Effect.sleep('25 millis');
-    }
-    return workers.statuses().find(row => row.projectId === projectId);
-  });
-  /**
-   * The service over the runtime. The store mocks belong to the service alone: provided any
-   * higher they would also reach the runtime, whose supervisor lists real project rows.
-   */
-  const service = (overrides = {}) => Intelligence.layer.pipe(
-    Layer.provide(Layer.mergeAll(
-      Layer.mock(ProjectStoreV2)({
-        get: () => Effect.succeedSome({ projectId, workspaceRoot, deletedAt: null, ...overrides.project }),
-      }),
-      Layer.mock(ProjectionStoreV2)({ getThread: overrides.getThread }),
-      Layer.mock(WorkspaceEntries)({ refresh: () => Effect.void }),
-      Layer.mock(VcsDriver)({ checkpoints: {}, isInsideWorkTree: () => Effect.succeed(true) }),
-      settings.layerTest({ autoCodeIndexEnabled: true }),
-    )),
-    Layer.provide(workspacePaths),
-  ).pipe(
-    Layer.provideMerge(host.selected),
-    Layer.provideMerge(config.layerTest(workspaceRoot, { prefix: 'td-host-code-' })),
-    Layer.provideMerge(host.infrastructure),
-  );
-  return { projectId, host, workspaceRoot, head, edit, git, scratch, Intelligence, config,
-    indexRootFor, listGenerations, workerRunning, service };
-}
-
 const unavailable = result => result.coverage.state === 'unavailable';
+const hostTest = { skip: !process.env.T3_ROOT && 'Set T3_ROOT to run the T3 host fixture.', timeout: 120000 };
 
-test('the host service answers project queries from the selected TraceDecay worker',
-  { skip: !process.env.T3_ROOT, timeout: 120000 }, async t => {
-    const { projectId, host, workspaceRoot, head, Intelligence, config, indexRootFor, listGenerations,
-      workerRunning, service } = await hostCode(t);
+test('thread code queries use the selected TraceDecay worker',
+  hostTest, async t => {
+    const { host, workspaceRoot, head, query, workerRunning } = await hostCode(t);
     const result = await host.run(Effect.gen(function* () {
-      const worker = yield* workerRunning;
-      const code = yield* Intelligence.CodeIntelligence;
-      const query = input => code.query({ projectId, query: input });
       const status = yield* query({ operation: 'status' });
       const symbols = yield* query({ operation: 'symbols', filePath: symbol.filePath });
       const callers = yield* query({ operation: 'callers', symbol });
       const affected = yield* query({ operation: 'affected', filePath: symbol.filePath,
         lineRanges: [{ start: 1, end: 3 }] });
       const freshness = yield* query({ operation: 'freshness' });
-      const serverConfig = yield* config.ServerConfig;
-      return { worker, builtIn: yield* code.usesBuiltInIndex, status, symbols, callers, affected, freshness,
-        generations: listGenerations(indexRootFor(serverConfig.codeIndexDir, workspaceRoot)) };
-    }), service());
+      return { worker: yield* workerRunning, status, symbols, callers, affected, freshness };
+    }));
     assert.equal(result.worker.workerId, 'project');
-    assert.equal(result.builtIn, false);
-    assert.equal(result.generations.length, 0, 'the built-in index must stay unpopulated');
     for (const value of [result.status, result.symbols, result.callers, result.affected, result.freshness]) {
       assert.equal(unavailable(value), false, value.operation + ' must come from the worker');
       assert.equal(value.checkoutPath, workspaceRoot);
@@ -143,20 +48,17 @@ test('the host service answers project queries from the selected TraceDecay work
   });
 
 test('a saved edit changes the source digest and the next read indexes a new generation',
-  { skip: !process.env.T3_ROOT, timeout: 120000 }, async t => {
-    const { projectId, host, workspaceRoot, head, edit, Intelligence, workerRunning, service } =
-      await hostCode(t);
-    const read = code => code.query({ projectId, query: { operation: 'callers', symbol } });
+  hostTest, async t => {
+    const { host, head, edit, query } = await hostCode(t);
+    const read = query({ operation: 'callers', symbol });
     const result = await host.run(Effect.gen(function* () {
-      yield* workerRunning;
-      const code = yield* Intelligence.CodeIntelligence;
-      const before = yield* read(code);
-      const fresh = yield* code.query({ projectId, query: { operation: 'freshness' } });
+      const before = yield* read;
+      const fresh = yield* query({ operation: 'freshness' });
       yield* Effect.promise(() => edit('goodbye'));
-      const stale = yield* code.query({ projectId, query: { operation: 'freshness' } });
-      const after = yield* read(code);
+      const stale = yield* query({ operation: 'freshness' });
+      const after = yield* read;
       return { before, fresh, stale, after };
-    }), service());
+    }));
     const digest = value => value.sourceDigests.find(row => row.path === symbol.filePath).digest;
     assert.equal(result.fresh.index.state, 'partial');
     assert.deepEqual(result.fresh.index.changedPaths, []);
@@ -172,27 +74,23 @@ test('a saved edit changes the source digest and the next read indexes a new gen
   });
 
 test('a thread bound to a linked worktree reads that checkout, never the main generation',
-  { skip: !process.env.T3_ROOT, timeout: 120000 }, async t => {
-    const { projectId, host, workspaceRoot, scratch, git, Intelligence, workerRunning, service } =
-      await hostCode(t);
+  hostTest, async t => {
+    const { host, workspaceRoot, scratch, git, scope, query, createThread } = await hostCode(t);
     const linked = join(scratch, 'linked');
     git(workspaceRoot, 'worktree', 'add', '--quiet', '-b', 'linked', linked);
     // The linked checkout carries the same path with different bytes, so a read that borrowed the
     // main generation would return the main checkout's declarations.
     await writeFile(join(linked, symbol.filePath),
       'export function greet() {\n  return "linked";\n}\nexport function linkedOnly() {}\n');
-    const threadId = 'linked-thread';
+    const other = { ...scope, threadId: 'linked-thread' };
+    await host.run(createThread(other, { worktreePath: linked, branch: 'linked' }), host.infrastructure);
     const result = await host.run(Effect.gen(function* () {
-      yield* workerRunning;
-      const code = yield* Intelligence.CodeIntelligence;
-      const outline = threadId => code.query({ projectId, threadId,
-        query: { operation: 'symbols', filePath: symbol.filePath } });
-      const main = yield* outline(undefined);
-      const worktree = yield* outline(threadId);
-      const mainAgain = yield* outline(undefined);
+      const outline = scope => query({ operation: 'symbols', filePath: symbol.filePath }, { scope });
+      const main = yield* outline(scope);
+      const worktree = yield* outline(other);
+      const mainAgain = yield* outline(scope);
       return { main, worktree, mainAgain };
-    }), service({ getThread: () => Effect.succeed({ id: threadId, projectId, worktreePath: linked,
-      deletedAt: null, archivedAt: null }) }));
+    }));
     const digest = value => value.sourceDigests.find(row => row.path === symbol.filePath).digest;
     assert.equal(result.main.checkoutPath, workspaceRoot);
     assert.deepEqual(names(result.main), ['greet', 'separate']);
@@ -205,53 +103,87 @@ test('a thread bound to a linked worktree reads that checkout, never the main ge
     assert.equal(digest(result.mainAgain), digest(result.main));
   });
 
-test('selecting TraceDecay never starts the built-in indexer',
-  { skip: !process.env.T3_ROOT, timeout: 120000 }, async t => {
-    const { projectId, host, workspaceRoot, Intelligence, config, indexRootFor, listGenerations,
-      workerRunning, service } = await hostCode(t);
-    const result = await host.run(Effect.gen(function* () {
-      yield* workerRunning;
-      const code = yield* Intelligence.CodeIntelligence;
-      const serverConfig = yield* config.ServerConfig;
-      const indexRoot = indexRootFor(serverConfig.codeIndexDir, workspaceRoot);
-      // Every proactive built-in entry point is a no-op while a worker owns project code.
-      yield* code.ensureProjectIndexed(projectId);
-      yield* code.refreshForActiveAgent({ projectId });
-      yield* code.refreshIfIndexed(workspaceRoot);
-      yield* code.removeLegacyIndexes([workspaceRoot]);
-      yield* code.removeOrphanedIndexes(() => true);
-      yield* code.stopBuilds;
-      const first = yield* code.refresh({ projectId });
-      const again = yield* code.refresh({ projectId });
-      const hasIndex = yield* code.hasCheckoutIndex(workspaceRoot);
-      return { builtIn: yield* code.usesBuiltInIndex, first, again, hasIndex,
-        generations: listGenerations(indexRoot) };
-    }), service());
-    assert.equal(result.builtIn, false);
-    assert.equal(result.hasIndex, false);
-    assert.deepEqual(result.generations, []);
-    // The worker owns refresh. It publishes the generation its own read retained, and reports
-    // Unchanged once that generation already answers; no built-in generation is ever written.
-    assert.equal(result.first._tag, 'Published');
-    assert.equal(result.first.generation, 1);
-    assert.equal(result.again._tag, 'Unchanged');
+test('status publishes once and reuses the same generation on the selected worker',
+  hostTest, async t => {
+    const { host, query, workerRunning } = await hostCode(t);
+    await host.run(Effect.gen(function* () {
+      assert.equal((yield* query({ operation: 'freshness' })).index.state, 'unindexed');
+      const worker = yield* workerRunning;
+      const first = yield* query({ operation: 'status' });
+      const again = yield* query({ operation: 'status' });
+      assert.equal(first.index.generation, 1);
+      assert.deepEqual(again.index, first.index);
+      assert.deepEqual((yield* query({ operation: 'freshness' })).index, first.index);
+      assert.deepEqual(yield* workerRunning, worker);
+    }));
+  });
+
+test('disabling the release refuses requests for its previous generation until reactivation',
+  hostTest, async t => {
+    const { host, query } = await hostCode(t);
+    const input = { operation: 'callers', symbol };
+    const previous = await host.run(Effect.gen(function* () {
+      assert.deepEqual(names(yield* query(input)), ['greet', 'caller']);
+      return (yield* host.Runtime.FeatureRuntime).catalog[0].generation;
+    }));
+    await host.run(Effect.gen(function* () {
+      assert.equal((yield* host.Runtime.FeatureRuntime).catalog[0].available, false);
+      for (const request of [input, { operation: 'status' }]) {
+        const error = yield* query(request, { generation: previous }).pipe(Effect.flip);
+        assert.equal(error.code, 'unavailable');
+        assert.equal(error.pluginError, undefined);
+      }
+      assert.deepEqual((yield* host.Workers.FeatureProjectWorkers).statuses(), []);
+    }), host.disabled);
+    await host.run(Effect.gen(function* () {
+      const old = yield* query(input, { generation: previous }).pipe(Effect.flip);
+      assert.equal(old.code, 'incompatible');
+      const restored = yield* query(input);
+      assert.deepEqual(names(restored), ['greet', 'caller']);
+      assert.equal(restored.index.generation, 1);
+    }));
+  });
+
+test('scope and filesystem denials reveal no checkout data or declarations',
+  hostTest, async t => {
+    const { host, query, scope, workspaceRoot, createThread, scratch, git } = await hostCode(t);
+    const foreign = join(scratch, 'unrelated');
+    git(scratch, 'init', '-q', foreign);
+    await writeFile(join(foreign, 'private.ts'), 'export function hidden() {}');
+    const unrelated = { ...scope, threadId: 'unrelated-thread' };
+    await host.run(createThread(unrelated, { worktreePath: foreign }), host.infrastructure);
+    const principal = { sessionId: 'reader', scopes: [AuthOrchestrationReadScope] };
+    await host.run(Effect.gen(function* () {
+      const input = { operation: 'symbols', filePath: symbol.filePath };
+      assert.deepEqual(names(yield* query(input)), ['greet', 'separate']);
+      for (const [request, options, expected] of [
+        [input, { principal }, 'unavailable'],
+        [input, { scope: { ...scope, threadId: 'missing' } }, 'invalid-scope'],
+        [input, { scope: { ...scope, environmentId: 'different' } }, 'invalid-scope'],
+        [{ ...input, worktreePath: foreign }, {}, 'invalid-input'],
+        [{ operation: 'symbols', filePath: 'private.ts' }, { scope: unrelated }, 'unavailable'],
+      ]) {
+        const error = yield* query(request, options).pipe(Effect.flip);
+        assert.equal(error.code, expected);
+        assert.equal(error.pluginError, undefined);
+        for (const privateValue of [workspaceRoot, foreign, 'greet', 'hidden'])
+          assert.equal(JSON.stringify(error).includes(privateValue), false);
+      }
+    }));
   });
 
 test('a project registered through a symlink retains its public checkout path for each operation',
-  { skip: !process.env.T3_ROOT, timeout: 120000 }, async t => {
-    const { projectId, host, workspaceRoot, head, Intelligence, workerRunning, service } =
-      await hostCode(t, undefined, true);
+  hostTest, async t => {
+    const { host, workspaceRoot, head, query } = await hostCode(t, undefined, true);
     await host.run(Effect.gen(function* () {
-      yield* workerRunning;
-      const code = yield* Intelligence.CodeIntelligence;
-      for (const query of [{ operation: 'status' }, { operation: 'callers', symbol }, { operation: 'freshness' }]) {
-        const result = yield* code.query({ projectId, query });
+      for (const input of [{ operation: 'status' }, { operation: 'callers', symbol }, { operation: 'freshness' }]) {
+        const result = yield* query(input);
         assert.equal(result.checkoutPath, workspaceRoot);
         assert.equal(result.index.headCommit, head);
         assert.equal(result.coverage.state, 'partial');
-        if (query.operation === 'callers') assert.deepEqual(names(result), ['greet', 'caller']);
+        if (input.operation === 'callers') assert.deepEqual(names(result), ['greet', 'caller']);
       }
-    }), service());
+    }));
   });
 
 const percentile = (values, fraction) => {
@@ -260,16 +192,12 @@ const percentile = (values, fraction) => {
 };
 const round = value => Math.round(value * 10) / 10;
 
-/**
- * Opt-in and read-only: `TRACEDECAY_BENCH_REPO=<git checkout>` and
- * `TRACEDECAY_BENCH_PATH=<source path in it>` measure the real service against a real repository. The worker only lists and reads source files, so nothing in the checkout or in
- * the operator's data is written. It reports what it observed and asserts no performance gate.
- */
 test('benchmark repeated warm project reads against a real checkout',
-  { skip: !process.env.T3_ROOT || !process.env.TRACEDECAY_BENCH_REPO || !process.env.TRACEDECAY_BENCH_PATH,
+  { skip: hostTest.skip || ((!process.env.TRACEDECAY_BENCH_REPO || !process.env.TRACEDECAY_BENCH_PATH) &&
+      'Opt in with TRACEDECAY_BENCH_REPO and TRACEDECAY_BENCH_PATH.'),
     timeout: 600000 }, async t => {
     const benchRoot = await realpath(process.env.TRACEDECAY_BENCH_REPO);
-    const { projectId, host, Intelligence, workerRunning, service } = await hostCode(t, benchRoot);
+    const { host, query } = await hostCode(t, benchRoot);
     const probePath = process.env.TRACEDECAY_BENCH_PATH;
     const repetitions = Number(process.env.TRACEDECAY_BENCH_READS ?? 40);
     const sample = () => ({ rss: process.memoryUsage().rss, cpu: process.cpuUsage() });
@@ -280,16 +208,14 @@ test('benchmark repeated warm project reads against a real checkout',
       .filter(([ppid, , command]) => ppid === String(process.pid) && /(^|\/)node$/.test(command))
       .reduce((sum, [, rss]) => sum + Number(rss), 0) * 1024 || null;
     const measured = await host.run(Effect.gen(function* () {
-      yield* workerRunning;
-      const code = yield* Intelligence.CodeIntelligence;
-      const query = { operation: 'status' };
+      const input = { operation: 'status' };
       const coldStart = performance.now();
-      const cold = yield* code.query({ projectId, query });
+      const cold = yield* query(input);
       const coldMs = performance.now() - coldStart;
       const warm = [];
       for (let index = 0; index < repetitions; index++) {
         const start = performance.now();
-        const result = yield* code.query({ projectId, query });
+        const result = yield* query(input);
         warm.push(performance.now() - start);
         assert.equal(unavailable(result), false);
         assert.equal(result.index.generation, cold.index.generation);
@@ -301,12 +227,13 @@ test('benchmark repeated warm project reads against a real checkout',
         if (rss) workerRssDuringRead = Math.max(workerRssDuringRead ?? 0, rss);
       }, 100);
       try {
-        yield* code.query({ projectId, query });
+        yield* query(input);
       } finally {
         clearInterval(sampler);
       }
-      const symbols = yield* code.query({ projectId,
-        query: { operation: 'symbols', filePath: probePath } });
+      const probeStart = performance.now();
+      const symbols = yield* query({ operation: 'symbols', filePath: probePath });
+      const probeMs = performance.now() - probeStart;
       // Steady state: let post-query work finish, then observe consecutive windows in which no
       // query is in flight. Each window is reported; none is discarded.
       yield* Effect.sleep('1000 millis');
@@ -321,9 +248,9 @@ test('benchmark repeated warm project reads against a real checkout',
           workerRssDeltaBytes: childrenStart && childrenEnd ? childrenEnd - childrenStart : null,
           hostCpuMs: (end.cpu.user - start.cpu.user + end.cpu.system - start.cpu.system) / 1000 });
       }
-      return { cold, coldMs, warm, symbols, rss: process.memoryUsage().rss, childrenRss: childrenRss(),
+      return { cold, coldMs, warm, symbols, probeMs, rss: process.memoryUsage().rss, childrenRss: childrenRss(),
         workerRssDuringRead, idle };
-    }), service());
+    }));
     const coverage = measured.cold.coverage;
     t.diagnostic(JSON.stringify({
       repository: benchRoot,
@@ -342,7 +269,8 @@ test('benchmark repeated warm project reads against a real checkout',
         idle: measured.idle.map(window => ({ windowMs: window.windowMs,
           hostRssDeltaBytes: window.hostRssDeltaBytes, workerRssDeltaBytes: window.workerRssDeltaBytes,
           hostCpuMs: round(window.hostCpuMs) })) },
-      symbolProbe: { path: probePath, nodes: measured.symbols.nodes.length,
+      symbolProbe: { path: probePath, ms: round(measured.probeMs), nodes: measured.symbols.nodes.length,
+        filesIndexed: measured.symbols.coverage.filesIndexed, generation: measured.symbols.index.generation,
         coverage: measured.symbols.coverage.state,
         limitations: measured.symbols.coverage.limitations },
     }, null, 1));
@@ -350,4 +278,7 @@ test('benchmark repeated warm project reads against a real checkout',
     assert.equal(measured.warm.length, repetitions);
     // An explicit file query must focus and analyze the requested source.
     assert.equal(unavailable(measured.symbols), false, probePath + ' must be answered by the worker');
+    const cited = measured.symbols.sourceDigests.find(row => row.path === probePath);
+    assert.equal(cited?.verified, true);
+    assert.equal(cited.digest, createHash('sha256').update(await readFile(join(benchRoot, probePath))).digest('hex'));
   });

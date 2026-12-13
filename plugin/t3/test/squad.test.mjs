@@ -87,6 +87,14 @@ function fileItem(id, nodeId, details = {}) {
   });
 }
 
+function messageReceipt(id, threadId = 'lead', provenance = {}) {
+  return {
+    id, threadId, text: 'private-message-body',
+    message: { threadId, role: 'user', createdBy: 'agent', creationSource: 'mcp',
+      senderThreadId: 'reviewer', createdAt: timestamp, ...provenance },
+  };
+}
+
 function sourceFor(threadId, records = {}, archived = false, oversizedThread = false, options = {}) {
   const scope = { environmentId: 'environment', projectId: 'project', threadId, ...options.scope };
   const thread = records.thread?.find(row => row.id === threadId);
@@ -100,9 +108,9 @@ function sourceFor(threadId, records = {}, archived = false, oversizedThread = f
       worktreePath: thread?.worktreePath ?? null, branch: thread?.branch ?? null,
       projectArchived: false, projectDeleted: false, threadDeleted: false, threadArchived: archived,
     })),
-    query({ kind, revision, activeOnly, turnItemFilter, cursor, limit }) {
+    query({ kind, revision, activeOnly, turnItemFilter, messageMetadata, cursor, limit }) {
       assert.equal(revision, 'opaque');
-      options.queries?.push({ kind, turnItemFilter, cursor, limit });
+      options.queries?.push({ kind, turnItemFilter, messageMetadata, cursor, limit });
       if (kind === 'thread') {
         const items = oversizedThread ? [{ id: threadId, characters: 150000 }]
           : thread ? [{ id: threadId, characters: [...JSON.stringify(thread)].length }] : [];
@@ -112,6 +120,11 @@ function sourceFor(threadId, records = {}, archived = false, oversizedThread = f
         return Effect.fail(new FeatureEvidenceError({ reason: 'invalid-input' }));
       if (turnItemFilter === 'finished-tools' && ['invalid-input', 'undeclared'].includes(options.finishedFilter))
         return Effect.fail(new FeatureEvidenceError({ reason: options.finishedFilter }));
+      if (kind === 'message') {
+        assert.equal(messageMetadata, true);
+        if (['undeclared', 'invalid-input', 'stale'].includes(options.messageMetadata))
+          return Effect.fail(new FeatureEvidenceError({ reason: options.messageMetadata }));
+      }
       const items = recordsOf(kind).filter((item) =>
         (!activeOnly || ['pending', 'waiting', 'running', 'queued', 'preparing', 'starting', 'active'].includes(item.status) ||
           (kind === 'provider-thread' && item.pendingBackgroundTasks?.length)) &&
@@ -124,16 +137,19 @@ function sourceFor(threadId, records = {}, archived = false, oversizedThread = f
       const offset = Number(cursor ?? 0);
       const more = offset + limit < items.length;
       return Effect.succeed({
-        revision: turnItemFilter === 'finished-tools' ? options.finishedRevision ?? revision : revision,
+        revision: kind === 'message' ? options.messageRevision?.(cursor) ?? revision
+          : turnItemFilter === 'finished-tools' ? options.finishedRevision ?? revision : revision,
         watermark: 1, completeness: more ? 'more' : 'complete',
         items: items.slice(offset, offset + limit).map(row => ({
           id: row.id, runId: row.runId ?? null, characters: [...json(kind, row)].length,
+          ...(kind === 'message' && options.messageMetadata !== 'ignore' && row.message && { message: row.message }),
         })),
         nextCursor: more ? String(offset + limit) : null,
       });
     },
     readRecord({ kind, id, revision, offset, limit }) {
       assert.equal(revision, 'opaque');
+      assert.notEqual(kind, 'message', 'Squad reads metadata without hydrating message bodies');
       options.reads?.push({ kind, id, offset, limit });
       const record = recordsOf(kind).find((item) => item.id === id);
       if (!record) return Effect.fail(new FeatureEvidenceError({ reason: 'not-found' }));
@@ -438,12 +454,12 @@ test('an archived thread is removed on catch-up and on rebuild, and restored whe
   assert.deepEqual(threadKeys(store), ['thread/one', 'thread/two']);
 });
 
-async function readSquadPage(store, input = {}) {
+async function readSquadPage(store, input = {}, readRevision = () => store.commits.length) {
   const [handler] = await Effect.runPromise(featurePlugin.activate);
   return Effect.runPromise(handler.handle(input).pipe(
     Effect.provideService(FeatureProjectStorage, {
       read: (_, key) => Effect.succeed({
-        revision: store.commits.length, record: store.records.has(key) ? { value: store.records.get(key) } : null,
+        revision: readRevision(key), record: store.records.has(key) ? { value: store.records.get(key) } : null,
       }),
       list: (_, { prefix = '', cursor, limit = 32 }) => Effect.succeed({
         revision: store.commits.length, complete: true,
@@ -628,7 +644,157 @@ test('forge aliases and equivalent repository escaping identify the same saved P
   assert.deepEqual(summary.actors[0].work.map(entry => entry.key), ['#12', '#13', '#14']);
 });
 
-test('a changed worker cache refreshes older summaries with optional metadata fields', async () => {
+test('a sender read on a newer revision invalidates the entire squad page', async () => {
+  const store = workerStore();
+  const ids = ['lead', ...Array.from({ length: 31 }, (_, i) => 'other-' + i), 'reviewer'];
+  await store.run(ids, undefined, {
+    records: { message: [messageReceipt('one'), messageReceipt('two')] },
+    onReady: async () => {
+      const page = await readSquadPage(store);
+      assert.equal(page.threads.some(row => row.threadId === 'reviewer'), false);
+      assert.deepEqual(page.threads[0].deliveries.map(row => row.messageId), ['one', 'two']);
+      await assert.rejects(readSquadPage(store, {}, key =>
+        key === 'thread/reviewer' ? page.revision + 1 : page.revision), { reason: 'conflict' });
+    },
+  });
+});
+
+test('recorded local messages reach the squad only when both owning threads are loaded', async () => {
+  const store = workerStore();
+  await store.run(['lead', 'reviewer', 'other'], undefined, {
+    records: {
+      thread: ['lead', 'reviewer', 'other'].map(id => appThread(id)),
+      node: [executionNode('root', 'root_turn', null)],
+      subagent: [subagentRecord(1, 'running', 'reviewer'), subagentRecord(2, 'running', 'placeholder')],
+      message: [
+        messageReceipt('mcp-receipt'), messageReceipt('mcp-receipt'),
+        messageReceipt('server-receipt', 'lead', { creationSource: 'server' }),
+        messageReceipt('other-recipient', 'other'),
+        messageReceipt('cross-project', 'lead', { senderThreadId: 'placeholder' }),
+        messageReceipt('linked', 'lead', { senderThreadId: undefined, linkedSender: { environmentId: 'peer', threadId: 'reviewer' } }),
+        messageReceipt('both-senders', 'lead', { linkedSender: { environmentId: 'environment', threadId: 'reviewer' } }),
+        messageReceipt('unknown-sender', 'lead', { senderThreadId: undefined }),
+        messageReceipt('self', 'lead', { senderThreadId: 'lead' }),
+        messageReceipt('human', 'lead', { createdBy: 'user', creationSource: 'web' }),
+        messageReceipt('provider', 'lead', { creationSource: 'provider' }),
+        messageReceipt('system', 'lead', { role: 'system', createdBy: 'system', creationSource: 'server' }),
+        messageReceipt('assistant', 'lead', { role: 'assistant' }),
+        messageReceipt('wrong-recipient', 'lead', { threadId: 'other' }),
+        messageReceipt('invalid-time', 'lead', { createdAt: 'not a date' }),
+        messageReceipt('collision', 'lead'), messageReceipt('collision', 'lead', { senderThreadId: 'other' }),
+        messageReceipt('cross-recipient-collision', 'lead'), messageReceipt('cross-recipient-collision', 'other'),
+      ],
+    },
+    onReady: async () => {
+      const { threads } = await readSquadPage(store);
+      const lead = threads.find(thread => thread.threadId === 'lead');
+      assert.deepEqual(lead.deliveries.map(row => row.messageId), [
+        'cross-recipient-collision', 'mcp-receipt', 'server-receipt',
+      ]);
+      assert.match(lead.gaps.join(' '), /ambiguous senders/);
+      assert.match(lead.gaps.join(' '), /mismatched recipients/);
+      assert.match(lead.gaps.join(' '), /conflicting source identities/);
+      assert.match(lead.gaps.join(' '), /invalid timestamps/);
+      assert.match(lead.gaps.join(' '), /outside the project/);
+      const { deliveries, coverage } = squadForProject('project', [...threads, lead], false);
+      assert.deepEqual(deliveries, [
+        { messageId: 'mcp-receipt', senderThreadId: 'reviewer', recipientThreadId: 'lead', at: timestamp },
+        { messageId: 'other-recipient', senderThreadId: 'reviewer', recipientThreadId: 'other', at: timestamp },
+        { messageId: 'server-receipt', senderThreadId: 'reviewer', recipientThreadId: 'lead', at: timestamp },
+      ]);
+      assert.equal(coverage.actors, 'complete');
+      assert.equal(coverage.requests, 'complete');
+      const subset = squadForProject('project', [lead], false);
+      assert.ok(subset.actors.some(actor => actor.id === JSON.stringify(['thread', 'reviewer'])));
+      assert.equal(subset.deliveries, undefined);
+      assert.match(subset.coverage.reasons.join(' '), /both owning threads/);
+      assert.ok(!JSON.stringify({ threads, deliveries }).includes('private-message-body'));
+      assert.ok(!JSON.stringify([...store.records]).includes('private-message-body'));
+    },
+  });
+});
+
+test('a host that omits or rejects message provenance still provides the same live state', async () => {
+  const records = { thread: [appThread('lead')], message: [messageReceipt('mcp-receipt')] };
+  const read = messageMetadata => Effect.runPromise(readThread(sourceFor('lead', records, false, false, {
+    messageMetadata,
+  }), 'lead'));
+  const supported = await read();
+  assert.equal(supported.deliveries.length, 1);
+  assert.equal(supported.actors[0].quiet, true);
+  for (const behavior of ['ignore', 'invalid-input', 'undeclared']) {
+    const summary = await read(behavior);
+    assert.deepEqual(summary.actors, supported.actors);
+    assert.deepEqual(summary.operations, supported.operations);
+    assert.deepEqual(summary.requests, supported.requests);
+    assert.equal(summary.deliveries, undefined);
+    assert.match(summary.gaps.join(' '), /Message receipts/);
+    assert.equal(squadForProject('project', [summary], false).coverage.actors, 'complete');
+  }
+});
+
+test('a message metadata page from a different revision invalidates the entire thread read', async () => {
+  const records = { thread: [appThread('lead')], message: Array.from({ length: 51 }, (_, i) => messageReceipt('receipt-' + i)) };
+  for (const options of [{ messageRevision: cursor => cursor && 'moved' }, { messageMetadata: 'stale' }]) {
+    await assert.rejects(Effect.runPromise(readThread(sourceFor('lead', records, false, false, options), 'lead')), {
+      reason: 'stale',
+    });
+  }
+});
+
+test('message metadata reads and retained receipts stay bounded by count and UTF-8 bytes', async () => {
+  for (const longIds of [false, true]) {
+    const queries = [];
+    const message = Array.from({ length: 205 }, (_, i) => messageReceipt(
+      longIds ? '🧪'.repeat(120) + i : String(i), 'lead',
+      { createdAt: new Date(Date.parse(timestamp) + i * 1000).toISOString() },
+    ));
+    const summary = await Effect.runPromise(readThread(sourceFor('lead', { thread: [appThread('lead')], message },
+      false, false, { queries }), 'lead'));
+    assert.deepEqual(queries.filter(query => query.kind === 'message').map(query => [query.cursor, query.limit]), [
+      [undefined, 50], ['50', 50], ['100', 50], ['150', 50],
+    ]);
+    assert.ok(Buffer.byteLength(JSON.stringify({ deliveries: summary.deliveries })) <= 4096);
+    assert.equal(summary.deliveries.at(-1).messageId, message[199].id);
+    if (longIds) assert.ok(summary.deliveries.length > 0 && summary.deliveries.length < 32);
+    else assert.equal(summary.deliveries.length, 32);
+    assert.match(summary.gaps.join(' '), /source history limit/);
+    assert.match(summary.gaps.join(' '), /thread metadata limit/);
+  }
+});
+
+test('message receipts yield the storage budget to active delegates and pending requests', async () => {
+  const store = workerStore();
+  const records = {
+    thread: ['lead', 'reviewer'].map(id => appThread(id)),
+    subagent: Array.from({ length: 30 }, (_, i) => subagentRecord(i, 'running')),
+    node: [executionNode('root', 'root_turn', null)],
+    message: Array.from({ length: 40 }, (_, i) => messageReceipt('receipt-' + i)),
+    'turn-item': Array.from({ length: 120 }, (_, i) => fileItem('edit-' + i, 'root', {
+      fileName: 'src/' + '🧪'.repeat(120) + i + '.ts',
+    })),
+    'runtime-request': [{ id: 'approval', nodeId: 'child-29', providerTurnId: null, nativeRequestRef: null,
+      kind: 'command', status: 'pending', responseCapability: { type: 'live', providerSessionId: 'session' },
+      createdAt: timestamp, resolvedAt: null }],
+  };
+  await store.run(['lead', 'reviewer'], undefined, {
+    records,
+    onReady: async () => {
+      const { threads } = await readSquadPage(store);
+      const summary = threads.find(thread => thread.threadId === 'lead');
+      assert.ok(Buffer.byteLength(JSON.stringify(store.records.get('thread/lead'))) <= 48000);
+      assert.match(summary.gaps.join(' '), /Message receipts exceeded the thread display budget/);
+      assert.equal(summary.deliveries, undefined);
+      assert.equal(summary.actors.filter(actor => actor.status === 'running').length, 30);
+      assert.equal(summary.operations.filter(op => op.kind === 'subagent').length, 30);
+      assert.equal(summary.requests[0].owner.requestId, 'approval');
+      assert.ok(summary.actors.some(actor => actor.id === summary.requests[0].implicated.actorId));
+      assert.ok(summary.actors[0].files.length > 0);
+    },
+  });
+});
+
+test('a changed worker cache refreshes version 8 summaries with recorded message receipts', async () => {
   const store = workerStore();
   const old = {
     type: 'thread', threadId: 'lead', revision: 'before', actors: [{ id: 'old', name: 'Old', provider: 'codex',
@@ -637,12 +803,12 @@ test('a changed worker cache refreshes older summaries with optional metadata fi
   };
   assert.deepEqual(Schema.decodeUnknownSync(ThreadSummary)(old), old);
   store.records.set('thread/lead', old);
-  store.records.set('checkpoint', { type: 'checkpoint', cache: 'workspace-7', cursor: 'old-cursor' });
+  store.records.set('checkpoint', { type: 'checkpoint', cache: 'workspace-8', cursor: 'old-cursor' });
   const thread = [appThread('lead', { issues: [issueLink()] })];
   const node = [executionNode('root', 'root_turn', null), executionNode('exact', 'tool_call', 'root')]
     .map(row => ({ ...row, status: 'completed' }));
   const command = { type: 'command_execution', exitCode: 0 };
-  await store.run(['lead'], undefined, { records: { thread, node, 'turn-item': [
+  await store.run(['lead'], undefined, { records: { thread, node, message: [messageReceipt('mcp-receipt')], 'turn-item': [
     fileItem('preparation', 'root', { ...command, input: 'Preparing workspace' }),
     fileItem('agent-command', 'exact', { ...command, input: 'node -e 1' }),
   ] } });
@@ -651,7 +817,10 @@ test('a changed worker cache refreshes older summaries with optional metadata fi
   assert.equal(rebuilt.actors[0].work[0].key, 'ENG-123');
   assert.deepEqual(rebuilt.gaps, []);
   assert.deepEqual(rebuilt.actors[0].tools.map(tool => tool.kind), ['command']);
-  assert.notEqual(store.records.get('checkpoint').cache, 'workspace-7');
+  assert.deepEqual(rebuilt.deliveries, [
+    { messageId: 'mcp-receipt', senderThreadId: 'reviewer', recipientThreadId: 'lead', at: timestamp },
+  ]);
+  assert.equal(store.records.get('checkpoint').cache, 'workspace-9');
 });
 
 test('a thread change replaces saved work and checkout metadata', async () => {

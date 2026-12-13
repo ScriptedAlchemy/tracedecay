@@ -1,8 +1,8 @@
 import { checkoutLabel, workName, workStatus } from './village/work.ts';
 import { Fragment, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { CSSProperties, RefObject } from 'react';
+import type { CSSProperties, ReactNode, RefObject } from 'react';
 import { assignSlots, SECTORS, slotPosition } from './layout.ts';
-import { actorLabel, actorStatus, sessionDiscriminators, type Actor, type AttentionRequest, type Operation, type Squad, type SquadViewProps } from './model.ts';
+import { actorLabel, actorStatus, sessionDiscriminators, type Actor, type AttentionRequest, type DeliveryReceipt, type Operation, type Squad, type SquadViewProps } from './model.ts';
 import './SquadView.css';
 import { Repository, useSurvey } from './village/Repository.tsx';
 import { currentHomes } from './village/history.ts';
@@ -11,12 +11,14 @@ import { assignDistricts, streets, type Districts, type Resident } from './villa
 
 const EMPTY_SLOTS: ReadonlyMap<string, number> = new Map();
 const ROSTER_PAGE_SIZE = 8;
+const DELIVERY_PAGE_SIZE = 8;
 
 type Point = { readonly x: number; readonly y: number };
 type AgentOnBoard = Resident & {
   readonly position: ReturnType<typeof slotPosition>;
   readonly operations: readonly Operation[];
 };
+type AgentDelivery = { receipt: DeliveryReceipt; sender: Actor; recipient: Actor };
 
 function groupByActor<T>(items: readonly T[], actorId: (item: T) => string | null) {
   const groups = new Map<string | null, T[]>();
@@ -27,6 +29,27 @@ function groupByActor<T>(items: readonly T[], actorId: (item: T) => string | nul
     else groups.set(id, [item]);
   }
   return groups;
+}
+
+function indexDeliveries(actors: readonly Actor[], deliveries: Squad['deliveries']) {
+  const index = new Map<string, AgentDelivery[]>();
+  if (!deliveries?.length) return index;
+
+  const byId = new Map(actors.map(actor => [actor.id, actor]));
+  for (let position = deliveries.length - 1; position >= 0; position--) {
+    const receipt = deliveries[position]!;
+    const sender = byId.get(JSON.stringify(['thread', receipt.senderThreadId]));
+    const recipient = byId.get(JSON.stringify(['thread', receipt.recipientThreadId]));
+    if (!sender || !recipient || sender === recipient) continue;
+
+    const delivery = { receipt, sender, recipient };
+    for (const { id } of [sender, recipient]) {
+      const rows = index.get(id);
+      if (rows) rows.push(delivery);
+      else index.set(id, [delivery]);
+    }
+  }
+  return index;
 }
 
 function isActive(status: string | null): boolean {
@@ -322,7 +345,44 @@ function Roster({ agents, selectedId, onSelect, coverage, discriminators }: {
   );
 }
 
-function SelectedAgent({ agent, parent, children, coverage, onSelect, locate, discriminators }: {
+function MessageDeliveries({ deliveries, selectedId, onSelect, discriminators, slots }: {
+  deliveries: readonly AgentDelivery[];
+  selectedId: string;
+  onSelect: SquadViewProps['onSelect'];
+  discriminators: ReadonlyMap<string, string>;
+  slots: ReadonlyMap<string, number>;
+}) {
+  const heading = useId();
+  const [page, setPage] = useState(0);
+  const count = Math.ceil(deliveries.length / DELIVERY_PAGE_SIZE);
+  const index = Math.min(page, count - 1);
+
+  function endpoint(actor: Actor, threadId: string) {
+    const alias = `Agent ${slots.get(actor.id)! + 1}`;
+    const name = actor.name.includes(threadId) ? alias : discriminators.get(actor.id)?.includes(threadId)
+      ? `${actor.name} · ${alias}` : actorLabel(actor, discriminators);
+    return actor.id === selectedId ? name : (
+      <button type="button" className="td-squad-link" onClick={() => onSelect(actor.id)}>{name}</button>
+    );
+  }
+
+  return (
+    <section className="td-squad-deliveries" aria-labelledby={heading}>
+      <h4 id={heading}>Message deliveries</h4>
+      <ul role="list">
+        {deliveries.slice(index * DELIVERY_PAGE_SIZE, (index + 1) * DELIVERY_PAGE_SIZE).map(({ receipt, sender, recipient }) => (
+          <li key={receipt.messageId}>
+            <span>{endpoint(sender, receipt.senderThreadId)} to {endpoint(recipient, receipt.recipientThreadId)}</span>
+            <time dateTime={receipt.at} title={receipt.at}>{new Date(receipt.at).toLocaleString()}</time>
+          </li>
+        ))}
+      </ul>
+      <Paging index={index} count={count} label="Message delivery pages" onChange={setPage} />
+    </section>
+  );
+}
+
+function SelectedAgent({ agent, parent, children, coverage, onSelect, locate, discriminators, deliveries, headingRef }: {
   agent: AgentOnBoard;
   parent: Actor | undefined;
   children: readonly Actor[];
@@ -330,6 +390,8 @@ function SelectedAgent({ agent, parent, children, coverage, onSelect, locate, di
   onSelect: SquadViewProps['onSelect'];
   locate: (() => void) | undefined;
   discriminators: ReadonlyMap<string, string>;
+  deliveries: ReactNode;
+  headingRef: RefObject<HTMLHeadingElement | null>;
 }) {
   const { actor, place, operations } = agent;
   const [page, setPage] = useState(0);
@@ -339,7 +401,7 @@ function SelectedAgent({ agent, parent, children, coverage, onSelect, locate, di
     <section className="td-squad-card td-squad-inspector" aria-label="Selected agent">
       <header>
         <Portrait place={place} />
-        <div><h3>{actorLabel(actor, discriminators)}</h3><p>{actor.provider} · {actorStatus(actor)}</p></div>
+        <div><h3 ref={headingRef} tabIndex={-1}>{actorLabel(actor, discriminators)}</h3><p>{actor.provider} · {actorStatus(actor)}</p></div>
         {locate && <button type="button" className="td-squad-control" onClick={locate}>Locate on map</button>}
       </header>
       <dl className="td-squad-metadata">
@@ -365,6 +427,7 @@ function SelectedAgent({ agent, parent, children, coverage, onSelect, locate, di
         {actor.startedAt && <><dt>Started</dt><dd><time dateTime={actor.startedAt}>{actor.startedAt}</time></dd></>}
         {actor.endedAt && <><dt>{actor.status === null ? 'Last observed' : 'Ended'}</dt><dd><time dateTime={actor.endedAt}>{actor.endedAt}</time></dd></>}
       </dl>
+      {deliveries}
       <h4>Operations</h4>
       {coverage === 'unavailable' && <p className="td-squad-muted">Operation observations are unavailable.</p>}
       {coverage === 'partial' && <p className="td-squad-muted">Operation observations are partial.</p>}
@@ -381,9 +444,16 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   const mapHeading = useRef<HTMLHeadingElement>(null);
   const attentionHeading = useRef<HTMLHeadingElement>(null);
   const returnButton = useRef<HTMLButtonElement>(null);
+  const selectedHeading = useRef<HTMLHeadingElement>(null);
+  const deliveryFocus = useRef<string | null>(null);
   useLayoutEffect(() => {
     if (returnToRequest) (returnButton.current ?? attentionHeading.current)?.focus();
   }, [returnToRequest]);
+  useLayoutEffect(() => {
+    if (deliveryFocus.current === null) return;
+    if (selectedId === deliveryFocus.current) selectedHeading.current?.focus();
+    deliveryFocus.current = null;
+  }, [selectedId]);
   const [drilldown, setDrilldown] = useState<{ sector: number; page: number } | null>(null);
   const [mode, setMode] = useState<'village' | 'map' | 'fallback' | 'repository'>(() =>
     typeof WebGL2RenderingContext === 'function' && typeof IntersectionObserver === 'function'
@@ -392,6 +462,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   const { coverage } = model;
   const requestsBlocked = coverage.stale || coverage.requests === 'unavailable';
   const discriminators = useMemo(() => sessionDiscriminators(model.actors), [model.actors]);
+  const deliveryIndex = useMemo(() => indexDeliveries(model.actors, model.deliveries), [model.actors, model.deliveries]);
 
   function showSector(position: { sector: number; page: number } | null) {
     setDrilldown(position);
@@ -446,6 +517,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   const visibleById = new Map(visible.map((agent) => [agent.actor.id, agent]));
   const selected = selectedId === null ? undefined : byId.get(selectedId);
   const parent = selected?.actor.parentId ? byId.get(selected.actor.parentId)?.actor : undefined;
+  const deliveries = selected ? deliveryIndex.get(selected.actor.id) : undefined;
 
   return (
     <section className="td-squad" aria-labelledby={headingId}>
@@ -581,6 +653,17 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
               onSelect={onSelect}
               locate={!showVillage && folded && !visibleById.has(selected.actor.id) ? () => showSector(selected.position) : undefined}
               discriminators={discriminators}
+              headingRef={selectedHeading}
+              deliveries={deliveries && <MessageDeliveries
+                deliveries={deliveries}
+                selectedId={selected.actor.id}
+                onSelect={(id) => {
+                  deliveryFocus.current = id;
+                  onSelect(id);
+                }}
+                discriminators={discriminators}
+                slots={slots}
+              />}
             />
           ) : selectedId !== null && (
             <section className="td-squad-card" aria-label="Selected agent">

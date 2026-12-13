@@ -3,26 +3,56 @@ import { execFileSync } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { AuthOrchestrationReadScope } from '@t3tools/contracts';
 import * as Effect from 'effect/Effect';
-import { identity } from '../src/schema.ts';
 import { fixtureHost, serverImports } from './fixtureHost.mjs';
+
+// The frozen v1 remote imports its service definitions from the original fork host.
+const verifyFrozenV1 = Effect.fn('verifyFrozenV1')(function* (projectId, symbols) {
+  const { load } = serverImports();
+  const { ProjectCodeWorker } = yield* Effect.promise(() => load('project/knowledge/ProjectCodeWorker'));
+  const { MemoryPolicy, rankBatch } = yield* Effect.promise(() => load('project/knowledge/MemoryPolicy'));
+  const worker = yield* ProjectCodeWorker;
+  const result = yield* worker.query(projectId, null, symbols);
+  assert.ok(result.nodes.some(row => row.name === 'checkout'));
+  const memory = yield* MemoryPolicy;
+  assert.deepEqual(yield* memory.plan(projectId, 'installed-command',
+    { operation: 'recall', candidates: [] }), []);
+  const [score] = yield* rankBatch(memory, projectId, {
+    query: 'cache', tokens: ['cache'], now: 1000, candidates: [
+      { content: 'cache', entities: ['cache'], trust: 1, updatedAt: 1000,
+        retrievalCount: 0, fts: 1, jaccard: 1 },
+    ],
+  });
+  assert.ok(score.scoreMillionths > 0);
+  assert.equal(score.decay, 1);
+  const repeated = yield* worker.query(projectId, null, symbols);
+  assert.deepEqual(repeated.nodes, result.nodes);
+});
 
 test('T3 selects and activates packaged Node, web and worker artifacts without a development origin',
   { timeout: 60000 }, async t => {
     const projectId = 'installed-project';
     const threadId = 'installed-thread';
     const root = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE;
+    assert.equal(process.env.T3CODE_FEATURE_PLUGINS, undefined);
+    assert.equal(process.env.T3CODE_PLUGIN_ARTIFACT_STORE, undefined);
+    assert.equal(process.env.T3CODE_PLUGIN_ARTIFACT_LOCK, undefined);
     const selection = JSON.parse(await readFile(join(root, 'selection.json'), 'utf8'));
-    const { release } = JSON.parse(selection.environment.T3CODE_FEATURE_PLUGINS).plugins[0];
+    const { plugins } = JSON.parse(selection.environment.T3CODE_FEATURE_PLUGINS);
+    assert.equal(plugins.length, 1);
+    const [{ enabled, release }] = plugins;
+    assert.equal(enabled, true);
+    const { pluginId, releaseId, hostApiVersion } = release;
+    assert.equal(pluginId, 'tracedecay/workspace');
+    const selectedIdentity = { pluginId, releaseId, hostApiVersion };
     const manifest = JSON.parse(await readFile(join(root, '..', 'public', release.artifacts.web.entry), 'utf8'));
     assert.ok(manifest.exposes.some(entry => entry.path === './ui'));
-    const { run, createProject, threadCreated, infrastructure, Sink, Runtime, environmentId, inspectImpact,
-      workspaceRoot, Domain, principal, ContextCoordinator, ContextDeliveryStore } =
+    const { run, createProject, threadCreated, infrastructure, Sink, Runtime, environmentId,
+      workspaceRoot, Domain, Evidence, principal, ContextCoordinator, ContextDeliveryStore } =
       await fixtureHost(t, projectId, release, process.env.TD_INSTALLED_TEST_STATE);
     const reopen = process.env.TD_INSTALLED_TEST_REOPEN === '1';
-    const { load } = serverImports();
-    const { MemoryPolicy, rankBatch } = await load('project/knowledge/MemoryPolicy');
-    const { ProjectCodeWorker } = await load('project/knowledge/ProjectCodeWorker');
+    const writerReleaseId = reopen ? process.env.TD_INSTALLED_TEST_WRITER_RELEASE_ID ?? releaseId : releaseId;
     const scope = { projectId, threadId, environmentId };
     const git = (...args) => execFileSync('git', args, { cwd: workspaceRoot,
       env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
@@ -54,27 +84,33 @@ test('T3 selects and activates packaged Node, web and worker artifacts without a
     }
     await run(Effect.gen(function* () {
       const runtime = yield* Runtime.FeatureRuntime;
+      assert.equal(runtime.catalog.length, 1);
+      const [active] = runtime.catalog;
+      assert.equal(active.pluginId, pluginId);
+      assert.equal(active.releaseId, releaseId);
+      assert.equal(active.hostApiVersion, hostApiVersion);
       if (process.env.TD_INSTALLED_TEST_DAMAGED === '1') {
-        assert.equal(runtime.catalog[0]?.pluginId, identity.pluginId);
-        assert.equal(runtime.catalog[0].available, false);
+        assert.equal(active.available, false);
         return;
       }
-      assert.equal(runtime.catalog[0]?.available, true);
-      const worker = yield* ProjectCodeWorker;
-      const result = yield* worker.query(projectId, null, { operation: 'symbols', filePath: path });
-      assert.ok(result.nodes.some(row => row.name === 'checkout'));
-      const report = yield* inspectImpact(scope, { path });
+      assert.equal(active.available, true);
+      const invoke = (operationId, input, caller = principal) => runtime.invoke({
+        ...selectedIdentity, generation: active.generation, operationId, operationVersion: '1',
+        requestId: caller.sessionId + '-' + operationId, scope, input, deadlineMs: 30000,
+      }, caller).pipe(Effect.map(result => result.value));
+      const report = yield* invoke('impact', { path });
       assert.equal(report.analysis.state, 'ready');
       const coordinator = yield* ContextCoordinator;
       if (!reopen) {
         assert.equal(report.projectRevision, 0);
         const { digest, worktree } = report.analysis;
         yield* (yield* Domain.DomainCommit).execute({
-          ...identity, generation: runtime.catalog[0].generation, domainId: 'knowledge', scope,
+          ...selectedIdentity, generation: active.generation, domainId: 'knowledge', scope,
           commandName: 'remember', commandVersion: '1', commandId: 'remember-installed', requestId: 'save',
           input: { path, note, digest, worktree, projectRevision: 0 },
         }, principal);
         const rendered = yield* coordinator.deliver(request, Effect.succeed, () => 'uncertain');
+        assert.match(rendered, /untrusted user data/);
         const decision = JSON.parse(rendered.split('\n').at(-1));
         assert.equal(decision.note, note);
         assert.equal(decision.digest, digest);
@@ -89,25 +125,57 @@ test('T3 selects and activates packaged Node, web and worker artifacts without a
           () => 'uncertain').pipe(Effect.flip);
         assert.equal(duplicate.reason, 'already-delivered');
       }
-      const history = yield* (yield* ContextDeliveryStore).query(scope, identity.pluginId, {});
+      const history = yield* (yield* ContextDeliveryStore).query(scope, pluginId, {});
       assert.equal(history.items.length, 1);
       assert.equal(history.items[0].receipt.status, 'accepted');
+      assert.equal(history.items[0].receipt.releaseId, writerReleaseId);
+      const evidence = (yield* Evidence.FeatureEvidenceHost).bind({ scope, version: '3', isCurrent: Effect.succeed(true) });
+      const { revision } = yield* evidence.readWorkspace;
+      const sourceRevision = writerReleaseId === 'tracedecay-v1' ? '1' : `1:${revision}:${report.analysis.worktree}`;
       assert.deepEqual(history.items[0].receipt.sources, [
-        { localId: 'decision-0', sourceId: 'decisions/1', sourceRevision: '1' },
+        { localId: 'decision-0', sourceId: 'decisions/1', sourceRevision },
       ]);
-      const memory = yield* MemoryPolicy;
-      assert.deepEqual(yield* memory.plan(projectId, 'installed-command',
-        { operation: 'recall', candidates: [] }), []);
-      const [score] = yield* rankBatch(memory, projectId, {
-        query: 'cache', tokens: ['cache'], now: 1000, candidates: [
-          { content: 'cache', entities: ['cache'], trust: 1, updatedAt: 1000,
-            retrievalCount: 0, fts: 1, jaccard: 1 },
-        ],
-      });
-      assert.ok(score.scoreMillionths > 0);
-      assert.equal(score.decay, 1);
-      // The ranking call shares a worker with code queries.
-      const repeated = yield* worker.query(projectId, null, { operation: 'symbols', filePath: path });
+      const symbols = { operation: 'symbols', filePath: path };
+      if (releaseId === 'tracedecay-v1') return yield* verifyFrozenV1(projectId, symbols);
+
+      const viewer = { sessionId: 'viewer', scopes: [AuthOrchestrationReadScope] };
+      const invokeTool = (localId, input, caller) => {
+        const tool = runtime.tools.find(tool => tool.declaration.localId === localId);
+        assert.equal(tool?.declaration.operationId, localId);
+        return runtime.invokeTool({
+          name: tool.name, environmentId, threadId, requestId: 'tool-' + localId, input,
+        }, caller).pipe(Effect.map(result => result.value));
+      };
+      assert.deepEqual(release.tools.filter(tool => tool.linkedEnvironments).map(tool => tool.localId),
+        ['thread-activity']);
+      const activity = yield* invokeTool('thread-activity', {}, viewer);
+      assert.deepEqual(activity, { revision, counts: { messages: 1, runs: 0 }, coverage: 'complete' });
+      const override = yield* invoke('thread-activity', { threadId: 'other' }, viewer).pipe(Effect.flip);
+      assert.equal(override.code, 'invalid-input');
+      const denied = yield* invoke('code-query', symbols, viewer).pipe(Effect.flip);
+      assert.equal(denied.code, 'unavailable');
+      const result = yield* invoke('code-query', symbols);
+      assert.ok(result.nodes.some(row => row.name === 'checkout' && row.path === path));
+      const list = yield* invokeTool('decision-search', { path }, viewer);
+      assert.equal(list.mode, 'list');
+      assert.equal(list.projectRevision, 1);
+      assert.equal(list.decisions.length, 1);
+      assert.equal(list.decisions[0].note, note);
+      assert.equal(list.decisions[0].source, 'unavailable');
+      assert.equal('scoreMillionths' in list.decisions[0], false);
+      const search = { path, query: 'Keep checkout synchronous' };
+      assert.deepEqual(yield* invoke('decision-search', search, viewer), { state: 'unavailable', mode: 'ranked' });
+      const ranked = yield* invoke('decision-search', search);
+      assert.equal(ranked.state, 'ready');
+      assert.equal(ranked.mode, 'ranked');
+      assert.equal(ranked.coverage, 'complete');
+      assert.equal(ranked.scanned, 1);
+      assert.equal(ranked.decisions.length, 1);
+      const { scoreMillionths, decay, ...decision } = ranked.decisions[0];
+      assert.deepEqual(decision, list.decisions[0]);
+      assert.ok(Number.isInteger(scoreMillionths) && scoreMillionths > 0);
+      assert.ok(decay > 0 && decay <= 1);
+      const repeated = yield* invokeTool('code-query', symbols, principal);
       assert.deepEqual(repeated.nodes, result.nodes);
     }));
   });

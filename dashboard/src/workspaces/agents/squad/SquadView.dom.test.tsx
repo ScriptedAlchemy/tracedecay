@@ -1,9 +1,14 @@
+import { readFileSync } from 'node:fs';
 import { useState } from 'react';
-import { act, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { SquadView } from './SquadView.tsx';
 import type { Actor, AttentionRequest, Operation, Squad, SquadViewProps } from './model.ts';
+
+vi.mock('./village/world.ts', () => ({
+  mountWorld: () => ({ update: vi.fn(), reset: vi.fn(), close: vi.fn() }),
+}));
 
 function actor(id: string, overrides: Partial<Actor> = {}): Actor {
   return {
@@ -66,6 +71,20 @@ function selected() {
 
 function attention() {
   return within(screen.getByRole('region', { name: 'Attention' }));
+}
+
+function threadActor(threadId: string, name: string, parentId: string | null = null) {
+  return actor(JSON.stringify(['thread', threadId]), { name, parentId, link: parentId ? 'linked' : 'root' });
+}
+
+const deliveryAt = '2026-12-10T10:20:30.123Z';
+
+function receipt(messageId: string, senderThreadId: string, recipientThreadId: string, at = deliveryAt) {
+  return { messageId, senderThreadId, recipientThreadId, at };
+}
+
+function messageDeliveries() {
+  return selected().getByRole('region', { name: 'Message deliveries' });
 }
 
 describe('SquadView', () => {
@@ -132,6 +151,128 @@ describe('SquadView', () => {
     await user.keyboard('{Enter}');
     expect(screen.queryByRole('region', { name: 'Selected agent' })).toBeNull();
     expect(worker.getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('shows the selected agent’s recorded message directions and times and can select the other actor', async () => {
+    const user = userEvent.setup();
+    const lead = threadActor('thread-lead', 'Lead');
+    const reviewer = threadActor('thread-review', 'Reviewer', lead.id);
+    const peer = threadActor('thread-peer', 'Archivist', lead.id);
+    const scout = threadActor('thread-scout', 'Scout', reviewer.id);
+    const editor = threadActor('thread-edit', 'Editor', reviewer.id);
+    const sibling = { ...receipt('receipt-1', 'thread-peer', 'thread-review'), body: 'Private body' };
+    const model = squad({
+      actors: [lead, reviewer, peer, scout, editor],
+      deliveries: [
+        sibling,
+        receipt('receipt-2', 'thread-scout', 'thread-lead'),
+        receipt('receipt-3', 'thread-review', 'thread-lead'),
+        receipt('receipt-4', 'thread-scout', 'thread-review'),
+        receipt('receipt-5', 'thread-edit', 'thread-review'),
+      ],
+    });
+    render(<ControlledSquad model={model} initial={reviewer.id} />);
+
+    const observed = messageDeliveries();
+    const rows = within(observed).getAllByRole('listitem');
+    expect(rows.map(row => row.textContent)).toEqual([
+      expect.stringContaining('Editor to Reviewer'),
+      expect.stringContaining('Scout to Reviewer'),
+      expect.stringContaining('Reviewer to Lead'),
+      expect.stringContaining('Archivist to Reviewer'),
+    ]);
+    expect(within(observed).getAllByRole('time').map(time => time.getAttribute('datetime'))).toEqual(Array(4).fill(deliveryAt));
+    expect(observed.innerHTML).not.toMatch(/Private body|receipt-|thread-/);
+
+    const selectLead = within(observed).getByRole('button', { name: 'Lead' });
+    selectLead.focus();
+    await user.keyboard('{Enter}');
+    expect(document.activeElement).toBe(selected().getByRole('heading', { name: 'Lead' }));
+    expect(within(messageDeliveries()).getAllByRole('listitem').map(row => row.textContent)).toEqual([
+      expect.stringContaining('Reviewer to Lead'),
+      expect.stringContaining('Scout to Lead'),
+    ]);
+  });
+
+  it('keeps receipts quiet for unobserved endpoints, unrelated agents, and an empty project snapshot', () => {
+    const lead = threadActor('thread-lead', 'Lead');
+    const reviewer = threadActor('thread-review', 'Reviewer');
+    const peer = threadActor('thread-peer', 'Archivist');
+    const actors = [lead, reviewer, peer, actor('outside-thread', { name: 'Unrelated identity' })];
+    const fixture = (deliveries?: Squad['deliveries']) => (
+      <ControlledSquad initial={lead.id} model={squad({ actors, ...(deliveries && { deliveries }) })} />
+    );
+    const { rerender } = render(fixture([
+      receipt('outside', 'outside-thread', 'thread-lead'),
+      receipt('unrelated', 'thread-review', 'thread-peer'),
+    ]));
+    expect(selected().queryByRole('heading', { name: 'Message deliveries' })).toBeNull();
+
+    rerender(fixture([receipt('scoped', 'thread-review', 'thread-lead')]));
+    expect(messageDeliveries().textContent).toContain('Reviewer to Lead');
+    rerender(<ControlledSquad initial={lead.id} model={squad({ scope: 'second-project', actors: [lead] })} />);
+    expect(selected().queryByRole('heading', { name: 'Message deliveries' })).toBeNull();
+  });
+
+  it('keeps pages of similarly named senders distinct without exposing thread identifiers', async () => {
+    const user = userEvent.setup();
+    const lead = threadActor('thread-lead', 'Lead');
+    const senders = ['thread-review-one', 'thread-review-two'];
+    const fallbackId = 'thread-unnamed';
+    const workers = senders.map(id => threadActor(id, 'Reviewer', lead.id));
+    const deliveries = [
+      receipt('oldest', fallbackId, 'thread-lead', '2026-12-09T11:00:00.000Z'),
+      ...Array.from({ length: 8 }, (_, index) => receipt(`review-${index}`, senders[index % 2]!, 'thread-lead')),
+    ];
+    render(<ControlledSquad initial={lead.id} model={squad({
+      actors: [lead, ...workers, threadActor(fallbackId, fallbackId, lead.id)], deliveries,
+    })} />);
+
+    const observed = within(messageDeliveries());
+    expect(observed.getAllByRole('listitem')).toHaveLength(8);
+    const labels = observed.getAllByRole('button', { name: /^Reviewer · Agent \d+$/ }).map(button => button.textContent);
+    expect(new Set(labels).size).toBe(2);
+    expect(messageDeliveries().innerHTML).not.toContain('thread-');
+    await user.click(observed.getByRole('button', { name: 'Next' }));
+    expect(observed.getAllByRole('listitem')).toHaveLength(1);
+    expect(observed.getByRole('time').getAttribute('datetime')).toBe('2026-12-09T11:00:00.000Z');
+    expect(observed.getByRole('button', { name: /^Agent \d+$/ })).toBeTruthy();
+  });
+
+  it('keeps current message deliveries out of village replay and house history', async () => {
+    vi.stubGlobal('IntersectionObserver', class {});
+    vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }));
+    const style = document.createElement('style');
+    style.textContent = readFileSync('src/workspaces/agents/squad/SquadView.css', 'utf8');
+    document.head.append(style);
+    try {
+      const lead = {
+        ...threadActor('thread-lead', 'Lead'),
+        files: [{ id: 'change', path: 'src/task.ts', kind: 'file_change', status: 'completed',
+          at: '2026-12-10T09:00:00Z', checkoutId: null } as const],
+      };
+      const worker = threadActor('thread-worker', 'Worker', lead.id);
+      render(<ControlledSquad initial={lead.id} model={squad({
+        actors: [lead, worker], deliveries: [receipt('later', 'thread-worker', 'thread-lead')],
+      })} />);
+      const replay = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Replay' });
+      await waitFor(() => expect(replay().disabled).toBe(false));
+      expect(messageDeliveries().textContent).toContain('Worker to Lead');
+      const scrub = screen.getByRole('slider', { name: /^House history/ });
+      fireEvent.change(scrub, { target: { value: '0' } });
+      expect(selected().queryByRole('region', { name: 'Message deliveries' })).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Latest' }));
+      expect(messageDeliveries().textContent).toContain('Worker to Lead');
+
+      fireEvent.click(replay());
+      expect(screen.getByRole('slider', { name: 'Replay position' })).toBeTruthy();
+      expect(selected().queryByRole('region', { name: 'Message deliveries' })).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Back to live' }));
+      expect(messageDeliveries().textContent).toContain('Worker to Lead');
+    } finally {
+      style.remove();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('retains the visible map slot through insertion, reorder, scope switch, and resume', () => {

@@ -69,13 +69,14 @@ function fixture({ age = 5_000, phase = 'start' } = {}) {
     saved,
     { ...saved, revision: 1, note: 'Older decision' },
   ];
+  const files = [file];
   const state = {
-    input, workspace, message, run, file, tool, root, changes, saved, notes,
+    input, workspace, message, run, file, files, tool, root, changes, saved, notes,
     coverage: 'complete', page: 'complete', record: 'complete', revision: 3, receipts: [],
     evidenceReads: 0, noteReads: 0,
   };
   const tables = new Map([
-    ['message', [message]], ['run', [run]], ['turn-item', [file]], ['node', [tool, root]],
+    ['message', [message]], ['run', [run]], ['turn-item', files], ['node', [tool, root]],
   ]);
   const evidence = {
     readWorkspace: Effect.suspend(() => {
@@ -102,7 +103,9 @@ function fixture({ age = 5_000, phase = 'start' } = {}) {
       if (kind === 'turn-item' && state.blockEdit) return state.blockEdit;
       const row = tables.get(kind)?.find(row => row.id === id);
       if (!row) return Effect.fail(new FeatureEvidenceError({ reason: 'not-found' }));
-      return Effect.succeed({ revision, completeness: state.record, nextOffset: null, json: JSON.stringify(row) });
+      return Effect.succeed({
+        revision: state.recordRevision ?? revision, completeness: state.record, nextOffset: null, json: JSON.stringify(row),
+      });
     }),
   };
   const storage = {
@@ -111,6 +114,7 @@ function fixture({ age = 5_000, phase = 'start' } = {}) {
       : Effect.sync(() => {
       assert.equal(id, 'decisions');
       state.noteReads++;
+      state.onDecisionRead?.();
       return {
         revision: state.revision, complete: true, records: notes.filter(note => prefix === `${note.path.length}/${note.path}/`)
           .map(note => ({ key: prefix + String(Number.MAX_SAFE_INTEGER - note.revision).padStart(16, '0'), value: note })),
@@ -121,11 +125,13 @@ function fixture({ age = 5_000, phase = 'start' } = {}) {
     Effect.provideService(FeatureEvidence, evidence),
     Effect.provideService(FeatureProjectStorage, storage),
     Effect.provideService(FeatureServiceInvocation, {}),
-    Effect.provideService(FeatureContextInvocation, { queryDeliveries: () => Effect.succeed(state.pages
-      ? state.pages.shift() : { coverage: 'complete', nextCursor: null, items: state.receipts }) }),
+    Effect.provideService(FeatureContextInvocation, { queryDeliveries: () => Effect.sync(() => {
+      state.onDeliveryRead?.();
+      return state.pages ? state.pages.shift() : { coverage: 'complete', nextCursor: null, items: state.receipts };
+    }) }),
   );
   state.collect = (turn = input) => Effect.runPromise(supply(decisionContext.collect(turn)));
-  state.revalidate = items => Effect.runPromise(supply(decisionContext.revalidate(input, items)));
+  state.revalidate = (items, turn = input) => Effect.runPromise(supply(decisionContext.revalidate(turn, items)));
   state.fork = () => Effect.runFork(supply(decisionContext.collect(input)));
   return state;
 }
@@ -146,12 +152,82 @@ for (const phase of ['start', 'steer']) {
   });
 }
 
+test('Scout selects the newest edit and withholds when two edits tie', async () => {
+  const state = fixture();
+  const olderTime = after(state.file.updatedAt, -500);
+  const older = { ...state.file, id: 'earlier-edit', completedAt: olderTime, updatedAt: olderTime };
+  state.files.push(older);
+  state.changes.splice(1, 0, { sequence: 8, subject: 'thread', eventType: 'turn-item.updated', entityId: older.id });
+
+  const [selected] = await state.collect();
+  assert.equal(JSON.parse(selected.text.split('\n').at(-1)).edit.id, state.file.id);
+  older.updatedAt = state.file.updatedAt;
+  assert.deepEqual(await state.collect(), []);
+  assert.equal(await state.revalidate([selected]), false);
+});
+
 test('ordinary prompts make no evidence reads', async () => {
   const state = fixture();
   for (const text of ['What changed?', 'Discuss tracedecay scout', 'tracedecay scout\n']) {
     assert.deepEqual(await state.collect({ ...state.input, text }), []);
   }
   assert.equal(state.evidenceReads, 0);
+});
+
+test('explicit recall cites only decisions on the requesting checkout', async () => {
+  const state = fixture();
+  const text = 'tracedecay recall ' + path;
+  state.message.text = text;
+  state.failChanges = 'unavailable';
+  const turn = { ...state.input, text };
+  const items = await state.collect(turn);
+  assert.deepEqual(items.map(item => item.sourceId), ['decisions/2', 'decisions/1']);
+  assert.deepEqual(JSON.parse(items[0].text.split('\n').at(-1)), { ...state.saved, source: 'unavailable' });
+  assert.doesNotMatch(items.map(item => item.text).join('\n'), /Different checkout/);
+  assert.equal(await state.revalidate(items.slice(0, 1), turn), true, 'respect a budgeted subset');
+});
+
+test('explicit recall distinguishes unavailable or stale authorities from no matching decisions', async () => {
+  const text = 'tracedecay recall ' + path;
+  for (const [failure, tag] of [['failWorkspace', 'FeatureEvidenceError'], ['failNotes', 'FeatureProjectStorageError']]) {
+    for (const reason of ['unavailable', 'stale']) {
+      const state = fixture();
+      state.message.text = text;
+      const turn = { ...state.input, text };
+      state.notes.length = 0;
+      assert.deepEqual(await state.collect(turn), []);
+      state[failure] = reason;
+      await assert.rejects(state.collect(turn), { _tag: tag, reason });
+    }
+  }
+});
+
+test('both commands withdraw stale selections at revalidation', async () => {
+  for (const command of ['scout', 'recall ' + path]) {
+    for (const change of ['evidence revision', 'project revision', 'checkout', 'delivery read']) {
+      const state = fixture();
+      const text = 'tracedecay ' + command;
+      state.message.text = text;
+      const turn = { ...state.input, text };
+      const items = await state.collect(turn);
+      assert.ok(items.length > 0, command);
+      if (change === 'evidence revision') state.workspace.revision = 'r2';
+      if (change === 'project revision') state.revision++;
+      if (change === 'checkout') state.workspace.cwd = state.workspace.worktreePath = '/another-checkout';
+      if (change === 'delivery read') state.onDeliveryRead = () => { state.workspace.revision = 'r2'; };
+      assert.equal(await state.revalidate(items, turn), false, command + ' / ' + change);
+    }
+  }
+});
+
+test('both commands withhold context if the checkout evidence changes while reading decisions', async () => {
+  for (const command of ['scout', 'recall ' + path]) {
+    const state = fixture();
+    const text = 'tracedecay ' + command;
+    state.message.text = text;
+    state.onDecisionRead = () => { state.workspace.revision = 'r2'; };
+    assert.deepEqual(await state.collect({ ...state.input, text }), [], command);
+  }
 });
 
 test('Scout withholds evidence for invalid ownership, state, scope and coverage', async () => {
@@ -161,14 +237,19 @@ test('Scout withholds evidence for invalid ownership, state, scope and coverage'
     'scheduled user text': s => { s.message.scheduledTaskId = 'timer'; },
     'archived scope': s => { s.workspace.projectArchived = true; },
     'scope changed since the edit': s => s.changes.push({ sequence: 21, subject: 'thread', eventType: 'thread.metadata-updated' }),
+    'other stream invalidated evidence since the edit': s => s.changes.push({
+      sequence: 21, subject: 'thread', eventType: 'execution-evidence.invalidated',
+    }),
     'project history was pruned': s => { s.coverage = 'resync-required'; },
     'bounded page misses some edits': s => { s.page = 'more'; },
     'record is incomplete': s => { s.record = 'more'; },
+    'record revision differs from the workspace': s => { s.recordRevision = 'r0'; },
     'no qualifying edit': s => { s.file.status = 'cancelled'; },
     'edit outside the checkout': s => { s.file.changes[0].path = '/another-checkout/src/lib.rs'; },
     'recent delegated edit': s => { s.tool.parentNodeId = 'delegate'; },
     'different provider session': s => { s.root.providerThreadId = 'foreign'; },
     'edit was rolled back': s => { s.run.status = 'rolled_back'; },
+    'edit record was changed after the request': s => { s.file.updatedAt = after(s.message.createdAt, 500); },
     'edit move has an ambiguous citation': s => { s.file.changes[0].oldPath = 'src/old.rs'; },
     'saved note is for a different checkout': s => s.notes.splice(1),
   };
@@ -270,6 +351,14 @@ test('revalidate ignores receipts for another message, an unsent send, or an emp
     state.receipts.push({ receipt });
     assert.equal(await state.revalidate(items), true, JSON.stringify(receipt));
   }
+});
+
+test('a repeated delivery cursor cannot authorize duplicate context', async () => {
+  const state = fixture();
+  const items = await state.collect();
+  assert.equal(items.length, 1);
+  state.pages = [1, 2].map(() => ({ coverage: 'complete', nextCursor: 'repeated', items: [] }));
+  assert.equal(await state.revalidate(items), false);
 });
 
 test('revalidate withholds when the delivery journal is expired', async () => {

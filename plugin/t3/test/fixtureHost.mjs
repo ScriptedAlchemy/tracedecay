@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { after } from 'node:test';
@@ -73,8 +73,8 @@ export async function fixtureHost(t, projectId, packaged, retainedRoot) {
   // A distribution test can own this directory across separate host processes.
   const root = retainedRoot ?? await mkdtemp(join(tmpdir(), 'tracedecay-host-'));
   if (!retainedRoot) t.after(() => rm(root, { recursive: true, force: true }));
-  const workspaceRoot = join(root, 'repo');
-  await mkdir(join(workspaceRoot, 'src'), { recursive: true });
+  await mkdir(join(root, 'repo', 'src'), { recursive: true });
+  const workspaceRoot = await realpath(join(root, 'repo'));
   const resources = packaged?.projectWorkers[0].resources ?? JSON.parse(await readFile(join(dist, 'resources.json'), 'utf8'));
   const release = packaged ?? traceDecayRelease(await (manifest ??= serve()), '/federation/tracedecay/mf-manifest.json', resources);
   const environmentId = 'fixture-environment';
@@ -210,7 +210,7 @@ export async function fixtureHost(t, projectId, packaged, retainedRoot) {
   });
   return { run, infrastructure, selected, disabled: runtime(false), createProject, createProjectAt, threadCreated,
     readRoster, inspectImpact, workspaceRoot, cacheRoot, resources, Storage,
-    Sink, Domain, Runtime, Projection, Workers, ContextCoordinator, ContextDeliveryStore,
+    Sink, Domain, Runtime, Projection, Workers, Evidence, ContextCoordinator, ContextDeliveryStore,
     principal, environmentId, linkKey,
     issueReads: () => issueReads, providerReads: () => providerReads };
 }
