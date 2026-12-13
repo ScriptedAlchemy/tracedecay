@@ -28,7 +28,7 @@ export const knowledge: FeatureDomainImplementation = {
     const value = { ...citation, threadId: snapshot.scope.threadId, authoredAt: logicalTime, revision };
     const key = decisionKey(command.path, revision);
     return Result.succeed({
-      state: {}, events: [], intents: [], jobs: [], result: value,
+      state: {}, events: [], intents: [], jobs: [], result: { decisionRevision: revision },
       projectWrites: [{
         collectionId: decisions.localId, mutationId: 'remember', expectedRevision: projectRevision,
         changes: [{ type: 'put', key, value }],

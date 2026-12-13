@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as Effect from 'effect/Effect';
+import * as Schema from 'effect/Schema';
 import { codeAnalysis, validateCitation } from '../src/citation.ts';
+import { remember } from '../src/impact.ts';
 
 const worktree = 'a'.repeat(64);
 const digest = 'b'.repeat(64);
@@ -58,4 +60,16 @@ test('analysis the engine cannot vouch for is unavailable, never saved', async (
 test('without a project worker, impact analysis is unavailable', async () => {
   assert.deepEqual(await Effect.runPromise(codeAnalysis(undefined).read({ path: command.path })),
     { state: 'unavailable' });
+});
+
+test('the versioned remember receipt accepts only a committed decision revision', () => {
+  const decodeReceipt = Schema.decodeUnknownSync(remember.output);
+  assert.equal(remember.version, '2');
+  assert.deepEqual(decodeReceipt({ decisionRevision: 1 }), { decisionRevision: 1 });
+  for (const value of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])
+    assert.throws(() => decodeReceipt({ decisionRevision: value }));
+  const legacyReply = { path: command.path, worktree, digest, note: command.note, revision: 1,
+    threadId: 'thread', authoredAt: '2026-12-12T00:00:00Z' };
+  assert.throws(() => decodeReceipt(legacyReply));
+  assert.throws(() => decodeReceipt({ decisionRevision: 1, ...legacyReply }));
 });

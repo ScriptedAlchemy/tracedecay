@@ -89,7 +89,7 @@ test('explicit recall delivers cited project data and fences retries across host
     const [citation] = receipt.sources;
     assert.equal(citation.localId, 'decision-0');
     assert.equal(citation.sourceId, source.sourceId);
-    assert.match(citation.sourceRevision, /^6:core:\d+:\d+:[a-f0-9]{64}$/);
+    assert.match(citation.sourceRevision, /^6:core:\d+:\d+:[a-f0-9]{64}:[a-f0-9]{64}$/);
     assert.ok(citation.sourceRevision.endsWith(':' + sha256(checkout)));
     assert.equal(nativeSession.retention, 'unknown');
     assert.ok(!JSON.stringify(page).includes('Keep the API'));
@@ -211,7 +211,7 @@ test('the contributor budget admits only whole cited notes, newest first', optio
     assert.equal(sources.length, 1);
     assert.equal(sources[0].localId, 'decision-0');
     assert.equal(sources[0].sourceId, 'decisions/5');
-    assert.match(sources[0].sourceRevision, /^5:core:\d+:\d+:[a-f0-9]{64}$/);
+    assert.match(sources[0].sourceRevision, /^5:core:\d+:\d+:[a-f0-9]{64}:[a-f0-9]{64}$/);
   }));
 });
 

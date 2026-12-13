@@ -20,7 +20,7 @@ const after = (time, delta) => new Date(Date.parse(time) + delta).toISOString();
 const digest = cwd => createHash('sha256').update(cwd).digest('hex');
 const path = 'src/lib.rs';
 
-function fixture({ age = 5_000, phase = 'start' } = {}) {
+function fixture({ age = 5_000, phase = 'start', legacyEvidence = false } = {}) {
   const input = { ...request, phase };
   const messageAt = new Date(Date.now() - 1_000).toISOString();
   const editedAt = after(messageAt, -age);
@@ -73,12 +73,15 @@ function fixture({ age = 5_000, phase = 'start' } = {}) {
   const state = {
     input, workspace, message, run, file, files, tool, root, changes, saved, notes,
     coverage: 'complete', page: 'complete', record: 'complete', revision: 3, receipts: [],
-    evidenceReads: 0, noteReads: 0,
+    evidenceReads: 0, noteReads: 0, checkoutBinding: digest(workspace.cwd),
   };
   const tables = new Map([
     ['message', [message]], ['run', [run]], ['turn-item', files], ['node', [tool, root]],
   ]);
   const evidence = {
+    ...(legacyEvidence ? {} : { readCheckoutIdentity: revision => revision === workspace.revision
+      ? Effect.succeed({ digest: digest(workspace.cwd), binding: state.checkoutBinding })
+      : Effect.fail(new FeatureEvidenceError({ reason: 'stale' })) }),
     readWorkspace: Effect.suspend(() => {
       state.evidenceReads++;
       return state.failWorkspace
@@ -204,7 +207,7 @@ test('explicit recall distinguishes unavailable or stale authorities from no mat
 
 test('both commands withdraw stale selections at revalidation', async () => {
   for (const command of ['scout', 'recall ' + path]) {
-    for (const change of ['evidence revision', 'project revision', 'checkout', 'delivery read']) {
+    for (const change of ['evidence revision', 'project revision', 'checkout', 'checkout binding', 'delivery read']) {
       const state = fixture();
       const text = 'tracedecay ' + command;
       state.message.text = text;
@@ -214,10 +217,20 @@ test('both commands withdraw stale selections at revalidation', async () => {
       if (change === 'evidence revision') state.workspace.revision = 'r2';
       if (change === 'project revision') state.revision++;
       if (change === 'checkout') state.workspace.cwd = state.workspace.worktreePath = '/another-checkout';
+      if (change === 'checkout binding') state.checkoutBinding = digest('replacement at the same checkout path');
       if (change === 'delivery read') state.onDeliveryRead = () => { state.workspace.revision = 'r2'; };
       assert.equal(await state.revalidate(items, turn), false, command + ' / ' + change);
     }
   }
+});
+
+test('legacy workspace evidence alone cannot disclose saved notes', async () => {
+  const state = fixture({ legacyEvidence: true });
+  assert.deepEqual(await state.collect(), []);
+  const text = 'tracedecay recall ' + path;
+  state.message.text = text;
+  assert.deepEqual(await state.collect({ ...state.input, text }), []);
+  assert.equal(state.noteReads, 0);
 });
 
 test('both commands withhold context if the checkout evidence changes while reading decisions', async () => {

@@ -10,6 +10,7 @@ import * as McpServer from 'effect/ai/McpServer';
 import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
+import { remember } from '../src/impact.ts';
 import { identity } from '../src/schema.ts';
 import { fixtureHost, serverImports } from './fixtureHost.mjs';
 
@@ -188,12 +189,14 @@ test('emitted T3 workspace serves project evidence and the selected analysis cap
       assert.equal(providerReads(), 2);
       const { worktree, digest } = initial.analysis;
       const command = { ...identity, generation: runtime.catalog[0].generation, domainId: 'knowledge',
-        scope, commandName: 'remember', commandVersion: '1', commandId: 'remember-1', requestId: 'save-1',
+        scope, commandName: remember.localId, commandVersion: remember.version, commandId: 'remember-1', requestId: 'save-1',
         input: { path, digest, worktree, note: 'Keep the return value stable', projectRevision: initial.projectRevision } };
       const saved = yield* domain.execute(command, principal);
       const replay = yield* domain.execute({ ...command, requestId: 'retry-1' }, principal);
       assert.equal(replay.replayed, true);
       assert.equal(replay.revision, saved.revision);
+      assert.deepEqual(replay.value, saved.value);
+      assert.deepEqual(saved.value, { decisionRevision: initial.projectRevision + 1 });
       const conflict = yield* domain.execute({ ...command, commandId: 'different-command',
         requestId: 'stale-revision', input: { ...command.input, note: 'Do not overwrite the decision' } }, principal)
         .pipe(Effect.flip);

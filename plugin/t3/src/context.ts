@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { isAbsolute, resolve } from 'node:path';
 import { OrchestrationV2ConversationMessageJson } from '@t3tools/contracts';
 import {
@@ -41,7 +40,7 @@ const selectContext = Effect.fn('TraceDecay.selectContext')(function* (request: 
   const evidence = yield* FeatureEvidence;
   const workspace = yield* evidence.readWorkspace;
   const { scope, revision } = workspace;
-  if (!activeScope(workspace, request)) return [];
+  if (!activeScope(workspace, request) || !evidence.readCheckoutIdentity) return [];
 
   // A provider-facing prompt alone cannot establish who requested disclosure.
   const record = yield* evidence.readRecord({
@@ -55,7 +54,8 @@ const selectContext = Effect.fn('TraceDecay.selectContext')(function* (request: 
     message.scheduledTaskId || message.senderThreadId || message.linkedSender || message.notification ||
     message.delegatedCompletion || message.workflowScript || message.streaming) return [];
 
-  const checkout = { worktree: createHash('sha256').update(workspace.cwd).digest('hex'), evidenceRevision: revision };
+  const identity = yield* evidence.readCheckoutIdentity(revision);
+  const checkout = { worktree: identity.digest, evidenceRevision: revision };
   const intent: ContextIntent = scout ? { kind: 'scout', requestedAt: message.createdAt } : { kind: 'recall', path: recallPath };
   const history = yield* projectDecisionHistory(checkout.worktree);
   const selected = yield* selectDecisionContext({ intent, checkout }, {
@@ -68,9 +68,11 @@ const selectContext = Effect.fn('TraceDecay.selectContext')(function* (request: 
   if (!activeScope(current, request) || current.revision !== revision || current.cwd !== workspace.cwd ||
     current.workspaceRoot !== workspace.workspaceRoot || current.worktreePath !== workspace.worktreePath ||
     current.branch !== workspace.branch) return [];
+  const currentIdentity = yield* evidence.readCheckoutIdentity(revision);
+  if (currentIdentity.digest !== identity.digest || currentIdentity.binding !== identity.binding) return [];
 
   const { edit, projectRevision } = selected;
-  const sourceRevision = `${projectRevision}:${selected.checkout.evidenceRevision}:${selected.checkout.worktree}`;
+  const sourceRevision = `${projectRevision}:${selected.checkout.evidenceRevision}:${identity.binding}:${checkout.worktree}`;
   // The checkout is host evidence. Context callbacks have no file bytes to verify the saved digest.
   return selected.decisions.map((saved, index) => {
     const decision = { ...saved, source: 'unavailable' };

@@ -8,9 +8,14 @@ import { Decision, ImpactQuery, ImpactResult, makeImpact, RememberInput } from '
 export { Analysis, Decision } from './core/impact.ts';
 
 export const remember = defineFeatureCommand({
-  localId: 'remember', version: '1',
+  localId: 'remember', version: '2',
   input: RememberInput,
-  output: Decision, error: Schema.Never,
+  output: Schema.Record(Schema.String, Schema.Unknown)
+    .check(Schema.makeFilter(value => Object.keys(value).length === 1))
+    .pipe(Schema.decodeTo(Schema.Struct({
+      decisionRevision: Decision.fields.revision.check(Schema.isGreaterThan(0)),
+    }))),
+  error: Schema.Never,
 });
 export const decisionDomain = {
   localId: 'knowledge', stateVersion: 1,

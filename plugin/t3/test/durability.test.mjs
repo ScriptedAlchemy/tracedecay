@@ -4,7 +4,7 @@ import { rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import * as Effect from 'effect/Effect';
-import { Decision, decisions } from '../src/impact.ts';
+import { Decision, decisions, remember } from '../src/impact.ts';
 import { identity } from '../src/schema.ts';
 import { fixtureHost } from './fixtureHost.mjs';
 
@@ -49,28 +49,33 @@ test('project decisions survive a disabled plugin, thread and branch removal, an
     const commandId = 'save-' + scope.threadId;
     const command = {
       ...identity, generation: runtime.catalog[0].generation, domainId: 'knowledge', scope,
-      commandName: 'remember', commandVersion: '1', commandId, requestId: commandId,
+      commandName: remember.localId, commandVersion: remember.version, commandId, requestId: commandId,
       input: { path, digest, worktree, note, projectRevision: report.projectRevision },
     };
     const receipt = yield* (yield* Domain.DomainCommit).execute(command, principal);
     const decision = (yield* inspect(scope)).decisions[0];
     assert.equal(decision.note, note);
     assert.equal(decision.threadId, scope.threadId);
-    assert.deepEqual(decision, { ...receipt.value, source: 'matching' });
-    return { decision, command };
+    assert.equal(decision.source, 'matching');
+    assert.equal(decision.revision, report.projectRevision + 1);
+    assert.equal(decision.digest, digest);
+    assert.equal(decision.worktree, worktree);
+    assert.equal(decision.path, path);
+    assert.deepEqual(receipt.value, { decisionRevision: decision.revision });
+    return { decision, command, acknowledgement: receipt.value };
   });
-  const { first, second, command, isolated } = await run(Effect.gen(function* () {
+  const { first, second, command, acknowledgement, isolated } = await run(Effect.gen(function* () {
     const { decision: first } = yield* save(linked, yield* inspect(linked), 'Keep the topic change');
     const shared = yield* inspect(main);
     assert.equal(shared.analysis.digest, first.digest);
     assert.deepEqual(shared.decisions, [{ ...first, source: 'other-worktree' }]);
-    const { decision: second, command } = yield* save(main, shared, 'Keep the original implementation');
+    const { decision: second, command, acknowledgement } = yield* save(main, shared, 'Keep the original implementation');
     const empty = yield* inspect(other);
     assert.equal(empty.analysis.digest, first.digest);
     assert.equal(empty.projectRevision, 0);
     assert.deepEqual(empty.decisions, []);
     const { decision: isolated } = yield* save(other, empty, 'Independent project');
-    return { first, second, command, isolated };
+    return { first, second, command, acknowledgement, isolated };
   }));
 
   await run(Effect.gen(function* () {
@@ -90,7 +95,7 @@ test('project decisions survive a disabled plugin, thread and branch removal, an
   await run(Effect.gen(function* () {
     const retry = yield* (yield* Domain.DomainCommit).execute({ ...command, requestId: 'retry' }, principal);
     assert.equal(retry.replayed, true);
-    assert.deepEqual({ ...retry.value, source: 'matching' }, second);
+    assert.deepEqual(retry.value, acknowledgement);
     const missing = yield* inspect(main);
     assert.equal(missing.analysis.state, 'missing');
     assert.equal(missing.projectRevision, 2);

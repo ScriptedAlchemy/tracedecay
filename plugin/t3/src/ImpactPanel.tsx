@@ -1,7 +1,7 @@
 import type { LinkedWork } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { useFeatureClient } from '@t3tools/plugin-api/feature-client';
 import type { WorkspacePanelProps } from '@t3tools/plugin-api/ui';
-import { useEffect, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from 'react';
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
 import { decisionDomain, readImpact, remember } from './impact.ts';
 import { identity } from './schema.ts';
 import './ImpactPanel.css';
@@ -72,7 +72,7 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
   const [report, setReport] = useState<Report>();
   const [note, setNote] = useState('');
   const [pending, setPending] = useState<Pending>();
-  const [message, setMessage] = useState<ReactNode>('');
+  const [message, setMessage] = useState('');
   const [busy, setBusy] = useState<'read' | 'save'>();
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => active.current?.abort(), []);
@@ -102,6 +102,12 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
     void inspect(file, '');
   });
 
+  function readReport(file: string, query: string, signal: AbortSignal) {
+    return client.invoke(identity, readImpact,
+      { path: file.trim(), ...(query.trim() && { symbol: query.trim() }), ...(pr && { linkedPullRequest: pr }) },
+      { scope, signal, deadlineMs: 30000 });
+  }
+
   async function inspect(file = path, query = symbol) {
     if (active.current || pending) return;
     const controller = new AbortController();
@@ -110,9 +116,7 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
     setReport(undefined);
     setMessage('Inspecting the current worktree…');
     try {
-      const response = await client.invoke(identity, readImpact,
-        { path: file.trim(), ...(query.trim() && { symbol: query.trim() }), ...(pr && { linkedPullRequest: pr }) },
-        { scope, signal: controller.signal, deadlineMs: 30000 });
+      const response = await readReport(file, query, controller.signal);
       if (controller.signal.aborted) return;
       if (response.ok) {
         setReport(response.value);
@@ -139,23 +143,29 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
     setPending(request);
     setMessage('Saving decision…');
     const uncertain = 'Save status unknown. Retry this same decision to recover its receipt.';
+    const saved = 'Decision saved against this snapshot.';
+    const refreshNeeded = saved + ' Inspect again to check the current history.';
+    let acknowledged = false;
     try {
       const result = await client.command(identity, decisionDomain.localId, remember, request.input,
         { scope, commandId: request.id, signal: controller.signal });
       if (controller.signal.aborted) return;
       if (result.ok) {
+        acknowledged = true;
         setPending(undefined);
         setNote('');
-        if (result.replayed) {
-          setReport(undefined);
-          setMessage(<>Decision saved against this snapshot. Inspect again to check the current source.
-            <br /><span>{result.value.note}</span></>);
+        setReport(undefined);
+        setMessage(saved + ' Refreshing project decisions…');
+        const refreshed = await readReport(request.input.path, symbol, controller.signal);
+        if (controller.signal.aborted) return;
+        if (!refreshed.ok || refreshed.value.analysis.state !== 'ready' ||
+          refreshed.value.analysis.worktree !== request.input.worktree) {
+          setMessage(refreshNeeded);
           return;
         }
-        setReport({ ...report, projectRevision: result.value.revision,
-          decisions: [{ ...result.value, source: 'matching' as const }, ...report.decisions].slice(0, 4),
-          more: report.more || report.decisions.length >= 4 });
-        setMessage('Decision saved against this snapshot.');
+        setReport(refreshed.value);
+        setMessage(refreshed.value.decisions.some(item => item.revision === result.value.decisionRevision)
+          ? saved : saved + ' This decision is unavailable in the current history.');
       } else if (result.uncertain || (pending && result.code === 'unavailable')) setMessage(uncertain);
       else {
         setPending(undefined);
@@ -163,7 +173,7 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
         setMessage('Decision was not saved. Inspect the latest snapshot before retrying.');
       }
     } catch {
-      if (!controller.signal.aborted) setMessage(uncertain);
+      if (!controller.signal.aborted) setMessage(acknowledged ? refreshNeeded : uncertain);
     } finally {
       active.current = null;
       setBusy(undefined);

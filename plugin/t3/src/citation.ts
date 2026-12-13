@@ -2,7 +2,8 @@ import type { PluginOperationJson } from '@t3tools/contracts';
 import type { FeatureDomainValidationInput } from '@t3tools/plugin-api/feature-domain';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
-import { Analysis, CodeAnalysis, type remember } from './impact.ts';
+import type { RememberInput } from './core/impact.ts';
+import { Analysis, CodeAnalysis } from './impact.ts';
 
 type Json = typeof PluginOperationJson.Type;
 type ProjectWorker = (workerId: string, resourceId: string, input: Json) => Effect.Effect<Json, unknown>;
@@ -21,7 +22,7 @@ export const codeAnalysis = (worker: ProjectWorker | undefined) => CodeAnalysis.
 });
 
 export const validateCitation = Effect.fn('TraceDecay.validateCitation')(function* (
-  { command, queryProjectWorker }: FeatureDomainValidationInput<typeof remember.input.Type>,
+  { command, queryProjectWorker }: FeatureDomainValidationInput<typeof RememberInput.Type>,
 ) {
   const analysis = yield* codeAnalysis(queryProjectWorker).read({ path: command.path });
   if (analysis.state === 'unavailable' || analysis.state === 'unindexed')

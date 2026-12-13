@@ -172,5 +172,7 @@ test('impact and remember retain the hosted revision and citation schema bounds'
   assert.equal(Schema.is(readImpact.output)({ ...report, projectRevision: 3, decisions: [saved] }), false);
   assert.equal(Schema.is(remember.input)({ ...citation, note: '   ', projectRevision: 0 }), false);
 
-  assert.deepEqual(Schema.decodeUnknownSync(remember.output)(saved), saved);
+  const receipt = { decisionRevision: saved.revision };
+  assert.deepEqual(Schema.decodeUnknownSync(remember.output)(receipt), receipt);
+  assert.equal(Schema.is(remember.output)(saved), false);
 });
