@@ -149,7 +149,7 @@ pub(super) struct ResolvedSourceEditPreview {
 /// The original-effect and reconciliation-attempt families are the same
 /// record under the same key; only this identity differs, and it must stay
 /// distinct so an attempt receipt can never be read back as its original.
-struct ReceiptFamily {
+pub(super) struct ReceiptFamily {
     /// Digest-domain tag separating the two families' file names.
     key_domain: &'static str,
     directory: &'static str,
@@ -161,21 +161,23 @@ struct ReceiptFamily {
     unsupported_version: &'static str,
 }
 
-const ORIGINAL_RECEIPT: ReceiptFamily = ReceiptFamily {
-    key_domain: "tracedecay.source-edit-receipt-key.v1",
-    directory: "receipts",
-    load_kind: "source edit receipt",
-    persist_kind: "source-edit-receipt",
-    unsupported_version: "unsupported source edit durable receipt version",
-};
+impl ReceiptFamily {
+    pub(super) const ORIGINAL: Self = Self {
+        key_domain: "tracedecay.source-edit-receipt-key.v1",
+        directory: "receipts",
+        load_kind: "source edit receipt",
+        persist_kind: "source-edit-receipt",
+        unsupported_version: "unsupported source edit durable receipt version",
+    };
 
-const RECONCILIATION_RECEIPT: ReceiptFamily = ReceiptFamily {
-    key_domain: "tracedecay.source-edit-reconciliation-receipt-key.v1",
-    directory: "reconciliation-receipts",
-    load_kind: "source edit reconciliation receipt",
-    persist_kind: "source-edit-reconciliation-receipt",
-    unsupported_version: "unsupported source edit reconciliation receipt version",
-};
+    pub(super) const RECONCILIATION: Self = Self {
+        key_domain: "tracedecay.source-edit-reconciliation-receipt-key.v1",
+        directory: "reconciliation-receipts",
+        load_kind: "source edit reconciliation receipt",
+        persist_kind: "source-edit-reconciliation-receipt",
+        unsupported_version: "unsupported source edit reconciliation receipt version",
+    };
+}
 
 /// Same-project callers queue this long for the store before the edit fails
 /// with a typed lock-deadline error.
@@ -262,13 +264,6 @@ impl SourceEditDurability {
 
     pub(super) fn receipt_path(
         &self,
-        key: &tracedecay_contracts::IdempotencyKey,
-    ) -> Result<PathBuf> {
-        self.receipt_family_path(&ORIGINAL_RECEIPT, key)
-    }
-
-    fn receipt_family_path(
-        &self,
         family: &ReceiptFamily,
         key: &tracedecay_contracts::IdempotencyKey,
     ) -> Result<PathBuf> {
@@ -306,36 +301,11 @@ impl SourceEditDurability {
 
     pub(super) fn load_receipt(
         &self,
-        key: &tracedecay_contracts::IdempotencyKey,
-    ) -> Result<Option<SourceEditDurableResultV1>> {
-        self.load_receipt_family(&ORIGINAL_RECEIPT, key)
-    }
-
-    pub(super) fn persist_receipt(&self, receipt: &SourceEditDurableResultV1) -> Result<()> {
-        self.persist_receipt_family(&ORIGINAL_RECEIPT, receipt)
-    }
-
-    pub(super) fn load_reconciliation_receipt(
-        &self,
-        key: &tracedecay_contracts::IdempotencyKey,
-    ) -> Result<Option<SourceEditDurableResultV1>> {
-        self.load_receipt_family(&RECONCILIATION_RECEIPT, key)
-    }
-
-    pub(super) fn persist_reconciliation_receipt(
-        &self,
-        receipt: &SourceEditDurableResultV1,
-    ) -> Result<()> {
-        self.persist_receipt_family(&RECONCILIATION_RECEIPT, receipt)
-    }
-
-    fn load_receipt_family(
-        &self,
         family: &ReceiptFamily,
         key: &tracedecay_contracts::IdempotencyKey,
     ) -> Result<Option<SourceEditDurableResultV1>> {
         let receipt = load_record::<SourceEditDurableResultV1>(
-            &self.receipt_family_path(family, key)?,
+            &self.receipt_path(family, key)?,
             family.load_kind,
         )?;
         if receipt
@@ -350,13 +320,13 @@ impl SourceEditDurability {
         Ok(receipt)
     }
 
-    fn persist_receipt_family(
+    pub(super) fn persist_receipt(
         &self,
         family: &ReceiptFamily,
         receipt: &SourceEditDurableResultV1,
     ) -> Result<()> {
         persist_record(
-            &self.receipt_family_path(family, &receipt.effect.idempotency_key)?,
+            &self.receipt_path(family, &receipt.effect.idempotency_key)?,
             family.persist_kind,
             receipt,
         )

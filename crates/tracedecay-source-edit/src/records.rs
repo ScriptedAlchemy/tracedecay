@@ -11,7 +11,8 @@ use super::JOURNAL_VERSION;
 use super::control::SourceEditControlStopV1;
 use super::digest::reconciliation_attempt_effect_id;
 use super::journal::{
-    SourceEditDurability, SourceEditDurableResultV1, SourceEditJournalStateV1, SourceEditJournalV1,
+    ReceiptFamily, SourceEditDurability, SourceEditDurableResultV1, SourceEditJournalStateV1,
+    SourceEditJournalV1,
 };
 use super::outcome::{SourceEditApplicationResult, SourceEditDurableOutcomeV1, SourceEditOutcome};
 use super::reconcile::SourceEditReconciliationAttemptV1;
@@ -149,7 +150,7 @@ pub(super) fn persist_interrupted_reconciliation_attempt(
         stop.termination,
         Some(stop.observation),
     )?;
-    durability.persist_reconciliation_receipt(&record)?;
+    durability.persist_receipt(&ReceiptFamily::RECONCILIATION, &record)?;
     Ok(record.into_live_application_result(outcome, None))
 }
 
@@ -408,14 +409,16 @@ mod tests {
             applied_record(&journal, &outcome, digest(SHA256_B), UtcMicros(4), None).unwrap();
         record.version = JOURNAL_VERSION + 1;
         persist_record(
-            &durability.receipt_path(&request.idempotency_key).unwrap(),
+            &durability
+                .receipt_path(&ReceiptFamily::ORIGINAL, &request.idempotency_key)
+                .unwrap(),
             "source-edit-receipt",
             &record,
         )
         .unwrap();
 
         let error = durability
-            .load_receipt(&request.idempotency_key)
+            .load_receipt(&ReceiptFamily::ORIGINAL, &request.idempotency_key)
             .unwrap_err();
         assert_eq!(
             error.to_string(),
@@ -440,10 +443,16 @@ mod tests {
         let record =
             applied_record(&journal, &outcome, digest(SHA256_B), UtcMicros(4), None).unwrap();
 
-        durability.persist_receipt(&record).unwrap();
-        durability.persist_reconciliation_receipt(&record).unwrap();
+        durability
+            .persist_receipt(&ReceiptFamily::ORIGINAL, &record)
+            .unwrap();
+        durability
+            .persist_receipt(&ReceiptFamily::RECONCILIATION, &record)
+            .unwrap();
 
-        let original_path = durability.receipt_path(&request.idempotency_key).unwrap();
+        let original_path = durability
+            .receipt_path(&ReceiptFamily::ORIGINAL, &request.idempotency_key)
+            .unwrap();
         assert_eq!(
             original_path.parent().unwrap(),
             directory.path().join("receipts")
@@ -464,7 +473,7 @@ mod tests {
         );
         assert_eq!(
             durability
-                .load_receipt(&request.idempotency_key)
+                .load_receipt(&ReceiptFamily::ORIGINAL, &request.idempotency_key)
                 .unwrap()
                 .unwrap()
                 .effect,
@@ -472,7 +481,7 @@ mod tests {
         );
         assert_eq!(
             durability
-                .load_reconciliation_receipt(&request.idempotency_key)
+                .load_receipt(&ReceiptFamily::RECONCILIATION, &request.idempotency_key)
                 .unwrap()
                 .unwrap()
                 .effect,
@@ -489,14 +498,14 @@ mod tests {
         .unwrap();
         assert_eq!(
             durability
-                .load_reconciliation_receipt(&request.idempotency_key)
+                .load_receipt(&ReceiptFamily::RECONCILIATION, &request.idempotency_key)
                 .unwrap_err()
                 .to_string(),
             "config error: unsupported source edit reconciliation receipt version"
         );
         assert_eq!(
             durability
-                .load_receipt(&request.idempotency_key)
+                .load_receipt(&ReceiptFamily::ORIGINAL, &request.idempotency_key)
                 .unwrap()
                 .unwrap()
                 .effect,
@@ -615,10 +624,15 @@ mod tests {
                 .into_live_application_result(outcome, Some(verification.clone()));
             assert!(live.value().to_string().contains(SENTINEL));
 
-            durability.persist_receipt(&record).unwrap();
-            let receipt_json =
-                fs::read_to_string(durability.receipt_path(&request.idempotency_key).unwrap())
-                    .unwrap();
+            durability
+                .persist_receipt(&ReceiptFamily::ORIGINAL, &record)
+                .unwrap();
+            let receipt_json = fs::read_to_string(
+                durability
+                    .receipt_path(&ReceiptFamily::ORIGINAL, &request.idempotency_key)
+                    .unwrap(),
+            )
+            .unwrap();
             assert!(!receipt_json.contains(SENTINEL));
             for forbidden_key in [
                 "matched_str",
@@ -640,7 +654,7 @@ mod tests {
             }
 
             let replay = durability
-                .load_receipt(&request.idempotency_key)
+                .load_receipt(&ReceiptFamily::ORIGINAL, &request.idempotency_key)
                 .unwrap()
                 .unwrap()
                 .into_application_result(true);
