@@ -85,7 +85,7 @@ export const ProjectCodeQueryResult = Schema.Struct({
     unresolvedEndpoint: Schema.NullOr(Schema.Literals(['from', 'to'])),
   })),
 }).check(Schema.makeFilter(result =>
-  Buffer.byteLength(JSON.stringify(result)) <= queryFrameBytes &&
+  new TextEncoder().encode(JSON.stringify(result)).byteLength <= queryFrameBytes &&
   (result.operation === 'path') === (result.pathSearch !== undefined) &&
   (result.operation === 'freshness' || result.index.state === 'partial') &&
   result.coverage.state === (result.index.state === 'unindexed' ? 'unavailable' : result.index.state)

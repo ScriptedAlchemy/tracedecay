@@ -3,10 +3,15 @@ import { defineFeatureOperation } from '@t3tools/plugin-api/feature';
 import { defineFeatureCommand, type FeatureDomainDeclaration, type FeatureTaskDeclaration } from '@t3tools/plugin-api/feature-domain';
 import type { FeatureFinalizationDeclaration } from '@t3tools/plugin-api/feature-finalization';
 import type { FeatureProjectCollectionDeclaration } from '@t3tools/plugin-api/feature-project-storage';
+import type { FeatureToolDeclaration } from '@t3tools/plugin-api/feature-release';
 import * as Schema from 'effect/Schema';
 
 export const summaryPolicyVersion = 1;
 export const maxSummarySources = 12;
+export const maxHistoryPrevious = 23;
+export const maxHistoryMatches = 5;
+export const maxSourceExcerpt = 4_000;
+export const maxHistoryExcerpt = 8_000;
 const Digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
 const sourceIdLength = Schema.isMaxLength(512);
 const Position = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
@@ -18,10 +23,15 @@ const Config = Schema.Union([
   Schema.Struct({ enabled: Schema.Literal(false) }),
   Schema.Struct({ enabled: Schema.Literal(true), modelSelection: Model }),
 ]);
+const Publication = Schema.Struct({ runId: RunId, ordinal: Position, revision: Digest });
+const generationIssue = Schema.optionalKey(Schema.Literals(['generator-unavailable', 'no-publication']));
 export const HostedSummaryState = Schema.Struct({
+  generationIssue,
   configuration: Config,
   enabledSince: Schema.optionalKey(Schema.String),
-  publication: Schema.optionalKey(Schema.Struct({ runId: RunId, ordinal: Position, revision: Digest })),
+  optInRevision: Schema.optionalKey(Position),
+  publication: Schema.optionalKey(Publication),
+  previousPublications: Schema.optionalKey(Schema.Array(Publication).check(Schema.isMaxLength(maxHistoryPrevious))),
 });
 export const initialHostedSummaryState = { configuration: { enabled: false } } as const;
 
@@ -72,7 +82,7 @@ export const hostedSummaryTask = {
   cancellation: 'thread', recovery: 'process-bound', maxAttempts: 1, timeoutMs: 30_000, retryDelayMs: 0,
 } as const satisfies FeatureTaskDeclaration;
 export const configureHostedSummary = defineFeatureCommand({
-  localId: 'configure', version: '1', input: Config, output: Config, error: Schema.Never,
+  localId: 'configure', version: '1', input: Config, output: Config, error: Schema.Literal('already-enabled'),
 });
 export const hostedSummaryDomain = {
   localId: 'summary', stateVersion: 1, events: [], tasks: [hostedSummaryTask],
@@ -88,8 +98,8 @@ export const readHostedSummary = defineFeatureOperation({
   input: Schema.Record(Schema.String, Schema.Never),
   output: Schema.Union([
     Schema.Struct({ state: Schema.Literals(['disabled', 'unavailable']) }),
-    Schema.Struct({ state: Schema.Literals(['empty', 'stale']), modelSelection: Model }),
-    Schema.Struct({ state: Schema.Literal('ready'), summary: Published }),
+    Schema.Struct({ state: Schema.Literals(['empty', 'stale']), modelSelection: Model, generationIssue }),
+    Schema.Struct({ state: Schema.Literal('ready'), summary: Published, generationIssue }),
   ]),
   error: Schema.Never,
 });
@@ -99,7 +109,44 @@ export const hostedSummarySourceDefinition = defineFeatureOperation({
   input: Schema.Struct({ revision: Digest, key: Digest }),
   output: Schema.Union([
     Schema.Struct({ state: Schema.Literals(['unavailable', 'stale']) }),
-    Schema.Struct({ state: Schema.Literal('ready'), text: Schema.String.check(Schema.isMaxLength(4_000)) }),
+    Schema.Struct({ state: Schema.Literal('ready'), text: Schema.String.check(Schema.isMaxLength(maxSourceExcerpt)) }),
   ]),
   error: Schema.Never,
 });
+
+export const hostedSummaryHistoryDefinition = defineFeatureOperation({
+  localId: 'thread-summary-history', version: '1', scope: 'thread', access: 'read',
+  input: Schema.Union([
+    Schema.Struct({
+      query: Schema.String.check(Schema.isNonEmpty(), Schema.isTrimmed(), Schema.isMaxLength(256)),
+      limit: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maxHistoryMatches }))),
+      runId: Schema.optionalKey(Schema.Never), revision: Schema.optionalKey(Schema.Never), maxChars: Schema.optionalKey(Schema.Never),
+    }),
+    Schema.Struct({
+      runId: RunId.check(sourceIdLength), revision: Schema.optionalKey(Digest),
+      maxChars: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maxHistoryExcerpt }))),
+      query: Schema.optionalKey(Schema.Never), limit: Schema.optionalKey(Schema.Never),
+    }),
+  ]),
+  output: Schema.Union([
+    Schema.Struct({ state: Schema.Literals(['disabled', 'stale', 'unavailable']) }),
+    Schema.Struct({
+      state: Schema.Literal('matches'), partial: Schema.Boolean,
+      summaries: Schema.Array(Schema.Struct({ ...Publication.fields, ...SummaryOutput.fields }))
+        .check(Schema.isMaxLength(maxHistoryMatches)),
+    }),
+    Schema.Struct({
+      state: Schema.Literal('ready'), summary: Published, truncated: Schema.Boolean,
+      excerpts: Schema.Array(Schema.Struct({
+        key: Digest, text: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(maxSourceExcerpt)),
+      })).check(Schema.isMaxLength(maxSummarySources)),
+    }),
+  ]),
+  error: Schema.Never,
+});
+
+export const hostedSummaryHistoryTool = {
+  localId: hostedSummaryHistoryDefinition.localId, access: 'read', operationId: hostedSummaryHistoryDefinition.localId,
+  title: 'Search or expand thread summaries',
+  description: 'Find saved summaries from this thread’s current opt-in with {query, limit?}. Search covers recent publications. If partial is true, more history may exist. Use {runId, revision?, maxChars?} to expand a saved summary’s current cited excerpts in conversation order. This read never starts generation.',
+} as const satisfies FeatureToolDeclaration;

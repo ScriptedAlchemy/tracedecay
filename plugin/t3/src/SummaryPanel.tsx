@@ -84,7 +84,8 @@ function SummaryDetails({ scope: { environmentId, projectId, threadId }, activit
         setPending(change);
       } else {
         setPending(undefined);
-        if (!result.ok) setNotice('T3 declined the change. Check the settings and try again.');
+        if (!result.ok) setNotice(result.code === 'refused' && result.pluginError === 'already-enabled'
+          ? 'Summaries are already enabled for that model.' : 'T3 declined the change. Check the settings and try again.');
       }
     } catch {
       if (!controller.signal.aborted) setPending(change);
@@ -106,8 +107,13 @@ function SummaryDetails({ scope: { environmentId, projectId, threadId }, activit
       {busy ? 'Saving settings…' : !report ? 'Checking this thread…' :
         report.state === 'disabled' ? 'Automatic summaries are off for this thread.' :
         report.state === 'unavailable' ? 'Summary unavailable. Refresh to check the latest evidence.' :
-        report.state === 'empty' ? 'No summary yet. Check again after a run completes.' :
+        report.state === 'empty' ? (report.generationIssue ? '' : 'No summary yet. Check again after a run completes.') :
         report.state === 'stale' ? 'The sources changed. The previous summary is hidden.' : ''}
+      {report && 'generationIssue' in report && report.generationIssue && <p>
+        {report.generationIssue === 'generator-unavailable'
+          ? 'T3 could not use the selected generator. Check its configuration and isolation settings.'
+          : 'The latest attempt produced no usable summary. The provider may have charged for it. This attempt will not repeat.'}
+      </p>}
       {model && <p>Automatic summaries are on with {model.instanceId} / {model.model}.</p>}
       {notice && <p>{notice}</p>}
     </div>

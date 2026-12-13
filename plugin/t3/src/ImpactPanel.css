@@ -43,3 +43,13 @@
   text-decoration: underline;
   text-underline-offset: 0.2em;
 }
+.td-impact .td-decision-feedback {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+.td-impact .td-decision-feedback button[aria-pressed="true"] {
+  background: color-mix(in srgb, currentColor 15%, transparent);
+  opacity: 1;
+}
+.td-impact .td-decision-status:empty { margin: 0; }

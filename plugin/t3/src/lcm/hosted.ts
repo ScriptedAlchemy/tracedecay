@@ -17,7 +17,8 @@ import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import {
   configureHostedSummary, hostedSummaryCollection, hostedSummaryDomain, hostedSummarySourceDefinition, hostedSummaryTask,
-  HostedSummaryRecord, HostedSummaryState, initialHostedSummaryState, maxSummarySources, readHostedSummary,
+  HostedSummaryRecord, HostedSummaryState, initialHostedSummaryState, maxHistoryPrevious, maxSourceExcerpt,
+  maxSummarySources, readHostedSummary,
   SummaryOutput, summaryPolicyVersion,
 } from './hostedDefinition.ts';
 import { checkoutKey, citationKey, digest, readRunSources, sameWorkspace, scopeKey, workspaceFor } from './hostedEvidence.ts';
@@ -36,12 +37,15 @@ const unavailable = { state: 'unavailable' } as const;
 const staleRead = { state: 'stale' } as const;
 const emptyPlan = (state: State, result: FeatureDomainPlan['result'] = null): FeatureDomainPlan =>
   ({ state, result, events: [], intents: [], jobs: [] });
+const failedGeneration = (state: State, generationIssue: NonNullable<State['generationIssue']>) =>
+  emptyPlan({ ...state, generationIssue });
 const storageReadError = () => new FeatureProjectStorageError({ reason: 'invalid-record' });
 const runKey = (scope: PluginOperationScope, runId: RunId) => 'run/' + digest([scopeKey(scope), runId]);
 const sameModel = (left: Published['modelSelection'], right: Published['modelSelection']) =>
   left.instanceId === right.instanceId && left.model === right.model;
-const intervalKey = (scope: PluginOperationScope, checkout: string, sources: readonly Citation[]) =>
-  digest([summaryPolicyVersion, scopeKey(scope), checkout, sources.map(source => source.key)]);
+const optInKey = ({ enabledSince, optInRevision }: State) => [enabledSince, optInRevision ?? null] as const;
+const intervalKey = (scope: PluginOperationScope, checkout: string, sources: readonly Citation[], optIn?: ReturnType<typeof optInKey>) =>
+  digest([summaryPolicyVersion, scopeKey(scope), checkout, sources.map(source => source.key), ...(optIn ?? [])]);
 const publicationRevision = ({ interval, modelSelection, statements }: Omit<Published, 'revision'>) =>
   digest([interval, modelSelection.instanceId, modelSelection.model, statements.map(({ text, sourceKeys }) => [text, sourceKeys])]);
 const validCitations = (output: typeof SummaryOutput.Type, sources: readonly Citation[]) => {
@@ -74,7 +78,7 @@ const summarizeCompletedRun = defineFeatureTask({
   payload: FeatureFinalizationInput,
   error: Schema.Union([FeatureEvidenceError, FeatureProjectStorageError, FeatureGenerationError]),
   run: Effect.fn('TraceDecay.summarizeCompletedRun')(function* (payload) {
-    const { claim, snapshot } = yield* FeatureTaskContext;
+    const { claim, snapshot, beginThreadRevalidation } = yield* FeatureTaskContext;
     if (claim.domainId !== hostedSummaryDomain.localId || snapshot.domainId !== claim.domainId ||
         snapshot.pluginId !== claim.pluginId || snapshot.stateVersion !== hostedSummaryDomain.stateVersion ||
         scopeKey(claim.scope) !== scopeKey(snapshot.scope) || !stateIs(snapshot.state)) {
@@ -83,7 +87,7 @@ const summarizeCompletedRun = defineFeatureTask({
     const { scope } = claim;
     const state = snapshot.state;
     const unchanged = emptyPlan(state);
-    const { configuration, enabledSince } = state;
+    const { configuration, enabledSince, optInRevision } = state;
     const completedAt = Date.parse(payload.completedAt);
     if (claim.attempt !== 1 || payload.phase !== 'terminal' || payload.status !== 'completed' ||
         !configuration.enabled || enabledSince === undefined || !(completedAt > Date.parse(enabledSince))) return unchanged;
@@ -96,6 +100,7 @@ const summarizeCompletedRun = defineFeatureTask({
     const workspace = yield* workspaceFor(scope);
     const current = yield* readRunSources(workspace, payload.runId);
     if (current === null || current.run.completedAt === null ||
+        DateTime.toEpochMillis(current.run.requestedAt) < Date.parse(enabledSince) ||
         DateTime.toEpochMillis(current.run.completedAt) !== completedAt ||
         (state.publication !== undefined && current.run.ordinal <= state.publication.ordinal)) return unchanged;
 
@@ -103,11 +108,14 @@ const summarizeCompletedRun = defineFeatureTask({
     const promptSources = sources.map(({ citation, text }) => JSON.stringify({ key: citation.key, role: citation.role, text }));
     const generation = yield* FeatureGeneration;
     const { modelSelection } = configuration;
-    const capabilities = yield* generation.capabilities(modelSelection);
+    const generatorUnavailable = failedGeneration(state, 'generator-unavailable');
+    const capability = yield* generation.capabilities(modelSelection).pipe(Effect.result);
+    if (Result.isFailure(capability)) return generatorUnavailable;
+    const capabilities = capability.success;
     const policy = { tools: 'none', history: 'isolated', workspace: 'none', userInstructions: 'none' } as const;
     if (!capabilities.tools.includes(policy.tools) || !capabilities.history.includes(policy.history) ||
         !capabilities.workspace.includes(policy.workspace) || !capabilities.userInstructions.includes(policy.userInstructions)) {
-      return yield* new FeatureGenerationError({ code: 'unsupported', retryable: false });
+      return generatorUnavailable;
     }
     const plan = planSummaries({
       ranges: promptSources.map((row, index) => ({
@@ -123,7 +131,8 @@ const summarizeCompletedRun = defineFeatureTask({
     if (head === undefined) return unchanged;
     const citations = [head, ...tail] as const;
     const checkout = checkoutKey(workspace);
-    const interval = intervalKey(scope, checkout, citations);
+    const optIn = optInKey(state);
+    const interval = intervalKey(scope, checkout, citations, optIn);
     const reservation = {
       status: 'reserved', scope, checkout, interval, policyVersion: summaryPolicyVersion,
       sources: citations, runId: run.id, ordinal: run.ordinal, modelSelection,
@@ -137,20 +146,31 @@ const summarizeCompletedRun = defineFeatureTask({
     });
     if (reserved.replayed || !sameWorkspace(workspace, yield* workspaceFor(scope))) return unchanged;
 
-    const generated = yield* generation.generate({
+    const outcome = yield* generation.generate({
       modelSelection, policy, purpose: 'tracedecay.thread-summary',
       prompt: promptPrefix + '[' + promptSources.join(',') + ']', output: SummaryOutput,
       maxOutputTokens: Math.min(capabilities.maxOutputTokens, maxOutputTokens),
       timeoutMs: Math.min(capabilities.maxTimeoutMs, generationTimeoutMs),
-    });
-    if (!outputIs(generated) || !validCitations(generated, citations))
-      return yield* new FeatureGenerationError({ code: 'invalid-output', retryable: false });
+    }).pipe(Effect.result);
+    // A failed response cannot prove the provider did no work. Retain the reservation.
+    if (Result.isFailure(outcome) || !outputIs(outcome.success) || !validCitations(outcome.success, citations))
+      return failedGeneration(state, 'no-publication');
+    const generated = outcome.success;
 
-    const refreshed = yield* workspaceFor(scope);
-    if (!sameWorkspace(workspace, refreshed)) return unchanged;
+    let refreshed = yield* workspaceFor(scope);
+    if (!sameWorkspace(workspace, refreshed)) {
+      // A new turn can start while the generator is running. T3 must pin a new
+      // revision before we read the entire source interval again.
+      if (checkoutKey(refreshed) !== checkout || !beginThreadRevalidation || !(yield* beginThreadRevalidation))
+        return unchanged;
+      refreshed = yield* workspaceFor(scope);
+      if (checkoutKey(refreshed) !== checkout) return unchanged;
+    }
     const fresh = yield* readRunSources(refreshed, run.id);
-    if (fresh === null || fresh.run.ordinal !== run.ordinal ||
-        intervalKey(scope, checkout, fresh.sources.map(({ citation }) => citation)) !== interval) return unchanged;
+    if (fresh === null || fresh.run.ordinal !== run.ordinal || fresh.run.completedAt === null ||
+        DateTime.toEpochMillis(fresh.run.completedAt) !== completedAt ||
+        DateTime.toEpochMillis(fresh.run.requestedAt) !== DateTime.toEpochMillis(run.requestedAt) ||
+        intervalKey(scope, checkout, fresh.sources.map(({ citation }) => citation), optIn) !== interval) return unchanged;
     const latest = yield* loadRecord(key);
     if (latest.value?.status !== 'reserved' || latest.value.interval !== interval ||
         latest.revision < reserved.revision || !sameWorkspace(refreshed, yield* workspaceFor(scope))) return unchanged;
@@ -160,8 +180,13 @@ const summarizeCompletedRun = defineFeatureTask({
     if (!storageValueIs(publication)) return yield* storageReadError();
     // LIVE fences the original task, its domain snapshot (including opt-in), and thread core
     // revision. This collection CAS and the pointer settle atomically with those checks.
+    const previousPublications = state.publication === undefined ? [] : [state.publication, ...(state.previousPublications ?? [])];
     return {
-      ...emptyPlan({ configuration, enabledSince, publication: { runId: run.id, ordinal: run.ordinal, revision } }, { revision }),
+      ...emptyPlan({
+        configuration, enabledSince, ...(optInRevision === undefined ? {} : { optInRevision }),
+        publication: { runId: run.id, ordinal: run.ordinal, revision },
+        previousPublications: previousPublications.slice(0, maxHistoryPrevious),
+      }, { revision }),
       projectWrites: [{
         collectionId: hostedSummaryCollection.localId,
         mutationId: 'publish-' + revision, expectedRevision: latest.revision,
@@ -181,10 +206,13 @@ export const hostedSummary = {
     const state = stateIs(snapshot.state) ? snapshot.state : initialHostedSummaryState;
     const previous = state.configuration;
     if (command.enabled && previous.enabled && sameModel(command.modelSelection, previous.modelSelection)) {
-      return Result.succeed(emptyPlan(state, command));
+      // A successful no-op would advance the domain revision under an in-flight task.
+      return Result.fail('already-enabled' as const);
     }
     return Result.succeed({
-      ...emptyPlan(command.enabled ? { configuration: command, enabledSince: logicalTime } : { configuration: command }, command),
+      ...emptyPlan(command.enabled ? {
+        configuration: command, enabledSince: logicalTime, optInRevision: snapshot.revision,
+      } : { configuration: command }, command),
       intents: [{ type: 'work.cancel' }],
     });
   })],
@@ -194,39 +222,90 @@ export const hostedSummaryStorage = {
   declaration: hostedSummaryCollection, schema: HostedSummaryRecord, migrations: [],
 } satisfies FeatureProjectCollectionImplementation;
 
-const readActive = Effect.fn('TraceDecay.readActiveSummary')(function* (requestedRevision?: string) {
-  const invocation = yield* FeatureInvocation;
+type SummaryInvocation = Pick<Effect.Success<typeof FeatureInvocation>, 'scope' | 'readDomainSnapshot'>;
+
+export const openHostedSummaryRead = Effect.fn('TraceDecay.openHostedSummaryRead')(function* (invocation: SummaryInvocation) {
   const { scope } = invocation;
   const snapshot = yield* invocation.readDomainSnapshot(hostedSummaryDomain.localId);
   if (scopeKey(snapshot.scope) !== scopeKey(scope) || snapshot.domainId !== hostedSummaryDomain.localId ||
       snapshot.stateVersion !== hostedSummaryDomain.stateVersion || !stateIs(snapshot.state)) return unavailable;
-  const { configuration, publication } = snapshot.state;
+  const { configuration, enabledSince } = snapshot.state;
   if (!configuration.enabled) return { state: 'disabled' } as const;
   const workspace = yield* workspaceFor(scope);
-  const { modelSelection } = configuration;
-  if (!publication) return { state: 'empty', modelSelection } as const;
-  const stale = { state: 'stale', modelSelection } as const;
-  if (requestedRevision !== undefined && requestedRevision !== publication.revision) return stale;
-  const key = runKey(scope, publication.runId);
-  const { value } = yield* loadRecord(key);
-  if (value?.status !== 'published' || value.revision !== publication.revision ||
-      value.runId !== publication.runId || value.ordinal !== publication.ordinal ||
-      scopeKey(value.scope) !== scopeKey(scope) || value.checkout !== checkoutKey(workspace) ||
-      !sameModel(modelSelection, value.modelSelection) ||
-      !validCitations(value, value.sources) || publicationRevision(value) !== value.revision) return stale;
-  const current = yield* readRunSources(workspace, publication.runId);
-  if (current === null || current.run.ordinal !== publication.ordinal ||
-      intervalKey(scope, value.checkout, current.sources.map(({ citation }) => citation)) !== value.interval ||
-      current.sources.length !== value.sources.length ||
-      value.sources.some((citation, index) => citation.key !== current.sources[index]?.citation.key ||
-        citation.key !== citationKey(citation))) return stale;
-  const latest = yield* invocation.readDomainSnapshot(hostedSummaryDomain.localId);
-  if (snapshot.revision !== latest.revision || !sameWorkspace(workspace, yield* workspaceFor(scope))) return stale;
-  return { state: 'ready', summary: value, sources: current.sources } as const;
+  const enabledAt = enabledSince === undefined ? NaN : Date.parse(enabledSince);
+  if (!Number.isFinite(enabledAt)) return unavailable;
+  return {
+    state: 'enabled', scope, workspace, enabledAt, domain: snapshot.state, modelSelection: configuration.modelSelection,
+    revision: snapshot.revision,
+  } as const;
 });
 
+type SummaryRead = Extract<Effect.Success<ReturnType<typeof openHostedSummaryRead>>, { state: 'enabled' }>;
+type Publication = NonNullable<State['publication']>;
+
+export const loadHostedPublication = Effect.fn('TraceDecay.loadHostedPublication')(function* (
+  read: SummaryRead, runId: RunId, pointer?: Publication,
+) {
+  const { scope, workspace, modelSelection, domain } = read;
+  const { value } = yield* loadRecord(runKey(scope, runId));
+  if (value?.status !== 'published' || value.runId !== runId ||
+      (pointer !== undefined && (value.revision !== pointer.revision || value.ordinal !== pointer.ordinal)) ||
+      scopeKey(value.scope) !== scopeKey(scope) || value.checkout !== checkoutKey(workspace) ||
+      !sameModel(modelSelection, value.modelSelection) || !validCitations(value, value.sources) ||
+      publicationRevision(value) !== value.revision) return null;
+  const validInterval = intervalKey(scope, value.checkout, value.sources, optInKey(domain)) === value.interval;
+  // V3 rows did not bind opt-in in storage. Only a pointer from this domain can admit one.
+  const legacy = domain.optInRevision === undefined && pointer !== undefined &&
+    intervalKey(scope, value.checkout, value.sources) === value.interval;
+  return validInterval || legacy ? value : null;
+});
+
+export const validateHostedPublication = Effect.fn('TraceDecay.validateHostedPublication')(function* (
+  read: SummaryRead, value: Published,
+) {
+  const current = yield* readRunSources(read.workspace, value.runId);
+  if (current === null || current.run.ordinal !== value.ordinal || current.run.completedAt === null ||
+      DateTime.toEpochMillis(current.run.requestedAt) < read.enabledAt ||
+      DateTime.toEpochMillis(current.run.completedAt) <= read.enabledAt || current.sources.length !== value.sources.length ||
+      value.sources.some((citation, index) => citation.key !== current.sources[index]?.citation.key ||
+        citation.key !== citationKey(citation))) return staleRead;
+  return { state: 'ready', summary: value, sources: current.sources, hasOtherItems: current.hasOtherItems } as const;
+});
+
+export const hostedSummaryReadCurrent = Effect.fn('TraceDecay.hostedSummaryReadCurrent')(function* (
+  read: SummaryRead, invocation: SummaryInvocation,
+) {
+  if (!sameWorkspace(read.workspace, yield* workspaceFor(read.scope))) return false;
+  const latest = yield* invocation.readDomainSnapshot(hostedSummaryDomain.localId);
+  return read.revision === latest.revision;
+});
+
+const readActive = Effect.fn('TraceDecay.readActiveSummary')(function* (requestedRevision?: string) {
+  const invocation = yield* FeatureInvocation;
+  const read = yield* openHostedSummaryRead(invocation);
+  if (read.state !== 'enabled') return read;
+  const { domain: { publication }, modelSelection } = read;
+  const issue = read.domain.generationIssue ? { generationIssue: read.domain.generationIssue } : {};
+  if (!publication) return { state: 'empty', modelSelection, ...issue } as const;
+  const stale = { state: 'stale', modelSelection, ...issue } as const;
+  if (requestedRevision !== undefined && requestedRevision !== publication.revision) return stale;
+  const value = yield* loadHostedPublication(read, publication.runId, publication);
+  if (value === null) return stale;
+  const result = yield* validateHostedPublication(read, value);
+  if (result.state !== 'ready' || !(yield* hostedSummaryReadCurrent(read, invocation))) return stale;
+  return { ...result, ...issue };
+});
+
+export function summaryExcerpt(text: string, end: number) {
+  const split = end < text.length && (text.codePointAt(end - 1) ?? 0) > 0xffff;
+  return text.slice(0, split ? end - 1 : end);
+}
+
 export const hostedSummaryReader = implementFeatureOperation(readHostedSummary, () => readActive().pipe(
-  Effect.map(result => result.state === 'ready' ? { state: 'ready', summary: result.summary } as const : result),
+  Effect.map(result => result.state === 'ready' ? {
+    state: 'ready', summary: result.summary,
+    ...(result.generationIssue && { generationIssue: result.generationIssue }),
+  } as const : result),
   Effect.catch(() => Effect.succeed(unavailable)),
 ));
 
@@ -238,9 +317,7 @@ export const hostedSummarySource = implementFeatureOperation(hostedSummarySource
       if (!result.summary.statements.some(({ sourceKeys }) => sourceKeys.includes(key))) return unavailable;
       const source = result.sources.find(({ citation }) => citation.key === key);
       if (!source) return staleRead;
-      const end = expansionBudget(4_000)(source.text.length);
-      const split = end < source.text.length && (source.text.codePointAt(end - 1) ?? 0) > 0xffff;
-      return { state: 'ready', text: source.text.slice(0, split ? end - 1 : end) } as const;
+      return { state: 'ready', text: summaryExcerpt(source.text, expansionBudget(maxSourceExcerpt)(source.text.length)) } as const;
     }),
     Effect.catch(() => Effect.succeed(unavailable)),
   ));

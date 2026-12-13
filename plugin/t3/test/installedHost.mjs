@@ -136,7 +136,7 @@ test('T3 selects and activates packaged Node, web and worker artifacts without a
       assert.equal(history.items[0].receipt.releaseId, writerReleaseId);
       const evidence = (yield* Evidence.FeatureEvidenceHost).bind({ scope, version: '3', isCurrent: Effect.succeed(true) });
       const { revision } = yield* evidence.readWorkspace;
-      const checkout = writerReleaseId === 'tracedecay-v3'
+      const checkout = !['tracedecay-v1', 'tracedecay-v2'].includes(writerReleaseId)
         ? yield* evidence.readCheckoutIdentity(revision) : undefined;
       if (checkout) assert.equal(checkout.digest, report.analysis.worktree);
       const sourceRevision = writerReleaseId === 'tracedecay-v1' ? '1' :
@@ -159,12 +159,40 @@ test('T3 selects and activates packaged Node, web and worker artifacts without a
         ['thread-activity']);
       const activity = yield* invokeTool('thread-activity', {}, viewer);
       assert.deepEqual(activity, { revision, counts: { messages: 1, runs: 0 }, coverage: 'complete' });
-      if (releaseId === 'tracedecay-v3') {
+      if (release.tools.some(tool => tool.localId === 'thread-summary')) {
         assert.deepEqual(yield* invokeTool('thread-summary', {}, viewer), { state: 'disabled' });
         const comparison = yield* invoke('compare-thread-activity', {
           environmentId: 'another-environment', threadId,
         }).pipe(Effect.flip);
         assert.equal(comparison.code, 'unavailable');
+      }
+      if (releaseId === 'tracedecay-v4') {
+        assert.deepEqual(yield* invokeTool('thread-summary-history', { query: 'checkout' }, viewer), { state: 'disabled' });
+        const binding = { path, worktree: report.analysis.worktree, digest: report.analysis.digest };
+        const review = () => invoke('decision-curation', binding);
+        const initial = yield* review();
+        assert.equal(initial.state, 'ready');
+        assert.deepEqual(initial.review, []);
+        if (reopen) {
+          assert.deepEqual(initial.feedback, []);
+          assert.equal(initial.feedbackRevision, writerReleaseId === releaseId ? 2 : 0);
+        } else {
+          const commit = yield* Domain.DomainCommit;
+          const feedback = (verdict, feedbackRevision) => commit.execute({
+            ...selectedIdentity, scope, generation: active.generation, domainId: 'decision-curation',
+            commandName: 'decision-feedback', commandVersion: '1', commandId: 'feedback-' + feedbackRevision,
+            requestId: 'review-' + ++requestNumber, input: { ...binding, decisionRevision: 1, feedbackRevision, verdict },
+          }, principal);
+          let requestNumber = 0;
+          const row = { decisionRevision: 1, verdict: 'unhelpful' };
+          assert.deepEqual(initial.feedback, [{ decisionRevision: 1, verdict: null }]);
+          const receipt = yield* feedback(row.verdict, 0);
+          assert.deepEqual(receipt.value, { ...row, feedbackRevision: 1 });
+          assert.deepEqual((yield* feedback(row.verdict, 0)).value, receipt.value);
+          assert.deepEqual((yield* review()).review, [row]);
+          assert.deepEqual((yield* feedback(null, 1)).value, { decisionRevision: 1, feedbackRevision: 2, verdict: null });
+          assert.deepEqual(yield* review(), { ...initial, feedbackRevision: 2 });
+        }
       }
       const override = yield* invoke('thread-activity', { threadId: 'other' }, viewer).pipe(Effect.flip);
       assert.equal(override.code, 'invalid-input');

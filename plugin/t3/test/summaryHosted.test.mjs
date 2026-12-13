@@ -236,6 +236,10 @@ test('requires explicit opt-in, ignores pre-opt-in completions and withholds on 
   await Effect.runPromise(app.execute('earlier-completion'));
   assert.deepEqual(app.requests(), { calls: 0, capabilities: 0 });
   app.configure(false);
+  app.configure(true, '2026-12-12T00:01:30.000Z');
+  await Effect.runPromise(app.execute('already-running-at-opt-in'));
+  assert.deepEqual(app.requests(), { calls: 0, capabilities: 0 });
+  app.configure(false);
   app.configure(true);
   await Effect.runPromise(app.execute('enabled'));
   const { summary } = await app.read();
@@ -271,9 +275,9 @@ test('withholds a published summary after edits, provenance changes, rollback, r
 test('rejects citation keys outside the dispatched source set', async t => {
   const app = fixture(t, () => Effect.succeed({ statements: [{ text: 'Fabricated source', sourceKeys: ['a'.repeat(64)] }] }));
   app.configure(true);
-  const failure = await Effect.runPromise(Effect.flip(app.execute()));
-  assert.equal(failure.code, 'invalid-output');
-  assert.deepEqual(await app.read(), { state: 'empty', modelSelection });
+  assert.equal(await Effect.runPromise(app.execute()), true);
+  assert.deepEqual(await app.read(), { state: 'empty', modelSelection, generationIssue: 'no-publication' });
+  assert.equal(app.records()[0].status, 'reserved');
   await Effect.runPromise(app.execute('other-task'));
   assert.equal(app.requests().calls, 1);
 });

@@ -91,7 +91,7 @@ For an offline distribution, run `node plugin/t3/package.mjs "$T3_ROOT" "$OUTPUT
 
 For a development host, regenerate the selection after building. Use `plugin/t3/dist/resources` as the resource root for this release when staging the host. The selection includes the exact compressed addon and helper digests. The host checks the target, sizes and digests and stages both files. On the first authorized inspection, a scoped Node child expands the addon with a 192 MiB limit, loads it and unlinks the expanded file. The child retains one worktree generation. A switch of worktrees, interruption, protocol error, two minutes without output or worker shutdown releases it. The host process never loads the native library. A build without `--engine` can still read saved decisions.
 
-In a T3 conversation, open **Code impact and decisions** in the Agents panel. Supply a repository-relative source path and an optional symbol. Select a candidate to open its current file and line in the conversation workspace. Release v3 declares twelve operations and exposes six as read tools. Worker version 10 needs the matching addon. Warm symbol and caller queries select bounded native rows from the retained generation.
+In a T3 conversation, open **Code impact and decisions** in the Agents panel. Supply a repository-relative source path and an optional symbol. Select a candidate to open its current file and line in the conversation workspace. Release v4 declares fifteen operations and exposes seven as read tools. Worker version 10 needs the matching addon. Warm symbol and caller queries select bounded native rows from the retained generation.
 
 | Tool | Scope and limits |
 | --- | --- |
@@ -99,10 +99,13 @@ In a T3 conversation, open **Code impact and decisions** in the Agents panel. Su
 | `code-query` | Runs one of twelve bounded code queries through the native worker. It requires filesystem read permission. |
 | `decision-search` | Lists project decisions without a worker. A query requests native ranking, which requires filesystem read permission. Each search scans up to 64 records and returns up to 16. Stored citations have unverified file freshness. |
 | `thread-summary` | Reads the latest eligible cited summary of the current thread. Empty input. A read never starts generation. |
+| `thread-summary-history` | Search with `{ "query": "storage" }` or expand a cited run with `{ "runId": "…" }`. Only local reads in an authorized thread are supported. |
 | `compare-thread-activity` | Compares the local thread with one linked thread. Put the destination `environmentId` and `threadId` in the input. Each result carries its own revision and coverage. |
 | `thread-activity` | Reads the thread revision and counts up to 100 messages and 100 runs. Partial coverage means at least one count is a lower bound. This is the only tool that opts into linked environments. Pass the destination environment and thread IDs. |
 
 T3 owns peer discovery, routing and admission. A local provider can query the project worker through MCP during its own active turn. T3 verifies the run, credential and checkout before and after the query. External clients and linked callers receive no such checkout grant. The workspace panel can use an explicit filesystem permission. The plugin never opens a network listener.
+
+When you open a saved source file in a T3 thread, expand **Callers and tests** and choose a declaration. The view lists direct callers and tests that may reach that declaration through other functions. It uses the saved text, including in an editable preview. Results are hidden if the saved source digest, checkout or index generation changes. The contribution is absent on draft threads, external files, rendered Markdown and incomplete previews. File locations in this view are plain text.
 
 For explicit recall, send a user message containing only `tracedecay recall src/lib.rs` with the relevant path. Send `tracedecay scout` to look for a decision about a recent completed edit. The optional contributor verifies the original user message and selects decisions for the current worktree from up to 64 records for the path. Recall returns up to four decisions within the host’s 1,024-token allowance and labels file freshness unverified. The contributor checks the selection again before dispatch and consults delivery history for the message to avoid retrying an accepted or uncertain send. The host resolves checkout aliases and verifies Git worktree membership. A missing identity service or a changed binding withholds the context. An explicit replacement attempt can still send the user message without the recalled text.
 
@@ -114,13 +117,29 @@ For Rust callers and references, the helper can report a direct call site as a h
 
 The host stores each new decision in the project `decisions` collection, separately from derived `execution` summaries. The record cites the originating thread, worktree, path and SHA-256 of the inspected file. The native source digest describes sanitized bytes. The panel compares the saved digest with the inspected file and reports changed, unavailable and different-worktree sources. It shows the four latest decisions per path. Before accepting a new save, the host invokes the plugin’s validator with the authorized project worker. A missing file, a changed digest or a different checkout blocks the write. Saving uses the collection revision and a command receipt. The `knowledge/remember` v2 receipt holds the decision revision. After an accepted save or replay, the panel rereads authorized history. Historical v1 receipts may still contain text. An uncertain save can be retried with the same ID and input in the mounted panel. A conflicting write requires a fresh inspection.
 
+## Review a decision
+
+Inspect a file and select **Review decisions**. You can mark a verified decision **Helpful**, **Unhelpful** or **Irrelevant**, or clear the vote. One current verdict is shared by the project. A changed citation or a competing update requires a fresh read. Review covers the four most recent decisions for the path. Saving or clearing feedback always leaves the original note intact.
+
+**Assisted review (optional)** appears for a verified decision you marked unhelpful. Opening it only reads the current review. Check the note, enter a configured T3 text generator instance ID and model, and choose **Request review**. The provider may charge for the request. T3 sends the note and the fact that you marked it unhelpful. It does not attach the file, path, chat history, tools or workspace. Check the note itself for private information before submitting it.
+
+T3 schedules one attempt and checks the original checkout, citation and feedback before dispatch, publication and display. The task can suggest keeping, revising or retiring the note. It cannot edit the decision or change your vote. Use **Refresh assisted review** to see the result or **Stop review** to cancel pending work. Stopping cannot recall a request already sent. An ambiguous receipt can be retried with the same command ID in the mounted panel. A new request after the first expires may cost another call.
+
+### Who runs the model
+
+The hosted plugin uses T3's task worker and `FeatureGeneration` for assisted review and opted-in summaries. Choose a T3 text generator with isolated generation support. A coding provider instance alone is insufficient. TraceDecay never starts its own app-server, provider process or extra scheduler inside T3. Scout selects context for an existing T3 turn. Recall, Scout, feedback and history reads make no additional model calls. Standalone provider adapters remain separate. Automatic fact changes and general model-driven automation are outside this release.
+
 ## Opt in to thread summaries
 
 Open **Thread summary** in the Agents panel. Enter a T3 text generator instance ID and model name, then choose **Enable summaries**. This is off by default for each thread. T3 may send eligible user and assistant messages to that provider and incur charges. Choose **Disable summaries** to stop future generation and hide the publication. Disabling does not erase prior records or recall an in-flight request.
 
-The plugin considers completed runs after opt-in. It accepts 2–12 ordinary messages with matching canonical items and at most 24,000 prompt bytes including instructions and schema. Runs with attachments, delegated messages, incomplete evidence or unsupported generator isolation are skipped. Generation has no tools, workspace, conversation history or user instructions. A durable reservation prevents a second generation request for the same run after a crash, so an interrupted run can have no summary.
+The plugin considers completed runs requested at or after opt-in. It accepts 2–12 ordinary messages with matching canonical items and at most 24,000 prompt bytes including instructions and schema. Runs with attachments, delegated messages, incomplete evidence or unsupported generator isolation are skipped. Generation has no tools, workspace, conversation history or user instructions. A durable reservation prevents a second generation request for the same run after a crash, so an interrupted run can have no summary.
 
-Choose **Refresh summary** after a run completes. Each published statement cites a source. Select a citation to read up to 4,000 characters. T3 and the plugin recheck the scope and source records before publication and on reads. A changed source hides the summary. This view covers one eligible run at a time. It does not combine threads or generate a historical backlog.
+Choose **Refresh summary** after a run completes. Each published statement cites a source. Select a citation to read up to 4,000 characters. T3 and the plugin recheck the scope and source records before publication and on reads. A changed source hides the summary. The panel shows the last verified publication. It reports known generator and output failures separately. An interrupted request or a conflicting write may leave only a reservation, even if the provider charged for generation.
+
+History search checks up to 24 publication pointers, revalidates up to eight candidates and returns at most five matches. Expansion by run ID can also reach earlier records bound to the current opt-in. Excerpts keep conversation order and are capped at 4,000 UTF-16 code units per source and 8,000 total, subject to T3's response limit. Disabling and re-enabling starts a fresh interval. No history is generated retroactively.
+
+Send exactly `tracedecay handoff` as a direct web or mobile message to request a new provider session using saved summaries. T3 decides whether the start is eligible. The plugin proposes a handoff only when every run in T3's requested interval has a current publication, every source is cited, and the result fits the host budget. Missing coverage, other items such as tool results, or changed evidence keep the current session. This command starts no additional generation.
 
 ## Availability and recovery
 
@@ -134,6 +153,7 @@ The remote exports Effect services for memory policy, summary planning and summa
 | --- | --- | --- |
 | Conversations, execution owners, request controls and PR links | T3 | The worker rereads the host. It can replace its entire `execution` collection. |
 | Cited decisions created in the panel | The plugin's `knowledge` command through T3 project storage | The separate `decisions` collection retains each revision, citation and originating thread ID after a thread disappears. |
+| Decision feedback and recommendations | T3 runs the plugin's commands and tasks | The project retains verdicts in `decision-feedback`. The thread's `decision-review` state holds the latest request or outcome. |
 | Cited thread summaries | T3 runs the plugin’s generation task | Reservations and publications remain in the project `summaries` collection. Only a current, verified publication is displayed. |
 | Historical fork facts and summaries | The original fork store | These records stay in their source store pending a verified import. The clean host does not open that database. |
 | Existing TraceDecay memory and summaries | The standalone stores | Facts, assertions, feedback, evidence, purge records, summary nodes and ordered sources stay with their original writer. |

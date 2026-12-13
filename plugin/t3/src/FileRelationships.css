@@ -1,0 +1,7 @@
+.td-relationships {
+  padding: 0.35rem 0.9rem;
+  font-size: 0.8rem;
+}
+.td-relationships > :is(p, label, section) { margin-block: 0.35rem; }
+.td-relationships ul { max-height: 8rem; }
+.td-relationships li { overflow-wrap: anywhere; }

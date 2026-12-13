@@ -2,6 +2,7 @@ import type { LinkedWork } from '../../../dashboard/src/workspaces/agents/squad/
 import { useFeatureClient } from '@t3tools/plugin-api/feature-client';
 import type { WorkspacePanelProps } from '@t3tools/plugin-api/ui';
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
+import { Review } from './curation/Review.tsx';
 import { decisionDomain, readImpact, remember } from './impact.ts';
 import { identity } from './schema.ts';
 import './ImpactPanel.css';
@@ -16,10 +17,6 @@ const status = {
   unavailable: 'Native analysis is unavailable for this checkout.',
   missing: 'The source is missing, excluded or outside the supported file limits.',
   unindexed: 'This file could not be indexed.',
-};
-const labels = {
-  matching: 'Source matches', changed: 'Source changed', unavailable: 'Source unavailable',
-  'other-worktree': 'Another worktree',
 };
 type OpenFile = (path: string, line?: number) => void;
 
@@ -72,6 +69,7 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
   const [report, setReport] = useState<Report>();
   const [note, setNote] = useState('');
   const [pending, setPending] = useState<Pending>();
+  const [feedbackLocked, setFeedbackLocked] = useState(false);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState<'read' | 'save'>();
   const active = useRef<AbortController | null>(null);
@@ -92,7 +90,7 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
     container.current.open = true;
     container.current.querySelector('summary')?.focus();
     container.current.scrollIntoView({ block: 'start' });
-    if (active.current || pending) return;
+    if (active.current || pending || feedbackLocked) return;
     if (note.trim()) {
       setMessage('Finish the current decision or clear the draft before switching files.');
       return;
@@ -109,7 +107,7 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
   }
 
   async function inspect(file = path, query = symbol) {
-    if (active.current || pending) return;
+    if (!container.current?.open || active.current || pending || feedbackLocked) return;
     const controller = new AbortController();
     active.current = controller;
     setBusy('read');
@@ -131,7 +129,8 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
   }
 
   async function save() {
-    if (active.current || !report || analysis?.state !== 'ready' || (!pending && !canSave)) return;
+    if (!container.current?.open || active.current || feedbackLocked ||
+      !report || analysis?.state !== 'ready' || (!pending && !canSave)) return;
     const request = pending ?? {
       id: crypto.randomUUID(),
       input: { path: analysis.path, digest: analysis.digest, worktree: analysis.worktree,
@@ -155,6 +154,10 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
         setPending(undefined);
         setNote('');
         setReport(undefined);
+        if (!container.current?.open) {
+          setMessage(refreshNeeded);
+          return;
+        }
         setMessage(saved + ' Refreshing project decisions…');
         const refreshed = await readReport(request.input.path, symbol, controller.signal);
         if (controller.signal.aborted) return;
@@ -184,7 +187,7 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
   return <details ref={container} className="td-impact">
     <summary>Code impact and decisions</summary>
     <form onSubmit={event => { event.preventDefault(); void inspect(); }}>
-      <fieldset disabled={!!busy || !!pending}>
+      <fieldset disabled={!!busy || !!pending || feedbackLocked}>
         <label>Repository path<input required maxLength={360} value={path} placeholder="src/lib.rs"
           onChange={event => { setPath(event.target.value); setReport(undefined); setNote(''); setMessage(''); }} /></label>
         <label>Symbol (optional)<input maxLength={256} value={symbol}
@@ -210,19 +213,14 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
     </section>}
     {report && <section>
       <strong>Project decisions</strong>
-      {report.decisions.length === 0 && <p>No saved decisions for this path.</p>}
-      {report.decisions.map(item => <article key={item.revision}>
-        <p>{item.note}</p>
-        <small>{labels[item.source]} · {item.authoredAt} · Thread {item.threadId}</small>
-        <code>{item.path} · {item.digest.slice(0, 12)}</code>
-        {item.source === 'matching' && <button type="button" onClick={() => open(item.path)}>Open cited file</button>}
-      </article>)}
-      {report.more && <p>Showing the four most recent decisions.</p>}
+      <Review report={report} scope={scope} container={container} disabled={!!busy || !!pending}
+        openFile={open} lockInspection={setFeedbackLocked}
+        invalidateInspection={notice => { setReport(undefined); setMessage(notice); }} />
       {analysis?.state === 'ready' && !pending && !canSave && <p>Saving decisions is unavailable in this conversation.</p>}
       {analysis?.state === 'ready' && (pending || canSave) && <form onSubmit={event => { event.preventDefault(); void save(); }}>
-        <label>Decision for this file<textarea value={note} maxLength={768} required disabled={!!busy || !!pending}
+        <label>Decision for this file<textarea value={note} maxLength={768} required disabled={!!busy || !!pending || feedbackLocked}
           onChange={event => setNote(event.target.value)} /></label>
-        <button disabled={!!busy || !note.trim()}>{pending ? 'Retry same save' : 'Save decision'}</button>
+        <button disabled={!!busy || feedbackLocked || !note.trim()}>{pending ? 'Retry same save' : 'Save decision'}</button>
       </form>}
     </section>}
   </details>;

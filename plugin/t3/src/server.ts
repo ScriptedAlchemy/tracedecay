@@ -21,6 +21,8 @@ import type { FileObservation, ToolObservation } from '../../../dashboard/src/wo
 
 import { codeQuery } from './codeQuery.ts';
 import { decisionContext } from './context.ts';
+import { decisionReview, modelReviewReader } from './curation/assist.ts';
+import { decisionCuration, decisionCurationReader, decisionFeedbackStorage } from './curation/host.ts';
 import { decisionSearch } from './decisionSearch.ts';
 import { readThread } from './evidence.ts';
 import { Decision, decisions } from './impact.ts';
@@ -30,6 +32,7 @@ import { fileOrder, toolOrder } from './projection.ts';
 import { collection, worker } from './release.ts';
 import { adoptionCollection } from './adoption/store.ts';
 import { hostedSummary, hostedSummaryReader, hostedSummarySource, hostedSummaryStorage } from './lcm/hosted.ts';
+import { hostedSummaryHistory } from './lcm/history.ts';
 import { peerActivity, threadActivity } from './peerActivity.ts';
 import { Checkpoint, ThreadSummary, identity, openIssues, readSquad, projectSurvey, threadSurvey, Survey } from './schema.ts';
 
@@ -351,13 +354,14 @@ const checkoutMap = implementFeatureOperation(threadSurvey, Effect.fn('TraceDeca
 export const featurePlugin = {
   ...identity, target: 'node',
   providedServices: [summaryPlanner, summaryReader, memoryPlanner],
-  domains: [knowledge, hostedSummary], contexts: [decisionContext],
+  domains: [knowledge, hostedSummary, decisionCuration, decisionReview], contexts: [decisionContext],
   projectStorage: [
     { declaration: collection, schema: Schema.Union([Checkpoint, ThreadSummary]), migrations: [] },
     { declaration: decisions, schema: Decision, migrations: [] },
-    hostedSummaryStorage, adoptionCollection,
+    hostedSummaryStorage, adoptionCollection, decisionFeedbackStorage,
   ],
   projectWorkers: [{ declaration: worker, run: synchronize }],
   activate: Effect.succeed([read, impact, orchard, inspectBoat, projectMap, checkoutMap,
-    codeQuery, decisionSearch, threadActivity, peerActivity, hostedSummaryReader, hostedSummarySource]),
+    codeQuery, decisionSearch, threadActivity, peerActivity, hostedSummaryReader, hostedSummarySource,
+    hostedSummaryHistory, decisionCurationReader, modelReviewReader]),
 } satisfies ServerFeaturePlugin;

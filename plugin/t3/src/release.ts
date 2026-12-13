@@ -2,8 +2,11 @@ import type { FeatureProjectWorkerResource } from '@t3tools/plugin-api/feature-p
 import type { FeaturePluginRelease } from '@t3tools/plugin-api/feature-release';
 import { featureHostCompatibility } from '@t3tools/plugin-api/feature-sharing';
 import { adoptionCollection } from './adoption/store.ts';
+import { decisionReviewDomain, readModelReview } from './curation/assistDefinition.ts';
+import { decisionCurationDomain, decisionFeedbackCollection, readDecisionCuration } from './curation/definition.ts';
 import {
-  hostedSummaryCollection, hostedSummaryDomain, hostedSummaryFinalization, hostedSummarySourceDefinition, readHostedSummary,
+  hostedSummaryCollection, hostedSummaryDomain, hostedSummaryFinalization, hostedSummaryHistoryDefinition,
+  hostedSummaryHistoryTool, hostedSummarySourceDefinition, readHostedSummary,
 } from './lcm/hostedDefinition.ts';
 import { comparePeerActivity, comparePeerActivityTool, readActivity, threadActivityTool } from './peerActivity.ts';
 import { readCode } from './codeQuery.ts';
@@ -13,8 +16,8 @@ import { identity, openIssues, readSquad, projectSurvey, threadSurvey } from './
 import { memoryPlanToken, summaryPlanToken, summaryReadToken } from './services.ts';
 
 export const recall = {
-  localId: 'recall', version: 1, order: 30, policy: 'optional', maxTokens: 1024,
-  phases: ['start', 'steer'],
+  localId: 'recall', version: 2, order: 30, policy: 'optional', maxTokens: 1024,
+  phases: ['start', 'steer'], sessionTransition: '1',
 } as const;
 
 export const collection = {
@@ -36,8 +39,8 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
     ...identity, ...featureHostCompatibility, format: 29,
     evidence: { version: '3', openIssues: true },
     projectWorkers: [projectWorker(resources)],
-    projectStorage: [collection, decisions, hostedSummaryCollection, adoptionCollection.declaration],
-    domains: [decisionDomain, hostedSummaryDomain], contexts: [recall],
+    projectStorage: [collection, decisions, hostedSummaryCollection, adoptionCollection.declaration, decisionFeedbackCollection],
+    domains: [decisionDomain, hostedSummaryDomain, decisionCurationDomain, decisionReviewDomain], contexts: [recall],
     finalizations: [hostedSummaryFinalization],
     providedServices: [
       { localId: 'summary-plan', token: summaryPlanToken },
@@ -60,13 +63,15 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
       localId: readHostedSummary.localId, access: 'read', operationId: readHostedSummary.localId,
       title: 'Read thread summary',
       description: 'Read the latest cited summary of this thread with empty input. Summaries require explicit opt-in. Check the state before using the result. This read never starts generation.',
-    }, threadActivityTool, comparePeerActivityTool],
+    }, hostedSummaryHistoryTool, threadActivityTool, comparePeerActivityTool],
     operations: [
       projectSurvey, threadSurvey, openIssues, boatChecks, readSquad, readImpact, readCode, readDecisions,
       readActivity, comparePeerActivity, readHostedSummary, hostedSummarySourceDefinition,
+      hostedSummaryHistoryDefinition, readDecisionCuration, readModelReview,
     ].map(({ localId, version, scope, access }) => ({ localId, version, scope, access })),
     contributions: [
       { kind: 'workspace.panel', localId: 'agents', title: 'TraceDecay Agents', order: 30 },
+      { kind: 'view.contribution', surface: 'file.preview.actions', localId: 'file-relationships', order: 30 },
       { kind: 'navigation.page', localId: 'squad', title: 'TraceDecay Squad', order: 30 },
     ],
     artifacts: {

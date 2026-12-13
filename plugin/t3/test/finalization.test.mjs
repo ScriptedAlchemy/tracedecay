@@ -2,10 +2,13 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
-import * as Layer from 'effect/Layer';
-import { configureHostedSummary, hostedSummarySourceDefinition, readHostedSummary } from '../src/lcm/hostedDefinition.ts';
+import * as Option from 'effect/Option';
+import {
+  configureHostedSummary, hostedSummaryHistoryDefinition, hostedSummarySourceDefinition, readHostedSummary,
+} from '../src/lcm/hostedDefinition.ts';
 import { identity } from '../src/schema.ts';
-import { fixtureHost, serverImports } from './fixtureHost.mjs';
+import { generationWorker } from './generationFixture.mjs';
+import { fixtureHost } from './fixtureHost.mjs';
 
 const modelSelection = { instanceId: 'fixture', model: 'simulated' };
 const question = 'How do we keep the decision?';
@@ -45,31 +48,21 @@ function exchange(threadId, ordinal, startedAt) {
   return { started, terminal: [...messages, completed], duplicate: { ...completed, id: runId + '-repeated' }, edited };
 }
 
-test('the emitted remote summarizes opted-in completions once and rechecks citations after a host restart',
-  { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
-    const { load } = serverImports();
-    const Worker = await load('orchestration-v2/EffectWorker');
-    const Generation = await load('plugins/GenerationPort');
-    const { TextGenerators } = await load('textGeneration/TextGenerators');
+for (const concurrent of [false, true]) {
+  const name = concurrent ? 'the next run starting during generation preserves an unchanged cited summary' :
+    'the emitted remote summarizes opted-in completions once and rechecks citations after a host restart';
+  test(name, { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
     const projectId = 'summaries';
     const host = await fixtureHost(t, projectId);
     const scope = { environmentId: host.environmentId, projectId, threadId: 'conversation' };
     const calls = [];
-    // Only replace the provider. Dispatch, evidence, task fencing and publication use T3's real stores.
-    const generators = Layer.succeed(TextGenerators, {
-      runner: id => Effect.succeed(id === modelSelection.instanceId ? request => Effect.sync(() => {
+    let duringGeneration = Effect.void;
+    const drain = await generationWorker(modelSelection.instanceId, request => Effect.gen(function* () {
         calls.push(request);
+        yield* duringGeneration;
         const sources = JSON.parse(request.prompt.split('\n')[1]);
         return { statements: [{ text: 'Persist the decision.', sourceKeys: sources.map(row => row.key) }] };
-      }) : undefined),
-    });
-    const drain = Effect.gen(function* () {
-      const dependencies = Layer.mergeAll(Layer.succeedContext(yield* Effect.context()), generators,
-        Layer.mock(Worker.OrchestrationEffectExecutorV2)({}));
-      const services = Generation.layer.pipe(Layer.provideMerge(dependencies));
-      return yield* Worker.OrchestrationEffectWorkerV2.pipe(
-        Effect.flatMap(worker => worker.drain(4)), Effect.provide(Worker.layerWithFeatures.pipe(Layer.provide(services))));
-    });
+    }));
     let next = 0;
     const read = (op = readHostedSummary, input = {}) => Effect.gen(function* () {
       const runtime = yield* host.Runtime.FeatureRuntime;
@@ -96,10 +89,16 @@ test('the emitted remote summarizes opted-in completions once and rechecks citat
       assert.equal(calls.length, 0);
 
       yield* configure({ enabled: true, modelSelection });
+      const duplicate = yield* configure({ enabled: true, modelSelection }).pipe(Effect.flip);
+      assert.equal(duplicate.pluginError, 'already-enabled');
       assert.deepEqual(yield* read(), { state: 'empty', modelSelection });
       const turn = exchange(scope.threadId, 2, yield* DateTime.now);
       yield* sink.write({ events: [turn.started] });
       yield* sink.write({ events: turn.terminal });
+      if (concurrent) {
+        const nextRun = exchange(scope.threadId, 3, turn.duplicate.occurredAt);
+        duringGeneration = sink.write({ events: [nextRun.started] });
+      }
       assert.equal(yield* drain, 1);
       assert.equal(calls.length, 1);
       assert.equal(calls[0].cwd, '');
@@ -119,11 +118,71 @@ test('the emitted remote summarizes opted-in completions once and rechecks citat
       assert.equal(yield* drain, 0);
       assert.equal(calls.length, 1);
       assert.equal((yield* read()).summary.revision, source.revision);
+      const match = { runId: turn.started.runId, revision: source.revision };
+      const matches = yield* read(hostedSummaryHistoryDefinition, { query: 'persist decision' });
+      assert.equal(matches.state, 'matches');
+      assert.deepEqual(matches.summaries.map(({ runId, revision }) => ({ runId, revision })), [match]);
+      const expanded = yield* read(hostedSummaryHistoryDefinition, match);
+      assert.equal(expanded.state, 'ready');
+      assert.deepEqual(expanded.excerpts.map(item => item.text), [question, answer]);
+      assert.equal(expanded.truncated, false);
+
+      const coordinator = yield* host.ContextCoordinator;
+      const nextRun = exchange(scope.threadId, 3, turn.duplicate.occurredAt);
+      const direct = nextRun.terminal[0];
+      const text = 'tracedecay handoff';
+      yield* sink.write({ events: [
+        ...concurrent ? [] : [nextRun.started],
+        { ...direct, payload: { ...direct.payload, text } },
+      ] });
+      const prepare = fromRunOrdinal => coordinator.prepareSessionTransition({
+        turn: { threadId: scope.threadId, projectId, messageId: direct.payload.id, runId: nextRun.started.runId,
+          attemptId: 'next-attempt', providerThreadId: 'existing-provider', nativeThreadId: 'native', phase: 'start', text },
+        coverage: Effect.succeed({ fromRunOrdinal, throughRunOrdinal: 2 }),
+        budgetBytes: 65_536, isCurrent: Effect.succeed(true), isGenerationCurrent: () => true,
+      });
+      assert.ok(Option.isNone(yield* prepare(1)), 'the first run has no publication');
+      const handoff = Option.getOrThrow(yield* prepare(2));
+      assert.match(handoff.summary, /Persist the decision/);
+      assert.ok(handoff.summary.includes(source.key));
+      assert.equal(yield* handoff.isCurrent, true);
       yield* sink.write({ events: [turn.edited] });
+      assert.equal(yield* handoff.isCurrent, false);
+      assert.ok(Option.isNone(yield* prepare(2)));
+      assert.deepEqual(yield* read(hostedSummaryHistoryDefinition, match), { state: 'stale' });
+      assert.deepEqual((yield* read(hostedSummaryHistoryDefinition, { query: 'persist' })).summaries, []);
       assert.deepEqual(yield* read(), { state: 'stale', modelSelection });
       assert.deepEqual(yield* read(hostedSummarySourceDefinition, source), { state: 'stale' });
       yield* configure({ enabled: false });
       assert.deepEqual(yield* read(), { state: 'disabled' });
       assert.deepEqual(yield* read(hostedSummarySourceDefinition, source), { state: 'unavailable' });
+      assert.deepEqual(yield* read(hostedSummaryHistoryDefinition, match), { state: 'disabled' });
+      assert.equal(calls.length, 1);
+    }));
+  });
+}
+
+test('a missing T3 generator leaves a visible failure and never falls back to another provider',
+  { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
+    const projectId = 'missing-generator';
+    const host = await fixtureHost(t, projectId);
+    const scope = { environmentId: host.environmentId, projectId, threadId: 'conversation' };
+    const drain = await generationWorker('another-instance', () => Effect.die('unexpected fallback'));
+    await host.run(Effect.gen(function* () {
+      yield* host.createProject;
+      const sink = yield* host.Sink.EventSinkV2;
+      yield* sink.write({ events: [host.threadCreated(scope)] });
+      const runtime = yield* host.Runtime.FeatureRuntime;
+      const target = { ...identity, generation: runtime.catalog[0].generation, scope };
+      yield* (yield* host.Domain.DomainCommit).execute({ ...target,
+        commandId: 'configure', requestId: 'configure', domainId: 'summary', commandName: configureHostedSummary.localId,
+        commandVersion: configureHostedSummary.version, input: { enabled: true, modelSelection } }, host.principal);
+      const turn = exchange(scope.threadId, 1, yield* DateTime.now);
+      yield* sink.write({ events: [turn.started] });
+      yield* sink.write({ events: turn.terminal });
+      assert.equal(yield* drain, 1);
+      const { value } = yield* runtime.invoke({ ...target, requestId: 'check', operationId: readHostedSummary.localId,
+        operationVersion: readHostedSummary.version, input: {} }, host.principal);
+      assert.deepEqual(value, { state: 'empty', modelSelection, generationIssue: 'generator-unavailable' });
     }));
   });

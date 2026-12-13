@@ -179,5 +179,5 @@ export const readRunSources = Effect.fn('TraceDecay.summaryRunSources')(function
   if (sources[0]?.citation.messageId !== run.userMessageId || sources[0].citation.role !== 'user' ||
       sources.at(-1)?.citation.role !== 'assistant' ||
       sources.some(({ citation }, index) => index > 0 && citation.ordinal === sources[index - 1]?.citation.ordinal)) return null;
-  return { run, sources };
+  return { run, sources, hasOtherItems: itemRows.length !== items.size };
 });

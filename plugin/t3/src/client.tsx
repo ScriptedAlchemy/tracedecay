@@ -3,6 +3,7 @@ import type { PluginPageProps, UiPlugin, WorkspacePanelProps } from '@t3tools/pl
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RequestOwner, Squad, MapQuery } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { SquadView } from '../../../dashboard/src/workspaces/agents/squad/SquadView.tsx';
+import { FileRelationships } from './FileRelationships.tsx';
 import { ImpactPanel } from './ImpactPanel.tsx';
 import { SummaryPanel } from './SummaryPanel.tsx';
 import { squadForProject, threadKey } from './projection.ts';
@@ -202,6 +203,7 @@ export const uiPlugin = {
   ...identity, target: 'web',
   contributions: [
     { kind: 'workspace.panel', localId: 'agents', Component: Panel },
+    { kind: 'view.contribution', surface: 'file.preview.actions', localId: 'file-relationships', Component: FileRelationships },
     { kind: 'navigation.page', localId: 'squad', Component: ProjectPage },
   ],
 } satisfies UiPlugin;

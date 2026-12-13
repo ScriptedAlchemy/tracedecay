@@ -115,8 +115,8 @@ package when the two differ or the file is missing. A bundle that implements wor
 version 9 can therefore never ship under a version 10 descriptor. Rebuild and package
 from the same sources.
 
-The paired release is `tracedecay-v3`. It keeps the plugin ID
-`tracedecay/workspace` used by `tracedecay-v2`. Before shipping a different
+The paired release is `tracedecay-v4`. It keeps the plugin ID
+`tracedecay/workspace` used by `tracedecay-v3`. Before shipping a different
 build, set a new `identity.releaseId` in `src/schema.ts` and rebuild every
 target under that ID. The native resource directory also derives from the
 release ID. Keep each published release and its pin immutable.
@@ -135,6 +135,21 @@ public files, and restart with the same T3 profile. The profile owns project
 data and delivery receipts. T3 refuses access to a project collection if the
 selected release falls below the collection's persisted reader compatibility
 floor.
+
+The v4 plugin needs a T3 host with the `file.preview.actions` contribution surface,
+validated project record reads and a checkout-bound task worker query. Use the
+matching host stack for both upgrade and rollback. The worker stays at version 10.
+
+**Summary rollback has limits.** V3 can treat a v4 summary as stale because it
+does not understand the opt-in revision. A new publication under v3 replaces
+the v4 history pointers. Re-upgrading cannot restore those pointers. V4 can
+read a legacy summary only through a pointer in the current domain. It cannot
+use an unbound v3 publication for a session handoff. Preserve the profile
+before downgrading if you need to retain that history.
+
+The profile cache is verified on reuse. A damaged seed can be bypassed by an
+intact warm cache. A damaged cached helper makes the release unavailable even
+if the seed is intact. The package test covers both a cold and a warm install.
 
 ### Test an upgrade with the previous package
 

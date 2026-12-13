@@ -15,8 +15,10 @@ import { projectDecisionHistory } from './impactHost.ts';
 import { type ContextIntent, selectDecisionContext } from './recall/context.ts';
 import { recall } from './release.ts';
 import { findScoutEdit, scoutCommand } from './scout.ts';
+import { continueSession, summaryHandoff } from './lcm/transition.ts';
 
 const command = 'tracedecay recall ';
+const handoffCommand = 'tracedecay handoff';
 const validPath = Schema.is(Decision.fields.path);
 const decodeMessage = Schema.decodeEffect(Schema.fromJsonString(OrchestrationV2ConversationMessageJson));
 
@@ -32,29 +34,37 @@ function readFailure(error: { readonly _tag: string }) {
   return { state: 'reason' in error && error.reason === 'stale' ? 'stale' : 'unavailable' } as const;
 }
 
-const selectContext = Effect.fn('TraceDecay.selectContext')(function* (request: FeatureContextRequest) {
-  const scout = request.text === scoutCommand;
-  const recallPath = request.text.startsWith(command) ? request.text.slice(command.length) : '';
-  if (!scout && (!validPath(recallPath) || recallPath.trim() !== recallPath)) return [];
-
+// A provider-facing prompt alone cannot establish who requested disclosure.
+const readDirectUserMessage = Effect.fn('TraceDecay.readDirectUserMessage')(function* (request: FeatureContextRequest) {
   const evidence = yield* FeatureEvidence;
   const workspace = yield* evidence.readWorkspace;
   const { scope, revision } = workspace;
-  if (!activeScope(workspace, request) || !evidence.readCheckoutIdentity) return [];
-
-  // A provider-facing prompt alone cannot establish who requested disclosure.
+  if (!activeScope(workspace, request)) return undefined;
   const record = yield* evidence.readRecord({
     kind: 'message', id: request.messageId, revision, offset: 0, limit: 8192,
   });
-  if (record.completeness !== 'complete' || record.nextOffset !== null || record.revision !== revision) return [];
+  if (record.completeness !== 'complete' || record.nextOffset !== null || record.revision !== revision) return undefined;
   const message = yield* decodeMessage(record.json);
   if (message.id !== request.messageId || message.threadId !== scope.threadId || message.runId !== request.runId ||
     message.role !== 'user' || message.createdBy !== 'user' || message.text !== request.text ||
     (message.creationSource !== 'web' && message.creationSource !== 'mobile') ||
     message.scheduledTaskId || message.senderThreadId || message.linkedSender || message.notification ||
-    message.delegatedCompletion || message.workflowScript || message.streaming) return [];
+    message.delegatedCompletion || message.workflowScript || message.streaming) return undefined;
+  return { evidence, workspace, message };
+});
 
-  const identity = yield* evidence.readCheckoutIdentity(revision);
+const selectContext = Effect.fn('TraceDecay.selectContext')(function* (request: FeatureContextRequest) {
+  const scout = request.text === scoutCommand;
+  const recallPath = request.text.startsWith(command) ? request.text.slice(command.length) : '';
+  if (!scout && (!validPath(recallPath) || recallPath.trim() !== recallPath)) return [];
+  const direct = yield* readDirectUserMessage(request);
+  if (direct === undefined) return [];
+  const { evidence, workspace, message } = direct;
+  const readCheckoutIdentity = evidence.readCheckoutIdentity;
+  if (!readCheckoutIdentity) return [];
+  const { revision } = workspace;
+
+  const identity = yield* readCheckoutIdentity(revision);
   const checkout = { worktree: identity.digest, evidenceRevision: revision };
   const intent: ContextIntent = scout ? { kind: 'scout', requestedAt: message.createdAt } : { kind: 'recall', path: recallPath };
   const history = yield* projectDecisionHistory(checkout.worktree);
@@ -68,7 +78,7 @@ const selectContext = Effect.fn('TraceDecay.selectContext')(function* (request: 
   if (!activeScope(current, request) || current.revision !== revision || current.cwd !== workspace.cwd ||
     current.workspaceRoot !== workspace.workspaceRoot || current.worktreePath !== workspace.worktreePath ||
     current.branch !== workspace.branch) return [];
-  const currentIdentity = yield* evidence.readCheckoutIdentity(revision);
+  const currentIdentity = yield* readCheckoutIdentity(revision);
   if (currentIdentity.digest !== identity.digest || currentIdentity.binding !== identity.binding) return [];
 
   const { edit, projectRevision } = selected;
@@ -105,6 +115,13 @@ const collect = (request: FeatureContextRequest) => {
 export const decisionContext: FeatureContextImplementation = {
   declaration: recall,
   collect,
+  // Only an explicit direct request may replace native history; any doubt keeps the session.
+  transition: request => Effect.gen(function* () {
+    if (request.turn.phase !== 'start' || request.turn.text !== handoffCommand) return continueSession;
+    const direct = yield* readDirectUserMessage(request.turn);
+    if (direct === undefined) return continueSession;
+    return yield* summaryHandoff(request, direct.workspace.revision);
+  }).pipe(Effect.catch(() => Effect.succeed(continueSession))),
   revalidate: Effect.fn('TraceDecay.revalidate')(function* (
     request: FeatureContextRequest, items: readonly FeatureContextItem[],
   ) {

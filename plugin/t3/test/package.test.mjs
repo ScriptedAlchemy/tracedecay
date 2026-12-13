@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -56,6 +56,21 @@ test('locked artifacts run offline, restart and reject an altered helper',
     await checkInstalled(root, store, state, reopen);
     const installed = join(store, 'installed', lock.plugins[0].inventorySha256);
     const inventory = JSON.parse(await readFile(join(installed, 'inventory.json'), 'utf8'));
+    const cachedAddon = join(state, 'test-home', 'userdata', 'plugin-artifacts', 'installed',
+      lock.plugins[0].inventorySha256, 'files', inventory.targets.resources, 'engine.node.gz');
+    const original = await readFile(cachedAddon);
+    const mode = (await stat(cachedAddon)).mode & 0o777;
+    const replaceCache = async bytes => {
+      await chmod(cachedAddon, 0o600);
+      await writeFile(cachedAddon, bytes);
+      await chmod(cachedAddon, mode);
+    };
+    // The packaged source remains pristine. The host must reject a damaged cache even after a successful run.
+    const damaged = Buffer.from(original);
+    damaged[100] ^= 0xff;
+    await replaceCache(damaged);
+    await checkInstalled(root, store, state, { ...reopen, TD_INSTALLED_TEST_DAMAGED: '1' });
+    await replaceCache(original);
     const helper = join(installed, 'files', inventory.targets.resources, 'engine.mjs');
     await rm(helper);
     await writeFile(helper, 'throw new Error("unexpected execution");', { mode: 0o444 });
