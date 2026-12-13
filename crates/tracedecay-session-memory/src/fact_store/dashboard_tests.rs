@@ -14,8 +14,8 @@ use tracedecay_store::{
     ProjectMemoryDashboardFactDetailQueryV1, ProjectMemoryDashboardMemoryOverviewQueryV1,
     ProjectMemoryDashboardOplogQueryV1, ProjectMemoryDashboardVectorPointsQueryV1,
     ProjectMemoryFactAddMaterialV1, ProjectMemoryFactFeedbackHistoryQueryV1, ProjectMemoryFactIdV1,
-    ProjectMemoryFactRemoveCommandV1, ProjectMemoryFactStore, ProjectMemoryFactSupersedeCommandV1,
-    ProjectMemoryFactSupersedeOutcomeV1,
+    ProjectMemoryFactProjectionV1, ProjectMemoryFactRemoveCommandV1, ProjectMemoryFactStore,
+    ProjectMemoryFactSupersedeCommandV1, ProjectMemoryFactSupersedeOutcomeV1,
 };
 
 use crate::fact_store::DatabaseFactStore;
@@ -418,7 +418,7 @@ async fn entity_counts_exclude_facts_that_are_not_eligible_or_have_no_active_ass
         .expect("commit entity-count exclusion states");
     assert_parity(&store, &owner, (2, 2), "after five hidden payload states").await;
 
-    // The two survivors are the untouched eligible fact and the successor.
+    // The list retains typed unavailable rows. Only available facts contribute to the totals.
     let overview = store
         .dashboard_project_memory_overview(
             ProjectMemoryDashboardMemoryOverviewQueryV1::new(owner.clone(), 8, 8)
@@ -427,14 +427,23 @@ async fn entity_counts_exclude_facts_that_are_not_eligible_or_have_no_active_ass
         )
         .await
         .expect("entity-count exclusion overview");
-    let listed = overview
-        .facts
-        .iter()
-        .map(|summary| summary.fact.fact_id().clone())
-        .collect::<Vec<_>>();
-    assert_eq!(listed.len(), 2);
-    assert!(listed.contains(eligible.fact_id()));
-    assert!(listed.contains(successor.fact_id()));
+    assert_eq!(overview.facts.len(), 2 + hidden.len());
+    for target in [&eligible, &successor] {
+        assert!(overview.facts.iter().any(|summary| matches!(
+            &summary.fact,
+            ProjectMemoryFactProjectionV1::Available(fact) if fact.fact_id() == target.fact_id()
+        )));
+    }
+    for (label, state, target) in hidden {
+        assert!(
+            overview.facts.iter().any(|summary| matches!(
+                &summary.fact,
+                ProjectMemoryFactProjectionV1::Unavailable(fact)
+                    if fact.fact_id() == target.fact_id() && fact.payload_access() == state
+            )),
+            "expected a typed {label} projection"
+        );
+    }
 }
 
 #[tokio::test]
