@@ -1,7 +1,8 @@
-import { PullRequestChecksState, PullRequestReviewDecision, PullRequestState } from '@t3tools/contracts';
+import { IsoDateTime, OrchestrationV2TurnItemStatus, PullRequestChecksState, PullRequestReviewDecision, PullRequestState } from '@t3tools/contracts';
 import { defineFeatureOperation } from '@t3tools/plugin-api/feature';
 import { FeatureProjectStorageCursor, FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import * as Schema from 'effect/Schema';
+import { ModelTarget } from './generationModel.ts';
 import { Survey, surveyInput } from './core/survey.ts';
 
 export { Survey };
@@ -63,6 +64,9 @@ export const ThreadSummary = Schema.Struct({
   watermark: Schema.optionalKey(Schema.Int),
   actors: Schema.Array(actor),
   operations: Schema.Array(operation),
+  compaction: Schema.optionalKey(Schema.Struct({
+    status: OrchestrationV2TurnItemStatus, updatedAt: IsoDateTime,
+  })),
   requests: Schema.Array(request),
   deliveries: Schema.optionalKey(Schema.Array(Schema.Struct({
     messageId: Schema.String, senderThreadId: Schema.String, recipientThreadId: Schema.String, at: Schema.String,
@@ -78,8 +82,15 @@ export const Checkpoint = Schema.Struct({
 });
 
 export const identity = {
-  pluginId: 'tracedecay/workspace', releaseId: 'tracedecay-v4', hostApiVersion: '1',
+  pluginId: 'tracedecay/workspace', releaseId: 'tracedecay-v5', hostApiVersion: '1',
 } as const;
+
+export const generationModels = defineFeatureOperation({
+  localId: 'generation-models', version: '1', scope: 'thread', access: 'read',
+  input: Schema.Record(Schema.String, Schema.Never),
+  output: Schema.Array(ModelTarget),
+  error: Schema.Never,
+});
 
 export const openIssues = defineFeatureOperation({
   localId: 'open-issues', version: '1', scope: 'project', access: 'read',

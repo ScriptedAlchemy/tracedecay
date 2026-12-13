@@ -76,6 +76,12 @@ The worker reads canonical host records and stores a per-project checkpoint and 
 
 A multi-commit rebuild withholds the checkpoint until it finishes. Incomplete reads are labelled. Replay reconstructs retained observations, with gaps when the host lacks evidence, a record exceeds a read limit or ownership is unknown. It does not rerun tools or reconstruct every intervening state. The project page is read-only. Open the workspace panel in a conversation to follow a request. The panel refreshes after activity and checks the stored revision every five seconds while visible.
 
+### Provider lifecycle and compaction
+
+The hosted plugin installs no provider hooks. T3 records runs, messages, file changes, tool activity and pending requests. The TraceDecay worker uses the host's project change feed to refresh its view. A change can cover several events, so consumers must reread the current records.
+
+When a provider reports compaction, the Agents panel shows the last status and time T3 recorded for this thread. The worker queries `FeatureEvidence` for `kind: 'turn-item'` with `turnItemFilter: 'compactions'` at the same revision as the thread. It uses the status and timestamp without loading the provider's summary. A provider can report completion without a start, or no compaction at all. A truncated page, conflicting latest statuses or missing metadata leave the indicator blank. Compaction alone never triggers a model call, session replacement or memory write.
+
 ## Inspect a worktree and save a decision
 
 Build the native release on the target machine. The development packager accepts macOS and Linux on arm64 or x64. Only macOS arm64 has been exercised.
@@ -91,7 +97,7 @@ For an offline distribution, run `node plugin/t3/package.mjs "$T3_ROOT" "$OUTPUT
 
 For a development host, regenerate the selection after building. Use `plugin/t3/dist/resources` as the resource root for this release when staging the host. The selection includes the exact compressed addon and helper digests. The host checks the target, sizes and digests and stages both files. On the first authorized inspection, a scoped Node child expands the addon with a 192 MiB limit, loads it and unlinks the expanded file. The child retains one worktree generation. A switch of worktrees, interruption, protocol error, two minutes without output or worker shutdown releases it. The host process never loads the native library. A build without `--engine` can still read saved decisions.
 
-In a T3 conversation, open **Code impact and decisions** in the Agents panel. Supply a repository-relative source path and an optional symbol. Select a candidate to open its current file and line in the conversation workspace. Release v4 declares fifteen operations and exposes seven as read tools. Worker version 10 needs the matching addon. Warm symbol and caller queries select bounded native rows from the retained generation.
+In a T3 conversation, open **Code impact and decisions** in the Agents panel. Supply a repository-relative source path and an optional symbol. Select a candidate to open its current file and line in the conversation workspace. Release v5 declares sixteen operations and exposes seven as read tools. Worker version 11 needs the matching addon. Warm symbol and caller queries select bounded native rows from the retained generation.
 
 | Tool | Scope and limits |
 | --- | --- |
@@ -121,19 +127,48 @@ The host stores each new decision in the project `decisions` collection, separat
 
 Inspect a file and select **Review decisions**. You can mark a verified decision **Helpful**, **Unhelpful** or **Irrelevant**, or clear the vote. One current verdict is shared by the project. A changed citation or a competing update requires a fresh read. Review covers the four most recent decisions for the path. Saving or clearing feedback always leaves the original note intact.
 
-**Assisted review (optional)** appears for a verified decision you marked unhelpful. Opening it only reads the current review. Check the note, enter a configured T3 text generator instance ID and model, and choose **Request review**. The provider may charge for the request. T3 sends the note and the fact that you marked it unhelpful. It does not attach the file, path, chat history, tools or workspace. Check the note itself for private information before submitting it.
+**Assisted review (optional)** appears for a verified decision you marked unhelpful. Opening it reads the current review and lists eligible models when you can request one. Check the note, choose a provider and model, then select **Request review**. The provider may charge for the request. The prompt contains the note and instructions for reviewing an unhelpful decision. T3 supplies no file, path, chat history or T3 tools. A provider can still load its own settings or built-in tools. Check the note itself for private information before submitting it.
 
 T3 schedules one attempt and checks the original checkout, citation and feedback before dispatch, publication and display. The task can suggest keeping, revising or retiring the note. It cannot edit the decision or change your vote. Use **Refresh assisted review** to see the result or **Stop review** to cancel pending work. Stopping cannot recall a request already sent. An ambiguous receipt can be retried with the same command ID in the mounted panel. A new request after the first expires may cost another call.
 
 ### Who runs the model
 
-The hosted plugin uses T3's task worker and `FeatureGeneration` for assisted review and opted-in summaries. Choose a T3 text generator with isolated generation support. A coding provider instance alone is insufficient. TraceDecay never starts its own app-server, provider process or extra scheduler inside T3. Scout selects context for an existing T3 turn. Recall, Scout, feedback and history reads make no additional model calls. Standalone provider adapters remain separate. Automatic fact changes and general model-driven automation are outside this release.
+**Connected T3 provider** is the default for new requests. Choose the provider instance and model in the panel. T3 uses that instance's existing sign-in and settings. TraceDecay needs no separate API key or server. A subscription can cover a request when the provider supports it. Quotas, configured API credentials and provider billing still apply. An instance configured to use an API key can bill that key.
+
+T3 supports single requests through Codex, Claude Code, Cursor, Muse, Pi and OpenCode where the installed driver exposes generation. The list reflects project settings, availability and known usage limits. Both forms omit model IDs longer than 256 characters, the command input limit. T3 checks the selection again at dispatch. If it disappears, refresh the provider list or reopen the form. T3 never substitutes a configured HTTP generator. To use a separate endpoint, choose **Configured HTTP text generator** and enter its T3 instance ID and model. Earlier HTTP summary opt-ins keep their original route. Disable summaries and opt in again to change it.
+
+T3 runs the model in a temporary directory without supplying T3 tools, conversation history or workspace files. The provider's own instructions, built-in tools, sandbox and output limits vary. For example, Claude can load user settings. Codex and Muse cannot guarantee every native tool is disabled. Review the note or messages before sending them.
+
+Hosted Scout and recall select context for a T3 turn. Reading history and giving feedback also make no extra model calls. The hosted plugin never starts its own provider process or scheduler. Standalone adapters remain separate. Automated fact curation and skill proposals are outside this release.
+
+### Use a connected provider in a federated plugin
+
+A local thread read in a plugin that declares generation tasks can list choices via `FeatureInvocation.generationModels`. TraceDecay exposes this as the read-only `generation-models` operation. Listing choices does not generate text. In a task with `resourceClass: "generation"`, use the selected instance and model with the host service.
+
+```ts
+import { FeatureGeneration, FeatureGenerationError } from '@t3tools/plugin-api/feature-generation';
+import * as Effect from 'effect/Effect';
+import * as Schema from 'effect/Schema';
+import type { ModelSelection } from '@t3tools/contracts';
+
+const generateText = (modelSelection: ModelSelection, prompt: string) =>
+  Effect.gen(function* () {
+    const { provider } = yield* FeatureGeneration;
+    if (!provider) return yield* new FeatureGenerationError({ code: 'unsupported', retryable: false });
+    const { text } = yield* provider.generate({
+      modelSelection, prompt, output: Schema.Struct({ text: Schema.String }),
+    });
+    return text;
+  });
+```
+
+Use `yield* provider.models` inside a task to check eligibility before reserving work. Supply the exact `instanceId` and `model`. The current port rejects nonempty model options and enforces a deadline of at most 30 seconds. It does not promise a provider token budget. For a full agent session with tools, use the existing `related-work.create` domain intent with a `modelSelection` and a task. T3 owns the thread, permissions and cancellation. TraceDecay never starts related work as a fallback.
 
 ## Opt in to thread summaries
 
-Open **Thread summary** in the Agents panel. Enter a T3 text generator instance ID and model name, then choose **Enable summaries**. This is off by default for each thread. T3 may send eligible user and assistant messages to that provider and incur charges. Choose **Disable summaries** to stop future generation and hide the publication. Disabling does not erase prior records or recall an in-flight request.
+Open **Thread summary** in the Agents panel. Choose a provider and model, then select **Enable summaries**. This is off by default for each thread. T3 may send eligible user and assistant messages to that provider and incur charges. Choose **Disable summaries** to stop future generation and hide the publication. Disabling does not erase prior records or recall an in-flight request.
 
-The plugin considers completed runs requested at or after opt-in. It accepts 2–12 ordinary messages with matching canonical items and at most 24,000 prompt bytes including instructions and schema. Runs with attachments, delegated messages, incomplete evidence or unsupported generator isolation are skipped. Generation has no tools, workspace, conversation history or user instructions. A durable reservation prevents a second generation request for the same run after a crash, so an interrupted run can have no summary.
+The plugin considers completed runs requested at or after opt-in. It accepts 2–12 ordinary messages with matching canonical items and at most 24,000 prompt bytes including instructions and schema. Runs with attachments, delegated messages or incomplete evidence are skipped. The configured HTTP route requires isolated generation with user instructions disabled. A durable reservation prevents a second generation request for the same run after a crash, so an interrupted run can have no summary.
 
 Choose **Refresh summary** after a run completes. Each published statement cites a source. Select a citation to read up to 4,000 characters. T3 and the plugin recheck the scope and source records before publication and on reads. A changed source hides the summary. The panel shows the last verified publication. It reports known generator and output failures separately. An interrupted request or a conflicting write may leave only a reservation, even if the provider charged for generation.
 

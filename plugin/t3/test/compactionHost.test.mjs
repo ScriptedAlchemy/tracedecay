@@ -1,0 +1,91 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import * as DateTime from 'effect/DateTime';
+import * as Effect from 'effect/Effect';
+import { squadForProject, threadKey } from '../src/projection.ts';
+import { fixtureHost } from './fixtureHost.mjs';
+
+const marker = 'private-native-compaction-summary-fixture-only';
+const runningAt = '2026-12-12T09:00:01.000Z';
+const completedAt = '2026-12-12T09:00:05.000Z';
+const itemId = 'compaction-lifecycle-item';
+
+function compactionEvent(threadId, status, time) {
+  const updatedAt = DateTime.makeUnsafe(time);
+  return {
+    id: 'compaction-event-' + status, type: 'turn-item.updated', threadId, occurredAt: updatedAt,
+    payload: {
+      id: itemId, threadId, runId: 'compaction-lifecycle-run', nodeId: null, providerThreadId: null,
+      providerTurnId: null, nativeItemRef: null, parentItemId: null, ordinal: 0, status, title: null,
+      startedAt: DateTime.makeUnsafe(runningAt), completedAt: status === 'completed' ? updatedAt : null,
+      updatedAt, type: 'compaction', driver: null, summary: marker,
+      ...(status === 'completed' ? { afterTokenCount: 4242 } : {}),
+    },
+  };
+}
+
+test('the emitted roster tracks a compaction through completion without copying its native summary',
+  { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
+    const projectId = 'compaction-lifecycle';
+    const threadId = 'compaction-thread';
+    const host = await fixtureHost(t, projectId);
+    const scope = { environmentId: host.environmentId, projectId, threadId };
+
+    const observe = Effect.fn('observeCompaction')(function* (status, updatedAt) {
+      const deadline = performance.now() + 20_000;
+      while (true) {
+        const roster = yield* host.readRoster();
+        const { outcome } = roster;
+        const thread = outcome.threads?.find(row => row.threadId === threadId);
+        if (outcome.status === 'complete' && thread?.compaction?.status === status) {
+          assert.deepEqual(thread.compaction, { status, updatedAt });
+          assert.doesNotMatch(JSON.stringify(roster), new RegExp(marker));
+          assert.equal(outcome.truncated, false);
+          const squad = squadForProject(projectId, outcome.threads, outcome.truncated);
+          assert.equal(squad.coverage.actors, 'complete');
+          assert.equal(squad.coverage.requests, 'complete');
+          assert.equal(squad.actors.find(actor => actor.id === threadKey(threadId))?.name, 'Fixture');
+          return outcome.revision;
+        }
+        if (performance.now() > deadline) {
+          assert.fail('Expected ' + status + ', observed ' + JSON.stringify(thread?.compaction));
+        }
+        yield* Effect.sleep('50 millis');
+      }
+    });
+
+    await host.run(Effect.gen(function* () {
+      const [active] = (yield* host.Runtime.FeatureRuntime).catalog;
+      assert.ok(active?.available);
+      assert.equal(active.pluginId, 'tracedecay/workspace');
+      assert.equal(active.releaseId, 'tracedecay-v5');
+      yield* host.createProject;
+      const sink = yield* host.Sink.EventSinkV2;
+      yield* sink.write({ events: [host.threadCreated(scope), compactionEvent(threadId, 'running', runningAt)] });
+      const first = yield* observe('running', runningAt);
+      // Update the same item and wait for the worker to publish a new roster revision.
+      yield* sink.write({ events: [compactionEvent(threadId, 'completed', completedAt)] });
+      const second = yield* observe('completed', completedAt);
+      assert.ok(first > 0 && second > first);
+      t.diagnostic('Compaction running at revision ' + first + ', completed at revision ' + second);
+
+      const evidenceHost = yield* host.Evidence.FeatureEvidenceHost;
+      const evidence = evidenceHost.bind({ scope, version: '3', isCurrent: Effect.succeed(true) });
+      const { revision } = yield* evidence.readWorkspace;
+      const page = yield* evidence.query({ kind: 'turn-item', turnItemFilter: 'compactions', revision, limit: 100 });
+      assert.equal(page.completeness, 'complete');
+      assert.equal(page.nextCursor, null);
+      assert.deepEqual(page.items.map(row => [row.id, row.turnItemStatus, row.turnItemUpdatedAt]),
+        [[itemId, 'completed', completedAt]]);
+      assert.doesNotMatch(JSON.stringify(page), new RegExp(marker));
+
+      // The native summary exists in T3 even though neither plugin result contains it.
+      const projections = yield* host.Projection.ProjectionStoreV2;
+      const stored = yield* projections.getTurnItem({ threadId, itemId });
+      assert.equal(stored.type, 'compaction');
+      assert.equal(stored.status, 'completed');
+      assert.equal(DateTime.formatIso(stored.updatedAt), completedAt);
+      assert.equal(stored.afterTokenCount, 4242);
+      assert.equal(stored.summary, marker);
+    }));
+  });

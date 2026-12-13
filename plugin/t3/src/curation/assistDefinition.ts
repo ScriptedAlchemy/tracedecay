@@ -1,9 +1,9 @@
-import { ProviderInstanceId } from '@t3tools/contracts';
 import { defineFeatureOperation } from '@t3tools/plugin-api/feature';
 import {
   defineFeatureCommand, FeatureDomainIdentifier, type FeatureDomainDeclaration, type FeatureTaskDeclaration,
 } from '@t3tools/plugin-api/feature-domain';
 import * as Schema from 'effect/Schema';
+import { generatorFields, Model, providerFields } from '../generationModel.ts';
 import { Decision } from '../impact.ts';
 
 function exact<Fields extends Schema.Struct.Fields>(fields: Fields) {
@@ -20,25 +20,23 @@ const binding = {
   path, worktree, digest, decisionRevision: selected, feedbackRevision: selected,
 };
 export const ReviewBinding = exact(binding);
-const Model = exact({
-  instanceId: ProviderInstanceId.check(Schema.isMaxLength(256)),
-  model: Schema.String.check(Schema.isNonEmpty(), Schema.isTrimmed(), Schema.isMaxLength(256)),
-});
-const ReviewRequest = exact({ ...binding, modelSelection: Model });
+const ReviewRequest = exact({ ...binding, modelSelection: exact(Model.fields) });
 
 const recommendation = {
   recommendation: Schema.Literals(['keep', 'revise', 'retire']),
   explanation: Schema.String.check(Schema.isNonEmpty(), Schema.isTrimmed(), Schema.isMaxLength(360)),
 };
 export const ReviewRecommendation = exact(recommendation);
+export const ReviewProviderOutput = Schema.Struct(recommendation);
 export const ReviewJob = exact({ key: FeatureDomainIdentifier });
 const settled = Schema.Literals(['cancelled', 'stale', 'unavailable']);
+const pending = {
+  state: Schema.Literal('pending'), binding: ReviewBinding, key: FeatureDomainIdentifier, expiresAt: Schema.Int,
+};
 export const ReviewState = Schema.Union([
   Schema.Struct({ state: Schema.Literal('empty') }),
-  Schema.Struct({
-    state: Schema.Literal('pending'), binding: ReviewBinding, modelSelection: Model,
-    key: FeatureDomainIdentifier, expiresAt: Schema.Int,
-  }),
+  Schema.Struct({ ...pending, ...providerFields }),
+  Schema.Struct({ ...pending, ...generatorFields }),
   Schema.Struct({ state: settled, binding: ReviewBinding }),
   Schema.Struct({
     state: Schema.Literal('ready'), binding: ReviewBinding, checkoutBinding: digest, ...recommendation,

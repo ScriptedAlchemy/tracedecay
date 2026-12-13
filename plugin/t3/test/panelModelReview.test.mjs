@@ -48,6 +48,9 @@ test('emitted assisted review is explicit, recovers a lost receipt, and hides on
             feedback: [{ decisionRevision: 5, verdict: s.verdict }, { decisionRevision: 3, verdict: null }],
             review: s.verdict === 'unhelpful' ? [{ decisionRevision: 5, verdict: 'unhelpful' }] : [],
           } };
+          if (operation.localId === 'generation-models') return { ok: true, value: [
+            { instanceId: 'other', model: 'model-b' }, { instanceId: 'generator', model: 'model-a' },
+          ] };
           if (operation.localId === 'model-review') {
             s.modelReads.push({ scope, input });
             return { ok: true, value: s.modelState === 'ready'
@@ -94,8 +97,24 @@ test('emitted assisted review is explicit, recovers a lost receipt, and hides on
     await page.getByText(/provider may charge/).waitFor();
     await page.getByText(/Nothing changes automatically/).waitFor();
     assert.equal((await state()).commands.length, 0);
+    await page.getByLabel('Provider instance').selectOption('generator');
+    const models = page.getByLabel('Model', { exact: true });
+    await models.locator('option[value="model-a"]').waitFor({ state: 'attached' });
+    assert.equal(await models.locator('option').count(), 2);
+    await models.selectOption('model-a');
+    await page.getByLabel('Provider instance').selectOption('other');
+    assert.equal(await models.inputValue(), '');
+    await models.selectOption('model-b');
+    await page.getByLabel('Run with').selectOption('generator');
     await page.getByLabel('Generator instance ID').fill('generator');
     await page.getByLabel('Model name').fill('model-a');
+    await page.getByLabel('Run with').selectOption('provider');
+    assert.equal(await page.getByLabel('Provider instance').inputValue(), '');
+    assert.equal(await models.inputValue(), '');
+    await request.click();
+    assert.deepEqual((await state()).commands, [], 'switching routes requires a fresh choice');
+    await page.getByLabel('Provider instance').selectOption('generator');
+    await models.selectOption('model-a');
     await request.click();
     await page.getByText(/Status unknown. Retry the same action/).first().waitFor();
     assert.equal(await feedback.getByRole('button', { name: 'Clear feedback' }).isDisabled(), true);
@@ -106,7 +125,7 @@ test('emitted assisted review is explicit, recovers a lost receipt, and hides on
     assert.equal(requests.length, 2);
     assert.deepEqual(requests[1], requests[0]);
     assert.deepEqual(requests[0], { domain: 'decision-review', command: 'request-review', commandId: requests[0].commandId,
-      scope, input: { ...target, modelSelection: { instanceId: 'generator', model: 'model-a' } } });
+      scope, input: { ...target, modelSelection: { instanceId: 'generator', model: 'model-a', source: 'provider' } } });
     assert.equal(await page.getByLabel('Repository path').isDisabled(), false);
 
     await page.getByRole('button', { name: 'Stop review' }).click();

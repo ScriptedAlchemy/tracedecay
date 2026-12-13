@@ -1,10 +1,11 @@
-import { MessageId, NodeId, PluginOperationScope, ProviderInstanceId, RunId, TurnItemId } from '@t3tools/contracts';
+import { MessageId, NodeId, PluginOperationScope, RunId, TurnItemId } from '@t3tools/contracts';
 import { defineFeatureOperation } from '@t3tools/plugin-api/feature';
 import { defineFeatureCommand, type FeatureDomainDeclaration, type FeatureTaskDeclaration } from '@t3tools/plugin-api/feature-domain';
 import type { FeatureFinalizationDeclaration } from '@t3tools/plugin-api/feature-finalization';
 import type { FeatureProjectCollectionDeclaration } from '@t3tools/plugin-api/feature-project-storage';
 import type { FeatureToolDeclaration } from '@t3tools/plugin-api/feature-release';
 import * as Schema from 'effect/Schema';
+import { generatorFields, Model, providerFields } from '../generationModel.ts';
 
 export const summaryPolicyVersion = 1;
 export const maxSummarySources = 12;
@@ -12,13 +13,9 @@ export const maxHistoryPrevious = 23;
 export const maxHistoryMatches = 5;
 export const maxSourceExcerpt = 4_000;
 export const maxHistoryExcerpt = 8_000;
-const Digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
+const Digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
 const sourceIdLength = Schema.isMaxLength(512);
 const Position = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
-const Model = Schema.Struct({
-  instanceId: ProviderInstanceId,
-  model: Schema.String.check(Schema.isNonEmpty(), Schema.isTrimmed(), Schema.isMaxLength(256)),
-});
 const Config = Schema.Union([
   Schema.Struct({ enabled: Schema.Literal(false) }),
   Schema.Struct({ enabled: Schema.Literal(true), modelSelection: Model }),
@@ -27,7 +24,11 @@ const Publication = Schema.Struct({ runId: RunId, ordinal: Position, revision: D
 const generationIssue = Schema.optionalKey(Schema.Literals(['generator-unavailable', 'no-publication']));
 export const HostedSummaryState = Schema.Struct({
   generationIssue,
-  configuration: Config,
+  configuration: Schema.Union([
+    Schema.Struct({ enabled: Schema.Literal(false) }),
+    Schema.Struct({ enabled: Schema.Literal(true), ...providerFields }),
+    Schema.Struct({ enabled: Schema.Literal(true), ...generatorFields }),
+  ]),
   enabledSince: Schema.optionalKey(Schema.String),
   optInRevision: Schema.optionalKey(Position),
   publication: Schema.optionalKey(Publication),
@@ -49,10 +50,10 @@ export const SummaryCitation = Schema.Struct({
   end: Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(24_000)),
 });
 export const SummaryOutput = Schema.Struct({
-  statements: Schema.NonEmptyArray(Schema.Struct({
+  statements: Schema.Array(Schema.Struct({
     text: Schema.String.check(Schema.isNonEmpty(), Schema.isTrimmed(), Schema.isMaxLength(600)),
-    sourceKeys: Schema.NonEmptyArray(Digest).check(Schema.isMaxLength(maxSummarySources)),
-  })).check(Schema.isMaxLength(8)),
+    sourceKeys: Schema.Array(Digest).check(Schema.isMinLength(1), Schema.isMaxLength(maxSummarySources)),
+  })).check(Schema.isMinLength(1), Schema.isMaxLength(8)),
 });
 const lineage = {
   scope: PluginOperationScope,

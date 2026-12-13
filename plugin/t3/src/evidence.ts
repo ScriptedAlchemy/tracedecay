@@ -74,6 +74,34 @@ function receiptFor(
   return { messageId: row.id, senderThreadId, recipientThreadId: threadId, at: createdAt };
 }
 
+// Project changes coalesce. Rebuild from the current revision, never infer
+// a lifecycle transition from the absence of a provider notification.
+const latestCompaction = Effect.fn('TraceDecay.latestCompaction')(function* (
+  source: FeatureEvidence['Service'], revision: string,
+) {
+  const result = yield* source.query({
+    kind: 'turn-item', turnItemFilter: 'compactions', revision, limit: 100,
+  }).pipe(Effect.result);
+  if (Result.isFailure(result)) {
+    if (result.failure.reason === 'invalid-input' || result.failure.reason === 'undeclared') return;
+    return yield* result.failure;
+  }
+  const page = result.success;
+  if (page.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
+  // Pages are ordered by ID. A truncated page cannot establish the latest status.
+  if (page.nextCursor !== null || page.completeness !== 'complete') return;
+  let latest: ThreadSummary['compaction'];
+  let ambiguous = false;
+  for (const { turnItemStatus: status, turnItemUpdatedAt: updatedAt } of page.items) {
+    if (!status || !updatedAt || !Number.isFinite(Date.parse(updatedAt))) return;
+    if (!latest || Date.parse(latest.updatedAt) < Date.parse(updatedAt)) {
+      latest = { status, updatedAt };
+      ambiguous = false;
+    } else if (Date.parse(latest.updatedAt) === Date.parse(updatedAt) && latest.status !== status) ambiguous = true;
+  }
+  return ambiguous ? undefined : latest;
+});
+
 const readDeliveries = Effect.fn('TraceDecay.readDeliveries')(function* (
   source: FeatureEvidence['Service'], threadId: ThreadId, revision: string, gaps: Set<string>,
 ) {
@@ -285,6 +313,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   if (!thread) gaps.add('Thread metadata is unavailable.');
   if (thread && (thread.id !== threadId || thread.projectId !== scope.projectId))
     return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
+  const compaction = yield* latestCompaction(source, revision);
   const pending = yield* read('runtime-request', OrchestrationV2RuntimeRequestJson, true);
   const nodes = yield* read('node', OrchestrationV2ExecutionNodeJson, true);
   const children = yield* read('subagent', OrchestrationV2SubagentJson, false);
@@ -485,5 +514,5 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     latest.scope.projectId !== scope.projectId)
     return yield* new FeatureEvidenceError({ reason: 'stale' });
   return { type: 'thread', threadId, revision, watermark, actors, operations, requests,
-    ...(deliveries.length && { deliveries }), gaps: [...gaps] } satisfies ThreadSummary;
+    ...(compaction && { compaction }), ...(deliveries.length && { deliveries }), gaps: [...gaps] } satisfies ThreadSummary;
 });

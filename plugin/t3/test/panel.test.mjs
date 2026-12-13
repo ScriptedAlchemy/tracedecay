@@ -128,6 +128,7 @@ test('emitted workspace panel retries an uncertain decision with its original co
           if (operation.localId === 'squad') return { ok: true, value: {
             revision: 1, state: 'ready', next: null, threads: [{
               type: 'thread', threadId: 'thread', revision: 'opaque', watermark: 1, gaps: [], operations: [],
+              compaction: { status: 'interrupted', updatedAt: '2026-12-12T00:02:00.000Z' },
               requests: [{ kind: 'command', reason: 'Check the proposal', owner: { ...scope, requestId: 'proposal' },
                 implicated: { actorId: JSON.stringify(['thread','thread']), precision: 'exact' }, response: { type: 'live' } }],
               actors: [{ id: JSON.stringify(['thread','thread']), name: 'Scout', provider: 'codex', status: 'running', parentId: null,
@@ -163,6 +164,8 @@ test('emitted workspace panel retries an uncertain decision with its original co
       });
     });
     await page.getByText('Scout', { exact: true }).first().waitFor();
+    const compaction = page.getByText(/Provider compaction interrupted/);
+    assert.equal(await compaction.locator('time').getAttribute('datetime'), '2026-12-12T00:02:00.000Z');
     const visit = page.getByLabel('Visit issue or pull request');
     const button = name => page.getByRole('button', { name, exact: true });
     await visit.waitFor();
@@ -286,14 +289,17 @@ test('emitted workspace panel retries an uncertain decision with its original co
       await openRequest.waitFor();
       await change(state);
       await page.getByText('Showing stale observations').waitFor();
+      assert.equal(await compaction.count(), 0);
       assert.equal(await openRequest.count(), 0);
       assert.ok(await page.getByText('Check the proposal').isVisible());
       await change('ready');
       await openRequest.waitFor();
+      await compaction.waitFor();
       assert.equal(await page.getByText('Showing stale observations').count(), 0);
     }
     await change('denied');
     await page.getByText(/Project evidence is unavailable/).waitFor();
+    assert.equal(await compaction.count(), 0);
     assert.equal(await page.getByText('Scout', { exact: true }).count(), 0);
     assert.equal(await page.getByText('Check the proposal').count(), 0);
     assert.equal(await openRequest.count(), 0);
@@ -473,6 +479,7 @@ test('the emitted summary panel requests consent, retries one change and hides w
       const scope = { environmentId: 'env', projectId: 'project', threadId: 'conversation' };
       const listeners = new Set();
       window.saves = [];
+      window.providerReads = 0;
       window.sources = [];
       window.invalidate = () => listeners.forEach(fn => fn());
       window.summary = { state: 'disabled' };
@@ -487,6 +494,9 @@ test('the emitted summary panel requests consent, retries one change and hides w
         async invoke(identity, operation, input, options) {
           switch (operation.localId) {
             case 'squad': return { ok: true, value: { revision: 1, state: 'ready', threads: [], next: null } };
+            case 'generation-models':
+              if (++window.providerReads === 1) throw new Error('offline');
+              return { ok: true, value: [{ instanceId: 'fixture', model: 'simulated' }] };
             case 'thread-summary': return { ok: true, value: window.summary };
             case 'thread-summary-source':
               window.sources.push({ scope: options.scope, input });
@@ -501,8 +511,14 @@ test('the emitted summary panel requests consent, retries one change and hides w
     await toggle.click();
     await page.getByText(/provider may charge/).waitFor();
     assert.deepEqual(await page.evaluate(() => window.saves), []);
-    await page.getByLabel('Generator instance ID').fill('fixture');
-    await page.getByLabel('Model name').fill('simulated');
+    await page.getByText(/Subscription limits or API charges/).waitFor();
+    await button('Refresh providers').waitFor();
+    assert.equal(await page.getByLabel('Run with').inputValue(), 'provider');
+    await button('Enable summaries').click();
+    assert.deepEqual(await page.evaluate(() => window.saves), [], 'offline discovery cannot enable a generator');
+    await button('Refresh providers').click();
+    await page.getByLabel('Provider instance').selectOption('fixture');
+    await page.getByLabel('Model', { exact: true }).selectOption('simulated');
     await button('Enable summaries').click();
     await button('Retry the same change').click();
     await page.getByText(/No summary yet/).waitFor();
@@ -512,7 +528,7 @@ test('the emitted summary panel requests consent, retries one change and hides w
     assert.equal(saves[0].domain, 'summary');
     assert.equal(saves[0].command, 'configure');
     assert.ok(saves[0].commandId);
-    assert.deepEqual(saves[0].input, { enabled: true, modelSelection: { instanceId: 'fixture', model: 'simulated' } });
+    assert.deepEqual(saves[0].input, { enabled: true, modelSelection: { instanceId: 'fixture', model: 'simulated', source: 'provider' } });
     await page.evaluate(() => {
       window.summary = { state: 'ready', summary: {
         revision: 'a'.repeat(64), modelSelection: window.saves[0].input.modelSelection,
@@ -539,6 +555,13 @@ test('the emitted summary panel requests consent, retries one change and hides w
     await button('Disable summaries').click();
     await button('Enable summaries').waitFor();
     assert.deepEqual(await page.evaluate(() => window.saves.at(-1).input), { enabled: false });
+    await page.getByLabel('Run with').selectOption('generator');
+    await page.getByLabel('Generator instance ID').fill('fixture');
+    await page.getByLabel('Model name').fill('simulated');
+    await button('Enable summaries').click();
+    await page.getByText(/Automatic summaries use HTTP generator/).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.saves.at(-1).input),
+      { enabled: true, modelSelection: { instanceId: 'fixture', model: 'simulated' } });
     await toggle.click();
     await button('Enable summaries').waitFor({ state: 'detached' });
     assert.deepEqual(errors, []);

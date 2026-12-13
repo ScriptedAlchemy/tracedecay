@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
+import * as Deferred from 'effect/Deferred';
 import * as Fiber from 'effect/Fiber';
 import * as Layer from 'effect/Layer';
 import { writeFile } from 'node:fs/promises';
@@ -11,7 +12,7 @@ import * as Effect from 'effect/Effect';
 import { identity } from '../src/schema.ts';
 import { remember } from '../src/impact.ts';
 import { fixtureHost, serverImports } from './fixtureHost.mjs';
-import { drainGeneration, generationWorker } from './generationFixture.mjs';
+import { drainGeneration, generationWorker, providerWorker } from './generationFixture.mjs';
 
 test('the emitted review sends one selected note through T3 and honors replay, withdrawal and cancellation',
   { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
@@ -81,6 +82,17 @@ test('the emitted review sends one selected note through T3 and honors replay, w
       assert.deepEqual(yield* read('model-review', binding), { state: 'ready', ...output });
       return binding;
     }));
+    const providerCalls = [];
+    const started = Deferred.makeUnsafe();
+    const interrupted = Deferred.makeUnsafe();
+    const providerDrain = await providerWorker(modelSelection, input => Effect.gen(function* () {
+      providerCalls.push(input);
+      if (providerCalls.length === 2) {
+        yield* Deferred.succeed(started, undefined);
+        return yield* Effect.never.pipe(Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined)));
+      }
+      return output;
+    }));
     const http = await reviewEndpoint(t, output);
     await host.run(Effect.gen(function* () {
       const { read, write } = yield* client;
@@ -125,6 +137,39 @@ test('the emitted review sends one selected note through T3 and honors replay, w
       assert.equal((yield* requestReview('in-flight', 'local-openai')).replayed, true);
       assert.equal(yield* http.drain, 0);
       assert.equal(http.requests.length, 3);
+      const askProvider = (id, model = modelSelection.model) => write(id, 'decision-review', 'request-review', {
+        ...binding, modelSelection: { ...modelSelection, model, source: 'provider' },
+      });
+      yield* askProvider('old-host');
+      assert.equal(yield* drain, 1);
+      assert.deepEqual(yield* read('model-review', binding), { state: 'unavailable' });
+      assert.equal(calls.length, 1, 'a host missing the provider capability cannot charge the same-ID generator');
+      yield* askProvider('wrong-model', 'missing');
+      assert.equal(yield* providerDrain, 1);
+      assert.deepEqual(yield* read('model-review', binding), { state: 'unavailable' });
+      assert.equal(providerCalls.length, 0);
+      yield* askProvider('provider');
+      assert.equal(yield* providerDrain, 1);
+      assert.deepEqual(yield* read('model-review', binding), { state: 'ready', ...output });
+      assert.equal((yield* askProvider('provider')).replayed, true);
+      assert.equal(yield* providerDrain, 0);
+      assert.equal(providerCalls.length, 1);
+      assert.deepEqual(providerCalls[0].modelSelection, modelSelection);
+      assert.match(providerCalls[0].cwd, /t3-feature-/);
+      assert.doesNotMatch(providerCalls[0].prompt, /privateValue|cited\.ts/);
+      assert.deepEqual(JSON.parse(providerCalls[0].prompt.split('\n')[1]), { decision: note });
+
+      yield* askProvider('stop-provider');
+      const stopping = yield* Effect.forkChild(providerDrain);
+      yield* Deferred.await(started).pipe(Effect.timeout('8 seconds'));
+      yield* write('stop-provider-cancel', 'decision-review', 'cancel-review', binding);
+      yield* Fiber.join(stopping).pipe(Effect.timeout('8 seconds'));
+      yield* Deferred.await(interrupted).pipe(Effect.timeout('4 seconds'));
+      assert.deepEqual(yield* read('model-review', binding), { state: 'cancelled' });
+      assert.equal((yield* askProvider('stop-provider')).replayed, true);
+      assert.equal(yield* providerDrain, 0);
+      assert.equal(providerCalls.length, 2, 'cancelling an in-flight review cannot dispatch a second call');
+
       yield* send('third');
       yield* write('protect', 'decision-curation', 'decision-feedback', { ...binding, verdict: 'helpful' });
       assert.equal(yield* drain, 1);

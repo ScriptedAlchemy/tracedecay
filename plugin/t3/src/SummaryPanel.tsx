@@ -1,3 +1,4 @@
+import { GenerationChoice, selectedModel } from './GenerationChoice.tsx';
 import { useFeatureClient } from '@t3tools/plugin-api/feature-client';
 import type { WorkspacePanelProps } from '@t3tools/plugin-api/ui';
 import * as Schema from 'effect/Schema';
@@ -111,10 +112,10 @@ function SummaryDetails({ scope: { environmentId, projectId, threadId }, activit
         report.state === 'stale' ? 'The sources changed. The previous summary is hidden.' : ''}
       {report && 'generationIssue' in report && report.generationIssue && <p>
         {report.generationIssue === 'generator-unavailable'
-          ? 'T3 could not use the selected generator. Check its configuration and isolation settings.'
+          ? 'T3 could not use the selected model. Check the provider or generator settings.'
           : 'The latest attempt produced no usable summary. The provider may have charged for it. This attempt will not repeat.'}
       </p>}
-      {model && <p>Automatic summaries are on with {model.instanceId} / {model.model}.</p>}
+      {model && <p>Automatic summaries use {model.source === 'provider' ? 'T3 provider' : 'HTTP generator'} {model.instanceId} / {model.model}.</p>}
       {notice && <p>{notice}</p>}
     </div>
     {report?.state === 'ready' && !busy && !pending && <ol key={report.summary.revision}>
@@ -130,18 +131,14 @@ function SummaryDetails({ scope: { environmentId, projectId, threadId }, activit
     </ol>}
     {canChange && !pending && report?.state === 'disabled' && <form onSubmit={event => {
       event.preventDefault();
-      const values = new FormData(event.currentTarget);
-      const input = { enabled: true, modelSelection: {
-        instanceId: String(values.get('instance')).trim(), model: String(values.get('model')).trim(),
-      } };
-      if (!valid(input)) return setNotice('Enter a valid T3 generator instance ID and model name.');
+      const input = { enabled: true, modelSelection: selectedModel(event.currentTarget) };
+      if (!valid(input)) return setNotice('Choose a provider and model or enter a configured generator.');
       void configure({ id: crypto.randomUUID(), input });
     }}>
-      <p>After each eligible run, T3 will send messages from this thread to the selected text generator.
+      <p>After each eligible run, T3 will send messages from this thread to the model you select.
         Your provider may charge for this.</p>
       <fieldset disabled={busy}>
-        <label>Generator instance ID<input name="instance" required maxLength={64} /></label>
-        <label>Model name<input name="model" required maxLength={256} /></label>
+        <GenerationChoice scope={scope} />
         <button type="submit">Enable summaries</button>
       </fieldset>
     </form>}

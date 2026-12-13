@@ -116,6 +116,8 @@ function sourceFor(threadId, records = {}, archived = false, oversizedThread = f
           : thread ? [{ id: threadId, characters: [...JSON.stringify(thread)].length }] : [];
         return Effect.succeed({ items, revision, watermark: 1, nextCursor: null, completeness: 'complete' });
       }
+      if (turnItemFilter === 'compactions' && options.compactionError)
+        return Effect.fail(new FeatureEvidenceError({ reason: options.compactionError }));
       if (turnItemFilter === 'file-changes' && options.fileFilter === 'reject')
         return Effect.fail(new FeatureEvidenceError({ reason: 'invalid-input' }));
       if (turnItemFilter === 'finished-tools' && ['invalid-input', 'undeclared'].includes(options.finishedFilter))
@@ -128,6 +130,7 @@ function sourceFor(threadId, records = {}, archived = false, oversizedThread = f
       const items = recordsOf(kind).filter((item) =>
         (!activeOnly || ['pending', 'waiting', 'running', 'queued', 'preparing', 'starting', 'active'].includes(item.status) ||
           (kind === 'provider-thread' && item.pendingBackgroundTasks?.length)) &&
+        (turnItemFilter !== 'compactions' || item.type === 'compaction') &&
         (turnItemFilter !== 'active-tools' || ['pending','waiting','running'].includes(item.status)) &&
         (turnItemFilter !== 'finished-tools' || options.finishedFilter === 'ignore' || (
           ['command_execution', 'file_search', 'web_search', 'dynamic_tool'].includes(item.type) &&
@@ -142,6 +145,7 @@ function sourceFor(threadId, records = {}, archived = false, oversizedThread = f
         watermark: 1, completeness: more ? 'more' : 'complete',
         items: items.slice(offset, offset + limit).map(row => ({
           id: row.id, runId: row.runId ?? null, characters: [...json(kind, row)].length,
+          ...(turnItemFilter === 'compactions' && { turnItemStatus: row.status, turnItemUpdatedAt: row.updatedAt }),
           ...(kind === 'message' && options.messageMetadata !== 'ignore' && row.message && { message: row.message }),
         })),
         nextCursor: more ? String(offset + limit) : null,
@@ -1227,4 +1231,29 @@ test('distinguishes a quiet thread from explicit settlement, missing evidence an
   const settled = await observed({thread:[appThread('lead',{settledOverride:'settled',settledAt:timestamp})]});
   assert.equal(settled.settled, true);
   assert.equal(settled.quiet, undefined);
+});
+
+
+test('projects only T3 compaction metadata, including terminal failure and interruption', async () => {
+  const item = (status, updatedAt = timestamp, id = 'first') => ({
+    id, type: 'compaction', status, updatedAt, summary: 'private native summary',
+  });
+  const read = async (items, options = {}) => {
+    const reads = [];
+    const result = await Effect.runPromise(readThread(sourceFor('lead', {
+      thread: [appThread('lead')], 'turn-item': items,
+    }, false, false, { ...options, reads }), 'lead'));
+    assert.ok(!reads.some(row => row.kind === 'turn-item'));
+    assert.doesNotMatch(JSON.stringify(result), /private native summary/);
+    return result.compaction;
+  };
+  for (const status of ['running', 'completed', 'cancelled', 'failed', 'interrupted']) {
+    assert.deepEqual(await read([item(status), item('pending', '2026-12-10T00:00:00.000Z', 'last')]),
+      { status, updatedAt: timestamp });
+  }
+  assert.equal(await read([]), undefined);
+  assert.equal(await read([item('completed'), item('running', timestamp, 'another')]), undefined);
+  assert.equal(await read([item('completed')], { compactionError: 'invalid-input' }), undefined);
+  assert.equal(await read(Array.from({ length: 101 }, (_, i) => item('running', timestamp, String(i)))), undefined);
+  await assert.rejects(read([], { compactionError: 'stale' }), error => error._tag === 'FeatureEvidenceError' && error.reason === 'stale');
 });

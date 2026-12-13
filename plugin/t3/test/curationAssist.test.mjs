@@ -15,6 +15,7 @@ import { decisionReview, modelReviewReader } from '../src/curation/assist.ts';
 import {
   cancelReview, decisionReviewDomain, readModelReview, requestReview,
 } from '../src/curation/assistDefinition.ts';
+import { configureHostedSummary } from '../src/lcm/hostedDefinition.ts';
 import { decisionKey } from '../src/impactHost.ts';
 
 const scope = { environmentId: 'fixture', projectId: 'project', threadId: 'thread' };
@@ -106,7 +107,7 @@ function fixture() {
   return {
     live, calls, validate,
     request: (options) => Effect.gen(function* () {
-      yield* validate();
+      yield* validate(options?.command);
       const plan = yield* Effect.fromResult(request.decideValidated(inputFor(decodeRequest(input), options)));
       return commit(plan);
     }),
@@ -148,6 +149,35 @@ test('only one exact selection enters the request, read or job', () => {
   assert.throws(() => decodeRead({ ...binding, projectId: 'other' }));
   assert.throws(() => decodePayload({ key: 'job-1', note: 'caller content' }));
 });
+
+test('both commands accept a 256-character provider model and reject a longer one', () => {
+  const decodeSummary = Schema.decodeUnknownSync(configureHostedSummary.input);
+  for (const length of [256, 257]) {
+    const selected = { ...modelSelection, model: 'm'.repeat(length), source: 'provider' };
+    const review = () => decodeRequest({ ...binding, modelSelection: selected });
+    const summary = () => decodeSummary({ enabled: true, modelSelection: selected });
+    if (length === 256) {
+      assert.deepEqual(review().modelSelection, selected);
+      assert.deepEqual(summary().modelSelection, selected);
+    } else {
+      assert.throws(review);
+      assert.throws(summary);
+    }
+  }
+});
+
+test('a queued provider review cannot become an HTTP request on downgrade', () =>
+  Effect.runPromise(Effect.gen(function* () {
+    const host = fixture();
+    const providerSelection = { ...modelSelection, source: 'provider' };
+    const command = { ...binding, modelSelection: providerSelection };
+    const accepted = yield* host.request({ command });
+    assert.deepEqual(accepted.state.providerSelection, providerSelection);
+    assert.equal(Object.hasOwn(accepted.state, 'modelSelection'), false);
+    assert.equal(yield* host.request({ command }).pipe(Effect.flip), 'pending');
+    assert.equal((yield* host.run(accepted.jobs[0])).state.state, 'unavailable');
+    assert.equal(host.calls.length, 0);
+  })));
 
 test('an explicit request generates once in isolation and returns only a recommendation', () =>
   Effect.runPromise(Effect.gen(function* () {

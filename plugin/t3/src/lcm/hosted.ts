@@ -21,6 +21,7 @@ import {
   maxSummarySources, readHostedSummary,
   SummaryOutput, summaryPolicyVersion,
 } from './hostedDefinition.ts';
+import { configuredModel, sameModel, storeModel } from '../generationModel.ts';
 import { checkoutKey, citationKey, digest, readRunSources, sameWorkspace, scopeKey, workspaceFor } from './hostedEvidence.ts';
 import { planSummaries } from './plan.ts';
 import { expansionBudget } from './read.ts';
@@ -41,13 +42,11 @@ const failedGeneration = (state: State, generationIssue: NonNullable<State['gene
   emptyPlan({ ...state, generationIssue });
 const storageReadError = () => new FeatureProjectStorageError({ reason: 'invalid-record' });
 const runKey = (scope: PluginOperationScope, runId: RunId) => 'run/' + digest([scopeKey(scope), runId]);
-const sameModel = (left: Published['modelSelection'], right: Published['modelSelection']) =>
-  left.instanceId === right.instanceId && left.model === right.model;
 const optInKey = ({ enabledSince, optInRevision }: State) => [enabledSince, optInRevision ?? null] as const;
 const intervalKey = (scope: PluginOperationScope, checkout: string, sources: readonly Citation[], optIn?: ReturnType<typeof optInKey>) =>
   digest([summaryPolicyVersion, scopeKey(scope), checkout, sources.map(source => source.key), ...(optIn ?? [])]);
 const publicationRevision = ({ interval, modelSelection, statements }: Omit<Published, 'revision'>) =>
-  digest([interval, modelSelection.instanceId, modelSelection.model, statements.map(({ text, sourceKeys }) => [text, sourceKeys])]);
+  digest([interval, ...(modelSelection.source ? [modelSelection.source] : []), modelSelection.instanceId, modelSelection.model, statements.map(({ text, sourceKeys }) => [text, sourceKeys])]);
 const validCitations = (output: typeof SummaryOutput.Type, sources: readonly Citation[]) => {
   const keys = new Set(sources.map(({ key }) => key));
   return output.statements.every(({ sourceKeys }) => new Set(sourceKeys).size === sourceKeys.length &&
@@ -107,22 +106,36 @@ const summarizeCompletedRun = defineFeatureTask({
     const { run, sources } = current;
     const promptSources = sources.map(({ citation, text }) => JSON.stringify({ key: citation.key, role: citation.role, text }));
     const generation = yield* FeatureGeneration;
-    const { modelSelection } = configuration;
+    const modelSelection = configuredModel(configuration);
+    const { source, ...selection } = modelSelection;
     const generatorUnavailable = failedGeneration(state, 'generator-unavailable');
-    const capability = yield* generation.capabilities(modelSelection).pipe(Effect.result);
-    if (Result.isFailure(capability)) return generatorUnavailable;
-    const capabilities = capability.success;
     const policy = { tools: 'none', history: 'isolated', workspace: 'none', userInstructions: 'none' } as const;
-    if (!capabilities.tools.includes(policy.tools) || !capabilities.history.includes(policy.history) ||
-        !capabilities.workspace.includes(policy.workspace) || !capabilities.userInstructions.includes(policy.userInstructions)) {
-      return generatorUnavailable;
+    let promptLimit = maxPromptBytes;
+    let timeoutMs = generationTimeoutMs;
+    let outputLimit = maxOutputTokens;
+    if (source === 'provider') {
+      if (!generation.provider) return generatorUnavailable;
+      const models = yield* generation.provider.models.pipe(Effect.result);
+      if (Result.isFailure(models) || !models.success.some(candidate =>
+        candidate.instanceId === selection.instanceId && candidate.model === selection.model)) return generatorUnavailable;
+    } else {
+      const capability = yield* generation.capabilities(selection).pipe(Effect.result);
+      if (Result.isFailure(capability)) return generatorUnavailable;
+      const capabilities = capability.success;
+      if (!capabilities.tools.includes(policy.tools) || !capabilities.history.includes(policy.history) ||
+          !capabilities.workspace.includes(policy.workspace) || !capabilities.userInstructions.includes(policy.userInstructions)) {
+        return generatorUnavailable;
+      }
+      promptLimit = Math.min(capabilities.maxPromptBytes, maxPromptBytes);
+      timeoutMs = Math.min(capabilities.maxTimeoutMs, generationTimeoutMs);
+      outputLimit = Math.min(capabilities.maxOutputTokens, maxOutputTokens);
     }
     const plan = planSummaries({
       ranges: promptSources.map((row, index) => ({
         bytes: Buffer.byteLength(row) + 1, covered: false, endsReply: sources[index]?.citation.role === 'assistant', fragment: false,
       })),
       closed: true, maxSources: maxSummarySources, rootDepths: [], fanIn: 4,
-      maxBytes: Math.min(capabilities.maxPromptBytes, maxPromptBytes) - schemaBytes - Buffer.byteLength(promptPrefix) - 2,
+      maxBytes: promptLimit - schemaBytes - Buffer.byteLength(promptPrefix) - 2,
     });
     const first = plan?.leaves[0];
     if (first?.start !== 0 || first.end !== sources.length) return unchanged;
@@ -146,12 +159,13 @@ const summarizeCompletedRun = defineFeatureTask({
     });
     if (reserved.replayed || !sameWorkspace(workspace, yield* workspaceFor(scope))) return unchanged;
 
-    const outcome = yield* generation.generate({
-      modelSelection, policy, purpose: 'tracedecay.thread-summary',
+    const request = {
+      modelSelection: selection, purpose: 'tracedecay.thread-summary', timeoutMs,
       prompt: promptPrefix + '[' + promptSources.join(',') + ']', output: SummaryOutput,
-      maxOutputTokens: Math.min(capabilities.maxOutputTokens, maxOutputTokens),
-      timeoutMs: Math.min(capabilities.maxTimeoutMs, generationTimeoutMs),
-    }).pipe(Effect.result);
+    };
+    const outcome = yield* (source === 'provider'
+      ? generation.provider!.generate(request)
+      : generation.generate({ ...request, policy, maxOutputTokens: outputLimit })).pipe(Effect.result);
     // A failed response cannot prove the provider did no work. Retain the reservation.
     if (Result.isFailure(outcome) || !outputIs(outcome.success) || !validCitations(outcome.success, citations))
       return failedGeneration(state, 'no-publication');
@@ -205,13 +219,14 @@ export const hostedSummary = {
   commands: [implementFeatureDomainCommand(configureHostedSummary, ({ command, snapshot, logicalTime }) => {
     const state = stateIs(snapshot.state) ? snapshot.state : initialHostedSummaryState;
     const previous = state.configuration;
-    if (command.enabled && previous.enabled && sameModel(command.modelSelection, previous.modelSelection)) {
+    if (command.enabled && previous.enabled && sameModel(command.modelSelection, configuredModel(previous))) {
       // A successful no-op would advance the domain revision under an in-flight task.
       return Result.fail('already-enabled' as const);
     }
     return Result.succeed({
       ...emptyPlan(command.enabled ? {
-        configuration: command, enabledSince: logicalTime, optInRevision: snapshot.revision,
+        configuration: { enabled: true, ...storeModel(command.modelSelection) },
+        enabledSince: logicalTime, optInRevision: snapshot.revision,
       } : { configuration: command }, command),
       intents: [{ type: 'work.cancel' }],
     });
@@ -235,7 +250,7 @@ export const openHostedSummaryRead = Effect.fn('TraceDecay.openHostedSummaryRead
   const enabledAt = enabledSince === undefined ? NaN : Date.parse(enabledSince);
   if (!Number.isFinite(enabledAt)) return unavailable;
   return {
-    state: 'enabled', scope, workspace, enabledAt, domain: snapshot.state, modelSelection: configuration.modelSelection,
+    state: 'enabled', scope, workspace, enabledAt, domain: snapshot.state, modelSelection: configuredModel(configuration),
     revision: snapshot.revision,
   } as const;
 });

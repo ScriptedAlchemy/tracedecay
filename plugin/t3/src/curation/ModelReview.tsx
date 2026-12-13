@@ -1,3 +1,4 @@
+import { GenerationChoice, selectedModel } from '../GenerationChoice.tsx';
 import { useFeatureClient } from '@t3tools/plugin-api/feature-client';
 import type { WorkspacePanelProps } from '@t3tools/plugin-api/ui';
 import * as Schema from 'effect/Schema';
@@ -134,21 +135,17 @@ export function ModelReview({ scope, target, note, disabled, onLock }: {
       {(result?.state === 'empty' || result?.state === 'cancelled') && canRequest && !pending &&
         <form onSubmit={event => {
           event.preventDefault();
-          const values = new FormData(event.currentTarget);
-          const input = { ...target, modelSelection: {
-            instanceId: String(values.get('instance')).trim(), model: String(values.get('model')).trim(),
-          } };
-          if (!valid(input)) return setNotice('Enter a valid T3 generator instance ID and model name.');
+          const input = { ...target, modelSelection: selectedModel(event.currentTarget) };
+          if (!valid(input)) return setNotice('Choose a provider and model or enter a configured generator.');
           void write({ id: crypto.randomUUID(), kind: 'request', input });
         }}>
           <p>When you request a review, T3 sends the note below and your Unhelpful rating to the
-            text generator you select. T3 leaves out the file path, contents, and chat history.
+            model you select. T3 leaves out the file path, contents, and chat history.
             The selected provider may charge for this. Nothing changes automatically.</p>
           <blockquote style={{ whiteSpace: 'pre-wrap' }}>{note}</blockquote>
           <code>{target.path}</code>
           <fieldset disabled={idle}>
-            <label>Generator instance ID<input name="instance" required maxLength={64} /></label>
-            <label>Model name<input name="model" required maxLength={256} /></label>
+            <GenerationChoice scope={scope} />
             <button type="submit">Request review</button>
           </fieldset>
         </form>}

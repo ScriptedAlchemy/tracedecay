@@ -12,7 +12,7 @@ import { comparePeerActivity, comparePeerActivityTool, readActivity, threadActiv
 import { readCode } from './codeQuery.ts';
 import { readDecisions } from './decisionSearch.ts';
 import { boatChecks, decisionDomain, decisions, readImpact } from './impact.ts';
-import { identity, openIssues, readSquad, projectSurvey, threadSurvey } from './schema.ts';
+import { generationModels, identity, openIssues, readSquad, projectSurvey, threadSurvey } from './schema.ts';
 import { memoryPlanToken, summaryPlanToken, summaryReadToken } from './services.ts';
 
 export const recall = {
@@ -28,7 +28,7 @@ declare const __TRACEDECAY_RESOURCES__: readonly FeatureProjectWorkerResource[];
 function projectWorker(resources: readonly FeatureProjectWorkerResource[]) {
   return {
     ...(resources[0] && { resources: [resources[0], ...resources.slice(1)] as const }),
-    localId: 'project', version: 10, evidence: { version: '2' },
+    localId: 'project', version: 11, evidence: { version: '2' },
     restart: { attempts: 3, delayMs: 500 },
   } as const;
 }
@@ -67,7 +67,7 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
     operations: [
       projectSurvey, threadSurvey, openIssues, boatChecks, readSquad, readImpact, readCode, readDecisions,
       readActivity, comparePeerActivity, readHostedSummary, hostedSummarySourceDefinition,
-      hostedSummaryHistoryDefinition, readDecisionCuration, readModelReview,
+      hostedSummaryHistoryDefinition, readDecisionCuration, readModelReview, generationModels,
     ].map(({ localId, version, scope, access }) => ({ localId, version, scope, access })),
     contributions: [
       { kind: 'workspace.panel', localId: 'agents', title: 'TraceDecay Agents', order: 30 },

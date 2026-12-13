@@ -112,11 +112,11 @@ the companion.
 the canonical descriptor for the build's resources, before installation fills in the
 artifact entries. `package.mjs` recomputes that descriptor from `src/` and refuses to
 package when the two differ or the file is missing. A bundle that implements worker
-version 9 can therefore never ship under a version 10 descriptor. Rebuild and package
+version 10 can therefore never ship under a version 11 descriptor. Rebuild and package
 from the same sources.
 
-The paired release is `tracedecay-v4`. It keeps the plugin ID
-`tracedecay/workspace` used by `tracedecay-v3`. Before shipping a different
+The paired release is `tracedecay-v5`. It keeps the plugin ID
+`tracedecay/workspace` used by `tracedecay-v4`. Before shipping a different
 build, set a new `identity.releaseId` in `src/schema.ts` and rebuild every
 target under that ID. The native resource directory also derives from the
 release ID. Keep each published release and its pin immutable.
@@ -136,9 +136,18 @@ data and delivery receipts. T3 refuses access to a project collection if the
 selected release falls below the collection's persisted reader compatibility
 floor.
 
-The v4 plugin needs a T3 host with the `file.preview.actions` contribution surface,
-validated project record reads and a checkout-bound task worker query. Use the
-matching host stack for both upgrade and rollback. The worker stays at version 10.
+V5 uses project worker version 11. Use a T3 host with the file preview action,
+validated project reads, a checkout-bound task query, provider generation and
+compaction metadata. Keep the same compatible host for upgrade and rollback.
+
+**Before returning to v4**, stop pending provider reviews and disable provider
+summaries in each opted-in thread while v5 is active. V4 cannot interpret,
+cancel or disable those settings. If v4 drains queued provider tasks, they fail
+without calling an HTTP generator with the same ID. Returning to v5 restores
+the settings but does not retry the failed tasks. A review can still appear
+pending until it expires. Cancel it in v5 before requesting another review.
+An opt-in left enabled resumes on future eligible runs. An interrupted
+generation may still count against usage.
 
 **Summary rollback has limits.** V3 can treat a v4 summary as stale because it
 does not understand the opt-in revision. A new publication under v3 replaces

@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
+import * as Layer from 'effect/Layer';
 import * as Option from 'effect/Option';
 import {
   configureHostedSummary, hostedSummaryHistoryDefinition, hostedSummarySourceDefinition, readHostedSummary,
 } from '../src/lcm/hostedDefinition.ts';
-import { identity } from '../src/schema.ts';
-import { generationWorker } from './generationFixture.mjs';
+import { generationModels, identity } from '../src/schema.ts';
+import { drainGeneration, generationWorker, providerLayer } from './generationFixture.mjs';
 import { fixtureHost } from './fixtureHost.mjs';
 
 const modelSelection = { instanceId: 'fixture', model: 'simulated' };
@@ -48,8 +49,11 @@ function exchange(threadId, ordinal, startedAt) {
   return { started, terminal: [...messages, completed], duplicate: { ...completed, id: runId + '-repeated' }, edited };
 }
 
-for (const concurrent of [false, true]) {
-  const name = concurrent ? 'the next run starting during generation preserves an unchanged cited summary' :
+for (const mode of ['generator', 'concurrent', 'provider']) {
+  const concurrent = mode === 'concurrent';
+  const provider = mode === 'provider';
+  const selected = provider ? { ...modelSelection, source: 'provider' } : modelSelection;
+  const name = provider ? 'the emitted provider summary retains its route and citations across restart' : concurrent ? 'the next run starting during generation preserves an unchanged cited summary' :
     'the emitted remote summarizes opted-in completions once and rechecks citations after a host restart';
   test(name, { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
     const projectId = 'summaries';
@@ -57,12 +61,18 @@ for (const concurrent of [false, true]) {
     const scope = { environmentId: host.environmentId, projectId, threadId: 'conversation' };
     const calls = [];
     let duringGeneration = Effect.void;
-    const drain = await generationWorker(modelSelection.instanceId, request => Effect.gen(function* () {
+    const generate = request => Effect.gen(function* () {
         calls.push(request);
         yield* duringGeneration;
         const sources = JSON.parse(request.prompt.split('\n')[1]);
         return { statements: [{ text: 'Persist the decision.', sourceKeys: sources.map(row => row.key) }] };
-    }));
+    });
+    const longest = { ...modelSelection, model: 'm'.repeat(256) };
+    const providers = provider ? await providerLayer(modelSelection, generate, [
+      'm'.repeat(257), longest.model,
+    ]) : undefined;
+    const services = providers && host.Domain.layer.pipe(Layer.provideMerge(host.selected), Layer.provide(providers));
+    const drain = providers ? await drainGeneration(providers) : await generationWorker(modelSelection.instanceId, generate);
     let next = 0;
     const read = (op = readHostedSummary, input = {}) => Effect.gen(function* () {
       const runtime = yield* host.Runtime.FeatureRuntime;
@@ -81,6 +91,8 @@ for (const concurrent of [false, true]) {
       yield* host.createProject;
       const sink = yield* host.Sink.EventSinkV2;
       yield* sink.write({ events: [host.threadCreated(scope)] });
+      assert.deepEqual(yield* read(generationModels), provider ? [modelSelection, longest] : []);
+      assert.equal(calls.length, 0, 'discovering providers cannot start generation');
       const off = exchange(scope.threadId, 1, host.threadCreated(scope).occurredAt);
       yield* sink.write({ events: [off.started] });
       yield* sink.write({ events: off.terminal });
@@ -88,10 +100,10 @@ for (const concurrent of [false, true]) {
       assert.deepEqual(yield* read(), { state: 'disabled' });
       assert.equal(calls.length, 0);
 
-      yield* configure({ enabled: true, modelSelection });
-      const duplicate = yield* configure({ enabled: true, modelSelection }).pipe(Effect.flip);
+      yield* configure({ enabled: true, modelSelection: selected });
+      const duplicate = yield* configure({ enabled: true, modelSelection: selected }).pipe(Effect.flip);
       assert.equal(duplicate.pluginError, 'already-enabled');
-      assert.deepEqual(yield* read(), { state: 'empty', modelSelection });
+      assert.deepEqual(yield* read(), { state: 'empty', modelSelection: selected });
       const turn = exchange(scope.threadId, 2, yield* DateTime.now);
       yield* sink.write({ events: [turn.started] });
       yield* sink.write({ events: turn.terminal });
@@ -101,16 +113,18 @@ for (const concurrent of [false, true]) {
       }
       assert.equal(yield* drain, 1);
       assert.equal(calls.length, 1);
-      assert.equal(calls[0].cwd, '');
+      if (provider) assert.match(calls[0].cwd, /t3-feature-/);
+      else assert.equal(calls[0].cwd, '');
       assert.deepEqual(calls[0].modelSelection, modelSelection);
       assert.deepEqual(JSON.parse(calls[0].prompt.split('\n')[1]).map(row => row.text), [question, answer]);
       const report = yield* read();
       assert.equal(report.state, 'ready');
+      assert.deepEqual(report.summary.modelSelection, selected);
       assert.equal(report.summary.statements[0].text, 'Persist the decision.');
       const source = { key: report.summary.statements[0].sourceKeys[0], revision: report.summary.revision };
       assert.deepEqual(yield* read(hostedSummarySourceDefinition, source), { state: 'ready', text: question });
       return { source, turn };
-    }));
+    }), services);
 
     await host.run(Effect.gen(function* () {
       const sink = yield* host.Sink.EventSinkV2;
@@ -151,7 +165,7 @@ for (const concurrent of [false, true]) {
       assert.ok(Option.isNone(yield* prepare(2)));
       assert.deepEqual(yield* read(hostedSummaryHistoryDefinition, match), { state: 'stale' });
       assert.deepEqual((yield* read(hostedSummaryHistoryDefinition, { query: 'persist' })).summaries, []);
-      assert.deepEqual(yield* read(), { state: 'stale', modelSelection });
+      assert.deepEqual(yield* read(), { state: 'stale', modelSelection: selected });
       assert.deepEqual(yield* read(hostedSummarySourceDefinition, source), { state: 'stale' });
       yield* configure({ enabled: false });
       assert.deepEqual(yield* read(), { state: 'disabled' });

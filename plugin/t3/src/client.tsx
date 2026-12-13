@@ -9,7 +9,7 @@ import { SummaryPanel } from './SummaryPanel.tsx';
 import { squadForProject, threadKey } from './projection.ts';
 import { readPages } from './readPages.ts';
 import { boatChecks } from './impact.ts';
-import { identity, openIssues, readSquad, projectSurvey, threadSurvey } from './schema.ts';
+import { identity, openIssues, readSquad, projectSurvey, threadSurvey, type ThreadSummary } from './schema.ts';
 
 declare const __TRACEDECAY_HAS_ENGINE__: boolean;
 
@@ -23,6 +23,7 @@ function ProjectPanel({ environmentId, projectId, workspace }: {
   const client = useFeatureClient();
   const activity = workspace?.activity;
   const inspect = useRef<((path: string) => void) | null>(null);
+  const [compaction, setCompaction] = useState<ThreadSummary['compaction']>();
   const [model, setModel] = useState<Squad | null>(null);
   const [notice, setNotice] = useState<string | null>('Reading project evidence…');
   const current = workspace && model?.actors.find(actor => actor.id === threadKey(workspace.scope.threadId));
@@ -113,6 +114,7 @@ function ProjectPanel({ environmentId, projectId, workspace }: {
           return;
         }
         if (outcome.status === 'complete') {
+          setCompaction(outcome.threads.find(thread => thread.threadId === threadId)?.compaction);
           setModel(squadForProject(JSON.stringify([environmentId, projectId]), outcome.threads, outcome.truncated));
         }
         revision = outcome.revision;
@@ -134,7 +136,7 @@ function ProjectPanel({ environmentId, projectId, workspace }: {
       unsubscribe?.();
       document.removeEventListener('visibilitychange', visibility);
     };
-  }, [activity, client, environmentId, projectId, panel]);
+  }, [activity, client, environmentId, projectId, panel, threadId]);
 
   async function openRequest(owner: RequestOwner) {
     if (!workspace || owner.environmentId !== environmentId || owner.projectId !== projectId)
@@ -150,6 +152,11 @@ function ProjectPanel({ environmentId, projectId, workspace }: {
   return <div style={{ minHeight: 0, minWidth: 0, height: '100%', overflow: 'auto', flex: 1 }}>
     {workspace && canInspect && <ImpactPanel scope={workspace.scope} actions={workspace.actions} inspectFile={inspect} work={current?.work ?? []} />}
     {workspace && canInspect && <SummaryPanel scope={workspace.scope} activity={workspace.activity} />}
+    {workspace && canInspect && !notice && compaction && <p role="status">
+      Provider compaction {compaction.status} · <time dateTime={compaction.updatedAt}>
+        {new Date(compaction.updatedAt).toLocaleString()}
+      </time>
+    </p>}
     {notice && <p role="status">{notice}</p>}
     {model && <SquadView
       model={notice ? { ...model, coverage: { ...model.coverage, stale: true } } : model}

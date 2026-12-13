@@ -166,7 +166,8 @@ test('T3 selects and activates packaged Node, web and worker artifacts without a
         }).pipe(Effect.flip);
         assert.equal(comparison.code, 'unavailable');
       }
-      if (releaseId === 'tracedecay-v4') {
+      const supportsFeedback = id => ['tracedecay-v4', 'tracedecay-v5'].includes(id);
+      if (supportsFeedback(releaseId)) {
         assert.deepEqual(yield* invokeTool('thread-summary-history', { query: 'checkout' }, viewer), { state: 'disabled' });
         const binding = { path, worktree: report.analysis.worktree, digest: report.analysis.digest };
         const review = () => invoke('decision-curation', binding);
@@ -175,7 +176,7 @@ test('T3 selects and activates packaged Node, web and worker artifacts without a
         assert.deepEqual(initial.review, []);
         if (reopen) {
           assert.deepEqual(initial.feedback, []);
-          assert.equal(initial.feedbackRevision, writerReleaseId === releaseId ? 2 : 0);
+          assert.equal(initial.feedbackRevision, supportsFeedback(writerReleaseId) ? 2 : 0);
         } else {
           const commit = yield* Domain.DomainCommit;
           const feedback = (verdict, feedbackRevision) => commit.execute({

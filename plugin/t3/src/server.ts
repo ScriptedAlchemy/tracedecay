@@ -25,6 +25,7 @@ import { decisionReview, modelReviewReader } from './curation/assist.ts';
 import { decisionCuration, decisionCurationReader, decisionFeedbackStorage } from './curation/host.ts';
 import { decisionSearch } from './decisionSearch.ts';
 import { readThread } from './evidence.ts';
+import { ModelTarget } from './generationModel.ts';
 import { Decision, decisions } from './impact.ts';
 import { issueWork } from './threadWork.ts';
 import { impact, inspectBoat, knowledge } from './impactHost.ts';
@@ -34,7 +35,7 @@ import { adoptionCollection } from './adoption/store.ts';
 import { hostedSummary, hostedSummaryReader, hostedSummarySource, hostedSummaryStorage } from './lcm/hosted.ts';
 import { hostedSummaryHistory } from './lcm/history.ts';
 import { peerActivity, threadActivity } from './peerActivity.ts';
-import { Checkpoint, ThreadSummary, identity, openIssues, readSquad, projectSurvey, threadSurvey, Survey } from './schema.ts';
+import { Checkpoint, ThreadSummary, generationModels, identity, openIssues, readSquad, projectSurvey, threadSurvey, Survey } from './schema.ts';
 
 const PREFIX = 'thread/';
 const CHECKPOINT_KEY = 'checkpoint';
@@ -351,6 +352,12 @@ const checkoutMap = implementFeatureOperation(threadSurvey, Effect.fn('TraceDeca
     .pipe(Effect.flatMap(decodeSurvey), Effect.mapError(unavailableMap));
 }));
 
+const modelChoices = implementFeatureOperation(generationModels, Effect.fn('TraceDecay.modelChoices')(function* () {
+  const { generationModels } = yield* FeatureInvocation;
+  // One unsupported model ID must not hide other usable choices.
+  return generationModels ? (yield* generationModels).filter(Schema.is(ModelTarget)) : [];
+}));
+
 export const featurePlugin = {
   ...identity, target: 'node',
   providedServices: [summaryPlanner, summaryReader, memoryPlanner],
@@ -363,5 +370,5 @@ export const featurePlugin = {
   projectWorkers: [{ declaration: worker, run: synchronize }],
   activate: Effect.succeed([read, impact, orchard, inspectBoat, projectMap, checkoutMap,
     codeQuery, decisionSearch, threadActivity, peerActivity, hostedSummaryReader, hostedSummarySource,
-    hostedSummaryHistory, decisionCurationReader, modelReviewReader]),
+    hostedSummaryHistory, decisionCurationReader, modelReviewReader, modelChoices]),
 } satisfies ServerFeaturePlugin;

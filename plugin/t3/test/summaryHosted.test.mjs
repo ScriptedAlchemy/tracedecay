@@ -15,7 +15,7 @@ import * as Fiber from 'effect/Fiber';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import { hostedSummary, hostedSummaryReader, hostedSummarySource } from '../src/lcm/hosted.ts';
-import { hostedSummaryDomain, hostedSummaryFinalization, hostedSummaryCollection } from '../src/lcm/hostedDefinition.ts';
+import { hostedSummaryDomain, hostedSummaryFinalization, hostedSummaryCollection, SummaryOutput } from '../src/lcm/hostedDefinition.ts';
 
 const scope = { environmentId: 'env', projectId: 'project', threadId: 'thread' };
 const enabledAt = '2026-12-12T00:00:00.000Z';
@@ -161,8 +161,8 @@ function fixture(t, generate) {
   const invoke = (definition, input, invocationScope = scope) => Effect.runPromise(provide(definition.handle(input)).pipe(
     Effect.provideService(FeatureInvocation, { scope: invocationScope, readDomainSnapshot: () => Effect.sync(snapshot) }),
   )).then(Schema.decodeUnknownSync(definition.definition.output));
-  const configure = (enabled, logicalTime = enabledAt) => {
-    const input = enabled ? { enabled, modelSelection } : { enabled };
+  const configure = (enabled, logicalTime = enabledAt, model = modelSelection) => {
+    const input = enabled ? { enabled, modelSelection: model } : { enabled };
     const plan = Result.getOrThrow(command.decide({ command: input, snapshot: snapshot(), logicalTime, allocatedIds: [] }));
     assert.deepEqual(plan.result, input);
     state = decodePlan(plan).state;
@@ -188,7 +188,7 @@ function fixture(t, generate) {
     );
   };
   return {
-    configure, execute,
+    configure, execute, configuration: () => state.configuration,
     read: () => invoke(hostedSummaryReader, {}),
     expand: (revision, key, requestedScope) => invoke(hostedSummarySource, { revision, key }, requestedScope),
     changeEvidence: (change, bump = true) => {
@@ -329,4 +329,33 @@ test('keeps a dispatched interrupted reservation through a database restart and 
   await Effect.runPromise(app.execute('fresh-claim'));
   assert.deepEqual(app.requests(), { calls: 1, capabilities: 1 });
   assert.deepEqual(await app.read(), { state: 'empty', modelSelection });
+});
+
+
+test('the model receives the same citation format and array bounds that publication requires', () => {
+  const { schema } = Schema.toJsonSchemaDocument(Schema.toEncoded(SummaryOutput), { onExcessProperty: 'error' });
+  const statements = schema.properties.statements;
+  const keys = statements.items.properties.sourceKeys;
+  assert.deepEqual([statements.minItems, statements.maxItems, keys.minItems, keys.maxItems], [1, 8, 1, 12]);
+  assert.equal(keys.items.pattern, '^[a-f0-9]{64}$');
+  const statement = sourceKeys => ({ statements: [{ text: 'Check the source.', sourceKeys }] });
+  assert.equal(Schema.is(SummaryOutput)(statement(['a'.repeat(64)])), true);
+  for (const bad of [statement(['a']), statement([]), { statements: [] }])
+    assert.equal(Schema.is(SummaryOutput)(bad), false);
+});
+
+test('an older host cannot mistake a provider opt-in for a same-ID text generator', async t => {
+  const app = fixture(t);
+  const selected = { ...modelSelection, source: 'provider' };
+  app.configure(true);
+  app.configure(true, enabledAt, selected);
+  assert.deepEqual(app.configuration(), { enabled: true, providerSelection: selected });
+  await Effect.runPromise(app.execute());
+  assert.deepEqual(await app.read(), {
+    state: 'empty', modelSelection: selected, generationIssue: 'generator-unavailable',
+  });
+  assert.equal(app.requests().calls, 0);
+  assert.deepEqual(app.records(), []);
+  app.configure(true);
+  assert.deepEqual(app.configuration(), { enabled: true, modelSelection });
 });
