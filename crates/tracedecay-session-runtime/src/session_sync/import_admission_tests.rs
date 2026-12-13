@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use tracedecay_contracts::session_sync::{
     SessionSyncCommandV1, SessionSyncControlV1, SessionSyncOutcomeV1, SessionSyncRequestV1,
-    SessionSyncScopeV1, SessionSyncServicePort, SessionTranscriptImportV1,
+    SessionSyncScopeV1, SessionSyncServicePort, SessionSyncStatsV1, SessionTranscriptImportV1,
 };
 use tracedecay_contracts::{
     CancellationSignal, Deadline, IdempotencyKey, OperationTermination, RequestId, now_micros,
@@ -165,6 +165,7 @@ fn import_reports_deferred_progress_while_historical_catch_up_is_still_pending()
 
         assert_eq!(receipt.termination, OperationTermination::Partial);
         assert!(receipt.failure_codes.is_empty());
+        assert_eq!(receipt.stats, SessionSyncStatsV1::default());
         assert_eq!(remaining_work(&receipt), 2);
         assert!(state.take_historical_dirty());
     })
