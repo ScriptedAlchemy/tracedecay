@@ -949,6 +949,54 @@ async fn analytics_import_cursor_conflict_rolls_back_events() {
 }
 
 #[tokio::test]
+async fn replace_parse_offset_is_one_exact_compare_and_set() {
+    let harness = RegisteredGlobalDbHarness::open("parse-offset-exact-cas").await;
+    let db = &harness.registered;
+    let key = "cas:exact";
+    let first = ParseOffset {
+        byte_offset: 10,
+        mtime: 5,
+        file_id: 7,
+    };
+    let later = ParseOffset {
+        byte_offset: 20,
+        mtime: 6,
+        file_id: 7,
+    };
+    // Digest-like halves with the top bit set must round-trip through the
+    // signed column unchanged.
+    let sentinel = ParseOffset {
+        byte_offset: u64::MAX,
+        mtime: u64::MAX - 1,
+        file_id: 0,
+    };
+
+    db.replace_parse_offset_result(key, ParseOffset::default(), first)
+        .await
+        .expect("an untracked key compares as the default cursor");
+
+    // A compatible-looking successor is still a conflict here: the batch
+    // caller owns append retry, this primitive never reinterprets a winner.
+    db.set_parse_offset(key, later).await.unwrap();
+    let stale = db.replace_parse_offset_result(key, first, sentinel).await;
+    assert!(matches!(
+        stale,
+        Err(TranscriptPersistenceError::Conflict { expected, actual })
+            if expected == first && actual == later
+    ));
+    assert!(matches!(db.get_parse_offset(key).await, Ok(Some(o)) if o == later));
+
+    // The match replaces non-monotonically.
+    db.replace_parse_offset_result(key, later, sentinel)
+        .await
+        .unwrap();
+    db.replace_parse_offset_result(key, sentinel, first)
+        .await
+        .unwrap();
+    assert!(matches!(db.get_parse_offset(key).await, Ok(Some(o)) if o == first));
+}
+
+#[tokio::test]
 async fn parse_offset_pair_conflict_rolls_back_both_authorities() {
     let harness = RegisteredGlobalDbHarness::open("parse-offset-pair-conflict").await;
     let db = &harness.registered;

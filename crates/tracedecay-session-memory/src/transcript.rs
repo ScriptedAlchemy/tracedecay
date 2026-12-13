@@ -79,7 +79,7 @@ where
         loop {
             match self
                 .db()
-                .persist_transcript_offset_result(&cursor_key, expected_offset, next_offset)
+                .replace_parse_offset_result(&cursor_key, expected_offset, next_offset)
                 .await
             {
                 Ok(()) => return Ok(()),
@@ -179,6 +179,132 @@ where
             .advance_parse_offset_result(&Self::path_text(cursor_path), offset)
             .await
             .map_err(|error| Self::persistence_error(cursor_path, error))
+    }
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::*;
+    use tracedecay_global_db::tests::harness::RegisteredGlobalDbHarness;
+
+    const CURSOR: &str = "/transcripts/session.jsonl";
+
+    fn offset(byte_offset: u64, mtime: u64, file_id: u64) -> ParseOffset {
+        ParseOffset {
+            byte_offset,
+            mtime,
+            file_id,
+        }
+    }
+
+    fn batch(expected: ParseOffset, next: ParseOffset) -> TranscriptWriteBatch {
+        TranscriptWriteBatch::advance_offset(PathBuf::from(CURSOR), expected, next)
+            .expect("non-empty cursor path")
+    }
+
+    #[tokio::test]
+    async fn append_winner_is_absorbed_by_retrying_from_the_observed_cursor() {
+        let harness = RegisteredGlobalDbHarness::open("transcript-batch-append-winner").await;
+        let db: &RegisteredGlobalDb = &harness.registered;
+        let store = GlobalDbTranscriptStore::new(db);
+        let seen = offset(10, 5, 7);
+        let winner = offset(20, 6, 7);
+        let target = offset(30, 7, 7);
+        db.set_parse_offset(CURSOR, winner).await.unwrap();
+
+        store
+            .persist_transcript_batch(batch(seen, target))
+            .await
+            .expect("a compatible append winner is retried, not reported as a conflict");
+
+        assert_eq!(db.get_parse_offset(CURSOR).await.unwrap(), Some(target));
+    }
+
+    #[tokio::test]
+    async fn racing_writers_never_leave_the_cursor_behind_the_furthest_batch() {
+        let harness = RegisteredGlobalDbHarness::open("transcript-batch-racing-writers").await;
+        let db: &RegisteredGlobalDb = &harness.registered;
+        let seen = offset(10, 5, 7);
+        let middle = offset(20, 6, 7);
+        let furthest = offset(30, 7, 7);
+        db.set_parse_offset(CURSOR, seen).await.unwrap();
+        let first = GlobalDbTranscriptStore::new(db);
+        let second = GlobalDbTranscriptStore::new(db);
+
+        let (to_middle, to_furthest) = tokio::join!(
+            first.persist_transcript_batch(batch(seen, middle)),
+            second.persist_transcript_batch(batch(seen, furthest)),
+        );
+
+        to_furthest.expect("the furthest batch always lands, directly or after one retry");
+        // The shorter batch either lands first or loses to the furthest one
+        // with a typed conflict; it can never overwrite the furthest cursor.
+        if let Err(error) = to_middle {
+            assert!(
+                matches!(error, TranscriptStoreError::Conflict { actual, .. } if actual == furthest),
+                "{error:?}"
+            );
+        }
+        assert_eq!(db.get_parse_offset(CURSOR).await.unwrap(), Some(furthest));
+    }
+
+    #[tokio::test]
+    async fn changed_content_hash_is_a_typed_conflict_without_retry() {
+        let harness = RegisteredGlobalDbHarness::open("transcript-batch-content-hash").await;
+        let db: &RegisteredGlobalDb = &harness.registered;
+        let store = GlobalDbTranscriptStore::new(db);
+        let seen = offset(10, 5, 7);
+        let rewritten = offset(20, 6, 8);
+        db.set_parse_offset(CURSOR, rewritten).await.unwrap();
+
+        let error = store
+            .persist_transcript_batch(batch(seen, offset(30, 7, 7)))
+            .await
+            .expect_err("a different file identity must not be treated as an append");
+
+        assert!(
+            matches!(
+                error,
+                TranscriptStoreError::Conflict { expected, actual, .. }
+                    if expected == seen && actual == rewritten
+            ),
+            "{error:?}"
+        );
+        assert_eq!(db.get_parse_offset(CURSOR).await.unwrap(), Some(rewritten));
+    }
+
+    #[tokio::test]
+    async fn untracked_file_identity_and_backward_targets_are_not_retried() {
+        let harness = RegisteredGlobalDbHarness::open("transcript-batch-not-compatible").await;
+        let db: &RegisteredGlobalDb = &harness.registered;
+        let store = GlobalDbTranscriptStore::new(db);
+
+        let unidentified = offset(20, 6, 0);
+        db.set_parse_offset(CURSOR, unidentified).await.unwrap();
+        let error = store
+            .persist_transcript_batch(batch(offset(10, 5, 0), offset(30, 7, 0)))
+            .await
+            .expect_err("file_id 0 carries no content identity to compare");
+        assert!(
+            matches!(error, TranscriptStoreError::Conflict { .. }),
+            "{error:?}"
+        );
+        assert_eq!(
+            db.get_parse_offset(CURSOR).await.unwrap(),
+            Some(unidentified)
+        );
+
+        let ahead = offset(50, 9, 7);
+        db.set_parse_offset(CURSOR, ahead).await.unwrap();
+        let error = store
+            .persist_transcript_batch(batch(offset(10, 5, 7), offset(30, 7, 7)))
+            .await
+            .expect_err("a winner already past the target is not rewound");
+        assert!(
+            matches!(error, TranscriptStoreError::Conflict { .. }),
+            "{error:?}"
+        );
+        assert_eq!(db.get_parse_offset(CURSOR).await.unwrap(), Some(ahead));
     }
 }
 
