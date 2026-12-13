@@ -305,7 +305,7 @@ export function createCortexRenderer(
     ctx!.font = mono(11);
     ctx!.fillText(`${region.fileCount} files`, region.x, region.y + 18);
     ctx!.fillText(
-      reliefContourCaption(region.fileCount, region.internalEdges, region.boundaryEdges),
+      reliefContourCaption(region.internalEdges, region.boundaryEdges),
       region.x,
       region.y + 30,
     );
