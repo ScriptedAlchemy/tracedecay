@@ -9,8 +9,9 @@ use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 use tracedecay_domain::UtcMicros;
 use tracedecay_graph_db::{
-    GraphDbOwnerRegistrationV1, GraphDbRegistration, GraphDbRegistry, GraphDbRegistryConfig,
-    GraphGenerationManifest, GraphIdempotencyKey, NeverCancelled, VerifiedGraphSnapshot,
+    GraphDbError, GraphDbOwnerRegistrationV1, GraphDbRegistration, GraphDbRegistry,
+    GraphDbRegistryConfig, GraphGenerationManifest, GraphGenerationRows, GraphIdempotencyKey,
+    GraphPublicationPreparationV1, NeverCancelled, VerifiedGraphCommit, VerifiedGraphSnapshot,
 };
 use tracedecay_rusqlite_runtime::{
     ExactSqlOnlyStorageOperationV1, ExistingWriterLocator, PersistentWriter,
@@ -20,7 +21,7 @@ use tracedecay_rusqlite_runtime::{
 };
 use tracedecay_store::{
     AdmissionConfigV1, BrainId, GraphProjectionIdentityV1, GraphPublicationInputDigestV1,
-    GraphPublicationOperationContextV1, GraphPublicationStoreV1, ProjectId,
+    GraphPublicationKeyV1, GraphPublicationOperationContextV1, GraphPublicationStoreV1, ProjectId,
     RetainedGraphStoreLeaseV1, RetainedGraphStoreOwnerAttachmentV1,
     RetainedGraphStoreOwnerOperationLeaseErrorV1, RuntimeCancellationIdV1,
     RuntimeCancellationIdentityV1, RuntimeDeadlineIdV1, RuntimeDeadlineV1, RuntimeInterruptionV1,
@@ -103,6 +104,30 @@ impl RuntimeRequestProbeV1 for BenchmarkProbe {
 
     fn try_begin_commit(&self) -> bool {
         true
+    }
+}
+
+/// Drives one verified publication through the production prepare and
+/// complete phases with no serving gate between them.
+pub(super) fn publish_through_phases(
+    registry: &GraphDbRegistry,
+    registration: GraphDbRegistration,
+    authority: &mut dyn GraphPublicationStoreV1,
+    context: &GraphPublicationOperationContextV1<'_>,
+    publication_key: &GraphPublicationKeyV1,
+    supplied_rows: Option<GraphGenerationRows>,
+) -> Result<VerifiedGraphCommit, GraphDbError> {
+    match registry.prepare_verified_publication(
+        registration.clone(),
+        authority,
+        context,
+        publication_key,
+        supplied_rows,
+    )? {
+        GraphPublicationPreparationV1::Settled(commit) => Ok(*commit),
+        GraphPublicationPreparationV1::Proven(proven) => {
+            registry.complete_verified_publication(registration, authority, context, *proven)
+        }
     }
 }
 
@@ -302,16 +327,15 @@ impl PersistentBenchmarkGraph {
             GraphPublicationOperationContextV1::new(&publish_control, &publish_probe)
                 .expect("benchmark publication context is valid");
         let registration = self.registration();
-        let commit = self
-            .registry
-            .publish_verified(
-                registration,
-                &mut self.authority,
-                &publish_context,
-                &key,
-                Some(manifest.into()),
-            )
-            .expect("benchmark generation publishes and verifies");
+        let commit = publish_through_phases(
+            &self.registry,
+            registration,
+            &mut self.authority,
+            &publish_context,
+            &key,
+            Some(manifest.into()),
+        )
+        .expect("benchmark generation publishes and verifies");
         drop(completion);
         self.latest_head = Some(commit.head);
         self.latest_projection = Some(key.projection);

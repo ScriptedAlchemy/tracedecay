@@ -237,7 +237,7 @@ mod counters {
     ///
     /// A test that proves a marker hit skipped the row enumeration asserts on
     /// an exact count, and sealed-generation verification runs synchronously on
-    /// whichever thread called `publish_verified` or
+    /// whichever thread called `prepare_verified_publication` or
     /// `recover_verified_snapshot`. Process-global counters therefore let any
     /// concurrently running test's publications land in another test's reading,
     /// which is a flake that appears and disappears with the scheduler rather

@@ -204,7 +204,8 @@ impl VerifiedGraphSnapshot {
     /// Builds a verified in-memory generation for hermetic adapters and
     /// evaluation fixtures. It verifies the applied state directly and makes
     /// no close/reopen durability claim. Persistent production publication
-    /// must use [`crate::GraphDbRegistry::publish_verified`].
+    /// must use [`crate::GraphDbRegistry::prepare_verified_publication`] and
+    /// [`crate::GraphDbRegistry::complete_verified_publication`].
     #[cfg(any(feature = "test-helpers", feature = "eval-helpers"))]
     pub fn memory(
         manifest: crate::GraphGenerationManifest,

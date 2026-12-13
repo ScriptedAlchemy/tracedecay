@@ -48,16 +48,15 @@ fn publish_one(namespace: &str) -> Published {
         None,
         'd',
     );
-    registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &record.publication.key,
-            None,
-        )
-        .unwrap();
+    publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &record.publication.key,
+        None,
+    )
+    .unwrap();
     assert!(registered.close().unwrap());
     let key = record.publication.key.clone();
     Published {
@@ -369,16 +368,15 @@ fn activation_verify_cost_probe() {
     let key = record.publication.key.clone();
 
     let publish_started = Instant::now();
-    registered
-        .registry
-        .publish_verified(
-            unhurried_registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &key,
-            Some(Arc::clone(&generation).into()),
-        )
-        .unwrap();
+    publish_through_phases(
+        &registered.registry,
+        unhurried_registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &key,
+        Some(Arc::clone(&generation).into()),
+    )
+    .unwrap();
     let publish_wall = publish_started.elapsed();
     drop(generation);
     assert!(registered.close().unwrap());

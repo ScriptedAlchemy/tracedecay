@@ -146,16 +146,15 @@ fn publish(
 ) -> tracedecay_graph_db::VerifiedGraphCommit {
     let (control, probe) = control_and_probe();
     let context = GraphPublicationOperationContextV1::new(&control, &probe).unwrap();
-    registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), root),
-            authority,
-            &context,
-            key,
-            None,
-        )
-        .unwrap()
+    publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), root),
+        authority,
+        &context,
+        key,
+        None,
+    )
+    .unwrap()
 }
 
 fn stage_sealed_manifest(
@@ -206,16 +205,15 @@ fn publish_sealed(
 ) -> tracedecay_graph_db::VerifiedGraphCommit {
     let (control, probe) = control_and_probe();
     let context = GraphPublicationOperationContextV1::new(&control, &probe).unwrap();
-    registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), root),
-            authority,
-            &context,
-            &record.publication.key,
-            Some(Arc::new(manifest.clone()).into()),
-        )
-        .unwrap()
+    publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), root),
+        authority,
+        &context,
+        &record.publication.key,
+        Some(Arc::new(manifest.clone()).into()),
+    )
+    .unwrap()
 }
 
 /// Puts `manifest`'s rows in the shared staging database before it is
@@ -698,16 +696,15 @@ fn missing_sealed_only_artifact_requires_reset_and_allows_republish() {
 
     let (control, probe) = control_and_probe();
     let context = GraphPublicationOperationContextV1::new(&control, &probe).unwrap();
-    let republished = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &record.publication.key,
-            Some(Arc::new(manifest.clone()).into()),
-        )
-        .unwrap();
+    let republished = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &record.publication.key,
+        Some(Arc::new(manifest.clone()).into()),
+    )
+    .unwrap();
     assert_snapshot_reads(&republished.snapshot, &identity, "restaged");
 }
 
@@ -978,16 +975,15 @@ fn point_read_observes_sealed_store_installed_before_staging_gate_acquisition() 
         reached_rx
             .recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();
-        let republished = registered
-            .registry
-            .publish_verified(
-                registration(registered.binding.clone(), temp.path()),
-                &mut authority,
-                &context,
-                &record.publication.key,
-                Some(Arc::new(manifest.clone()).into()),
-            )
-            .unwrap();
+        let republished = publish_through_phases(
+            &registered.registry,
+            registration(registered.binding.clone(), temp.path()),
+            &mut authority,
+            &context,
+            &record.publication.key,
+            Some(Arc::new(manifest.clone()).into()),
+        )
+        .unwrap();
         assert!(republished.snapshot.serves_from_sealed_store());
         registered
             .registry
@@ -1118,16 +1114,15 @@ fn post_seal_conflicting_restage_gets_typed_immutable_refusal() {
     );
     let (control, probe) = control_and_probe();
     let context = GraphPublicationOperationContextV1::new(&control, &probe).unwrap();
-    let error = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &foreign_record.publication.key,
-            None,
-        )
-        .unwrap_err();
+    let error = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &foreign_record.publication.key,
+        None,
+    )
+    .unwrap_err();
     assert!(
         matches!(error, GraphDbError::SealedStoreImmutable { .. }),
         "a post-seal conflicting restage must get the typed refusal: {error:?}"
@@ -1470,16 +1465,15 @@ fn lazily_mounted_store_reclaims_dead_producer_staging_before_sealing() {
     );
     let (control, probe) = control_and_probe();
     let context = GraphPublicationOperationContextV1::new(&control, &probe).unwrap();
-    let commit = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &record.publication.key,
-            Some(Arc::new(manifest.clone()).into()),
-        )
-        .expect("a dead producer's receipted staging must not block resealing its generation");
+    let commit = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &record.publication.key,
+        Some(Arc::new(manifest.clone()).into()),
+    )
+    .expect("a dead producer's receipted staging must not block resealing its generation");
 
     assert!(commit.snapshot.serves_from_sealed_store());
     assert_snapshot_reads(&commit.snapshot, &identity, "resealed");
@@ -2230,16 +2224,15 @@ fn sealed_artifact_open_probe() {
     // legitimately outlives it, so the probe extends its own.
     let mut probe_registration = registration(registered.binding.clone(), temp.path());
     probe_registration.deadline = std::time::Instant::now() + Duration::from_secs(3_600);
-    let commit = registered
-        .registry
-        .publish_verified(
-            probe_registration,
-            &mut authority,
-            &context,
-            &record.publication.key,
-            Some(Arc::new(manifest).into()),
-        )
-        .unwrap();
+    let commit = publish_through_phases(
+        &registered.registry,
+        probe_registration,
+        &mut authority,
+        &context,
+        &record.publication.key,
+        Some(Arc::new(manifest).into()),
+    )
+    .unwrap();
     let seal_wall = seal_started.elapsed();
     assert!(commit.snapshot.serves_from_sealed_store());
     let receipt = receipt_for_generation(temp.path(), "probe-g1").unwrap();
@@ -2540,16 +2533,15 @@ fn spilled_rows_seal_the_same_generation_as_their_manifest() {
     );
     let (control, probe) = control_and_probe();
     let context = GraphPublicationOperationContextV1::new(&control, &probe).unwrap();
-    spill_graph
-        .registry
-        .publish_verified(
-            registration(spill_graph.binding.clone(), from_spill.path()),
-            &mut spill_authority,
-            &context,
-            &spill_record.publication.key,
-            Some(rows),
-        )
-        .unwrap();
+    publish_through_phases(
+        &spill_graph.registry,
+        registration(spill_graph.binding.clone(), from_spill.path()),
+        &mut spill_authority,
+        &context,
+        &spill_record.publication.key,
+        Some(rows),
+    )
+    .unwrap();
 
     assert_eq!(
         receipt_for_generation(from_spill.path(), "spill-g1"),

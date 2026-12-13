@@ -197,16 +197,15 @@ fn publish_rows(
     );
     let (control, probe) = control_and_probe();
     let context = GraphPublicationOperationContextV1::new(&control, &probe).unwrap();
-    graph
-        .registry
-        .publish_verified(
-            unhurried_registration(graph.binding.clone(), root),
-            authority,
-            &context,
-            &record.publication.key,
-            Some(rows),
-        )
-        .unwrap()
+    publish_through_phases(
+        &graph.registry,
+        unhurried_registration(graph.binding.clone(), root),
+        authority,
+        &context,
+        &record.publication.key,
+        Some(rows),
+    )
+    .unwrap()
 }
 
 fn publish_cold(

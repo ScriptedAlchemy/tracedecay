@@ -912,7 +912,7 @@ impl RetainedVerifiedGraphRuntimeV1 {
             }
             None => {}
         }
-        // The verified-head CAS inside `publish_verified` is its own
+        // The verified-head CAS inside `publish_verified_with_lease` is its own
         // irreversible durable commit; the journal append above already
         // consumes this flow's first at-most-once commit grant, so the
         // publish phase gets a second arbitration context (same shape as the
@@ -1015,7 +1015,7 @@ impl RetainedVerifiedGraphRuntimeV1 {
                 }
                 // The replay is journaled but the verified head never advanced
                 // to it: an earlier publish was interrupted between the journal
-                // append and the head CAS. `publish_verified` is idempotent
+                // append and the head CAS. `publish_verified_with_lease` is idempotent
                 // over the journaled replay and computes the authoritative
                 // verdict (completes the pending publication, dedupes an exact
                 // replay, or reports a true conflict), answering Conflict here
