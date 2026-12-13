@@ -16,6 +16,7 @@ import {
   IdentityRow,
   ReadOnlyProviderBadge,
   shortSha,
+  utcMoment,
 } from './deliveryChrome.tsx';
 import { formatMicrosUtc } from '../../ui/format.ts';
 import { projectFor } from './inboxFilter.ts';
@@ -137,12 +138,12 @@ function JourneyBody({
 /** `MM-DD HH:MM → MM-DD HH:MM`; the year is in the exact table below. */
 function spanLabel(model: JourneyModel): string {
   if (model.span === null) return '—';
-  return `${utcStamp(model.span.start, 16).slice(5)} → ${utcStamp(model.span.end, 16).slice(5)}`;
+  return `${utcMoment(model.span.start)} → ${utcMoment(model.span.end)}`;
 }
 
-/** `YYYY-MM-DD HH:MM` at 16, `YYYY-MM-DD HH:MM:SS` at 19. */
-function utcStamp(micros: number, length: 16 | 19): string {
-  return formatMicrosUtc(micros).slice(0, length).replace('T', ' ');
+/** `YYYY-MM-DD HH:MM:SS` in UTC, the exact table's time column. */
+function utcClock(micros: number): string {
+  return formatMicrosUtc(micros).slice(0, 19).replace('T', ' ');
 }
 
 function timeKindLabel(kind: JourneyEpisode['timeKind']): string {
@@ -382,7 +383,7 @@ function EpisodeTable({
                 className={cn('border-b border-edge-subtle align-top', selectedId === episode.id && 'bg-surface-2')}
               >
                 <td className="px-3 py-2 font-mono text-3xs text-text-secondary" data-cell="numeric">
-                  {episode.at === null ? 'undated' : utcStamp(episode.at, 19)}
+                  {episode.at === null ? 'undated' : utcClock(episode.at)}
                 </td>
                 <td className="px-3 py-2 font-mono text-3xs text-text-muted">{timeKindLabel(episode.timeKind)}</td>
                 <td className="px-3 py-2 text-text-secondary">{laneLabel(episode.lane)}</td>

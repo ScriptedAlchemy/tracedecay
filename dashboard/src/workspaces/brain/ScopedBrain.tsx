@@ -15,10 +15,10 @@ import { PROJECT_NOT_FOUND, useProjectEntry } from '../../data/query/projectRegi
 import { type EnvelopeResult } from '../../data/query/envelope.ts';
 import { useScope } from '../../data/scope/store.ts';
 import { envelopePayload, useEnvelope } from '../../data/query/useEnvelope.ts';
+import { useDoctorFindings } from '../../data/query/doctor.ts';
 import { relativeAge } from '../../ui/time.ts';
 import {
   AnalyticsOverviewPayloadV1Schema,
-  DoctorFindingsPayloadV1Schema,
   GraphOverviewPayloadV1Schema,
   GraphSubgraphPayloadV1Schema,
   MemoryStatusPayloadV1Schema,
@@ -86,11 +86,7 @@ export function ScopedBrain({ projectId, label }: { projectId: string; label: st
     '/api/plugins/analytics/overview',
     AnalyticsOverviewPayloadV1Schema,
   );
-  const doctor = useEnvelope(
-    ['brain', 'doctor-convergence'],
-    '/api/doctor/findings',
-    DoctorFindingsPayloadV1Schema,
-  );
+  const doctor = useDoctorFindings({ refetchInterval: false, staleTime: 60_000 });
 
   const graph = envelopePayload(subgraph.data);
   const nodes = useMemo(

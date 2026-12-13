@@ -2,7 +2,7 @@ import { useMemo, useState, type KeyboardEvent } from 'react';
 import type { DeliveryInboxPullRequestV1, DeliveryInboxV1 } from '../../contracts/generated.ts';
 import { Corners } from '../../ui/instrument.tsx';
 import { cn } from '../../ui/cn.ts';
-import { formatMicrosUtc } from '../../ui/format.ts';
+import { utcMoment } from './deliveryChrome.tsx';
 import { gradeDash, gradeLabel } from './evidence.ts';
 import { pullRequestNumberLabel } from './deliveryReading.ts';
 import { layoutLanes, threadPath, LANE_GUTTER, type LaneBar, type LaneBead, type LaneZoom } from './lanes.ts';
@@ -17,10 +17,6 @@ const ZOOMS: readonly (readonly [LaneZoom, string])[] = [
 ];
 
 export const LANE_FIELD_LABEL = 'Delivery lanes · repositories by observed time';
-
-function stamp(micros: number): string {
-  return formatMicrosUtc(micros).slice(5, 16).replace('T', ' ');
-}
 
 /** Luminance ramp for recency within the loaded page: older is dimmer, never hidden. */
 function lum(recency: number, floor: number): number {
@@ -40,7 +36,7 @@ function barLabel(bar: LaneBar): string {
   const unevaluated = unevaluatedCount(bar);
   return [
     `Pull request ${pullRequestNumberLabel(row.pull_request)} · ${title}`,
-    window === null ? 'no observation time served' : `observed ${stamp(window.start)} → ${stamp(window.end)} UTC · ${bar.beads.length} observations`,
+    window === null ? 'no observation time served' : `observed ${utcMoment(window.start)} → ${utcMoment(window.end)} UTC · ${bar.beads.length} observations`,
     active.length === 0 ? 'no active attention' : `active attention ${active.join(', ')}`,
     ...(unevaluated === 0 ? [] : [`${unevaluated} attention source${unevaluated === 1 ? '' : 's'} not evaluated`]),
     row.state,
@@ -179,7 +175,7 @@ export function LaneField({
               <g key={tick.at} aria-hidden>
                 <line x1={tick.x} y1={24} x2={tick.x} y2={layout.height} stroke="var(--raw-graph-dim)" strokeWidth="1" />
                 <text x={tick.x} y={18} textAnchor="middle" fontSize="10" fontFamily="var(--font-mono)" fill="var(--raw-graph-text)" fillOpacity="0.75">
-                  {stamp(tick.at)}
+                  {utcMoment(tick.at)}
                 </text>
               </g>
             ))}

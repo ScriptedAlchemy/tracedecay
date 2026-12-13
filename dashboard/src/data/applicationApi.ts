@@ -78,18 +78,6 @@ function refused(state: DomainStateKind, detail: string): ApplicationResult<neve
   return { outcome: 'refused', state, detail };
 }
 
-/** Whether a settled result may have changed server state, so callers should
- * invalidate the reads sharing its query family. */
-export function applicationResultInvalidatesReads(result: ApplicationResult<unknown>): boolean {
-  if (result.outcome === 'value') return true;
-  if (result.termination !== undefined) return true;
-  const problem = result.problem;
-  return (
-    problem !== undefined &&
-    (problem.committed_receipt !== null || problem.retry === 'after_revalidate')
-  );
-}
-
 function decodeSuccess<Response>(
   route: ApplicationRoute<unknown, Response>,
   body: unknown,

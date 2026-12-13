@@ -3,6 +3,7 @@ import { ReadFailure } from '../../ui/ReadFailure.tsx';
 import { ReadSection, envelopeReadState } from '../../ui/ReadSection.tsx';
 import { MeterRow, ReadoutBar } from '../../ui/instrument.tsx';
 import { cn } from '../../ui/cn';
+import { formatStamp } from '../../ui/format.ts';
 import type {
   AnalyticsDiagnosticsPayloadV1,
   AnalyticsRecentEventV1,
@@ -420,7 +421,7 @@ function RecentTape({ rows }: { rows: ReadonlyArray<AnalyticsRecentEventV1> }) {
   return (
     <figure className="flex flex-col gap-1.5">
       <figcaption className="td-legend">
-        latest {shown.length} of {events.length} · {formatDay(newest)} ·{' '}
+        latest {shown.length} of {events.length} · {formatStamp(newest).slice(0, 10)} ·{' '}
         {formatSpan((newest - oldest) / 3600)}
       </figcaption>
       <ol className="flex flex-col">
@@ -494,15 +495,6 @@ function formatClock(epochSeconds: number): string {
   if (Number.isNaN(date.getTime())) return '—';
   const pad = (value: number) => String(value).padStart(2, '0');
   return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
-}
-
-/** The calendar date the tape's clock times belong to, stated once. */
-function formatDay(epochSeconds: number): string {
-  const date = new Date(epochSeconds * 1000);
-  if (Number.isNaN(date.getTime())) return '—';
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(
-    date.getDate(),
-  ).padStart(2, '0')}`;
 }
 
 /** A served count printed in full, or an em dash when the read has not landed.

@@ -14,6 +14,7 @@ import type {
   DeliveryReviewObservationV1,
 } from '../../contracts/generated.ts';
 import type { DashboardScope } from '../../data/scope/store.ts';
+import { formatMicrosUtc } from '../../ui/format.ts';
 import type { DomainStateKind } from '../../ui/StateChip.tsx';
 import {
   membershipGrade,
@@ -128,9 +129,7 @@ export function projectionLaneState(projection: AnyProjection, source: string): 
         detail:
           projection.retry_at_micros === null
             ? `${source} paused by provider quota`
-            : `${source} paused by provider quota · retry ${new Date(
-                Math.floor(projection.retry_at_micros / 1000),
-              ).toISOString()}`,
+            : `${source} paused by provider quota · retry ${formatMicrosUtc(projection.retry_at_micros)}`,
       };
     case 'failed':
       return { kind: 'failed', detail: `${source} read failed` };

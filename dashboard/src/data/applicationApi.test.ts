@@ -9,7 +9,6 @@ import {
 } from '../test/applicationEnvelope.ts';
 import { responseWithBodyPendingUntilAbort } from '../test/pendingBody.ts';
 import {
-  applicationResultInvalidatesReads,
   callApplication,
   type ApplicationRoute,
   type ApplicationResult,
@@ -97,9 +96,11 @@ describe('callApplication success envelopes', () => {
       cancellation: { stage: 'before_read', observed_at: 2 },
     };
     stub(200, envelope);
-    const result = await call();
-    expect(result).toMatchObject({ outcome: 'refused', state: 'timed_out', termination: 'timed_out' });
-    expect(applicationResultInvalidatesReads(result)).toBe(true);
+    await expect(call()).resolves.toMatchObject({
+      outcome: 'refused',
+      state: 'timed_out',
+      termination: 'timed_out',
+    });
   });
 
   it('reports a non-JSON body as an unsupported schema refusal', async () => {
@@ -137,7 +138,6 @@ describe('callApplication problem envelopes', () => {
       state: 'partial',
       problem: { committed_receipt: COMMITTED_RECEIPT },
     });
-    expect(applicationResultInvalidatesReads(result)).toBe(true);
   });
 
   it('reads a concealed denial with no binding as denied', async () => {
@@ -235,18 +235,5 @@ describe('callApplication requests and cancellation', () => {
     const pending = callApplication(ROUTE, REQUEST, ROUTE.path, controller.signal);
     controller.abort();
     await expect(pending).rejects.toBe(controller.signal.reason);
-  });
-});
-
-describe('applicationResultInvalidatesReads', () => {
-  it('invalidates after a value, a termination, or a revalidation directive', async () => {
-    stub(200, applicationSuccess(ROUTE.operation, PAYLOAD));
-    expect(applicationResultInvalidatesReads(await call())).toBe(true);
-    stub(409, applicationProblem('conflict', { binding: ROUTE.operation }));
-    expect(applicationResultInvalidatesReads(await call())).toBe(true);
-    stub(404, applicationProblem('not_found_or_not_authorized'));
-    expect(applicationResultInvalidatesReads(await call())).toBe(false);
-    stub(405, { status: 'read_only_project', detail: 'read-only', project_id: 'p' });
-    expect(applicationResultInvalidatesReads(await call())).toBe(false);
   });
 });

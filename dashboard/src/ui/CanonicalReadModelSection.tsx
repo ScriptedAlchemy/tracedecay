@@ -63,7 +63,7 @@ export function CanonicalReadModelSection<T>({
   const scope = useScope((s) => s.scope);
   const read = useQuery({
     queryKey: [...queryKey, scopeKey(scope)],
-    queryFn: () => fetchEnvelope(scopedUrl(scope, url), schema),
+    queryFn: ({ signal }) => fetchEnvelope(scopedUrl(scope, url), schema, { signal }),
     refetchInterval,
   });
 

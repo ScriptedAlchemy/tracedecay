@@ -50,7 +50,8 @@ export function useStorageFindings() {
   const scope = useScope((s) => s.scope);
   return useQuery<EnvelopeResult<DoctorFindingsPayloadV1>>({
     queryKey: storageFindingsKey(scope),
-    queryFn: () => fetchEnvelope(scopedUrl(scope, STORAGE_FINDINGS_URL), DoctorFindingsPayloadV1Schema),
+    queryFn: ({ signal }) =>
+      fetchEnvelope(scopedUrl(scope, STORAGE_FINDINGS_URL), DoctorFindingsPayloadV1Schema, { signal }),
     refetchInterval: STORAGE_FINDINGS_REFETCH_MS,
   });
 }

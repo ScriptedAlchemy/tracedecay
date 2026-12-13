@@ -1,8 +1,7 @@
 import { useState } from 'react';
 import type { DeliveryInboxV1 } from '../../contracts/generated.ts';
 import { cn } from '../../ui/cn.ts';
-import { GradeMark } from './deliveryChrome.tsx';
-import { formatMicrosUtc } from '../../ui/format.ts';
+import { GradeMark, utcMoment } from './deliveryChrome.tsx';
 import { gradeDash, gradeLabel } from './evidence.ts';
 import { pullRequestNumberLabel } from './deliveryReading.ts';
 import { projectFor } from './inboxFilter.ts';
@@ -17,10 +16,6 @@ import {
 } from './transit.ts';
 
 const ITEM_LIMIT = 6;
-
-function utc(micros: number): string {
-  return formatMicrosUtc(micros).slice(5, 16).replace('T', ' ');
-}
 
 function Beacon({ label }: { label: string }) {
   return (
@@ -90,7 +85,7 @@ function StationPlate({
         <h3 className="td-title mt-1.5 text-text-primary">{entry.title}</h3>
         <p className="mt-1 font-mono text-3xs text-text-secondary">{gradeSummary(entry)}</p>
         <p className="mt-0.5 font-mono text-3xs text-text-muted">
-          {entry.span === null ? 'undated' : entry.span.start === entry.span.end ? utc(entry.span.start) : `${utc(entry.span.start)} → ${utc(entry.span.end)}`}
+          {entry.span === null ? 'undated' : entry.span.start === entry.span.end ? utcMoment(entry.span.start) : `${utcMoment(entry.span.start)} → ${utcMoment(entry.span.end)}`}
         </p>
       </header>
       {entry.state === 'no_evidence' ? (
@@ -113,7 +108,7 @@ function StationPlate({
                 <>
                   <span className="flex flex-wrap items-center gap-2">
                     {item.attention === null ? <GradeMark grade={item.grade} source={item.source} /> : <Beacon label={attentionCode(item.attention)} />}
-                    {item.at === null ? null : <span className="font-mono text-3xs text-text-muted">{utc(item.at)} {item.timeKind === 'observed' ? 'OBS' : 'EVT'}</span>}
+                    {item.at === null ? null : <span className="font-mono text-3xs text-text-muted">{utcMoment(item.at)} {item.timeKind === 'observed' ? 'OBS' : 'EVT'}</span>}
                   </span>
                   <span className="block break-words text-body leading-snug text-text-primary">{item.label}</span>
                   <span className="block break-words font-mono text-3xs text-text-muted">{item.detail}</span>
@@ -222,10 +217,10 @@ function TransitRuler({ model }: { model: TransitModel }) {
         {span === null ? null : (
           <g>
             <text x={x0} y={model.stations.length * rowHeight + 15} fontSize="10" fontFamily="var(--font-mono)" fill="var(--raw-graph-text)" fillOpacity="0.6">
-              {utc(span.start)} UTC
+              {utcMoment(span.start)} UTC
             </text>
             <text x={x1} y={model.stations.length * rowHeight + 15} textAnchor="end" fontSize="10" fontFamily="var(--font-mono)" fill="var(--raw-graph-text)" fillOpacity="0.6">
-              {utc(span.end)} UTC
+              {utcMoment(span.end)} UTC
             </text>
           </g>
         )}

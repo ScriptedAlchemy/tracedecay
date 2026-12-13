@@ -22,7 +22,6 @@
  */
 import { useEffect, useState, type FormEvent } from 'react';
 import {
-  CodeIndexFreshnessPayloadV1Schema,
   RevisionPairUnionLayoutV1Schema,
   type RevisionPairChangeV1,
   type RevisionPairFileRegionV1,
@@ -31,6 +30,7 @@ import {
   type RevisionPairUnionLayoutV1,
 } from '../../contracts/generated.ts';
 import { envelopePayload, useEnvelope } from '../../data/query/useEnvelope.ts';
+import { useCodeIndexFreshness } from '../../data/query/codeIndexFreshness.ts';
 import { authorizationState } from '../../ui/EnvelopeTruth.tsx';
 import { CenteredState, ReadSection } from '../../ui/ReadSection.tsx';
 import { StateChip } from '../../ui/StateChip.tsx';
@@ -55,11 +55,7 @@ export function CompareView({
   onSelectionChange: (selection: CompareSelection) => void;
 }) {
   const complete = isCompareSelectionComplete(selection);
-  const freshness = useEnvelope(
-    ['code-index', 'freshness', 'all'],
-    '/api/code-index/freshness',
-    CodeIndexFreshnessPayloadV1Schema,
-  );
+  const freshness = useCodeIndexFreshness({ staleTime: 60_000 });
   const indexed = indexedPrefill(envelopePayload(freshness.data)?.worktrees);
   const indexedBranch = indexed.status === 'unique' ? indexed.branch : undefined;
   const indexedRevision = indexed.status === 'unique' ? indexed.revision : undefined;

@@ -3,6 +3,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { useScope } from '../../data/scope/store.ts';
 import { readCompareSelection, type CompareSelection } from './compareLayout.ts';
 import { CompareView } from './CompareView.tsx';
 
@@ -12,10 +13,24 @@ const REVISION = 'a'.repeat(40);
 const EMPTY_SELECTION = readCompareSelection(new URLSearchParams());
 
 afterEach(() => {
+  useScope.setState({ scope: { kind: 'all' } });
   vi.unstubAllGlobals();
 });
 
 describe('Compare prefill', () => {
+  it('reads freshness from the selected project when prefilling a comparison', async () => {
+    useScope.setState({
+      scope: { kind: 'project', projectId: 'proj_other', label: 'Other', activation: 'selected' },
+    });
+    stubFreshness([]);
+    renderCompare();
+
+    await screen.findByText(/has not reported an indexed worktree revision/i);
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toEqual([
+      '/api/projects/proj_other/code-index/freshness',
+    ]);
+  });
+
   it('prefills head from a unique fresh indexed worktree', async () => {
     stubFreshness([
       worktree({
