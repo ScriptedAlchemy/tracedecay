@@ -9,9 +9,10 @@
 //! diagnostics are never sealed into a clean code-intelligence generation;
 //! stale findings cannot cross snapshots.
 //!
-//! The code index refers to these records only through
-//! `GenerationDiagnosticAttachmentV1::diagnostic_anchor`; it never
-//! stores a duplicate diagnostic record.
+//! No other contract embeds a copy of these records. A reference to one is its
+//! [`RetrievalAnchorId`]: a feedback finding carries that value as
+//! `retrieval_anchor_id`, and the diagnostic store resolves it back to the
+//! record through `DiagnosticStore::diagnostic_by_anchor`.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -166,8 +167,9 @@ impl DiagnosticRecordStateV1 {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct GenerationDiagnosticV1 {
-    /// Retrieval anchor addressing this record. The code index's
-    /// `GenerationDiagnosticAttachmentV1::diagnostic_anchor` points here.
+    /// Retrieval anchor addressing this record. A feedback finding carries
+    /// this value as `retrieval_anchor_id`; the diagnostic store resolves it
+    /// back to this record through `DiagnosticStore::diagnostic_by_anchor`.
     pub diagnostic_anchor: RetrievalAnchorId,
     /// The immutable clean code-intelligence generation this record is bound
     /// to. Findings never cross generations.

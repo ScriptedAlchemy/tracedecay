@@ -56,11 +56,11 @@ mod verified_sealed_segments;
 
 use maintenance::RegisteredSchemaConvergenceMaintenance;
 #[cfg(any(test, feature = "test-helpers"))]
-use mounts::SessionGraphPublicationTestGateState;
+use mounts::MemoryGraphBindingTestGateState;
 use retained_hook_tasks::RetainedHookTasks;
 
 #[cfg(any(test, feature = "test-helpers"))]
-pub use mounts::SessionGraphPublicationTestGate;
+pub use mounts::MemoryGraphBindingTestGate;
 
 /// RAII hold for a root-owned remote-recovery writer admission.
 ///
@@ -561,6 +561,7 @@ impl ProjectRuntimeOwnerRegistryV1 {
             ProjectRuntimeOwnerStateV1::ReplacingSessions,
         );
         Ok(Some(ProjectSessionReplacementReservationV1 {
+            retired_convergence: None,
             owners: self.clone(),
             project_id: project_id.clone(),
             sessions: Some(sessions),
@@ -1596,6 +1597,7 @@ impl Drop for UnattachedSessionRetirementV1 {
 /// reservation is fail-closed as `RecoveryRequired`, never a fabricated Ready
 /// replacement.
 struct ProjectSessionReplacementReservationV1 {
+    retired_convergence: Option<maintenance::RetiredSchemaConvergence>,
     owners: ProjectRuntimeOwnerRegistryV1,
     project_id: ProjectId,
     sessions: Option<ProjectSessionRetirementOwnerV1>,
@@ -2494,15 +2496,16 @@ impl DaemonSessionRuntimeRegistryV1 {
         self.project_owners
             .wait_for_session_graph(project_id)
             .await?;
-        let replacement = self
+        let mut replacement = self
             .project_owners
             .reserve_session_replacement(project_id)?;
-        if let Some(replacement) = &replacement {
+        if let Some(replacement) = &mut replacement {
             // Read the shard identity from the retained owner. Issuing an old
             // lease here would rebind a counted graph client into the
             // owner-retained slot that `into_retirement` just released.
             let shard_id = replacement.old_shard_id()?;
-            self.registered_schema_convergence
+            replacement.retired_convergence = self
+                .registered_schema_convergence
                 .retire(&shard_id)
                 .await
                 .map_err(|error| {
@@ -2581,13 +2584,9 @@ pub struct DaemonSessionRuntimeRegistryV1 {
     /// session maintenance (background historical schema convergence) for the
     /// shards it attaches. Short-lived CLI/hook processes stay `false`.
     long_lived_session_maintenance: bool,
-    /// Test-only hold applied immediately after each session relation-graph
-    /// open task publishes its settled state.
-    #[cfg(any(test, feature = "test-helpers"))]
-    session_graph_publication_gate: StdMutex<Option<Arc<SessionGraphPublicationTestGateState>>>,
     /// Test-only hold after memory graph settlement, before session binding.
     #[cfg(any(test, feature = "test-helpers"))]
-    memory_graph_binding_gate: StdMutex<Option<Arc<SessionGraphPublicationTestGateState>>>,
+    memory_graph_binding_gate: StdMutex<Option<Arc<MemoryGraphBindingTestGateState>>>,
 }
 
 // Each field is `Send + Sync`, but proving the registry walks those fields
@@ -2628,8 +2627,6 @@ const _: fn(&DaemonSessionRuntimeRegistryV1) = |value| {
         remote_recovery_project_lifecycle,
         long_lived_session_maintenance,
         #[cfg(any(test, feature = "test-helpers"))]
-        session_graph_publication_gate,
-        #[cfg(any(test, feature = "test-helpers"))]
         memory_graph_binding_gate,
     } = value;
     assert_send_sync(identity);
@@ -2660,8 +2657,6 @@ const _: fn(&DaemonSessionRuntimeRegistryV1) = |value| {
     assert_send_sync(session_sync_service);
     assert_send_sync(remote_recovery_project_lifecycle);
     assert_send_sync(long_lived_session_maintenance);
-    #[cfg(any(test, feature = "test-helpers"))]
-    assert_send_sync(session_graph_publication_gate);
     #[cfg(any(test, feature = "test-helpers"))]
     assert_send_sync(memory_graph_binding_gate);
 };

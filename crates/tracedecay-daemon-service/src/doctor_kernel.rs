@@ -224,9 +224,8 @@ fn code_index_mount_state(staleness: Option<CodeIndexStalenessStateV1>) -> CodeI
 /// lease, so it blocks neither admission nor retrieval. What it must not do is
 /// stay invisible. A shard still pending or running reads as `Stale`. One whose
 /// last attempt failed reads as `Degraded` and carries the failure the
-/// convergence task recorded, named `retrying` while the task will try again by
-/// itself and `stopped` once nothing will. An empty set is absent rather than a healthy claim, since a
-/// daemon with no mounted shard has converged nothing.
+/// convergence task recorded. An empty set is absent rather than a healthy
+/// claim, since a daemon with no mounted shard has converged nothing.
 #[must_use]
 pub fn schema_convergence_incomplete_read(
     unconverged: &[(
@@ -250,12 +249,6 @@ pub fn schema_convergence_incomplete_read(
                 DoctorEvidenceStateV1::Stale,
                 "running".to_owned(),
                 "schema convergence is running; the store stays served meanwhile",
-            ),
-            RegisteredSchemaConvergenceStatus::Retrying { message } => (
-                DoctorEvidenceStateV1::Degraded,
-                format!("retrying.{message}"),
-                "schema convergence failed an attempt and retries by itself; workflow storage \
-                 answers typed recovering meanwhile",
             ),
             RegisteredSchemaConvergenceStatus::Degraded { message } => (
                 DoctorEvidenceStateV1::Degraded,

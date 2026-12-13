@@ -138,14 +138,6 @@ fn default_verify() -> bool {
     true
 }
 
-/// Exact public input accepted by the read-only `tracedecay_rename_preview`.
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct RenamePreviewSurfaceRequestV1 {
-    /// Canonical `SymbolOccurrenceId` from the verified code graph.
-    pub node_id: String,
-}
-
 /// Exact public input accepted by `tracedecay_rename_symbol`.
 ///
 /// The five identity fields consume the preview's exact symbol identity; the

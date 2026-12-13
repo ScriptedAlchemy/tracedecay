@@ -6,29 +6,6 @@ use tracedecay_domain::ManifestDigest;
 
 use crate::error::ApplicationContractError;
 
-/// Exact graph-backed symbol identity returned by the published rename preview.
-/// These five fields are copied verbatim into `tracedecay_rename_symbol` so a
-/// later plan/apply can revalidate the same occurrence instead of a spelling.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RenamePreviewNodeV1 {
-    pub id: String,
-    pub qualified_name: String,
-    pub kind: String,
-    pub file: String,
-    pub name: String,
-}
-
-/// Read-only identity preview over one admitted immutable graph generation.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RenamePreviewResultV1 {
-    pub success: bool,
-    pub node: RenamePreviewNodeV1,
-    pub graph_revision: ManifestDigest,
-    pub message: String,
-}
-
 /// Exact preview material an apply must echo. Preview calls omit this value;
 /// apply rejects any mismatch before publishing a file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
