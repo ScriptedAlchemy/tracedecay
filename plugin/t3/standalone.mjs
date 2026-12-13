@@ -34,27 +34,17 @@ export const openStandaloneQueries = Effect.fn('TraceDecay.openStandaloneQueries
   if (typeof root !== 'string' || !root || root.includes('\0') || Buffer.byteLength(root) > 4096)
     return yield* invalidInput();
   const workspaceRoot = yield* Effect.tryPromise({ try: () => realpath(root), catch: unavailable });
-  const directory = () => lstat(workspaceRoot, { bigint: true });
-  const opened = yield* Effect.tryPromise({ try: directory, catch: unavailable });
-  if (!opened.isDirectory()) return yield* invalidInput();
-  const verifyRoot = async () => {
-    const current = await directory();
-    if (current.dev !== opened.dev || current.ino !== opened.ino || !current.isDirectory()) throw unavailable();
-  };
+  const directory = yield* Effect.tryPromise({ try: () => lstat(workspaceRoot), catch: unavailable });
+  if (!directory.isDirectory()) return yield* invalidInput();
   const closeReader = reader => Effect.sync(() => reader.close());
   const reader = yield* Effect.acquireRelease(
     Effect.try({ try: () => createReader({ workspaceRoot, projectId: identity(workspaceRoot) }, addon), catch: unavailable }),
     closeReader,
   );
+  yield* Effect.promise(() => reader.ready);
   const access = yield* Semaphore.make(1);
   const query = input => access.withPermit(Effect.tryPromise({
-    try: async signal => {
-      await verifyRoot();
-      signal.throwIfAborted();
-      const value = await reader.query(null, input);
-      await verifyRoot();
-      return value;
-    },
+    try: () => reader.query(null, input),
     catch: unavailable,
   }).pipe(Effect.onInterrupt(() => closeReader(reader))));
   return {

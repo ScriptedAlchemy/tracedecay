@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { constants, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { constants, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import { open, realpath } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -38,12 +38,31 @@ async function git(cwd, args, signal, patterns) {
   return (await result).stdout;
 }
 
+function directoryIdentity(path) {
+  const stat = lstatSync(path, { bigint: true });
+  if (!stat.isDirectory()) throw new Error('Expected a directory');
+  return `${stat.dev}:${stat.ino}`;
+}
+
 async function repository(path, signal) {
-  if (!isAbsolute(path)) throw new Error('Missing checkout');
-  const root = await realpath(path);
+  signal.throwIfAborted();
+  if (typeof path !== 'string' || !isAbsolute(path)) return null;
+  const root = realpathSync.native(path);
+  const rootIdentity = directoryIdentity(root);
   const [top, common] = (await git(root, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], signal)).split('\n');
-  if (!top || !common || await realpath(top) !== root) throw new Error('Expected a Git worktree root');
-  return { root, common: await realpath(common) };
+  if (!top || !common || realpathSync.native(top) !== root) return null;
+  const commonDirectory = realpathSync.native(common);
+  const commonIdentity = directoryIdentity(commonDirectory);
+  if (realpathSync.native(path) !== root || directoryIdentity(root) !== rootIdentity) return null;
+  return { root, rootIdentity, commonDirectory, commonIdentity };
+}
+
+function sameCommonDirectory(a, b) {
+  return a.commonDirectory === b.commonDirectory && a.commonIdentity === b.commonIdentity;
+}
+
+function sameCheckout(a, b) {
+  return b !== null && a.root === b.root && a.rootIdentity === b.rootIdentity && sameCommonDirectory(a, b);
 }
 
 async function readSource(root, path) {
@@ -488,18 +507,23 @@ async function survey(root, rawRoot, { directory, offset, branches, environmentI
   return Buffer.byteLength(JSON.stringify(result)) <= resultBytes ? result : unavailable;
 }
 
-export function createReader(project, addon) {
+export function createReader({ workspaceRoot, projectId }, addon) {
   const { CodeEngine, catalog, rankBatch } = addon ? require(addon) : loadStagedEngine();
   let languages;
   let generation = 0;
-  let projectRoot;
   const stop = new AbortController();
+  const { signal } = stop;
+  const lookup = path => repository(path, signal).catch(() => null);
+  const binding = lookup(workspaceRoot);
   let current;
+  function clearGeneration() {
+    current?.engine.close();
+    current = undefined;
+  }
   function close() {
     stop.abort();
     current?.engine.cancel();
-    current?.engine.close();
-    current = undefined;
+    clearGeneration();
   }
   let busy = false;
   async function query(worktreePath, input) {
@@ -530,25 +554,40 @@ export function createReader(project, addon) {
         (input.symbol !== undefined && (typeof input.symbol !== 'string' || !input.symbol.trim() || input.symbol.length > 256)))) {
       return { state: 'invalid-path' };
     }
-    const { signal } = stop;
-    const main = await repository(project.workspaceRoot, signal);
-    const checkout = worktreePath === null ? main : await repository(worktreePath, signal);
     // T3 keys responses by the registered path. Keep file access, generations
     // and citations bound to the physical checkout, even through a symlink.
-    const checkoutPath = resolve(worktreePath ?? project.workspaceRoot);
-    projectRoot ??= main.root;
-    if (projectRoot !== main.root || checkout.common !== main.common ||
-        checkout.root.length > 4096 || checkoutPath.length > 4096) return unavailable;
-    async function stillBound() {
-      const root = await realpath(project.workspaceRoot);
-      const active = worktreePath === null ? root : await realpath(checkoutPath);
+    const registered = await binding;
+    signal.throwIfAborted();
+    if (!registered) return unavailable;
+    const checkoutPath = resolve(worktreePath ?? workspaceRoot);
+    if (checkoutPath.length > 4096) return unavailable;
+    async function boundCheckout() {
+      const main = await lookup(workspaceRoot);
       signal.throwIfAborted();
-      return root === main.root && active === checkout.root;
+      if (!sameCheckout(registered, main)) return null;
+      if (worktreePath === null) return main;
+      const linked = await lookup(worktreePath);
+      signal.throwIfAborted();
+      return linked && sameCommonDirectory(registered, linked) ? linked : null;
     }
+    const checkout = await boundCheckout();
+    if (!checkout || checkout.root.length > 4096) return unavailable;
+    let result;
+    let stillBound;
+    try {
+      result = await readCheckout(checkout, checkoutPath, input);
+    } finally {
+      stillBound = sameCheckout(checkout, await boundCheckout());
+      if (!stillBound) clearGeneration();
+    }
+    return stillBound ? result : unavailable;
+  }
+
+  async function readCheckout(checkout, checkoutPath, input) {
     if (input.survey) {
-      const result = await survey(checkout.root, checkoutPath, input.survey, signal);
-      return await stillBound() ? result : unavailable;
+      return survey(checkout.root, checkoutPath, input.survey, signal);
     }
+    const code = input.projectCode;
     const worktree = digest(checkout.root);
     const retained = current?.worktree === worktree ? current : undefined;
     if (code && !languages) {
@@ -578,11 +617,11 @@ export function createReader(project, addon) {
     };
     const snapshot = await capture(checkout.root, path, signal, other, compare, terms, compare ? retained?.hints : undefined);
     signal.throwIfAborted();
-    if (compare) return await stillBound() ? projectReport(checkoutPath, code.operation, languages, snapshot, retained) : unavailable;
+    if (compare) return projectReport(checkoutPath, code.operation, languages, snapshot, retained);
     if (!snapshot || !snapshot.files.length || (other && !snapshot.files.some(file => file.path === other))) return code ? unavailable : { state: 'missing' };
     if (!retained) {
       current?.engine.close();
-      current = { worktree, engine: new CodeEngine(project.projectId, worktree) };
+      current = { worktree, engine: new CodeEngine(projectId, worktree) };
     }
     const reused = current.fingerprint === snapshot.fingerprint;
     if (!reused) {
@@ -600,7 +639,7 @@ export function createReader(project, addon) {
       // needs the small counters for this generation, even on large projects.
       const facts = code.operation === 'status' && current.stats ? null : await current.engine.facts();
       signal.throwIfAborted();
-      if (!await verified(checkout.root, snapshot, signal) || !await stillBound()) return unavailable;
+      if (!await verified(checkout.root, snapshot, signal)) return unavailable;
       signal.throwIfAborted();
       if (facts) {
         current.stats = { nodes: facts.symbols.length, edges: facts.relations.length,
@@ -619,12 +658,12 @@ export function createReader(project, addon) {
     const impact = await current.engine.impact(input.path, input.symbol);
     signal.throwIfAborted();
     if (!impact.sourceDigest) return { state: 'unindexed' };
-    if (!await verified(checkout.root, snapshot, signal) || !await stillBound()) return { state: 'changed' };
+    if (!await verified(checkout.root, snapshot, signal)) return { state: 'changed' };
     signal.throwIfAborted();
     return bounded({ state: 'ready', ...impact, worktree, digest: snapshot.files[0].sha,
       head: snapshot.head ?? null, omitted: snapshot.omitted, reused });
   }
-  return { query, close };
+  return { query, close, ready: binding.then(() => undefined) };
 }
 
 async function serve() {

@@ -198,6 +198,27 @@ test('a scoped query cannot switch to a replacement repository at the same path'
   })));
 });
 
+test('opening a scoped reader binds its Git common directory before the first query', async t => {
+  const { root, scratch, git } = await fixture(t);
+  const replacement = join(scratch, 'replacement');
+  git('init', '-q', replacement);
+  await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const service = yield* openStandaloneQueries({ root });
+    yield* Effect.promise(async () => {
+      await rename(join(root, '.git'), join(scratch, 'old-git'));
+      await rename(join(replacement, '.git'), join(root, '.git'));
+    });
+    yield* Effect.promise(() => assert.rejects(Effect.runPromise(service.projectCode(callers)), unavailable));
+    yield* Effect.promise(() => assert.rejects(Effect.runPromise(service.survey(street)), unavailable));
+  })));
+  await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const service = yield* openStandaloneQueries({ root });
+    assert.deepEqual(names(yield* service.projectCode(callers)), ['greet', 'invoke']);
+    const map = yield* service.survey(street);
+    assert.deepEqual(map.entries.map(entry => entry.path), ['src/use.ts', symbol.filePath]);
+  })));
+});
+
 test('the original CLI still reads, remembers, and adopts decision history', async t => {
   const { root, linked, scratch, run } = await fixture(t);
   const history = join(scratch, 'decisions.sqlite');

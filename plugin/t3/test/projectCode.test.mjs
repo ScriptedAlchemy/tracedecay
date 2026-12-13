@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -22,7 +22,7 @@ async function fixture(t) {
   const temp = await realpath(await mkdtemp(join(tmpdir(), 'tracedecay-query-')));
   t.after(() => rm(temp, { recursive: true, force: true }));
   const root = join(temp, 'project');
-  const git = (...args) => execFileSync('git', args, {
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=test@example.invalid', ...args], {
     cwd: temp, env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
   });
   git('init', '-q', root);
@@ -181,6 +181,8 @@ test('a linked checkout never borrows the main generation or its source evidence
   assert.equal(result.coverage.pendingReferences, 1);
   assert.equal((await run({ operation: 'freshness' })).index.state, 'unindexed');
   assert.deepEqual(names(await run({ operation: 'symbols', name: 'linked' })), []);
+  assert.deepEqual(names(await run({ operation: 'symbols', filePath: 'lib.rs' }, linked)), ['linked']);
+  assert.deepEqual(names(await run({ operation: 'symbols', filePath: 'lib.rs' })), names(main));
 });
 
 test('literal queries can find late paths and status preserves the focused generation', async t => {
@@ -277,6 +279,91 @@ test('changing the destination of a registered symlink cannot redirect a retaine
   assert.deepEqual(await reader.query(null, { survey: {
     directory: '', branches: false, environmentId: 'fixture', offset: 0,
   }}), { state: 'unavailable' });
+});
+
+test('a retained reader refuses code, survey, and impact from a replacement at the registered path', async t => {
+  const { root, temp, git, reader } = await fixture(t);
+  const code = { projectCode: { operation: 'symbols', filePath: 'lib.rs' } };
+  const survey = { survey: { directory: '', branches: false, environmentId: 'fixture', offset: 0 } };
+  const impact = { path: 'lib.rs', symbol: 'target' };
+  const linked = join(temp, 'linked');
+  git('-C', root, 'worktree', 'add', '--quiet', '--orphan', linked);
+  await writeFile(join(linked, 'lib.rs'), 'pub fn linked() {}\n');
+  assert.ok(names(await reader.query(null, code)).includes('target'));
+  assert.ok((await reader.query(null, survey)).entries.some(entry => entry.path === 'lib.rs'));
+  assert.equal((await reader.query(null, impact)).state, 'ready');
+  assert.deepEqual(names(await reader.query(linked, code)), ['linked']);
+
+  const replacement = join(temp, 'replacement');
+  git('init', '-q', replacement);
+  await writeFile(join(replacement, 'lib.rs'), 'pub fn target() {}\npub fn foreign() { target(); }\n');
+  await rename(root, join(temp, 'moved'));
+  await rename(replacement, root);
+  for (const input of [code, { projectCode: { operation: 'freshness' } }, survey, impact]) {
+    assert.deepEqual(await reader.query(null, input), { state: 'unavailable' });
+  }
+  await rename(join(root, '.git'), join(temp, 'replacement-git'));
+  await rename(join(temp, 'moved', '.git'), join(root, '.git'));
+  assert.deepEqual(await reader.query(null, code), { state: 'unavailable' });
+  assert.deepEqual(await reader.query(linked, code), { state: 'unavailable' });
+});
+
+test('a retained query rechecks Git identity before returning native code evidence', async t => {
+  const { root, temp, git, reader, run } = await fixture(t);
+  const replacement = join(temp, 'replacement');
+  git('init', '-q', replacement);
+  const code = { operation: 'symbols', filePath: 'lib.rs' };
+  assert.ok(names(await run(code)).includes('target'));
+  const { CodeEngine } = createRequire(import.meta.url)(addon);
+  const facts = CodeEngine.prototype.facts;
+  t.mock.method(CodeEngine.prototype, 'facts', async function () {
+    const value = await facts.call(this);
+    await rename(join(root, '.git'), join(temp, 'old-git'));
+    await rename(join(replacement, '.git'), join(root, '.git'));
+    return value;
+  }, { times: 1 });
+  assert.deepEqual(await reader.query(null, { projectCode: code }), { state: 'unavailable' });
+  assert.deepEqual(await reader.query(null, { projectCode: { operation: 'freshness' } }), { state: 'unavailable' });
+  assert.deepEqual(await reader.query(null, { survey: {
+    directory: '', branches: false, environmentId: 'fixture', offset: 0,
+  }}), { state: 'unavailable' });
+  assert.deepEqual(await reader.query(null, { path: 'lib.rs', symbol: 'target' }), { state: 'unavailable' });
+});
+
+test('a retained reader follows Git branch switches within the same repository', async t => {
+  const { root, git, reader, run } = await fixture(t);
+  const main = git('-C', root, 'symbolic-ref', '--short', 'HEAD').toString().trim();
+  git('-C', root, 'add', 'lib.rs');
+  git('-C', root, 'commit', '-qm', 'main sources');
+  const code = { operation: 'symbols', filePath: 'lib.rs' };
+  const initial = await run(code);
+  assert.ok(names(initial).includes('target'));
+  git('-C', root, 'switch', '-qc', 'topic');
+  await writeFile(join(root, 'lib.rs'), 'pub fn topic() {}\n');
+  git('-C', root, 'commit', '-qam', 'topic sources');
+  const switched = await run(code);
+  assert.deepEqual(names(switched), ['topic']);
+  assert.ok(switched.index.generation > initial.index.generation);
+  assert.equal((await reader.query(null, { survey: {
+    directory: '', branches: false, environmentId: 'fixture', offset: 0,
+  }})).branch, 'topic');
+  git('-C', root, 'switch', '-q', main);
+  assert.deepEqual(names(await run(code)), names(initial));
+});
+
+test('memory-only ranking works without a Git checkout', async t => {
+  const reader = createReader({ projectId: 'fixture' }, addon);
+  t.after(() => reader.close());
+  const [score] = await reader.query(null, { memoryRank: {
+    query: 'sqlite',
+    tokens: ['sqlite'],
+    candidates: [{
+      content: 'sqlite', entities: ['sqlite'], trust: 1, updatedAt: 1,
+      retrievalCount: 0, fts: 1, jaccard: 1,
+    }],
+    now: 1,
+  }});
+  assert.equal(score.scoreMillionths, 1_000_000);
 });
 
 test('status revalidates the generation without copying its native graph on every read', async t => {
