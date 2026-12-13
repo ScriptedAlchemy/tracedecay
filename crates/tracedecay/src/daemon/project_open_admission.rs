@@ -265,6 +265,17 @@ pub(super) enum ProjectOpenTaskClaim {
     Saturated,
 }
 
+impl ProjectOpenTaskClaim {
+    /// The claimed open's state, or the typed refusal answered in its place.
+    pub(super) fn in_flight(self) -> Result<tokio::sync::watch::Receiver<ProjectOpenTaskState>> {
+        match self {
+            Self::InFlight(state) => Ok(state),
+            Self::Failed(failure) => Err(failure.to_error()),
+            Self::Saturated => Err(super::project_routing::project_open_task_capacity_error()),
+        }
+    }
+}
+
 /// Result of waiting for the route's tracked full-capability project open.
 ///
 /// Core publication is intentionally independent from this wait: ordinary
@@ -1270,6 +1281,34 @@ mod typed_failure_tests {
             panic!("capacity refusal is a project route");
         };
         assert_eq!(failure.message, detail);
+    }
+
+    #[test]
+    fn refused_claims_answer_their_typed_refusal() {
+        let saturated = ProjectOpenTaskClaim::Saturated
+            .in_flight()
+            .err()
+            .expect("a saturated claim is refused");
+        assert_eq!(
+            saturated
+                .project_route_context()
+                .map(|(reason, retryable, _)| (reason.to_owned(), retryable)),
+            Some((
+                crate::daemon::PROJECT_OPEN_TASK_CAPACITY_REASON_CODE.to_owned(),
+                true
+            )),
+        );
+
+        let failed = ProjectOpenTaskClaim::Failed(ProjectOpenFailure::from_error(
+            &TraceDecayError::reset_required("graph", "unsupported schema version 18"),
+        ))
+        .in_flight()
+        .err()
+        .expect("a failed claim is refused");
+        assert_graph_schema_reset(&failed);
+
+        let (_updates, state) = tokio::sync::watch::channel(ProjectOpenTaskState::Opening);
+        assert!(ProjectOpenTaskClaim::InFlight(state).in_flight().is_ok());
     }
 }
 
