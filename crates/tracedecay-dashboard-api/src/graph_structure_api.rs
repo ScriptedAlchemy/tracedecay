@@ -16,7 +16,7 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use super::graph_service::{AdmittedGraphReadV1, GraphReadAdmissionOperation, admitted_graph};
+use super::graph_service::{GraphReadAdmissionOperation, admitted_graph};
 use super::read_model::{
     DashboardCoverageV1, DashboardDomainStateV1, DashboardEnvelopeV1, DashboardFreshnessV1,
     DashboardVersionV1, scope_from_state,
@@ -28,6 +28,7 @@ use crate::graph::{CodeGraphReadError, GraphQueryError};
 use tracedecay_code_index::graph_projection::{CodeGraphSemanticEdgeV1, CodeGraphSymbolSummaryV1};
 use tracedecay_contracts::CallableCodeOperationKind;
 use tracedecay_domain::{RelationEdgeKindV1, SymbolOccurrenceId};
+use tracedecay_graph_query::VerifiedGraphQuery;
 use tracedecay_runtime_core::db::engine::params;
 use tracedecay_runtime_core::native_runtime;
 use tracedecay_session_memory::memory::entities::normalize_entity;
@@ -346,7 +347,7 @@ async fn call_chain(
                 }
                 Err(error) => return graph_error_response::<CallChainMeasurementV1>(&state, error),
             }
-            let path = match graph.query.shortest_path(
+            let path = match graph.shortest_path(
                 &from_occurrence,
                 &to_occurrence,
                 &[RelationEdgeKindV1::Calls],
@@ -383,7 +384,7 @@ async fn call_chain(
                 },
                 2,
                 "endpoint nodes",
-                Some(graph.generation().to_owned()),
+                Some(graph.generation().as_str().to_owned()),
                 graph.freshness(),
             )
         },
@@ -409,7 +410,7 @@ async fn strata(
                 Ok(graph) => graph,
                 Err(response) => return *response,
             };
-            let graph_generation = graph.generation().to_owned();
+            let graph_generation = graph.generation().as_str().to_owned();
             let (snapshot, cache_state) = match state
                 .derived_snapshots
                 .strata
@@ -417,7 +418,7 @@ async fn strata(
                     let match_result = {
                         let _span = tracing::trace_span!("dashboard_api.graph.strata_dependencies")
                             .entered();
-                        graph.query.file_dependencies()
+                        graph.file_dependencies()
                     };
                     let dependencies = match match_result {
                         Ok(dependencies) => dependencies,
@@ -625,7 +626,7 @@ async fn node_facts(
                 measurement,
                 1,
                 "canonical fact-match arms",
-                Some(graph.generation().to_owned()),
+                Some(graph.generation().as_str().to_owned()),
                 graph.freshness(),
             )
         },
@@ -672,7 +673,7 @@ async fn node_tests(
                 Ok(node) => node,
                 Err(error) => return graph_error_response::<TestMapMeasurementV1>(&state, error),
             };
-            let graph_version = Some(graph.generation().to_owned());
+            let graph_version = Some(graph.generation().as_str().to_owned());
             if !is_callable_kind(&node.kind) {
                 return measured_response(
                     &state,
@@ -698,7 +699,7 @@ async fn node_tests(
             let match_result = {
                 let _span = tracing::trace_span!("dashboard_api.graph.test_map_impact").entered();
                 {
-                    graph.query.impact(
+                    graph.impact(
                         std::slice::from_ref(&occurrence),
                         &[RelationEdgeKindV1::Calls],
                         TEST_CALLER_DEPTH as u32,
@@ -730,7 +731,7 @@ async fn node_tests(
                 .iter()
                 .map(|caller| caller.summary.occurrence.clone())
                 .collect::<Vec<_>>();
-            let annotations = match graph.query.callers(
+            let annotations = match graph.callers(
                 &caller_occurrences,
                 &[RelationEdgeKindV1::Annotates],
                 STRATA_MAX_DEPENDENCY_EDGES,
@@ -894,7 +895,7 @@ async fn node_sessions(
             },
             eligible,
             "sessions with provider-native edited-file metadata",
-            Some(graph.generation().to_owned()),
+            Some(graph.generation().as_str().to_owned()),
             graph.freshness(),
         )
 
@@ -906,7 +907,7 @@ async fn admitted_structure_graph<T: Serialize>(
     state: &DashboardState,
     control: &DashboardHttpRequestControlV1,
     operation: impl Into<GraphReadAdmissionOperation>,
-) -> std::result::Result<AdmittedGraphReadV1, Box<Response>> {
+) -> std::result::Result<VerifiedGraphQuery, Box<Response>> {
     admitted_graph(state, control, operation)
         .await
         .map_err(|error| match error {
@@ -935,11 +936,10 @@ fn parse_occurrence<T: Serialize>(
 }
 
 fn symbol_summary(
-    graph: &AdmittedGraphReadV1,
+    graph: &VerifiedGraphQuery,
     occurrence: &SymbolOccurrenceId,
 ) -> std::result::Result<Option<CodeGraphSymbolSummaryV1>, CodeGraphReadError> {
     graph
-        .query
         .symbol_summary(occurrence)
         .map_err(super::graph_service::graph_query_read_error)
 }
@@ -984,7 +984,7 @@ fn node_ref(
 
 fn call_chain_steps(
     state: &DashboardState,
-    graph: &AdmittedGraphReadV1,
+    graph: &VerifiedGraphQuery,
     from: CodeGraphSymbolSummaryV1,
     path: Option<&[tracedecay_domain::CanonicalRelationEdgeV1]>,
 ) -> std::result::Result<Vec<CallChainStepV1>, CodeGraphReadError> {

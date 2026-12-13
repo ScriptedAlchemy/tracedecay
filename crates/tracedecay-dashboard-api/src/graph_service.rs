@@ -208,20 +208,6 @@ pub(super) fn graph_envelope_freshness(
     }
 }
 
-pub(super) struct AdmittedGraphReadV1 {
-    pub(super) query: VerifiedGraphQuery,
-}
-
-impl AdmittedGraphReadV1 {
-    pub(super) fn generation(&self) -> &str {
-        self.query.generation().as_str()
-    }
-
-    pub(super) fn freshness(&self) -> crate::graph::CodeGraphReadFreshnessV1 {
-        self.query.freshness()
-    }
-}
-
 pub(super) enum GraphReadAdmissionOperation {
     CallableCode(CallableCodeOperationKind),
     ApplicationSurface(ApplicationSurfaceOperation),
@@ -266,7 +252,7 @@ pub(super) async fn admitted_graph(
     state: &DashboardState,
     control: &DashboardHttpRequestControlV1,
     operation: impl Into<GraphReadAdmissionOperation>,
-) -> Result<AdmittedGraphReadV1, CodeGraphReadError> {
+) -> Result<VerifiedGraphQuery, CodeGraphReadError> {
     let (Some(admission), Some(projection)) = (
         state.code_graph_read_admission.as_ref(),
         state.code_graph_projection_read_port.as_ref(),
@@ -274,7 +260,7 @@ pub(super) async fn admitted_graph(
         return Err(CodeGraphReadError::MissingRegistry);
     };
     let operation = operation.into().resolve()?;
-    let query = open_verified_graph_query(
+    open_verified_graph_query(
         admission.as_ref(),
         projection.as_ref(),
         VerifiedGraphQueryRequest::new(
@@ -286,8 +272,7 @@ pub(super) async fn admitted_graph(
         None,
     )
     .await
-    .map_err(graph_query_read_error)?;
-    Ok(AdmittedGraphReadV1 { query })
+    .map_err(graph_query_read_error)
 }
 
 pub(super) fn graph_query_read_error(error: GraphQueryError) -> CodeGraphReadError {
@@ -305,18 +290,16 @@ pub async fn overview_payload(
 ) -> Result<GraphServiceReadV1<GraphOverviewPayloadV1>, CodeGraphReadError> {
     let graph = admitted_graph(state, control, CallableCodeOperationKind::Facets).await?;
     let census = graph
-        .query
         .census(LARGEST_FILES)
         .map_err(graph_query_read_error)?;
     let top_connected = graph
-        .query
         .degree_ranking(TOP_CONNECTED_SYMBOLS)
         .map_err(graph_query_read_error)?
         .ranked
         .iter()
         .map(ranked_node)
         .collect::<Result<Vec<_>, _>>()?;
-    let generation = graph.generation().to_owned();
+    let generation = graph.generation().as_str().to_owned();
     Ok(GraphServiceReadV1 {
         payload: GraphOverviewPayloadV1 {
             totals: GraphTotalsV1 {
@@ -370,7 +353,6 @@ pub async fn search_payload(
     )
     .await?;
     let page = graph
-        .query
         .search_symbols(
             query,
             None,
@@ -400,7 +382,7 @@ pub async fn search_payload(
             count: results.len(),
             results,
         },
-        generation: graph.generation().to_owned(),
+        generation: graph.generation().as_str().to_owned(),
         freshness: graph.freshness(),
     })
 }
@@ -413,7 +395,6 @@ pub async fn node_payload(
     let graph = admitted_graph(state, control, CallableCodeOperationKind::ExactOccurrence).await?;
     let occurrence = parse_occurrence(node_id)?;
     let summary = graph
-        .query
         .symbol_summary(&occurrence)
         .map_err(graph_query_read_error)?;
     let payload = if let Some(summary) = summary {
@@ -426,7 +407,7 @@ pub async fn node_payload(
     };
     Ok(GraphServiceReadV1 {
         payload,
-        generation: graph.generation().to_owned(),
+        generation: graph.generation().as_str().to_owned(),
         freshness: graph.freshness(),
     })
 }
@@ -440,27 +421,24 @@ pub async fn neighbors_payload(
     let graph = admitted_graph(state, control, ApplicationSurfaceOperation::CodeCallers).await?;
     let occurrence = parse_occurrence(node_id)?;
     if graph
-        .query
         .symbol_summary(&occurrence)
         .map_err(graph_query_read_error)?
         .is_none()
     {
         return Ok(GraphServiceReadV1 {
             payload: None,
-            generation: graph.generation().to_owned(),
+            generation: graph.generation().as_str().to_owned(),
             freshness: graph.freshness(),
         });
     }
     let seeds = [occurrence.clone()];
     let callers = single_seed(
         graph
-            .query
             .callers(&seeds, &[], MAX_GRAPH_RELATIONS)
             .map_err(graph_query_read_error)?,
     )?;
     let callees = single_seed(
         graph
-            .query
             .callees(&seeds, &[], MAX_GRAPH_RELATIONS)
             .map_err(graph_query_read_error)?,
     )?;
@@ -494,7 +472,6 @@ pub async fn neighbors_payload(
             Ok(rows)
         };
     let counts = graph
-        .query
         .edge_kind_counts(&occurrence)
         .map_err(graph_query_read_error)?;
     let mut merged = counts.outgoing;
@@ -520,7 +497,7 @@ pub async fn neighbors_payload(
                 })
                 .collect(),
         }),
-        generation: graph.generation().to_owned(),
+        generation: graph.generation().as_str().to_owned(),
         freshness: graph.freshness(),
     })
 }
@@ -543,7 +520,6 @@ pub async fn subgraph_payload(
         None
     } else {
         graph
-            .query
             .search_symbols(query, None, 0, 1)
             .map_err(graph_query_read_error)?
             .symbols
@@ -554,7 +530,6 @@ pub async fn subgraph_payload(
     let (mode, seed_id, nodes, nodes_capped) = if let Some(seed) = seed {
         let seed_id = Some(seed.as_str().to_owned());
         match graph
-            .query
             .symbol_summary(&seed)
             .map_err(graph_query_read_error)?
         {
@@ -563,13 +538,11 @@ pub async fn subgraph_payload(
                 let seeds = [seed.clone()];
                 let incoming = single_seed(
                     graph
-                        .query
                         .callers(&seeds, &[], MAX_GRAPH_RELATIONS)
                         .map_err(graph_query_read_error)?,
                 )?;
                 let outgoing = single_seed(
                     graph
-                        .query
                         .callees(&seeds, &[], MAX_GRAPH_RELATIONS)
                         .map_err(graph_query_read_error)?,
                 )?;
@@ -601,7 +574,6 @@ pub async fn subgraph_payload(
         ("seeded", None, Vec::new(), false)
     } else {
         let ranking = graph
-            .query
             .degree_ranking(node_budget.max(1))
             .map_err(graph_query_read_error)?;
         let capped = ranking.symbol_count > node_budget;
@@ -624,7 +596,6 @@ pub async fn subgraph_payload(
         Vec::new()
     } else {
         graph
-            .query
             .edges_among(&selected, &[], MAX_GRAPH_RELATIONS)
             .map_err(graph_query_read_error)?
     };
@@ -648,7 +619,7 @@ pub async fn subgraph_payload(
                 edges: edge_limit,
             },
         },
-        generation: graph.generation().to_owned(),
+        generation: graph.generation().as_str().to_owned(),
         freshness: graph.freshness(),
     })
 }
@@ -664,7 +635,6 @@ pub async fn path_payload(
     let from_occurrence = parse_occurrence(from)?;
     let to_occurrence = parse_occurrence(to)?;
     let path = graph
-        .query
         .shortest_path(
             &from_occurrence,
             &to_occurrence,
@@ -709,7 +679,7 @@ pub async fn path_payload(
                 .collect(),
             max_depth,
         },
-        generation: graph.generation().to_owned(),
+        generation: graph.generation().as_str().to_owned(),
         freshness: graph.freshness(),
     })
 }
@@ -735,13 +705,12 @@ fn single_seed(
 }
 
 fn summaries_for(
-    graph: &AdmittedGraphReadV1,
+    graph: &VerifiedGraphQuery,
     occurrences: &[SymbolOccurrenceId],
 ) -> Result<Vec<CodeGraphSymbolSummaryV1>, CodeGraphReadError> {
     let mut summaries = Vec::with_capacity(occurrences.len());
     for occurrence in occurrences {
         let Some(summary) = graph
-            .query
             .symbol_summary(occurrence)
             .map_err(graph_query_read_error)?
         else {
@@ -755,14 +724,13 @@ fn summaries_for(
 }
 
 fn degree_map(
-    graph: &AdmittedGraphReadV1,
+    graph: &VerifiedGraphQuery,
     occurrences: &[SymbolOccurrenceId],
 ) -> Result<BTreeMap<SymbolOccurrenceId, u64>, CodeGraphReadError> {
     if occurrences.is_empty() {
         return Ok(BTreeMap::new());
     }
     Ok(graph
-        .query
         .degrees(occurrences)
         .map_err(graph_query_read_error)?
         .into_iter()
