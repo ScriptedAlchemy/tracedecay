@@ -3,6 +3,7 @@
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use tracedecay_contracts::RequestContext;
+use tracedecay_contracts::retained_surfaces::TemporalWatermarksV1;
 use tracedecay_domain::canonical_text::encode_tagged_lowercase_hex;
 use tracedecay_domain::{
     HydrationStateV1, RetrievalAnchorId, RetrievalGrainV1, SessionId, TemporalModeV1,
@@ -24,7 +25,7 @@ use super::contract::{
     LcmDescribeServiceCommand, LcmDescribeServiceOutcome, LcmExpandServiceCommand,
     LcmExpandServiceOutcome, SessionRetrievalExplanationView, SessionRetrievalOmissionView,
     SessionRetrievalStoreScope, SessionRetrievalUnavailable, SessionRetrievalUnavailableReason,
-    SessionTemporalMetadataView, SessionTemporalWatermarksView,
+    SessionTemporalMetadataView,
 };
 use super::{
     APPLICATION_RETRIEVAL_MAX_BYTES, DaemonSessionRetrievalService, MESSAGE_SEARCH_MAX_BYTES,
@@ -86,7 +87,7 @@ impl DaemonSessionRetrievalService {
                 .iter()
                 .map(|ranked| ranked.anchor_id.clone())
                 .collect(),
-            watermarks: SessionTemporalWatermarksView {
+            watermarks: TemporalWatermarksV1 {
                 generation: watermarks.generation,
                 source: watermarks.source,
                 projection: watermarks.projection,

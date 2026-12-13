@@ -1088,7 +1088,7 @@ fn temporal(
             .into_iter()
             .map(|anchor| anchor.as_str().to_owned())
             .collect(),
-        watermarks: temporal_watermarks(value.watermarks),
+        watermarks: value.watermarks,
         coverage: coverage(value.coverage),
         source_coverage: value
             .source_coverage
@@ -1150,7 +1150,7 @@ fn coverage_omission(omission: SessionRetrievalCoverageOmissionView) -> Temporal
     }
 }
 
-pub(super) use super::wire::{coverage, source_coverage, temporal_watermarks};
+pub(super) use super::wire::{coverage, source_coverage};
 
 #[cfg(test)]
 mod refusal_tests {
