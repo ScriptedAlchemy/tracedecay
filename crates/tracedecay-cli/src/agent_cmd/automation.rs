@@ -64,8 +64,17 @@ pub(super) async fn install_codex_daemon_automation(
     // This performs a read-CAS-write through the daemon's configuration
     // application boundary. It also leaves an unchanged setting as a no-op,
     // so rerunning install neither creates a sidecar nor advances a revision.
-    crate::automation_cli::config::apply_project_automation_patch(profile, project_path, patch)
-        .await?;
+    let resolved =
+        crate::commands::resolve_project_scope(profile, project_path.to_path_buf()).await?;
+    let (current, revision) = crate::automation_cli::config::load_canonical_automation_config(
+        profile,
+        &resolved.project_path,
+    )
+    .await?;
+    crate::automation_cli::config::apply_project_automation_patch(
+        profile, &resolved, current, revision, patch,
+    )
+    .await?;
     eprintln!(
         "\x1b[32m✔\x1b[0m TraceDecay daemon automation is enabled in the daemon-managed project configuration."
     );

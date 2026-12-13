@@ -23,7 +23,7 @@ pub(crate) use daemon::{
 pub use gain::handle_gain;
 pub(crate) use index::{handle_init, handle_no_command, handle_sync};
 pub(crate) use profile_storage::handle_profile_storage_action;
-pub(crate) use scope::resolve_project_scope;
+pub(crate) use scope::{ResolvedCliScope, resolve_project_scope};
 pub(crate) use settings::{
     current_project_resolved_setting, mutate_project_configuration, project_configuration_set,
     repeated_query_hints_enabled, report_configuration_receipt,
