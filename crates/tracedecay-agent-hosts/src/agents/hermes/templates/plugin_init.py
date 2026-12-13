@@ -150,6 +150,10 @@ LCM_NATIVE_SCHEMAS = [
                     "anyOf": [{"type": "integer", "minimum": 0}, {"type": "string"}],
                     "description": "Optional inclusive maximum raw-message timestamp. Accepts Unix seconds, RFC3339, YYYY-MM-DD, or relative time like 'last hour'.",
                 },
+                "cursor": {
+                    "type": "string",
+                    "description": "Opaque continuation cursor from the preceding grep result. Reuse the same query, scope and filters.",
+                },
             },
             "required": ["query"],
         },
@@ -810,29 +814,65 @@ def _fact_store_schema_lookup(args: dict) -> str:
     })
 
 
+def _fact_store_visible_field(schema, definitions):
+    """Expand local references and type unions for Hermes provider adapters."""
+    if isinstance(schema, list):
+        return [_fact_store_visible_field(item, definitions) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    if "$ref" in schema:
+        definition = definitions[schema["$ref"].removeprefix("#/$defs/")]
+        schema = {**definition, **{key: value for key, value in schema.items() if key != "$ref"}}
+    field = {key: _fact_store_visible_field(value, definitions) for key, value in schema.items()}
+    if "const" in field:
+        field["enum"] = [field.pop("const")]
+    if "oneOf" in field:
+        field["anyOf"] = field.pop("oneOf")
+    types = field.get("type")
+    if isinstance(types, list):
+        return {"anyOf": [
+            {**field, "type": kind} if kind != "null" else {"type": "null"}
+            for kind in types
+        ]}
+    return field
+
+
 def _collapsed_fact_store_schema() -> dict:
-    """Hermes-facing fact_store(action=...) built from the exact-route catalog."""
+    """Expose flat fields even through providers that remove root-level oneOf."""
     definitions = {}
     branches = []
+    fields = {"action": {"type": "string", "enum": sorted(FACT_STORE_EXACT_ROUTES)}}
+    shared_fields = {}
+    required_fields = []
     for action in sorted(FACT_STORE_EXACT_ROUTES):
         branch = _fact_store_action_schema(action)
         for key, definition in branch.pop("$defs", {}).items():
             if definitions.setdefault(key, definition) != definition:
                 raise ValueError(f"conflicting fact_store schema definition: {key}")
+        for name, schema in branch["properties"].items():
+            if name == "action":
+                continue
+            choices = shared_fields.setdefault(name, [])
+            if schema not in choices:
+                choices.append(schema)
+        required = branch["required"][1:]
+        if required:
+            required_fields.append(f"{action}: {', '.join(required)}")
         branches.append(branch)
+    for name, choices in shared_fields.items():
+        schema = choices[0] if len(choices) == 1 else {"anyOf": choices}
+        fields[name] = _fact_store_visible_field(schema, definitions)
     return {
         "name": "fact_store",
         "description": (
             "Holographic memory fact store. Set action and pass that operation's "
-            "arguments in the same object. Curation requires a project. A client "
-            "that cannot read the per-action branches below gets one action's "
-            "exact schema from fact_store_schema(action=...)."
+            "arguments in the same object. Curation requires a project. "
+            f"Required arguments by action: {'. '.join(required_fields)}. "
+            "Get action-specific options from fact_store_schema(action=...)."
         ),
         "parameters": {
             "type": "object",
-            "properties": {
-                "action": {"type": "string", "enum": sorted(FACT_STORE_EXACT_ROUTES)},
-            },
+            "properties": fields,
             "required": ["action"],
             "oneOf": branches,
             "$defs": definitions,

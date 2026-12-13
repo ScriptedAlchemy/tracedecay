@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Verify the generated tracedecay plugin against STOCK (upstream) Hermes.
 
-Run from the upstream hermes-agent repo root with its own interpreter
-(`.venv/bin/python` after `uv sync`), after `tracedecay install --agent hermes`
-wrote the plugin into a throwaway profile:
+Run from the fixture project using a Hermes source environment or an installed
+stock wheel. First run `tracedecay install --agent hermes` in the throwaway
+profile, as done by `scripts/hermes_stock_integration.sh`:
 
     HOME=<throwaway> \
     .venv/bin/python scripts/hermes_stock_check.py
@@ -13,10 +13,11 @@ Asserts the surfaces stock Hermes actually exposes:
   2. Hermes keeps its native compressor while LCM readers register as tools,
   3. the memory provider is discovered via `memory.provider` config
      (stock routes providers through plugins/memory, not PluginContext),
-  4. real tool dispatch round-trips through the tracedecay binary
-     (memory facts, LCM status/retrieval, graph status).
+  4. the agent renders and dispatches active and inactive fact tools, including
+     routing and approvals, and both LCM aliases and exact routes reach the CLI.
 
-Everything runs offline: compression pressure checks do not call a model.
+Tool calls use predetermined inputs and only the synthetic approval decision
+and curation dispatch are intercepted. No model request is made.
 """
 
 import json
@@ -25,6 +26,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 PASS = 0
 
@@ -113,6 +115,255 @@ def assert_decoded_result(payload, *required_fields):
     return payload
 
 
+def decoded_tool_result(raw, plugin):
+    outer = assert_tool_dispatch_success(raw)
+    payloads = plugin._content_json_payloads(outer["content"])
+    assert len(payloads) == 1, outer
+    payload, error = plugin._application_envelope_payload(payloads[0])
+    assert error is None, error
+    return payload
+
+
+def stock_agent(toolsets, session_id="stock-check-session"):
+    from run_agent import AIAgent
+
+    return AIAgent(
+        base_url="http://127.0.0.1:1/v1",
+        api_key="offline",
+        provider="custom",
+        model="stock-check-model",
+        session_id=session_id,
+        enabled_toolsets=toolsets,
+        quiet_mode=True,
+        skip_context_files=True,
+        tool_delay=0,
+    )
+
+
+def model_call(agent, name, args):
+    """Feed one deterministic tool call through the normal stock executor."""
+    from types import SimpleNamespace
+
+    messages = []
+    response = SimpleNamespace(tool_calls=[SimpleNamespace(
+        id="stock-check-call",
+        function=SimpleNamespace(name=name, arguments=json.dumps(args)),
+    )])
+    agent._execute_tool_calls(response, messages, "stock-check-task")
+    raw = next(message["content"] for message in messages if message["role"] == "tool")
+    # Hermes can append guardrail advice after the plugin's JSON error.
+    _, end = json.JSONDecoder().raw_decode(raw)
+    return raw[:end]
+
+
+def verify_memory_schemas(agent, plugin):
+    from agent.anthropic_adapter import convert_tools_to_anthropic
+    from agent.gemini_native_adapter import build_gemini_request
+
+    stock_tools = {item["function"]["name"]: item for item in agent.tools}
+    assert {"fact_store", "fact_feedback", "memory_status", "fact_store_schema"} <= stock_tools.keys()
+    assert not plugin.MEMORY_PROVIDER_TOOLS.intersection(stock_tools)
+    raw = stock_tools["fact_store"]["function"]["parameters"]
+    rendered = convert_tools_to_anthropic([stock_tools["fact_store"]])[0]
+    rendered_schema = rendered["input_schema"]
+    assert "query" in rendered_schema["properties"], rendered_schema["properties"].keys()
+    gemini = build_gemini_request(
+        messages=[{"role": "user", "content": "Recall a project fact."}],
+        tools=[stock_tools["fact_store"]],
+    )["tools"][0]["functionDeclarations"][0]["parameters"]
+    assert all(gemini["properties"].values()), gemini
+    selector_schema = gemini["properties"]["project_selector"]
+    selector_object = next(choice for choice in selector_schema["anyOf"] if choice.get("type") == "object")
+    assert selector_object["properties"]["project_id"]["type"] == "string", selector_schema
+    branches = {branch["properties"]["action"]["const"]: branch for branch in raw["oneOf"]}
+    assert branches.keys() == plugin.FACT_STORE_EXACT_ROUTES.keys()
+    for action, route in plugin.FACT_STORE_EXACT_ROUTES.items():
+        exact = plugin.TOOL_SCHEMAS_BY_NAME[route]["parameters"]
+        branch = branches[action]
+        assert set(branch["required"]) == {"action", *exact.get("required", ())}
+        assert branch["additionalProperties"] is False
+        lookup = json.loads(model_call(agent, "fact_store_schema", {"action": action}))
+        assert lookup["tool"] == route, lookup
+        schema = lookup["parameters"]
+        assert schema["required"] == branch["required"], schema
+        assert schema.get("$defs", {}) == exact.get("$defs", {}), schema
+        assert all(rendered_schema["properties"].get(field) for field in branch["required"])
+        assert set(branch["required"]) <= gemini["properties"].keys(), (action, gemini)
+    ok("stock agent injects all fact schemas and two provider adapters retain flat call fields")
+
+
+def verify_memory_routing(agent, plugin, project_root):
+    import tempfile
+    from agent.runtime_cwd import clear_session_cwd, set_session_cwd
+
+    project = plugin.call_tracedecay_json("tracedecay_project_context", {"path": project_root})
+    selector = {"project_id": project["project"]["project_id"]}
+    real_run = plugin.tools.subprocess.run
+    calls = []
+
+    def record(argv, *args, **kwargs):
+        if argv[1:2] == ["tool"] and "--args" in argv:
+            index = argv.index("--args")
+            calls.append((argv, json.loads(argv[index + 1])))
+            if "tracedecay_fact_store_curate" in argv:
+                return subprocess.CompletedProcess(argv, 0, stdout="{}", stderr="")
+        return real_run(argv, *args, **kwargs)
+
+    def call(args):
+        return model_call(agent, "fact_store", args)
+
+    required_values = {
+        "content": "fixture", "query": "fixture", "entity": "fixture",
+        "entities": ["fixture"], "fact_id": "fact.fixture", "superseded_by": "fact.replacement",
+    }
+    with patch.object(plugin.tools.subprocess, "run", record):
+        for action, route in plugin.FACT_STORE_EXACT_ROUTES.items():
+            required = plugin.TOOL_SCHEMAS_BY_NAME[route]["parameters"].get("required", [])
+            for omitted in required:
+                args = {"action": action, **{key: required_values[key] for key in required if key != omitted}}
+                assert omitted in json.loads(call(args))["error"], args
+        for args in (
+            {"action": "search"}, {"action": "search", "query": "fixture", "fact_id": "wrong"},
+            {"action": "unknown"}, {"action": "curate", "memory_scope": "user"},
+            {"action": "list", "project_selector": {}},
+        ):
+            assert json.loads(call(args)).get("error"), args
+        assert not calls, calls
+
+        assert json.loads(call({"action": "curate", "fact_review_limit": 2})) == {}
+        (argv, payload), = calls
+        assert argv[argv.index("--project") + 1] == project_root
+        assert payload == {"fact_review_limit": 2, "format": "json"}, payload
+        calls.clear()
+
+        with tempfile.TemporaryDirectory() as directory:
+            set_session_cwd(directory)
+            try:
+                unregistered = stock_agent(["memory"], "stock-check-unregistered")
+                error = json.loads(model_call(unregistered, "fact_store", {"action": "curate"}))
+                assert "requires a registered project" in error["error"], error
+                assert not calls, calls
+            finally:
+                clear_session_cwd()
+
+        preference = "stock Hermes prefers fixture-local testing"
+        assert_tool_dispatch_success(call({"action": "add", "content": preference, "category": "user_pref"}))
+        (argv, payload), = calls
+        assert "--project" not in argv and payload["memory_scope"] == "user", calls
+        calls.clear()
+
+        fact = "stock Hermes selected project fact"
+        assert_tool_dispatch_success(call({"action": "add", "content": fact, "project_selector": selector}))
+        effects = [(argv, payload) for argv, payload in calls if "tracedecay_fact_store_add" in argv]
+        (argv, payload), = effects
+        assert argv[argv.index("--project") + 1] == project_root and "project_selector" not in payload
+        selected = decoded_tool_result(call({"action": "search", "query": fact, "project_selector": selector}), plugin)
+        assert selected["hits"], selected
+    ok("stock fact calls validate before dispatch, preserve curation bounds and route preferences and selectors")
+
+
+def verify_inactive_memory(plugin, project_root):
+    from model_tools import get_tool_definitions
+    from plugins.memory import _get_active_memory_provider
+    from tools.registry import registry
+
+    assert _get_active_memory_provider() != "tracedecay"
+    definitions = get_tool_definitions(
+        enabled_toolsets=["tracedecay"], quiet_mode=True, skip_tool_search_assembly=True,
+    )
+    visible = {tool["function"]["name"]: tool["function"]["parameters"] for tool in definitions}
+    assert plugin.MEMORY_PROVIDER_TOOLS <= visible.keys()
+    assert not {"fact_store", "fact_store_schema"} & visible.keys()
+    for route in plugin.FACT_STORE_EXACT_ROUTES.values():
+        exact = plugin.TOOL_SCHEMAS_BY_NAME[route]["parameters"]
+        assert registry.get_schema(route)["parameters"] == exact, route
+        assert visible[route].get("required", []) == exact.get("required", []), route
+        assert visible[route]["properties"].keys() >= exact["properties"].keys(), route
+    found = registry.dispatch("tracedecay_fact_store_search", {"query": "stock hermes"}, project_root=project_root)
+    assert_decoded_result(decoded_tool_result(found, plugin), "hits", "owner")
+    ok("inactive provider exposes and dispatches the exact registered fact actions")
+
+
+def verify_approvals(agent, plugin, context, *, active):
+    from tools import approval
+
+    name = "fact_store" if active else "tracedecay_fact_store_add"
+    mode = "active" if active else "inactive"
+    args = {"content": f"stock {mode} approval fixture"}
+    if active:
+        args["action"] = "add"
+
+    requests = []
+
+    def require_approval(tool_name, **_kwargs):
+        if tool_name == name:
+            requests.append(tool_name)
+            return {"action": "approve", "message": "Approve the synthetic fact write"}
+        return None
+
+    def count_facts():
+        result = plugin.call_tracedecay_json("tracedecay_fact_store_list", {"limit": 200})
+        assert_decoded_result(result, "facts", "owner")
+        return len(result["facts"])
+
+    context.register_hook("pre_tool_call", require_approval)
+    token = approval.set_hermes_interactive_context(True)
+    try:
+        initial = count_facts()
+        for choice in ("deny", "once"):
+            with patch.object(approval, "prompt_dangerous_approval", return_value=choice) as prompt:
+                result = model_call(agent, name, args)
+            prompt.assert_called_once()
+            if choice == "deny":
+                assert "User denied" in json.loads(result)["error"], result
+                assert count_facts() == initial
+            else:
+                assert_tool_dispatch_success(result)
+                assert count_facts() == initial + 1
+    finally:
+        approval.reset_hermes_interactive_context(token)
+    assert requests == [name, name], requests
+    ok("stock Hermes honors deny and approve-once for fact writes")
+
+
+def verify_lcm_aliases(agent, plugin):
+    query = "hello"
+    native = decoded_tool_result(model_call(agent, "lcm_grep", {"query": query}), plugin)
+    prefixed = decoded_tool_result(model_call(agent, "tracedecay_lcm_grep", {
+        "query": query, "scope": "current", "provider": "hermes", "session_id": agent.session_id,
+    }), plugin)
+    assert native["hits"] and native["hits"] == prefixed["hits"], (native, prefixed)
+    assert native["sort"] == prefixed["sort"] == "relevance"
+    all_sessions = decoded_tool_result(model_call(agent, "tracedecay_lcm_grep", {"query": query}), plugin)
+    assert native["provider"] == "hermes" and all_sessions["provider"] == "all"
+    assert all(hit["kind"] == "raw_message" and hit["session_id"] == agent.session_id for hit in native["hits"])
+    assert any(hit["session_id"] != agent.session_id for hit in all_sessions["hits"]), all_sessions
+
+    opts = {"query": query, "include_summaries": True}
+    with_bounds = decoded_tool_result(model_call(agent, "lcm_grep", {
+        **opts, "time_from": "2100-01-01", "time_to": "2100-01-02",
+    }), plugin)
+    exact_bounds = decoded_tool_result(model_call(agent, "tracedecay_lcm_grep", {
+        **opts, "start_time": "2100-01-01", "end_time": "2100-01-02",
+        "scope": "current", "provider": "hermes", "session_id": agent.session_id,
+    }), plugin)
+    assert with_bounds["hits"] == exact_bounds["hits"] == [], (with_bounds, exact_bounds)
+    assert "only relevance" in json.loads(model_call(agent, "lcm_grep", {"query": query, "sort": "recency"}))["error"]
+
+    hit = next(hit for hit in native["hits"] if hit.get("store_id") is not None)
+    native_expansion = decoded_tool_result(model_call(agent, "lcm_expand", {
+        "store_id": hit["store_id"], "max_tokens": 25,
+    }), plugin)
+    exact_expansion = decoded_tool_result(model_call(agent, "tracedecay_lcm_expand", {
+        "target": {"kind": "raw_message", "store_id": hit["store_id"]}, "content_limit": 100,
+        "provider": "hermes", "session_id": agent.session_id,
+    }), plugin)
+    assert native_expansion["expansion"] and native_expansion["expansion"] == exact_expansion["expansion"]
+    assert "exactly one" in json.loads(model_call(agent, "lcm_expand", {}))["error"]
+    ok("native and exact LCM routes agree with matched scope, bounds, ranking and expansion inputs")
+
+
+
 def main():
     hermes_home = os.path.join(os.environ["HOME"], ".hermes")
     project_root = os.getcwd()
@@ -129,15 +380,16 @@ def main():
         / "managed-check"
         / "SKILL.md"
     )
-    managed_skill.parent.mkdir(parents=True, exist_ok=True)
-    managed_skill.write_text(
-        "---\nname: managed-check\ndescription: Managed skill registration check.\n---\n\n"
-        "# Managed check\n\nHermes can load this exported managed skill.\n",
-        encoding="utf-8",
-    )
+    if "--inactive" not in sys.argv:
+        managed_skill.parent.mkdir(parents=True, exist_ok=True)
+        managed_skill.write_text(
+            "---\nname: managed-check\ndescription: Managed skill registration check.\n---\n\n"
+            "# Managed check\n\nHermes can load this exported managed skill.\n",
+            encoding="utf-8",
+        )
 
     # 1. Stock general plugin manager: discovery, enablement, registrations.
-    from hermes_cli.plugins import get_plugin_manager, get_plugin_context_engine
+    from hermes_cli.plugins import PluginContext, get_plugin_manager, get_plugin_context_engine
 
     manager = get_plugin_manager()
     manager.discover_and_load()
@@ -147,6 +399,10 @@ def main():
     assert loaded.error is None, f"tracedecay plugin load error: {loaded.error}"
     plugin = loaded.module
     ok("plugin loads via stock PluginManager")
+    if "--inactive" in sys.argv:
+        verify_inactive_memory(plugin, project_root)
+        verify_approvals(stock_agent(["tracedecay"]), plugin, PluginContext(loaded.manifest, manager), active=False)
+        return
     assert "pre_llm_call" in loaded.hooks_registered, loaded.hooks_registered
     ok("pre_llm_call hook registered")
     assert "tracedecay_status" in loaded.commands_registered, loaded.commands_registered
@@ -240,18 +496,15 @@ def main():
     # 2. Exercise the real host selector and compressor. Registering a no-op
     # plugin engine here would silently disable native automatic compaction.
     from hermes_cli.config import load_config
-    from agent.agent_init import _select_context_engine
     from agent.context_compressor import ContextCompressor
 
     config = load_config()
     engine_name = (config.get("context") or {}).get("engine") or "compressor"
     assert engine_name == "compressor", f"context.engine = {engine_name!r}"
     assert get_plugin_context_engine() is None
-    assert _select_context_engine(config) is None
-    compressor = ContextCompressor(
-        model="stock-check-model", config_context_length=128000,
-        threshold_percent=0.75, quiet_mode=True,
-    )
+    agent = stock_agent(["tracedecay", "memory"])
+    compressor = agent.context_compressor
+    assert isinstance(compressor, ContextCompressor), type(compressor)
     assert compressor.should_compress(1000) is False
     assert compressor.should_compress(compressor.threshold_tokens) is True
     ok("stock Hermes retains native compaction and responds to context pressure")
@@ -262,18 +515,14 @@ def main():
         raw = registry.dispatch(
             "lcm_status", {}, session_id="stock-check-session", project_root=project_root,
         )
-        outer = assert_tool_dispatch_success(raw)
-        payloads = plugin._content_json_payloads(outer["content"])
-        assert len(payloads) == 1, outer
-        payload, error = plugin._application_envelope_payload(payloads[0])
-        assert error is None, error
-        return payload
+        return decoded_tool_result(raw, plugin)
 
     lcm_status_argv = []
     real_subprocess_run = plugin.tools.subprocess.run
     try:
         def capture_lcm_status_argv(argv, *args, **kwargs):
-            lcm_status_argv.append(argv)
+            if "tracedecay_lcm_status" in argv:
+                lcm_status_argv.append(argv)
             return real_subprocess_run(argv, *args, **kwargs)
 
         plugin.tools.subprocess.run = capture_lcm_status_argv
@@ -297,7 +546,7 @@ def main():
 
     messages = [
         {"role": "user", "content": "hello"},
-        {"role": "assistant", "content": "hi there"},
+        {"role": "assistant", "content": "hello from the assistant"},
     ]
     # 3. Memory provider: stock discovers providers via plugins/memory and the
     #    memory.provider config key (the general PluginContext has no
@@ -317,12 +566,12 @@ def main():
     ok("memory provider discovered and available on stock")
 
     provider.initialize("stock-check-session", project_root=project_root)
-    schema_names = [schema["name"] for schema in provider.get_tool_schemas()]
-    assert schema_names == ["fact_store", "fact_feedback", "memory_status", "fact_store_schema"], schema_names
-    ok("memory tool schemas collapsed to fact_store/fact_feedback/memory_status plus the fact_store_schema lookup")
+    verify_memory_schemas(agent, plugin)
+    verify_memory_routing(agent, plugin, project_root)
 
     assert_tool_dispatch_success(
-        provider.handle_tool_call(
+        model_call(
+            agent,
             "fact_store",
             {
                 "action": "add",
@@ -448,6 +697,15 @@ def main():
     }
     assert isolation_marker not in first_contents, first_project_result
     assert isolation_marker in second_contents, second_project_result
+    other_selector = {"project_id": second_project_result["owner"]["project_id"]}
+    selected = decoded_tool_result(model_call(agent, "fact_store", {
+        "action": "search", "query": isolation_marker, "project_selector": other_selector,
+    }), plugin)
+    assert any(hit["fact"]["content"] == isolation_marker for hit in selected["hits"]), selected
+    cross_effect = json.loads(model_call(agent, "fact_store", {
+        "action": "add", "content": "cross-project refusal fixture", "project_selector": other_selector,
+    }))
+    assert "requires the active project" in cross_effect["error"], cross_effect
     ok("memory facts remain isolated between Hermes session projects")
 
     # 4. Graph tool dispatch through generated tools.py against the real cwd,
@@ -504,6 +762,14 @@ def main():
     assert grep["query"] == "hello", grep
     assert isinstance(grep["hits"], list), grep
     ok("sync_turn ingests the turn into the LCM raw store")
+    second_session = "stock-check-session-other"
+    provider.sync_turn("hello from the other conversation", "hello again", session_id=second_session)
+    alternate = call_when_ready(lambda: plugin.call_tracedecay_json("tracedecay_lcm_status", {
+        "provider": "hermes", "session_id": second_session,
+    }, project_root=project_root), timeout_seconds=30)
+    assert alternate.get("status") == "ok", alternate
+    verify_lcm_aliases(agent, plugin)
+    verify_approvals(agent, plugin, PluginContext(loaded.manifest, manager), active=True)
 
     print(f"1..{PASS}")
     print(f"stock hermes integration: all {PASS} checks passed")

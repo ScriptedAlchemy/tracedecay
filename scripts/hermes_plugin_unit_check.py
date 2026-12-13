@@ -841,7 +841,10 @@ def _check_fact_store_schema_lookup(plugin, ctx, host_home: Path, runtime_projec
     assert removed == "tracedecay_fact_store_probe"
 
     root_view = schemas["fact_store"]["parameters"]["properties"]
-    assert set(root_view) == {"action"}, root_view
+    branches = schemas["fact_store"]["parameters"]["oneOf"]
+    assert set(root_view) == {field for branch in branches for field in branch["properties"]}
+    assert root_view["query"] == plugin._fact_store_action_schema("search")["properties"]["query"]
+    assert "search: query" in schemas["fact_store"]["description"]
     dispatched = []
 
     def capture(argv, **_kwargs):
@@ -1014,6 +1017,7 @@ def _check_lcm_native_alias(plugin, ctx, host_home: Path):
     retained = plugin.TOOL_SCHEMAS_BY_NAME["tracedecay_lcm_grep"]["parameters"]["properties"]
     assert properties["include_summaries"]["default"] is False
     assert properties["sort"]["enum"] == ["relevance"]
+    assert properties["cursor"]["type"] == "string"
     for name in ("lcm_grep", "lcm_load_session"):
         fields = registered[name]["parameters"]["properties"]
         limit = fields["limit"]
@@ -1042,6 +1046,7 @@ def _check_lcm_native_alias(plugin, ctx, host_home: Path):
             ({"query": "q"}, {"scope": "current"}),
             ({"query": "q", "include_summaries": True}, {"scope": "current", "include_summaries": True}),
             ({"query": "q", "sort": "relevance", "session_scope": "all"}, {"scope": "all"}),
+            ({"query": "q", "cursor": "fixture-cursor"}, {"scope": "current", "cursor": "fixture-cursor"}),
             ({"query": "q", "session_scope": "session", "session_id": "other"}, {"scope": "session", "session_id": "other"}),
             ({"query": "q", "time_from": 0, "time_to": 2_000_000_000},
              {"scope": "current", "start_time": 0, "end_time": 2_000_000_000}),
