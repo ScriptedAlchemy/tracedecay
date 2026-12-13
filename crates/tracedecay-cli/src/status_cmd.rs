@@ -15,7 +15,7 @@ use tracedecay_contracts::project_open::{
 };
 use tracedecay_contracts::retained_surfaces::{FactCommitOwnerV1, MemoryStatusV1};
 use tracedecay_contracts::retrieval::StatusCodeIndexFreshnessV1;
-use tracedecay_contracts::storage::{SchemaConvergenceFindingV1, SchemaConvergenceStateV1};
+use tracedecay_contracts::storage::SchemaConvergenceFindingV1;
 use tracedecay_daemon_service::reject_stalled_project_open_status;
 use tracedecay_runtime_core::native_runtime::{TimeoutError, timeout_at};
 
@@ -411,14 +411,7 @@ async fn handle_status_command_within(
                 short,
             );
             for finding in &schema_convergences {
-                match finding.state {
-                    SchemaConvergenceStateV1::Pending
-                    | SchemaConvergenceStateV1::Running
-                    | SchemaConvergenceStateV1::Degraded
-                    | SchemaConvergenceStateV1::Completed => {
-                        println!("{}", schema_convergence_line(finding));
-                    }
-                }
+                println!("{}", schema_convergence_line(finding));
             }
             match &github_source {
                 Some(GitHubSourceReadingV1::Observed(source)) => {
