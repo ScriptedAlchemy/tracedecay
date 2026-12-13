@@ -1,12 +1,11 @@
 use super::contract::{
-    SessionRetrievalUnavailable, SessionRetrievalUnavailableReason, SessionRetrievalWorkerBlocker,
-    SessionRetrievalWorkerRetryClass, SessionRetrievalWorkerStatusView,
+    SessionRetrievalUnavailable, SessionRetrievalUnavailableReason,
+    SessionRetrievalWorkerStatusView,
 };
 use tracedecay_sessions::serving::{
     SessionProjectionServingState, SessionProjectionServingStatus,
     SessionProjectionServingStatusPort, SessionProjectionStaleReason,
-    SessionProjectionUnavailableReason, SessionProjectionWorkerBlocker,
-    SessionProjectionWorkerRetryClass,
+    SessionProjectionUnavailableReason,
 };
 
 pub(super) fn not_current_unavailable(
@@ -54,28 +53,98 @@ fn worker_status(status: &SessionProjectionServingStatus) -> SessionRetrievalWor
     SessionRetrievalWorkerStatusView {
         last_progress_at_unix_micros: status.last_progress_at_unix_micros,
         backlog: status.backlog,
-        blocker: status.blocker.map(|blocker| match blocker {
-            SessionProjectionWorkerBlocker::WorkerMissing => {
-                SessionRetrievalWorkerBlocker::WorkerMissing
-            }
-            SessionProjectionWorkerBlocker::WorkerPanicked => {
-                SessionRetrievalWorkerBlocker::WorkerPanicked
-            }
-            SessionProjectionWorkerBlocker::WorkerStopped => {
-                SessionRetrievalWorkerBlocker::WorkerStopped
-            }
-            SessionProjectionWorkerBlocker::Storage => SessionRetrievalWorkerBlocker::Storage,
-            SessionProjectionWorkerBlocker::Projector => SessionRetrievalWorkerBlocker::Projector,
-            SessionProjectionWorkerBlocker::Deadline => SessionRetrievalWorkerBlocker::Deadline,
-        }),
-        retry_class: status.retry_class.map(|retry_class| match retry_class {
-            SessionProjectionWorkerRetryClass::Storage => SessionRetrievalWorkerRetryClass::Storage,
-            SessionProjectionWorkerRetryClass::Projector => {
-                SessionRetrievalWorkerRetryClass::Projector
-            }
-            SessionProjectionWorkerRetryClass::Deadline => {
-                SessionRetrievalWorkerRetryClass::Deadline
-            }
-        }),
+        blocker: status.blocker,
+        retry_class: status.retry_class,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tracedecay_sessions::serving::{
+        RefreshWorkerMissing, SessionConvergenceStatus, SessionProjectionWorkerBlocker,
+        SessionProjectionWorkerRetryClass,
+    };
+
+    fn status(
+        blocker: Option<SessionProjectionWorkerBlocker>,
+        retry_class: Option<SessionProjectionWorkerRetryClass>,
+    ) -> SessionProjectionServingStatus {
+        SessionProjectionServingStatus {
+            state: SessionProjectionServingState::Unavailable {
+                reason: SessionProjectionUnavailableReason::WorkerStopped,
+            },
+            last_progress_at_unix_micros: Some(1_765_000_000_000_000),
+            backlog: 7,
+            blocker,
+            retry_class,
+            convergence: SessionConvergenceStatus::unavailable(),
+            history: None,
+        }
+    }
+
+    #[test]
+    fn worker_status_keeps_canonical_snake_case_labels() {
+        let blockers = [
+            (
+                SessionProjectionWorkerBlocker::WorkerMissing,
+                "worker_missing",
+            ),
+            (
+                SessionProjectionWorkerBlocker::WorkerPanicked,
+                "worker_panicked",
+            ),
+            (
+                SessionProjectionWorkerBlocker::WorkerStopped,
+                "worker_stopped",
+            ),
+            (SessionProjectionWorkerBlocker::Storage, "storage"),
+            (SessionProjectionWorkerBlocker::Projector, "projector"),
+            (SessionProjectionWorkerBlocker::Deadline, "deadline"),
+        ];
+        let retry_classes = [
+            (SessionProjectionWorkerRetryClass::Storage, "storage"),
+            (SessionProjectionWorkerRetryClass::Projector, "projector"),
+            (SessionProjectionWorkerRetryClass::Deadline, "deadline"),
+        ];
+
+        for (blocker, expected) in blockers {
+            let worker = worker_status(&status(
+                Some(blocker),
+                Some(SessionProjectionWorkerRetryClass::Storage),
+            ));
+            let value = serde_json::to_value(worker).expect("worker status serializes");
+            assert_eq!(value["blocker"], expected);
+        }
+        for (retry_class, expected) in retry_classes {
+            let worker = worker_status(&status(
+                Some(SessionProjectionWorkerBlocker::Deadline),
+                Some(retry_class),
+            ));
+            let value = serde_json::to_value(worker).expect("worker status serializes");
+            assert_eq!(value["retry_class"], expected);
+        }
+    }
+
+    #[test]
+    fn missing_worker_refusal_serializes_present_blocker_and_absent_retry() {
+        let unavailable = not_current_unavailable(&RefreshWorkerMissing)
+            .expect("the missing-worker port is a refusal");
+        assert_eq!(
+            unavailable.reason,
+            SessionRetrievalUnavailableReason::RefreshWorkerMissing
+        );
+        let worker = unavailable.worker.expect("worker status is present");
+        let value = serde_json::to_value(worker).expect("worker status serializes");
+
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "last_progress_at_unix_micros": null,
+                "backlog": 0,
+                "blocker": "worker_missing",
+                "retry_class": null,
+            })
+        );
     }
 }

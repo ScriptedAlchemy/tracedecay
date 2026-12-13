@@ -510,32 +510,19 @@ impl VerifiedGraphSnapshot {
         Ok(Some(reads.layer.layered_rows()))
     }
 
-    /// The row the sealed base this head layers over holds for `reference`,
-    /// whether or not the head hides or shadows it. `Ok(None)` when the head
-    /// is cold or the base never held the row.
-    pub fn base_entity(
-        &self,
-        reference: &GraphEntityRef,
-        cancellation: Arc<dyn GraphCancellation>,
-    ) -> Result<Option<GraphEntity>, GraphDbError> {
-        self.base_entity_admitted(reference, cancellation, &mut None)
-    }
-
+    /// Reads the pinned base entity even when the head hides or shadows it.
+    /// Returns `Ok(None)` if there is no layered base or it lacks the entity.
+    ///
+    /// The callback admits native lookup and hydrated row demand before the
+    /// row is cloned. It runs under the snapshot fence and must not reenter
+    /// graph leases.
     pub fn base_entity_with_allocation_admission(
         &self,
         reference: &GraphEntityRef,
         cancellation: Arc<dyn GraphCancellation>,
         admit: &mut dyn FnMut(usize) -> Result<(), GraphDbError>,
     ) -> Result<Option<GraphEntity>, GraphDbError> {
-        self.base_entity_admitted(reference, cancellation, &mut Some(admit))
-    }
-
-    fn base_entity_admitted(
-        &self,
-        reference: &GraphEntityRef,
-        cancellation: Arc<dyn GraphCancellation>,
-        admit: &mut crate::state::ReadAllocationAdmission<'_>,
-    ) -> Result<Option<GraphEntity>, GraphDbError> {
+        let mut admission = Some(admit);
         let Some(sealed) = self.sealed_head() else {
             return Ok(None);
         };
@@ -543,38 +530,25 @@ impl VerifiedGraphSnapshot {
             Some(reads) => {
                 reads
                     .layer
-                    .base_entity_admitted(&reference.identity, cancellation, admit)
+                    .base_entity_admitted(&reference.identity, cancellation, &mut admission)
             }
             None => Ok(None),
         })
     }
 
-    /// The relation the sealed base this head layers over holds for
-    /// `reference`, whether or not the head hides or shadows it. `Ok(None)`
-    /// when the head is cold or the base never held the row.
-    pub fn base_relation(
-        &self,
-        reference: &GraphRelationRef,
-        cancellation: Arc<dyn GraphCancellation>,
-    ) -> Result<Option<GraphGenerationRelation>, GraphDbError> {
-        self.base_relation_admitted(reference, cancellation, &mut None)
-    }
-
+    /// Reads the pinned base relation even when the head hides or shadows it.
+    /// Returns `Ok(None)` if there is no layered base or it lacks the relation.
+    ///
+    /// The callback admits native relation, edge and endpoint demand before
+    /// the relation is returned. It runs under the snapshot fence and must
+    /// not reenter graph leases.
     pub fn base_relation_with_allocation_admission(
         &self,
         reference: &GraphRelationRef,
         cancellation: Arc<dyn GraphCancellation>,
         admit: &mut dyn FnMut(usize) -> Result<(), GraphDbError>,
     ) -> Result<Option<GraphGenerationRelation>, GraphDbError> {
-        self.base_relation_admitted(reference, cancellation, &mut Some(admit))
-    }
-
-    fn base_relation_admitted(
-        &self,
-        reference: &GraphRelationRef,
-        cancellation: Arc<dyn GraphCancellation>,
-        admit: &mut crate::state::ReadAllocationAdmission<'_>,
-    ) -> Result<Option<GraphGenerationRelation>, GraphDbError> {
+        let mut admission = Some(admit);
         let Some(sealed) = self.sealed_head() else {
             return Ok(None);
         };
@@ -583,7 +557,7 @@ impl VerifiedGraphSnapshot {
                 reads.projection,
                 &reference.identity,
                 cancellation.as_ref(),
-                admit,
+                &mut admission,
             ),
             None => Ok(None),
         })

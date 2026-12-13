@@ -465,10 +465,6 @@ pub(crate) fn parse_unix_secs(ts: &str) -> u64 {
     ts.trim().parse::<u64>().unwrap_or(0)
 }
 
-pub(crate) fn now_unix_secs() -> u64 {
-    crate::tracedecay::unix_secs()
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;

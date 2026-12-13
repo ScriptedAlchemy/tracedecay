@@ -22,9 +22,9 @@ use tracedecay_code_index_retention::code_index_generations::{
     CodeGenerationRetentionModeV1, DEFAULT_STRANDED_SCOPE_MINIMUM_AGE_SECS,
     DurableGenerationCardinalityV1, DurableGenerationIndexEntryV1, DurablePublicationPointerV1,
     DurableSealedCodeGenerationIdentityV1, MAX_CODE_GENERATION_RETENTION_BATCH_V1,
-    acquire_code_generation_store_lock, code_generation_segments_root,
+    StoreLockAdmissionV1, acquire_code_generation_store_lock, code_generation_segments_root,
     code_text_artifact_staging_root, code_text_artifacts_root, durable_generation_index_digest,
-    execute_code_generation_retention_cancellable, execute_scope_root_retention,
+    execute_code_generation_retention_with_admission, execute_scope_root_retention,
     plan_scope_root_retention_with_liveness_proof,
     prepare_next_code_generation_retention_cancellable, run_code_generation_retention,
     scope_root_liveness_proof, try_acquire_code_generation_store_read_lock,
@@ -900,12 +900,13 @@ fn partitioned_reclamation_is_bounded_and_preserves_retained_segments() {
         None,
     )
     .expect("plan interrupted segment sweep");
-    let error = execute_code_generation_retention_cancellable(
+    let error = execute_code_generation_retention_with_admission(
         store.path(),
         interrupted_plan,
         CodeGenerationRetentionModeV1::Apply,
         UtcMicros(8_000_000),
         None,
+        StoreLockAdmissionV1::TryOnce,
         &|| orphan_paths.iter().any(|path| !path.exists()),
     )
     .expect_err("interrupt segment sweep after its first unlink");
@@ -2009,12 +2010,13 @@ fn ordinary_retention_waits_for_active_pack_reads_and_leaves_no_idle_payload_han
     );
     assert!(
         matches!(
-            execute_code_generation_retention_cancellable(
+            execute_code_generation_retention_with_admission(
                 store.path(),
                 plan.clone(),
                 CodeGenerationRetentionModeV1::Apply,
                 UtcMicros(100_000_000),
                 None,
+                StoreLockAdmissionV1::TryOnce,
                 &|| false,
             ),
             Err(CodeGenerationRetentionErrorV1::GenerationStoreBusy)
@@ -2028,12 +2030,13 @@ fn ordinary_retention_waits_for_active_pack_reads_and_leaves_no_idle_payload_han
         0,
         "ending the operation closes every payload handle"
     );
-    let report = execute_code_generation_retention_cancellable(
+    let report = execute_code_generation_retention_with_admission(
         store.path(),
         plan,
         CodeGenerationRetentionModeV1::Apply,
         UtcMicros(100_000_000),
         None,
+        StoreLockAdmissionV1::TryOnce,
         &|| false,
     )
     .expect("apply the real normal retention transaction");

@@ -10,15 +10,13 @@ use tracedecay_store::{
 };
 
 use crate::RegisteredGlobalDb;
+use crate::RegisteredGlobalDbWriteTransaction;
 use crate::sqlite_persist::{
     ReplayPresence, commit_outcome, replay_if_equal, require_absent_or_equal,
     require_single_cas_row,
 };
+use tracedecay_runtime_core::db::DatabaseEngineReadSnapshot;
 use tracedecay_runtime_core::db::engine::{Executor, QueryExecutor, Row, params};
-
-use crate::git_index_transactions::database::{
-    GitMutationDatabase, GitMutationReadSnapshot, GitMutationWriteTransaction,
-};
 
 /// Async canonical-store adapter for native integration transaction state.
 ///
@@ -28,14 +26,12 @@ use crate::git_index_transactions::database::{
 /// The synchronous `tracedecay-store` contract is bridged by the daemon's
 /// bounded store actor.
 pub struct GlobalDbNativeIntegrationStore<'db> {
-    db: GitMutationDatabase<'db>,
+    db: &'db RegisteredGlobalDb,
 }
 
 impl<'db> GlobalDbNativeIntegrationStore<'db> {
     pub const fn new(db: &'db RegisteredGlobalDb) -> Self {
-        Self {
-            db: GitMutationDatabase::Registered(db),
-        }
+        Self { db }
     }
 
     #[tracing::instrument(
@@ -471,15 +467,20 @@ impl<'db> GlobalDbNativeIntegrationStore<'db> {
         .await
     }
 
+    #[tracing::instrument(
+        name = "global_db.native_integration.txn.begin",
+        level = "trace",
+        skip_all
+    )]
     pub(super) async fn begin_write(
         &self,
-    ) -> NativeIntegrationStoreResult<GitMutationWriteTransaction<'_>> {
-        self.db.begin_write().await.map_err(unavailable)
+    ) -> NativeIntegrationStoreResult<RegisteredGlobalDbWriteTransaction<'_>> {
+        self.db.begin_write_transaction().await.map_err(unavailable)
     }
 
     pub(super) async fn read_snapshot(
         &self,
-    ) -> NativeIntegrationStoreResult<GitMutationReadSnapshot> {
+    ) -> NativeIntegrationStoreResult<DatabaseEngineReadSnapshot> {
         self.db.read_snapshot().await.map_err(unavailable)
     }
 }

@@ -5,6 +5,8 @@
 
 use std::path::Path;
 
+use thiserror::Error;
+
 use tracedecay_contracts::ResolvedScope;
 use tracedecay_domain::ProjectId;
 use tracedecay_query::code_search;
@@ -68,14 +70,21 @@ impl CodeIndexScopeResolverV1 for RegisteredProjectScopeResolverV1 {
 }
 
 /// Closed admission refusal vocabulary the executors map onto search outcomes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Error, PartialEq, Eq)]
 pub enum CodeIndexMcpAdmissionUnavailableV1 {
+    #[error("the MCP route has no daemon-authenticated profile actor")]
     Unauthenticated,
+    #[error("the MCP read grant is invalid")]
     InvalidGrant,
+    #[error("the MCP read grant does not cover the requested capability")]
     CapabilityMismatch,
+    #[error("the MCP read grant does not cover the requested project scope")]
     ScopeMismatch,
+    #[error("the MCP read grant authorization revision is stale")]
     AuthorizationStale,
+    #[error("the MCP read grant expired")]
     Expired,
+    #[error("the MCP read grant was revoked")]
     Revoked,
 }
 

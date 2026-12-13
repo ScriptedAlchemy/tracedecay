@@ -1,8 +1,7 @@
 use tracedecay_contracts::{
     CancellationObservation, EffectReceipt, EffectResult, EffectTermination, OperationBudgetUsage,
-    OperationReceipt, OperationTermination, ReconciliationState,
-    SourceEditReconciliationDispositionV1, SourceEditReconciliationRequestV1,
-    SourceEditVerificationStateV1, now_micros,
+    OperationReceipt, ReconciliationState, SourceEditReconciliationDispositionV1,
+    SourceEditReconciliationRequestV1, SourceEditVerificationStateV1, now_micros,
 };
 use tracedecay_domain::{ManifestDigest, UtcMicros};
 
@@ -181,21 +180,13 @@ pub(super) fn reconciliation_attempt_record(
     } else {
         committed_state
     };
-    let operation_termination = match termination {
-        EffectTermination::Completed => OperationTermination::Completed,
-        EffectTermination::Cancelled => OperationTermination::Cancelled,
-        EffectTermination::TimedOut => OperationTermination::TimedOut,
-        EffectTermination::Failed => OperationTermination::Failed,
-        EffectTermination::Partial => OperationTermination::Partial,
-        EffectTermination::EffectUnknown => OperationTermination::EffectUnknown,
-    };
     let execution = OperationReceipt {
         started_at: request.observed_at,
         ended_at: ended_at.max(request.observed_at),
         effective_deadline: request.context.deadline().clone(),
         cancellation: control_observation,
         budget: OperationBudgetUsage::default(),
-        termination: operation_termination,
+        termination: termination.into(),
     };
     let receipt = EffectReceipt {
         operation: attempt.operation.use_case_id().clone(),
@@ -251,21 +242,13 @@ pub(super) fn durable_record(
     control_observation: Option<CancellationObservation>,
 ) -> Result<SourceEditDurableResultV1> {
     let request = &journal.request;
-    let operation_termination = match termination {
-        EffectTermination::Completed => OperationTermination::Completed,
-        EffectTermination::Cancelled => OperationTermination::Cancelled,
-        EffectTermination::TimedOut => OperationTermination::TimedOut,
-        EffectTermination::Failed => OperationTermination::Failed,
-        EffectTermination::Partial => OperationTermination::Partial,
-        EffectTermination::EffectUnknown => OperationTermination::EffectUnknown,
-    };
     let execution = OperationReceipt {
         started_at: request.started_at,
         ended_at: ended_at.max(request.started_at),
         effective_deadline: request.deadline.clone(),
         cancellation: control_observation,
         budget: OperationBudgetUsage::default(),
-        termination: operation_termination,
+        termination: termination.into(),
     };
     let receipt = EffectReceipt {
         operation: request.operation.clone(),

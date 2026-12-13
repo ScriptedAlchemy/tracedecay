@@ -270,12 +270,13 @@ fn execute_cancels_held_pool_acquire_before_any_exposure() {
         .expect("plan retention");
     let collectable = plan.collectable_generations[0].clone();
     reset_graph_replay_pool_acquire_observation();
-    let error = execute_code_generation_retention_cancellable(
+    let error = execute_code_generation_retention_with_admission(
         store.path(),
         plan,
         CodeGenerationRetentionModeV1::Apply,
         UtcMicros(121),
         Some(&pool_root),
+        StoreLockAdmissionV1::TryOnce,
         &|| graph_replay_pool_acquire_observation().0 >= 1,
     )
     .expect_err("cancellation during pool wait must abort execute");

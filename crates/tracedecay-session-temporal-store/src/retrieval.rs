@@ -19,10 +19,11 @@ use tracedecay_runtime_core::db::{
 use tracedecay_domain::{
     CanonicalMessageRoleV1, CanonicalObservationEnvelopeV1, CanonicalObservationFactV1,
     CanonicalWorkflowSemanticKindV1, DurableObservationV1, RetrievalAnchorId, SessionId,
+    TemporalCandidateChannelV1,
 };
 #[cfg(test)]
 use tracedecay_runtime_core::db::engine;
-use tracedecay_temporal_query::candidates::{CandidateChannel, CandidatePlan};
+use tracedecay_temporal_query::candidates::CandidatePlan;
 use tracedecay_temporal_query::execution::TemporalPortError;
 use tracedecay_temporal_query::execution::await_controlled;
 use tracedecay_temporal_query::paging::{
@@ -324,7 +325,7 @@ impl<'a> SessionTemporalReadPort<'a> {
             .clauses()
             .iter()
             .enumerate()
-            .find(|(_, clause)| clause.channel == CandidateChannel::Lexical)
+            .find(|(_, clause)| clause.channel == TemporalCandidateChannelV1::Lexical)
         else {
             return Ok(TemporalCandidatePopulationCount::AtLeast(
                 u64::try_from(request.limits().candidate_limit)
@@ -463,7 +464,7 @@ impl<'a> SessionTemporalReadPort<'a> {
         candidate: &RankingCandidate,
         filter: &TemporalCandidateFilterV1,
     ) -> Result<bool, TemporalPortError> {
-        if candidate.channel == CandidateChannel::Summary
+        if candidate.channel == TemporalCandidateChannelV1::Summary
             && (!filter.include_summaries
                 || !filter.roles.is_empty()
                 || filter.message_type != TemporalMessageTypeFilterV1::All
@@ -656,7 +657,7 @@ impl<'a> SessionTemporalReadPort<'a> {
             ]
         };
         let (sql, values) = match candidate.channel {
-            CandidateChannel::Span | CandidateChannel::Burst => (
+            TemporalCandidateChannelV1::Span | TemporalCandidateChannelV1::Burst => (
                 "SELECT observation.observation_json, occurrence.role
                  FROM session_derived_evidence evidence
                  JOIN session_derived_evidence_members member
@@ -678,19 +679,19 @@ impl<'a> SessionTemporalReadPort<'a> {
                  LIMIT 257",
                 common_values(),
             ),
-            CandidateChannel::Summary => {
+            TemporalCandidateChannelV1::Summary => {
                 return self
                     .summary_observations_match(candidate, filter, request)
                     .await;
             }
-            CandidateChannel::Anchor
-            | CandidateChannel::Scope
-            | CandidateChannel::ExactMessage
-            | CandidateChannel::Phrase
-            | CandidateChannel::Entity
-            | CandidateChannel::Time
-            | CandidateChannel::Lexical
-            | CandidateChannel::LexicalRelaxed => (
+            TemporalCandidateChannelV1::Anchor
+            | TemporalCandidateChannelV1::Scope
+            | TemporalCandidateChannelV1::ExactMessage
+            | TemporalCandidateChannelV1::Phrase
+            | TemporalCandidateChannelV1::Entity
+            | TemporalCandidateChannelV1::Time
+            | TemporalCandidateChannelV1::Lexical
+            | TemporalCandidateChannelV1::LexicalRelaxed => (
                 "SELECT observation.observation_json, occurrence.role
                  FROM session_occurrences occurrence
                  JOIN observations observation
@@ -1158,7 +1159,9 @@ impl<'a> SessionTemporalReadPort<'a> {
             // scanned to exhaustion under these filters and this snapshot and
             // answered nothing. A refusal returns before advancing the clause,
             // so a deadline or budget stop never arrives here.
-            if clause.channel == CandidateChannel::LexicalRelaxed && cursor.strict_lexical_matched {
+            if clause.channel == TemporalCandidateChannelV1::LexicalRelaxed
+                && cursor.strict_lexical_matched
+            {
                 cursor = cursor.advance_to_clause(cursor.clause + 1);
                 continue;
             }
@@ -1187,7 +1190,7 @@ impl<'a> SessionTemporalReadPort<'a> {
                     (scope, clause.channel),
                     (
                         TemporalRetrievalScope::AllSessionsInAuthorizedRoot,
-                        CandidateChannel::Scope
+                        TemporalCandidateChannelV1::Scope
                     )
                 ) {
                     self.query_root_scope_candidates(
@@ -1256,7 +1259,7 @@ impl<'a> SessionTemporalReadPort<'a> {
                         break;
                     }
                     page_bytes += encoded;
-                    if clause.channel == CandidateChannel::Lexical {
+                    if clause.channel == TemporalCandidateChannelV1::Lexical {
                         cursor.strict_lexical_matched = true;
                         scan_cursor.strict_lexical_matched = true;
                     }

@@ -1,16 +1,15 @@
 use std::collections::BTreeMap;
 
+use serde::Serialize;
 use thiserror::Error;
-use tracedecay_domain::{ByteRangeV1, RetrievalAnchorId};
+use tracedecay_domain::{ByteRangeV1, RetrievalAnchorId, TemporalCandidateChannelV1};
 
-use super::candidates::CandidateChannel;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct RankingCandidate {
     pub stable_id: String,
     pub anchor_id: RetrievalAnchorId,
     pub retriever_record_id: String,
-    pub channel: CandidateChannel,
+    pub channel: TemporalCandidateChannelV1,
     pub raw_score: i64,
     pub knowledge_at_micros: i64,
     pub logical_message: Option<String>,
@@ -76,7 +75,7 @@ pub struct RankedCandidate {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RetrieverContribution {
-    pub channel: CandidateChannel,
+    pub channel: TemporalCandidateChannelV1,
     pub source: Option<String>,
     pub retriever_record_id: String,
     pub retriever_ordinal: u64,
@@ -131,7 +130,7 @@ impl<'a> SourcePartitionKey<'a> {
 #[tracing::instrument(name = "temporal.rank", level = "trace", skip_all)]
 pub fn rank_candidates(candidates: &[RankingCandidate], limits: DiversityLimits) -> RankedResult {
     let mut by_channel_and_source: BTreeMap<
-        (CandidateChannel, SourcePartitionKey<'_>),
+        (TemporalCandidateChannelV1, SourcePartitionKey<'_>),
         Vec<PreparedCandidate<'_>>,
     > = BTreeMap::new();
     for candidate in prepare_candidates(candidates)? {
@@ -260,7 +259,7 @@ impl<'a> MergedMetadata<'a> {
 /// and the stable_id's merged metadata.
 struct PreparedCandidate<'a> {
     stable_id: &'a str,
-    channel: CandidateChannel,
+    channel: TemporalCandidateChannelV1,
     retriever_record_id: &'a str,
     raw_score: i64,
     exact_ranges: Vec<ByteRangeV1>,
@@ -306,7 +305,7 @@ fn prepare_candidates(
         exact_ranges: Vec<ByteRangeV1>,
     }
     let mut unique_by_id_channel_and_record =
-        BTreeMap::<(&str, CandidateChannel, &str), UniqueEntry>::new();
+        BTreeMap::<(&str, TemporalCandidateChannelV1, &str), UniqueEntry>::new();
     for (index, candidate) in candidates.iter().enumerate() {
         let key = (
             candidate.stable_id.as_str(),
@@ -410,18 +409,20 @@ fn option_conflicts(left: Option<&str>, right: Option<&str>) -> bool {
     matches!((left, right), (Some(left), Some(right)) if left != right)
 }
 
-const fn rank_tier(channel: CandidateChannel) -> RankTier {
+const fn rank_tier(channel: TemporalCandidateChannelV1) -> RankTier {
     match channel {
-        CandidateChannel::Anchor | CandidateChannel::ExactMessage => RankTier::ExactMessage,
-        CandidateChannel::Phrase | CandidateChannel::Span | CandidateChannel::Burst => {
-            RankTier::ExactPhrase
+        TemporalCandidateChannelV1::Anchor | TemporalCandidateChannelV1::ExactMessage => {
+            RankTier::ExactMessage
         }
-        CandidateChannel::Scope
-        | CandidateChannel::Entity
-        | CandidateChannel::Time
-        | CandidateChannel::Lexical
-        | CandidateChannel::LexicalRelaxed
-        | CandidateChannel::Summary => RankTier::Approximate,
+        TemporalCandidateChannelV1::Phrase
+        | TemporalCandidateChannelV1::Span
+        | TemporalCandidateChannelV1::Burst => RankTier::ExactPhrase,
+        TemporalCandidateChannelV1::Scope
+        | TemporalCandidateChannelV1::Entity
+        | TemporalCandidateChannelV1::Time
+        | TemporalCandidateChannelV1::Lexical
+        | TemporalCandidateChannelV1::LexicalRelaxed
+        | TemporalCandidateChannelV1::Summary => RankTier::Approximate,
     }
 }
 
@@ -482,14 +483,11 @@ fn increment(counts: &mut BTreeMap<String, usize>, key: Option<&str>) {
 
 #[cfg(test)]
 mod tests {
-    use tracedecay_domain::RetrievalAnchorId;
-
     use super::*;
-    use crate::candidates::CandidateChannel;
 
     fn candidate(
         stable_id: &str,
-        channel: CandidateChannel,
+        channel: TemporalCandidateChannelV1,
         raw_score: i64,
         logical_message: Option<&str>,
     ) -> RankingCandidate {
@@ -523,16 +521,26 @@ mod tests {
     #[test]
     fn ranking_normalizes_within_channels_not_across_raw_store_scales() {
         let first = vec![
-            candidate("lex-a", CandidateChannel::Lexical, 20, None),
-            candidate("lex-b", CandidateChannel::Lexical, 10, None),
-            candidate("sum-a", CandidateChannel::Summary, 2_000, None),
-            candidate("sum-b", CandidateChannel::Summary, 1_000, None),
+            candidate("lex-a", TemporalCandidateChannelV1::Lexical, 20, None),
+            candidate("lex-b", TemporalCandidateChannelV1::Lexical, 10, None),
+            candidate("sum-a", TemporalCandidateChannelV1::Summary, 2_000, None),
+            candidate("sum-b", TemporalCandidateChannelV1::Summary, 1_000, None),
         ];
         let scaled = vec![
-            candidate("lex-a", CandidateChannel::Lexical, 2_000_000, None),
-            candidate("lex-b", CandidateChannel::Lexical, 1_000_000, None),
-            candidate("sum-a", CandidateChannel::Summary, 2, None),
-            candidate("sum-b", CandidateChannel::Summary, 1, None),
+            candidate(
+                "lex-a",
+                TemporalCandidateChannelV1::Lexical,
+                2_000_000,
+                None,
+            ),
+            candidate(
+                "lex-b",
+                TemporalCandidateChannelV1::Lexical,
+                1_000_000,
+                None,
+            ),
+            candidate("sum-a", TemporalCandidateChannelV1::Summary, 2, None),
+            candidate("sum-b", TemporalCandidateChannelV1::Summary, 1, None),
         ];
 
         let first_ids = rank(&first, DiversityLimits::unbounded())
@@ -549,9 +557,9 @@ mod tests {
 
     #[test]
     fn ranking_never_compares_raw_scores_from_different_sources() {
-        let mut source_a = candidate("a", CandidateChannel::Lexical, 1, None);
+        let mut source_a = candidate("a", TemporalCandidateChannelV1::Lexical, 1, None);
         source_a.source = Some("source-a".to_string());
-        let mut source_b = candidate("b", CandidateChannel::Lexical, 10_000, None);
+        let mut source_b = candidate("b", TemporalCandidateChannelV1::Lexical, 10_000, None);
         source_b.source = Some("source-b".to_string());
         let first = rank(
             &[source_a.clone(), source_b.clone()],
@@ -569,14 +577,19 @@ mod tests {
     fn ranking_does_not_sum_uncalibrated_channel_weights_across_channels() {
         let fused_same_id = rank(
             &[
-                candidate("same", CandidateChannel::Lexical, 100, None),
-                candidate("same", CandidateChannel::Summary, 100, None),
-                candidate("same", CandidateChannel::Entity, 100, None),
+                candidate("same", TemporalCandidateChannelV1::Lexical, 100, None),
+                candidate("same", TemporalCandidateChannelV1::Summary, 100, None),
+                candidate("same", TemporalCandidateChannelV1::Entity, 100, None),
             ],
             DiversityLimits::unbounded(),
         );
         let single_best = rank(
-            &[candidate("same", CandidateChannel::Entity, 100, None)],
+            &[candidate(
+                "same",
+                TemporalCandidateChannelV1::Entity,
+                100,
+                None,
+            )],
             DiversityLimits::unbounded(),
         );
 
@@ -589,9 +602,19 @@ mod tests {
 
     #[test]
     fn duplicate_stable_id_with_conflicting_metadata_returns_typed_error() {
-        let mut left = candidate("dup", CandidateChannel::Lexical, 10, Some("msg-a"));
+        let mut left = candidate(
+            "dup",
+            TemporalCandidateChannelV1::Lexical,
+            10,
+            Some("msg-a"),
+        );
         left.turn = Some("turn-a".to_string());
-        let mut right = candidate("dup", CandidateChannel::Summary, 10, Some("msg-b"));
+        let mut right = candidate(
+            "dup",
+            TemporalCandidateChannelV1::Summary,
+            10,
+            Some("msg-b"),
+        );
         right.turn = Some("turn-b".to_string());
 
         let err = rank_candidates(&[left, right], DiversityLimits::unbounded())
@@ -607,9 +630,9 @@ mod tests {
     #[test]
     fn duplicate_multiplicity_does_not_change_unrelated_scores_or_final_order() {
         let unique = vec![
-            candidate("a", CandidateChannel::Lexical, 100, Some("a")),
-            candidate("b", CandidateChannel::Lexical, 90, Some("b")),
-            candidate("c", CandidateChannel::Lexical, 80, Some("c")),
+            candidate("a", TemporalCandidateChannelV1::Lexical, 100, Some("a")),
+            candidate("b", TemporalCandidateChannelV1::Lexical, 90, Some("b")),
+            candidate("c", TemporalCandidateChannelV1::Lexical, 80, Some("c")),
         ];
         let baseline = rank(&unique, DiversityLimits::unbounded());
 
@@ -638,10 +661,15 @@ mod tests {
 
     #[test]
     fn same_stable_id_fuses_valid_evidence_across_distinct_channels() {
-        let mut lexical = candidate("same", CandidateChannel::Lexical, 100, Some("msg"));
+        let mut lexical = candidate(
+            "same",
+            TemporalCandidateChannelV1::Lexical,
+            100,
+            Some("msg"),
+        );
         lexical.evidence_role = Some("producer".to_string());
         let mut phrase = lexical.clone();
-        phrase.channel = CandidateChannel::Phrase;
+        phrase.channel = TemporalCandidateChannelV1::Phrase;
         phrase.raw_score = 1;
 
         let ranked = rank(&[lexical, phrase], DiversityLimits::unbounded());
@@ -655,7 +683,10 @@ mod tests {
                 .iter()
                 .map(|contribution| contribution.channel)
                 .collect::<Vec<_>>(),
-            [CandidateChannel::Phrase, CandidateChannel::Lexical]
+            [
+                TemporalCandidateChannelV1::Phrase,
+                TemporalCandidateChannelV1::Lexical
+            ]
         );
         assert_eq!(
             ranked[0]
@@ -675,7 +706,7 @@ mod tests {
     fn exact_message_preserves_producer_evidence_metadata() {
         let mut exact = candidate(
             "exact-producer",
-            CandidateChannel::ExactMessage,
+            TemporalCandidateChannelV1::ExactMessage,
             i64::MIN,
             Some("exact message"),
         );
@@ -684,7 +715,7 @@ mod tests {
         exact.exact_ranges = vec![ByteRangeV1::new(7, 19).expect("exact byte range")];
         let approximate = candidate(
             "approximate-neighbor",
-            CandidateChannel::Lexical,
+            TemporalCandidateChannelV1::Lexical,
             i64::MAX,
             None,
         );
@@ -705,7 +736,7 @@ mod tests {
 
     #[test]
     fn repeated_exact_occurrence_ranges_fuse_deterministically() {
-        let mut first = candidate("same", CandidateChannel::ExactMessage, 1, None);
+        let mut first = candidate("same", TemporalCandidateChannelV1::ExactMessage, 1, None);
         first.retriever_record_id = "occurrence-1".to_string();
         first.exact_ranges = vec![
             ByteRangeV1::new(8, 12).expect("second range"),
@@ -732,9 +763,9 @@ mod tests {
 
     #[test]
     fn conflicting_duplicate_metadata_is_order_independent() {
-        let mut left = candidate("dup", CandidateChannel::Lexical, 10, Some("zzz"));
+        let mut left = candidate("dup", TemporalCandidateChannelV1::Lexical, 10, Some("zzz"));
         left.source = Some("source-z".to_string());
-        let mut right = candidate("dup", CandidateChannel::Lexical, 9, Some("aaa"));
+        let mut right = candidate("dup", TemporalCandidateChannelV1::Lexical, 9, Some("aaa"));
         right.source = Some("source-a".to_string());
 
         let forward = rank_candidates(&[left.clone(), right.clone()], DiversityLimits::unbounded())
@@ -754,9 +785,19 @@ mod tests {
     fn exact_tiers_are_disjoint_and_scores_are_finitely_bounded() {
         let ranked = rank(
             &[
-                candidate("approx", CandidateChannel::Lexical, i64::MAX, None),
-                candidate("phrase", CandidateChannel::Phrase, i64::MIN, None),
-                candidate("message", CandidateChannel::ExactMessage, i64::MIN, None),
+                candidate(
+                    "approx",
+                    TemporalCandidateChannelV1::Lexical,
+                    i64::MAX,
+                    None,
+                ),
+                candidate("phrase", TemporalCandidateChannelV1::Phrase, i64::MIN, None),
+                candidate(
+                    "message",
+                    TemporalCandidateChannelV1::ExactMessage,
+                    i64::MIN,
+                    None,
+                ),
             ],
             DiversityLimits::unbounded(),
         );
@@ -778,9 +819,9 @@ mod tests {
 
     #[test]
     fn absent_source_partitions_do_not_collide_with_nul_prefixed_source_strings() {
-        let mut absent = candidate("b", CandidateChannel::Lexical, 1, Some("b"));
+        let mut absent = candidate("b", TemporalCandidateChannelV1::Lexical, 1, Some("b"));
         absent.source = None;
-        let mut colliding = candidate("a", CandidateChannel::Lexical, 100, Some("a"));
+        let mut colliding = candidate("a", TemporalCandidateChannelV1::Lexical, 100, Some("a"));
         colliding.source = Some("\0b".to_string());
 
         let ranked = rank(&[absent, colliding], DiversityLimits::unbounded());
@@ -793,10 +834,10 @@ mod tests {
 
     #[test]
     fn absent_and_present_sources_for_same_stable_id_conflict() {
-        let mut absent = candidate("dup", CandidateChannel::Lexical, 10, Some("msg"));
+        let mut absent = candidate("dup", TemporalCandidateChannelV1::Lexical, 10, Some("msg"));
         absent.source = None;
         let mut present = absent.clone();
-        present.channel = CandidateChannel::Phrase;
+        present.channel = TemporalCandidateChannelV1::Phrase;
         present.source = Some("store-a".to_string());
 
         let err = rank_candidates(&[absent, present], DiversityLimits::unbounded())
@@ -811,9 +852,9 @@ mod tests {
 
     #[test]
     fn conflicting_knowledge_timestamps_are_rejected_as_metadata_conflicts() {
-        let mut left = candidate("dup", CandidateChannel::Lexical, 10, Some("msg"));
+        let mut left = candidate("dup", TemporalCandidateChannelV1::Lexical, 10, Some("msg"));
         left.knowledge_at_micros = 10;
-        let mut right = candidate("dup", CandidateChannel::Summary, 10, Some("msg"));
+        let mut right = candidate("dup", TemporalCandidateChannelV1::Summary, 10, Some("msg"));
         right.knowledge_at_micros = 20;
 
         let err = rank_candidates(&[left, right], DiversityLimits::unbounded())
@@ -828,11 +869,11 @@ mod tests {
 
     #[test]
     fn ranking_ties_use_newest_knowledge_then_stable_id() {
-        let mut newer_b = candidate("b", CandidateChannel::Lexical, 10, Some("b"));
+        let mut newer_b = candidate("b", TemporalCandidateChannelV1::Lexical, 10, Some("b"));
         newer_b.knowledge_at_micros = 20;
-        let mut older_a = candidate("a", CandidateChannel::Lexical, 10, Some("a"));
+        let mut older_a = candidate("a", TemporalCandidateChannelV1::Lexical, 10, Some("a"));
         older_a.knowledge_at_micros = 10;
-        let mut newer_c = candidate("c", CandidateChannel::Lexical, 10, Some("c"));
+        let mut newer_c = candidate("c", TemporalCandidateChannelV1::Lexical, 10, Some("c"));
         newer_c.knowledge_at_micros = 20;
         let ranked = rank(
             &[newer_b.clone(), older_a.clone(), newer_c.clone()],
@@ -857,7 +898,12 @@ mod tests {
                   session: &str,
                   source: &str,
                   role: &str| {
-            let mut hit = candidate(stable_id, CandidateChannel::Lexical, 10, Some(logical));
+            let mut hit = candidate(
+                stable_id,
+                TemporalCandidateChannelV1::Lexical,
+                10,
+                Some(logical),
+            );
             hit.turn = Some(turn.to_string());
             hit.session = Some(session.to_string());
             hit.source = Some(source.to_string());
@@ -923,12 +969,17 @@ mod tests {
 
     #[test]
     fn fused_ranking_is_permutation_invariant_with_partial_metadata() {
-        let mut lexical = candidate("same", CandidateChannel::Lexical, 50, None);
+        let mut lexical = candidate("same", TemporalCandidateChannelV1::Lexical, 50, None);
         lexical.turn = Some("turn-1".to_string());
         lexical.logical_message = None;
-        let mut phrase = candidate("same", CandidateChannel::Phrase, 1, Some("msg-1"));
+        let mut phrase = candidate("same", TemporalCandidateChannelV1::Phrase, 1, Some("msg-1"));
         phrase.turn = None;
-        let other = candidate("other", CandidateChannel::Summary, 10, Some("other"));
+        let other = candidate(
+            "other",
+            TemporalCandidateChannelV1::Summary,
+            10,
+            Some("other"),
+        );
 
         let mut forward = vec![lexical.clone(), phrase.clone(), other.clone()];
         let baseline = rank(&forward, DiversityLimits::unbounded());

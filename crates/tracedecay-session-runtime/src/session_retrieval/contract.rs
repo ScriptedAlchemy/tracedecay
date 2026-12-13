@@ -6,6 +6,7 @@ use std::pin::Pin;
 use serde::Serialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use tracedecay_contracts::retained_surfaces::TemporalWatermarksV1;
 use tracedecay_domain::canonical_text::encode_tagged_lowercase_hex;
 use tracedecay_domain::{
     CompactContextLineageEdgeV1, CursorBindingMismatchV1, CursorManifestLimitKindV1,
@@ -29,6 +30,9 @@ use tracedecay_sessions::WorkflowScopeFilter;
 use tracedecay_sessions::runtime::git_correlation::GitScopeFilter;
 use tracedecay_sessions::runtime::{
     SessionMessageSearchResult, SessionMessageType, SessionSearchScope, SessionSearchTimeRange,
+};
+use tracedecay_sessions::serving::{
+    SessionProjectionWorkerBlocker, SessionProjectionWorkerRetryClass,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -302,18 +306,9 @@ pub enum SessionRetrievalCoverageOmissionView {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
-pub struct SessionTemporalWatermarksView {
-    pub generation: u64,
-    pub source: u64,
-    pub projection: u64,
-    pub index: u64,
-    pub summary: u64,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct SessionTemporalMetadataView {
     pub anchors: Vec<RetrievalAnchorId>,
-    pub watermarks: SessionTemporalWatermarksView,
+    pub watermarks: TemporalWatermarksV1,
     pub coverage: TemporalCoverageCountsV1,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub source_coverage: Vec<SessionSourceCoverageV1>,
@@ -348,30 +343,11 @@ pub enum SessionRetrievalUnavailableReason {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SessionRetrievalWorkerBlocker {
-    WorkerMissing,
-    WorkerPanicked,
-    WorkerStopped,
-    Storage,
-    Projector,
-    Deadline,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SessionRetrievalWorkerRetryClass {
-    Storage,
-    Projector,
-    Deadline,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 pub struct SessionRetrievalWorkerStatusView {
     pub last_progress_at_unix_micros: Option<i64>,
     pub backlog: usize,
-    pub blocker: Option<SessionRetrievalWorkerBlocker>,
-    pub retry_class: Option<SessionRetrievalWorkerRetryClass>,
+    pub blocker: Option<SessionProjectionWorkerBlocker>,
+    pub retry_class: Option<SessionProjectionWorkerRetryClass>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -9,7 +9,6 @@ use tracedecay_domain::UtcMicros;
 use tracedecay_domain::test_fixtures::id;
 use tracedecay_lsp::typescript_projects;
 use tracedecay_runtime_core::background_cpu::ProcessBackgroundCpuV1;
-use tracedecay_runtime_core::db::engine::TestConnection;
 use tracedecay_runtime_core::test_executable::write_executable_script;
 
 use super::{
@@ -69,8 +68,12 @@ async fn an_overlapping_old_compiler_cannot_replace_new_records_or_status_for_th
           exec ./node_modules/.bin/real-tsc \"$@\"\n",
     )
     .unwrap();
-    let connection = TestConnection::open(&temp.path().join("diagnostics.db"));
-    let store = DiagnosticsStore::new_runtime(&connection);
+    let database = crate::diagnostics_store::publish_test_database(
+        &temp.path().join("diagnostics.db"),
+        tracedecay_runtime_core::db::TestDatabaseRuntimeMode::Initialize,
+    )
+    .await;
+    let store = DiagnosticsStore::new(database);
     let identity = CodeIndexPublicationIdentityV1::new(
         id("generation.compiler-overlap"),
         id("repository.compiler-overlap"),

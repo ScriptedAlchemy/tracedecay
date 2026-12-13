@@ -681,21 +681,6 @@ pub fn cached_runtime_configuration(
     runtime_configuration_cache().for_root(profile_root, project_root)
 }
 
-/// Looks up a daemon-published snapshot by an already-authoritative project
-/// ID in `profile_root`. The supplied root is only used to materialize
-/// display metadata; it never participates in authority resolution.
-pub fn cached_runtime_configuration_for_project_id(
-    profile_root: &Path,
-    project_root: &Path,
-    project_id: &str,
-) -> Result<PinnedRuntimeConfiguration> {
-    let target =
-        runtime_configuration_target_for_project_id(profile_root, project_root, project_id)?;
-    Ok(runtime_configuration_cache()
-        .for_project(&target.profile_root, &target.project_id)?
-        .with_project_root(&target.project_root))
-}
-
 pub fn cached_sync_config(profile_root: &Path, project_root: &Path) -> Result<SyncConfig> {
     Ok(cached_runtime_configuration(profile_root, project_root)?
         .config()

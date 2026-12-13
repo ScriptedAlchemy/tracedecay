@@ -109,8 +109,8 @@ fn awaited_sizes() -> Vec<(&'static str, usize)> {
             future_size(open_project_for_handshake),
         ),
         (
-            "TraceDecay::register_project_store_in_global_registry",
-            future_size(tracedecay_project::project::TraceDecay::register_project_store_in_global_registry),
+            "tracedecay_global_db::register_project_store",
+            future_size(tracedecay_global_db::register_project_store),
         ),
         (
             "McpServer::new_with_context",

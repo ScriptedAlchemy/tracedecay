@@ -215,10 +215,10 @@ fn a_mixed_window_matches_per_candidate_hydration_with_one_read_per_group() {
     ]);
     let snapshot = two_session_snapshot();
     let mut summary_candidate = occurrence("session-a", "claude", 1, "summary");
-    summary_candidate.channel = CandidateChannel::Summary;
+    summary_candidate.channel = TemporalCandidateChannelV1::Summary;
     summary_candidate.retriever_record_id = "summary-a".to_string();
     let mut span_candidate = occurrence("session-b", "codex", 2, "span");
-    span_candidate.channel = CandidateChannel::Span;
+    span_candidate.channel = TemporalCandidateChannelV1::Span;
     let candidates = vec![
         occurrence("session-a", "claude", 1, "a-copied"),
         occurrence("session-b", "codex", 2, "b-plain"),

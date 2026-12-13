@@ -9,9 +9,10 @@ use std::sync::Arc;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use tracedecay_contracts::RequestContext;
+use tracedecay_contracts::retained_surfaces::TemporalWatermarksV1;
 use tracedecay_domain::{
     ActorId, ContextOmissionReasonV1, HydrationStateV1, ProjectId, RetrievalGrainV1, SessionId,
-    TemporalCoverageCountsV1, TemporalModeV1,
+    TemporalCandidateChannelV1, TemporalCoverageCountsV1, TemporalModeV1,
 };
 use tracedecay_session_memory::context::{
     BranchId, ProfileId, ResolvedGitRoute, ResolvedSessionIdentity, SessionRootId, SessionStoreId,
@@ -127,7 +128,7 @@ pub use contract::{
     SessionRetrievalCommand, SessionRetrievalCoverageOmissionView, SessionRetrievalExplanationView,
     SessionRetrievalFilters, SessionRetrievalOmissionView, SessionRetrievalPageView,
     SessionRetrievalServiceOutcome, SessionRetrievalStoreScope, SessionRetrievalUnavailable,
-    SessionRetrievalUnavailableReason, SessionTemporalMetadataView, SessionTemporalWatermarksView,
+    SessionRetrievalUnavailableReason, SessionTemporalMetadataView,
 };
 pub(crate) use contract::{temporal_message_type, temporal_session_scope};
 pub use primitive::DaemonSessionLookupPrimitiveV1;
@@ -767,7 +768,7 @@ impl DaemonSessionRetrievalService {
         let mut coverage_omissions = Vec::new();
         let mut coverage = TemporalCoverageCountsV1::default();
         let mut source_coverage = Vec::new();
-        let mut watermarks = SessionTemporalWatermarksView::default();
+        let mut watermarks = TemporalWatermarksV1::default();
         let mut cursor = None;
         let mut skipped = 0u64;
         let mut rendering_omitted = 0u64;
@@ -917,10 +918,7 @@ impl DaemonSessionRetrievalService {
         let Some(summary_id) = ranked
             .contributions
             .iter()
-            .find(|contribution| {
-                contribution.channel
-                    == tracedecay_temporal_query::candidates::CandidateChannel::Summary
-            })
+            .find(|contribution| contribution.channel == TemporalCandidateChannelV1::Summary)
             .map(|contribution| contribution.retriever_record_id.clone())
         else {
             return Ok(PageRenderingResult::Omitted(

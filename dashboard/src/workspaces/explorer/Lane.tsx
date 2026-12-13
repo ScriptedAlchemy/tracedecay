@@ -14,6 +14,7 @@ import { VirtualList } from '../../ui/VirtualList.tsx';
 import { Highlight } from '../../ui/search/Highlight.tsx';
 import { cn } from '../../ui/cn';
 import { Corners, Meter } from '../../ui/instrument.tsx';
+import { rovingRowsKeyDown } from '../../ui/rovingRows.ts';
 import { compactRelativeAge } from '../../ui/time.ts';
 import { laneGrade } from './evidence.ts';
 import { LANE_BY_ID, LANE_ICON } from './laneChrome.ts';
@@ -214,7 +215,7 @@ function LaneBody({
         aria-label={listLabel}
         tabIndex={0}
         {...{ [LANE_LIST_ATTR]: read.lane }}
-        onKeyDown={rovingRows}
+        onKeyDown={(event) => rovingRowsKeyDown(event.currentTarget, event, 'button[data-hit]')}
         className={cn(
           'td-well min-h-0 flex-1 overflow-auto',
           // Hover inspects: the row under the pointer holds full strength and
@@ -437,45 +438,6 @@ function LaneRow({
       </span>
     </button>
   );
-}
-
-/** Roving arrows over the rows of ONE lane: rows are native buttons, so
- * Enter/Space activate for free; the vertical arrows, Home, End and the Page
- * keys move focus without a Tab through every row. The horizontal arrows are
- * left to the grid, which owns lane order. */
-function rovingRows(event: KeyboardEvent<HTMLDivElement>) {
-  const rows = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button[data-hit]')];
-  if (rows.length === 0) return;
-  const active = document.activeElement;
-  const current = active instanceof HTMLButtonElement ? rows.indexOf(active) : -1;
-  const last = rows.length - 1;
-  const from = current < 0 ? 0 : current;
-  let next: number;
-  switch (event.key) {
-    case 'Home':
-      next = 0;
-      break;
-    case 'End':
-      next = last;
-      break;
-    case 'PageDown':
-      next = Math.min(from + 10, last);
-      break;
-    case 'PageUp':
-      next = Math.max(from - 10, 0);
-      break;
-    case 'ArrowDown':
-      next = Math.min(current + 1, last);
-      break;
-    case 'ArrowUp':
-      next = Math.max(current - 1, 0);
-      break;
-    default:
-      return;
-  }
-  event.preventDefault();
-  rows[next]?.focus();
-  rows[next]?.scrollIntoView({ block: 'nearest' });
 }
 
 /** The lanes grid: the lane columns and the horizontal-arrow traversal

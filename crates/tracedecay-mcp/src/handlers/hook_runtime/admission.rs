@@ -626,7 +626,7 @@ async fn hook_v2_native_lifecycle_policy(
         .intent_settings()
         .is_some_and(|settings| settings.enabled)
         && pin.control().state
-            != tracedecay_agent_hosts::agents::context_scout::ContextScoutServiceStateV1::Disabled
+            != tracedecay_contracts::context_scout::ContextScoutServiceStateV1::Disabled
     {
         HookV2NativeLifecyclePolicyV1::Required
     } else {

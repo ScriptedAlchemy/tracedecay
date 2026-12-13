@@ -73,7 +73,7 @@ pub struct TemporalCoverageV1 {
     pub redacted: u64,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct TemporalWatermarksV1 {
     pub generation: u64,

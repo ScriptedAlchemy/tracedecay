@@ -10,8 +10,7 @@ use tracedecay_domain::{
     LogicalEvidenceId, ManifestDigest, RetrievalAnchorId, RetrievalRequest, RetrievalSourceRoleV1,
     RetrieverBatch, RetrieverContinuation, RetrieverKind, ScoreDomainId, SessionId,
     SessionOrThreadId, SourceFreshness, SourceInstanceKey, SourceNamespace, SourceOccurrenceId,
-    TemporalCandidateChannelV1, TemporalCandidateContributionV1, TemporalLaneEvidenceV1,
-    canonical_sha256,
+    TemporalCandidateContributionV1, TemporalLaneEvidenceV1, canonical_sha256,
 };
 
 use super::context::VersionedTokenEstimator;
@@ -234,7 +233,7 @@ fn temporal_contribution(
     contribution: &super::ranking::RetrieverContribution,
 ) -> Result<TemporalCandidateContributionV1, TemporalKernelError> {
     Ok(TemporalCandidateContributionV1 {
-        channel: temporal_channel(contribution.channel),
+        channel: contribution.channel,
         source_occurrence: SourceOccurrenceId::try_from(contribution.retriever_record_id.clone())
             .map_err(candidate_export_contract)?,
         source_id: contribution.source.clone(),
@@ -243,28 +242,6 @@ fn temporal_contribution(
         calibrated_score_micros: contribution.calibrated_score_micros,
         exact_ranges: contribution.exact_ranges.clone(),
     })
-}
-
-const fn temporal_channel(
-    channel: super::candidates::CandidateChannel,
-) -> TemporalCandidateChannelV1 {
-    match channel {
-        super::candidates::CandidateChannel::Scope => TemporalCandidateChannelV1::Scope,
-        super::candidates::CandidateChannel::Anchor => TemporalCandidateChannelV1::Anchor,
-        super::candidates::CandidateChannel::ExactMessage => {
-            TemporalCandidateChannelV1::ExactMessage
-        }
-        super::candidates::CandidateChannel::Phrase => TemporalCandidateChannelV1::Phrase,
-        super::candidates::CandidateChannel::Entity => TemporalCandidateChannelV1::Entity,
-        super::candidates::CandidateChannel::Time => TemporalCandidateChannelV1::Time,
-        super::candidates::CandidateChannel::Lexical => TemporalCandidateChannelV1::Lexical,
-        super::candidates::CandidateChannel::LexicalRelaxed => {
-            TemporalCandidateChannelV1::LexicalRelaxed
-        }
-        super::candidates::CandidateChannel::Summary => TemporalCandidateChannelV1::Summary,
-        super::candidates::CandidateChannel::Span => TemporalCandidateChannelV1::Span,
-        super::candidates::CandidateChannel::Burst => TemporalCandidateChannelV1::Burst,
-    }
 }
 
 fn temporal_evidence_role(role: Option<&str>) -> EvidenceRole {
