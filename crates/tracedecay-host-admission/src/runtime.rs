@@ -122,13 +122,13 @@ impl HostAdmissionRuntime {
         if self.scheduler.total_pending() == 0 {
             self.schedule_missing()?;
         }
-        while let Some(next) = self.scheduler.pop_next() {
-            self.queued.remove(&next.seq);
-            if self.completed.contains(&next.seq) || !self.leased.insert(next.seq) {
+        while let Some(seq) = self.scheduler.pop_next() {
+            self.queued.remove(&seq);
+            if self.completed.contains(&seq) || !self.leased.insert(seq) {
                 continue;
             }
-            let Some(record) = self.spool.pending_record(next.seq) else {
-                self.leased.remove(&next.seq);
+            let Some(record) = self.spool.pending_record(seq) else {
+                self.leased.remove(&seq);
                 return Err(HostAdmissionOutcome::spool_corrupted());
             };
             return Ok(Some(record.clone()));

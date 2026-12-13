@@ -523,26 +523,6 @@ impl HostAdmissionSpool {
         Ok(())
     }
 
-    /// Acknowledge the oldest record only after canonical commit is durable,
-    /// then publish the watermark.
-    #[cfg(test)]
-    pub(crate) fn ack(&mut self, seq: u64) -> Result<SpoolRecord, SpoolError> {
-        self.ensure_mutations_allowed()?;
-        let Some(head) = self.pending.first() else {
-            return Err(SpoolError::AckUnknown { seq });
-        };
-        if head.seq != seq {
-            return Err(SpoolError::AckOutOfOrder {
-                expected: head.seq,
-                got: seq,
-            });
-        }
-        let committed = head.clone();
-        self.ack_through(seq)?;
-        self.publish_acknowledgements()?;
-        Ok(committed)
-    }
-
     /// Acknowledge the pending prefix through `through` after its canonical
     /// commit is durable.
     ///
