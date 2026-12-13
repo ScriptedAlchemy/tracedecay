@@ -18,24 +18,6 @@ use tracedecay_store_runtime::DaemonSessionRuntimeRegistryV1;
 use super::{TraceDecay, TraceDecayOpenOptions};
 
 impl TraceDecay {
-    /// Resolves the serving-branch provenance for a given live branch.
-    ///
-    /// Returns `(serving_branch, fallback_warning)`: which tracked branch's
-    /// provenance the open is scoped to and whether the caller must be warned
-    /// about a fallback.
-    #[tracing::instrument(name = "lifecycle.resolve_serving_branch", level = "trace", skip_all)]
-    pub fn resolve_serving_branch(
-        project_root: &Path,
-        tracedecay_dir: &Path,
-        branch: Option<&str>,
-    ) -> (Option<String>, Option<String>) {
-        tracedecay_application::tracedecay::resolve_serving_branch(
-            project_root,
-            tracedecay_dir,
-            branch,
-        )
-    }
-
     /// Opens a tracked branch through the canonical registered runtime while
     /// the caller holds the exact profile's exclusive maintenance lease.
     #[tracing::instrument(name = "lifecycle.open_branch.exclusive", level = "trace", skip_all)]

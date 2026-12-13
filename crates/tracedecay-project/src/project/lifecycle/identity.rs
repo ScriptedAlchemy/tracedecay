@@ -244,16 +244,10 @@ impl TraceDecay {
         Ok(layout.graph_db_path.is_file().then_some(layout))
     }
 
-    /// Resolves the profile store layout for a local path using the `.git/`
-    /// repository identity marker first, then the global registry aliases for
-    /// the git identity. Nothing in the working tree carries identity.
-    pub async fn resolve_store_layout_for_identity_with_options(
-        project_root: &Path,
-        open_options: &TraceDecayOpenOptions,
-    ) -> Result<StoreLayout> {
-        Self::resolve_store_layout_for_local_identity(project_root, open_options).await
-    }
-
+    /// Resolves the local profile store layout without opening the global
+    /// registry. The `.git/` repository identity marker and profile shard
+    /// evidence are authoritative; a missing identity still receives the
+    /// deterministic local fallback under the admission rules.
     async fn resolve_store_layout_for_local_identity(
         project_root: &Path,
         open_options: &TraceDecayOpenOptions,

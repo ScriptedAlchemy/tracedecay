@@ -400,7 +400,7 @@ fn remote_deleted_project_route_error(identity: &str) -> TraceDecayError {
 /// in [`tracedecay_project::project::TraceDecay::resolve_registered_configuration_layout`]
 /// consults the project's own enrollment marker (and the repository-identity
 /// marker) BEFORE it ever asks the registry, and a successful open republishes
-/// the registry rows via `register_project_store_in_global_registry`. A guard
+/// the registry rows via `tracedecay_global_db::register_project_store`. A guard
 /// that admits strictly less than the resolver behind it therefore refuses
 /// projects whose data is entirely intact.
 ///

@@ -890,7 +890,12 @@ impl ProjectOpenInputs<'_> {
         )
         .await?;
         ensure_context_scout_owner_before_advertising(&cg)?;
-        cg.register_project_store_in_global_registry().await?;
+        tracedecay_global_db::register_project_store(
+            cg.profile_database(),
+            cg.project_root(),
+            cg.store_layout(),
+        )
+        .await?;
         let code_index_store_root = cg.store_layout().data_root.join("code-index-v1");
         let runtime_configuration = cg
             .configuration_runtime()

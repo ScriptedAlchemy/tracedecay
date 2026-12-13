@@ -128,16 +128,23 @@ async fn store_layout_for_identity_does_not_open_registry_without_enrollment() {
         project_id,
     )
     .unwrap();
+    let local_layout = tracedecay_runtime_core::storage::default_profile_sharded_layout(
+        &project_root,
+        &profile_root,
+    )
+    .unwrap();
+    fs::create_dir_all(local_layout.graph_db_path.parent().unwrap()).unwrap();
+    fs::write(&local_layout.graph_db_path, b"").unwrap();
 
-    if let Ok(selected) =
-        crate::project::TraceDecay::resolve_store_layout_for_identity_with_options(
-            &project_root,
-            &crate::project::TraceDecayOpenOptions::for_profile(&profile),
-        )
-        .await
-    {
-        assert_ne!(selected.data_root, identity_layout.data_root);
-    }
+    let selected = crate::project::TraceDecay::try_initialized_store_layout_with_options(
+        &project_root,
+        &crate::project::TraceDecayOpenOptions::for_profile(&profile),
+    )
+    .await
+    .expect("local layout resolution must not require the global registry")
+    .expect("the local default layout has an initialized graph file");
+    assert_eq!(selected.data_root, local_layout.data_root);
+    assert_ne!(selected.data_root, identity_layout.data_root);
 }
 
 #[tokio::test]
