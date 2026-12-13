@@ -332,7 +332,7 @@ fn add_registered_project_selector_properties(
     definitions: &mut [ToolDefinition],
 ) -> Result<(), McpCatalogError> {
     for definition in
-        matching_tool_definitions_mut(definitions, &registered_project_reader_tool_names())
+        matching_tool_definitions_mut(definitions, registered_project_reader_tool_names())
     {
         add_request_property(
             &mut definition.input_schema,

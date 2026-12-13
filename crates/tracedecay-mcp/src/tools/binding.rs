@@ -365,7 +365,8 @@ pub static MCP_TOOL_BINDINGS: LazyLock<Vec<McpToolBinding>> =
 fn registered_project_readers() -> &'static HashSet<&'static str> {
     static READERS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
         crate::registered_project_reader_tool_names()
-            .into_iter()
+            .iter()
+            .copied()
             .collect()
     });
     &READERS
