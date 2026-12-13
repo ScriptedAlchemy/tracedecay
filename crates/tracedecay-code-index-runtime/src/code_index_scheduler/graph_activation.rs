@@ -247,7 +247,10 @@ pub enum CodeGraphActivationAuthorityV1 {
         resident_memory: Arc<ProcessResidentMemoryV1>,
     },
     #[cfg(any(test, feature = "test-helpers"))]
-    Memory { policy: Arc<AtomicBool> },
+    Memory {
+        policy: Arc<AtomicBool>,
+        seated: Arc<RwLock<Option<CodeGenerationId>>>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -296,8 +299,19 @@ impl CodeGraphActivationAuthorityV1 {
                 .unwrap_or_else(PoisonError::into_inner)
                 .clone(),
             #[cfg(any(test, feature = "test-helpers"))]
-            Self::Memory { .. } => None,
+            Self::Memory { seated, .. } => seated
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
         }
+    }
+
+    #[cfg(any(test, feature = "test-helpers"))]
+    pub fn set_seated_generation_for_test(&self, generation: CodeGenerationId) {
+        let seated = match self {
+            Self::Persistent { seated, .. } | Self::Memory { seated, .. } => seated,
+        };
+        *seated.write().unwrap_or_else(PoisonError::into_inner) = Some(generation);
     }
 
     fn record_seated(seated: &RwLock<Option<CodeGenerationId>>, generation: CodeGenerationId) {

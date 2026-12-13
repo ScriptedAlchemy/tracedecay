@@ -76,9 +76,8 @@ pub use scope_roots::{
     ScopeRootRetentionReceiptV1, ScopeRootRetentionReportV1, StrandedCodeIndexScopeV1,
     StrandedScopeRefusalV1, active_code_scope_identities, code_index_scope_directories,
     code_index_scope_store_root, code_index_store_root, execute_scope_root_retention,
-    plan_scope_root_retention, plan_scope_root_retention_with_liveness_proof,
-    read_code_index_scope, record_scope_root, recover_scope_root_retention,
-    resolve_live_code_index_roots, scope_root_liveness_proof,
+    plan_scope_root_retention_with_liveness_proof, read_code_index_scope, record_scope_root,
+    recover_scope_root_retention, scope_root_liveness_proof,
 };
 pub use text_artifact_scan::CodeGenerationRetentionScanV1;
 use text_artifact_scan::{TextArtifactPageProgressV1, TextArtifactPageV1};

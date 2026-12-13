@@ -3491,7 +3491,9 @@ fn stranded_code_index_scope_is_collected_while_its_live_sibling_is_untouched() 
 #[test]
 fn code_index_scope_matching_a_live_worktree_is_never_collected() {
     use tracedecay_code_index_retention::code_index_generations::{
-        DEFAULT_STRANDED_SCOPE_MINIMUM_AGE_SECS, plan_scope_root_retention,
+        DEFAULT_STRANDED_SCOPE_MINIMUM_AGE_SECS, ScopeRootAuthorityReceiptV1,
+        ScopeRootLivenessProofV1, code_index_scope_hash,
+        plan_scope_root_retention_with_liveness_proof,
     };
 
     let fixture = GitFixture::new(&[("src/lib.rs", "pub fn retained_revision() -> usize { 0 }\n")]);
@@ -3503,9 +3505,21 @@ fn code_index_scope_matching_a_live_worktree_is_never_collected() {
     seeded_scope(&fixture, code_index.path(), &linked_worktree, 1);
     let live_roots = BTreeSet::from([primary, linked_worktree]);
 
-    let plan = plan_scope_root_retention(
+    let proof = ScopeRootLivenessProofV1::new(
+        live_roots
+            .iter()
+            .map(|root| code_index_scope_hash(root))
+            .collect(),
+        ScopeRootAuthorityReceiptV1 {
+            revision: "git-fixture".to_owned(),
+            terminal_count: 2,
+            digest: format!("sha256:{}", "3".repeat(64)),
+        },
+    )
+    .expect("valid liveness proof");
+    let plan = plan_scope_root_retention_with_liveness_proof(
         code_index.path(),
-        &live_roots,
+        proof,
         DEFAULT_STRANDED_SCOPE_MINIMUM_AGE_SECS,
         unix_now_secs() + EIGHT_DAYS_SECS,
     )
@@ -3616,7 +3630,7 @@ fn freshly_stranded_code_index_scope_is_retained_until_the_age_gate_passes() {
 fn scope_reconciliation_refuses_to_collect_without_a_proven_live_root_set() {
     use tracedecay_code_index_retention::code_index_generations::{
         CodeGenerationRetentionModeV1, DEFAULT_STRANDED_SCOPE_MINIMUM_AGE_SECS,
-        plan_scope_root_retention,
+        ScopeRootAuthorityReceiptV1, ScopeRootLivenessProofV1,
     };
 
     let fixture = GitFixture::new(&[("src/lib.rs", "pub fn retained_revision() -> usize { 0 }\n")]);
@@ -3627,11 +3641,13 @@ fn scope_reconciliation_refuses_to_collect_without_a_proven_live_root_set() {
     // "The registry could not be read" and "this profile has no live roots" are
     // indistinguishable at this layer, and one of those readings deletes the
     // whole store. The planner refuses rather than choosing.
-    let planned = plan_scope_root_retention(
-        code_index.path(),
-        &unproven,
-        DEFAULT_STRANDED_SCOPE_MINIMUM_AGE_SECS,
-        unix_now_secs() + EIGHT_DAYS_SECS,
+    let proof = ScopeRootLivenessProofV1::new(
+        unproven,
+        ScopeRootAuthorityReceiptV1 {
+            revision: "git-fixture".to_owned(),
+            terminal_count: 0,
+            digest: format!("sha256:{}", "4".repeat(64)),
+        },
     );
     let applied = execute_proof_bound_scope_retention(
         code_index.path(),
@@ -3642,7 +3658,7 @@ fn scope_reconciliation_refuses_to_collect_without_a_proven_live_root_set() {
         UtcMicros(93),
     );
 
-    assert!(planned.is_err());
+    assert!(proof.is_err());
     assert!(applied.is_err());
     assert!(
         scope.join("active-code-generation-v1.json").is_file(),

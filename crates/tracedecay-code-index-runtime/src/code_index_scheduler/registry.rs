@@ -3711,6 +3711,29 @@ impl CodeIndexSchedulerRegistryV1 {
         self.mounted.lock().await.keys().cloned().collect()
     }
 
+    /// Set the durable graph generation a mounted or draining owner reports.
+    #[cfg(any(test, feature = "test-helpers"))]
+    pub async fn set_seated_graph_generation_for_test(
+        &self,
+        project_root: &Path,
+        generation: CodeGenerationId,
+    ) {
+        let project_root = canonical_existing_identity(project_root).expect("canonical root");
+        if let Some(worktree) = self.mounted.lock().await.get(&project_root) {
+            worktree
+                .graph_activation
+                .set_seated_generation_for_test(generation);
+            return;
+        }
+        if let Some(worktree) = self.retiring.lock().await.get(&project_root) {
+            worktree
+                .graph_activation
+                .set_seated_generation_for_test(generation);
+            return;
+        }
+        panic!("no mounted or retiring scheduler owner for {project_root:?}");
+    }
+
     fn publication_authority_reset(
         worktree: &MountedCodeIndexWorktreeV1,
     ) -> Option<CodeIndexConvergenceParkedV1> {

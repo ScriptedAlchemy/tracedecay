@@ -75,6 +75,7 @@ libc.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["full", "test-util"] }
 walkdir.workspace = true
+tracedecay-code-index-retention = { path = "../tracedecay-code-index-retention", features = ["test-helpers"] }
 # Graph-activation journeys read projected code-graph catalogs and implement
 # the scheduler's execution-control port directly.
 tracedecay-code-index = { path = "../tracedecay-code-index", default-features = false, features = ["test-helpers"] }
