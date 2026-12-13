@@ -54,7 +54,6 @@ async fn records_from_projection(
         request,
     )?;
     let query = build_record_query_with_relations(
-        snapshot.retrieval_scope(),
         snapshot,
         &candidates,
         0,

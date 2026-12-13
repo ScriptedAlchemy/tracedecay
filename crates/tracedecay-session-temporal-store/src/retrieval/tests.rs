@@ -423,7 +423,6 @@ impl RegisteredTemporalRead {
         request: &PageRequest,
     ) -> Vec<String> {
         let query = build_record_query_with_relations(
-            snapshot.retrieval_scope(),
             snapshot,
             &[candidate],
             0,
@@ -469,7 +468,6 @@ impl RegisteredTemporalRead {
         request: &PageRequest,
     ) -> Vec<TemporalRecord> {
         let query = build_record_query_with_relations(
-            snapshot.retrieval_scope(),
             snapshot,
             &candidates,
             0,
@@ -3193,7 +3191,6 @@ async fn record_query_plan_is_keyset_indexed_without_per_candidate_work() {
         TemporalModeV1::Forensic,
     );
     let query = build_record_query_with_relations(
-        &TemporalRetrievalScope::Session(SessionId::new("session-plan-inside").expect("session")),
         &snapshot,
         &candidates,
         0,
@@ -3238,7 +3235,6 @@ async fn record_query_plan_is_keyset_indexed_without_per_candidate_work() {
     );
 
     let page_after_first = build_record_query_with_relations(
-        snapshot.retrieval_scope(),
         &snapshot,
         &candidates,
         0,

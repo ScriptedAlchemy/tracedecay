@@ -1368,7 +1368,6 @@ impl<'a> SessionTemporalReadPort<'a> {
                 request,
             )?;
             let query = build_record_query_with_relations(
-                scope,
                 snapshot,
                 window,
                 cursor.candidate,
