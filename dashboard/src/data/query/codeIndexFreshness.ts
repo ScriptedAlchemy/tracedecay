@@ -1,20 +1,19 @@
 import { useQuery, type UseQueryOptions } from '@tanstack/react-query';
-import { CodeIndexFreshnessPayloadV1Schema, type CodeIndexFreshnessPayloadV1 } from '../../contracts/generated.ts';
+import {
+  CodeIndexFreshnessPayloadV1Schema,
+  type CodeIndexFreshnessPayloadV1,
+} from '../../contracts/generated.ts';
 import { fetchEnvelope, type EnvelopeResult } from './envelope.ts';
 import { scopeKey, scopedUrl, useScope, type DashboardScope } from '../scope/store.ts';
 
-export const CODE_INDEX_FRESHNESS_URL = '/api/code-index/freshness';
-export const CODE_INDEX_FRESHNESS_QUERY_KEY = ['code-index', 'freshness'] as const;
+const CODE_INDEX_FRESHNESS_URL = '/api/code-index/freshness';
+const CODE_INDEX_FRESHNESS_QUERY_KEY = ['code-index', 'freshness'] as const;
 
-export function codeIndexFreshnessQueryKey(scope: DashboardScope) {
+export function codeIndexFreshnessQueryKey(scope: Parameters<typeof scopeKey>[0]) {
   return [...CODE_INDEX_FRESHNESS_QUERY_KEY, scopeKey(scope)] as const;
 }
 
-export function codeIndexFreshnessProjectKey(projectId: string) {
-  return [...CODE_INDEX_FRESHNESS_QUERY_KEY, `project:${projectId}`] as const;
-}
-
-export function fetchCodeIndexFreshness(
+function fetchCodeIndexFreshness(
   scope: DashboardScope,
   signal?: AbortSignal,
 ): Promise<EnvelopeResult<CodeIndexFreshnessPayloadV1>> {
@@ -33,14 +32,6 @@ export function useCodeIndexFreshness(options?: CodeIndexFreshnessOptions) {
   return useQuery({
     queryKey: codeIndexFreshnessQueryKey(scope),
     queryFn: ({ signal }) => fetchCodeIndexFreshness(scope, signal),
-    ...options,
-  });
-}
-
-export function useAllProjectCodeIndexFreshness(options?: CodeIndexFreshnessOptions) {
-  return useQuery({
-    queryKey: codeIndexFreshnessQueryKey({ kind: 'all' }),
-    queryFn: ({ signal }) => fetchCodeIndexFreshness({ kind: 'all' }, signal),
     ...options,
   });
 }

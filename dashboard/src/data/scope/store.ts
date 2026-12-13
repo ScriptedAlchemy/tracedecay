@@ -379,7 +379,9 @@ export function scopedUrl(scope: DashboardScope, url: string): string {
  * Activation is deliberately absent: it says what the gateway will do with a
  * write, not which project's rows come back, so folding it in here would
  * discard every cached read the moment the registry resolved. */
-export function scopeKey(scope: DashboardScope): string {
+export function scopeKey(
+  scope: { kind: 'all' } | { kind: 'project'; projectId: string },
+): string {
   return scope.kind === 'project' ? `project:${scope.projectId}` : 'all';
 }
 

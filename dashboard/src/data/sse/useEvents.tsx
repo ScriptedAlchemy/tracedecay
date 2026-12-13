@@ -23,7 +23,7 @@ import {
   useProjectRegistry,
   projectRegistryPayload,
 } from '../query/projectRegistry.ts';
-import { codeIndexFreshnessProjectKey, codeIndexFreshnessQueryKey } from '../query/codeIndexFreshness.ts';
+import { codeIndexFreshnessQueryKey } from '../query/codeIndexFreshness.ts';
 
 /**
  * Period of the render clock. The plan bounds SSE-driven work at "at most ten
@@ -225,7 +225,7 @@ export function targetedInvalidationKeys(
   // activation is reconciled.
   if (projects) keys.push([...projectRegistryInvalidationKey]);
   for (const projectId of codeIndexProjects) {
-    keys.push(codeIndexFreshnessProjectKey(projectId));
+    keys.push(codeIndexFreshnessQueryKey({ kind: 'project', projectId }));
     if (projectId === activeProjectId) {
       keys.push(codeIndexFreshnessQueryKey({ kind: 'all' }));
     }

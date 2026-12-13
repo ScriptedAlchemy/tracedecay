@@ -30,7 +30,7 @@ import {
   type RevisionPairUnionLayoutV1,
 } from '../../contracts/generated.ts';
 import { envelopePayload, useEnvelope } from '../../data/query/useEnvelope.ts';
-import { useAllProjectCodeIndexFreshness } from '../../data/query/codeIndexFreshness.ts';
+import { useCodeIndexFreshness } from '../../data/query/codeIndexFreshness.ts';
 import { authorizationState } from '../../ui/EnvelopeTruth.tsx';
 import { CenteredState, ReadSection } from '../../ui/ReadSection.tsx';
 import { StateChip } from '../../ui/StateChip.tsx';
@@ -55,7 +55,7 @@ export function CompareView({
   onSelectionChange: (selection: CompareSelection) => void;
 }) {
   const complete = isCompareSelectionComplete(selection);
-  const freshness = useAllProjectCodeIndexFreshness({ staleTime: 60_000 });
+  const freshness = useCodeIndexFreshness({ staleTime: 60_000 });
   const indexed = indexedPrefill(envelopePayload(freshness.data)?.worktrees);
   const indexedBranch = indexed.status === 'unique' ? indexed.branch : undefined;
   const indexedRevision = indexed.status === 'unique' ? indexed.revision : undefined;
