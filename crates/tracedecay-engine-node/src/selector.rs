@@ -612,7 +612,7 @@ impl Render<'_> {
         let remaining = self.limit - guesses.len();
         let used = others.len().min(remaining);
         if used == remaining
-            && other_count > others.iter().take(used).last().map_or(0, |entry| entry.0)
+            && other_count > others.iter().take(used).next_back().map_or(0, |entry| entry.0)
         {
             self.result.truncated = true;
         }
