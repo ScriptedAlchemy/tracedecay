@@ -4,18 +4,19 @@ use std::{
     time::Duration,
 };
 
-use tracedecay_code_extraction::incremental::ParseError;
+use tracedecay_code_extraction::incremental::{ParseError, ParseReport};
 use tracedecay_code_extraction::{
     AstroExtractor, LanguageExtractor, RustExtractor,
     incremental::{ParseDocumentIdentity, ParseLimits, ParseReuse},
     parsed_extraction::{
-        ParsedExtractionArtifactV1, ParsedExtractionDisposition, ParsedExtractionScope,
+        ParsedExtractionArtifactV1, ParsedExtractionDisposition, ParsedExtractionResetReason,
+        ParsedExtractionScope,
     },
 };
 use tracedecay_code_index::retained_parse::{RetainedParsePoolLimits, SharedRetainedParsePool};
 use tracedecay_domain::{
-    CommitId, ExtractionResult, ProjectId, RefId, RepositoryDirtyStateV1, RepositoryId, TreeId,
-    WorktreeId,
+    CommitId, ExtractionResult, ExtractorRevision, ProjectId, RefId, RepositoryDirtyStateV1,
+    RepositoryId, TreeId, WorktreeId,
 };
 use tree_sitter::Tree;
 
@@ -75,6 +76,46 @@ impl LanguageExtractor for RendezvousRustExtractor {
     }
 }
 
+fn revision(name: &str) -> ExtractorRevision {
+    id::<ExtractorRevision>(name)
+}
+
+/// Extract under the one extractor revision most tests run at.
+fn extract(
+    pool: &SharedRetainedParsePool,
+    identity: ParseDocumentIdentity,
+    language_id: &str,
+    source: &str,
+    extractor: &dyn LanguageExtractor,
+) -> Result<(ParseReport, ParsedExtractionArtifactV1), ParseError> {
+    extract_at(
+        pool,
+        identity,
+        language_id,
+        source,
+        extractor,
+        &revision("extractor.test.current"),
+    )
+}
+
+fn extract_at(
+    pool: &SharedRetainedParsePool,
+    identity: ParseDocumentIdentity,
+    language_id: &str,
+    source: &str,
+    extractor: &dyn LanguageExtractor,
+    artifact_revision: &ExtractorRevision,
+) -> Result<(ParseReport, ParsedExtractionArtifactV1), ParseError> {
+    pool.parse_and_extract_artifact_for_revision_with_control(
+        identity,
+        language_id,
+        source,
+        extractor,
+        artifact_revision,
+        None,
+    )
+}
+
 fn normalize_extraction(mut result: ExtractionResult) -> serde_json::Value {
     for node in &mut result.nodes {
         node.updated_at = 0;
@@ -126,22 +167,22 @@ fn incremental_extraction_matches_cold_canonical_rows_and_visits_only_changed_ru
     let before = "fn one() -> u32 { 1 }\nfn two() -> u32 { 2 }\n";
     let after = "fn one() -> u32 { 1 }\nfn two() -> u32 { 20 }\n";
 
-    let (_, initial) = pool
-        .parse_and_extract(
-            identity("worktree.rows", "commit-a", "tree-a"),
-            "rust",
-            before,
-            &extractor,
-        )
-        .expect("initial canonical extraction");
-    let (report, incremental) = pool
-        .parse_and_extract(
-            identity("worktree.rows", "commit-b", "tree-b"),
-            "rust",
-            after,
-            &extractor,
-        )
-        .expect("incremental canonical extraction");
+    let (_, initial) = extract(
+        &pool,
+        identity("worktree.rows", "commit-a", "tree-a"),
+        "rust",
+        before,
+        &extractor,
+    )
+    .expect("initial canonical extraction");
+    let (report, incremental) = extract(
+        &pool,
+        identity("worktree.rows", "commit-b", "tree-b"),
+        "rust",
+        after,
+        &extractor,
+    )
+    .expect("incremental canonical extraction");
 
     assert_eq!(report.reuse, ParseReuse::Incremental);
     assert_eq!(
@@ -151,7 +192,7 @@ fn incremental_extraction_matches_cold_canonical_rows_and_visits_only_changed_ru
     assert!(incremental.metrics.visited_top_level_nodes <= 2);
     assert!(incremental.metrics.visited_bytes < after.len());
     assert_eq!(
-        normalize_extraction(incremental.result),
+        normalize_extraction(incremental.artifact.result),
         normalize_extraction(extractor.extract_artifact("src/lib.rs", after).result)
     );
     assert_eq!(
@@ -177,14 +218,14 @@ fn composite_source_masking_preserves_incremental_astro_canonical_rows() {
         before,
     )
     .expect("initial unprepared Astro parse");
-    let (prepared_report, prepared) = pool
-        .parse_and_extract(
-            identity_at("worktree.astro", "commit-a", "tree-a", "src/page.astro"),
-            "astro",
-            before,
-            &extractor,
-        )
-        .expect("prepared Astro extraction resets the raw tree");
+    let (prepared_report, prepared) = extract(
+        &pool,
+        identity_at("worktree.astro", "commit-a", "tree-a", "src/page.astro"),
+        "astro",
+        before,
+        &extractor,
+    )
+    .expect("prepared Astro extraction resets the raw tree");
     assert!(matches!(
         prepared_report.reuse,
         ParseReuse::Reset {
@@ -195,14 +236,14 @@ fn composite_source_masking_preserves_incremental_astro_canonical_rows() {
         prepared.disposition,
         ParsedExtractionDisposition::Reset { .. }
     ));
-    let (report, incremental) = pool
-        .parse_and_extract(
-            identity_at("worktree.astro", "commit-b", "tree-b", "src/page.astro"),
-            "astro",
-            after,
-            &extractor,
-        )
-        .expect("incremental Astro extraction");
+    let (report, incremental) = extract(
+        &pool,
+        identity_at("worktree.astro", "commit-b", "tree-b", "src/page.astro"),
+        "astro",
+        after,
+        &extractor,
+    )
+    .expect("incremental Astro extraction");
 
     assert_eq!(report.reuse, ParseReuse::Incremental);
     assert_eq!(
@@ -212,7 +253,7 @@ fn composite_source_masking_preserves_incremental_astro_canonical_rows() {
         }
     );
     assert_eq!(
-        normalize_extraction(incremental.result),
+        normalize_extraction(incremental.artifact.result),
         normalize_extraction(extractor.extract_artifact("src/page.astro", after).result)
     );
 }
@@ -316,7 +357,8 @@ fn distinct_first_admissions_extract_concurrently() {
             let finished_tx = finished_tx.clone();
             thread::spawn(move || {
                 let extractor = RendezvousRustExtractor { rendezvous };
-                let result = pool.parse_and_extract(
+                let result = extract(
+                    &pool,
                     identity_at(
                         &format!("worktree.distinct-{ordinal}"),
                         "commit-a",
@@ -389,5 +431,204 @@ fn concurrent_first_admission_keeps_one_tree_and_one_initial_parse() {
     let stats = pool.stats();
     assert_eq!(stats.initial_parses, 1);
     assert_eq!(stats.noop_parses, 1);
+    assert_eq!(stats.retained_documents, 1);
+}
+
+#[test]
+fn extractor_revision_change_resets_extraction_without_resetting_the_tree() {
+    let pool = SharedRetainedParsePool::default();
+    let extractor = RustExtractor;
+    let (v1, v2) = (revision("extractor.test.v1"), revision("extractor.test.v2"));
+    let before = "fn one() -> u32 { 1 }\nfn two() -> u32 { 2 }\n";
+    let after = "fn one() -> u32 { 1 }\nfn two() -> u32 { 20 }\n";
+    let later = "fn one() -> u32 { 1 }\nfn two() -> u32 { 200 }\n";
+    let at = |source: &str, artifact_revision: &ExtractorRevision| {
+        extract_at(
+            &pool,
+            identity("worktree.revision", "commit-a", "tree-a"),
+            "rust",
+            source,
+            &extractor,
+            artifact_revision,
+        )
+        .expect("extraction")
+    };
+
+    at(before, &v1);
+    let (report, changed_revision) = at(after, &v2);
+    assert_eq!(
+        report.reuse,
+        ParseReuse::Incremental,
+        "the retained tree survives a revision change"
+    );
+    assert_eq!(
+        changed_revision.disposition,
+        ParsedExtractionDisposition::Reset {
+            reason: ParsedExtractionResetReason::MissingPriorExtraction,
+        },
+        "rows extracted at another revision are not merge authority"
+    );
+    assert_eq!(
+        normalize_extraction(changed_revision.artifact.result),
+        normalize_extraction(extractor.extract_artifact("src/lib.rs", after).result)
+    );
+
+    let (_, same_revision) = at(later, &v2);
+    assert_eq!(
+        same_revision.disposition,
+        ParsedExtractionDisposition::ChangedRegions
+    );
+    assert_eq!(
+        normalize_extraction(same_revision.artifact.result),
+        normalize_extraction(extractor.extract_artifact("src/lib.rs", later).result)
+    );
+
+    let (report, reverted) = at(later, &v1);
+    assert_eq!(
+        report.reuse,
+        ParseReuse::Noop,
+        "an unchanged source keeps its tree across a revision change"
+    );
+    assert_eq!(
+        reverted.disposition,
+        ParsedExtractionDisposition::Reset {
+            reason: ParsedExtractionResetReason::MissingPriorExtraction,
+        },
+        "only the most recent extraction revision is retained"
+    );
+    let stats = pool.stats();
+    assert_eq!(stats.full_extractions, 1);
+    assert_eq!(stats.incremental_extractions, 1);
+    assert_eq!(stats.reset_extractions, 2);
+}
+
+#[test]
+fn tree_only_parse_discards_the_retained_extraction_authority() {
+    let pool = SharedRetainedParsePool::default();
+    let extractor = RustExtractor;
+    let before = "fn one() -> u32 { 1 }\nfn two() -> u32 { 2 }\n";
+    let after = "fn one() -> u32 { 1 }\nfn two() -> u32 { 20 }\n";
+    let checkout = || identity("worktree.tree-only", "commit-a", "tree-a");
+
+    extract(&pool, checkout(), "rust", before, &extractor).expect("initial extraction");
+    pool.parse(checkout(), "rust", after)
+        .expect("tree-only parse advances the retained tree");
+    let (_, extraction) = extract(&pool, checkout(), "rust", after, &extractor)
+        .expect("extraction after a tree-only parse");
+
+    assert_eq!(
+        extraction.disposition,
+        ParsedExtractionDisposition::Reset {
+            reason: ParsedExtractionResetReason::MissingPriorExtraction,
+        },
+        "a tree advanced without extraction leaves no prior rows to merge into"
+    );
+    assert_eq!(
+        normalize_extraction(extraction.artifact.result),
+        normalize_extraction(extractor.extract_artifact("src/lib.rs", after).result)
+    );
+}
+
+#[test]
+fn extraction_reuse_is_partitioned_by_checkout_identity() {
+    let pool = SharedRetainedParsePool::default();
+    let extractor = RustExtractor;
+    let before = "fn one() -> u32 { 1 }\nfn two() -> u32 { 2 }\n";
+    let after = "fn one() -> u32 { 1 }\nfn two() -> u32 { 20 }\n";
+
+    extract(
+        &pool,
+        identity("worktree.one", "commit-a", "tree-a"),
+        "rust",
+        before,
+        &extractor,
+    )
+    .expect("first checkout");
+    let (other_report, other) = extract(
+        &pool,
+        identity("worktree.two", "commit-a", "tree-a"),
+        "rust",
+        after,
+        &extractor,
+    )
+    .expect("independent checkout");
+    let (first_report, first) = extract(
+        &pool,
+        identity("worktree.one", "commit-b", "tree-b"),
+        "rust",
+        after,
+        &extractor,
+    )
+    .expect("first checkout advances");
+
+    assert_eq!(other_report.reuse, ParseReuse::Initial);
+    assert_eq!(other.disposition, ParsedExtractionDisposition::FullDocument);
+    assert_eq!(first_report.reuse, ParseReuse::Incremental);
+    assert_eq!(
+        first.disposition,
+        ParsedExtractionDisposition::ChangedRegions,
+        "a commit change inside one checkout keeps its retained rows"
+    );
+    assert_eq!(
+        normalize_extraction(other.artifact.result),
+        normalize_extraction(first.artifact.result),
+        "both checkouts converge on the canonical rows"
+    );
+    assert_eq!(pool.stats().retained_documents, 2);
+}
+
+#[test]
+fn concurrent_extraction_of_one_document_shares_one_retained_artifact() {
+    let pool = SharedRetainedParsePool::default();
+    let start = Arc::new(Barrier::new(3));
+    let source = "fn concurrent() -> u32 { 1 }\n";
+    let handles = (0..2)
+        .map(|_| {
+            let pool = pool.clone();
+            let start = Arc::clone(&start);
+            thread::spawn(move || {
+                start.wait();
+                extract(
+                    &pool,
+                    identity("worktree.concurrent-extract", "commit-a", "tree-a"),
+                    "rust",
+                    source,
+                    &RustExtractor,
+                )
+            })
+        })
+        .collect::<Vec<_>>();
+    start.wait();
+    let results = handles
+        .into_iter()
+        .map(|handle| {
+            handle
+                .join()
+                .expect("extraction worker")
+                .expect("extraction")
+        })
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        results
+            .iter()
+            .filter(|(report, _)| report.reuse == ParseReuse::Initial)
+            .count(),
+        1
+    );
+    assert_eq!(
+        results
+            .iter()
+            .filter(|(report, _)| report.reuse == ParseReuse::Noop)
+            .count(),
+        1
+    );
+    let mut rows = results
+        .into_iter()
+        .map(|(_, extraction)| normalize_extraction(extraction.artifact.result));
+    assert_eq!(rows.next(), rows.next());
+    let stats = pool.stats();
+    assert_eq!(stats.full_extractions, 1);
+    assert_eq!(stats.incremental_extractions, 1);
     assert_eq!(stats.retained_documents, 1);
 }

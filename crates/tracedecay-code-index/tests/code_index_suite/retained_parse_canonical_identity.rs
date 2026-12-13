@@ -7,13 +7,14 @@ use std::fmt::Write as _;
 use std::time::Duration;
 
 use tracedecay_code_extraction::{
-    RustExtractor,
-    incremental::{ParseDocumentIdentity, ParseLimits},
+    LanguageExtractor, RustExtractor,
+    incremental::{ParseDocumentIdentity, ParseError, ParseLimits, ParseReport},
+    parsed_extraction::ParsedExtractionArtifactV1,
 };
 use tracedecay_code_index::retained_parse::{RetainedParsePoolLimits, SharedRetainedParsePool};
 use tracedecay_domain::{
-    CommitId, ExtractionResult, ProjectId, RefId, RepositoryDirtyStateV1, RepositoryId, TreeId,
-    WorktreeId,
+    CommitId, ExtractionResult, ExtractorRevision, ProjectId, RefId, RepositoryDirtyStateV1,
+    RepositoryId, TreeId, WorktreeId,
 };
 
 fn identity(commit: &str, tree: &str) -> ParseDocumentIdentity {
@@ -62,6 +63,23 @@ fn pool() -> SharedRetainedParsePool {
     .expect("pool")
 }
 
+fn extract(
+    pool: &SharedRetainedParsePool,
+    identity: ParseDocumentIdentity,
+    language_id: &str,
+    source: &str,
+    extractor: &dyn LanguageExtractor,
+) -> Result<(ParseReport, ParsedExtractionArtifactV1), ParseError> {
+    pool.parse_and_extract_artifact_for_revision_with_control(
+        identity,
+        language_id,
+        source,
+        extractor,
+        &ExtractorRevision::new("extractor.rust.canonical-identity").expect("revision"),
+        None,
+    )
+}
+
 fn canonical(mut result: ExtractionResult) -> String {
     for node in &mut result.nodes {
         node.updated_at = 0;
@@ -78,36 +96,36 @@ fn incremental_rows_equal_cold_extraction_bytes() {
     let extractor = RustExtractor;
 
     let cold_pool = pool();
-    let (_, cold) = cold_pool
-        .parse_and_extract(
-            identity("commit-cold", "tree-cold"),
-            "rust",
-            &after,
-            &extractor,
-        )
-        .expect("cold parse");
+    let (_, cold) = extract(
+        &cold_pool,
+        identity("commit-cold", "tree-cold"),
+        "rust",
+        &after,
+        &extractor,
+    )
+    .expect("cold parse");
 
     let incremental_pool = pool();
-    incremental_pool
-        .parse_and_extract(
-            identity("commit-before", "tree-before"),
-            "rust",
-            &before,
-            &extractor,
-        )
-        .expect("before parse");
-    let (_, incremental) = incremental_pool
-        .parse_and_extract(
-            identity("commit-after", "tree-after"),
-            "rust",
-            &after,
-            &extractor,
-        )
-        .expect("incremental parse");
+    extract(
+        &incremental_pool,
+        identity("commit-before", "tree-before"),
+        "rust",
+        &before,
+        &extractor,
+    )
+    .expect("before parse");
+    let (_, incremental) = extract(
+        &incremental_pool,
+        identity("commit-after", "tree-after"),
+        "rust",
+        &after,
+        &extractor,
+    )
+    .expect("incremental parse");
 
     assert_eq!(
-        canonical(cold.result),
-        canonical(incremental.result),
+        canonical(cold.artifact.result),
+        canonical(incremental.artifact.result),
         "incremental canonical rows must match cold extraction byte-for-byte"
     );
 }

@@ -11,12 +11,12 @@ use sha2::{Digest, Sha256};
 use tracedecay_code_extraction::{
     RustExtractor,
     incremental::{ParseCompleteness, ParseDocumentIdentity, ParseLimits, ParseReport, ParseReuse},
-    parsed_extraction::{ParsedExtraction, ParsedExtractionDisposition},
+    parsed_extraction::{ParsedExtractionArtifactV1, ParsedExtractionDisposition},
 };
 use tracedecay_code_index::retained_parse::{RetainedParsePoolLimits, SharedRetainedParsePool};
 use tracedecay_domain::{
-    CommitId, ExtractionResult, ProjectId, RefId, RepositoryDirtyStateV1, RepositoryId, TreeId,
-    WorktreeId,
+    CommitId, ExtractionResult, ExtractorRevision, ProjectId, RefId, RepositoryDirtyStateV1,
+    RepositoryId, TreeId, WorktreeId,
 };
 
 const WARMUPS: usize = 5;
@@ -288,12 +288,15 @@ fn evaluate_scale(
 fn measure_cold(repetition: usize, source: &str) -> Result<Sample, Box<dyn Error>> {
     let pool = evaluation_pool()?;
     let extractor = RustExtractor;
+    let revision = extractor_revision();
     let started = Instant::now();
-    let (report, extraction) = pool.parse_and_extract(
+    let (report, extraction) = pool.parse_and_extract_artifact_for_revision_with_control(
         identity("commit-cold", "tree-cold"),
         "rust",
         source,
         &extractor,
+        &revision,
+        None,
     )?;
     let wall = started.elapsed();
     sample(
@@ -312,18 +315,23 @@ fn measure_incremental(
 ) -> Result<Sample, Box<dyn Error>> {
     let pool = evaluation_pool()?;
     let extractor = RustExtractor;
-    pool.parse_and_extract(
+    let revision = extractor_revision();
+    pool.parse_and_extract_artifact_for_revision_with_control(
         identity("commit-before", "tree-before"),
         "rust",
         before,
         &extractor,
+        &revision,
+        None,
     )?;
     let started = Instant::now();
-    let (report, extraction) = pool.parse_and_extract(
+    let (report, extraction) = pool.parse_and_extract_artifact_for_revision_with_control(
         identity("commit-after", "tree-after"),
         "rust",
         after,
         &extractor,
+        &revision,
+        None,
     )?;
     let wall = started.elapsed();
     sample(
@@ -339,7 +347,7 @@ fn sample(
     repetition: usize,
     wall_ns: u64,
     report: &ParseReport,
-    extraction: ParsedExtraction,
+    extraction: ParsedExtractionArtifactV1,
     pool: &SharedRetainedParsePool,
 ) -> Result<Sample, Box<dyn Error>> {
     let reuse = match report.reuse {
@@ -363,7 +371,7 @@ fn sample(
         extraction_disposition,
         visited_top_level_nodes: extraction.metrics.visited_top_level_nodes,
         extracted_bytes: extraction.metrics.visited_bytes,
-        canonical_rows_sha256: extraction_digest(extraction.result)?,
+        canonical_rows_sha256: extraction_digest(extraction.artifact.result)?,
         reset_extractions: stats.reset_extractions,
         retained_source_bytes: stats.retained_source_bytes,
         reuse,
@@ -430,6 +438,10 @@ fn source_with_literal(function_count: usize, literal: &str) -> String {
         .expect("writing to a String cannot fail");
     }
     source
+}
+
+fn extractor_revision() -> ExtractorRevision {
+    ExtractorRevision::new("extractor.rust.retained-parse-bench").expect("extractor revision")
 }
 
 fn identity(commit: &str, tree: &str) -> ParseDocumentIdentity {

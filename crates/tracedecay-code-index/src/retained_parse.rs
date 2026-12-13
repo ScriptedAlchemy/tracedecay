@@ -17,7 +17,7 @@ use tracedecay_code_extraction::incremental::{
     RetainedParseDocument,
 };
 use tracedecay_code_extraction::parsed_extraction::{
-    ParsedExtraction, ParsedExtractionArtifactV1, ParsedExtractionDisposition,
+    ParsedExtractionArtifactV1, ParsedExtractionDisposition,
 };
 use tracedecay_code_extraction::{ExtractionArtifactV1, LanguageExtractor};
 use tracedecay_domain::{ExtractorRevision, ManifestDigest, ProjectId, RepositoryId, WorktreeId};
@@ -201,52 +201,11 @@ impl SharedRetainedParsePool {
             .map(|(report, _)| report)
     }
 
-    pub fn parse_and_extract(
-        &self,
-        identity: ParseDocumentIdentity,
-        language_id: &str,
-        source: &str,
-        extractor: &dyn LanguageExtractor,
-    ) -> Result<(ParseReport, ParsedExtraction), ParseError> {
-        crate::observe::measure_hot_loop!("code_index.collect.retained", {
-            let (report, extraction) =
-                self.parse_and_extract_artifact(identity, language_id, source, extractor)?;
-            Ok((
-                report,
-                ParsedExtraction {
-                    result: extraction.artifact.result,
-                    disposition: extraction.disposition,
-                    metrics: extraction.metrics,
-                },
-            ))
-        })
-    }
-
     /// Parse and extract one full canonical artifact from the pool-owned tree.
     /// The retained artifact, including import bindings, is the previous-state
-    /// authority for incremental merging; this path never acquires a second
+    /// authority for incremental merging, and it is reused only while the
+    /// extractor revision is unchanged; this path never acquires a second
     /// parser.
-    pub fn parse_and_extract_artifact(
-        &self,
-        identity: ParseDocumentIdentity,
-        language_id: &str,
-        source: &str,
-        extractor: &dyn LanguageExtractor,
-    ) -> Result<(ParseReport, ParsedExtractionArtifactV1), ParseError> {
-        let prepared_source = extractor.prepare_parse_source(source);
-        let (report, extraction) = self.parse_internal(
-            identity,
-            language_id,
-            source,
-            prepared_source.as_ref(),
-            Some((extractor, None)),
-            None,
-        )?;
-        extraction
-            .map(|extraction| (report, extraction))
-            .ok_or(ParseError::ParseFailed)
-    }
-
     pub fn parse_and_extract_artifact_for_revision_with_control(
         &self,
         identity: ParseDocumentIdentity,
@@ -263,7 +222,7 @@ impl SharedRetainedParsePool {
                 language_id,
                 source,
                 prepared_source.as_ref(),
-                Some((extractor, Some(artifact_revision))),
+                Some((extractor, artifact_revision)),
                 control,
             )?;
             match extraction {
@@ -279,7 +238,7 @@ impl SharedRetainedParsePool {
         language_id: &str,
         source: &str,
         prepared_source: &str,
-        extraction: Option<(&dyn LanguageExtractor, Option<&ExtractorRevision>)>,
+        extraction: Option<(&dyn LanguageExtractor, &ExtractorRevision)>,
         control: Option<&dyn Fn() -> bool>,
     ) -> Result<(ParseReport, Option<ParsedExtractionArtifactV1>), ParseError> {
         let grammar_key = extraction
@@ -363,7 +322,7 @@ impl SharedRetainedParsePool {
                     let entry = Arc::new(Mutex::new(RetainedEntry {
                         document,
                         artifact: parsed.as_ref().map(|parsed| parsed.artifact.clone()),
-                        artifact_revision: extraction.and_then(|(_, revision)| revision.cloned()),
+                        artifact_revision: extraction.map(|(_, revision)| revision.clone()),
                     }));
                     let mut state = self
                         .state
@@ -507,7 +466,7 @@ impl SharedRetainedParsePool {
         source: &str,
         prepared_source: &str,
         grammar_key: Option<&str>,
-        extraction: Option<(&dyn LanguageExtractor, Option<&ExtractorRevision>)>,
+        extraction: Option<(&dyn LanguageExtractor, &ExtractorRevision)>,
         control: Option<&dyn Fn() -> bool>,
     ) -> Result<(ParseReport, Option<ParsedExtractionArtifactV1>), ParseError> {
         let mut retained = entry
@@ -552,7 +511,7 @@ impl SharedRetainedParsePool {
         let extraction = match extraction {
             Some((extractor, artifact_revision)) => {
                 let previous = if language_changed
-                    || retained.artifact_revision.as_ref() != artifact_revision
+                    || retained.artifact_revision.as_ref() != Some(artifact_revision)
                 {
                     None
                 } else {
@@ -564,7 +523,7 @@ impl SharedRetainedParsePool {
                 match extracted {
                     Ok(extraction) => {
                         retained.artifact = Some(extraction.artifact.clone());
-                        retained.artifact_revision = artifact_revision.cloned();
+                        retained.artifact_revision = Some(artifact_revision.clone());
                         Some(extraction)
                     }
                     Err(error) => {
