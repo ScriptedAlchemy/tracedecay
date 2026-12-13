@@ -4,6 +4,7 @@ import atexit
 import json
 import hashlib
 import logging
+import math
 import os
 import re
 import shlex
@@ -11,6 +12,7 @@ import shutil
 import subprocess
 import threading
 import time
+import unicodedata
 from collections import deque
 from functools import partial
 from pathlib import Path
@@ -758,29 +760,98 @@ def _memory_schema(tracedecay_name: str, hermes_name: str):
 
 def _collapsed_fact_store_schema() -> dict:
     """Hermes-facing fact_store(action=...) built from the exact-route catalog."""
-    properties = {
-        "action": {
-            "type": "string",
-            "enum": sorted(FACT_STORE_EXACT_ROUTES),
-            "description": "Exact fact-store operation to invoke.",
-        }
-    }
-    for tracedecay_name in FACT_STORE_EXACT_ROUTES.values():
-        params = TOOL_SCHEMAS_BY_NAME[tracedecay_name].get("parameters") or {}
-        for key, value in (params.get("properties") or {}).items():
-            properties.setdefault(key, value)
+    definitions = {}
+    branches = []
+    for action, name in sorted(FACT_STORE_EXACT_ROUTES.items()):
+        tool = TOOL_SCHEMAS_BY_NAME[name]
+        branch = copy.deepcopy(tool["parameters"])
+        for key, definition in branch.pop("$defs", {}).items():
+            if definitions.setdefault(key, definition) != definition:
+                raise ValueError(f"conflicting fact_store schema definition: {key}")
+        branch["properties"]["action"] = {"type": "string", "const": action}
+        branch["required"] = ["action", *branch.get("required", ())]
+        branch["description"] = tool.get("description", "")
+        branches.append(branch)
     return {
         "name": "fact_store",
         "description": (
-            "Holographic memory fact store. Set action to select an exact route "
-            "(add, search, list, and the other catalog operations)."
+            "Holographic memory fact store. Set action and pass that operation's "
+            "arguments in the same object. Curation requires a project."
         ),
         "parameters": {
             "type": "object",
-            "properties": properties,
+            "properties": {
+                "action": {"type": "string", "enum": sorted(FACT_STORE_EXACT_ROUTES)},
+            },
             "required": ["action"],
+            "oneOf": branches,
+            "$defs": definitions,
         },
     }
+
+
+def _validate_memory_input(value, schema, root, path="arguments"):
+    # The generated memory schemas are closed objects with local references
+    # and nullable or tagged fields. Hermes can invoke tools without validating them.
+    if "$ref" in schema:
+        reference = schema["$ref"]
+        if not reference.startswith("#/$defs/"):
+            raise ValueError(f"unsupported memory schema reference: {reference}")
+        target = root.get("$defs", {}).get(reference.removeprefix("#/$defs/"))
+        if target is None:
+            raise ValueError(f"unresolved memory schema reference: {reference}")
+        _validate_memory_input(value, target, root, path)
+    if "const" in schema and value != schema["const"]:
+        raise ValueError(f"{path} must be {schema['const']!r}")
+    if "enum" in schema and value not in schema["enum"]:
+        raise ValueError(f"{path} must be one of {', '.join(schema['enum'])}")
+    for keyword in ("anyOf", "oneOf"):
+        if keyword not in schema:
+            continue
+        matches = 0
+        for option in schema[keyword]:
+            try:
+                _validate_memory_input(value, option, root, path)
+            except ValueError:
+                continue
+            matches += 1
+        if matches == 0 or (keyword == "oneOf" and matches != 1):
+            raise ValueError(f"{path} must match an allowed value")
+
+    expected = schema.get("type")
+    value_type = type(value)
+    json_types = {
+        dict: ("object",), list: ("array",), str: ("string",),
+        int: ("integer", "number"), float: ("number",),
+        bool: ("boolean",), type(None): ("null",),
+    }
+    if isinstance(expected, str):
+        expected = (expected,)
+    if expected is not None and not any(t in expected for t in json_types.get(value_type, ())):
+        raise ValueError(f"{path} must have type {' or '.join(expected)}")
+
+    if isinstance(value, dict):
+        fields = schema.get("properties", {})
+        for field in schema.get("required", ()):
+            if field not in value:
+                raise ValueError(f"{path}.{field} is required")
+        for field, item in value.items():
+            if field in fields:
+                _validate_memory_input(item, fields[field], root, f"{path}.{field}")
+            elif schema.get("additionalProperties") is False:
+                raise ValueError(f"{path}.{field} is not allowed")
+    if isinstance(value, list):
+        if not schema.get("minItems", 0) <= len(value) <= schema.get("maxItems", math.inf):
+            raise ValueError(f"{path} has an invalid number of items")
+        if "items" in schema:
+            for index, item in enumerate(value):
+                _validate_memory_input(item, schema["items"], root, f"{path}[{index}]")
+    if value_type in (int, float):
+        unsigned_max = {"uint32": 2**32 - 1, "uint64": 2**64 - 1}
+        maximum = schema.get("maximum", unsigned_max.get(schema.get("format"), math.inf))
+        if not schema.get("minimum", -math.inf) <= value <= maximum or value in (-math.inf, math.inf):
+            raise ValueError(f"{path} is outside the allowed range")
+
 
 def _agent_visible_schema(schema: dict) -> dict:
     """Hide routing fields selected by the Hermes session integration."""
@@ -808,6 +879,8 @@ def _decode_tool_args(arguments):
 def _normalize_memory_tool_call(name, arguments):
     if isinstance(name, dict):
         function = name.get("function") or {}
+        if not isinstance(function, dict):
+            return None, {}
         tool_name = name.get("name") or function.get("name")
         tool_args = name.get("arguments", function.get("arguments", arguments))
         return tool_name, _decode_tool_args(tool_args)
@@ -974,7 +1047,89 @@ def _project_selector_path(selector):
         return None
     return selector.get("path") or selector.get("project_path")
 
+
+def _direct_project_root(candidate, explicit, hermes_home):
+    route_state, resolved = _project_scope_resolution(candidate, hermes_home)
+    if route_state == "unregistered" and explicit:
+        return _code_project_root(explicit=explicit, hermes_home=hermes_home)
+    return resolved if route_state == "registered" else None
+
+
+def _call_memory_tool(name, args, resolve_project, hermes_home, *, preference_default=False):
+    schema = TOOL_SCHEMAS_BY_NAME[name]["parameters"]
+    try:
+        _validate_memory_input(args, schema, schema)
+    except ValueError as exc:
+        return tools.error_payload(f"{name}: {exc}")
+
+    tool_args = dict(args)
+    scope = tool_args.get("memory_scope")
+    selector = tool_args.get("project_selector")
+    if selector is not None:
+        project_id = selector["project_id"]
+        if (
+            not project_id
+            or project_id != project_id.strip()
+            or len(project_id.encode("utf-8", errors="surrogatepass")) > 512
+            or any(unicodedata.category(char) in ("Cc", "Cs") for char in project_id)
+        ):
+            return tools.error_payload(f"{name}: project_selector requires an exact project_id")
+        if scope == "user":
+            return tools.error_payload(f"{name}: user scope cannot name a project selector")
+
+    has_memory_scope = "memory_scope" in schema["properties"]
+    if scope == "user" or (scope is None and selector is None and preference_default):
+        tool_args["memory_scope"] = "user"
+        return tools.call_tracedecay_tool(name, tool_args, hermes_home=hermes_home)
+
+    selected_root = None
+    if selector is not None:
+        context = call_tracedecay_json(
+            "tracedecay_project_context", {"project_id": project_id}, hermes_home=hermes_home
+        )
+        project = context.get("project")
+        if isinstance(project, dict) and project.get("project_id") == project_id:
+            selected_root = project.get("canonical_root") or project.get("project_root")
+        if not selected_root or not _code_project_root(explicit=selected_root, hermes_home=hermes_home):
+            return tools.error_payload(f"{name}: project selector did not resolve to a registered project")
+    project_root = resolve_project(selected_root)
+    if selected_root:
+        # Keep effects on the active project. Reads can select another registered store.
+        if name not in READ_ONLY_TOOL_NAMES and (
+            not project_root or os.path.realpath(project_root) != os.path.realpath(selected_root)
+        ):
+            return tools.error_payload(f"{name}: a mutating selector requires the active project")
+        project_root = project_root or selected_root
+    if not project_root and (scope == "project" or not has_memory_scope):
+        return tools.error_payload(f"{name} requires a registered project")
+    if has_memory_scope and scope is None:
+        tool_args["memory_scope"] = "project" if project_root else "user"
+    return tools.call_tracedecay_tool(
+        name, tool_args, **_project_call_kwargs(project_root, {"hermes_home": hermes_home})
+    )
+
+
 def _make_project_safe_handler(name, handler, hermes_home):
+    if name in MEMORY_PROVIDER_TOOLS:
+        def memory_handler(args, **kwargs):
+            tool_args = _decode_tool_args(args)
+            if (
+                name not in READ_ONLY_TOOL_NAMES
+                and isinstance(tool_args, dict)
+                and tool_args.get("project_selector") is not None
+            ):
+                return tools.error_payload(f"{name} does not permit a cross-project mutating selector")
+
+            def resolve_project(selected_root):
+                if selected_root:
+                    return selected_root
+                explicit = kwargs.get("project_root")
+                candidate = explicit or kwargs.get("cwd") or _runtime_working_directory()
+                return _direct_project_root(candidate, explicit, hermes_home)
+
+            return _call_memory_tool(name, tool_args, resolve_project, hermes_home)
+        return memory_handler
+
     def safe_handler(args, **kwargs):
         tool_args = dict(args or {})
         selector = tool_args.get("project_selector")
@@ -1026,12 +1181,7 @@ def _make_project_safe_handler(name, handler, hermes_home):
             ):
                 resolved = None
         else:
-            route_state, resolved = _project_scope_resolution(candidate, hermes_home)
-            if route_state == "unregistered" and kwargs.get("project_root"):
-                resolved = _code_project_root(
-                    explicit=kwargs.get("project_root"),
-                    hermes_home=hermes_home,
-                )
+            resolved = _direct_project_root(candidate, kwargs.get("project_root"), hermes_home)
         if explicit_selector and not resolved:
             return tools.error_payload(
                 f"{name} project selector did not resolve to a registered non-Hermes project"
@@ -1047,9 +1197,6 @@ def _make_project_safe_handler(name, handler, hermes_home):
             return handler(tool_args, **routed_kwargs)
         if name.startswith("tracedecay_lcm_"):
             tool_args.setdefault("storage_scope", "user")
-            return handler(tool_args, **routed_kwargs)
-        if name in MEMORY_PROVIDER_TOOLS:
-            tool_args.setdefault("memory_scope", "user")
             return handler(tool_args, **routed_kwargs)
         if name == "tracedecay_message_search":
             tool_args.setdefault("storage_scope", "user")
@@ -1948,8 +2095,6 @@ class TracedecayMemoryProvider(MemoryProvider):
             logger.warning("tracedecay memory provider save_config failed: %s", exc)
 
     def get_tool_schemas(self):
-        # Collapsed surface: fact_store(action=...) covers every fact-store
-        # operation without a per-action schema footprint.
         # A required canonical tool this catalog does not advertise is left
         # out (reported by register()) rather than described by a stand-in.
         described = (
@@ -1960,40 +2105,34 @@ class TracedecayMemoryProvider(MemoryProvider):
 
     def handle_tool_call(self, name, arguments=None, **kwargs) -> str:
         tool_name, tool_args = _normalize_memory_tool_call(name, arguments)
+        if not isinstance(tool_name, str):
+            return tools.error_payload("memory tool name must be a string")
         mapping = MEMORY_TOOL_MAP.get(tool_name)
         if mapping is None:
             return tools.error_payload(f"unknown memory tool: {tool_name}")
+        if not isinstance(tool_args, dict):
+            return tools.error_payload(f"{tool_name} arguments must be an object")
         tool_args = dict(tool_args)
-        resolved_action = ""
+        action = None
         if mapping.get("resolve_action"):
-            resolved_action = str(tool_args.pop("action", "") or "")
-            tracedecay_name = FACT_STORE_EXACT_ROUTES.get(resolved_action)
+            action = tool_args.pop("action", None)
+            tracedecay_name = FACT_STORE_EXACT_ROUTES.get(action) if isinstance(action, str) else None
             if tracedecay_name is None:
-                return tools.error_payload(
-                    f"fact_store action {resolved_action!r} does not map to an exact route"
-                )
+                return tools.error_payload("fact_store requires an advertised action")
         else:
             tracedecay_name = mapping["tracedecay_name"]
             if tracedecay_name not in TOOL_SCHEMAS_BY_NAME:
                 return tools.error_payload(
                     f"{tool_name} routes to {tracedecay_name}, which this install's tool catalog does not advertise"
                 )
-        if "memory_scope" not in tool_args:
-            category = str(tool_args.get("category") or "")
-            if not self.project_root or (
-                resolved_action in ("add", "update") and category == "user_pref"
-            ):
-                tool_args["memory_scope"] = "user"
-            else:
-                tool_args["memory_scope"] = "project"
-        routed_project = self.project_root if tool_args["memory_scope"] == "project" else None
-        routed_kwargs = dict(kwargs)
-        if routed_project is None:
-            routed_kwargs.pop("project_root", None)
-        return tools.call_tracedecay_tool(
+        return _call_memory_tool(
             tracedecay_name,
             tool_args,
-            **_project_call_kwargs(routed_project, routed_kwargs),
+            lambda _selected_root: self.project_root and _code_project_root(
+                explicit=self.project_root, hermes_home=self.hermes_home
+            ),
+            self.hermes_home,
+            preference_default=action in ("add", "update") and tool_args.get("category") == "user_pref",
         )
 
 def register(ctx):
