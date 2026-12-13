@@ -858,7 +858,7 @@ pub async fn read_payload_gc_snapshot(
     provider: &str,
     session_id: Option<&str>,
 ) -> Result<PayloadGcSnapshot, LcmError> {
-    let all_metadata_refs = maintenance::all_payload_metadata_refs(conn).await?;
+    let all_metadata_refs = maintenance::payload_metadata_refs_for_scope(conn, "all", None).await?;
     let scoped_metadata_refs = if provider == "all" && session_id.is_none() {
         all_metadata_refs.clone()
     } else {

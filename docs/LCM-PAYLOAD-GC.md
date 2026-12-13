@@ -72,7 +72,7 @@ convenience, they encode the path/ref/symlink safety the contract §12 demands.
 | Tombstone-prefix recognition (already accepts `[gc'd …]`) | `is_external_payload_placeholder` | `payload.rs:104` | **No new parser.** Tombstone writer only changes the prefix. |
 | Load one metadata row | `load_payload_metadata` | `payload.rs:312` | `pub(crate)`. |
 | **Reference-set computation** | `referenced_payload_refs` | `gc.rs` / doctor diagnostics | The canonical "is this ref cited by a live raw row" query (whole-message `payload_ref` **and** placeholders in the 4 text columns). GC and read-only Doctor diagnostics must agree exactly (OM-2). |
-| All metadata refs | `all_payload_metadata_refs` | `maintenance.rs` | Set of `payload_ref` PKs. |
+| All metadata refs | `payload_metadata_refs_for_scope(conn, "all", None)` | `maintenance.rs` | Set of `payload_ref` PKs. |
 | Unreferenced count | `count_unreferenced_payload_metadata` | status/maintenance queries | For status; GC's scan reuses the same sets. |
 | Now | `current_timestamp` (`crate::tracedecay`) / SQL `unixepoch()` | none | Marker/`last_gc_at` timestamps. |
 
@@ -201,7 +201,7 @@ run_payload_gc(conn, root, provider, session_id, cfg) -> LcmGcReport:
     report = LcmGcReport::default()
 
     dir = existing_payload_dir(root)            # validated canonical dir
-    metadata_refs = all_payload_metadata_refs(conn)        # PK set
+    metadata_refs = payload_metadata_refs_for_scope(conn, "all", None)  # PK set
     referenced   = referenced_payload_refs(conn, provider, session_id)  # OM-2
     now = current_timestamp()
 

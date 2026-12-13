@@ -124,7 +124,7 @@ pub async fn payload_health_detail(
     )
     .await?;
     let file_owner_refs = if session_id.is_some() {
-        maintenance::all_payload_metadata_refs(conn).await?
+        maintenance::payload_metadata_refs_for_scope(conn, "all", None).await?
     } else {
         metadata_refs.clone()
     };

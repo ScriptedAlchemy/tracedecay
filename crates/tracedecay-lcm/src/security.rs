@@ -28,9 +28,7 @@ impl CompiledPatternSet {
 }
 
 pub fn should_externalize(role: &str, kind: Option<&str>, content: &str) -> bool {
-    prefers_whole_message_externalization(role, kind, content)
-        || contains_data_uri(content)
-        || has_long_base64_run(content)
+    prefers_whole_message_externalization(role, kind, content) || contains_media_payload(content)
 }
 
 /// Reasons that externalize the whole message body rather than only the
