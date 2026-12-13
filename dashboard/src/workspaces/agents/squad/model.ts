@@ -1,0 +1,256 @@
+export interface Checkout {
+  readonly id: string;
+  readonly name: string;
+  readonly branch: string | null;
+}
+
+interface WorkIdentity {
+  readonly id: string;
+  readonly scope: string;
+  readonly key: string;
+  readonly title: string | null;
+}
+
+export interface PullRequest extends WorkIdentity {
+  readonly kind: 'pr';
+  readonly linkKey?: { readonly host: string; readonly repository: string; readonly number: number };
+  readonly snapshot: {
+    readonly state: 'open' | 'closed' | 'merged';
+    readonly draft: boolean;
+    readonly checks: 'passing' | 'failing' | 'pending' | null;
+    readonly review: 'approved' | 'changes-requested' | 'review-required' | null;
+    readonly syncedAt: string;
+    readonly updatedAt?: string;
+    readonly rebaseRequired?: boolean;
+  } | null;
+}
+
+export type Issue = WorkIdentity & { readonly kind: 'issue'; readonly stateName?: string };
+export type LinkedWork = PullRequest | Issue;
+
+export interface OpenIssues {
+  readonly issues: readonly Issue[];
+  readonly observedAt: string;
+  readonly partial: boolean;
+}
+export type BoatReport = { readonly state: 'unavailable' | 'unlinked' | 'stale' } | {
+  readonly state: 'observed';
+  readonly headSha: string | null;
+  readonly detailObservedAt: number | null;
+  readonly parts: readonly {
+    readonly part: 'detail' | 'activity' | 'checks';
+    readonly state: 'observed' | 'unavailable';
+  }[];
+  readonly activity: {
+    readonly commentsTruncated: boolean;
+    readonly reviewThreadsTruncated: boolean | null;
+  } | null;
+  readonly observedAt: number | null;
+  readonly pullRequestState: string;
+  readonly counts: readonly { readonly status: string; readonly count: number }[];
+  readonly attention: readonly { readonly name: string; readonly status: string }[];
+  readonly approvals: number | null;
+  readonly incomplete: boolean;
+};
+export interface BranchTip {
+  readonly name: string | null;
+  readonly checkoutId: string | null;
+  readonly worktree: string | null;
+  readonly current: boolean;
+  readonly primary: boolean;
+  readonly prunable: boolean;
+  readonly at: number | null;
+  readonly ahead: number | null;
+  readonly behind: number | null;
+}
+export interface RepositoryEntry {
+  readonly path: string;
+  readonly folder: boolean;
+  readonly files: number;
+  readonly changed: number;
+  readonly extension: string;
+}
+export interface RepositorySurvey {
+  readonly checkoutId: string;
+  readonly branch: string | null;
+  readonly head: string | null;
+  readonly baseline: string | null;
+  readonly shallow: boolean;
+  readonly count: number;
+  readonly total: number;
+  readonly partial: boolean;
+  readonly observedAt: number;
+  readonly tips: readonly BranchTip[];
+  readonly entries: readonly RepositoryEntry[];
+  readonly largest: readonly RepositoryEntry[];
+  readonly changes: readonly { from: string; to: string | null; before?: number | null }[];
+}
+export interface MapQuery {
+  filesOnly?: boolean;
+  search?: string;
+  directory: string;
+  offset: number;
+  branches: boolean;
+}
+export interface ProjectWork {
+  inspectPath?: (path: string) => void;
+  readMap?: (query: MapQuery, signal: AbortSignal) => Promise<RepositorySurvey>;
+  readIssues(signal: AbortSignal): Promise<OpenIssues>;
+  readChecks?: (item: PullRequest, signal: AbortSignal) => Promise<BoatReport>;
+  linkedHere?: readonly string[];
+}
+
+/** An observed turn item, not proof the file still contains this change. */
+export interface FileObservation {
+  readonly id: string;
+  readonly kind: 'file_change' | 'checkpoint';
+  readonly path: string;
+  readonly status: string;
+  readonly at: string;
+  readonly checkoutId: string | null;
+  readonly revision?: string;
+  readonly action?: string;
+  readonly previousPath?: string;
+  readonly additions?: number;
+  readonly deletions?: number;
+}
+
+export interface ToolObservation {
+  readonly id: string;
+  readonly at: string;
+  readonly kind: 'command' | 'test' | 'file_search' | 'web_search' | 'message';
+  readonly status: 'completed' | 'failed' | 'cancelled' | 'interrupted';
+  readonly checkoutId: string | null;
+  readonly exitCode?: number;
+}
+
+export interface Actor {
+  readonly settled?: boolean;
+  readonly quiet?: boolean;
+  readonly files?: readonly FileObservation[];
+  readonly tools?: readonly ToolObservation[];
+  readonly checkout?: Checkout;
+  readonly work?: readonly LinkedWork[];
+  readonly id: string;
+  readonly name: string;
+  readonly provider: string;
+  readonly parentId: string | null;
+  readonly link: 'root' | 'linked' | 'missing_parent' | 'cycle';
+  readonly status: string | null;
+  readonly retained?: true;
+  readonly startedAt: string | null;
+  readonly endedAt: string | null;
+}
+
+export interface Operation {
+  readonly id: string;
+  readonly actorId: string | null;
+  readonly kind: string;
+  readonly label: string;
+  readonly status: string;
+}
+
+export interface RequestOwner {
+  readonly environmentId: string;
+  readonly projectId: string;
+  readonly threadId: string;
+  readonly requestId: string;
+}
+
+export interface AttentionRequest {
+  readonly owner: RequestOwner;
+  readonly implicated: { readonly actorId: string; readonly precision: 'exact' | 'ancestor' } | null;
+  readonly kind: string;
+  readonly reason: string | null;
+  readonly response:
+    | { readonly type: 'live' | 'message' }
+    | { readonly type: 'not_resumable'; readonly reason: string };
+}
+
+/** A message recorded in its recipient thread. */
+export interface DeliveryReceipt {
+  readonly messageId: string;
+  readonly senderThreadId: string;
+  readonly recipientThreadId: string;
+  readonly at: string;
+}
+
+export interface Squad {
+  readonly scope: string;
+  readonly actors: readonly Actor[];
+  readonly operations: readonly Operation[];
+  readonly requests: readonly AttentionRequest[];
+  readonly deliveries?: readonly DeliveryReceipt[];
+  readonly coverage: {
+    readonly actors: 'complete' | 'partial' | 'unavailable';
+    readonly omittedActors?: number;
+    readonly operations: 'complete' | 'partial' | 'unavailable';
+    readonly requests: 'complete' | 'partial' | 'unavailable';
+    readonly stale: boolean;
+    readonly reasons: readonly string[];
+  };
+}
+
+export function actorOmissions(coverage: Squad['coverage']): string {
+  if (coverage.actors === 'complete') return '0 omitted';
+  return coverage.omittedActors === undefined ? 'Omitted: unknown' : coverage.omittedActors + ' omitted';
+}
+
+export interface SquadViewProps {
+  readonly model: Squad;
+  readonly selectedId: string | null;
+  readonly onSelect: (id: string) => void;
+  readonly returnToRequest?: RequestOwner;
+  readonly projectWork?: ProjectWork;
+  readonly onInspectFile?: (actor: Actor, path: string) => void;
+  readonly onOpenRequest?: (owner: RequestOwner) => Promise<void>;
+}
+
+export function actorStatus(actor: Actor): string {
+  if (actor.settled && !['running', 'waiting', 'pending', 'starting', 'in_progress', 'active'].includes(actor.status ?? ''))
+    return 'Settled';
+  if (!actor.status && actor.quiet) return 'No active run';
+  return actor.status?.replaceAll('_', ' ') || (actor.retained ? 'Retained session' : 'Status unavailable');
+}
+
+export function sessionDiscriminators(actors: readonly Actor[]): ReadonlyMap<string, string> {
+  const byName = new Map<string, Actor[]>();
+  for (const actor of actors) {
+    const group = byName.get(actor.name);
+    if (group) group.push(actor);
+    else byName.set(actor.name, [actor]);
+  }
+  const discriminators = new Map<string, string>();
+  for (const group of byName.values()) {
+    if (group.length === 1) continue;
+    const suffixes = new Map<string, number>();
+    const records = group.map(actor => {
+      const parts = sessionIdOf(actor)?.split('.') ?? [];
+      const suffix = parts.slice(-8).map((_, index) => parts.slice(-index - 1).join('.'));
+      for (const key of suffix) suffixes.set(key, (suffixes.get(key) ?? 0) + 1);
+      return { actor, suffix };
+    });
+    for (const { actor, suffix } of records) {
+      if (!suffix.length) continue;
+      const label = suffix.find(key => suffixes.get(key) === 1);
+      discriminators.set(actor.id, label ?? `${actor.provider} · ${sessionIdOf(actor)}`);
+    }
+  }
+  return discriminators;
+}
+
+export function actorLabel(actor: Actor, discriminators: ReadonlyMap<string, string>): string {
+  const discriminator = discriminators.get(actor.id);
+  return discriminator === undefined ? actor.name : `${actor.name} · ${discriminator}`;
+}
+
+function sessionIdOf(actor: Actor): string | null {
+  try {
+    const parts: unknown = JSON.parse(actor.id);
+    if (!Array.isArray(parts)) return null;
+    const last = parts[parts.length - 1];
+    return typeof last === 'string' ? last : null;
+  } catch {
+    return null;
+  }
+}

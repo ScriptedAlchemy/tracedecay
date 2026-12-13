@@ -55,11 +55,12 @@ describe('session reads shared across workspaces', () => {
       </>,
     );
     await waitFor(() => {
-      expect(reads('/plugins/analytics/usage').length).toBeGreaterThan(0);
       expect(reads('/loom/temporal').length).toBeGreaterThan(0);
       expect(reads('/subagent-tree').length).toBeGreaterThan(0);
     });
     expect(reads('/subagent-tree')).toHaveLength(1);
+    expect(reads('/plugins/analytics/usage')).toHaveLength(0);
+    expect(reads('/plugins/analytics/diagnostics')).toHaveLength(0);
   });
 
   it('reads the day/400 timeline once for Sessions at its default view and Loom', async () => {

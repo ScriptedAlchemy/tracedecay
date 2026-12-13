@@ -1,0 +1,207 @@
+import * as T from 'three';
+import { weather } from './overgrowth.ts';
+import { boatWear, type Wear } from './wear.ts';
+import { squadHash } from '../layout.ts';
+import { riverboat, gardenSpirit } from './crafts.ts';
+import { appleTree, distress } from './signals.ts';
+import { orchardCenter, stream } from './geography.ts';
+import { ball, batch, dispose, group, v } from './models.ts';
+import { boatState, failedCI, type Destination } from './work.ts';
+
+interface Pier {
+  root: T.Group;
+  base: T.Vector3;
+  state: string;
+  seed: number;
+  launch: number;
+  failed: boolean;
+  wear: Wear;
+}
+
+export function journeys(scene: T.Object3D) {
+  let orchard: T.Group | undefined;
+  const places = new Map<string, Pier>();
+  const mail = new T.Group();
+  let focus: string | undefined;
+  let departed = -Infinity;
+  const couriers: { body: T.Group; route: T.QuadraticBezierCurve3; wings: T.Mesh[] }[] = [];
+  function update(
+    all: ReadonlyMap<string, Destination>,
+    selected: string | null,
+    resident: string | null,
+    homes: ReadonlyMap<string, T.Vector3>,
+    centers: T.Vector3[],
+    time: number,
+    still: boolean,
+  ) {
+    const nextFocus = JSON.stringify([selected, resident]);
+    if (focus !== nextFocus) departed = still ? -Infinity : time;
+    focus = nextFocus;
+    // A boat uses the pool between two bridges. Bring an overflow link into view on demand.
+    const maxBoats = Math.max(2, Math.round(Math.max(...centers.map((p) => Math.abs(p.z))) / 29) * 4);
+    let boats = 0;
+    const entries = [...all.values()];
+    const wanted: Destination[] = [];
+    function add(candidates: Destination[], cap: number) {
+      const shown = candidates.slice(0, cap);
+      const chosen = selected && all.get(selected);
+      if (chosen && candidates.includes(chosen) && !shown.includes(chosen)) shown[cap - 1] = chosen;
+      wanted.push(...shown);
+    }
+    add(
+      entries.filter((d) => d.item.kind === 'pr'),
+      maxBoats,
+    );
+    add(
+      entries.filter((d) => d.item.kind === 'issue' && d.residents.length),
+      centers.length,
+    );
+    const wild = entries.filter((d) => d.item.kind !== 'pr' && !d.residents.length);
+    const grove = orchardCenter(centers);
+    const showGrove = wild.length > 0 || homes.size === 0;
+    if (orchard && (!showGrove || !orchard.position.equals(grove))) {
+      dispose(orchard);
+      orchard = undefined;
+    }
+    if (showGrove && !orchard) {
+      orchard = group(scene, grove.x, grove.y, grove.z);
+      for (const x of [-4.2, -1.58, 1.58, 4.2]) appleTree(orchard, x, -2.39 + 0.64 * Math.cos(x));
+      for (const side of [-1, 1]) appleTree(orchard, side * 5.21, 1.03);
+      for (let j = -12; j <= 12; j++)
+        ball(orchard, j % 2 ? '#dfb569' : '#e7ce91', j * 0.38, 0.06, 2.13 + j * j * 0.009, 0.23, 0.068, 0.2);
+      batch(orchard);
+    }
+    add(wild, 3);
+    let bud = 0;
+    const retain = new Set(wanted.map((d) => d.item.id));
+    for (const [key, place] of places)
+      if (!retain.has(key)) {
+        dispose(place.root);
+        places.delete(key);
+      }
+    const plots = new Set<number>();
+    for (const { item, residents } of wanted) {
+      let base: T.Vector3;
+      if (item.kind === 'pr') {
+        const slot = Math.floor(boats / 2);
+        const z = (boats % 2 ? -1 : 1) * (Math.floor(slot / 2) * 29 + (slot % 2 ? 19 : 7));
+        boats++;
+        base = v(stream(z), 0.12, z);
+      } else if (!residents.length) {
+        base = grove.clone();
+        base.x = [0, -3, 3][bud++]! + grove.x;
+        base.z = bud === 1 ? 1 : 0.19;
+      } else {
+        const home = homes.get(residents[0]!.id)!;
+        let i = 0,
+          nearest = Infinity;
+        for (const [j, center] of centers.entries()) {
+          const dist = center.distanceToSquared(home);
+          if (!plots.has(j) && dist < nearest) {
+            i = j;
+            nearest = dist;
+          }
+        }
+        plots.add(i);
+        base = centers[i]!.clone();
+        base.z -= 1.32;
+      }
+      const state = item.kind === 'pr' ? boatState(item) : 'garden';
+      const last = places.get(item.id);
+      const failed = failedCI(item);
+      const wear = item.kind === 'pr' ? boatWear(item).level : 0;
+      if (last?.state === state && last.wear === wear && last.failed === failed && last.base.equals(base))
+        continue;
+      if (last) dispose(last.root);
+      const seed = squadHash(item.id);
+      const root = state === 'garden' ? gardenSpirit(scene, seed) : riverboat(scene, state, seed);
+      weather(root, wear, 'boat');
+      if (failed) distress(root, 0.28, 3.37, 0.28, 1.07);
+      root.position.copy(base);
+      batch(root);
+      places.set(item.id, {
+        root,
+        base,
+        state,
+        seed: seed % 31,
+        failed,
+        wear,
+        launch: state === 'merged' && last && last.state !== 'merged' && !still ? time : -Infinity,
+      });
+    }
+    dispose(mail);
+    mail.clear();
+    couriers.length = 0;
+    scene.add(mail);
+    const target = selected ? all.get(selected) : undefined;
+    for (const [id, place] of places) {
+      const members = all.get(id)!.residents;
+      if (target ? target.item.id !== id : !resident) continue;
+      if (target && !members.length) {
+        for (let j = 0; j < 32; j++) {
+          const a = (j * Math.PI) / 16;
+          ball(
+            mail,
+            '!#fff1a8',
+            place.base.x + 1.31 * Math.cos(a),
+            0.11,
+            place.base.z + 1.31 * Math.sin(a),
+            0.055,
+          );
+        }
+      }
+      const color = place.state === 'garden' ? '!#ffb9db' : '!#fff9a4';
+      const senders = target ? members : members.filter((a) => a.id === resident);
+      for (const sender of senders.slice(0, 8)) {
+        const source = homes.get(sender.id)!.clone();
+        source.y = 1.8;
+        const end = place.base.clone();
+        end.y = 2.34;
+        const bend = source.clone().lerp(end, 0.5);
+        bend.x += 1.24;
+        bend.y = 4.2 + Math.min(5, source.distanceTo(end) * 0.18);
+        const route = new T.QuadraticBezierCurve3(source, bend, end);
+        const n = Math.min(80, Math.ceil(route.getLength() / 0.45));
+        for (let i = 1; i < n; i++) {
+          const p = route.getPoint(i / n);
+          ball(mail, color, p.x, p.y, p.z, i % 4 === 0 ? 0.092 : 0.047);
+        }
+        for (let i = 0; i < 20; i++) {
+          const a = (i * Math.PI) / 10;
+          ball(mail, color, source.x + Math.cos(a) * 1.1, 0.08, source.z + Math.sin(a) * 0.95, 0.073);
+        }
+        if (couriers.length >= 8) continue;
+        const body = group(mail);
+        ball(body, '#743449', 0, 0, 0, 0.086, 0.09, 0.23);
+        const wings = [-1, 1].map((sign) => ball(body, color, sign * 0.18, 0.08, 0, 0.24, 0.053, 0.19));
+        couriers.push({ body, route, wings });
+      }
+    }
+    const trails = group(scene);
+    for (const obj of [...mail.children]) if (obj instanceof T.Mesh) trails.add(obj);
+    batch(trails);
+    mail.add(trails);
+    return places;
+  }
+  function tick(t: number) {
+    for (const { root, state, base, seed, launch } of places.values()) {
+      const u = t * 1.8 + seed;
+      root.rotation.z = (state === 'garden' ? 0.045 : 0.036) * Math.sin(u);
+      if (state === 'garden') continue;
+      const z = base.z + 1.78 * (T.MathUtils.smootherstep(t - launch, 0, 3) - 1);
+      root.position.set(stream(z), base.y + 0.052 * Math.cos(u), z);
+      root.rotation.y = Math.atan((stream(z + 0.4) - stream(z - 0.4)) / 0.8) + 0.14;
+    }
+    for (const { body, route, wings } of couriers) {
+      const at = T.MathUtils.smoothstep(t - departed, 0, 1.35);
+      body.visible = at < 1;
+      if (!body.visible) continue;
+      route.getPoint(at, body.position);
+      body.lookAt(route.getPoint(Math.min(at + 0.01, 1)));
+      body.scale.setScalar(0.4 + Math.sin(at * Math.PI) * 0.94);
+      for (const [side, wing] of wings.entries())
+        wing.rotation.z = (side ? 1 : -1) * (0.42 + 0.76 * Math.sin(t * 14));
+    }
+  }
+  return { places, update, tick };
+}

@@ -23,7 +23,7 @@ function LocationProbe() {
   return null;
 }
 
-function renderAgents(entry = '/agents') {
+function renderAgents(entry = '/agents?view=topology') {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
@@ -252,7 +252,7 @@ describe('AgentsPage delegation topology', () => {
   });
 
   it('says a linked session is not in the tree and keeps the newest root as the subject', async () => {
-    renderAgents('/agents?sessionId=session.gone&sessionProvider=codex');
+    renderAgents('/agents?view=topology&sessionId=session.gone&sessionProvider=codex');
     await settled();
     expect(screen.getByText(/Linked session session\.gone is not in the delegation tree/)).toBeTruthy();
     const unresolved = document.querySelector<HTMLElement>('[data-agents-unresolved="absent"]')!;
@@ -268,9 +268,9 @@ describe('AgentsPage delegation topology', () => {
 
   it('says a linked session cannot be placed while the tree is unavailable', async () => {
     server.use(faultHandler('*/api/plugins/analytics/subagent-tree', 'server_error'));
-    renderAgents('/agents?sessionId=session.codex.child&sessionProvider=codex');
+    renderAgents('/agents?view=topology&sessionId=session.codex.child&sessionProvider=codex');
     expect(
-      await screen.findByText(/Linked session session\.codex\.child cannot be placed: the delegation tree is unavailable/),
+      await screen.findByText(/Linked session session\.codex\.child cannot be placed because the delegation tree is unavailable/),
     ).toBeTruthy();
     const unresolved = document.querySelector<HTMLElement>('[data-agents-unresolved="unavailable"]')!;
     expect(within(unresolved).getByRole('link', { name: /Open in Sessions/ })).toBeTruthy();

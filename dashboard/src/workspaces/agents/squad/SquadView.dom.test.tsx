@@ -1,0 +1,515 @@
+import { readFileSync } from 'node:fs';
+import { useState } from 'react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it, vi } from 'vitest';
+import { SquadView } from './SquadView.tsx';
+import type { Actor, AttentionRequest, Operation, Squad, SquadViewProps } from './model.ts';
+
+vi.mock('./village/world.ts', () => ({
+  mountWorld: () => ({ update: vi.fn(), reset: vi.fn(), close: vi.fn() }),
+}));
+
+function actor(id: string, overrides: Partial<Actor> = {}): Actor {
+  return {
+    id,
+    name: id,
+    provider: 'codex',
+    parentId: null,
+    link: 'root',
+    status: 'idle',
+    startedAt: null,
+    endedAt: null,
+    ...overrides,
+  };
+}
+
+function operation(id: string, actorId: string, label: string): Operation {
+  return { id, actorId, kind: 'tool', label, status: 'running' };
+}
+
+const owner = {
+  environmentId: 'remote-dev',
+  projectId: 'project-a',
+  threadId: 'origin-thread',
+  requestId: 'approval-7',
+};
+
+const approval: AttentionRequest = {
+  owner,
+  kind: 'Approval',
+  reason: 'Review the pending workspace change.',
+  implicated: { actorId: 'agent-50', precision: 'ancestor' },
+  response: { type: 'live' },
+};
+
+function squad(overrides: Partial<Squad> = {}): Squad {
+  return {
+    scope: 'project-a',
+    actors: [],
+    operations: [],
+    requests: [],
+    coverage: { actors: 'complete', operations: 'complete', requests: 'complete', stale: false, reasons: [] },
+    ...overrides,
+  };
+}
+
+function ControlledSquad({ initial = null, ...props }: Pick<SquadViewProps, 'model' | 'onOpenRequest'> & {
+  initial?: string | null;
+}) {
+  const [selectedId, setSelectedId] = useState(initial);
+  return <SquadView {...props} selectedId={selectedId} onSelect={(id) => setSelectedId((current) => current === id ? null : id)} />;
+}
+
+function board() {
+  return within(screen.getByRole('region', { name: 'Squad map' }));
+}
+
+function selected() {
+  return within(screen.getByRole('region', { name: 'Selected agent' }));
+}
+
+function attention() {
+  return within(screen.getByRole('region', { name: 'Attention' }));
+}
+
+function threadActor(threadId: string, name: string, parentId: string | null = null) {
+  return actor(JSON.stringify(['thread', threadId]), { name, parentId, link: parentId ? 'linked' : 'root' });
+}
+
+const deliveryAt = '2026-12-10T10:20:30.123Z';
+
+function receipt(messageId: string, senderThreadId: string, recipientThreadId: string, at = deliveryAt) {
+  return { messageId, senderThreadId, recipientThreadId, at };
+}
+
+function messageDeliveries() {
+  return selected().getByRole('region', { name: 'Message deliveries' });
+}
+
+describe('SquadView', () => {
+  it('tells apart agents recorded under one name on every surface that names them', async () => {
+    const user = userEvent.setup();
+    const session = (id: string) => JSON.stringify(['project-a', 'codex', id]);
+    const twins = [
+      actor('Lead', { name: 'worker', id: session('session.dense.ingest-01') }),
+      actor('Second', { name: 'worker', id: session('session.dense.ingest-02') }),
+    ];
+    // The roster offers search once it holds more than a page of agents.
+    const crowd = Array.from({ length: 9 }, (_, index) => actor(`agent-${index}`));
+    render(<ControlledSquad model={squad({ actors: [...twins, ...crowd] })} />);
+
+    const roster = within(screen.getByRole('region', { name: 'Agent roster' }));
+    expect(roster.getByRole('button', { name: 'worker · ingest-01, codex, idle' })).toBeTruthy();
+    expect(roster.getByRole('button', { name: 'worker · ingest-02, codex, idle' })).toBeTruthy();
+    expect(roster.getByText('codex · ingest-01')).toBeTruthy();
+    expect(roster.getByText('codex · ingest-02')).toBeTruthy();
+
+    await user.click(roster.getByRole('button', { name: 'worker · ingest-02, codex, idle' }));
+    expect(selected().getByRole('heading', { name: 'worker · ingest-02' })).toBeTruthy();
+
+    await user.type(roster.getByRole('searchbox'), 'ingest-01');
+    expect(roster.getAllByRole('listitem')).toHaveLength(1);
+    expect(roster.getByRole('button', { name: 'worker · ingest-01, codex, idle' })).toBeTruthy();
+  });
+
+  it('returns focus to the exact request or to Attention after settlement', () => {
+    const other = { ...approval, owner: { ...owner, threadId: 'other-thread' } };
+    const props = { selectedId: null, onSelect: vi.fn(), onOpenRequest: vi.fn(), returnToRequest: owner };
+    const first = render(<SquadView {...props} model={squad({ requests: [other, approval] })} />);
+    expect(document.activeElement).toBe(attention().getAllByRole('button', { name: 'Open request' })[1]);
+    first.unmount();
+    render(<SquadView {...props} model={squad({ requests: [other] })} />);
+    expect(document.activeElement).toBe(attention().getByRole('heading', { name: 'Attention' }));
+  });
+
+  it('deduplicates identical request records repeated by overlapping pages', () => {
+    const request = { ...approval };
+    render(<ControlledSquad
+      model={squad({ requests: [request, structuredClone(request)] })}
+      onOpenRequest={vi.fn()}
+    />);
+    expect(attention().getAllByRole('button', { name: 'Open request' })).toHaveLength(1);
+    expect(attention().getAllByText('Review the pending workspace change.')).toHaveLength(1);
+  });
+
+  it('keeps a delegated worker and its simultaneous calls active while its parent is idle', async () => {
+    const user = userEvent.setup();
+    render(<ControlledSquad model={squad({
+      actors: [
+        actor('Lead'),
+        actor('Worker', { status: 'running', link: 'linked', parentId: 'Lead' }),
+      ],
+      operations: [operation('call-1', 'Worker', 'Check types'), operation('call-2', 'Worker', 'Read session')],
+    })} />);
+
+    expect(board().getByRole('button', { name: 'Lead, idle' })).toBeTruthy();
+    expect(board().getByRole('button', { name: 'Worker, running, 2 active operations' })).toBeTruthy();
+    expect(board().getByText('Check types')).toBeTruthy();
+    expect(board().getByText('Read session')).toBeTruthy();
+
+    const roster = within(screen.getByRole('region', { name: 'Agent roster' }));
+    const worker = roster.getByRole('button', { name: 'Worker, codex, running' });
+    worker.focus();
+    await user.keyboard('{Enter}');
+    expect(worker.getAttribute('aria-pressed')).toBe('true');
+    expect(selected().getByRole('heading', { name: 'Worker' })).toBeTruthy();
+    expect(selected().getByRole('button', { name: 'Lead' })).toBeTruthy();
+    expect(selected().getByText('Check types')).toBeTruthy();
+    expect(selected().getByText('Read session')).toBeTruthy();
+
+    await user.keyboard('{Enter}');
+    expect(screen.queryByRole('region', { name: 'Selected agent' })).toBeNull();
+    expect(worker.getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('shows the selected agent’s recorded message directions and times and can select the other actor', async () => {
+    const user = userEvent.setup();
+    const lead = threadActor('thread-lead', 'Lead');
+    const reviewer = threadActor('thread-review', 'Reviewer', lead.id);
+    const peer = threadActor('thread-peer', 'Archivist', lead.id);
+    const scout = threadActor('thread-scout', 'Scout', reviewer.id);
+    const editor = threadActor('thread-edit', 'Editor', reviewer.id);
+    const sibling = { ...receipt('receipt-1', 'thread-peer', 'thread-review'), body: 'Private body' };
+    const model = squad({
+      actors: [lead, reviewer, peer, scout, editor],
+      deliveries: [
+        sibling,
+        receipt('receipt-2', 'thread-scout', 'thread-lead'),
+        receipt('receipt-3', 'thread-review', 'thread-lead'),
+        receipt('receipt-4', 'thread-scout', 'thread-review'),
+        receipt('receipt-5', 'thread-edit', 'thread-review'),
+      ],
+    });
+    render(<ControlledSquad model={model} initial={reviewer.id} />);
+
+    const observed = messageDeliveries();
+    const rows = within(observed).getAllByRole('listitem');
+    expect(rows.map(row => row.textContent)).toEqual([
+      expect.stringContaining('Editor to Reviewer'),
+      expect.stringContaining('Scout to Reviewer'),
+      expect.stringContaining('Reviewer to Lead'),
+      expect.stringContaining('Archivist to Reviewer'),
+    ]);
+    expect(within(observed).getAllByRole('time').map(time => time.getAttribute('datetime'))).toEqual(Array(4).fill(deliveryAt));
+    expect(observed.innerHTML).not.toMatch(/Private body|receipt-|thread-/);
+
+    const selectLead = within(observed).getByRole('button', { name: 'Lead' });
+    selectLead.focus();
+    await user.keyboard('{Enter}');
+    expect(document.activeElement).toBe(selected().getByRole('heading', { name: 'Lead' }));
+    expect(within(messageDeliveries()).getAllByRole('listitem').map(row => row.textContent)).toEqual([
+      expect.stringContaining('Reviewer to Lead'),
+      expect.stringContaining('Scout to Lead'),
+    ]);
+  });
+
+  it('keeps receipts quiet for unobserved endpoints, unrelated agents, and an empty project snapshot', () => {
+    const lead = threadActor('thread-lead', 'Lead');
+    const reviewer = threadActor('thread-review', 'Reviewer');
+    const peer = threadActor('thread-peer', 'Archivist');
+    const actors = [lead, reviewer, peer, actor('outside-thread', { name: 'Unrelated identity' })];
+    const fixture = (deliveries?: Squad['deliveries']) => (
+      <ControlledSquad initial={lead.id} model={squad({ actors, ...(deliveries && { deliveries }) })} />
+    );
+    const { rerender } = render(fixture([
+      receipt('outside', 'outside-thread', 'thread-lead'),
+      receipt('unrelated', 'thread-review', 'thread-peer'),
+    ]));
+    expect(selected().queryByRole('heading', { name: 'Message deliveries' })).toBeNull();
+
+    rerender(fixture([receipt('scoped', 'thread-review', 'thread-lead')]));
+    expect(messageDeliveries().textContent).toContain('Reviewer to Lead');
+    rerender(<ControlledSquad initial={lead.id} model={squad({ scope: 'second-project', actors: [lead] })} />);
+    expect(selected().queryByRole('heading', { name: 'Message deliveries' })).toBeNull();
+  });
+
+  it('keeps pages of similarly named senders distinct without exposing thread identifiers', async () => {
+    const user = userEvent.setup();
+    const lead = threadActor('thread-lead', 'Lead');
+    const senders = ['thread-review-one', 'thread-review-two'];
+    const fallbackId = 'thread-unnamed';
+    const workers = senders.map(id => threadActor(id, 'Reviewer', lead.id));
+    const deliveries = [
+      receipt('oldest', fallbackId, 'thread-lead', '2026-12-09T11:00:00.000Z'),
+      ...Array.from({ length: 8 }, (_, index) => receipt(`review-${index}`, senders[index % 2]!, 'thread-lead')),
+    ];
+    render(<ControlledSquad initial={lead.id} model={squad({
+      actors: [lead, ...workers, threadActor(fallbackId, fallbackId, lead.id)], deliveries,
+    })} />);
+
+    const observed = within(messageDeliveries());
+    expect(observed.getAllByRole('listitem')).toHaveLength(8);
+    const labels = observed.getAllByRole('button', { name: /^Reviewer · Agent \d+$/ }).map(button => button.textContent);
+    expect(new Set(labels).size).toBe(2);
+    expect(messageDeliveries().innerHTML).not.toContain('thread-');
+    await user.click(observed.getByRole('button', { name: 'Next' }));
+    expect(observed.getAllByRole('listitem')).toHaveLength(1);
+    expect(observed.getByRole('time').getAttribute('datetime')).toBe('2026-12-09T11:00:00.000Z');
+    expect(observed.getByRole('button', { name: /^Agent \d+$/ })).toBeTruthy();
+  });
+
+  it('keeps current message deliveries out of village replay and house history', async () => {
+    vi.stubGlobal('IntersectionObserver', class {});
+    vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }));
+    const style = document.createElement('style');
+    style.textContent = readFileSync('src/workspaces/agents/squad/SquadView.css', 'utf8');
+    document.head.append(style);
+    try {
+      const lead = {
+        ...threadActor('thread-lead', 'Lead'),
+        files: [{ id: 'change', path: 'src/task.ts', kind: 'file_change', status: 'completed',
+          at: '2026-12-10T09:00:00Z', checkoutId: null } as const],
+      };
+      const worker = threadActor('thread-worker', 'Worker', lead.id);
+      render(<ControlledSquad initial={lead.id} model={squad({
+        actors: [lead, worker], deliveries: [receipt('later', 'thread-worker', 'thread-lead')],
+      })} />);
+      const replay = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Replay' });
+      await waitFor(() => expect(replay().disabled).toBe(false));
+      expect(messageDeliveries().textContent).toContain('Worker to Lead');
+      const scrub = screen.getByRole('slider', { name: /^House history/ });
+      fireEvent.change(scrub, { target: { value: '0' } });
+      expect(selected().queryByRole('region', { name: 'Message deliveries' })).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Latest' }));
+      expect(messageDeliveries().textContent).toContain('Worker to Lead');
+
+      fireEvent.click(replay());
+      expect(screen.getByRole('slider', { name: 'Replay position' })).toBeTruthy();
+      expect(selected().queryByRole('region', { name: 'Message deliveries' })).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Back to live' }));
+      expect(messageDeliveries().textContent).toContain('Worker to Lead');
+    } finally {
+      style.remove();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('retains the visible map slot through insertion, reorder, scope switch, and resume', () => {
+    const worker = actor('Worker');
+    const root = actor('Lead');
+    const original = squad({ actors: [worker, root] });
+    const { rerender } = render(<ControlledSquad model={original} />);
+    const marker = () => board().getByRole('button', { name: /Worker,/ }).parentElement;
+    const initial = marker()?.getAttribute('style');
+    expect(initial).toMatch(/left: .+%; top: .+%/);
+
+    const arrival = actor('A new agent');
+    rerender(<ControlledSquad model={squad({ actors: [arrival, root, worker] })} />);
+    expect(marker()?.getAttribute('style')).toBe(initial);
+    rerender(<ControlledSquad model={squad({ scope: 'other-project', actors: [worker] })} />);
+    rerender(<ControlledSquad model={squad({ actors: [root, arrival] })} />);
+    expect(board().queryByRole('button', { name: /Worker,/ })).toBeNull();
+    rerender(<ControlledSquad model={squad({ actors: [root, arrival, { ...worker, status: 'running' }] })} />);
+    expect(marker()?.getAttribute('style')).toBe(initial);
+  });
+
+  it('keeps a removed selected actor as an explicit unavailable state without transferring it', async () => {
+    const user = userEvent.setup();
+    const lead = actor('lead');
+    const child = actor('child', { name: 'Child', parentId: 'lead', link: 'linked' });
+    const { rerender } = render(<ControlledSquad initial="child" model={squad({ actors: [lead, child] })} />);
+    expect(selected().getByRole('heading', { name: 'Child' })).toBeTruthy();
+
+    rerender(<ControlledSquad initial="child" model={squad({ actors: [lead] })} />);
+    expect(screen.getByRole('heading', { name: 'Selected agent unavailable' })).toBeTruthy();
+    expect(screen.getByText('This agent is outside the current observations.')).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Child' })).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: 'Clear selection' }));
+    expect(screen.queryByRole('heading', { name: 'Selected agent unavailable' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Selected agent' })).toBeNull();
+  });
+
+  it.each([50, 200])('folds %i agents into bounded sectors and keeps selected details and Attention in reach', async (size) => {
+    const user = userEvent.setup();
+    const agents = Array.from({ length: size }, (_, index) => actor(`agent-${index + 1}`));
+    const open = vi.fn().mockResolvedValue(undefined);
+    render(<ControlledSquad
+      initial="agent-50"
+      model={squad({ actors: agents, operations: [operation('call-last', 'agent-50', 'Review change')], requests: [approval] })}
+      onOpenRequest={open}
+    />);
+
+    expect(board().getAllByRole('button')).toHaveLength(4);
+    expect(board().getByText(`0 visible · ${size} folded · 0 omitted`)).toBeTruthy();
+    expect(board().getByRole('button', { name: /1 request/ })).toBeTruthy();
+    expect(selected().getByRole('heading', { name: 'agent-50' })).toBeTruthy();
+    expect(selected().getByText('Review change')).toBeTruthy();
+    expect(attention().getByText('Review the pending workspace change.')).toBeTruthy();
+    expect(attention().getByText(/Ancestor match/)).toBeTruthy();
+    expect(attention().getByText('Live response')).toBeTruthy();
+    for (const value of Object.values(owner)) expect(attention().getByText(value)).toBeTruthy();
+    expect(open).not.toHaveBeenCalled();
+
+    await user.click(selected().getByRole('button', { name: 'Locate on map' }));
+    expect(board().getByRole('button', { name: /agent-50, idle, 1 active operations/ })).toBeTruthy();
+    const visible = board().getAllByRole('button').filter(button => button.className === 'td-squad-marker-button').length;
+    expect(board().getByText(`${visible} visible · ${size - visible} folded · 0 omitted`)).toBeTruthy();
+    expect(board().getAllByRole('button').length).toBeLessThanOrEqual(10);
+    await user.click(board().getByRole('button', { name: 'All sectors' }));
+    expect(board().getAllByRole('button')).toHaveLength(4);
+    expect(selected().getByRole('heading', { name: 'agent-50' })).toBeTruthy();
+
+    await user.click(attention().getByRole('button', { name: 'Open request' }));
+    expect(open).toHaveBeenCalledExactlyOnceWith(owner);
+
+    const roster = within(screen.getByRole('region', { name: 'Agent roster' }));
+    const exceptions = roster.getByRole('button', { name: 'Exceptions' });
+    await user.click(exceptions);
+    expect(roster.getByRole('button', { name: 'agent-50, codex, idle' })).toBeTruthy();
+    expect(roster.getAllByRole('listitem')).toHaveLength(1);
+    await user.click(exceptions);
+    await user.type(roster.getByRole('searchbox'), `agent-${size}`);
+    expect(roster.getAllByRole('listitem')).toHaveLength(1);
+    expect(roster.getByRole('button', { name: `agent-${size}, codex, idle` })).toBeTruthy();
+  });
+
+  describe('roster counts', () => {
+    const roster = () => within(screen.getByRole('region', { name: 'Agent roster' }));
+    const crowd = (size: number) => Array.from({ length: size }, (_, index) => actor(`agent-${index + 1}`));
+    const summary = () => roster().getByText(/^Showing /).textContent;
+    const coverage = (actors: Squad['coverage']['actors']): Squad['coverage'] => ({
+      ...squad().coverage, actors, reasons: actors === 'complete' ? [] : ['Only part of the project was loaded.'],
+    });
+
+    it.each([50, 200])('reconciles the page, the matching agents and the %i observed ones as the filter changes', async (size) => {
+      const user = userEvent.setup();
+      render(<ControlledSquad model={squad({ actors: crowd(size) })} />);
+
+      expect(summary()).toBe(`Showing 1–8 of ${size} observed · 0 omitted`);
+      await user.click(roster().getByRole('button', { name: 'Next' }));
+      expect(summary()).toBe(`Showing 9–16 of ${size} observed · 0 omitted`);
+
+      await user.type(roster().getByRole('searchbox'), `agent-${size}`);
+      expect(roster().getAllByRole('listitem')).toHaveLength(1);
+      expect(summary()).toBe(`Showing 1 of 1 matching · ${size - 1} filtered out · ${size} observed · 0 omitted`);
+
+      await user.clear(roster().getByRole('searchbox'));
+      await user.type(roster().getByRole('searchbox'), 'nobody');
+      expect(roster().getByText('No matching agents.')).toBeTruthy();
+      expect(summary()).toBe(`Showing 0 of 0 matching · ${size} filtered out · ${size} observed · 0 omitted`);
+    });
+
+    it('counts agents set aside by the exceptions filter as filtered out', async () => {
+      const user = userEvent.setup();
+      const agents = [...crowd(9), actor('broken', { status: 'failed' })];
+      render(<ControlledSquad model={squad({ actors: agents })} />);
+
+      await user.click(roster().getByRole('button', { name: 'Exceptions' }));
+      expect(summary()).toBe('Showing 1 of 1 matching · 9 filtered out · 10 observed · 0 omitted');
+      await user.click(roster().getByRole('button', { name: 'Exceptions' }));
+      expect(summary()).toBe('Showing 1–8 of 10 observed · 0 omitted');
+    });
+
+    it.each(['partial', 'unavailable'] as const)(
+      'says the omitted number is unknown when %s coverage has no total, and never invents one', async (state) => {
+        const user = userEvent.setup();
+        render(<ControlledSquad model={squad({ actors: crowd(32), coverage: coverage(state) })} />);
+
+        expect(summary()).toBe('Showing 1–8 of 32 observed · Omitted: unknown');
+        await user.type(roster().getByRole('searchbox'), 'agent-1');
+        expect(summary()).toBe('Showing 1–8 of 11 matching · 21 filtered out · 32 observed · Omitted: unknown');
+        expect(summary()).not.toMatch(/\b0 omitted/);
+      });
+
+    it('reports nothing about counts when no agent was observed', () => {
+      render(<ControlledSquad model={squad({ coverage: coverage('partial') })} />);
+      expect(roster().queryByText(/^Showing /)).toBeNull();
+      expect(roster().getByText('No agents observed.')).toBeTruthy();
+    });
+
+    it('keeps partial coverage visible on the map when the roster is filtered', async () => {
+      const user = userEvent.setup();
+      render(<ControlledSquad model={squad({
+        actors: crowd(10), coverage: coverage('partial'),
+      })} />);
+
+      expect(board().getByText('10 visible · 0 folded · Omitted: unknown')).toBeTruthy();
+      expect(summary()).toBe('Showing 1–8 of 10 observed · Omitted: unknown');
+      await user.type(roster().getByRole('searchbox'), 'agent-10');
+      expect(summary()).toBe('Showing 1 of 1 matching · 9 filtered out · 10 observed · Omitted: unknown');
+      expect(board().getByText('10 visible · 0 folded · Omitted: unknown')).toBeTruthy();
+    });
+  });
+
+  it('shows partial and unavailable observations without turning absent observations into zero', () => {
+    const model = squad();
+    render(<ControlledSquad model={squad({
+      actors: [actor('Artifact', { status: null, retained: true, link: 'missing_parent', parentId: 'missing' })],
+      coverage: {
+        ...model.coverage,
+        actors: 'partial',
+        operations: 'unavailable',
+        requests: 'unavailable',
+        reasons: ['The session tree was truncated.'],
+      },
+    })} initial="Artifact" />);
+
+    const observed = within(screen.getByLabelText('Squad observations'));
+    expect(observed.getByText('Partial')).toBeTruthy();
+    expect(observed.getAllByText('Unavailable')).toHaveLength(2);
+    expect(observed.queryByText('0')).toBeNull();
+    expect(screen.getByText('The session tree was truncated.')).toBeTruthy();
+    expect(board().getByRole('button', { name: 'Artifact, Retained session' })).toBeTruthy();
+    expect(selected().getByText('Parent unavailable')).toBeTruthy();
+    expect(selected().getByText('Operation observations are unavailable.')).toBeTruthy();
+    expect(attention().getByText('Request observations are unavailable.')).toBeTruthy();
+  });
+
+  it('opens an unresolved exact request only on explicit action and reports safe errors', async () => {
+    const user = userEvent.setup();
+    const open = vi.fn().mockRejectedValue(new Error('host route details'));
+    render(<ControlledSquad model={squad({
+      requests: [{ ...approval, implicated: { actorId: 'missing', precision: 'exact' } }],
+    })} onOpenRequest={open} />);
+
+    expect(attention().getByText(/Exact actor match.*Actor unavailable/)).toBeTruthy();
+    expect(attention().getByText('Live response')).toBeTruthy();
+    expect(open).not.toHaveBeenCalled();
+    await user.click(attention().getByRole('button', { name: 'Open request' }));
+    expect(open).toHaveBeenCalledExactlyOnceWith(owner);
+    expect((await attention().findByRole('alert')).textContent).toMatch(/Could not open this request/);
+    expect(attention().queryByText('host route details')).toBeNull();
+  });
+
+  it('suppresses an old rejection after the request becomes stale and can open the refreshed request', async () => {
+    const user = userEvent.setup();
+    let rejectOpen!: (error: Error) => void;
+    const open = vi.fn().mockImplementationOnce(() => new Promise<void>((_, reject) => { rejectOpen = reject; }))
+      .mockResolvedValue(undefined);
+    const model = squad({ requests: [approval] });
+    const { rerender } = render(<ControlledSquad model={model} onOpenRequest={open} />);
+
+    await user.click(attention().getByRole('button', { name: 'Open request' }));
+    await user.click(attention().getByRole('button', { name: 'Opening…' }));
+    expect(open).toHaveBeenCalledTimes(1);
+    rerender(<ControlledSquad model={{ ...model, coverage: { ...model.coverage, stale: true } }} onOpenRequest={open} />);
+    expect(document.activeElement).toBe(attention().getByRole('heading', { name: 'Attention' }));
+    expect(attention().queryByRole('button', { name: 'Open request' })).toBeNull();
+    expect(attention().getByText('Opening is paused until the request is refreshed.')).toBeTruthy();
+    rerender(<ControlledSquad model={model} onOpenRequest={open} />);
+
+    await act(async () => rejectOpen(new Error('obsolete failure')));
+    expect(attention().queryByRole('alert')).toBeNull();
+    await user.click(attention().getByRole('button', { name: 'Open request' }));
+    expect(open).toHaveBeenCalledTimes(2);
+  });
+
+  it('opens the host unavailable controls without answering a non-resumable request', async () => {
+    const open = vi.fn();
+    render(<ControlledSquad onOpenRequest={open} model={squad({
+      requests: [{
+        ...approval,
+        implicated: null,
+        response: { type: 'not_resumable', reason: 'The owning run ended.' },
+      }],
+    })} />);
+    expect(attention().getByText('Actor attribution unavailable')).toBeTruthy();
+    expect(attention().getByText('Not resumable')).toBeTruthy();
+    expect(attention().getByText('The owning run ended.')).toBeTruthy();
+    expect(open).not.toHaveBeenCalled();
+    await userEvent.click(attention().getByRole('button', { name: 'Open request' }));
+    expect(open).toHaveBeenCalledWith(approval.owner);
+  });
+});

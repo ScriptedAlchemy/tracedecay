@@ -1,0 +1,692 @@
+import * as T from 'three';
+import { weather } from './overgrowth.ts';
+import { branchWear } from './wear.ts';
+import { region } from './region.ts';
+import { atlas } from './atlas.ts';
+import { parcels } from './parcels.ts';
+import { journeys } from './journeys.ts';
+import { distress } from './signals.ts';
+import { failedCI, type Destination } from './work.ts';
+import { creature } from './creatures.ts';
+import { landscape, landmark } from './landscape.ts';
+import { addressOf, lots, orchardCenter, type Street } from './geography.ts';
+import { ball, batch, dispose, group, v } from './models.ts';
+import { working, neighborhoods, type Resident } from './residents.ts';
+import { buildHome } from './architecture.ts';
+import { homeFor } from './history.ts';
+import { occupations, outcomesAt, setback, walkCycle } from './activity.ts';
+import { replayMotion } from './replayMotion.ts';
+import type { Moment } from './playback.ts';
+import { yard } from './workshops.ts';
+
+type Citizen = ReturnType<typeof addressOf> & {
+  row: Resident;
+  street: number;
+  home: ReturnType<typeof homeFor>;
+  tasks: ReturnType<typeof occupations>;
+};
+export interface Tag {
+  key: string;
+  x: number;
+  y: number;
+}
+export interface WorldView {
+  tags: Tag[];
+  level: 'district' | 'street' | 'home';
+  detailed: number;
+  residents: number;
+}
+export function mountWorld(
+  canvas: HTMLCanvasElement,
+  show: (snapshot: WorldView) => void,
+  select: (id: string) => void,
+  visitWork: (id: string) => void,
+  walk: (street: number, district: boolean) => void,
+  seed: number,
+) {
+  const renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: 'low-power' });
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = T.PCFSoftShadowMap;
+  renderer.shadowMap.autoUpdate = false;
+  const gl = renderer.getContext() as WebGL2RenderingContext;
+  const scene = new T.Scene();
+  const port = group(scene);
+  const harbor = journeys(port);
+  const post = parcels(scene);
+  let visiting: string | null = null;
+  scene.background = new T.Color(region(seed).grass[0]!);
+  const camera = new T.OrthographicCamera(-20, 20, 15, -15, 0.1, 2000);
+  const sun = new T.DirectionalLight(0xffe3ae, 2.13);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.normalBias = 0.04;
+  sun.shadow.bias = -0.00024;
+  scene.add(sun, sun.target, new T.HemisphereLight(0xfff4e1, 0xffcad7, 1.78));
+  let scenery: T.Group | undefined;
+  let centers: T.Vector3[] = [];
+  let citizens: Citizen[] = [];
+  const paths = group(scene);
+  let affected = new Set<string>();
+  const distant = group(scene);
+  let pages: ReturnType<typeof neighborhoods> = [];
+  let level: WorldView['level'] = 'home';
+  const detailed = new Map<
+    string,
+    { rig: ReturnType<typeof creature>; building: T.Group; key: string; location: T.Vector3 }
+  >();
+  let lastTags = '';
+  let markerKey = '';
+  let chart: ReturnType<typeof atlas> | undefined;
+  let chartKey = '';
+  let districtCount = 0;
+  let linksVisible = false;
+
+  let closeUp: T.Vector3 | null = null;
+  let scale = 10;
+
+  const crowd = group(scene);
+  const aim = v(),
+    target = v(),
+    middle = v(),
+    temp = v();
+  let w = 0,
+    h = 0,
+    span = 36,
+    width = 36,
+    fit = 36,
+    limit = 36;
+  let paused = false,
+    stale = false,
+    visible = true,
+    whole = true,
+    closed = false;
+  let frame = 0,
+    last = 0,
+    time = 0,
+    changed = true,
+    chosen: string | null = null;
+  let fence: WebGLSync | null = null;
+  let work = false;
+  let animateUntil = 0;
+  let replayMoment: Moment | undefined;
+  let replayOutcomes: ReadonlyMap<string, ReturnType<typeof outcomesAt>> = new Map();
+  const residentsInReplay = replayMotion();
+  let replayReduced = false;
+
+  const pins = new Map<number, T.Vector3>();
+  const centerAt = (i: number) => centers[pages[i]!.rows[0]!.lot ?? i]!;
+  function clearGroup(g: T.Group) {
+    for (const part of g.children) if (part instanceof T.InstancedMesh) part.dispose();
+    g.clear();
+  }
+  const wearOf = (row: Resident) => (row.tip && !stale ? branchWear(row.tip.value, row.tip.observed) : 0);
+  function lod() {
+    const tall = (span * h) / w;
+    level =
+      districtCount > 1 && (span > 145 || tall > 150) && span >= fit * 0.69
+        ? 'district'
+        : span > 56 || tall > 48
+          ? 'street'
+          : 'home';
+    const dimensions = [districtCount, middle.x, middle.z, fit, w, h].join('/');
+    if (scenery) scenery.visible = level !== 'district';
+    port.visible = level !== 'district';
+    if (level === 'district' && chartKey !== dimensions) {
+      if (chart) dispose(chart.surface);
+      chart = atlas(districtCount, seed, middle, fit, (fit * h) / w / 0.78);
+      scene.add(chart.surface);
+      chartKey = dimensions;
+      markerKey = '';
+    }
+    if (chart) chart.surface.visible = level === 'district';
+    const key = level + ':' + (chosen ?? '');
+    if (key !== markerKey) {
+      const hazards = new Set(
+        pages
+          .filter((p) => p.rows.some((r) => affected.has(r.actor.id)))
+          .map((p) => (level === 'district' ? p.area.first : p.index)),
+      );
+      markerKey = key;
+      clearGroup(distant);
+      pins.clear();
+      for (const page of pages) {
+        if (level === 'home' || (level === 'district' && page.area.first !== page.index)) continue;
+        const base = level === 'district' ? chart!.positions[pins.size]! : centerAt(page.index);
+        pins.set(page.index, base);
+        const marker = group(distant, base.x, 0, base.z);
+        const summary = level === 'district' ? page.area : page;
+        const home = page.rows[0]!.home ?? homeFor(page.rows[0]!.actor);
+        const ratio = level === 'district' ? chart!.scale : 1.59;
+        marker.scale.setScalar(ratio);
+        landmark(marker, home.style, home.seed);
+        weather(marker, wearOf(page.rows[0]!), 'landmark');
+        if (hazards.has(page.index)) distress(marker, 2.3, 5.56, 0.48, 2.16);
+        if (summary.active > 0) ball(marker, '!#95f9c1', -1, 5.42, 0, 0.43);
+        if (summary.requests > 0) ball(marker, '!#ff7028', 1, 5.42, 0, 0.57);
+      }
+      batch(distant);
+    }
+    const visible =
+      level === 'home'
+        ? citizens
+            .filter(
+              (c) =>
+                Math.abs(c.house.x - aim.x) < span * 0.5 + 4 && Math.abs(c.house.z - aim.z) < tall * 0.79 + 7,
+            )
+            .sort((a, b) => a.at.distanceToSquared(aim) - b.at.distanceToSquared(aim))
+            .slice(0, 16)
+        : [];
+    const ids = new Set(visible.map((c) => c.row.actor.id));
+    for (const [id, d] of detailed)
+      if (!ids.has(id)) {
+        dispose(d.rig.root);
+        dispose(d.building);
+        detailed.delete(id);
+      }
+    for (const c of visible) {
+      const { row, house, home, tasks } = c;
+      const id = row.actor.id;
+      const current = detailed.get(id);
+      const outcomes = replayOutcomes.get(id) ?? {};
+      const key = JSON.stringify([
+        house.x,
+        house.z,
+        row.place,
+        affected.has(id),
+        wearOf(row),
+        home.style,
+        home.stage,
+        [...home.paths].slice(0, 4),
+        row.recorded ?? tasks[0],
+        ...(row.recorded ? [outcomes] : []),
+      ]);
+      if (current?.key === key) continue;
+      if (current) dispose(current.building);
+      const building = group(scene, house.x, 0, house.z);
+      const model = buildHome(building, home.style, home.seed, home.stage, false);
+      weather(model, wearOf(row), 'home');
+      model.rotation.y = c.angle;
+      yard(
+        building,
+        home.seed,
+        tasks[0]!,
+        [...home.paths],
+        -Math.sign(c.angle),
+        row.recorded,
+        outcomes,
+      );
+      if (affected.has(id)) distress(building, Math.sign(c.angle) * 1.86, 2.67, 1.71, 1.19);
+      batch(building);
+      const rig = current?.rig ?? creature(home.seed % 4, home.seed);
+      crowd.add(rig.root);
+      const location = replayMoment && current ? current.location : c.at.clone();
+      detailed.set(id, { key, building, rig, location });
+      renderer.shadowMap.needsUpdate = true;
+    }
+    work = visible.some((c) => working(c.row) || c.row.recorded?.length);
+    canvas.dataset.detail = String(detailed.size);
+    canvas.dataset.level = level;
+    paths.visible = linksVisible && level === 'home';
+
+    const tags: Tag[] = [];
+    const rects: { x: number; y: number; half: number }[] = [];
+    function tag(key: string, at: T.Vector3, offset: number, half: number) {
+      temp.copy(at);
+      temp.z += offset;
+      temp.project(camera);
+      const x = Math.round(((1 + temp.x) * w) / 2),
+        y = Math.round(((1 - temp.y) * h) / 2);
+      if (
+        x < half + 3 ||
+        x > w - half - 3 ||
+        y < 53 ||
+        y > h - 67 ||
+        rects.some((r) => Math.abs(x - r.x) < r.half + half + 6 && Math.abs(y - r.y) < 41)
+      )
+        return;
+      tags.push({ key, x, y });
+      rects.push({ x, y, half });
+    }
+    if (!visiting) {
+      for (const c of visible)
+        if (!chosen || chosen === c.row.actor.id) {
+          const pin = c.at.clone();
+          pin.x -= Math.sign(c.angle) * 0.7;
+          tag(c.row.actor.id, pin, 1.4, Math.min(w * 0.109, 72));
+        }
+      if (!chosen)
+        for (const [id, pier] of harbor.places)
+          if (level !== 'district') tag('work:' + id, pier.base, 1.95, 39);
+      for (const [index, base] of pins)
+        tag(
+          'street:' + index,
+          base,
+          level === 'district' ? chart!.scale * 2.5 : 4.7,
+          level === 'district' ? 20 : 47,
+        );
+    }
+    const stamp = JSON.stringify([level, detailed.size, citizens.length, tags]);
+    if (lastTags !== stamp) {
+      lastTags = stamp;
+      show({ tags, level, detailed: detailed.size, residents: citizens.length });
+    }
+    sun.position.copy(aim).add(v(-21, 36, 16));
+    sun.target.position.copy(aim);
+    const bound = Math.max(13, span, tall);
+    Object.assign(sun.shadow.camera, {
+      left: -bound,
+      right: bound,
+      top: bound,
+      bottom: -bound,
+      near: 0.1,
+      far: bound + 80,
+    });
+    sun.shadow.camera.updateProjectionMatrix();
+    renderer.shadowMap.enabled = level === 'home';
+    renderer.shadowMap.needsUpdate = true;
+  }
+  function pose() {
+    for (const c of citizens) {
+      const d = detailed.get(c.row.actor.id);
+      if (!d) continue;
+      const { rig, location } = d;
+      const focused = c.row.actor.id === chosen;
+      const task = c.tasks[0]!;
+      const inward = -Math.sign(c.angle);
+      const recorded = c.row.recorded?.[0];
+      let step: number;
+      if (replayMoment) {
+        const state = residentsInReplay.pose(c.row.actor.id, time);
+        const outcome = recorded && replayOutcomes.get(c.row.actor.id)?.[recorded];
+        location.x = state.x;
+        location.z = state.z;
+        rig.root.rotation.y = state.turn;
+        rig.pose(replayReduced ? 0 : time, state.busy && !setback(outcome), focused, false, false, false);
+        step = state.step;
+      } else {
+        const state = walkCycle(task, paused || stale ? 0 : time, c.home.seed);
+        location.copy(c.at);
+        location.x += state.x * inward;
+        const travel = task === 'message' || task === 'subagent' || task === 'file_search';
+        if (travel && !focused) {
+          const u = (state.x + 1.84) / 3.03;
+          const green = centerAt(c.street);
+          // Leave from the gate, keeping to this side of the lane on the way to the common.
+          const cross = (1 - u) ** 2;
+          const lane = green.x - inward * 1.86;
+          location.x = lane + (c.at.x - lane) * u * u;
+          location.z = c.at.z + (green.z - c.at.z - (c.row.place < 2 ? 1.99 : -1.99)) * cross;
+          location.z += Math.sin(u * Math.PI) * 0.67;
+        } else location.z += state.z;
+        rig.root.rotation.y = state.turn * inward;
+        rig.pose(time, working(c.row), focused, !!c.row.requests, task === 'settled');
+        step = state.step;
+      }
+      location.y = 0.105 * Math.abs(step);
+      rig.root.position.copy(location);
+      rig.root.scale.setScalar(task === 'settled' ? 0.74 : 1);
+      for (const part of rig.root.children) {
+        if (part.name === 'left-foot' || part.name === 'right-foot') {
+          const phase = (part.name === 'left-foot' ? 1 : -1) * step;
+          part.position.z = 0.103 + 0.21 * phase;
+          part.position.y = 0.167 + 0.16 * Math.max(0, phase);
+        }
+      }
+    }
+  }
+  function wake() {
+    changed = true;
+    schedule();
+  }
+  function schedule() {
+    if (!closed && !frame && w && h && visible && !document.hidden) frame = requestAnimationFrame(draw);
+  }
+  function view() {
+    const ratio = w / h;
+    camera.left = -span / 2;
+    camera.right = span / 2;
+    camera.top = span / ratio / 2;
+    camera.bottom = -camera.top;
+    const pitch = 0.59 + 0.31 * T.MathUtils.smoothstep(span, 9, 34);
+    camera.position.set(aim.x, aim.y + Math.sin(pitch) * 640, aim.z + Math.cos(pitch) * 640);
+    camera.lookAt(aim);
+    camera.updateProjectionMatrix();
+    camera.updateMatrixWorld();
+    lod();
+    canvas.dataset.span = span.toFixed(2);
+  }
+  function draw(now: number) {
+    frame = 0;
+    if (!visible || document.hidden || closed || !w || !h) return;
+    const dt = T.MathUtils.clamp((now - last) / 1000, 0, 0.1);
+    if (fence) {
+      if (gl.clientWaitSync(fence, 0, 0) === WebGL2RenderingContext.TIMEOUT_EXPIRED) {
+        schedule();
+        return;
+      }
+      gl.deleteSync(fence);
+      fence = null;
+    }
+    const moving = aim.distanceTo(target) + Math.abs(span - width) > 0.003;
+    const replayWalking =
+      replayMoment && !paused && !stale && [...detailed.keys()].some(residentsInReplay.walking);
+    if (!changed && !moving && !replayWalking && dt < 1 / 14) {
+      schedule();
+      return;
+    }
+    last = now;
+    const smooth = paused ? 1 : 1 - Math.exp(-dt * 12);
+    aim.lerp(target, smooth);
+    span += (width - span) * smooth;
+    if (changed || moving) view();
+    const animate =
+      (replayWalking || work || time < animateUntil) && !paused && !stale;
+    if (animate) time += dt;
+    if (animate || changed || moving) {
+      pose();
+      harbor.tick(time);
+      post.tick(time);
+    }
+    renderer.render(scene, camera);
+    changed = false;
+    if (animate || moving) {
+      fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      schedule();
+    }
+  }
+  function resizeFit() {
+    const bounds = new T.Box3().setFromPoints([
+      ...citizens.flatMap((c) => [c.at, c.house]),
+      ...[...harbor.places.values()].map((p) => p.base),
+    ]);
+    if (bounds.isEmpty()) {
+      if (!centers.length) return;
+      bounds.expandByPoint(orchardCenter(centers));
+    }
+    const size = bounds.getSize(v());
+    bounds.getCenter(middle);
+    middle.y = 1.2;
+    fit = Math.max(12, size.x + 11, ((size.z * 0.79 + 11.6) * w) / Math.max(1, h));
+    limit = Math.max(size.x, size.z) / 2 + 10;
+    if (whole) {
+      width = fit;
+      target.copy(middle);
+    } else if (closeUp) focus(closeUp, scale);
+  }
+  function reset() {
+    whole = true;
+    closeUp = null;
+    target.copy(middle);
+    width = fit;
+    wake();
+  }
+  function focus(pos: T.Vector3, amount: number) {
+    whole = false;
+    closeUp = pos;
+    scale = amount;
+    target.copy(pos);
+    target.y = 1.16;
+    width = Math.min(fit, amount * Math.max(0.86, w / Math.max(1, h)));
+    wake();
+  }
+  function visit(index: number, district = false): void {
+    if (!pages[index]) return;
+
+    const group = pages.filter((p) => (district ? p.area === pages[index]!.area : p.index === index));
+    const box = new T.Box3().setFromPoints(group.map((p) => centerAt(p.index)));
+    const size = box.getSize(v());
+    const center = box.getCenter(v());
+    center.z -= 0.5;
+    const amount = Math.max(size.x + 19.5, size.z * 0.8 + 25.5);
+    if (district && amount * Math.max(0.86, w / Math.max(h, 1)) >= fit * 0.69) return visit(index, false);
+    focus(center, amount);
+  }
+  function update(
+    streets: readonly Street[],
+    id: string | null,
+    links: boolean,
+    freeze: boolean,
+    outdated: boolean,
+    places: ReadonlyMap<string, Destination>,
+    destination: string | null,
+    replay?: { moment: Moment; reducedMotion: boolean },
+  ) {
+    const newMoment = replay?.moment !== replayMoment;
+    if (replay && paused && !freeze) last = performance.now();
+    replayMoment = replay?.moment;
+    replayReduced = replay?.reducedMotion ?? false;
+    const initial = !scenery;
+    const capacity = Math.max(1, ...streets.map((rows, i) => (rows[0]?.lot ?? i) + 1));
+    if (centers.length < capacity) {
+      if (scenery) dispose(scenery);
+      centers = lots(capacity);
+      scenery = landscape(centers, seed);
+      scene.add(scenery);
+    }
+    canvas.dataset.lots = String(centers.length);
+    pages = neighborhoods(streets);
+    districtCount = pages.filter((p) => p.area.first === p.index).length;
+    markerKey = '';
+    citizens = streets.flatMap((rows, street) =>
+      rows.map((row) => ({
+        row,
+        street,
+        home: row.home ?? homeFor(row.actor),
+        tasks: occupations(row),
+        ...addressOf(row, centers[row.lot ?? street]!),
+      })),
+    );
+    if (newMoment) {
+      const records = replay?.moment.records ?? [];
+      replayOutcomes = new Map(
+        [...new Set(records.map(({ actor }) => actor))].map((actor) => [actor, outcomesAt(actor, records)]),
+      );
+      if (!replay) residentsInReplay.clear();
+    }
+    if (replay) {
+      residentsInReplay.frame(citizens.map((c) => ({
+        id: c.row.actor.id,
+        at: c.at,
+        house: c.house,
+        direction: -Math.sign(c.angle),
+        ...(c.row.recorded && { tasks: c.row.recorded }),
+      })), replayReduced || (newMoment && freeze));
+    }
+    paused = freeze;
+    stale = outdated;
+    linksVisible = links;
+    clearGroup(paths);
+    affected = new Set(
+      [...places.values()].flatMap((d) => (failedCI(d.item) ? d.residents.map((r) => r.id) : [])),
+    );
+    const positions = new Map(citizens.map((c) => [c.row.actor.id, c.at]));
+    for (const { at, row } of citizens) {
+      const parent = row.actor.parentId && positions.get(row.actor.parentId);
+      if (!links || !parent || (id && row.actor.id !== id && row.actor.parentId !== id)) continue;
+      const mid = at.clone().lerp(parent, 0.5);
+      mid.y = 6;
+      const path = new T.QuadraticBezierCurve3(at, parent.clone().lerp(mid, 0.78), parent);
+      for (const p of path.getPoints(21)) ball(paths, '!#fff6ad', p.x, p.y + 1, p.z, 0.084);
+    }
+    batch(paths);
+
+    if (
+      post.update(
+        citizens.map((c) => c.row),
+        positions,
+        time,
+        paused || stale,
+      )
+    )
+      animateUntil = Math.max(animateUntil, time + 2.5);
+    const sites = harbor.update(places, destination, id, positions, centers, time, paused || stale);
+    resizeFit();
+    if (visiting !== destination || chosen !== id) animateUntil = Math.max(animateUntil, time + 1.4);
+    for (const site of sites.values()) animateUntil = Math.max(animateUntil, site.launch + 3);
+    const site = destination ? sites.get(destination) : undefined;
+    if (site && (destination !== visiting || (closeUp && !closeUp.equals(site.base)))) {
+      focus(site.base, 8.6);
+    } else if (visiting && !destination && !id) reset();
+    visiting = destination;
+    if (id && (id !== chosen || closeUp)) {
+      const c = citizens.find((x) => x.row.actor.id === id);
+      if (c) {
+        const center = c.house.clone().lerp(c.at, 0.41);
+        if (id !== chosen || !closeUp?.equals(center)) focus(center, 10.8);
+      }
+    } else if (initial && !destination && streets.length > 1 && streets.length <= 12) {
+      const startStreet = Math.max(
+        0,
+        streets.findIndex((rows) => rows.some((r) => r.requests > 0)),
+      );
+      visit(startStreet);
+    }
+    if (initial) {
+      aim.copy(target);
+      span = width;
+    }
+    chosen = id;
+    renderer.shadowMap.needsUpdate = true;
+    wake();
+  }
+  function zoom(factor: number, x = 0, y = 0) {
+    const next = T.MathUtils.clamp(width / factor, 5.4, fit);
+    if (next >= fit) {
+      reset();
+      return;
+    }
+    whole = false;
+    closeUp = null;
+    target.x += (width - next) * x;
+    target.z += (width - next) * y;
+    width = next;
+    wake();
+  }
+  function groundAt(x: number, y: number) {
+    const rect = canvas.getBoundingClientRect();
+    const ray = new T.Raycaster();
+    ray.setFromCamera(new T.Vector2(((x - rect.left) * 2) / w - 1, 1 - ((y - rect.top) * 2) / h), camera);
+    return ray.ray.intersectPlane(new T.Plane(v(0, 1, 0), -1.2), v());
+  }
+  const pointers = new Map<number, T.Vector2>();
+  let drag = false,
+    origin = new T.Vector2();
+  canvas.onpointerdown = (e) => {
+    if (e.button !== 0) return;
+    canvas.setPointerCapture(e.pointerId);
+    pointers.set(e.pointerId, new T.Vector2(e.clientX, e.clientY));
+    origin.set(e.clientX, e.clientY);
+    drag = pointers.size > 1;
+  };
+  canvas.onpointermove = (e) => {
+    const prev = pointers.get(e.pointerId);
+    if (!prev) return;
+    const point = new T.Vector2(e.clientX, e.clientY);
+    if (origin.distanceTo(point) > 4) drag = true;
+    const other = [...pointers.values()].find((p) => p !== prev);
+    if (other) zoom(point.distanceTo(other) / Math.max(1, prev.distanceTo(other)));
+    else if (drag) {
+      const delta = groundAt(prev.x, prev.y)!.sub(groundAt(point.x, point.y)!);
+      whole = false;
+      closeUp = null;
+      target.add(delta);
+      target.x = T.MathUtils.clamp(target.x, middle.x - limit, middle.x + limit);
+      target.z = T.MathUtils.clamp(target.z, middle.z - limit, middle.z + limit);
+      aim.copy(target);
+      wake();
+    }
+    prev.copy(point);
+  };
+  canvas.onpointerup = (e) => {
+    if (!pointers.delete(e.pointerId) || drag) return;
+    const point = groundAt(e.clientX, e.clientY);
+    if (!point) return;
+    let closest: Citizen | undefined;
+    let distance = Infinity;
+    for (const citizen of citizens) {
+      const d0 = detailed.get(citizen.row.actor.id);
+      if (!d0) continue;
+      const actor = d0.location;
+      const d = Math.min(
+        Math.hypot(point.x - actor.x, (point.z - actor.z) * 0.73),
+        Math.hypot((point.x - citizen.house.x) * 0.49, (point.z - citizen.house.z + 1) * 0.39),
+      );
+      if (d < distance) {
+        distance = d;
+        closest = citizen;
+      }
+    }
+    if (port.visible)
+      for (const [id, { base }] of harbor.places) {
+        const d = Math.hypot(point.x - base.x, (point.z - base.z) * 0.73);
+        if (d < distance && d < Math.max(1.35, (span * 8) / w)) {
+          visitWork(id);
+          return;
+        }
+      }
+    if (level !== 'home') {
+      const pin = [...pins].sort((a, b) => a[1].distanceToSquared(point) - b[1].distanceToSquared(point))[0];
+      if (pin && pin[1].distanceTo(point) < Math.max(10, (span * 22) / w)) {
+        walk(pin[0], level === 'district');
+        return;
+      }
+    }
+    if (closest && distance < Math.max(1.05, (span * 8) / w)) select(closest.row.actor.id);
+    else focus(point, Math.min(span, 13));
+  };
+  canvas.onpointercancel = (e) => {
+    pointers.delete(e.pointerId);
+  };
+  function wheel(e: WheelEvent) {
+    e.preventDefault();
+    const point = groundAt(e.clientX, e.clientY);
+    if (point)
+      zoom(
+        Math.exp(-T.MathUtils.clamp(e.deltaY, -120, 120) * 0.003),
+        (point.x - aim.x) / span,
+        (point.z - aim.z) / span,
+      );
+  }
+  canvas.addEventListener('wheel', wheel, { passive: false });
+  const resize = new ResizeObserver(() => {
+    w = canvas.clientWidth;
+    h = canvas.clientHeight;
+    if (!w || !h) return;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2, 1650 / Math.max(w, h)));
+    renderer.setSize(w, h, false);
+    resizeFit();
+    if (!last) {
+      span = width;
+      aim.copy(target);
+    }
+    wake();
+  });
+  resize.observe(canvas);
+  const visibility = new IntersectionObserver(([entry]) => {
+    visible = !!entry?.isIntersecting;
+    wake();
+  });
+  visibility.observe(canvas);
+  document.addEventListener('visibilitychange', wake);
+  return {
+    update,
+    zoom,
+    reset,
+    visit,
+    close() {
+      closed = true;
+      cancelAnimationFrame(frame);
+      resize.disconnect();
+      visibility.disconnect();
+      document.removeEventListener('visibilitychange', wake);
+      canvas.removeEventListener('wheel', wheel);
+      canvas.onpointerdown = canvas.onpointermove = canvas.onpointerup = canvas.onpointercancel = null;
+      if (fence) gl.deleteSync(fence);
+      dispose(scene);
+
+      sun.shadow.dispose();
+      renderer.dispose();
+      renderer.forceContextLoss();
+    },
+  };
+}

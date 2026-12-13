@@ -1,6 +1,6 @@
 import { MemoryRouter } from 'react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentsPage } from './AgentsPage.tsx';
 import type {
@@ -333,6 +333,17 @@ describe('AgentsPage read coverage', () => {
     await screen.findByText('11 sessions · 1 drawn · 10 folded · 2 generations');
     expect(document.querySelectorAll('[data-topology-control="bundle"]')).toHaveLength(2);
     expect(screen.queryByLabelText('Opened bundles and generations')).toBeNull();
+
+    fireEvent.keyDown(screen.getByRole('region', { name: 'Agents content' }), { key: 'Escape' });
+    const exactTree = document.querySelector<HTMLDetailsElement>('[data-agent-exact-tree]')!;
+    fireEvent.click(within(exactTree).getByText(/exact tree · 11 sessions/));
+    const foldedRow = exactTree.querySelector<HTMLElement>('[data-subagent-node="child-0"]')!;
+    fireEvent.click(within(foldedRow).getByRole('button'));
+    await waitFor(() => expect(inspector.getAttribute('data-agent-inspector-mode')).toBe('selected'));
+    expect(inspector).toHaveProperty('textContent', expect.stringContaining('toolu_0'));
+    expect(within(inspector as HTMLElement).getByRole('link', { name: 'Open in Sessions' }).getAttribute('href'))
+      .toBe('/sessions?sessionId=child-0&sessionProvider=codex');
+    expect(document.querySelector('[data-topology-id="codex:child-0"]')).toBeNull();
   });
 
   it('keeps an unavailable subagent read distinct from zero delegations', async () => {
@@ -551,7 +562,7 @@ function renderAgents() {
   });
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter>
+      <MemoryRouter initialEntries={['/agents?view=topology']}>
         <AgentsPage />
       </MemoryRouter>
     </QueryClientProvider>,

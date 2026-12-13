@@ -1,0 +1,374 @@
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { MapQuery, RepositoryEntry, RepositorySurvey } from '../model.ts';
+import { Repository, useSurvey } from './Repository.tsx';
+
+const gl = vi.hoisted(() => ({ estate: vi.fn() }));
+vi.mock('./estate.ts', () => ({ estate: (...args: unknown[]) => gl.estate(...args) }));
+
+const AGENTS = 'dashboard/src/workspaces/agents/';
+const FILES = [
+  'AgentAuthorityRegister.tsx', 'AgentFailureContext.tsx', 'AgentInspector.tsx', 'AgentTelemetryRegister.tsx',
+  'AgentToolActivity.dom.test.tsx', 'AgentToolActivity.tsx', 'AgentsPage.dom.test.tsx',
+  'AgentsPage.topology.dom.test.tsx', 'AgentsPage.transport.dom.test.tsx', 'AgentsPage.tsx',
+  'AgentsPage.usage.dom.test.tsx', 'AgentsPage.views.dom.test.tsx', 'DelegationTimeline.tsx',
+  'DelegationTopology.tsx', 'SubagentTree.dom.test.tsx', 'SubagentTree.tsx', 'activity.ts',
+  'agentInspector.ts', 'agentsView.tsx', 'authorityRegister.ts', 'delegationRenderers.test.ts',
+  'delegationRings.tsx', 'delegationTimeline.ts', 'delegationTopology.test.ts', 'delegationTopology.ts',
+  'failure.ts', 'sessionUsage.tsx', 'squad/SquadView.css', 'squad/SquadView.dom.test.tsx',
+  'squad/SquadView.tsx', 'squad/labels.test.ts', 'squad/layout.test.ts', 'squad/layout.ts',
+  'squad/model.ts', 'squad/standalone.test.ts', 'squad/standalone.ts', 'squad/village/Doorstep.tsx',
+  'squad/village/Orchard.tsx', 'squad/village/PlaybackBar.tsx', 'squad/village/Repository.css',
+  'squad/village/Repository.tsx', 'squad/village/StreetGuide.css', 'squad/village/StreetGuide.tsx',
+  'squad/village/Village.css', 'squad/village/Village.dom.test.tsx', 'squad/village/Village.tsx',
+  'squad/village/activity.ts', 'squad/village/architecture.test.ts', 'squad/village/architecture.ts',
+  'squad/village/atlas.ts', 'squad/village/crafts.test.ts', 'squad/village/crafts.ts',
+  'squad/village/creatures.ts', 'squad/village/estate.ts', 'squad/village/fileStreet.ts',
+  'squad/village/geography.ts', 'squad/village/history.test.ts', 'squad/village/history.ts',
+  'squad/village/journeys.ts', 'squad/village/landscape.ts', 'squad/village/models.ts',
+  'squad/village/overgrowth.ts', 'squad/village/paint.ts', 'squad/village/parcels.ts',
+  'squad/village/playback.test.ts', 'squad/village/playback.ts', 'squad/village/region.ts',
+  'squad/village/residents.test.ts', 'squad/village/residents.ts', 'squad/village/signals.ts',
+  'squad/village/town.ts', 'squad/village/usePlotZoom.ts', 'squad/village/useWatch.ts',
+  'squad/village/wear.ts', 'squad/village/work.test.ts', 'squad/village/work.ts',
+  'squad/village/workshops.ts', 'squad/village/world.ts', 'subagentTree.test.ts', 'subagentTree.ts',
+  'usage.test.ts', 'usage.ts',
+].map((path) => AGENTS + path);
+const SQUAD = AGENTS + 'squad';
+const VILLAGE = SQUAD + '/village';
+
+function foldersOf(files: readonly string[]) {
+  const folders = new Set<string>();
+  for (const file of files) {
+    const parts = file.split('/');
+    for (let i = 1; i < parts.length; i++) folders.add(parts.slice(0, i).join('/'));
+  }
+  return folders;
+}
+function survey(files: readonly string[], query: MapQuery): RepositorySurvey {
+  const folders = foldersOf(files);
+  const prefix = query.directory ? query.directory + '/' : '';
+  const inside = files.filter((file) => file.startsWith(prefix));
+  const entry = (path: string): RepositoryEntry => ({
+    path,
+    folder: folders.has(path),
+    files: folders.has(path) ? files.filter((file) => file.startsWith(path + '/')).length : 1,
+    changed: 0,
+    extension: folders.has(path) ? '' : path.split('.').at(-1)!,
+  });
+  const needle = query.search?.toLowerCase();
+  const paths = query.branches
+    ? []
+    : needle
+      ? [...folders, ...files].filter((path) => path.toLowerCase().includes(needle)).sort()
+      : query.filesOnly
+        ? [...inside].sort()
+        : [...new Set(inside.map((file) => prefix + file.slice(prefix.length).split('/')[0]))].sort();
+  return {
+    checkoutId: 'main',
+    branch: 'main',
+    head: 'abc123',
+    baseline: null,
+    shallow: false,
+    count: inside.length,
+    total: query.branches ? 1 : paths.length,
+    partial: false,
+    observedAt: 1_765_600_000_000,
+    tips: query.branches
+      ? [{ name: 'main', checkoutId: 'main', worktree: null, current: true, primary: true, prunable: false, at: null, ahead: 0, behind: 0 }]
+      : [],
+    entries: paths.slice(query.offset, query.offset + 12).map(entry),
+    largest: [...folders]
+      .filter((path) => path.startsWith(prefix) && path !== query.directory)
+      .map(entry)
+      .sort((a, b) => b.files - a.files || a.path.localeCompare(b.path))
+      .slice(0, 12),
+    changes: [],
+  };
+}
+const listing = (directory: string) =>
+  [
+    ...new Set(
+      FILES.filter((file) => file.startsWith(directory + '/')).map(
+        (file) => directory + '/' + file.slice(directory.length + 1).split('/')[0],
+      ),
+    ),
+  ].sort();
+
+function Harness({ read }: { read: (query: MapQuery, signal: AbortSignal) => Promise<RepositorySurvey> }) {
+  const state = useSurvey(read, false, 'files');
+  return <Repository survey={state} scope="tracedecay" people={[]} visit={vi.fn()} stale={false} />;
+}
+const reader = (files: () => readonly string[] = () => FILES) =>
+  vi.fn(async (query: MapQuery, _signal: AbortSignal) => survey(files(), query));
+const wait = { timeout: 4000 };
+
+function plots(container: HTMLElement) {
+  return [...container.querySelectorAll<HTMLButtonElement>('.td-estate-map button[data-plot]')];
+}
+const titles = (container: HTMLElement) => plots(container).map((button) => button.title);
+const plot = (container: HTMLElement, title: string) => {
+  const found = plots(container).find((button) => button.title === title);
+  if (!found) throw new Error('no plot ' + title + ' in ' + titles(container).join(', '));
+  return found;
+};
+const where = (container: HTMLElement) => container.querySelector('.td-estate header strong')!.textContent;
+const draft = () => (screen.getByRole('searchbox') as HTMLInputElement).value;
+const street = () => (screen.getByRole('combobox', { name: 'Repository street' }) as HTMLSelectElement).value;
+
+const at = (container: HTMLElement, directory: string) =>
+  waitFor(() => {
+    expect(where(container)).toBe(directory);
+    expect(screen.getByRole('status').textContent).not.toMatch(/Reading Git/);
+    expect(plots(container).length).toBeGreaterThan(0);
+  }, wait);
+
+async function root(read = reader()) {
+  const view = render(<Harness read={read} />);
+  await waitFor(() => expect(titles(view.container)).toContain(VILLAGE), wait);
+  return view;
+}
+
+beforeEach(() => {
+  // jsdom cannot create a WebGL context.
+  gl.estate.mockReset();
+  gl.estate.mockImplementation(() => {
+    throw new Error('WebGL unavailable');
+  });
+});
+afterEach(() => vi.unstubAllGlobals());
+
+it('descends the nested tree page by page and returns through each level to its page', async () => {
+  const user = userEvent.setup();
+  const { container } = await root();
+  expect(where(container)).toBe('Project root');
+  expect(container.querySelector('.td-estate-map')!.getAttribute('data-flat')).toBe('true');
+
+  await user.click(plot(container, SQUAD));
+  await at(container, SQUAD);
+  const squad = listing(SQUAD);
+  const inSquad = Math.floor(squad.indexOf(VILLAGE) / 4) * 4;
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Repository street' }), String(inSquad));
+  await user.click(plot(container, VILLAGE));
+  await at(container, VILLAGE);
+
+  const village = listing(VILLAGE);
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Repository street' }), '20');
+  await waitFor(() => expect(titles(container)).toEqual(village.slice(20, 24)), wait);
+  expect(street()).toBe('20');
+
+  await user.click(screen.getByRole('button', { name: '↑ Up' }));
+  await at(container, SQUAD);
+  await waitFor(() => expect(titles(container)).toContain(VILLAGE), wait);
+  expect(street()).toBe(String(inSquad));
+
+  await user.click(screen.getByRole('button', { name: '↑ Up' }));
+  await at(container, 'Project root');
+  await waitFor(() => expect(titles(container)).toContain(VILLAGE), wait);
+  expect(container.querySelector('.td-estate-map')!.getAttribute('data-overview')).toBe('true');
+});
+
+it('keeps keyboard focus inside the map when drilling in and returns it to the folder it came from', async () => {
+  const user = userEvent.setup();
+  const { container } = await root();
+  const map = container.querySelector('.td-estate-map')!;
+
+  plot(container, VILLAGE).focus();
+  await user.keyboard('{Enter}');
+  await at(container, VILLAGE);
+  await waitFor(() => expect(titles(container).length).toBe(4), wait);
+  await waitFor(() => expect(document.activeElement).toBe(plots(container)[0]), wait);
+
+  await user.keyboard('{Escape}');
+  await at(container, 'Project root');
+  await waitFor(() => expect(titles(container)).toContain(VILLAGE), wait);
+  await waitFor(() => expect(document.activeElement).toBe(plot(container, VILLAGE)), wait);
+  expect(map.contains(document.activeElement)).toBe(true);
+});
+
+it('does not pull focus out of the Up button while it is stepping out level by level', async () => {
+  const user = userEvent.setup();
+  const { container } = await root();
+  await user.click(plot(container, SQUAD));
+  await at(container, SQUAD);
+  const squad = listing(SQUAD);
+  const page = Math.floor(squad.indexOf(VILLAGE) / 4) * 4;
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Repository street' }), String(page));
+  await user.click(plot(container, VILLAGE));
+  await at(container, VILLAGE);
+  const up = screen.getByRole('button', { name: '↑ Up' });
+  up.focus();
+  await user.keyboard('{Enter}');
+  await at(container, SQUAD);
+  await waitFor(() => expect(titles(container).length).toBeGreaterThan(0), wait);
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: '↑ Up' }));
+});
+
+it('moves with the keyboard: + selects then enters, − and Backspace step back out', async () => {
+  const user = userEvent.setup();
+  const { container } = await root();
+  plot(container, SQUAD).focus();
+  await user.keyboard('+');
+  expect(plot(container, SQUAD).getAttribute('aria-pressed')).toBe('true');
+  await user.keyboard('+');
+  await at(container, SQUAD);
+  await waitFor(() => expect(map(container).contains(document.activeElement)).toBe(true), wait);
+  await user.keyboard('{Backspace}');
+  await at(container, 'Project root');
+});
+const map = (container: HTMLElement) => container.querySelector('.td-estate-map')!;
+
+it('never lets an older directory response replace the one the user moved to', async () => {
+  const pending: { query: MapQuery; signal: AbortSignal; resolve: () => void }[] = [];
+  const read = vi.fn(
+    (query: MapQuery, signal: AbortSignal) =>
+      query.directory === ''
+        ? Promise.resolve(survey(FILES, query))
+        : new Promise<RepositorySurvey>((resolve) =>
+            pending.push({ query, signal, resolve: () => resolve(survey(FILES, query)) }),
+          ),
+  );
+  const user = userEvent.setup();
+  const { container } = await root(read);
+
+  await user.click(plot(container, AGENTS.slice(0, -1)));
+  await waitFor(() => expect(pending.length).toBe(1), wait);
+  await user.click(screen.getByRole('button', { name: '↑ Up' }));
+  await at(container, 'Project root');
+  await waitFor(() => expect(titles(container)).toContain(VILLAGE), wait);
+  expect(pending[0]!.signal.aborted).toBe(true);
+
+  await user.click(plot(container, SQUAD));
+  await waitFor(() => expect(pending.length).toBe(2), wait);
+  await act(async () => pending[1]!.resolve());
+  await waitFor(() => expect(titles(container).length).toBeGreaterThan(0), wait);
+  await act(async () => pending[0]!.resolve());
+  expect(where(container)).toBe(SQUAD);
+  expect(titles(container).every((title) => title.startsWith(SQUAD + '/'))).toBe(true);
+});
+
+it('shows a failed read, then goes back to the level it came from', async () => {
+  const user = userEvent.setup();
+  let fail = false;
+  const read = vi.fn(async (query: MapQuery) => {
+    if (fail && query.directory) throw new Error('git failed');
+    return survey(FILES, query);
+  });
+  const { container } = await root(read);
+  fail = true;
+  await user.click(plot(container, SQUAD));
+  await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Git map unavailable'), wait);
+  fail = false;
+  await user.click(screen.getByRole('button', { name: '↑ Up' }));
+  await at(container, 'Project root');
+  await waitFor(() => expect(titles(container)).toContain(VILLAGE), wait);
+});
+
+it('clears the search box when a result folder is entered and restores it on the way back', async () => {
+  const user = userEvent.setup();
+  const { container } = await root();
+  await user.type(screen.getByRole('searchbox'), 'squad{Enter}');
+  await at(container, 'Results for “squad”');
+  await waitFor(() => expect(titles(container)[0]).toBe(SQUAD), wait);
+
+  await user.click(plot(container, SQUAD));
+  await at(container, SQUAD);
+  expect(draft()).toBe('');
+
+  await user.click(screen.getByRole('button', { name: '↑ Up' }));
+  await at(container, 'Results for “squad”');
+  expect(draft()).toBe('squad');
+});
+
+it('keeps a selection through a refresh but forgets it once the file has left the street', async () => {
+  const user = userEvent.setup();
+  let files = FILES;
+  const read = reader(() => files);
+  const { container } = await root(read);
+  const refresh = async () => {
+    const calls = read.mock.calls.length;
+    await user.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(read.mock.calls.length).toBe(calls + 1), wait);
+    await waitFor(() => expect(screen.getByRole('status').textContent).not.toMatch(/Refreshing/), wait);
+  };
+  await user.click(plot(container, VILLAGE));
+  await at(container, VILLAGE);
+  const first = VILLAGE + '/Doorstep.tsx';
+  await waitFor(() => expect(titles(container)[0]).toBe(first), wait);
+  await user.click(plot(container, first));
+  expect(plot(container, first).getAttribute('aria-pressed')).toBe('true');
+
+  await refresh();
+  expect(plot(container, first).getAttribute('aria-pressed')).toBe('true');
+
+  files = FILES.filter((file) => file !== first);
+  await refresh();
+  await waitFor(() => expect(titles(container)).not.toContain(first), wait);
+  files = FILES;
+  await refresh();
+  await waitFor(() => expect(titles(container)).toContain(first), wait);
+  expect(plot(container, first).getAttribute('aria-pressed')).toBe('false');
+});
+
+it('offers every ancestor as a breadcrumb and lands on the way you came', async () => {
+  const user = userEvent.setup();
+  const { container } = await root();
+  await user.click(plot(container, VILLAGE));
+  await at(container, VILLAGE);
+  const path = screen.getByRole('navigation', { name: 'Path' });
+  expect([...path.querySelectorAll('button')].map((b) => b.getAttribute('aria-label'))).toEqual(
+    ['dashboard', 'dashboard/src', 'dashboard/src/workspaces', AGENTS.slice(0, -1), SQUAD].map((p) => 'Open ' + p),
+  );
+  await user.click(screen.getByRole('button', { name: 'Open dashboard/src' }));
+  await at(container, 'dashboard/src');
+  await waitFor(() => expect(titles(container)).toEqual(['dashboard/src/workspaces']), wait);
+  await waitFor(() => expect(document.activeElement).toBe(plot(container, 'dashboard/src/workspaces')), wait);
+});
+
+it('still navigates when WebGL is unavailable', async () => {
+  const user = userEvent.setup();
+  const { container } = await root();
+  await waitFor(() => expect(map(container).getAttribute('data-flat')).toBe('true'), wait);
+  await user.click(plot(container, SQUAD));
+  await at(container, SQUAD);
+  await user.click(plot(container, SQUAD + '/SquadView.css'));
+  expect(plot(container, SQUAD + '/SquadView.css').getAttribute('aria-pressed')).toBe('true');
+  expect(plots(container).every((button) => !button.hasAttribute('inert') && button.getAttribute('aria-hidden') !== 'true')).toBe(true);
+  await user.keyboard('{Escape}');
+  await user.click(screen.getByRole('button', { name: '↑ Up' }));
+  await at(container, 'Project root');
+});
+
+it('paints the survey, focuses the selection and drops it when the directory changes', async () => {
+  const api = { paint: vi.fn(), focus: vi.fn(), close: vi.fn() };
+  gl.estate.mockReturnValue(api);
+  const user = userEvent.setup();
+  const { container, unmount } = await root();
+  await waitFor(() => expect(api.paint).toHaveBeenCalled(), wait);
+  expect(map(container).getAttribute('data-flat')).toBe('false');
+  await user.click(plot(container, VILLAGE));
+  await at(container, VILLAGE);
+  await waitFor(() => expect(titles(container).length).toBe(4), wait);
+  await user.click(plot(container, VILLAGE + '/Doorstep.tsx'));
+  expect(api.focus).toHaveBeenLastCalledWith(VILLAGE + '/Doorstep.tsx');
+  expect(plots(container).filter((button) => button.hasAttribute('inert')).length).toBe(3);
+  await user.click(screen.getByRole('button', { name: '↑ Up' }));
+  await at(container, 'Project root');
+  expect(api.focus).toHaveBeenLastCalledWith(null);
+  unmount();
+  expect(api.close).toHaveBeenCalledOnce();
+});
+
+it('falls back to the flat view, with every plot reachable, when the WebGL context is lost', async () => {
+  const api = { paint: vi.fn(), focus: vi.fn(), close: vi.fn() };
+  gl.estate.mockReturnValue(api);
+  const user = userEvent.setup();
+  const { container } = await root();
+  await waitFor(() => expect(api.paint).toHaveBeenCalled(), wait);
+  fireEvent(container.querySelector('canvas')!, new Event('webglcontextlost'));
+  await waitFor(() => expect(map(container).getAttribute('data-flat')).toBe('true'));
+  expect(api.close).toHaveBeenCalled();
+  await user.click(plot(container, SQUAD));
+  await at(container, SQUAD);
+});

@@ -1,0 +1,65 @@
+import * as T from 'three';
+import { ball, batch, box, group, v } from './models.ts';
+import type { Resident } from './residents.ts';
+
+// A parent and a newly observed, running child give us two real endpoints.
+// Snapshots on mount or after a gap cannot prove a new dispatch.
+export function parcels(scene: T.Scene) {
+  const flights: { body: T.Group; path: T.QuadraticBezierCurve3; start: number }[] = [];
+  let previous: Set<string> | undefined;
+  function update(
+    rows: readonly Resident[],
+    positions: ReadonlyMap<string, T.Vector3>,
+    time: number,
+    frozen: boolean,
+  ) {
+    const ids = new Set(rows.map((row) => row.actor.id));
+    if (previous && !frozen)
+      for (const { actor } of rows) {
+        if (flights.length >= 8) break;
+        if (
+          previous.has(actor.id) ||
+          !actor.parentId ||
+          !previous.has(actor.parentId) ||
+          actor.link !== 'linked' ||
+          !['pending', 'running', 'starting'].includes(actor.status ?? '')
+        )
+          continue;
+        const source = positions.get(actor.parentId),
+          end = positions.get(actor.id);
+        if (!source || !end) continue;
+        const mid = source.clone().lerp(end, 0.5);
+        mid.y = 6 + Math.min(6, source.distanceTo(end) * 0.18);
+        const path = new T.QuadraticBezierCurve3(
+          source.clone().add(v(0, 1, 0)),
+          mid,
+          end.clone().add(v(0, 1, 0)),
+        );
+        const body = group(scene);
+        box(body, '#f49545', 0, 0, 0, 0.75, 0.54, 0.58);
+        box(body, '#ae4336', 0, 0, 0, 0.13, 0.58, 0.62);
+        box(body, '#ae4336', 0, 0, 0, 0.78, 0.57, 0.118);
+        for (const sign of [-1, 1])
+          ball(body, '!#fff5c6', sign * 0.5, 0.2, 0, 0.36, 0.115, 0.22).rotation.z = sign * 0.64;
+        batch(body);
+        flights.push({ body, path, start: time });
+      }
+    previous = frozen ? undefined : ids;
+    return flights.length > 0;
+  }
+  function tick(time: number) {
+    for (let i = flights.length - 1; i >= 0; i--) {
+      const { body, path, start } = flights[i]!;
+      const u = T.MathUtils.smootherstep(time - start, 0, 2.4);
+      if (u === 1) {
+        for (const mesh of body.children) if (mesh instanceof T.InstancedMesh) mesh.dispose();
+        body.removeFromParent();
+        flights.splice(i, 1);
+      } else {
+        path.getPoint(u, body.position);
+        body.rotation.z = 0.24 * Math.sin(u * 23);
+      }
+    }
+  }
+  return { update, tick };
+}
