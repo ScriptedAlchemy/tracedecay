@@ -167,9 +167,8 @@ jobs:
         with:
           node-version: 26
       - uses: ./.github/actions/setup-pnpm
-      # test:installed spawns target/debug/tracedecay; staging it also sets up
-      # Bazel for the suite below.
-      - name: Build the production daemon
+      - name: Build and stage the production daemon
+        id: daemon
         uses: ./.github/actions/build-cli
         with:
           release-download-token: ${{ github.token }}
@@ -196,6 +195,7 @@ jobs:
       - run: pnpm run test:installed
         working-directory: sdks/typescript
         env:
+          TRACEDECAY_TEST_BIN: ${{ steps.daemon.outputs.path }}
           TRACEDECAY_SDK_ADDON: ${{ steps.addon.outputs.path }}
 
       - name: Report final build disk usage
