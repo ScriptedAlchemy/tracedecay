@@ -14,7 +14,7 @@ async fn schema_required_arguments_match_representative_handler_parsers() {
     wait_for_current_graph(&server).await;
 
     // Typed request decode.
-    assert_schema_requires(&tools, "tracedecay_search", &["query"]);
+    assert_schema_requires(tools, "tracedecay_search", &["query"]);
     expect_real_server_missing_argument_error(
         &server,
         "tracedecay_search",
@@ -27,7 +27,7 @@ async fn schema_required_arguments_match_representative_handler_parsers() {
     // Routed graph tools need the production query authority mounted before
     // dispatch reaches their operation parser.
     // Canonical application request parser style.
-    assert_schema_requires(&tools, "tracedecay_callers", &["node_id"]);
+    assert_schema_requires(tools, "tracedecay_callers", &["node_id"]);
     expect_real_server_missing_argument_error(
         &server,
         "tracedecay_callers",
@@ -39,7 +39,7 @@ async fn schema_required_arguments_match_representative_handler_parsers() {
 
     // Multi-field edit parser style.
     assert_schema_requires(
-        &tools,
+        tools,
         "tracedecay_insert_at",
         &["path", "anchor", "content"],
     );
@@ -140,7 +140,7 @@ async fn schema_required_arguments_match_representative_handler_parsers() {
             "missing field `task`",
         ),
     ] {
-        assert_schema_requires(&tools, tool_name, required_args);
+        assert_schema_requires(tools, tool_name, required_args);
         expect_real_server_missing_argument_error(
             &server,
             tool_name,
@@ -152,11 +152,11 @@ async fn schema_required_arguments_match_representative_handler_parsers() {
     }
     // Nested-object parser style.
     assert_schema_requires(
-        &tools,
+        tools,
         "tracedecay_lcm_expand",
         &["provider", "session_id", "target"],
     );
-    let expand = tool_schema(&tools, "tracedecay_lcm_expand");
+    let expand = tool_schema(tools, "tracedecay_lcm_expand");
     let target_branches = expand["properties"]["target"]["oneOf"]
         .as_array()
         .expect("closed target branches");
