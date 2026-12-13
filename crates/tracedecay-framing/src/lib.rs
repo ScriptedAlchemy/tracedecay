@@ -156,7 +156,10 @@ pub fn read_bounded_to_end(
     let mut retained = Vec::new();
     let mut scratch = [0_u8; 8192];
     loop {
-        let read = reader.read(&mut scratch)?;
+        let read = match reader.read(&mut scratch) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            read => read?,
+        };
         if read == 0 {
             return Ok(WireReadOutcome::Ready(retained));
         }
@@ -280,11 +283,6 @@ impl<R> BoundedLineReader<R> {
     /// strand any retained partial frame, so this is for non-read access only.
     pub const fn get_mut(&mut self) -> &mut R {
         &mut self.inner
-    }
-
-    /// Recover the underlying source, discarding any retained partial frame.
-    pub fn into_inner(self) -> R {
-        self.inner
     }
 
     /// True while bytes of an unterminated frame are held across calls. This is
@@ -633,6 +631,38 @@ mod tests {
             buf.fill(b'z');
             Ok(buf.len())
         }
+    }
+
+    /// Yields `Interrupted` once, then the payload, as a signal striking a
+    /// blocking pipe read does.
+    struct InterruptedThen {
+        payload: &'static [u8],
+        interrupted: bool,
+    }
+
+    impl Read for InterruptedThen {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if !self.interrupted {
+                self.interrupted = true;
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "signal"));
+            }
+            let n = buf.len().min(self.payload.len());
+            buf[..n].copy_from_slice(&self.payload[..n]);
+            self.payload = &self.payload[n..];
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn sync_read_retries_a_read_interrupted_by_a_signal() {
+        let mut reader = InterruptedThen {
+            payload: b"{\"stop\":true}",
+            interrupted: false,
+        };
+        assert_eq!(
+            read_bounded_to_string(&mut reader, 64).unwrap(),
+            WireReadOutcome::Ready("{\"stop\":true}".to_owned())
+        );
     }
 
     #[test]

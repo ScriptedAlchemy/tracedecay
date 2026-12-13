@@ -3,8 +3,6 @@ use std::path::{Path, PathBuf};
 use tracedecay_runtime_core::config::ProfileRoot;
 
 use serde_json::Value;
-use tokio_util::bytes::BytesMut;
-use tokio_util::codec::Decoder;
 use tracedecay_contracts::{CancellationSignal, Deadline, InvocationError};
 use tracedecay_daemon_protocol::{
     DaemonLspSessionClient, FramePoll, FrameSend, LspFrame, ProcessLocalRequestSequence,
@@ -12,7 +10,8 @@ use tracedecay_daemon_protocol::{
 use tracedecay_framing::pump::{ReadPump, WritePump};
 use tracedecay_lsp::analyzer::{adapters as lsp_adapters, broker as lsp_broker};
 use tracedecay_lsp::{
-    AsyncContentLengthError, ContentLengthCodec, DEFAULT_LSP_REQUEST_DEADLINE_MS,
+    AsyncContentLengthError, ContentLengthCodec, ContentLengthFrameReader,
+    DEFAULT_LSP_REQUEST_DEADLINE_MS,
 };
 
 use crate::cli::LspAction;
@@ -104,36 +103,11 @@ async fn run_stdio_bridge(
 type ClientFrames = ReadPump<Result<LspFrame, AsyncContentLengthError>>;
 
 /// Strict `Content-Length` frames read from `source` on a dedicated thread.
-/// Like `FramedRead`, the frames end at EOF or after the first failure.
+/// The frames end at EOF or after the first failure.
 fn client_frames(mut source: impl Read + Send + 'static) -> std::io::Result<ClientFrames> {
-    let mut codec = ContentLengthCodec::new();
-    let mut buffered = BytesMut::new();
-    let mut chunk = vec![0; 8 * 1024];
-    let mut ended = false;
-    ReadPump::spawn("tracedecay-lsp-stdin", move || {
-        while !ended {
-            let decoded = match codec.decode(&mut buffered) {
-                Ok(None) => match source.read(&mut chunk) {
-                    Ok(0) => {
-                        ended = true;
-                        codec.decode_eof(&mut buffered)
-                    }
-                    Ok(read) => {
-                        buffered.extend_from_slice(&chunk[..read]);
-                        continue;
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(error) => Err(error.into()),
-                },
-                decoded => decoded,
-            };
-            ended |= decoded.is_err();
-            if let Some(frame) = decoded.transpose() {
-                return Some(frame);
-            }
-        }
-        None
-    })
+    let mut reader =
+        ContentLengthFrameReader::new(move |chunk: &mut [u8]| source.read(chunk), |_| {});
+    ReadPump::spawn("tracedecay-lsp-stdin", move || reader.next_frame())
 }
 
 /// Forwards frames until either side closes. At most one client frame is held

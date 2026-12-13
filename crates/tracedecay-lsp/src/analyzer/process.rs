@@ -15,14 +15,12 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use tokio_util::bytes::BytesMut;
-use tokio_util::codec::Decoder;
-use tracedecay_daemon_protocol::{FramePoll, LspFrame};
+use tracedecay_daemon_protocol::FramePoll;
 use tracedecay_runtime_core::child_pipe::{ChildPipeStop, child_pipe_stop};
 use tracedecay_runtime_core::native_runtime;
 
 use super::error::{AnalyzerResult as Result, AnalyzerRuntimeError as TraceDecayError};
-use crate::{AsyncContentLengthError, ContentLengthCodec};
+use crate::{AsyncContentLengthError, ContentLengthCodec, ContentLengthFrameReader};
 
 const STDERR_CAPTURE_BYTES: usize = 8192;
 
@@ -98,11 +96,15 @@ impl AnalyzerProcess {
         let partial = Arc::clone(&partial_frame);
         let mut stdout_watch = stdout_watch;
         spawn_thread("tracedecay-lsp-analyzer-stdout", name, move || {
-            read_frames(
-                &mut |buf: &mut [u8]| stdout_watch.read(&mut stdout, buf),
-                &frame_sender,
-                &partial,
+            let mut reader = ContentLengthFrameReader::new(
+                |buf: &mut [u8]| stdout_watch.read(&mut stdout, buf),
+                |is_partial| partial.store(is_partial, Ordering::Release),
             );
+            while let Some(frame) = reader.next_frame()
+                && frame_sender.send_blocking(frame).is_err()
+            {
+                return;
+            }
         })?;
         let capture = Arc::new(Mutex::new(Vec::new()));
         let (stderr_closed_sender, stderr_closed) = async_channel::bounded::<()>(1);
@@ -303,52 +305,6 @@ fn reap_child(child: &mut Child) -> io::Result<ExitStatus> {
     }
 }
 
-/// Decodes strict frames from `stdout` until EOF, the first failure, or the
-/// client hanging up. The channel holds one frame, so an unread stdout
-/// backpressures the analyzer as an unpolled reader did.
-fn read_frames(
-    mut read: impl FnMut(&mut [u8]) -> io::Result<usize>,
-    frames: &async_channel::Sender<FrameResult>,
-    partial: &AtomicBool,
-) {
-    let mut codec = ContentLengthCodec::new();
-    let mut buffered = BytesMut::new();
-    let mut chunk = vec![0; 8 * 1024];
-    loop {
-        let decoded = match codec.decode(&mut buffered) {
-            Ok(None) => {
-                partial.store(!buffered.is_empty(), Ordering::Release);
-                match read(&mut chunk) {
-                    Ok(0) => match codec.decode_eof(&mut buffered) {
-                        Ok(None) => return,
-                        decoded => decoded,
-                    },
-                    Ok(read) => {
-                        buffered.extend_from_slice(&chunk[..read]);
-                        continue;
-                    }
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(error) => Err(error.into()),
-                }
-            }
-            decoded => decoded,
-        };
-        // Publish the buffer the reader will see before it observes this
-        // outcome. Otherwise a finished envelope still looks partial, and the
-        // next deadline reports `DeadlineElapsed` for an idle pipe.
-        partial.store(!buffered.is_empty(), Ordering::Release);
-        let failed = decoded.is_err();
-        if let Some(frame) = decoded.transpose()
-            && frames.send_blocking(frame).is_err()
-        {
-            return;
-        }
-        if failed {
-            return;
-        }
-    }
-}
-
 /// Keeps the first `STDERR_CAPTURE_BYTES` and drains the rest, so a chatty
 /// analyzer never blocks on a full stderr pipe.
 fn drain_stderr(mut read: impl FnMut(&mut [u8]) -> io::Result<usize>, capture: &Mutex<Vec<u8>>) {
@@ -408,11 +364,13 @@ mod tests {
         let partial = Arc::clone(&partial_frame);
         std::thread::spawn(move || {
             let mut feed = feed;
-            read_frames(
-                &mut |buf: &mut [u8]| feed.read(buf),
-                &frame_sender,
-                &partial,
+            let mut reader = ContentLengthFrameReader::new(
+                |buf: &mut [u8]| feed.read(buf),
+                |is_partial| partial.store(is_partial, Ordering::Release),
             );
+            while let Some(frame) = reader.next_frame()
+                && frame_sender.send_blocking(frame).is_ok()
+            {}
         });
         let (_, exited) = async_channel::bounded(1);
         let (writes, _) = async_channel::bounded(1);

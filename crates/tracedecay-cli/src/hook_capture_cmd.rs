@@ -1,5 +1,5 @@
 use std::ffi::OsString;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tracedecay_daemon_service::logging::{StderrTracingDefault, install_stderr_tracing};
@@ -10,6 +10,7 @@ use tracedecay_runtime_core::lifecycle_lease::{
 
 use tracedecay_domain::NativeHostIdentityV1;
 use tracedecay_domain::UtcMicros;
+use tracedecay_framing::{MAX_WIRE_MESSAGE_BYTES, WireReadOutcome, read_bounded_to_end};
 use tracedecay_hooks::delivery_spool::{
     HookDeliveryReceiptOutcomeV1, HookDeliveryReceiptRefusalV1,
 };
@@ -530,16 +531,12 @@ impl std::fmt::Display for StdinRefusal {
 }
 
 fn read_bounded_stdin() -> Result<Vec<u8>, StdinRefusal> {
-    let bound = tracedecay_framing::MAX_WIRE_MESSAGE_BYTES;
-    let mut payload = Vec::new();
-    std::io::stdin()
-        .lock()
-        .take((bound + 1) as u64)
-        .read_to_end(&mut payload)
-        .map_err(|_| StdinRefusal::Unreadable)?;
-    (payload.len() <= bound)
-        .then_some(payload)
-        .ok_or(StdinRefusal::Oversized)
+    match read_bounded_to_end(&mut std::io::stdin().lock(), MAX_WIRE_MESSAGE_BYTES)
+        .map_err(|_| StdinRefusal::Unreadable)?
+    {
+        WireReadOutcome::Ready(payload) => Ok(payload),
+        WireReadOutcome::Oversized => Err(StdinRefusal::Oversized),
+    }
 }
 
 fn current_time() -> Option<UtcMicros> {
