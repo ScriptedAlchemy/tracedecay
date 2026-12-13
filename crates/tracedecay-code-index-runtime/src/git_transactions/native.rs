@@ -2026,7 +2026,7 @@ mod tests {
 
         fs::create_dir_all(directory.path().join(".git/rebase-merge"))
             .expect("rebase operation marker");
-        let lock = runner.acquire_index_lock().expect("stale-state lock");
+        let mut lock = runner.acquire_index_lock().expect("stale-state lock");
         let before = runner.index_bytes().expect("index before rejected apply");
         let result = runner.stage_hunks(&mut lock, &preview, &patches);
         drop(lock);
