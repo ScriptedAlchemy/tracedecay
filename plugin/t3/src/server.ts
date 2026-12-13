@@ -17,14 +17,14 @@ import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
 import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
-import type { FileObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
+import type { FileObservation, ToolObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 
 import { decisionContext } from './context.ts';
 import { readThread } from './evidence.ts';
 import { Decision, decisions } from './impact.ts';
 import { issueWork } from './threadWork.ts';
 import { impact, inspectBoat, knowledge } from './impactHost.ts';
-import { fileOrder } from './projection.ts';
+import { fileOrder, toolOrder } from './projection.ts';
 import { collection, worker } from './release.ts';
 import { Checkpoint, ThreadSummary, identity, openIssues, readSquad, projectSurvey, threadSurvey, Survey } from './schema.ts';
 
@@ -60,12 +60,16 @@ function bounded(thread: ThreadSummary) {
   const value = { ...thread, actors, operations, requests, gaps };
   if (byteLength(value) > threadDisplayBudget) {
     gaps.push('Some records exceeded the thread display budget.');
-    const history = actors.flatMap(({ id, files }) => (files ?? []).map(file => ({ id, file })));
+    const history = actors.flatMap(({ id, files, tools }) => [
+      ...(files ?? []).map(event => ({ id, event })), ...(tools ?? []).map(event => ({ id, event })),
+    ]);
+    const fileCount = history.filter(({ event }) => 'path' in event).length;
+    const toolCount = history.length - fileCount;
     const fileGap = 'Some file history exceeded the thread display budget.';
-    if (history.length) {
-      gaps.push(fileGap);
-      actors.splice(0, actors.length, ...actors.map(({ files: _files, ...actor }) => actor));
-    }
+    const toolGap = 'Some tool history exceeded the thread display budget.';
+    if (fileCount) gaps.push(fileGap);
+    if (toolCount) gaps.push(toolGap);
+    if (history.length) actors.splice(0, actors.length, ...actors.map(({ files: _files, tools: _tools, ...actor }) => actor));
     const root = actors[0];
     const work = [...(root?.work ?? [])];
     if (root?.work) actors[0] = { ...root, work };
@@ -88,21 +92,39 @@ function bounded(thread: ThreadSummary) {
     if (history.length) {
       const byActor = new Map(actors.map((actor, index) => [actor.id, index]));
       const filesByActor = new Map<number, FileObservation[]>();
+      const toolsByActor = new Map<number, ToolObservation[]>();
       let remaining = threadDisplayBudget - byteLength(value);
-      let retained = 0;
-      for (const { id, file } of history.sort((a, b) => fileOrder(b.file, a.file))) {
+      let filesRetained = 0;
+      let toolsRetained = 0;
+      history.sort(({ event: a }, { event: b }) => 'path' in a && 'path' in b ? fileOrder(b, a) : toolOrder(b, a));
+      const latestFile = history.find(({ id, event }) => byActor.has(id) && 'path' in event);
+      const latestTool = history.find(({ id, event }) => byActor.has(id) && !('path' in event));
+      const first = [latestFile, latestTool].filter(entry => entry !== undefined);
+      for (const { id, event } of [...first, ...history.filter(entry => entry !== latestFile && entry !== latestTool)]) {
         const index = byActor.get(id);
         if (index === undefined) continue;
-        const files = filesByActor.get(index);
-        const bytes = files ? 1 + byteLength(file) : byteLength({ files: [file] }) - 1;
-        if (bytes > remaining) continue;
-        remaining -= bytes;
-        retained++;
-        if (files) files.push(file);
-        else filesByActor.set(index, [file]);
+        if ('path' in event) {
+          const files = filesByActor.get(index);
+          const bytes = files ? 1 + byteLength(event) : byteLength({ files: [event] }) - 1;
+          if (bytes > remaining) continue;
+          remaining -= bytes;
+          filesRetained++;
+          if (files) files.push(event);
+          else filesByActor.set(index, [event]);
+        } else {
+          const tools = toolsByActor.get(index);
+          const bytes = tools ? 1 + byteLength(event) : byteLength({ tools: [event] }) - 1;
+          if (bytes > remaining) continue;
+          remaining -= bytes;
+          toolsRetained++;
+          if (tools) tools.push(event);
+          else toolsByActor.set(index, [event]);
+        }
       }
       for (const [index, files] of filesByActor) actors[index] = { ...actors[index]!, files: files.reverse() };
-      if (retained === history.length) gaps.splice(gaps.indexOf(fileGap), 1);
+      for (const [index, tools] of toolsByActor) actors[index] = { ...actors[index]!, tools: tools.reverse() };
+      if (fileCount && filesRetained === fileCount) gaps.splice(gaps.indexOf(fileGap), 1);
+      if (toolCount && toolsRetained === toolCount) gaps.splice(gaps.indexOf(toolGap), 1);
     }
   }
   return encodeThread(value);
@@ -167,7 +189,7 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
         let change: Change = { type: 'delete', key };
         if (membership === 'present') {
           const source = yield* evidence.thread(id).pipe(
-            Effect.flatMap((thread) => readThread(thread, id)),
+            Effect.flatMap((thread) => readThread(thread, id, context.project)),
             Effect.result,
           );
           if (Result.isSuccess(source)) {

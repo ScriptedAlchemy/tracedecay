@@ -1,9 +1,10 @@
-import type { Actor, AttentionRequest, FileObservation, Operation, Squad } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
+import type { Actor, AttentionRequest, FileObservation, Operation, Squad, ToolObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import type { ThreadSummary } from './schema.ts';
 
 export const threadKey = (id: string) => JSON.stringify(['thread', id]);
-export const fileOrder = (a: FileObservation, b: FileObservation) =>
-  a.at.localeCompare(b.at) || a.id.localeCompare(b.id) || a.path.localeCompare(b.path);
+export const toolOrder = (a: Pick<ToolObservation, 'at' | 'id'>, b: Pick<ToolObservation, 'at' | 'id'>) =>
+  a.at.localeCompare(b.at) || a.id.localeCompare(b.id);
+export const fileOrder = (a: FileObservation, b: FileObservation) => toolOrder(a, b) || a.path.localeCompare(b.path);
 
 interface Observation {
   actor: Actor;
@@ -26,6 +27,7 @@ export function squadForProject(scope: string, threads: readonly ThreadSummary[]
   const statuses = new Map<string, Observation>();
   const threadOwners = new Map<string, Observation>();
   const filesByActor = new Map<string, Map<string, { file: FileObservation; source: Observation }>>();
+  const toolsByActor = new Map<string, Map<string, { tool: ToolObservation; source: Observation }>>();
   const operations = new Map<string, Operation>();
   const requests: AttentionRequest[] = [];
   const reasons = new Set<string>();
@@ -52,6 +54,14 @@ export function squadForProject(scope: string, threads: readonly ThreadSummary[]
             files.set(key, { file, source: row });
         }
       }
+      if (actor.tools?.length) {
+        const tools = toolsByActor.get(actor.id) ?? new Map();
+        toolsByActor.set(actor.id, tools);
+        for (const tool of actor.tools) {
+          const previous = tools.get(tool.id);
+          if (!previous || newer(row, previous.source)) tools.set(tool.id, { tool, source: row });
+        }
+      }
     }
     for (const operation of thread.operations) operations.set(operation.id, operation);
     requests.push(...thread.requests);
@@ -59,14 +69,17 @@ export function squadForProject(scope: string, threads: readonly ThreadSummary[]
   const actors: Actor[] = [];
   for (const [id, { actor }] of profiles) {
     const current = statuses.get(id)?.actor ?? actor;
-    const { checkout: _checkout, work: _work, files: _files, ...profile } = actor;
+    const { checkout: _checkout, work: _work, files: _files, tools: _tools, ...profile } = actor;
     const { checkout, work, settled, quiet } = threadOwners.get(id)?.actor ?? {};
     const observations = filesByActor.get(id);
     const files = observations && Array.from(observations.values(), ({ file }) => file).sort(fileOrder);
+    const outcomes = toolsByActor.get(id);
+    const tools = outcomes && Array.from(outcomes.values(), ({ tool }) => tool).sort(toolOrder);
     const missing = actor.parentId !== null && !profiles.has(actor.parentId);
     if (missing) reasons.add('A parent is outside the loaded project.');
     actors.push({
       ...profile, ...(quiet && !current.status && { quiet }), ...(settled && { settled }), ...(checkout && { checkout }), ...(work && { work }), ...(files && { files }),
+      ...(tools && { tools }),
       link: missing ? 'missing_parent' : actor.link,
       status: current.status, startedAt: current.startedAt, endedAt: current.endedAt,
     });

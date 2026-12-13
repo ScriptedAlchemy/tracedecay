@@ -25,6 +25,12 @@ const actor = Schema.Struct({
     revision: Schema.optionalKey(Schema.String), action: Schema.optionalKey(Schema.String),
     additions: Schema.optionalKey(Schema.Int), deletions: Schema.optionalKey(Schema.Int),
   }))),
+  tools: Schema.optionalKey(Schema.Array(Schema.Struct({
+    id: Schema.String, at: Schema.String,
+    kind: Schema.Literals(['command', 'test', 'file_search', 'web_search', 'message']),
+    status: Schema.Literals(['completed', 'failed', 'cancelled', 'interrupted']),
+    checkoutId: nullable, exitCode: Schema.optionalKey(Schema.Int),
+  }))),
   checkout: Schema.optionalKey(checkout), work: Schema.optionalKey(Schema.Array(linkedWork)),
   id: Schema.String, name: Schema.String, provider: Schema.String, parentId: nullable,
   link: Schema.Literals(['root', 'linked', 'missing_parent', 'cycle']),

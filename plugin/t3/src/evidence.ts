@@ -6,16 +6,17 @@ import {
 } from '@t3tools/contracts';
 import {
   FeatureEvidenceError, type FeatureEvidence, type FeatureEvidenceKind,
-  type FeatureEvidenceRecord, type FeatureEvidencePage,
+  type FeatureEvidenceRecord, type FeatureEvidencePage, type FeatureEvidenceWorkspace,
 } from '@t3tools/plugin-api/feature-evidence';
 import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import * as Result from 'effect/Result';
-import type { Actor, FileObservation, Operation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
+import type { Actor, FileObservation, Operation, ToolObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { decodeFileItem, fileObservations, turnItemType, type FileItem } from './fileEvidence.ts';
 import type { ThreadSummary } from './schema.ts';
-import { fileOrder, threadKey } from './projection.ts';
+import { fileOrder, threadKey, toolOrder } from './projection.ts';
+import { decodeToolItem, isToolItemType, toolObservation, type ToolItem } from './toolEvidence.ts';
 import { threadCheckout, threadLinkedWork } from './threadWork.ts';
 
 const itemInfo = Schema.Union([Schema.Struct({
@@ -33,14 +34,16 @@ const itemInfo = Schema.Union([Schema.Struct({
 const stamp = (date: DateTime.Utc | null) => date === null ? null : DateTime.formatIso(date);
 const maxRecordCharacters = 131072;
 const itemHeaderCharacters = 2048;
-const fileHistoryCharacters = 524288;
+const historyCharacters = 524288;
 
 export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   source: FeatureEvidence['Service'], threadId: ThreadId,
+  project?: Pick<FeatureEvidenceWorkspace['scope'], 'environmentId' | 'projectId'>,
 ) {
   const workspace = yield* source.readWorkspace;
   const { scope, revision, watermark, threadTitle, threadDeleted, projectDeleted, threadArchived } = workspace;
-  if (threadDeleted || projectDeleted || threadArchived || scope.threadId !== threadId) {
+  if (threadDeleted || projectDeleted || threadArchived || scope.threadId !== threadId ||
+    (project && (scope.environmentId !== project.environmentId || scope.projectId !== project.projectId))) {
     return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
   }
   const gaps = new Set<string>();
@@ -54,15 +57,23 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   ) {
     let offset: number | null = 0;
     let json = '';
+    let characters: number | undefined;
     do {
+      const limit: number = offset === 0 && select ? itemHeaderCharacters : 8192;
       const chunk: FeatureEvidenceRecord = yield* source.readRecord({
-        kind, id, revision, offset, limit: offset === 0 && select ? itemHeaderCharacters : 8192,
+        kind, id, revision, offset, limit,
       });
+      if (chunk.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
+      characters ??= chunk.characters;
+      if (chunk.characters !== characters) return yield* new FeatureEvidenceError({ reason: 'stale' });
       if (offset === 0 && select && !select(chunk)) return null;
       if (chunk.characters > maxRecordCharacters) {
         gaps.add('An oversized source record was omitted.');
         return null;
       }
+      const next: number | null = offset + limit < characters ? offset + limit : null;
+      if (chunk.nextOffset !== next)
+        return yield* new FeatureEvidenceError({ reason: 'internal' });
       json += chunk.json;
       offset = chunk.nextOffset;
     } while (offset !== null);
@@ -81,6 +92,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
         kind, revision, limit: 100, ...(activeOnly ? { activeOnly: true } : {}),
         ...(cursor === null ? {} : { cursor }),
       });
+      if (page.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
       for (const item of page.items) {
         if (item.characters > maxRecordCharacters) {
           gaps.add('An oversized source record was omitted.');
@@ -98,63 +110,77 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     }
     return records;
   });
-  const readFiles = Effect.fn('TraceDecay.readFiles')(function* () {
-    const records: FileItem[] = [];
+  const readHistory = Effect.fn('TraceDecay.readHistory')(function* <Item extends FileItem | ToolItem>(
+    filter: 'file-changes' | 'finished-tools', label: 'file' | 'tool',
+    selects: (type: string | undefined) => boolean,
+    decode: (json: string) => Result.Result<Item, unknown>,
+  ) {
+    const records: Item[] = [];
     let cursor: string | null = null;
     let remaining = 200;
-    let characters = fileHistoryCharacters;
+    let characters = historyCharacters;
     do {
-      const result = yield* source.query({
-        kind: 'turn-item', turnItemFilter: 'file-changes', revision, limit: Math.min(100, remaining),
+      const result: Result.Result<FeatureEvidencePage, FeatureEvidenceError> = yield* source.query({
+        kind: 'turn-item', turnItemFilter: filter, revision, limit: Math.min(100, remaining),
         ...(cursor === null ? {} : { cursor }),
       }).pipe(Effect.result);
       if (Result.isFailure(result)) {
         if (result.failure.reason !== 'undeclared' && result.failure.reason !== 'invalid-input')
           return yield* result.failure;
-        gaps.add('The host did not provide a filtered file history.');
-        break;
+        gaps.add(`The host did not provide a filtered ${label} history.`);
+        return records;
       }
       const page: FeatureEvidencePage = result.success;
-      for (const entry of page.items) {
-        if (characters < itemHeaderCharacters) {
-          gaps.add('Some file history exceeded the source read limit.');
-          return records;
-        }
-        if (entry.characters > maxRecordCharacters) {
-          gaps.add('Some file records exceeded the source record limit.');
+      if (page.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
+      for (const row of page.items) {
+        if (row.characters > maxRecordCharacters) {
+          gaps.add(`Some ${label} records exceeded the source record limit.`);
           continue;
         }
-        const json = yield* jsonFor('turn-item', entry.id, (chunk) => {
-          characters -= Math.min(itemHeaderCharacters, chunk.characters);
-          const type = turnItemType(chunk.json);
-          if (type !== 'file_change' && type !== 'checkpoint') {
-            gaps.add('Some file history records were unavailable from the host filter.');
+        if (characters < itemHeaderCharacters) {
+          gaps.add(`Some ${label} history exceeded the source read limit.`);
+          return records;
+        }
+        const body = yield* jsonFor('turn-item', row.id, chunk => {
+          const header = Math.min(itemHeaderCharacters, chunk.characters);
+          characters -= header;
+          if (chunk.characters !== row.characters || !selects(turnItemType(chunk.json))) {
+            gaps.add(`Some ${label} history records were unavailable from the host filter.`);
             return false;
           }
-          const rest = Math.max(0, chunk.characters - itemHeaderCharacters);
+          const rest = chunk.characters - header;
           if (rest > characters) {
-            gaps.add('Some file history exceeded the source read limit.');
+            gaps.add(`Some ${label} history exceeded the source read limit.`);
             return false;
           }
           characters -= rest;
           return true;
-        });
-        if (json === null) continue;
-        const item = decodeFileItem(json);
-        if (Result.isFailure(item)) {
-          gaps.add('Some file history records could not be decoded.');
+        }).pipe(Effect.result);
+        if (Result.isFailure(body)) {
+          if (body.failure.reason !== 'not-found') return yield* body.failure;
+          gaps.add(`Some ${label} history records were unavailable.`);
           continue;
         }
-        if (item.success.id !== entry.id || item.success.threadId !== threadId || item.success.runId !== entry.runId) {
-          gaps.add('Some file history records did not match their source identity.');
+        if (body.success === null) continue;
+        const item = decode(body.success);
+        if (Result.isFailure(item)) {
+          gaps.add(`Some ${label} history records could not be decoded.`);
+          continue;
+        }
+        if (item.success.id !== row.id || item.success.threadId !== threadId || item.success.runId !== row.runId) {
+          gaps.add(`Some ${label} history records did not match their source identity.`);
           continue;
         }
         records.push(item.success);
       }
+      if (page.nextCursor !== null && (page.nextCursor === cursor || page.items.length === 0)) {
+        gaps.add(`Some ${label} history pages were unavailable.`);
+        return records;
+      }
       cursor = page.nextCursor;
       remaining -= page.items.length;
     } while (cursor !== null && remaining > 0 && characters > 0);
-    if (cursor !== null) gaps.add('A thread has additional file history beyond the display limit.');
+    if (cursor !== null) gaps.add(`A thread has additional ${label} history beyond the display limit.`);
     return records;
   });
 
@@ -172,7 +198,8 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   }
   const providers = yield* read('provider-thread', OrchestrationV2ProviderThreadJson, true);
   const items = pending.length === 0 ? [] : yield* read('turn-item', itemInfo, false);
-  const files = yield* readFiles();
+  const files = yield* readHistory('file-changes', 'file',
+    type => type === 'file_change' || type === 'checkpoint', decodeFileItem);
   const root = threadKey(threadId);
   const byNode = new Map(nodes.map((node) => [node.id, node]));
   const byChild = new Map(children.map((child) => [child.id, child]));
@@ -212,26 +239,39 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     ...nodes.map((node) => node.parentNodeId),
     ...children.map((child) => child.parentNodeId),
   ]);
-  const fileNodes = files.map(({ nodeId }) => {
+  const historyNodes = (items: readonly (FileItem | ToolItem)[]) => items.map(({ nodeId }) => {
     const node = nodeId === null ? undefined : byNode.get(nodeId);
     return node ? node.parentNodeId : nodeId;
   });
-  yield* readAncestors(fileNodes);
-  function owner(nodeId: typeof nodes[number]['parentNodeId'], file?: FileItem): string | null {
+  yield* readAncestors(historyNodes(files));
+  function owner(nodeId: typeof nodes[number]['parentNodeId'], item?: FileItem | ToolItem): string | null {
     const seen = new Set<string>();
-    const fileRoot = file && nodeId !== null ? byNode.get(nodeId)?.rootNodeId : undefined;
+    const exactTool = item !== undefined && isToolItemType(item.type);
+    const itemNode = item && nodeId !== null ? byNode.get(nodeId) : undefined;
+    if (exactTool && (itemNode?.kind !== 'tool_call' || itemNode.status === 'rolled_back')) return null;
+    let delegated: string | null = null;
     while (nodeId !== null && !seen.has(nodeId)) {
       seen.add(nodeId);
       const actor = aliases.get(nodeId);
+      const node = byNode.get(nodeId);
       if (actor) {
         const child = byChild.get(nodeId);
-        return !file || (child?.threadId === threadId && child.runId === file.runId) ? actor : null;
+        if (!item) return actor;
+        if (child?.threadId !== threadId || child.runId !== item.runId) return null;
+        if (!exactTool) return actor;
+        if (node && (node.kind !== 'subagent' || node.threadId !== threadId || node.runId !== item.runId ||
+          node.rootNodeId !== itemNode?.rootNodeId || node.parentNodeId !== child.parentNodeId ||
+          node.status === 'rolled_back')) return null;
+        delegated ??= actor;
+        nodeId = child.parentNodeId;
+        continue;
       }
-      const node = byNode.get(nodeId);
-      if (!node || (file && (node.threadId !== threadId || node.runId !== file.runId ||
-        node.kind === 'subagent' || node.rootNodeId !== fileRoot)))
+      if (!node || (item && (node.threadId !== threadId || node.runId !== item.runId ||
+        node.kind === 'subagent' || node.rootNodeId !== itemNode?.rootNodeId ||
+        (exactTool && node.status === 'rolled_back'))))
         return null;
-      if (node.kind === 'root_turn') return !file || (node.rootNodeId === node.id && node.parentNodeId === null) ? root : null;
+      if (node.kind === 'root_turn')
+        return !item || (node.rootNodeId === node.id && node.parentNodeId === null) ? delegated ?? root : null;
       nodeId = node.parentNodeId;
     }
     return null;
@@ -259,10 +299,29 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     else filesByActor.set(actorId, observations);
   }
   for (const observations of filesByActor.values()) observations.sort(fileOrder);
+  const activity = yield* toolActivity(source, threadId, revision, nodes, gaps);
+  const tools = yield* readHistory('finished-tools', 'tool', isToolItemType, decodeToolItem);
+  yield* readAncestors(historyNodes(tools));
+  const toolsByActor = new Map<string, ToolObservation[]>();
+  for (const item of tools) {
+    const actorId = owner(item.nodeId, item);
+    if (actorId === null) {
+      gaps.add('Some tool observations had no known actor.');
+      continue;
+    }
+    const observed = toolObservation(item, scope, actorId === root ? checkout?.id ?? null : null, gaps);
+    if (!observed) continue;
+    const previous = toolsByActor.get(actorId);
+    if (previous) previous.push(observed);
+    else toolsByActor.set(actorId, [observed]);
+  }
+  for (const observations of toolsByActor.values()) observations.sort(toolOrder);
   const rootFiles = filesByActor.get(root);
+  const rootTools = toolsByActor.get(root);
   const work = thread && threadLinkedWork(thread);
   const actors: Actor[] = [{
     ...(checkout && { checkout }), ...(work?.length && { work }), ...(rootFiles && { files: rootFiles }),
+    ...(rootTools && { tools: rootTools }),
     id: root, name: threadTitle.slice(0, 120) || threadId, provider: thread?.providerInstanceId ?? 'Unknown provider',
     parentId: rootParent === null ? null : threadKey(rootParent),
     link: rootParent === null ? 'root' : 'linked',
@@ -275,8 +334,10 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     const id = aliases.get(child.id)!;
     const parentId = owner(child.parentNodeId);
     const observations = filesByActor.get(id);
+    const outcomes = toolsByActor.get(id);
     actors.push({
       ...(observations && { files: observations }),
+      ...(outcomes && { tools: outcomes }),
       id, parentId, name: child.title?.slice(0, 120) || child.driver,
       provider: child.providerInstanceId, link: parentId === null ? 'missing_parent' : 'linked',
       status: child.status, startedAt: stamp(child.startedAt), endedAt: stamp(child.completedAt),
@@ -286,7 +347,6 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
         kind: 'subagent', label: child.title?.slice(0, 120) || 'Delegation', status: child.status });
     }
   }
-  const activity = yield* toolActivity(source, threadId, revision, nodes, gaps);
   for (const node of nodes) {
     if (node.kind !== 'tool_call' && node.kind !== 'hook') continue;
     operations.push({ id: JSON.stringify([threadId, 'call', node.id]), actorId: owner(node.parentNodeId),
@@ -321,7 +381,9 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   if (actors.some((actor) => actor.link === 'missing_parent')) gaps.add('Some delegation links were unavailable.');
   if (operations.some((operation) => operation.actorId === null)) gaps.add('Some operations have no known actor.');
   const latest = yield* source.readWorkspace;
-  if (latest.revision !== revision || latest.threadArchived || latest.threadDeleted || latest.projectDeleted)
+  if (latest.revision !== revision || latest.threadArchived || latest.threadDeleted || latest.projectDeleted ||
+    latest.scope.threadId !== threadId || latest.scope.environmentId !== scope.environmentId ||
+    latest.scope.projectId !== scope.projectId)
     return yield* new FeatureEvidenceError({ reason: 'stale' });
   return { type: 'thread', threadId, revision, watermark, actors, operations, requests, gaps: [...gaps] } satisfies ThreadSummary;
 });

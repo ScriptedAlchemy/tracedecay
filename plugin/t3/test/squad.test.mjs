@@ -88,7 +88,7 @@ function fileItem(id, nodeId, details = {}) {
 }
 
 function sourceFor(threadId, records = {}, archived = false, oversizedThread = false, options = {}) {
-  const scope = { environmentId: 'environment', projectId: 'project', threadId };
+  const scope = { environmentId: 'environment', projectId: 'project', threadId, ...options.scope };
   const thread = records.thread?.find(row => row.id === threadId);
   const recordsOf = kind => (records[kind] ?? []).filter(row => !row.threadId || row.threadId === threadId);
   const json = (kind, row) => kind === 'turn-item' && row.updatedAt?._tag === 'Utc'
@@ -106,20 +106,30 @@ function sourceFor(threadId, records = {}, archived = false, oversizedThread = f
       if (kind === 'thread') {
         const items = oversizedThread ? [{ id: threadId, characters: 150000 }]
           : thread ? [{ id: threadId, characters: [...JSON.stringify(thread)].length }] : [];
-        return Effect.succeed({ items, nextCursor: null });
+        return Effect.succeed({ items, revision, watermark: 1, nextCursor: null, completeness: 'complete' });
       }
       if (turnItemFilter === 'file-changes' && options.fileFilter === 'reject')
         return Effect.fail(new FeatureEvidenceError({ reason: 'invalid-input' }));
+      if (turnItemFilter === 'finished-tools' && ['invalid-input', 'undeclared'].includes(options.finishedFilter))
+        return Effect.fail(new FeatureEvidenceError({ reason: options.finishedFilter }));
       const items = recordsOf(kind).filter((item) =>
-        (!activeOnly || item.status !== 'completed') &&
+        (!activeOnly || ['pending', 'waiting', 'running', 'queued', 'preparing', 'starting', 'active'].includes(item.status) ||
+          (kind === 'provider-thread' && item.pendingBackgroundTasks?.length)) &&
         (turnItemFilter !== 'active-tools' || ['pending','waiting','running'].includes(item.status)) &&
+        (turnItemFilter !== 'finished-tools' || options.finishedFilter === 'ignore' || (
+          ['command_execution', 'file_search', 'web_search', 'dynamic_tool'].includes(item.type) &&
+          ['completed', 'failed', 'cancelled', 'interrupted'].includes(item.status)
+        )) &&
         (turnItemFilter !== 'file-changes' || options.fileFilter === 'ignore' || ['file_change', 'checkpoint'].includes(item.type)));
       const offset = Number(cursor ?? 0);
+      const more = offset + limit < items.length;
       return Effect.succeed({
+        revision: turnItemFilter === 'finished-tools' ? options.finishedRevision ?? revision : revision,
+        watermark: 1, completeness: more ? 'more' : 'complete',
         items: items.slice(offset, offset + limit).map(row => ({
           id: row.id, runId: row.runId ?? null, characters: [...json(kind, row)].length,
         })),
-        nextCursor: offset + limit < items.length ? String(offset + limit) : null,
+        nextCursor: more ? String(offset + limit) : null,
       });
     },
     readRecord({ kind, id, revision, offset, limit }) {
@@ -127,10 +137,12 @@ function sourceFor(threadId, records = {}, archived = false, oversizedThread = f
       options.reads?.push({ kind, id, offset, limit });
       const record = recordsOf(kind).find((item) => item.id === id);
       if (!record) return Effect.fail(new FeatureEvidenceError({ reason: 'not-found' }));
-      const characters = [...json(kind, record)];
+      const returned = options.replaceRecord?.(kind, record) ?? record;
+      const characters = [...json(kind, returned)];
       const nextOffset = offset + limit < characters.length ? offset + limit : null;
       return Effect.succeed({ json: characters.slice(offset, offset + limit).join(''),
-        characters: characters.length, nextOffset });
+        revision: options.recordRevision?.(kind, id, offset) ?? revision, encoding: 'orchestration-v2-json',
+        characters: characters.length, nextOffset, completeness: nextOffset === null ? 'complete' : 'more' });
     },
     readLinkedPullRequest() { assert.fail('Squad should use only saved thread links'); },
   };
@@ -290,7 +302,7 @@ test('a host ignoring or rejecting the file filter leaves pending request detail
     const reads = [];
     const queries = [];
     const summary = await Effect.runPromise(readThread(sourceFor('lead', records, false, false, {
-      fileFilter, reads, queries,
+      fileFilter, finishedFilter: 'undeclared', reads, queries,
     }), 'lead'));
     assert.equal(summary.requests[0].reason, 'Needs permission');
     assert.deepEqual(summary.actors[0].files?.map(item => item.path), fileFilter === 'ignore' ? ['src/index.ts'] : undefined);
@@ -343,7 +355,7 @@ function workerStore() {
         }),
       }),
       Effect.provideService(FeatureProjectEvidence, {
-        thread: (id) => Effect.succeed(sourceFor(id, options.records ?? {}, archived.has(id))),
+        thread: (id) => Effect.succeed(sourceFor(id, options.records ?? {}, archived.has(id), false, options.source)),
         readChanges: Effect.fn('readChanges')(function* ({ cursor }) {
           if (options.onWindow) yield* Effect.promise(() => options.onWindow(cursor));
           cursors.push(cursor);
@@ -625,7 +637,7 @@ test('a changed worker cache refreshes older summaries with optional metadata fi
   };
   assert.deepEqual(Schema.decodeUnknownSync(ThreadSummary)(old), old);
   store.records.set('thread/lead', old);
-  store.records.set('checkpoint', { type: 'checkpoint', cache: 'workspace-3', cursor: 'old-cursor' });
+  store.records.set('checkpoint', { type: 'checkpoint', cache: 'workspace-6', cursor: 'old-cursor' });
   const thread = [appThread('lead', { issues: [issueLink()] })];
   await store.run(['lead'], undefined, { records: { thread } });
   assert.deepEqual(store.cursors, [undefined]);
@@ -763,6 +775,230 @@ test('only exact active tool items animate a call and input bodies stay out of t
   assert.deepEqual(summary.operations.map(o => o.kind),
     ['test','web_search','file_search','file_change','message','command','tool_call']);
   assert.doesNotMatch(JSON.stringify(summary), /private-|pnpm test/);
+});
+
+test('terminal tool outcomes survive storage with exact actors and leave live operations and private bodies out of Replay', async () => {
+  const store = workerStore();
+  const later = '2026-12-11T01:00:00.000Z';
+  const thread = [appThread('lead'), appThread('child', {
+    worktreePath: '/fixtures/child',
+    lineage: { parentThreadId: 'lead', relationshipToParent: 'subagent', rootThreadId: 'lead' },
+  })];
+  const details = [
+    { type: 'command_execution', input: '/bin/zsh -lc "pnpm test private-path"', output: 'private-output',
+      exitCode: 1, status: 'failed', completedAt: later, updatedAt: later },
+    { type: 'command_execution', input: 'pnpm test private-check', output: 'private-results', completedAt: null },
+    { type: 'command_execution', input: 'echo pnpm test', exitCode: 0 },
+    { type: 'file_search', pattern: 'private-query', status: 'cancelled' },
+    { type: 'web_search', patterns: ['private-query'], status: 'interrupted' },
+    { type: 'dynamic_tool', toolName: 't3-code.t3_thread_send', input: { message: 'private-body' } },
+    { type: 'dynamic_tool', toolName: 'mcp__t3-code__t3_project_code_query', input: { query: 'private-query' } },
+    { type: 'dynamic_tool', toolName: 't3-codeXt3_thread_send', input: { message: 'private-body' } },
+    { type: 'command_execution', input: 'rg private-live-query', status: 'running', completedAt: null },
+  ];
+  const node = [executionNode('root', 'root_turn', null),
+    ...details.map((detail, index) => ({ ...executionNode('tool-' + index, 'tool_call', 'root'),
+      status: detail.status ?? 'completed' })),
+    { ...executionNode('delegate-message', 'tool_call', 'child-0'), status: 'completed' },
+    { ...executionNode('child-root', 'root_turn', null), rootNodeId: 'child-root', threadId: 'child', runId: null },
+    { ...executionNode('child-tool', 'tool_call', 'child-root'), rootNodeId: 'child-root', threadId: 'child', runId: null,
+      status: 'completed' },
+  ];
+  const records = { thread, node, subagent: [subagentRecord(0, 'completed', 'child')], 'turn-item': [
+    fileItem('has-file-evidence', 'root'),
+    ...details.map((detail, index) => fileItem('record-' + index, 'tool-' + index, detail)),
+    fileItem('native-delegate-tool', 'delegate-message', { type: 'dynamic_tool', toolName: 'SendMessage', input: 'private-note' }),
+    fileItem('record-2', 'child-tool', { type: 'command_execution', threadId: 'child', runId: null, input: 'echo private-child' }),
+  ] };
+  const project = async () => {
+    const { threads } = await readSquadPage(store);
+    const getActors = pages => squadForProject('project', pages, false).actors;
+    assert.deepEqual(getActors(threads).map(a => a.tools), getActors([...threads, ...threads]).map(a => a.tools));
+    const actor = id => getActors(threads).find(row => row.id === JSON.stringify(['thread', id]));
+    assert.deepEqual(actor('child').tools, getActors([...threads].reverse()).find(a => a.id === actor('child').id).tools);
+    assert.doesNotMatch(JSON.stringify([...store.records]), /private-|record-\d|native-delegate-tool|pnpm test|toolName|"patterns"/);
+    return { lead: actor('lead'), child: actor('child'), threads };
+  };
+  let original;
+  await store.run(['lead', 'child'], undefined, { records, onReady: async () => {
+    const { lead, child, threads } = await project();
+    const outcome = ({ kind, status, exitCode }) => [kind, status, exitCode];
+    assert.deepEqual(lead.tools.map(outcome).sort(), [
+      ['command', 'completed', 0], ['file_search', 'cancelled', undefined], ['file_search', 'completed', undefined],
+      ['message', 'completed', undefined], ['test', 'completed', undefined], ['test', 'failed', 1],
+      ['web_search', 'interrupted', undefined],
+    ]);
+    assert.deepEqual(lead.files.map(file => file.path), ['src/index.ts']);
+    assert.ok(lead.tools.every(tool => tool.checkoutId === lead.checkout.id));
+    assert.ok(lead.tools.every(tool => /^[0-9a-f]{64}$/.test(tool.id)));
+    assert.equal(new Set(lead.tools.map(tool => tool.id)).size, lead.tools.length);
+    assert.deepEqual(lead.tools.map(tool => tool.at), [...Array(6).fill(timestamp), later]);
+    original = lead.tools.at(-1).id;
+    assert.equal(child.parentId, lead.id);
+    assert.deepEqual(child.tools.map(({ kind, checkoutId }) => [kind, checkoutId]).sort(), [
+      ['command', child.checkout.id], ['message', null],
+    ]);
+    assert.ok(!child.tools.some(tool => lead.tools.some(rootTool => rootTool.id === tool.id)));
+    assert.deepEqual(threads.flatMap(t => t.operations).map(o => o.kind), ['file_search']);
+  } });
+
+  await store.run(['lead', 'child'], undefined, { records: { ...records, 'turn-item': [
+    fileItem('record-0', 'tool-0', { ...details[0], exitCode: 2 }), records['turn-item'].at(-1),
+  ] }, changes: [
+    { sequence: 1, subject: 'thread', eventType: 'turn-item.updated', threadId: 'lead', membership: 'present' },
+  ], onReady: async () => {
+    const { lead, child } = await project();
+    assert.deepEqual(lead.tools.map(tool => [tool.id, tool.exitCode]), [[original, 2]]);
+    assert.deepEqual(child.tools.map(tool => tool.kind), ['command']);
+  } });
+
+  await store.run(['lead'], undefined, { records, archived: ['child'], changes: [
+    { sequence: 2, subject: 'thread', eventType: 'thread.metadata-updated', threadId: 'child', membership: 'removed' },
+  ], onReady: async () => {
+    const { child } = await project();
+    assert.equal(child.tools, undefined);
+  } });
+
+  await store.run(['lead'], undefined, { records: { ...records, node: node.map(row =>
+    row.id === 'root' ? { ...row, status: 'rolled_back' } : row),
+  }, changes: [
+    { sequence: 3, subject: 'thread', eventType: 'node.updated', threadId: 'lead', membership: 'present' },
+  ], onReady: async () => {
+    const { lead, child } = await project();
+    assert.equal(lead.tools, undefined);
+    assert.equal(child.tools, undefined);
+  } });
+});
+
+test('tool history rejects mismatched source, run, ancestry, and invalid timestamps', async () => {
+  const node = [executionNode('root', 'root_turn', null),
+    executionNode('exact', 'tool_call', 'root'), executionNode('orphan', 'tool_call', 'missing'),
+    { ...executionNode('wrong-run', 'tool_call', 'root'), runId: 'other' },
+    { ...executionNode('wrong-root', 'tool_call', 'root'), rootNodeId: 'other' },
+    { ...executionNode('foreign', 'tool_call', 'root'), threadId: 'else' },
+  ].map(row => ({ ...row, status: 'completed' }));
+  const record = (id, nodeId, details = {}) => fileItem(id, nodeId, { type: 'command_execution', input: 'pwd', ...details });
+  const records = { thread: [appThread('lead')], node, 'turn-item': [
+    record('valid', 'exact'), record('wrong-thread', 'exact'), record('wrong-item-id', 'exact'),
+    record('wrong-row-run', 'exact'), record('missing-node', null), record('wrong-ancestry', 'orphan'),
+    record('wrong-node-run', 'wrong-run'), record('wrong-node-root', 'wrong-root'), record('wrong-node-thread', 'foreign'),
+    record('not-tool-node', 'root'), record('invalid-stamp', 'exact'),
+    record('time-travel', 'exact', { startedAt: '2026-12-12T01:00:00.000Z' }),
+  ] };
+  const summary = await Effect.runPromise(readThread(sourceFor('lead', records, false, false, {
+    replaceRecord(kind, row) {
+      if (kind !== 'turn-item') return;
+      if (row.id === 'wrong-thread') return { ...row, threadId: 'else' };
+      if (row.id === 'wrong-item-id') return { ...row, id: 'wrong-item-iD' };
+      if (row.id === 'wrong-row-run') return { ...row, runId: 'bad' };
+      if (row.id === 'invalid-stamp') return { ...JSON.parse(encodeTurnItem(row)), completedAt: 'x'.repeat(timestamp.length) };
+    },
+  }), 'lead'));
+  assert.equal(summary.actors[0].tools.length, 1);
+  assert.match(summary.gaps.join(' '), /source identity/);
+  assert.match(summary.gaps.join(' '), /no known actor/);
+  assert.match(summary.gaps.join(' '), /timestamp|decoded/);
+});
+
+test('an older host keeps pending requests, file changes, and live tools when terminal history is unavailable', async () => {
+  const records = { thread: [appThread('lead')], node: [executionNode('root', 'root_turn', null),
+    executionNode('live', 'tool_call', 'root')], 'turn-item': [
+    fileItem('file', 'root'),
+    fileItem('live', 'live', { type: 'command_execution', input: 'rg private-query', status: 'running', completedAt: null }),
+    fileItem('approval-row', 'root', { type: 'approval_request', requestId: 'approval', requestKind: 'command' }),
+  ], 'runtime-request': [{ id: 'approval', nodeId: 'root', providerTurnId: null, nativeRequestRef: null,
+    kind: 'command', status: 'pending', responseCapability: { type: 'live', providerSessionId: 'session' },
+    createdAt: timestamp, resolvedAt: null }] };
+  for (const finishedFilter of ['undeclared', 'invalid-input', 'ignore']) {
+    const store = workerStore();
+    await store.run(['lead'], undefined, { records, source: { finishedFilter }, onReady: async () => {
+      const { threads } = await readSquadPage(store);
+      const { actors, operations, requests, coverage } = squadForProject('project', threads, false);
+      assert.equal(actors[0].tools, undefined);
+      assert.deepEqual(actors[0].files.map(file => file.path), ['src/index.ts']);
+      assert.deepEqual(operations.map(operation => operation.kind), ['file_search']);
+      assert.equal(requests[0].owner.requestId, 'approval');
+      assert.match(coverage.reasons.join(' '), /tool history/);
+    } });
+  }
+});
+
+test('a changed terminal history page or record revision fails the thread snapshot', async () => {
+  const records = { node: [executionNode('root', 'root_turn', null)], 'turn-item': [
+    fileItem('test', 'root', { type: 'command_execution', input: 'pnpm test', output: 'x'.repeat(16000) }),
+  ] };
+  for (const options of [{ finishedRevision: 'changed' }, {
+    recordRevision: (kind, id, offset) => kind === 'turn-item' && id === 'test' && offset > 0 ? 'changed' : 'opaque',
+  }]) {
+    await assert.rejects(Effect.runPromise(readThread(sourceFor('lead', records, false, false, options), 'lead')),
+      { reason: 'stale' });
+  }
+});
+
+test('project storage excludes a thread served from another environment', async () => {
+  const store = workerStore();
+  await store.run(['lead']);
+  assert.ok(store.records.has('thread/lead'));
+  await store.run(['lead'], undefined, { source: { scope: { environmentId: 'foreign' } }, changes: [
+    { sequence: 1, subject: 'thread', eventType: 'turn-item.updated', threadId: 'lead', membership: 'present' },
+  ], onReady: async () => {
+    assert.deepEqual((await readSquadPage(store)).threads, []);
+  } });
+});
+
+test('a large tool history stays bounded and leaves storage space for active work and file evidence', async () => {
+  const store = workerStore();
+  const reads = [];
+  const queries = [];
+  const subagent = Array.from({ length: 30 }, (_, i) => subagentRecord(i, 'running'));
+  const stamp = index => new Date(Date.parse(timestamp) + index * 1000).toISOString();
+  const files = Array.from({ length: 140 }, (_, i) => fileItem('file-' + i, 'root', {
+    fileName: 'src/' + '🔎'.repeat(130) + i + '.ts', completedAt: stamp(i), updatedAt: stamp(i),
+  }));
+  const results = Array.from({ length: 225 }, (_, i) => fileItem('tool-' + i, 'done', {
+    type: 'command_execution', input: 'pnpm test private-test', output: 'private-output',
+    completedAt: stamp(i + 80), updatedAt: stamp(i + 80),
+  }));
+  const oversized = fileItem('big-tool', 'done', {
+    type: 'command_execution', input: 'pwd', output: 'private-output'.repeat(11000),
+  });
+  const records = { thread: [appThread('lead')], subagent, node: [executionNode('root', 'root_turn', null),
+    { ...executionNode('done', 'tool_call', 'root'), status: 'completed' }],
+  'turn-item': [oversized, ...results, ...files], 'runtime-request': [{ id: 'approval', nodeId: 'child-29',
+    providerTurnId: null, nativeRequestRef: null, kind: 'command', status: 'pending',
+    responseCapability: { type: 'live', providerSessionId: 'session' }, createdAt: timestamp, resolvedAt: null }] };
+  await store.run(['lead'], undefined, { records, source: { reads, queries }, onReady: async () => {
+    const { threads: [summary] } = await readSquadPage(store);
+    assert.ok(Buffer.byteLength(JSON.stringify(summary)) <= 48000);
+    assert.match(summary.gaps.join(' '), /tool records exceeded the source record limit/);
+    assert.match(summary.gaps.join(' '), /additional tool history beyond the display limit/);
+    assert.match(summary.gaps.join(' '), /tool history exceeded the thread display budget/);
+    assert.equal(summary.actors.filter(actor => actor.status === 'running').length, 30);
+    assert.equal(summary.operations.filter(operation => operation.kind === 'subagent').length, 30);
+    assert.equal(summary.requests[0].owner.requestId, 'approval');
+    assert.ok(summary.actors.some(actor => actor.id === summary.requests[0].implicated.actorId));
+    assert.ok(summary.actors[0].files.length > 0);
+    const tools = summary.actors[0].tools;
+    assert.ok(tools.length > 0 && tools.length < 199);
+    assert.equal(tools.at(-1).at, stamp(278));
+    assert.ok(!reads.some(read => read.id === 'big-tool'));
+    assert.equal(queries.filter(query => query.turnItemFilter === 'finished-tools').length, 2);
+  } });
+});
+
+test('the terminal history read limit bounds a thread with large command results', async () => {
+  const reads = [];
+  const node = [executionNode('root', 'root_turn', null),
+    { ...executionNode('done', 'tool_call', 'root'), status: 'completed' }];
+  const items = Array.from({ length: 7 }, (_, i) => fileItem('large-tool-' + i, 'done', {
+    type: 'command_execution', input: 'pwd', output: 'x'.repeat(120000),
+  }));
+  const summary = await Effect.runPromise(readThread(sourceFor('lead', { node, 'turn-item': items }, false, false,
+    { reads }), 'lead'));
+  assert.equal(summary.actors[0].tools.length, 4);
+  assert.match(summary.gaps.join(' '), /tool history exceeded the source read limit/);
+  for (const item of items.slice(4))
+    assert.deepEqual(reads.filter(read => read.id === item.id).map(read => read.offset), [0]);
 });
 
 test('a settled child keeps the owning thread settlement when merged with a delegation', async () => {
