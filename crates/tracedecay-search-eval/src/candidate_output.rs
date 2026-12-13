@@ -316,18 +316,13 @@ impl PublishedCorpusCache {
         admitted_scope: AdmittedCorpusScopeFn,
     ) -> Result<(), CandidateOutputError> {
         if let Entry::Vacant(entry) = self.by_scale.entry(copies) {
-            let published = match copies {
-                1 => {
-                    let _span =
-                        tracing::trace_span!("search_eval.corpus.publish.current").entered();
-                    publish_corpus_with_scale(repo_root, workload, copies, admitted_scope)
-                }
-                10 => {
-                    let _span = tracing::trace_span!("search_eval.corpus.publish.10x").entered();
-                    publish_corpus_with_scale(repo_root, workload, copies, admitted_scope)
-                }
-                _ => publish_corpus_with_scale(repo_root, workload, copies, admitted_scope),
-            }?;
+            let span = match copies {
+                1 => tracing::trace_span!("search_eval.corpus.publish.current"),
+                10 => tracing::trace_span!("search_eval.corpus.publish.10x"),
+                _ => tracing::trace_span!("search_eval.corpus.publish.scale"),
+            };
+            let _span = span.entered();
+            let published = publish_corpus_with_scale(repo_root, workload, copies, admitted_scope)?;
             entry.insert(published);
         }
         Ok(())

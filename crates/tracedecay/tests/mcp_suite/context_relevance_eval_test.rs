@@ -12,8 +12,7 @@
 //! against `tests/fixtures/context_eval_labeled.json`. Metrics
 //! (recall@5, required-anchor hit rate) are recomputed from the live
 //! `ContextResultV1.search_matches` ranking by the test itself, mirroring the redundancy
-//! eval's recomputed-metrics pattern
-//! (`redundancy_eval_fixture_scores_real_cases` in `src/redundancy.rs`): a
+//! eval's recomputed-metrics pattern: a
 //! fixture whose `expected_metrics` disagree with its own cases fails
 //! loudly instead of silently drifting.
 //!

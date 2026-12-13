@@ -1,9 +1,7 @@
 //! Labeled ranking eval for registered session-message search.
 //!
-//! This is the retrieval-surface twin of the redundancy scoring eval
-//! (`src/redundancy.rs::redundancy_eval_fixture_scores_real_cases` +
-//! `tests/fixtures/redundancy_eval_labeled.json`): a JSON fixture of labeled
-//! cases, per-case `expect` blocks, and IR metrics (p@1/p@3/MRR) recomputed by
+//! The JSON fixture holds labeled cases, per-case `expect` blocks, and IR
+//! metrics (p@1/p@3/MRR) recomputed by
 //! the test from the LIVE ranking so the fixture cannot silently disagree with
 //! its own corpus.
 //!
