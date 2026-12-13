@@ -28,8 +28,7 @@ use super::projector::{
 use super::registry::{SessionTemporalRefreshPassReport, session_refresh_retry_delay};
 use super::wake::{
     HISTORY_INGESTOR_MISSING_REASON, PendingBeginRequestGuard, RecoverySelectionGuard,
-    SessionProjectionJoin, SessionTemporalRefreshRetryClass, SessionTemporalRefreshWakeState,
-    TerminalAttemptGuard,
+    SessionProjectionJoin, SessionTemporalRefreshWakeState, TerminalAttemptGuard,
 };
 use tracedecay_global_db::{RegisteredGlobalDb, RegisteredGlobalDbLeaseV1};
 use tracedecay_runtime_core::db::engine::Error as EngineError;
@@ -39,6 +38,7 @@ use tracedecay_session_temporal_store::{
     SessionRefreshCompletionStage, SessionRefreshRecoveryV1, SessionRefreshRestartStateV1,
     SessionTemporalAccess, SessionTemporalStore, relations::SessionRelationProjection,
 };
+use tracedecay_sessions::serving::SessionProjectionWorkerRetryClass;
 
 const HISTORY_IDLE_RECHECK_INTERVAL: Duration = Duration::from_mins(1);
 
@@ -603,9 +603,9 @@ pub(super) async fn run_session_temporal_refresh_scheduler(
                         }
                         Err(error) => {
                             let class = if matches!(error, LcmError::DeadlineExceeded) {
-                                SessionTemporalRefreshRetryClass::Deadline
+                                SessionProjectionWorkerRetryClass::Deadline
                             } else {
-                                SessionTemporalRefreshRetryClass::Storage
+                                SessionProjectionWorkerRetryClass::Storage
                             };
                             summary_retry_attempt = summary_retry_attempt.saturating_add(1);
                             tracing::warn!(
@@ -840,7 +840,7 @@ fn record_deadline_failure(
         TimeoutError::Elapsed => {
             report.last_error = Some(format!("{stage}_deadline_exceeded"));
             report.deadline_errors += 1;
-            report.observe_retry(SessionTemporalRefreshRetryClass::Deadline);
+            report.observe_retry(SessionProjectionWorkerRetryClass::Deadline);
         }
         TimeoutError::TimerUnavailable(error) => {
             report.last_error = Some(format!("{stage}_timer_unavailable: {error}"));
@@ -1313,7 +1313,7 @@ pub async fn process_refresh_begin_requests<'a>(
             Err(error) if is_retryable_storage(&error) => {
                 report.last_error = Some(format!("{error:?}"));
                 report.retryable_errors += 1;
-                report.observe_retry(SessionTemporalRefreshRetryClass::Storage);
+                report.observe_retry(SessionProjectionWorkerRetryClass::Storage);
                 break;
             }
             Err(_) => {
@@ -1353,7 +1353,7 @@ pub async fn begin_admitted_session_refreshes<'a>(
             if is_retryable_storage(&error) {
                 report.last_error = Some(format!("{error:?}"));
                 report.retryable_errors += 1;
-                report.observe_retry(SessionTemporalRefreshRetryClass::Storage);
+                report.observe_retry(SessionProjectionWorkerRetryClass::Storage);
             } else {
                 report.terminal_errors += 1;
             }
@@ -1454,13 +1454,13 @@ async fn reject_staged_completion<'a>(
     if matches!(error, SessionStoreError::DeadlineExceeded) {
         report.last_error = Some(format!("{error:?}"));
         report.deadline_errors += 1;
-        report.observe_retry(SessionTemporalRefreshRetryClass::Deadline);
+        report.observe_retry(SessionProjectionWorkerRetryClass::Deadline);
         return;
     }
     if is_retryable_storage(&error) {
         report.last_error = Some(format!("{error:?}"));
         report.retryable_errors += 1;
-        report.observe_retry(SessionTemporalRefreshRetryClass::Storage);
+        report.observe_retry(SessionProjectionWorkerRetryClass::Storage);
         return;
     }
     if is_deterministic_refusal(&error) {
@@ -1582,7 +1582,7 @@ async fn commit_deferred_begins<'a>(
             report.last_error = Some(format!("{error:?}"));
             if is_retryable_storage(&error) {
                 report.retryable_errors += 1;
-                report.observe_retry(SessionTemporalRefreshRetryClass::Storage);
+                report.observe_retry(SessionProjectionWorkerRetryClass::Storage);
             } else {
                 report.terminal_errors += 1;
             }
@@ -1608,12 +1608,12 @@ async fn commit_deferred_begins<'a>(
             Err(SessionStoreError::DeadlineExceeded) => {
                 report.last_error = Some("begin_commit_deadline_exceeded".to_string());
                 report.deadline_errors += 1;
-                report.observe_retry(SessionTemporalRefreshRetryClass::Deadline);
+                report.observe_retry(SessionProjectionWorkerRetryClass::Deadline);
             }
             Err(error) if is_retryable_storage(&error) => {
                 report.last_error = Some(format!("{error:?}"));
                 report.retryable_errors += 1;
-                report.observe_retry(SessionTemporalRefreshRetryClass::Storage);
+                report.observe_retry(SessionProjectionWorkerRetryClass::Storage);
             }
             Err(error) => {
                 report.last_error = Some(format!("{error:?}"));
@@ -1654,7 +1654,7 @@ async fn drain_staged_completions<'a>(
                 report.last_error = Some(format!("{error:?}"));
                 if is_retryable_storage(&error) {
                     report.retryable_errors += 1;
-                    report.observe_retry(SessionTemporalRefreshRetryClass::Storage);
+                    report.observe_retry(SessionProjectionWorkerRetryClass::Storage);
                 } else {
                     report.terminal_errors += 1;
                 }
@@ -1715,7 +1715,7 @@ async fn drain_staged_completions<'a>(
                 report.last_error = Some(format!("{error:?}"));
                 if is_retryable_storage(&error) {
                     report.retryable_errors += 1;
-                    report.observe_retry(SessionTemporalRefreshRetryClass::Storage);
+                    report.observe_retry(SessionProjectionWorkerRetryClass::Storage);
                 } else {
                     report.terminal_errors += 1;
                 }
@@ -1741,7 +1741,7 @@ fn record_projector_error(
     match error.class {
         SessionTemporalRefreshProjectorErrorClass::Retryable => {
             report.retryable_errors += 1;
-            report.observe_retry(SessionTemporalRefreshRetryClass::Projector);
+            report.observe_retry(SessionProjectionWorkerRetryClass::Projector);
         }
         SessionTemporalRefreshProjectorErrorClass::Terminal => {
             report.terminal_errors += 1;
@@ -1816,7 +1816,7 @@ pub async fn apply_refresh_effect(
                 Err(error) if is_retryable_storage(&error) => {
                     report.last_error = Some(format!("{error:?}"));
                     report.retryable_errors += 1;
-                    report.observe_retry(SessionTemporalRefreshRetryClass::Storage);
+                    report.observe_retry(SessionProjectionWorkerRetryClass::Storage);
                 }
                 Err(error) if is_deterministic_refusal(&error) => {
                     // A refused progress row is not work the next pass can
@@ -1915,7 +1915,7 @@ async fn apply_prepared_refresh_effect(
                 Err(error) if is_retryable_storage(&error) => {
                     report.last_error = Some(format!("{error:?}"));
                     report.retryable_errors += 1;
-                    report.observe_retry(SessionTemporalRefreshRetryClass::Storage);
+                    report.observe_retry(SessionProjectionWorkerRetryClass::Storage);
                 }
                 Err(error) => {
                     report.last_error = Some(format!("{error:?}"));
@@ -1961,7 +1961,7 @@ async fn apply_prepared_refresh_effect(
                 Err(error) if is_retryable_storage(&error) => {
                     report.last_error = Some(format!("{error:?}"));
                     report.retryable_errors += 1;
-                    report.observe_retry(SessionTemporalRefreshRetryClass::Storage);
+                    report.observe_retry(SessionProjectionWorkerRetryClass::Storage);
                 }
                 Err(_) => {
                     prepared.disarm();
@@ -2008,7 +2008,7 @@ async fn apply_fail_effect(
         Err(error) if is_retryable_storage(&error) => {
             report.last_error = Some(format!("{error:?}"));
             report.retryable_errors += 1;
-            report.observe_retry(SessionTemporalRefreshRetryClass::Storage);
+            report.observe_retry(SessionProjectionWorkerRetryClass::Storage);
         }
         Err(error) => {
             attempt.retain();
@@ -2127,7 +2127,7 @@ async fn running_refreshes(
             report.last_error = Some(format!("{error:?}"));
             if is_retryable_storage(&error) {
                 report.retryable_errors += 1;
-                report.observe_retry(SessionTemporalRefreshRetryClass::Storage);
+                report.observe_retry(SessionProjectionWorkerRetryClass::Storage);
             } else {
                 report.terminal_errors += 1;
             }
@@ -2696,7 +2696,7 @@ mod tests {
 
         assert_eq!(
             report.retry_class,
-            Some(SessionTemporalRefreshRetryClass::Deadline)
+            Some(SessionProjectionWorkerRetryClass::Deadline)
         );
         assert_eq!(report.terminal_errors, 0);
         assert!(

@@ -17,15 +17,13 @@ use tracedecay_runtime_core::native_runtime;
 use tracedecay_sessions::serving::{
     SessionProjectionServingState, SessionProjectionServingStatusPort,
     SessionProjectionStaleReason, SessionProjectionUnavailableReason,
+    SessionProjectionWorkerBlocker, SessionProjectionWorkerRetryClass,
 };
 
 use crate::session_sync::{DaemonSessionSyncConfig, DaemonSessionSyncService};
 use crate::session_temporal_refresh_scheduler::SessionTemporalRefreshWake;
 use crate::session_temporal_refresh_scheduler::history::SessionHistoricalIngestOutcome;
-use crate::session_temporal_refresh_scheduler::wake::{
-    SessionTemporalRefreshBlocker, SessionTemporalRefreshRetryClass,
-    SessionTemporalRefreshWakeState,
-};
+use crate::session_temporal_refresh_scheduler::wake::SessionTemporalRefreshWakeState;
 
 #[derive(Clone, Copy)]
 enum CatchUp {
@@ -50,8 +48,8 @@ fn catch_up_state(kind: CatchUp) -> Arc<SessionTemporalRefreshWakeState> {
         CatchUp::Recovering => {
             state.begin_pass();
             state.mark_recovering(
-                SessionTemporalRefreshBlocker::Storage,
-                SessionTemporalRefreshRetryClass::Storage,
+                SessionProjectionWorkerBlocker::Storage,
+                SessionProjectionWorkerRetryClass::Storage,
             );
         }
         CatchUp::Blocked | CatchUp::BlockedRecovering => {
@@ -61,8 +59,8 @@ fn catch_up_state(kind: CatchUp) -> Arc<SessionTemporalRefreshWakeState> {
             });
             if matches!(kind, CatchUp::BlockedRecovering) {
                 state.mark_recovering(
-                    SessionTemporalRefreshBlocker::Storage,
-                    SessionTemporalRefreshRetryClass::Storage,
+                    SessionProjectionWorkerBlocker::Storage,
+                    SessionProjectionWorkerRetryClass::Storage,
                 );
             }
         }

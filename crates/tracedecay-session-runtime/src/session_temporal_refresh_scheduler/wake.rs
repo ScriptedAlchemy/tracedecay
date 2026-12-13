@@ -33,47 +33,12 @@ pub(super) struct SessionProjectionJoin {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SessionTemporalRefreshRetryClass {
-    Storage,
-    Projector,
-    Deadline,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SessionTemporalRefreshUnavailableReason {
-    Missing,
-    Recovering,
-    Stalled,
-    Stopped,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SessionTemporalRefreshBlocker {
-    WorkerMissing,
-    WorkerPanicked,
-    WorkerStopped,
-    Storage,
-    Projector,
-    Deadline,
-}
-
-impl From<SessionTemporalRefreshRetryClass> for SessionTemporalRefreshBlocker {
-    fn from(value: SessionTemporalRefreshRetryClass) -> Self {
-        match value {
-            SessionTemporalRefreshRetryClass::Storage => Self::Storage,
-            SessionTemporalRefreshRetryClass::Projector => Self::Projector,
-            SessionTemporalRefreshRetryClass::Deadline => Self::Deadline,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SessionTemporalRefreshWorkerStatus {
     pub last_progress_at_unix_micros: Option<i64>,
     pub backlog: usize,
-    pub blocker: Option<SessionTemporalRefreshBlocker>,
-    pub retry_class: Option<SessionTemporalRefreshRetryClass>,
-    pub unavailable_reason: Option<SessionTemporalRefreshUnavailableReason>,
+    pub blocker: Option<SessionProjectionWorkerBlocker>,
+    pub retry_class: Option<SessionProjectionWorkerRetryClass>,
+    pub unavailable_reason: Option<SessionProjectionUnavailableReason>,
 }
 
 impl SessionTemporalRefreshWorkerStatus {
@@ -81,9 +46,9 @@ impl SessionTemporalRefreshWorkerStatus {
         Self {
             last_progress_at_unix_micros: None,
             backlog: 0,
-            blocker: Some(SessionTemporalRefreshBlocker::WorkerMissing),
+            blocker: Some(SessionProjectionWorkerBlocker::WorkerMissing),
             retry_class: None,
-            unavailable_reason: Some(SessionTemporalRefreshUnavailableReason::Missing),
+            unavailable_reason: Some(SessionProjectionUnavailableReason::WorkerMissing),
         }
     }
 
@@ -98,9 +63,9 @@ struct SessionTemporalRefreshWorkerTelemetry {
     last_pass_made_progress: bool,
     queued_backlog: usize,
     durable_backlog: usize,
-    blocker: Option<SessionTemporalRefreshBlocker>,
-    retry_class: Option<SessionTemporalRefreshRetryClass>,
-    unavailable_reason: Option<SessionTemporalRefreshUnavailableReason>,
+    blocker: Option<SessionProjectionWorkerBlocker>,
+    retry_class: Option<SessionProjectionWorkerRetryClass>,
+    unavailable_reason: Option<SessionProjectionUnavailableReason>,
     historical_state: SessionHistoricalServingState,
     history_progress: SessionHistoryCatchUpProgress,
     /// The worker went idle with no dirty flag and no queued request, and
@@ -126,9 +91,9 @@ impl Default for SessionTemporalRefreshWorkerTelemetry {
             last_pass_made_progress: false,
             queued_backlog: 0,
             durable_backlog: 0,
-            blocker: Some(SessionTemporalRefreshBlocker::WorkerStopped),
+            blocker: Some(SessionProjectionWorkerBlocker::WorkerStopped),
             retry_class: None,
-            unavailable_reason: Some(SessionTemporalRefreshUnavailableReason::Stopped),
+            unavailable_reason: Some(SessionProjectionUnavailableReason::WorkerStopped),
             historical_state: SessionHistoricalServingState::Current,
             history_progress: SessionHistoryCatchUpProgress::default(),
             quiescent: false,
@@ -661,8 +626,8 @@ impl SessionTemporalRefreshWakeState {
 
     pub fn mark_recovering(
         &self,
-        blocker: SessionTemporalRefreshBlocker,
-        retry_class: SessionTemporalRefreshRetryClass,
+        blocker: SessionProjectionWorkerBlocker,
+        retry_class: SessionProjectionWorkerRetryClass,
     ) {
         let mut telemetry = self
             .telemetry
@@ -670,7 +635,7 @@ impl SessionTemporalRefreshWakeState {
             .unwrap_or_else(PoisonError::into_inner);
         telemetry.blocker = Some(blocker);
         telemetry.retry_class = Some(retry_class);
-        telemetry.unavailable_reason = Some(SessionTemporalRefreshUnavailableReason::Recovering);
+        telemetry.unavailable_reason = Some(SessionProjectionUnavailableReason::WorkerRecovering);
     }
 
     pub fn mark_stopped(&self) {
@@ -679,9 +644,9 @@ impl SessionTemporalRefreshWakeState {
                 .telemetry
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            telemetry.blocker = Some(SessionTemporalRefreshBlocker::WorkerStopped);
+            telemetry.blocker = Some(SessionProjectionWorkerBlocker::WorkerStopped);
             telemetry.retry_class = None;
-            telemetry.unavailable_reason = Some(SessionTemporalRefreshUnavailableReason::Stopped);
+            telemetry.unavailable_reason = Some(SessionProjectionUnavailableReason::WorkerStopped);
         }
         // Every supervisor terminal path marks its state stopped. Publish that
         // transition so a waiter blocked on the worker's idle event observes
@@ -727,8 +692,8 @@ impl SessionTemporalRefreshWakeState {
             telemetry.unavailable_reason,
             telemetry.last_pass_made_progress,
         ) {
-            (Some(SessionTemporalRefreshUnavailableReason::Recovering), false) => {
-                Some(SessionTemporalRefreshUnavailableReason::Stalled)
+            (Some(SessionProjectionUnavailableReason::WorkerRecovering), false) => {
+                Some(SessionProjectionUnavailableReason::WorkerStalled)
             }
             (reason, _) => reason,
         };
@@ -762,22 +727,7 @@ impl SessionTemporalRefreshWakeState {
         };
         SessionProjectionServingStatus {
             state: match worker.unavailable_reason {
-                Some(reason) => SessionProjectionServingState::Unavailable {
-                    reason: match reason {
-                        SessionTemporalRefreshUnavailableReason::Missing => {
-                            SessionProjectionUnavailableReason::WorkerMissing
-                        }
-                        SessionTemporalRefreshUnavailableReason::Recovering => {
-                            SessionProjectionUnavailableReason::WorkerRecovering
-                        }
-                        SessionTemporalRefreshUnavailableReason::Stalled => {
-                            SessionProjectionUnavailableReason::WorkerStalled
-                        }
-                        SessionTemporalRefreshUnavailableReason::Stopped => {
-                            SessionProjectionUnavailableReason::WorkerStopped
-                        }
-                    },
-                },
+                Some(reason) => SessionProjectionServingState::Unavailable { reason },
                 None => match historical_state {
                     SessionHistoricalServingState::Current => {
                         SessionProjectionServingState::Current
@@ -806,33 +756,8 @@ impl SessionTemporalRefreshWakeState {
             },
             last_progress_at_unix_micros: worker.last_progress_at_unix_micros,
             backlog: worker.backlog,
-            blocker: worker.blocker.map(|blocker| match blocker {
-                SessionTemporalRefreshBlocker::WorkerMissing => {
-                    SessionProjectionWorkerBlocker::WorkerMissing
-                }
-                SessionTemporalRefreshBlocker::WorkerPanicked => {
-                    SessionProjectionWorkerBlocker::WorkerPanicked
-                }
-                SessionTemporalRefreshBlocker::WorkerStopped => {
-                    SessionProjectionWorkerBlocker::WorkerStopped
-                }
-                SessionTemporalRefreshBlocker::Storage => SessionProjectionWorkerBlocker::Storage,
-                SessionTemporalRefreshBlocker::Projector => {
-                    SessionProjectionWorkerBlocker::Projector
-                }
-                SessionTemporalRefreshBlocker::Deadline => SessionProjectionWorkerBlocker::Deadline,
-            }),
-            retry_class: worker.retry_class.map(|retry_class| match retry_class {
-                SessionTemporalRefreshRetryClass::Storage => {
-                    SessionProjectionWorkerRetryClass::Storage
-                }
-                SessionTemporalRefreshRetryClass::Projector => {
-                    SessionProjectionWorkerRetryClass::Projector
-                }
-                SessionTemporalRefreshRetryClass::Deadline => {
-                    SessionProjectionWorkerRetryClass::Deadline
-                }
-            }),
+            blocker: worker.blocker,
+            retry_class: worker.retry_class,
             convergence,
             history: Some(history),
         }
@@ -883,17 +808,17 @@ impl Drop for SessionTemporalRefreshWakeState {
 
 fn convergence_status(
     telemetry: &SessionTemporalRefreshWorkerTelemetry,
-    unavailable_reason: Option<SessionTemporalRefreshUnavailableReason>,
+    unavailable_reason: Option<SessionProjectionUnavailableReason>,
     automatic_history_import_enabled: bool,
 ) -> SessionConvergenceStatus {
     let state = match unavailable_reason {
         Some(
-            SessionTemporalRefreshUnavailableReason::Missing
-            | SessionTemporalRefreshUnavailableReason::Stopped,
+            SessionProjectionUnavailableReason::WorkerMissing
+            | SessionProjectionUnavailableReason::WorkerStopped,
         ) => SessionConvergenceState::Unavailable,
         Some(
-            SessionTemporalRefreshUnavailableReason::Recovering
-            | SessionTemporalRefreshUnavailableReason::Stalled,
+            SessionProjectionUnavailableReason::WorkerRecovering
+            | SessionProjectionUnavailableReason::WorkerStalled,
         )
         | None => {
             if telemetry.quiescent {
@@ -1061,14 +986,14 @@ fn historical_admission_view(
 ) -> HistoricalAdmissionView {
     match telemetry.unavailable_reason {
         Some(
-            SessionTemporalRefreshUnavailableReason::Missing
-            | SessionTemporalRefreshUnavailableReason::Stopped,
+            SessionProjectionUnavailableReason::WorkerMissing
+            | SessionProjectionUnavailableReason::WorkerStopped,
         ) => HistoricalAdmissionView::Unavailable,
         // A recovering supervisor still owns deferred history, but projection
         // availability cannot establish whether that history is terminally blocked.
         Some(
-            SessionTemporalRefreshUnavailableReason::Recovering
-            | SessionTemporalRefreshUnavailableReason::Stalled,
+            SessionProjectionUnavailableReason::WorkerRecovering
+            | SessionProjectionUnavailableReason::WorkerStalled,
         )
         | None => match &telemetry.historical_state {
             SessionHistoricalServingState::Blocked(reason_code) => {
@@ -1284,43 +1209,43 @@ mod tests {
         let state = SessionTemporalRefreshWakeState::default();
         state.observe_durable_backlog(14);
         state.mark_recovering(
-            SessionTemporalRefreshBlocker::Storage,
-            SessionTemporalRefreshRetryClass::Storage,
+            SessionProjectionWorkerBlocker::Storage,
+            SessionProjectionWorkerRetryClass::Storage,
         );
 
         let stalled = state.status();
         assert_eq!(
             stalled.unavailable_reason,
-            Some(SessionTemporalRefreshUnavailableReason::Stalled)
+            Some(SessionProjectionUnavailableReason::WorkerStalled)
         );
         assert_eq!(stalled.last_progress_at_unix_micros, None);
         assert_eq!(stalled.backlog, 14);
         assert_eq!(
             stalled.blocker,
-            Some(SessionTemporalRefreshBlocker::Storage)
+            Some(SessionProjectionWorkerBlocker::Storage)
         );
 
         state.record_pass(13, true);
         state.mark_recovering(
-            SessionTemporalRefreshBlocker::Storage,
-            SessionTemporalRefreshRetryClass::Storage,
+            SessionProjectionWorkerBlocker::Storage,
+            SessionProjectionWorkerRetryClass::Storage,
         );
         let progressing = state.status();
         assert_eq!(
             progressing.unavailable_reason,
-            Some(SessionTemporalRefreshUnavailableReason::Recovering)
+            Some(SessionProjectionUnavailableReason::WorkerRecovering)
         );
         assert!(progressing.last_progress_at_unix_micros.is_some());
 
         state.record_pass(13, false);
         state.mark_recovering(
-            SessionTemporalRefreshBlocker::Storage,
-            SessionTemporalRefreshRetryClass::Storage,
+            SessionProjectionWorkerBlocker::Storage,
+            SessionProjectionWorkerRetryClass::Storage,
         );
         let stalled_after_progress = state.status();
         assert_eq!(
             stalled_after_progress.unavailable_reason,
-            Some(SessionTemporalRefreshUnavailableReason::Stalled)
+            Some(SessionProjectionUnavailableReason::WorkerStalled)
         );
         assert!(
             stalled_after_progress
@@ -1337,8 +1262,8 @@ mod tests {
         wake.bind(&state);
         state.begin_pass();
         state.mark_recovering(
-            SessionTemporalRefreshBlocker::Storage,
-            SessionTemporalRefreshRetryClass::Storage,
+            SessionProjectionWorkerBlocker::Storage,
+            SessionProjectionWorkerRetryClass::Storage,
         );
 
         // Health keeps reporting this retry as stalled because no pass has
@@ -1346,7 +1271,7 @@ mod tests {
         // that is about to re-run the pass.
         assert_eq!(
             state.status().unavailable_reason,
-            Some(SessionTemporalRefreshUnavailableReason::Stalled)
+            Some(SessionProjectionUnavailableReason::WorkerStalled)
         );
         assert_eq!(
             wake.schedule_historical_admission(),
@@ -1366,8 +1291,8 @@ mod tests {
             });
             state.record_pass(14, made_progress);
             state.mark_recovering(
-                SessionTemporalRefreshBlocker::Storage,
-                SessionTemporalRefreshRetryClass::Storage,
+                SessionProjectionWorkerBlocker::Storage,
+                SessionProjectionWorkerRetryClass::Storage,
             );
             let wake = state.handle();
             let worker = wake.status();

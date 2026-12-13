@@ -6,12 +6,12 @@ use tracedecay_session_runtime::session_sync::test_harness::{
 };
 use tracedecay_session_runtime::session_temporal_refresh_scheduler::projector::*;
 use tracedecay_session_runtime::session_temporal_refresh_scheduler::registry::SessionTemporalRefreshSchedulerRegistry;
-use tracedecay_session_runtime::session_temporal_refresh_scheduler::wake::{
-    SessionTemporalRefreshBlocker, SessionTemporalRefreshRetryClass,
-    SessionTemporalRefreshUnavailableReason,
-};
 use tracedecay_session_temporal_store::{
     SessionTemporalAccess, SessionTemporalRefreshDiscoveryCursor,
+};
+use tracedecay_sessions::serving::{
+    SessionProjectionUnavailableReason, SessionProjectionWorkerBlocker,
+    SessionProjectionWorkerRetryClass,
 };
 
 use std::collections::HashSet;
@@ -270,9 +270,9 @@ fn equivalent_wakes_coalesce_into_one_pending_pass() {
 
 #[test]
 fn retry_classes_use_distinct_bounded_backoff_curves() {
-    let storage = session_refresh_retry_delay(SessionTemporalRefreshRetryClass::Storage, 99);
-    let projector = session_refresh_retry_delay(SessionTemporalRefreshRetryClass::Projector, 99);
-    let deadline = session_refresh_retry_delay(SessionTemporalRefreshRetryClass::Deadline, 99);
+    let storage = session_refresh_retry_delay(SessionProjectionWorkerRetryClass::Storage, 99);
+    let projector = session_refresh_retry_delay(SessionProjectionWorkerRetryClass::Projector, 99);
+    let deadline = session_refresh_retry_delay(SessionProjectionWorkerRetryClass::Deadline, 99);
 
     assert!(storage <= std::time::Duration::from_secs(2));
     assert!(projector <= std::time::Duration::from_secs(8));
@@ -475,7 +475,7 @@ async fn retained_begin_retry_prevents_discovery_queue_growth_and_cursor_advance
         assert_eq!(report.retryable_errors, 1);
         assert_eq!(
             report.retry_class,
-            Some(SessionTemporalRefreshRetryClass::Storage)
+            Some(SessionProjectionWorkerRetryClass::Storage)
         );
         begin_admitted_session_refreshes(db, &store, &state, 1, &mut report).await;
         assert_eq!(
@@ -1256,16 +1256,16 @@ async fn worker_recovery_exposes_blocker_and_drains_backlog() {
     restarted.expect("the supervisor should restart the panicked worker");
     assert_eq!(
         recovering.unavailable_reason,
-        Some(SessionTemporalRefreshUnavailableReason::Stalled)
+        Some(SessionProjectionUnavailableReason::WorkerStalled)
     );
     assert_eq!(recovering.backlog, 1);
     assert_eq!(
         recovering.blocker,
-        Some(SessionTemporalRefreshBlocker::WorkerPanicked)
+        Some(SessionProjectionWorkerBlocker::WorkerPanicked)
     );
     assert_eq!(
         recovering.retry_class,
-        Some(SessionTemporalRefreshRetryClass::Projector)
+        Some(SessionProjectionWorkerRetryClass::Projector)
     );
     assert_eq!(recovered.backlog, 0);
     assert_eq!(recovered.blocker, None);
@@ -1465,7 +1465,7 @@ async fn operation_deadline_is_bounded_and_retryable_by_class() {
     assert_eq!(report.deadline_errors, 1);
     assert_eq!(
         report.retry_class,
-        Some(SessionTemporalRefreshRetryClass::Deadline)
+        Some(SessionProjectionWorkerRetryClass::Deadline)
     );
     let retryable = SessionTemporalRefreshProjectorError::retryable("source_busy");
     let terminal = SessionTemporalRefreshProjectorError::terminal("source_invalid");

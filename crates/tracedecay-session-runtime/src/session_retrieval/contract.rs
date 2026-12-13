@@ -31,6 +31,9 @@ use tracedecay_sessions::runtime::git_correlation::GitScopeFilter;
 use tracedecay_sessions::runtime::{
     SessionMessageSearchResult, SessionMessageType, SessionSearchScope, SessionSearchTimeRange,
 };
+use tracedecay_sessions::serving::{
+    SessionProjectionWorkerBlocker, SessionProjectionWorkerRetryClass,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -340,30 +343,11 @@ pub enum SessionRetrievalUnavailableReason {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SessionRetrievalWorkerBlocker {
-    WorkerMissing,
-    WorkerPanicked,
-    WorkerStopped,
-    Storage,
-    Projector,
-    Deadline,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SessionRetrievalWorkerRetryClass {
-    Storage,
-    Projector,
-    Deadline,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 pub struct SessionRetrievalWorkerStatusView {
     pub last_progress_at_unix_micros: Option<i64>,
     pub backlog: usize,
-    pub blocker: Option<SessionRetrievalWorkerBlocker>,
-    pub retry_class: Option<SessionRetrievalWorkerRetryClass>,
+    pub blocker: Option<SessionProjectionWorkerBlocker>,
+    pub retry_class: Option<SessionProjectionWorkerRetryClass>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
