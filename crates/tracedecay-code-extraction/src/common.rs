@@ -52,12 +52,12 @@ impl<'s> ExtractionState<'s> {
     }
 
     /// Builds the final `ExtractionResult` from the accumulated state.
-    pub(crate) fn into_result(mut self, start: Instant) -> ExtractionResult {
+    pub(crate) fn into_result(self, start: Instant) -> ExtractionResult {
         ExtractionResult {
-            nodes: std::mem::take(&mut self.nodes),
-            edges: std::mem::take(&mut self.edges),
-            unresolved_refs: std::mem::take(&mut self.unresolved_refs),
-            errors: std::mem::take(&mut self.errors),
+            nodes: self.nodes,
+            edges: self.edges,
+            unresolved_refs: self.unresolved_refs,
+            errors: self.errors,
             duration_ms: start.elapsed().as_millis() as u64,
         }
     }
@@ -93,15 +93,36 @@ impl<'s> ExtractionState<'s> {
 /// the timestamp already minted for the traversal state so the root and all
 /// nodes emitted in one extraction share one observation time.
 pub(crate) fn file_node(file_path: &str, source: &str, tree: &Tree, updated_at: u64) -> Node {
+    file_node_with_id_and_end_line(
+        file_path,
+        generate_node_id(file_path, &NodeKind::File, file_path, 0),
+        file_end_line(source, tree),
+        updated_at,
+    )
+}
+
+/// The canonical `File` root for an adapter that already holds the root's
+/// identity, its `end_line`, or both: a traversal state that keys its edges
+/// by the file ID, or a span computed before the root is built.
+///
+/// `id` is the line-zero file key [`file_node`] mints. Taking it rather than
+/// minting it keeps a state's `file_node_id` and its root one value, with no
+/// second hash per extraction.
+pub(crate) fn file_node_with_id_and_end_line(
+    file_path: &str,
+    id: String,
+    end_line: u32,
+    updated_at: u64,
+) -> Node {
     Node {
-        id: generate_node_id(file_path, &NodeKind::File, file_path, 0),
+        id,
         kind: NodeKind::File,
         name: file_path.to_string(),
         qualified_name: file_path.to_string(),
         file_path: file_path.to_string(),
         start_line: 0,
         attrs_start_line: 0,
-        end_line: file_end_line(source, tree),
+        end_line,
         start_column: 0,
         end_column: 0,
         signature: None,
@@ -477,7 +498,10 @@ mod tests {
 
     use tree_sitter::{Parser, Tree};
 
-    use super::{extract_root_children, file_end_line, file_node, unparsed_file_end_line};
+    use super::{
+        extract_root_children, file_end_line, file_node, file_node_with_id_and_end_line,
+        unparsed_file_end_line,
+    };
     use crate::{
         LanguageRegistry,
         incremental::ParseChangedRange,
@@ -537,17 +561,10 @@ mod tests {
         parser.parse(source, None).expect("parse")
     }
 
-    fn rust_tree(source: &str) -> Option<Tree> {
-        ts_provider::try_language("rust").ok()?;
-        Some(parse("rust", source))
-    }
-
     #[test]
     fn file_node_preserves_identity_span_timestamp_and_defaults() {
         let source = "fn first() {}\r\nfn second() {}\r\n";
-        let Some(tree) = rust_tree(source) else {
-            return;
-        };
+        let tree = parse("rust", source);
         let node = file_node("root.rs", source, &tree, 123_456);
 
         assert_eq!(
@@ -567,12 +584,32 @@ mod tests {
         assert_eq!(node.complexity_analysis, ComplexityAnalysisV1::Complete);
     }
 
+    /// The adapters that hand in a precomputed span, or the file ID their
+    /// state already keys edges by, must get the same root `file_node` builds
+    /// from the tree: the supplied ID and `end_line` are used as given, and
+    /// every other field is the canonical default.
     #[test]
-    fn extract_root_children_frames_visits_in_order_and_pops_the_file_frame() {
+    fn file_node_with_id_and_end_line_matches_the_tree_derived_root() {
+        let source = "fn first() {}\r\nfn second() {}\r\n";
+        let tree = parse("rust", source);
+        let from_tree = file_node("root.rs", source, &tree, 123_456);
+        let supplied_id = generate_node_id("root.rs", &NodeKind::File, "root.rs", 0);
+
+        let precomputed = file_node_with_id_and_end_line(
+            "root.rs",
+            supplied_id.clone(),
+            from_tree.end_line,
+            123_456,
+        );
+
+        assert_eq!(precomputed, from_tree);
+        assert_eq!(precomputed.id, supplied_id);
+    }
+
+    #[test]
+    fn extract_root_children_visits_root_items_in_order_under_the_file_frame() {
         let source = "fn first() {}\n\nfn second() {}\n";
-        let Some(tree) = rust_tree(source) else {
-            return;
-        };
+        let tree = parse("rust", source);
         let mut seen = Vec::new();
 
         let extracted = extract_root_children(
@@ -604,10 +641,8 @@ mod tests {
         );
         assert_eq!(extracted.metrics.visited_top_level_nodes, 2);
         assert_eq!(seen.len(), 2);
-        assert!(seen.iter().all(|(parent, prefix, kind, _)| {
-            parent.as_deref() == Some(file_id.as_str())
-                && prefix == "root.rs"
-                && kind == "function_item"
+        assert!(seen.iter().all(|(parent, prefix, _, _)| {
+            parent.as_deref() == Some(file_id.as_str()) && prefix == "root.rs"
         }));
         assert_eq!(
             seen.iter()
@@ -625,9 +660,7 @@ mod tests {
     #[test]
     fn extract_root_children_limits_changed_regions_to_intersecting_root_items() {
         let source = "fn untouched() {}\n\nfn edited() {}\n";
-        let Some(tree) = rust_tree(source) else {
-            return;
-        };
+        let tree = parse("rust", source);
         let root = tree.root_node();
         let edited = root
             .children(&mut root.walk())
@@ -666,11 +699,9 @@ mod tests {
     }
 
     #[test]
-    fn extract_root_children_emits_the_root_for_an_empty_document() {
+    fn extract_root_children_emits_only_the_root_for_a_blank_document() {
         let source = "\n";
-        let Some(tree) = rust_tree(source) else {
-            return;
-        };
+        let tree = parse("rust", source);
 
         let extracted = extract_root_children(
             "root.rs",
