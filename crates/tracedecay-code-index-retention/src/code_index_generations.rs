@@ -75,8 +75,7 @@ pub use scope_roots::{
     ScopeRootAuthorityReceiptV1, ScopeRootLivenessProofV1, ScopeRootRetentionPlanV1,
     ScopeRootRetentionReceiptV1, ScopeRootRetentionReportV1, StrandedCodeIndexScopeV1,
     StrandedScopeRefusalV1, active_code_scope_identities, code_index_scope_directories,
-    code_index_scope_store_root, code_index_scopes, code_index_store_root,
-    execute_scope_root_retention, git_worktree_scope_root_inventory, insert_live_root_variants,
+    code_index_scope_store_root, code_index_store_root, execute_scope_root_retention,
     plan_scope_root_retention, plan_scope_root_retention_with_liveness_proof,
     read_code_index_scope, record_scope_root, recover_scope_root_retention,
     resolve_live_code_index_roots, scope_root_liveness_proof,
@@ -880,8 +879,8 @@ pub fn code_index_scope_hash(canonical_project_root: &Path) -> String {
     sha256_hex(canonical_project_root.to_string_lossy().as_bytes())
 }
 
-/// Plan retention with full digest verification. This is the only planner a
-/// collection may be built from.
+/// Plan retention with full digest verification, the only verification the
+/// executor applies.
 pub fn plan_code_generation_retention(
     store_root: &Path,
     vector_readable_sources: &BTreeSet<CodeGenerationId>,
@@ -1055,7 +1054,7 @@ fn prepare_next_code_generation_retention_page_cancellable(
 
 /// Build a read-only retention plan while observing the caller's cancellation
 /// authority between directory entries and bounded digest reads.
-pub fn plan_code_generation_retention_with_verification_cancellable(
+fn plan_code_generation_retention_with_verification_cancellable(
     store_root: &Path,
     vector_readable_sources: &BTreeSet<CodeGenerationId>,
     verification: GenerationDigestVerificationV1,
