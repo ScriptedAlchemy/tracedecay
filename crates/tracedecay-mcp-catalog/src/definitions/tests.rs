@@ -443,7 +443,7 @@ fn advertised(name: &str) -> &'static ToolDefinition {
 fn every_advertised_tool_name_is_unique() {
     let definitions = get_tool_definitions().expect("tool definitions");
     let mut names = BTreeSet::new();
-    for definition in &definitions {
+    for definition in definitions {
         assert!(
             names.insert(definition.name.as_str()),
             "{} is advertised twice",

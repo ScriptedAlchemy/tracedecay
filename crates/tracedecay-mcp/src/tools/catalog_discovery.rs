@@ -430,7 +430,7 @@ mod tests {
             "multi-root tools are mounted: {family:?}"
         );
         let unwithheld = family
-            .iter()
+            .into_iter()
             .filter(|name| !withheld.contains(*name))
             .collect::<Vec<_>>();
         assert!(unwithheld.is_empty(), "{unwithheld:?}");
