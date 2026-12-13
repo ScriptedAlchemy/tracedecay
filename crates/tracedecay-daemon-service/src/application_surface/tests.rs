@@ -264,8 +264,8 @@ async fn http_context_caps_caller_deadline_at_the_transport_budget() {
 
 #[test]
 fn every_configuration_operation_enters_the_canonical_dispatch_catalog() {
-    let catalog = super::application_surface_catalog().expect("application catalog");
-    let resolver = tracedecay_daemon_protocol::CatalogBindingResolver::new(&catalog);
+    let catalog = super::application_surface_catalog_ref().expect("application catalog");
+    let resolver = tracedecay_daemon_protocol::CatalogBindingResolver::new(catalog);
     let profile_id = tracedecay_tool_catalog::ProfileId::new(
         tracedecay_contracts::APPLICATION_DEFAULT_PROFILE_ID,
     )
@@ -349,8 +349,8 @@ fn dashboard_configuration_dispatch_preserves_http_application_semantics() {
 
 #[test]
 fn cli_mcp_and_http_resolve_every_operation_through_the_current_catalog_gate() {
-    let catalog = super::application_surface_catalog().expect("application catalog");
-    let resolver = tracedecay_daemon_protocol::CatalogBindingResolver::new(&catalog);
+    let catalog = super::application_surface_catalog_ref().expect("application catalog");
+    let resolver = tracedecay_daemon_protocol::CatalogBindingResolver::new(catalog);
     let profile_id = tracedecay_tool_catalog::ProfileId::new(
         tracedecay_contracts::APPLICATION_DEFAULT_PROFILE_ID,
     )
@@ -405,8 +405,8 @@ fn cli_mcp_and_http_resolve_every_operation_through_the_current_catalog_gate() {
 
 #[test]
 fn health_delta_has_cli_mcp_http_parity_and_one_typed_request() {
-    let catalog = super::application_surface_catalog().expect("application catalog");
-    let resolver = tracedecay_daemon_protocol::CatalogBindingResolver::new(&catalog);
+    let catalog = super::application_surface_catalog_ref().expect("application catalog");
+    let resolver = tracedecay_daemon_protocol::CatalogBindingResolver::new(catalog);
     let profile_id = tracedecay_tool_catalog::ProfileId::new(
         tracedecay_contracts::APPLICATION_DEFAULT_PROFILE_ID,
     )
@@ -683,7 +683,7 @@ async fn http_git_read_routes_preserve_the_canonical_typed_request() {
 
 #[test]
 fn every_callable_cli_and_mcp_binding_names_an_application_operation() {
-    let catalog = super::application_surface_catalog().expect("application catalog");
+    let catalog = super::application_surface_catalog_ref().expect("application catalog");
     let mut unmapped = std::collections::BTreeSet::new();
 
     for capability in catalog.capabilities() {

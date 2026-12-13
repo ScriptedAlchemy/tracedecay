@@ -670,11 +670,11 @@ mod tests {
     fn help_example_expands_referenced_object_schemas() {
         let definition = tracedecay_mcp_catalog::get_tool_definitions()
             .expect("tool definitions")
-            .into_iter()
+            .iter()
             .find(|definition| definition.name == "tracedecay_implementations")
             .expect("implementations is advertised");
 
-        let help = render_tool_cli_help(&definition);
+        let help = render_tool_cli_help(definition);
         let example = help
             .lines()
             .find(|line| line.trim_start().starts_with('{'))
@@ -691,7 +691,7 @@ mod tests {
     fn source_lines_cli_views_keep_both_complete_request_shapes() {
         let definition = tracedecay_mcp_catalog::get_tool_definitions()
             .expect("tool definitions")
-            .into_iter()
+            .iter()
             .find(|definition| definition.name == "tracedecay_source_lines")
             .expect("source lines is advertised");
         let indexed = json!({
@@ -753,7 +753,7 @@ mod tests {
                 .is_err()
         );
 
-        let help = render_tool_cli_help(&definition);
+        let help = render_tool_cli_help(definition);
         for flag in [
             "--file",
             "--span",
@@ -802,11 +802,11 @@ mod tests {
     fn rename_help_requires_the_exact_preview_repository_revision() {
         let definition = tracedecay_mcp_catalog::get_tool_definitions()
             .expect("tool definitions")
-            .into_iter()
+            .iter()
             .find(|definition| definition.name == "tracedecay_rename_symbol")
             .expect("rename_symbol is advertised");
 
-        let help = render_tool_cli_help(&definition);
+        let help = render_tool_cli_help(definition);
         assert!(help.contains(
             "object with required keys: preview_id, preview_digest, plan_digest, repository_revision, graph_revision"
         ));

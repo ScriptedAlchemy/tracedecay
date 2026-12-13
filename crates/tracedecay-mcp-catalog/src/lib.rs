@@ -38,8 +38,8 @@ pub use catalog_error::McpCatalogError;
 pub use category::ToolCategory;
 pub use definitions::{
     ALWAYS_LOAD_META, RESPONSE_RETRIEVE_TOOL, cli_tool_definition, format_capable_tool_names,
-    get_tool_definitions, get_tool_definitions_ref, mcp_input_schema,
-    project_catalog_discovery_scope, tool_defaults_to_markdown,
+    get_tool_definitions, mcp_input_schema, project_catalog_discovery_scope,
+    tool_defaults_to_markdown,
 };
 pub use project_access::registered_project_reader_tool_names;
 

@@ -333,11 +333,11 @@ fn cursor_commands_are_hygienic_and_reference_resolve() {
     assert_no_violations("cursor command integrity", &violations);
 }
 
-fn mcp_tool_names() -> BTreeSet<String> {
+fn mcp_tool_names() -> BTreeSet<&'static str> {
     get_tool_definitions()
         .expect("tool definitions")
-        .into_iter()
-        .map(|definition| definition.name)
+        .iter()
+        .map(|definition| definition.name.as_str())
         .collect()
 }
 
@@ -345,7 +345,7 @@ fn tool_reference_regex() -> Regex {
     Regex::new(r"tracedecay_[a-z_]+\*?").unwrap()
 }
 
-fn tool_reference_resolves(reference: &str, names: &BTreeSet<String>) -> bool {
+fn tool_reference_resolves(reference: &str, names: &BTreeSet<&'static str>) -> bool {
     match reference.strip_suffix('*') {
         Some(prefix) => names.iter().any(|name| name.starts_with(prefix)),
         None => names.contains(reference) || NON_TOOL_IDENTIFIERS.contains(&reference),

@@ -112,7 +112,8 @@ fn compose_node_independent_definitions(
         .collect::<BTreeSet<_>>();
     let catalog_operations = catalog_mcp_tool_names(catalog);
     let mut definitions = get_tool_definitions()?
-        .into_iter()
+        .iter()
+        .cloned()
         .filter(|definition| {
             !catalog_operations.contains(&definition.name)
                 || visible_operations.contains(&definition.name)
@@ -416,19 +417,22 @@ mod tests {
         let withheld = withheld_under("compact");
         let listed = get_tool_definitions()
             .expect("tool definitions")
-            .into_iter()
-            .map(|definition| definition.name)
+            .iter()
+            .map(|definition| definition.name.as_str())
             .collect::<BTreeSet<_>>();
         let family = listed
             .iter()
             .filter(|name| name.starts_with("tracedecay_multi_root_"))
-            .cloned()
+            .copied()
             .collect::<BTreeSet<_>>();
         assert!(
             family.len() >= 3,
             "multi-root tools are mounted: {family:?}"
         );
-        let unwithheld = family.difference(&withheld).collect::<Vec<_>>();
+        let unwithheld = family
+            .iter()
+            .filter(|name| !withheld.contains(*name))
+            .collect::<Vec<_>>();
         assert!(unwithheld.is_empty(), "{unwithheld:?}");
         assert!(
             !withheld.contains("tracedecay_source_lines"),

@@ -46,17 +46,14 @@ fn configuration_deadline(
     operation: ApplicationSurfaceOperation,
     observed_at: UtcMicros,
 ) -> tracedecay_domain::errors::Result<Deadline> {
-    let application_operation =
-        tracedecay_contracts::configuration::configuration_surface_operation(operation.as_str())
-            .map_err(|error| config_error(error.to_string()))?
-            .ok_or_else(|| config_error("configuration operation is not cataloged"))?;
-    let catalog = tracedecay_daemon_service::application_surface::application_surface_catalog()
-        .map_err(|error| config_error(error.to_string()))?;
-    let maximum_millis = catalog
-        .capability(application_operation.capability_id())
-        .ok_or_else(|| config_error("configuration capability is not cataloged"))?
-        .deadline()
-        .maximum_millis();
+    let maximum_millis =
+        tracedecay_daemon_service::application_surface::application_operation_deadline_ceiling(
+            operation,
+        )
+        .map_err(|error| config_error(error.to_string()))?
+        .as_millis();
+    let maximum_millis = u64::try_from(maximum_millis)
+        .map_err(|_| config_error("configuration deadline exceeds the millisecond clock"))?;
     let maximum_micros = i64::try_from(maximum_millis)
         .ok()
         .and_then(|millis| millis.checked_mul(1_000))

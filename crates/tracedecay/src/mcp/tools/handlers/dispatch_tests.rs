@@ -153,11 +153,11 @@ async fn advertised_tools_resolve_one_concrete_dispatch_entry() {
     )
     .await;
     let options = ToolCallRegistryOptions::default();
-    let mut advertised = BTreeSet::new();
+    let mut advertised: BTreeSet<&str> = BTreeSet::new();
 
     for definition in get_tool_definitions().expect("tool definitions") {
         assert!(
-            advertised.insert(definition.name.clone()),
+            advertised.insert(definition.name.as_str()),
             "{} is advertised more than once",
             definition.name
         );

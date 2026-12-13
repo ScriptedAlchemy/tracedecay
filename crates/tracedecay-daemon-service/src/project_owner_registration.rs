@@ -78,7 +78,7 @@ pub fn project_owner_capabilities() -> Result<BTreeSet<CapabilityId>, Applicatio
             .capability_id()
             .clone(),
     );
-    for operation in tracedecay_contracts::RetainedSurfaceOperation::CALLABLE {
+    for operation in tracedecay_contracts::RetainedSurfaceOperation::ALL {
         let operation = tracedecay_contracts::retained_surface_application_operation(operation)?;
         capabilities.insert(operation.capability_id().clone());
     }
@@ -127,7 +127,7 @@ mod tests {
     #[test]
     fn project_owner_capabilities_cover_every_retained_operation() {
         let capabilities = project_owner_capabilities().expect("project-owner capabilities");
-        for operation in tracedecay_contracts::RetainedSurfaceOperation::CALLABLE {
+        for operation in tracedecay_contracts::RetainedSurfaceOperation::ALL {
             let operation = tracedecay_contracts::retained_surface_application_operation(operation)
                 .expect("retained operation");
             assert!(capabilities.contains(operation.capability_id()));
