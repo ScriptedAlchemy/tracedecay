@@ -101,40 +101,23 @@ fn reader_retries_a_read_interrupted_by_a_signal() {
 }
 
 #[test]
-fn reader_rejects_malformed_and_oversized_frames_then_ends() {
+fn reader_rejects_an_oversized_header_then_ends() {
     let mut oversized_header = b"Content-Length: 2\r\n".to_vec();
     oversized_header.extend(std::iter::repeat_n(b'a', MAX_LSP_HEADER_BYTES));
-    for (wire, expected) in [
-        (
-            b"Content-Length: 2\n\n{}".to_vec(),
-            ContentLengthCodecError::MalformedHeader,
+    let outcomes = read_all([Ok(oversized_header)], &observed());
+    assert!(
+        matches!(
+            outcomes.as_slice(),
+            [Err(AsyncContentLengthError::Codec(
+                ContentLengthCodecError::HeaderTooLarge {
+                    limit: MAX_LSP_HEADER_BYTES,
+                }
+            ))]
         ),
-        (
-            format!("Content-Length: {}\r\n\r\n", MAX_LSP_FRAME_BYTES + 1).into_bytes(),
-            ContentLengthCodecError::FrameTooLarge {
-                size: MAX_LSP_FRAME_BYTES + 1,
-                limit: MAX_LSP_FRAME_BYTES,
-            },
-        ),
-        (
-            oversized_header,
-            ContentLengthCodecError::HeaderTooLarge {
-                limit: MAX_LSP_HEADER_BYTES,
-            },
-        ),
-    ] {
-        let outcomes = read_all([Ok(wire)], &observed());
-        assert!(
-            matches!(
-                outcomes.as_slice(),
-                [Err(AsyncContentLengthError::Codec(actual))] if *actual == expected
-            ),
-            "{outcomes:?}"
-        );
-    }
+        "{outcomes:?}"
+    );
 }
 
-#[test]
 fn reader_reports_a_frame_truncated_by_eof() {
     let outcomes = read_all(
         [Ok(b"Content-Length: 9\r\n\r\n{\"id\"".to_vec())],

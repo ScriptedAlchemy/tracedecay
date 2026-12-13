@@ -6,6 +6,7 @@
 //! its module prefix.
 
 mod analyzer_runtime;
+mod async_content_length;
 mod bridge_protocol;
 mod content_length_framing;
 mod diagnostic_publication_stress;

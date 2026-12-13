@@ -96,15 +96,11 @@ impl AnalyzerProcess {
         let partial = Arc::clone(&partial_frame);
         let mut stdout_watch = stdout_watch;
         spawn_thread("tracedecay-lsp-analyzer-stdout", name, move || {
-            let mut reader = ContentLengthFrameReader::new(
-                |buf: &mut [u8]| stdout_watch.read(&mut stdout, buf),
-                |is_partial| partial.store(is_partial, Ordering::Release),
+            deliver_frames(
+                &mut |buf: &mut [u8]| stdout_watch.read(&mut stdout, buf),
+                &frame_sender,
+                &partial,
             );
-            while let Some(frame) = reader.next_frame()
-                && frame_sender.send_blocking(frame).is_err()
-            {
-                return;
-            }
         })?;
         let capture = Arc::new(Mutex::new(Vec::new()));
         let (stderr_closed_sender, stderr_closed) = async_channel::bounded::<()>(1);
@@ -305,6 +301,28 @@ fn reap_child(child: &mut Child) -> io::Result<ExitStatus> {
     }
 }
 
+/// Decodes strict frames from `read` until EOF, the first failure, or the
+/// client hanging up. The channel holds one frame, so an unread stdout
+/// backpressures the analyzer as an unpolled reader did.
+///
+/// `partial` is published before each outcome, so an owner polling at a
+/// deadline never sees a finished envelope as held.
+fn deliver_frames(
+    mut read: impl FnMut(&mut [u8]) -> io::Result<usize>,
+    frames: &async_channel::Sender<FrameResult>,
+    partial: &AtomicBool,
+) {
+    let mut reader = ContentLengthFrameReader::new(
+        |buf: &mut [u8]| read(buf),
+        |is_partial| partial.store(is_partial, Ordering::Release),
+    );
+    while let Some(frame) = reader.next_frame() {
+        if frames.send_blocking(frame).is_err() {
+            return;
+        }
+    }
+}
+
 /// Keeps the first `STDERR_CAPTURE_BYTES` and drains the rest, so a chatty
 /// analyzer never blocks on a full stderr pipe.
 fn drain_stderr(mut read: impl FnMut(&mut [u8]) -> io::Result<usize>, capture: &Mutex<Vec<u8>>) {
@@ -364,13 +382,11 @@ mod tests {
         let partial = Arc::clone(&partial_frame);
         std::thread::spawn(move || {
             let mut feed = feed;
-            let mut reader = ContentLengthFrameReader::new(
-                |buf: &mut [u8]| feed.read(buf),
-                |is_partial| partial.store(is_partial, Ordering::Release),
+            deliver_frames(
+                &mut |buf: &mut [u8]| feed.read(buf),
+                &frame_sender,
+                &partial,
             );
-            while let Some(frame) = reader.next_frame()
-                && frame_sender.send_blocking(frame).is_ok()
-            {}
         });
         let (_, exited) = async_channel::bounded(1);
         let (writes, _) = async_channel::bounded(1);
@@ -494,6 +510,33 @@ mod tests {
 
         drop(send);
         assert_eq!(read(settled).unwrap(), FramePoll::Closed);
+    }
+
+    fn spawned_analyzer_delivers_every_frame_until_it_exits() {
+        let mut command = Command::new("/bin/sh");
+        command.args([
+            "-c",
+            "printf 'Content-Length: 2\\r\\n\\r\\n{}Content-Length: 2\\r\\n\\r\\n[]'",
+        ]);
+        native_runtime::block_on(async {
+            let mut process = AnalyzerProcess::spawn(command, "two-frames").await.unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            assert_eq!(
+                process.read_frame_until(deadline).await.unwrap(),
+                FramePoll::Frame(b"{}".to_vec())
+            );
+            assert_eq!(
+                process.read_frame_until(deadline).await.unwrap(),
+                FramePoll::Frame(b"[]".to_vec())
+                "the second frame must follow the first"
+            );
+            assert_eq!(
+                process.read_frame_until(deadline).await.unwrap(),
+                FramePoll::Closed
+            );
+            assert!(process.terminate().await.unwrap().success());
+        })
+        .unwrap();
     }
 
     #[cfg(unix)]

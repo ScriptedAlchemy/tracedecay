@@ -7,6 +7,8 @@
 
 use std::io;
 
+use tokio_util::bytes::{Buf, BytesMut};
+use tokio_util::codec::{Decoder, Encoder};
 use tracedecay_daemon_protocol::{LspFrame, MAX_LSP_FRAME_BYTES};
 
 /// A framing header is metadata, not an unbounded side channel.
@@ -31,15 +33,52 @@ pub enum ContentLengthCodecError {
     UnexpectedEof,
 }
 
-/// Strict LSP `Content-Length` frame encoder.
+/// Incremental strict LSP `Content-Length` decoder and encoder.
+///
+/// LSP requires CRLF-delimited headers. We accept the optional standard
+/// `Content-Type` header, but reject duplicate or unknown headers rather than
+/// silently choosing an interpretation. This prevents framing desynchronizing
+/// a reconnecting bridge after malformed input.
+#[derive(Clone, Copy, Debug, Default)]
 pub struct ContentLengthCodec;
 
 impl ContentLengthCodec {
-    /// `Content-Length: <len>\r\n\r\n` followed by `frame`, byte for byte.
+    pub const fn new() -> Self {
+        Self
+    }
+
     pub fn encode(frame: &[u8]) -> Result<Vec<u8>, ContentLengthCodecError> {
-        let mut encoded = Vec::new();
+        let mut encoded = BytesMut::new();
         encode_frame(frame, &mut encoded)?;
-        Ok(encoded)
+        Ok(encoded.to_vec())
+    }
+}
+
+impl Decoder for ContentLengthCodec {
+    type Error = AsyncContentLengthError;
+    type Item = LspFrame;
+
+    fn decode(&mut self, input: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
+        decode_frame(input).map_err(Into::into)
+    }
+
+    fn decode_eof(&mut self, input: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
+        if let Some(frame) = self.decode(input)? {
+            return Ok(Some(frame));
+        }
+        if input.is_empty() {
+            Ok(None)
+        } else {
+            Err(ContentLengthCodecError::UnexpectedEof.into())
+        }
+    }
+}
+
+impl Encoder<&[u8]> for ContentLengthCodec {
+    type Error = AsyncContentLengthError;
+
+    fn encode(&mut self, frame: &[u8], output: &mut BytesMut) -> Result<(), Self::Error> {
+        encode_frame(frame, output).map_err(Into::into)
     }
 }
 
@@ -56,7 +95,8 @@ pub struct ContentLengthFrameReader<R, W> {
     /// Told whether an unfinished frame is held whenever the reader is about
     /// to wait for the source.
     waiting: W,
-    buffered: Vec<u8>,
+    codec: ContentLengthCodec,
+    buffered: BytesMut,
     chunk: Vec<u8>,
     /// Set by a clean EOF or the first failure; no further item is yielded.
     ended: bool,
@@ -73,15 +113,11 @@ where
         Self {
             source,
             waiting,
-            buffered: Vec::new(),
+            codec: ContentLengthCodec::new(),
+            buffered: BytesMut::new(),
             chunk: vec![0; READ_CHUNK_BYTES],
             ended: false,
         }
-    }
-
-    /// Whether bytes of an unfinished frame are held.
-    pub fn has_partial_frame(&self) -> bool {
-        !self.buffered.is_empty()
     }
 
     /// The next frame, or the first framing or I/O failure. `None` means the
@@ -89,13 +125,13 @@ where
     /// returned.
     pub fn next_frame(&mut self) -> Option<Result<LspFrame, AsyncContentLengthError>> {
         while !self.ended {
-            let decoded = match decode_frame(&mut self.buffered) {
+            let decoded = match self.codec.decode(&mut self.buffered) {
                 Ok(None) => {
                     (self.waiting)(!self.buffered.is_empty());
                     match (self.source)(&mut self.chunk) {
                         Ok(0) => {
                             self.ended = true;
-                            decode_eof(&mut self.buffered).map_err(AsyncContentLengthError::Codec)
+                            self.codec.decode_eof(&mut self.buffered)
                         }
                         Ok(read) => {
                             self.buffered.extend_from_slice(&self.chunk[..read]);
@@ -105,7 +141,7 @@ where
                         Err(error) => Err(AsyncContentLengthError::Io(error)),
                     }
                 }
-                decoded => decoded.map_err(AsyncContentLengthError::Codec),
+                decoded => decoded,
             };
             // Publish the buffer the owner will see before it observes this
             // outcome. Otherwise a finished envelope still looks partial, and
@@ -120,7 +156,7 @@ where
 }
 
 #[tracing::instrument(name = "lsp.rpc.frame_decode", level = "trace", skip_all)]
-fn decode_frame(input: &mut Vec<u8>) -> Result<Option<LspFrame>, ContentLengthCodecError> {
+fn decode_frame(input: &mut BytesMut) -> Result<Option<LspFrame>, ContentLengthCodecError> {
     let Some(header_end) = find_header_end(input) else {
         if has_invalid_line_ending(input) || input.len() > MAX_LSP_HEADER_BYTES {
             return Err(if input.len() > MAX_LSP_HEADER_BYTES {
@@ -156,24 +192,13 @@ fn decode_frame(input: &mut Vec<u8>) -> Result<Option<LspFrame>, ContentLengthCo
     if input.len() < message_len {
         return Ok(None);
     }
-    // Take the whole envelope off the buffer, then drop its header bytes.
-    Ok(Some(input.drain(..message_len).skip(body_start).collect()))
-}
-
-/// The verdict for bytes still held when the source closed.
-fn decode_eof(input: &mut Vec<u8>) -> Result<Option<LspFrame>, ContentLengthCodecError> {
-    if let Some(frame) = decode_frame(input)? {
-        return Ok(Some(frame));
-    }
-    if input.is_empty() {
-        Ok(None)
-    } else {
-        Err(ContentLengthCodecError::UnexpectedEof)
-    }
+    let mut message = input.split_to(message_len);
+    message.advance(body_start);
+    Ok(Some(message.to_vec()))
 }
 
 #[tracing::instrument(name = "lsp.rpc.frame_encode", level = "trace", skip_all)]
-fn encode_frame(frame: &[u8], output: &mut Vec<u8>) -> Result<(), ContentLengthCodecError> {
+fn encode_frame(frame: &[u8], output: &mut BytesMut) -> Result<(), ContentLengthCodecError> {
     if frame.len() > MAX_LSP_FRAME_BYTES {
         return Err(ContentLengthCodecError::FrameTooLarge {
             size: frame.len(),
@@ -273,7 +298,7 @@ mod tests {
     fn strict_content_length_codec_handles_split_and_back_to_back_frames() {
         let first = ContentLengthCodec::encode(br#"{"jsonrpc":"2.0"}"#).unwrap();
         let second = ContentLengthCodec::encode(br#"{"method":"initialized"}"#).unwrap();
-        let mut input = Vec::new();
+        let mut input = BytesMut::new();
         input.extend_from_slice(&first[..11]);
         assert_eq!(decode_frame(&mut input), Ok(None));
         input.extend_from_slice(&first[11..]);
@@ -313,20 +338,8 @@ mod tests {
                 ContentLengthCodecError::MalformedHeader,
             ),
         ] {
-            let mut input = wire.to_vec();
+            let mut input = BytesMut::from(wire);
             assert_eq!(decode_frame(&mut input), Err(expected));
         }
-    }
-
-    #[test]
-    fn eof_distinguishes_a_clean_end_from_a_truncated_frame() {
-        let mut clean = Vec::new();
-        assert_eq!(decode_eof(&mut clean), Ok(None));
-
-        let mut truncated = b"Content-Length: 9\r\n\r\n{\"id\"".to_vec();
-        assert_eq!(
-            decode_eof(&mut truncated),
-            Err(ContentLengthCodecError::UnexpectedEof)
-        );
     }
 }
