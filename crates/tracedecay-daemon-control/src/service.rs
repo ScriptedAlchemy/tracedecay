@@ -3,7 +3,7 @@ use std::fmt::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 use sha2::Digest;
@@ -18,6 +18,7 @@ use crate::{RemoteBrainTlsConfig, SOCKET_ENV};
 
 mod probe;
 mod runner;
+mod startup;
 mod unit_file;
 mod windows_task;
 
@@ -29,6 +30,9 @@ mod tests;
 #[allow(clippy::expect_used)]
 mod update_restore_tests;
 
+#[cfg(all(test, unix))]
+mod startup_tests;
+
 pub use probe::{
     DaemonProcessProofV1, daemon_reachable, daemon_reset_required_stores, daemon_socket_connectable,
 };
@@ -39,6 +43,7 @@ use probe::{
     daemon_transport_display,
 };
 use runner::{ServiceManagerUnreachable, ServicePlatform, ServiceRunner, ServiceStateError};
+use startup::ReadinessObservation;
 use unit_file::{
     launchd_plist_env_value, read_service_unit, remove_service_unit, service_unit_exists,
     service_unit_path, socket_path_from_unit_text, write_service_unit,
@@ -1541,18 +1546,12 @@ fn wait_for_installed_service_state_with_runner(
     expected: DaemonServiceState,
     expected_version: &str,
 ) -> Result<()> {
-    // A freshly restored daemon may legitimately spend a while on startup
-    // recovery (schema migrations, projection rebuilds, transcript catch-up)
-    // before it answers its first initialize, so the restoration window is
-    // generous, bounded, with progress visibility, rather than a snap
-    // judgement that fails a healthy, still-converging service.
-    const TOTAL_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(3);
     wait_for_installed_service_state_with(
         profile,
         runner,
         expected,
         expected_version,
-        TOTAL_TIMEOUT,
+        Duration::from_mins(3),
     )
 }
 
@@ -1561,85 +1560,59 @@ fn wait_for_installed_service_state_with(
     runner: &ServiceRunner,
     expected: DaemonServiceState,
     expected_version: &str,
-    total_timeout: std::time::Duration,
+    total_timeout: Duration,
 ) -> Result<()> {
-    // The bound is a wall-clock deadline, not an attempt count: each attempt
-    // calls into `query_daemon_identity`, which itself has a per-probe
-    // timeout for a connect-but-never-answer daemon. An attempt-count bound
-    // multiplies that per-probe timeout by the attempt count in the worst
-    // case, which can stretch total wait time (and the progress-message
-    // cadence) far past what the caller's window promises. Bounding by
-    // elapsed wall-clock time keeps the overall wait, and how often we
-    // report progress, independent of per-probe cost.
-    const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
-    const PROGRESS_INTERVAL: std::time::Duration = std::time::Duration::from_secs(20);
-
-    let deadline = std::time::Instant::now() + total_timeout;
-    let mut last = installed_service_status_snapshot(profile, runner, expected_version)?;
-    let mut last_progress = std::time::Instant::now();
-    loop {
-        let (actual, _, socket_state, protocol_state) = &last;
-        if restored_service_matches(expected, *actual, *socket_state, protocol_state) {
-            return Ok(());
-        }
-        let now = std::time::Instant::now();
-        if now >= deadline {
-            break;
-        }
-        if now.duration_since(last_progress) >= PROGRESS_INTERVAL {
-            eprintln!(
-                "Waiting for the restored daemon to reach {expected:?} (service {actual:?}, socket {socket_state}, protocol {protocol_state})…"
-            );
-            last_progress = now;
-        }
-        std::thread::sleep(POLL_INTERVAL.min(deadline.saturating_duration_since(now)));
-        last = installed_service_status_snapshot(profile, runner, expected_version)?;
-    }
-
-    let (actual, socket_path, socket_state, protocol_state) = last;
-    Err(TraceDecayError::Config {
-        message: format!(
-            "TraceDecay daemon did not return to {expected:?}: service is {actual:?}, socket '{}' is {socket_state}, and protocol readiness is {protocol_state}",
-            socket_path.display()
-        ),
-    })
+    startup::wait_for_readiness(
+        expected,
+        total_timeout,
+        &runner.log_hint(profile),
+        |deadline| installed_service_status_snapshot(profile, runner, expected_version, deadline),
+        Instant::now,
+        std::thread::sleep,
+    )
 }
 
 fn installed_service_status_snapshot(
     profile: &ProfileRoot,
     runner: &ServiceRunner,
     expected_version: &str,
-) -> Result<(
-    DaemonServiceState,
-    PathBuf,
-    DaemonSocketState,
-    DaemonProtocolState,
-)> {
-    const READINESS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+    deadline: Instant,
+) -> Result<ReadinessObservation> {
+    const READINESS_TIMEOUT: Duration = Duration::from_secs(10);
     let service_path = service_unit_path(profile)?;
     if !service_unit_exists(profile, &service_path)? {
         let socket_path = default_socket_path(profile.data_dir())?;
         let socket_state = daemon_socket_state(&socket_path);
-        return Ok((
-            DaemonServiceState::Missing,
+        return Ok(ReadinessObservation {
+            service: DaemonServiceState::Missing,
             socket_path,
-            socket_state,
-            DaemonProtocolState::NotRequired,
-        ));
+            socket: socket_state,
+            protocol: DaemonProtocolState::NotRequired,
+            startup: None,
+        });
     }
     let unit = read_service_unit(profile, &service_path)?;
     let socket_path =
         socket_path_from_unit_text(&unit).unwrap_or(default_socket_path(profile.data_dir())?);
-    let actual = runner.service_state()?;
-    let (socket_state, protocol_state) = if actual.is_running() {
-        daemon_readiness_probe(profile, &socket_path, expected_version, READINESS_TIMEOUT)
+    let startup = startup::pre_bind_authority(profile, &socket_path, expected_version);
+    let (service, pid) = runner.observe_service(startup.is_some())?;
+    let (socket, protocol) = if service.is_running() {
+        let timeout = READINESS_TIMEOUT.min(deadline.saturating_duration_since(Instant::now()));
+        daemon_readiness_probe(profile, &socket_path, expected_version, timeout)
     } else {
         (
             daemon_socket_state(&socket_path),
             DaemonProtocolState::NotRequired,
         )
     };
-    Ok((actual, socket_path, socket_state, protocol_state))
+    Ok(ReadinessObservation {
+        service,
+        socket_path,
+        socket,
+        protocol,
+        startup: startup
+            .filter(|process| Some(process.pid) == pid && socket == DaemonSocketState::Missing),
+    })
 }
 
 fn restored_service_matches(

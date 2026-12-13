@@ -90,13 +90,15 @@ pub(super) type ClientOutcome = NativeTaskOutcome<std::result::Result<(), String
 pub(super) type ClientTasks = native_runtime::NativeTaskSet<std::result::Result<(), String>>;
 
 #[tracing::instrument(name = "daemon.bootstrap.catalog_prewarm", level = "trace", skip_all)]
-fn prewarm_static_daemon_bootstrap_catalog() {
+fn prewarm_static_daemon_bootstrap_catalog(bootstrap_started: Instant) {
+    log_startup_phase(bootstrap_started, "prewarm_catalog");
     if let Err(error) = prewarm_daemon_bootstrap_catalog() {
         tracing::warn!(
             %error,
             "static MCP bootstrap catalog prewarm failed; tools/list will return a typed error"
         );
     }
+    log_startup_phase(bootstrap_started, "catalog_prewarm_finished");
 }
 
 fn log_catalog_prewarm_task(result: std::result::Result<(), String>) {
@@ -106,6 +108,17 @@ fn log_catalog_prewarm_task(result: std::result::Result<(), String>) {
             "static MCP bootstrap catalog prewarm task failed; tools/list will retry lazily"
         );
     }
+}
+
+fn log_startup_phase(started: Instant, phase: &str) {
+    log_daemon_event(
+        "daemon_startup",
+        &[
+            ("pid", std::process::id().to_string()),
+            ("phase", phase.to_owned()),
+            ("elapsed_ms", started.elapsed().as_millis().to_string()),
+        ],
+    );
 }
 
 #[cfg(unix)]
@@ -140,8 +153,11 @@ async fn run_foreground_loopback(
     remote_tls: Option<RemoteBrainTlsConfig>,
 ) -> Result<()> {
     let bootstrap_started = Instant::now();
+    log_startup_phase(bootstrap_started, "acquire_lifecycle_lease");
     let profile_root = profile.data_dir().to_path_buf();
-    let catalog_prewarm = native_runtime::spawn_blocking(prewarm_static_daemon_bootstrap_catalog);
+    let catalog_prewarm = native_runtime::spawn_blocking(move || {
+        prewarm_static_daemon_bootstrap_catalog(bootstrap_started);
+    });
     let requested = default_loopback_endpoint();
     let _lifecycle_lease = {
         let _span = tracing::trace_span!("daemon.bootstrap.lifecycle_lease").entered();
@@ -152,8 +168,10 @@ async fn run_foreground_loopback(
             )
         }
     }?;
+    log_startup_phase(bootstrap_started, "acquire_daemon_authority");
     let mut authority =
         authority::DaemonAuthority::acquire(&profile_root, &requested, binary_version()?)?;
+    log_startup_phase(bootstrap_started, "prepare_profile_owners");
     let _database_scope = tracedecay_runtime_core::db::enter_daemon_database_scope(
         &profile_root,
         authority.record().epoch,
@@ -174,10 +192,12 @@ async fn run_foreground_loopback(
         invocation: invocation.clone(),
         project_open_gates: Arc::clone(&project_open_gates),
     };
-    if !prepare_loopback_profile(&deletion_owners, catalog_prewarm).await? {
+    if !prepare_profile(&deletion_owners, catalog_prewarm, bootstrap_started).await? {
         return Ok(());
     }
-    let listener = bind_loopback_listener(&mut authority).await?;
+    log_startup_phase(bootstrap_started, "bind_daemon_endpoint");
+    let listener = bind_loopback_listener(&mut authority, bootstrap_started).await?;
+    log_startup_phase(bootstrap_started, "bind_http_application");
     let (http_application_registry, http_application_service) =
         bind_loopback_http_application(&mut authority, &deletion_owners, remote_tls.as_ref())
             .await?;
@@ -254,11 +274,12 @@ async fn spawn_loopback_maintenance(
     .await
 }
 
-#[cfg(not(unix))]
-async fn prepare_loopback_profile(
+async fn prepare_profile(
     owners: &remote_deletion::RemoteDeletionRuntimeOwners,
     catalog_prewarm: futures_util::future::BoxFuture<'static, std::result::Result<(), String>>,
+    bootstrap_started: Instant,
 ) -> Result<bool> {
+    log_startup_phase(bootstrap_started, "check_remote_account_deletion");
     if let remote_deletion::RemoteDeletionBootMode::DeletionOnly(receipt) =
         remote_deletion::resume_remote_account_deletion_for_boot(owners).await?
     {
@@ -269,8 +290,14 @@ async fn prepare_loopback_profile(
         );
         return Ok(false);
     }
+    log_startup_phase(bootstrap_started, "load_profile_session_worker_plan");
     let (worker_plan, catalog_prewarm) = tokio::join!(
-        install_profile_worker_plan(&owners.administration, &owners.invocation),
+        async {
+            let result =
+                install_profile_worker_plan(&owners.administration, &owners.invocation).await;
+            log_startup_phase(bootstrap_started, "profile_session_worker_plan_finished");
+            result
+        },
         catalog_prewarm
     );
     worker_plan?;
@@ -281,6 +308,7 @@ async fn prepare_loopback_profile(
 #[cfg(not(unix))]
 async fn bind_loopback_listener(
     authority: &mut authority::DaemonAuthority,
+    bootstrap_started: Instant,
 ) -> Result<BrokerListener> {
     let (listener, endpoint) = tracing::Instrument::instrument(
         BrokerListener::bind(authority.endpoint()),
@@ -288,7 +316,16 @@ async fn bind_loopback_listener(
     )
     .await?;
     authority.publish_endpoint(&endpoint)?;
-    log_daemon_event("daemon_listening", &[("endpoint", endpoint.to_string())]);
+    log_daemon_event(
+        "daemon_listening",
+        &[
+            ("endpoint", endpoint.to_string()),
+            (
+                "elapsed_ms",
+                bootstrap_started.elapsed().as_millis().to_string(),
+            ),
+        ],
+    );
 
     Ok(listener)
 }
@@ -789,8 +826,11 @@ async fn run_foreground_unix(
     remote_tls: Option<RemoteBrainTlsConfig>,
 ) -> Result<DaemonRunEnd> {
     let bootstrap_started = Instant::now();
+    log_startup_phase(bootstrap_started, "acquire_lifecycle_lease");
     let profile_root = profile.data_dir().to_path_buf();
-    let catalog_prewarm = native_runtime::spawn_blocking(prewarm_static_daemon_bootstrap_catalog);
+    let catalog_prewarm = native_runtime::spawn_blocking(move || {
+        prewarm_static_daemon_bootstrap_catalog(bootstrap_started);
+    });
     let endpoint = tracedecay_daemon_protocol::DaemonEndpoint::Unix(socket_path);
     let _lifecycle = {
         let _span = tracing::trace_span!("daemon.bootstrap.lifecycle_lease").entered();
@@ -801,8 +841,10 @@ async fn run_foreground_unix(
             )
         }
     }?;
+    log_startup_phase(bootstrap_started, "acquire_daemon_authority");
     let mut authority =
         authority::DaemonAuthority::acquire(&profile_root, &endpoint, binary_version()?)?;
+    log_startup_phase(bootstrap_started, "prepare_profile_owners");
     let _database_scope = tracedecay_runtime_core::db::enter_daemon_database_scope(
         &profile_root,
         authority.record().epoch,
@@ -822,22 +864,10 @@ async fn run_foreground_unix(
         invocation: engine.invocation.clone(),
         project_open_gates: Arc::clone(&engine.project_open_gates),
     };
-    if let remote_deletion::RemoteDeletionBootMode::DeletionOnly(receipt) =
-        remote_deletion::resume_remote_account_deletion_for_boot(&deletion_owners).await?
-    {
-        log_catalog_prewarm_task(catalog_prewarm.await);
-        log_daemon_event(
-            "remote_account_deletion_resume",
-            &[("outcome", format!("{:?}", receipt.status))],
-        );
+    if !prepare_profile(&deletion_owners, catalog_prewarm, bootstrap_started).await? {
         return Ok(DaemonRunEnd::Stopped);
     }
-    let (worker_plan, catalog_prewarm) = tokio::join!(
-        install_profile_worker_plan(&engine.store_administration, &engine.invocation),
-        catalog_prewarm
-    );
-    worker_plan?;
-    log_catalog_prewarm_task(catalog_prewarm);
+    log_startup_phase(bootstrap_started, "prepare_socket");
     let socket_path = match authority.endpoint() {
         tracedecay_daemon_protocol::DaemonEndpoint::Unix(path) => path.clone(),
         tracedecay_daemon_protocol::DaemonEndpoint::Loopback(_) => {
@@ -871,6 +901,7 @@ async fn run_foreground_unix(
     }
     prepare_socket_path(&authority).await?;
 
+    log_startup_phase(bootstrap_started, "bind_daemon_endpoint");
     let (listener, bound_endpoint) = tracing::Instrument::instrument(
         tracedecay_daemon_protocol::BrokerListener::bind(authority.endpoint()),
         tracing::trace_span!("daemon.bootstrap.listener_bind"),
@@ -880,8 +911,15 @@ async fn run_foreground_unix(
     set_owner_only_permissions(&socket_path, 0o600)?;
     log_daemon_event(
         "daemon_listening",
-        &[("endpoint", bound_endpoint.to_string())],
+        &[
+            ("endpoint", bound_endpoint.to_string()),
+            (
+                "elapsed_ms",
+                bootstrap_started.elapsed().as_millis().to_string(),
+            ),
+        ],
     );
+    log_startup_phase(bootstrap_started, "bind_http_application");
     install_http_application_cold_resolver(
         &http_application_registry,
         engine.store_administration.clone(),
