@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import FIRST_EXCEPTION, Future, ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass
 import json
 import os
@@ -15,7 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, Callable
 from xml.sax.saxutils import escape
 
 
@@ -29,6 +30,7 @@ from runner import READ_EFFECTS, SweepError, load_manifest, tool_policy
 
 PROBLEM_DEADLINE = "tool_sweep.whole_run_deadline_exceeded"
 PROBLEM_PHASE_MISSING = "tool_sweep.phase_result_missing"
+MAX_JOBS = 4
 INHERITED_ENVIRONMENT = frozenset(
     {"PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "LANG", "LC_ALL", "LC_CTYPE", "TZ"}
 )
@@ -458,6 +460,52 @@ def _phase_execution_errors(phases: list[PhaseResult]) -> list[str]:
     return errors
 
 
+def run_effect_phases(
+    targets: list[tuple[str, str]], *, jobs: int, deadline: WholeRunDeadline,
+    run_one: Callable[[str, str], PhaseResult],
+) -> list[PhaseResult | None]:
+    """Run independent mutation phases under one deadline, in catalog order.
+
+    At most ``jobs`` phases are ever alive. A phase that has not started when the
+    deadline expires is never launched, so its result is ``None`` and the report
+    shows it as cancelled rather than as a missing or failed phase. A raised
+    phase error is re-raised only after every other live phase has been joined,
+    so no daemon or fixture outlives the run that reported it.
+    """
+    results: list[PhaseResult | None] = [None] * len(targets)
+    with ThreadPoolExecutor(max_workers=jobs, thread_name_prefix="sweep-phase") as pool:
+        pending: dict[Future[PhaseResult], int] = {}
+        next_index = 0
+        failure: BaseException | None = None
+        while (next_index < len(targets) or pending) and failure is None:
+            # This gate is the bound: at most ``jobs`` phases are ever alive.
+            while next_index < len(targets) and len(pending) < jobs and not deadline.expired():
+                label, name = targets[next_index]
+                pending[pool.submit(run_one, label, name)] = next_index
+                next_index += 1
+            if not pending:
+                break
+            # Each phase cancels its own process group when the deadline passes,
+            # so blocking here needs no separate deadline poll.
+            done, _ = wait(pending, return_when=FIRST_EXCEPTION)
+            for future in done:
+                index = pending.pop(future)
+                try:
+                    results[index] = future.result()
+                except Exception as error:
+                    if failure is None:
+                        failure = error
+        if failure is not None:
+            # Join the phases that were already alive; each owns its own daemon
+            # process group, which its own bounded command stops on return. Retrieve
+            # each joined result so no unobserved exception is reported at exit.
+            wait(pending)
+            for future in pending:
+                future.exception()
+            raise failure
+    return results
+
+
 def run(args: argparse.Namespace) -> int:
     """Run discovery first, then isolated mutation journeys, always emitting final artifacts."""
     deadline = WholeRunDeadline(args.whole_run_deadline_ms)
@@ -481,16 +529,24 @@ def run(args: argparse.Namespace) -> int:
         else:
             effect_reports: dict[str, dict[str, Any] | None] = {}
             catalog = read_phase.root / "catalog.json"
-            for index, name in enumerate(effect_targets(manifest), start=1):
-                if deadline.expired():
-                    effect_reports[name] = None
-                    continue
-                phase = run_phase(
+            names = effect_targets(manifest)
+
+            def run_one(label: str, name: str) -> PhaseResult:
+                return run_phase(
                     repo=args.repo, binary=args.bin, out=args.out, deadline=deadline,
-                    label=_phase_label(name, index), phase="effect", effect=name, catalog=catalog,
+                    label=label, phase="effect", effect=name, catalog=catalog,
                 )
-                phases.append(phase)
-                effect_reports[name] = _read_phase_report(phase)
+
+            for name, phase in zip(
+                names,
+                run_effect_phases(
+                    [(_phase_label(name, index), name) for index, name in enumerate(names, start=1)],
+                    jobs=args.jobs, deadline=deadline, run_one=run_one,
+                ),
+            ):
+                if phase is not None:
+                    phases.append(phase)
+                effect_reports[name] = None if phase is None else _read_phase_report(phase)
             report = merge_phase_reports(manifest, _read_phase_report(read_phase), effect_reports, deadline.expired())
         execution_errors = _phase_execution_errors(phases)
         if execution_errors:
@@ -514,6 +570,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--bin", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--whole-run-deadline-ms", type=int, required=True)
+    parser.add_argument(
+        "--jobs", type=int, default=1,
+        help="mutation phases to run at once, 1..4 (default 1; discovery stays serial)",
+    )
     args = parser.parse_args(argv)
     args.repo = args.repo.resolve()
     args.bin = args.bin.resolve()
@@ -524,6 +584,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         parser.error("--bin must name an executable release binary")
     if args.whole_run_deadline_ms <= 0:
         parser.error("--whole-run-deadline-ms must be positive")
+    if not 1 <= args.jobs <= MAX_JOBS:
+        parser.error(f"--jobs must be between 1 and {MAX_JOBS}")
     return args
 
 
