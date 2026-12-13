@@ -1,8 +1,3 @@
-/**
- * The contour channel is one encoding: coupling ratio, internal ÷ boundary.
- * These tests state that contract directly. The comparison that chose it is
- * finished, so the rejected sketches are gone and nothing here re-runs it.
- */
 import { describe, expect, it } from 'vitest';
 
 import {
