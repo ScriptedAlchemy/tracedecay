@@ -1984,33 +1984,6 @@ pub fn execute_code_generation_retention(
     completed_at: UtcMicros,
     graph_replay_pool_root: Option<&Path>,
 ) -> Result<CodeGenerationRetentionReportV1, CodeGenerationRetentionErrorV1> {
-    execute_code_generation_retention_cancellable(
-        store_root,
-        plan,
-        mode,
-        completed_at,
-        graph_replay_pool_root,
-        &|| false,
-    )
-}
-
-/// Apply a fully verified retention plan while preserving the caller's
-/// cancellation authority through the bounded artifact re-verification step.
-///
-/// The plan is immutable evidence, but its content-addressed artifact files
-/// are verified again under the store lock immediately before quarantine. A
-/// shutdown must be able to stop that full-file read before any candidate is
-/// renamed or any deletion receipt is published. Existing callers retain the
-/// non-cancellable wrapper above until their control path is wired through.
-#[tracing::instrument(name = "usecases.retention.execute", level = "trace", skip_all)]
-pub fn execute_code_generation_retention_cancellable(
-    store_root: &Path,
-    plan: CodeGenerationRetentionPlanV1,
-    mode: CodeGenerationRetentionModeV1,
-    completed_at: UtcMicros,
-    graph_replay_pool_root: Option<&Path>,
-    is_cancelled: &dyn Fn() -> bool,
-) -> Result<CodeGenerationRetentionReportV1, CodeGenerationRetentionErrorV1> {
     execute_code_generation_retention_with_admission(
         store_root,
         plan,
@@ -2018,15 +1991,18 @@ pub fn execute_code_generation_retention_cancellable(
         completed_at,
         graph_replay_pool_root,
         StoreLockAdmissionV1::TryOnce,
-        is_cancelled,
+        &|| false,
     )
 }
 
-/// Apply a fully verified retention plan with the caller's lock admission.
+/// Apply a fully verified retention plan with the caller's lock admission and
+/// cancellation authority.
 ///
-/// Daemon maintenance passes [`StoreLockAdmissionV1::WaitUntil`] so a busy
-/// publisher delays collection instead of failing every tick; one-off callers
-/// keep the single-attempt shape above.
+/// The plan is immutable evidence, but its content-addressed artifact files
+/// are verified again under the store lock immediately before quarantine. A
+/// shutdown must be able to stop that full-file read before any candidate is
+/// renamed or any deletion receipt is published.
+#[tracing::instrument(name = "usecases.retention.execute", level = "trace", skip_all)]
 pub fn execute_code_generation_retention_with_admission(
     store_root: &Path,
     plan: CodeGenerationRetentionPlanV1,
@@ -2326,6 +2302,7 @@ fn log_restored_live_text_artifacts(cleanup: &CommittedTextArtifactCleanupV1) {
     );
 }
 
+#[tracing::instrument(name = "usecases.retention.run", level = "trace", skip_all)]
 pub fn run_code_generation_retention(
     store_root: &Path,
     vector_readable_sources: &BTreeSet<CodeGenerationId>,
@@ -2333,87 +2310,30 @@ pub fn run_code_generation_retention(
     completed_at: UtcMicros,
     graph_replay_pool_root: Option<&Path>,
 ) -> Result<CodeGenerationRetentionReportV1, CodeGenerationRetentionErrorV1> {
-    run_code_generation_retention_cancellable(
+    let is_cancelled: &dyn Fn() -> bool = &|| false;
+    if mode == CodeGenerationRetentionModeV1::Apply {
+        recover_code_generation_retention_cancellable(
+            store_root,
+            vector_readable_sources,
+            graph_replay_pool_root,
+            StoreLockAdmissionV1::TryOnce,
+            is_cancelled,
+        )?;
+    }
+    let plan = plan_code_generation_retention_with_verification_cancellable(
         store_root,
         vector_readable_sources,
-        mode,
-        completed_at,
+        GenerationDigestVerificationV1::Full,
         graph_replay_pool_root,
-        StoreLockAdmissionV1::TryOnce,
-        &|| false,
-    )
-}
-
-/// [`run_code_generation_retention`] with the caller's lock admission. Daemon
-/// maintenance uses it to wait out a busy publisher within its own deadline.
-pub fn run_code_generation_retention_with_admission(
-    store_root: &Path,
-    vector_readable_sources: &BTreeSet<CodeGenerationId>,
-    mode: CodeGenerationRetentionModeV1,
-    completed_at: UtcMicros,
-    graph_replay_pool_root: Option<&Path>,
-    admission: StoreLockAdmissionV1,
-    is_cancelled: &dyn Fn() -> bool,
-) -> Result<CodeGenerationRetentionReportV1, CodeGenerationRetentionErrorV1> {
-    run_code_generation_retention_cancellable(
-        store_root,
-        vector_readable_sources,
-        mode,
-        completed_at,
-        graph_replay_pool_root,
-        admission,
         is_cancelled,
-    )
-}
-
-/// Plan, recover, and apply with one cancellation authority and lock
-/// admission. `TryOnce` callers see a busy store immediately; maintenance
-/// passes a bounded `WaitUntil`.
-#[tracing::instrument(name = "usecases.retention.run", level = "trace", skip_all)]
-fn run_code_generation_retention_cancellable(
-    store_root: &Path,
-    vector_readable_sources: &BTreeSet<CodeGenerationId>,
-    mode: CodeGenerationRetentionModeV1,
-    completed_at: UtcMicros,
-    graph_replay_pool_root: Option<&Path>,
-    admission: StoreLockAdmissionV1,
-    is_cancelled: &dyn Fn() -> bool,
-) -> Result<CodeGenerationRetentionReportV1, CodeGenerationRetentionErrorV1> {
-    // Apply sweeps the same census dry-run reports, bounded by the batch cap.
-    let plan = match mode {
-        CodeGenerationRetentionModeV1::Apply => {
-            recover_code_generation_retention_cancellable(
-                store_root,
-                vector_readable_sources,
-                graph_replay_pool_root,
-                admission,
-                is_cancelled,
-            )?;
-            plan_code_generation_retention_with_verification_cancellable(
-                store_root,
-                vector_readable_sources,
-                GenerationDigestVerificationV1::Full,
-                graph_replay_pool_root,
-                is_cancelled,
-            )?
-        }
-        CodeGenerationRetentionModeV1::DryRun => {
-            plan_code_generation_retention_with_verification_cancellable(
-                store_root,
-                vector_readable_sources,
-                GenerationDigestVerificationV1::Full,
-                graph_replay_pool_root,
-                is_cancelled,
-            )?
-        }
-    };
+    )?;
     execute_code_generation_retention_with_admission(
         store_root,
         plan,
         mode,
         completed_at,
         graph_replay_pool_root,
-        admission,
+        StoreLockAdmissionV1::TryOnce,
         is_cancelled,
     )
 }
