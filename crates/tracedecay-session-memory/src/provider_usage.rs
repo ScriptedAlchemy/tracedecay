@@ -149,7 +149,7 @@ pub fn provider_usage_by_session(
             .entry((delta.provider.clone(), delta.session_id.clone()))
             .or_insert_with(|| (0, CounterSum::default(), true));
         entry.0 = entry.0.saturating_add(1);
-        entry.1.add_aggregated(&delta.counters);
+        entry.1.add(&delta.counters);
     }
     for issue in &aggregate.issues {
         if let (Some(provider), Some(session_id)) = (&issue.provider, &issue.session_id) {
@@ -361,15 +361,10 @@ pub async fn provider_usage_cost_summary(
     price_provider_usage(&aggregate, load_table(), since_seconds)
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-struct Counters {
-    input: Option<u64>,
-    output: Option<u64>,
-    cache_read: Option<u64>,
-    cache_write: Option<u64>,
-    reasoning: Option<u64>,
-    total: Option<u64>,
-}
+/// One usage row's counters while they are reduced. The public aggregate
+/// shape is the only counter shape: a delta, a checkpoint, and a summed total
+/// all carry the same six optional fields.
+type Counters = AggregatedProviderUsageCountersV1;
 
 impl Counters {
     fn from_observation(
@@ -398,12 +393,12 @@ impl Counters {
                     return Err(ProviderUsageIssueKindV1::MalformedCounters);
                 }
                 Ok(Self {
-                    input: *input_tokens,
-                    output: *output_tokens,
-                    cache_read: *cache_read_tokens,
-                    cache_write: *cache_write_tokens,
-                    reasoning: *reasoning_tokens,
-                    total: *total_tokens,
+                    input_tokens: *input_tokens,
+                    output_tokens: *output_tokens,
+                    cache_read_tokens: *cache_read_tokens,
+                    cache_write_tokens: *cache_write_tokens,
+                    reasoning_tokens: *reasoning_tokens,
+                    total_tokens: *total_tokens,
                 })
             }
             ProviderUsageCountersV1::Unknown { reason } => Err(match reason {
@@ -429,24 +424,13 @@ impl Counters {
             _ => Err(ProviderUsageIssueKindV1::MalformedCounters),
         };
         Ok(Self {
-            input: difference(self.input, previous.input)?,
-            output: difference(self.output, previous.output)?,
-            cache_read: difference(self.cache_read, previous.cache_read)?,
-            cache_write: difference(self.cache_write, previous.cache_write)?,
-            reasoning: difference(self.reasoning, previous.reasoning)?,
-            total: difference(self.total, previous.total)?,
+            input_tokens: difference(self.input_tokens, previous.input_tokens)?,
+            output_tokens: difference(self.output_tokens, previous.output_tokens)?,
+            cache_read_tokens: difference(self.cache_read_tokens, previous.cache_read_tokens)?,
+            cache_write_tokens: difference(self.cache_write_tokens, previous.cache_write_tokens)?,
+            reasoning_tokens: difference(self.reasoning_tokens, previous.reasoning_tokens)?,
+            total_tokens: difference(self.total_tokens, previous.total_tokens)?,
         })
-    }
-
-    fn as_public(&self) -> AggregatedProviderUsageCountersV1 {
-        AggregatedProviderUsageCountersV1 {
-            input_tokens: self.input,
-            output_tokens: self.output,
-            cache_read_tokens: self.cache_read,
-            cache_write_tokens: self.cache_write,
-            reasoning_tokens: self.reasoning,
-            total_tokens: self.total,
-        }
     }
 }
 
@@ -461,16 +445,7 @@ struct CounterSum {
 }
 
 impl CounterSum {
-    fn add(&mut self, counters: &Counters) {
-        self.input.add(counters.input);
-        self.output.add(counters.output);
-        self.cache_read.add(counters.cache_read);
-        self.cache_write.add(counters.cache_write);
-        self.reasoning.add(counters.reasoning);
-        self.total.add(counters.total);
-    }
-
-    fn add_aggregated(&mut self, counters: &AggregatedProviderUsageCountersV1) {
+    fn add(&mut self, counters: &AggregatedProviderUsageCountersV1) {
         self.input.add(counters.input_tokens);
         self.output.add(counters.output_tokens);
         self.cache_read.add(counters.cache_read_tokens);
@@ -519,6 +494,19 @@ impl FieldSum {
     fn finish(self) -> Option<u64> {
         (self.observed && self.complete).then_some(self.value)
     }
+}
+
+/// Sums one optional counter across already-reduced usage rows. The sum is
+/// known only when at least one row reported it and every row did; an absent
+/// counter or an overflow stays unknown rather than becoming a partial figure.
+/// This is the same fold the reducer applies to deltas, so a caller grouping
+/// reduced rows reports totals that agree with the aggregate they came from.
+pub fn sum_optional_counters(values: impl IntoIterator<Item = Option<u64>>) -> Option<u64> {
+    let mut sum = FieldSum::default();
+    for value in values {
+        sum.add(value);
+    }
+    sum.finish()
 }
 
 #[derive(Default)]
@@ -632,7 +620,7 @@ fn delta(
             native_timestamp: observation.native_timestamp,
             derivation,
             derived_from_sequence,
-            counters: counters.as_public(),
+            counters: counters.clone(),
         },
         model_issue,
     )
@@ -903,24 +891,17 @@ pub fn price_provider_usage(
             }
         }
         usage_events = usage_events.saturating_add(1);
-        let counters = Counters {
-            input: delta.counters.input_tokens,
-            output: delta.counters.output_tokens,
-            cache_read: delta.counters.cache_read_tokens,
-            cache_write: delta.counters.cache_write_tokens,
-            reasoning: delta.counters.reasoning_tokens,
-            total: delta.counters.total_tokens,
-        };
-        totals.add(&counters);
+        let counters = &delta.counters;
+        totals.add(counters);
         let cost = delta.model.as_deref().and_then(|model| {
             cost_of_usage(
                 prices,
                 &delta.provider,
                 model,
-                counters.input?,
-                counters.output?,
-                counters.cache_read,
-                counters.cache_write,
+                counters.input_tokens?,
+                counters.output_tokens?,
+                counters.cache_read_tokens,
+                counters.cache_write_tokens,
             )
         });
         match cost {

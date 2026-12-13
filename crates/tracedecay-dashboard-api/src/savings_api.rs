@@ -390,9 +390,7 @@ fn actual_for_deltas<'a>(
         return (0, None);
     }
     let sum = |field: fn(&AggregatedProviderUsageCountersV1) -> Option<u64>| {
-        deltas.iter().try_fold(0_u64, |total, delta| {
-            total.checked_add(field(&delta.counters)?)
-        })
+        sum_optional_counters(deltas.iter().map(|delta| field(&delta.counters)))
     };
     (
         deltas.len(),
