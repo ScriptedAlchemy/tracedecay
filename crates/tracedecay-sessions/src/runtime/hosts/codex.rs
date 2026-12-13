@@ -101,7 +101,7 @@ use crate::runtime::jsonl_observation_admission::{
 use crate::runtime::shared::{ProjectMembership, ProjectRootMatcherCache, TranscriptScopeMatcher};
 use crate::runtime::source::{
     FileDiscoveryLimit, FileDiscoveryReport, TranscriptDiscoveryBounds, TranscriptIngestError,
-    TranscriptIngestResult, TranscriptSource,
+    TranscriptIngestResult,
 };
 
 #[cfg(test)]
@@ -1897,6 +1897,43 @@ impl CodexSource {
         let mut state = CodexDiscoveryState::default();
         self.discover_transcript_paths_with_state(bounds, frontier, &mut state)
     }
+
+    /// One standalone bounded discovery pass from the initial sweep frontier.
+    ///
+    /// Hook admission has no durable discovery frontier of its own. The typed
+    /// pass retains truncation and filesystem failures instead of collapsing
+    /// them to an empty path list.
+    pub fn discover_transcript_paths_bounded(
+        &self,
+        bounds: TranscriptDiscoveryBounds,
+    ) -> TranscriptIngestResult<CodexDiscoveryPass> {
+        self.discover_transcript_paths_with_frontier(bounds, CodexDiscoveryFrontier::initial())
+    }
+
+    pub(crate) async fn discover_transcript_paths_with_frontier_async(
+        &self,
+        bounds: TranscriptDiscoveryBounds,
+        frontier: CodexDiscoveryFrontier,
+    ) -> TranscriptIngestResult<CodexDiscoveryPass> {
+        let source = self.clone();
+        crate::runtime::source::run_blocking_transcript_section("codex", move || {
+            source.discover_transcript_paths_with_frontier(bounds, frontier)
+        })
+        .await?
+    }
+
+    /// Runs a bounded standalone discovery slice on the native blocking
+    /// pool used by the historical project provider.
+    pub async fn discover_transcript_paths_bounded_async(
+        &self,
+        bounds: TranscriptDiscoveryBounds,
+    ) -> TranscriptIngestResult<CodexDiscoveryPass> {
+        self.discover_transcript_paths_with_frontier_async(
+            bounds,
+            CodexDiscoveryFrontier::initial(),
+        )
+        .await
+    }
 }
 
 /// Bump when a rollout file's observation source mapping changes; every
@@ -3191,37 +3228,4 @@ fn hash_path(hasher: &mut Sha256, path: &Path) {
     #[cfg(not(any(unix, windows)))]
     hasher.update(path.as_os_str().as_encoded_bytes());
     hasher.update([0]);
-}
-
-impl TranscriptSource for CodexSource {
-    fn provider(&self) -> &'static str {
-        PROVIDER
-    }
-
-    fn transcript_paths(&self, project_root: &Path) -> Vec<PathBuf> {
-        self.discover_transcript_paths(project_root, TranscriptDiscoveryBounds::default_walk())
-            .paths
-    }
-
-    fn discover_transcript_paths(
-        &self,
-        _project_root: &Path,
-        bounds: TranscriptDiscoveryBounds,
-    ) -> FileDiscoveryReport {
-        match self
-            .discover_transcript_paths_with_frontier(bounds, CodexDiscoveryFrontier::initial())
-        {
-            Ok(pass) => pass.report,
-            Err(error) => {
-                tracing::warn!(error = %error, "Codex transcript discovery failed");
-                FileDiscoveryReport {
-                    paths: Vec::new(),
-                    truncated: Some(FileDiscoveryLimit::FileCount),
-                    skipped_oversized_entries: 0,
-                    bytes_charged: 0,
-                    files_considered: 0,
-                }
-            }
-        }
-    }
 }

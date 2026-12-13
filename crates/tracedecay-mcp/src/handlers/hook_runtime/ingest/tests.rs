@@ -3,6 +3,7 @@ use super::kernels::TranscriptPayloadRouteV1::{InlineMessages, SourceScan};
 use super::kernels::{TranscriptCaptureContext, transcript_capture_kernel};
 use crate::structured_hook_error_data;
 use serde_json::json;
+use tracedecay_domain::ProjectId;
 use tracedecay_domain::errors::TraceDecayError;
 use tracedecay_host_admission::{HostAdmissionAuthorities, HostAdmissionFacade};
 use tracedecay_project::test_support::host_admission::HostAdmissionTestRuntimeV1;
@@ -115,6 +116,114 @@ fn cursor_compaction_response_matches_hook_contract() {
         outcome.relation_projection_status,
         tracedecay_lcm::LcmRelationProjectionStatus::NotApplicable
     );
+}
+
+fn write_codex_hook_rollout(home: &std::path::Path, project: &std::path::Path, session: &str) {
+    let dir = home.join(".codex/sessions/2026/01/01");
+    std::fs::create_dir_all(&dir).unwrap();
+    let records = [
+        json!({
+            "timestamp": "2026-01-01T00:00:00.000Z",
+            "type": "session_meta",
+            "payload": {"id": session, "cwd": project, "model": "gpt-test"}
+        }),
+        json!({
+            "timestamp": "2026-01-01T00:00:01.000Z",
+            "type": "event_msg",
+            "payload": {
+                "type": "item_completed",
+                "item": {
+                    "type": "UserMessage",
+                    "id": format!("user-{session}"),
+                    "content": [{"type": "text", "text": format!("Codex coverage fixture {session}")}]
+                }
+            }
+        }),
+    ];
+    std::fs::write(
+        dir.join(format!("rollout-2026-01-01T00-00-00-{session}.jsonl")),
+        records
+            .iter()
+            .map(serde_json::Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n",
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn truncated_codex_discovery_is_not_complete_hook_coverage() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let home = temp.path().join("home");
+    let profile = temp.path().join("profile");
+    let project = temp.path().join("project");
+    let project_id = ProjectId::new("project.codex-truncated-coverage").unwrap();
+    let runtime = HostAdmissionTestRuntimeV1::project(&profile, &project, project_id.clone())
+        .await
+        .unwrap();
+    write_codex_hook_rollout(&home, &project, "one");
+    write_codex_hook_rollout(&home, &project, "two");
+    let source = tracedecay_sessions::runtime::hosts::codex::CodexSource::with_home(&home);
+    let facade = runtime.facade();
+
+    let admitted = admit_codex_project_rollouts(
+        &facade,
+        &source,
+        &project,
+        project_id,
+        None,
+        &ObservationCancellation::default(),
+        tracedecay_sessions::runtime::source::TranscriptDiscoveryBounds::from_discovered_units(1),
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        admitted.deferred,
+        "a one-file bounded walk over two rollouts cannot report complete discovery"
+    );
+    let admission = complete_ingest_admission(
+        HostAdmissionOutcome::accepted_for_replay(),
+        false,
+        false,
+        admitted.deferred,
+    );
+    assert_eq!(admission.status, HostAdmissionStatus::Backpressured);
+}
+
+#[tokio::test]
+async fn failed_codex_discovery_is_typed_hook_failure() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let home = temp.path().join("home");
+    let profile = temp.path().join("profile");
+    let project = temp.path().join("project");
+    let project_id = ProjectId::new("project.codex-failed-coverage").unwrap();
+    let runtime = HostAdmissionTestRuntimeV1::project(&profile, &project, project_id.clone())
+        .await
+        .unwrap();
+    std::fs::create_dir_all(home.join(".codex")).unwrap();
+    std::fs::write(home.join(".codex/sessions"), b"not a directory").unwrap();
+    let source = tracedecay_sessions::runtime::hosts::codex::CodexSource::with_home(&home);
+    let facade = runtime.facade();
+
+    let admitted = admit_codex_project_rollouts(
+        &facade,
+        &source,
+        &project,
+        project_id,
+        None,
+        &ObservationCancellation::default(),
+        tracedecay_sessions::runtime::source::TranscriptDiscoveryBounds::default_walk(),
+    )
+    .await
+    .unwrap();
+
+    let error = crate::map_transcript_ingest_error(admitted.discovery_error.as_ref().unwrap());
+    let data = structured_hook_error_data(&error).unwrap();
+    assert_eq!(data["status"], "unavailable");
+    assert_eq!(data["reason_code"], "transcript_source_io_failed");
+    assert_eq!(data["retryable"], true);
 }
 
 #[test]

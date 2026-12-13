@@ -65,7 +65,7 @@ use tracedecay_sessions::runtime::hosts::codex::{CodexDiscoveryHub, CodexSource}
 use tracedecay_sessions::runtime::ingest::test_support::{
     default_ingest_pass_bounds, ingest_user_global_sources_for_provider_with_roots_bounded,
 };
-use tracedecay_sessions::runtime::source::TranscriptSource as _;
+use tracedecay_sessions::runtime::source::TranscriptDiscoveryBounds;
 use tracedecay_sessions::runtime::{SessionProvider, with_transcript_source_profile};
 use tracedecay_store_runtime::DaemonSessionRuntimeRegistryV1;
 
@@ -780,7 +780,11 @@ async fn profile_codex_restart(
             // Exercise the existing bounded provider entry point so this
             // process exits after committing only a prefix of one rollout.
             // No production budget or cursor is changed by the fixture.
-            let rollouts = CodexSource::with_home(&home).transcript_paths(&root);
+            let rollouts = CodexSource::with_home(&home)
+                .discover_transcript_paths_bounded(TranscriptDiscoveryBounds::default_walk())
+                .expect("bounded Codex fixture discovery")
+                .report
+                .paths;
             let first_rollout = std::fs::read(rollouts.first().unwrap()).unwrap();
             // The reader finishes a valid record across a nominal byte cap.
             // Align the grant to a record boundary in the generated rollouts;

@@ -19,7 +19,7 @@ use tracedecay_sessions::admission::{
     HostAdmissionOutcome, HostAdmissionScope, HostAdmissionStatus,
 };
 use tracedecay_sessions::observation::ObservationCancellation;
-use tracedecay_sessions::runtime::source::TranscriptSource;
+use tracedecay_sessions::runtime::source::{TranscriptDiscoveryBounds, TranscriptIngestError};
 
 use crate::handlers::SessionAuthorities;
 use crate::server::join_hook_ingest_refresh;
@@ -124,13 +124,33 @@ async fn admit_codex_project_rollouts(
     project_id: ProjectId,
     max_new_bytes: Option<u64>,
     cancellation: &ObservationCancellation,
+    discovery_bounds: TranscriptDiscoveryBounds,
 ) -> Result<CodexRolloutAdmission> {
     let mut budget = max_new_bytes;
     let mut deferred = false;
     let mut observations_committed = 0_u64;
     let mut scanned = 0_u64;
     let mut replayed = 0_u64;
-    let mut paths = source.transcript_paths(project_root).into_iter().peekable();
+    let discovery = match source
+        .discover_transcript_paths_bounded_async(discovery_bounds)
+        .await
+    {
+        Ok(discovery) => discovery,
+        Err(error) => {
+            // Still let the caller drain the shared projection queue before
+            // reporting the failed discovery. The error remains typed.
+            return Ok(CodexRolloutAdmission {
+                deferred: true,
+                discovery_error: Some(error),
+                exact_duplicate: false,
+                observations_committed: 0,
+            });
+        }
+    };
+    if discovery.report.is_truncated() {
+        deferred = true;
+    }
+    let mut paths = discovery.report.paths.into_iter().peekable();
     while let Some(path) = paths.next() {
         let progress =
             tracedecay_sessions::runtime::hosts::codex::try_admit_codex_jsonl_observations_for_project_with_admission_and_cancellation(
@@ -159,6 +179,7 @@ async fn admit_codex_project_rollouts(
     }
     Ok(CodexRolloutAdmission {
         deferred,
+        discovery_error: None,
         // Only when every scanned rollout was a pure replay. One rollout with
         // new frames makes the pass a commit, not a duplicate, and a pass that
         // scanned nothing has nothing to call durable.
@@ -172,6 +193,8 @@ async fn admit_codex_project_rollouts(
 /// with the project catch-up sweep, which can consume these rows first.
 pub(super) struct CodexRolloutAdmission {
     pub(super) deferred: bool,
+    /// Typed discovery failure retained until the shared projection drain runs.
+    pub(super) discovery_error: Option<TranscriptIngestError>,
     /// Every scanned rollout resumed at its stored cursor with nothing new to
     /// persist, so the transcript was already durable when this pass ran.
     /// `JsonlObservationAdmissionProgress::resumed` is what separates that from
@@ -366,16 +389,30 @@ async fn admit_codex_rollouts_once(
         project_id: project_id.clone(),
     };
     let cancellation = ObservationCancellation::default();
-    admit_codex_project_rollouts(
+    let admitted = admit_codex_project_rollouts(
         &facade,
         &source,
         cg.project_root(),
         project_id,
         None,
         &cancellation,
+        TranscriptDiscoveryBounds::default_walk(),
     )
     .await?;
-    drain_host_observation_projections(&facade, &scope, &cancellation).await
+    let messages_upserted =
+        drain_host_observation_projections(&facade, &scope, &cancellation).await?;
+    if let Some(error) = admitted.discovery_error {
+        return Err(map_transcript_ingest_error(&error));
+    }
+    if admitted.deferred {
+        return Err(hook_admission_error(
+            HostAdmissionStatus::Backpressured,
+            "codex_discovery_truncated",
+            true,
+            "Codex project rollout discovery or admission left work unfinished",
+        ));
+    }
+    Ok(messages_upserted)
 }
 
 /// Claude's `PostCompact` summaries carry no machine provenance, so the
