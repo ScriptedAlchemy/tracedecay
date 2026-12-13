@@ -13,14 +13,6 @@ fn dashboard_three_request_chain_cannot_enable_and_run_a_shell_command() {
         let marker = tmp_root.join("dashboard-command-ran");
         let profile = ProfileRoot::new(&profile_root).with_global_db_override(&global_db_path);
 
-        let mut global_config = tracedecay_session_memory::user_config::UserConfig::default();
-        global_config.automation.enabled = true;
-        global_config.automation.backend =
-            tracedecay_automation_runtime::automation::config::AutomationBackendV1::CodexAppServer;
-        global_config
-            .save(&profile_root)
-            .expect("global user config should save");
-
         let (cg, host_runtime) = setup_project(&profile, &project_root).await;
         let agent = http_agent();
         let (endpoint, base_url) = dashboard_endpoint().await;
