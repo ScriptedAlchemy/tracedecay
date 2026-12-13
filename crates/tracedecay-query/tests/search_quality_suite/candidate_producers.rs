@@ -3586,9 +3586,29 @@ fn disk_artifact_posting_insert_plans_obey_exact_memory_boundary_before_mutation
     let prepared = probe
         .prepare_pages(pages, &control)
         .expect("prepare posting plans fixture");
-    let exact_budget = probe
-        .prepared_batch_ledger_charge_bytes(&prepared)
-        .expect("measure exact prepared posting-plan charge");
+    let fixed = probe.fixed_ledger_charge_bytes();
+    let charge_probe_path = directory.path().join("posting-plans-charge-probe.sqlite");
+    let mut charge_probe = CodeLexicalArtifactBuilderV1::create_with_memory_budget(
+        &charge_probe_path,
+        metadata.clone(),
+        fixed + 1,
+    )
+    .expect("create a minimally bounded charge probe");
+    let charge_error = charge_probe
+        .append_prepared_pages(&prepared, &control)
+        .expect_err("prepared admission reports the exact required charge");
+    let exact_budget = match charge_error {
+        CodeLexicalArtifactErrorV1::BatchTooLarge {
+            limit: CodeLexicalArtifactBatchLimitV1::Memory,
+            required,
+            maximum: _,
+        } => {
+            assert!(required > fixed);
+            required
+        }
+        other => panic!("expected a typed memory refusal, got {other:?}"),
+    };
+    drop(charge_probe);
     drop(probe);
 
     let refused_path = directory.path().join("posting-plans-refused.sqlite");
@@ -5150,14 +5170,14 @@ fn disk_artifact_budget_refusal_precedes_progress_and_accepts_boundary() {
     .expect("create charge probe");
     let fixed = probe.fixed_ledger_charge_bytes();
     let first_page_charge = probe
-        .page_ledger_charge_bytes(&pages[0])
-        .expect("first page ledger charge");
+        .page_batch_ledger_charge_bytes(std::slice::from_ref(&pages[0]))
+        .expect("first page batch ledger charge");
     let max_page_charge = pages
         .iter()
         .map(|page| {
             probe
-                .page_ledger_charge_bytes(page)
-                .expect("page ledger charge")
+                .page_batch_ledger_charge_bytes(std::slice::from_ref(page))
+                .expect("page batch ledger charge")
         })
         .max()
         .expect("fixture pages");
@@ -5351,8 +5371,8 @@ fn disk_artifact_bounded_work_budget_exhaustion_resumes_activation() {
         .iter()
         .map(|page| {
             builder
-                .page_ledger_charge_bytes(page)
-                .expect("page ledger charge")
+                .page_batch_ledger_charge_bytes(std::slice::from_ref(page))
+                .expect("page batch ledger charge")
         })
         .max()
         .expect("fixture pages");
@@ -5702,8 +5722,8 @@ fn disk_artifact_ledger_charges_stay_page_local_across_corpus_scaling() {
             .iter()
             .map(|page| {
                 builder
-                    .page_ledger_charge_bytes(page)
-                    .expect("page ledger charge")
+                    .page_batch_ledger_charge_bytes(std::slice::from_ref(page))
+                    .expect("page batch ledger charge")
             })
             .max()
             .expect("corpus pages");

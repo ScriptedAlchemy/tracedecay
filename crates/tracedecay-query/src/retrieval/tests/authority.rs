@@ -3,10 +3,9 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tracedecay_domain::{
-    CalibrationProfileId, CodeGenerationId, CodeSourceCursorBindingV1, ComponentRevision,
-    EphemeralSanitizedQueryViewV1, GitOidV1, PrincipalId, PublicRetrieverStatus, QueryMac,
-    QueryNormalizationRevision, RefId, RepositoryId, RetrievalCursorKeyId, RetrieverKind,
-    RetrieverOutcome, SanitizerRevision, ScoreDomainCalibrationV1, ScoreDomainId, TemporalModeV1,
+    CodeGenerationId, CodeSourceCursorBindingV1, ComponentRevision, EphemeralSanitizedQueryViewV1,
+    GitOidV1, PrincipalId, QueryMac, QueryNormalizationRevision, RefId, RepositoryId,
+    RetrievalCursorKeyId, RetrieverKind, RetrieverOutcome, SanitizerRevision, TemporalModeV1,
 };
 
 use super::{batch, candidate, composition_lanes, id, no_caps, profile, request};
@@ -204,122 +203,22 @@ fn empty_foreground_lanes() -> Vec<crate::retrieval::fusion::CompositionLaneInpu
     ])
 }
 
-fn federated_authority() -> QueryAuthorityV1 {
-    let mut profile = profile();
-    profile.calibrations = RetrieverKind::ALL_LANES
-        .into_iter()
-        .map(|lane| {
-            (
-                lane,
-                id::<CalibrationProfileId>(&format!("calibration.{}.v1", lane.as_str())),
-            )
-        })
-        .collect();
-    profile.score_domain_calibrations = RetrieverKind::ALL_LANES
-        .into_iter()
-        .map(|lane| {
-            let score_domain = id::<ScoreDomainId>(&format!("score.{}.v1", lane.as_str()));
-            (
-                score_domain.clone(),
-                ScoreDomainCalibrationV1 {
-                    calibration_profile_id: id(&format!("calibration.{}.v1", lane.as_str())),
-                    score_domain,
-                    raw_min_micros: 0,
-                    raw_max_micros: 1_000_000,
-                },
-            )
-        })
-        .collect();
-    profile.weights_micros = RetrieverKind::ALL_LANES
-        .into_iter()
-        .map(|lane| (lane, 100_000))
-        .collect();
-    let request = request();
-    QueryAuthorityV1::new_federated(
-        profile,
-        no_caps(),
-        id::<ComponentRevision>("ranking.authority.v1"),
-        RetrievalCursorKeyringV1::new(
-            request.scope.privacy_domain,
-            id::<RetrievalCursorKeyId>("retrieval-key.authority.v1"),
-            1,
-            vec![7_u8; 32],
-            1_000_000,
-        )
-        .expect("keyring"),
-    )
-    .expect("federated authority")
-}
-
-fn empty_federated_lanes() -> Vec<crate::retrieval::fusion::CompositionLaneInput> {
-    composition_lanes(
-        RetrieverKind::ALL_LANES
-            .into_iter()
-            .map(|lane| {
-                (
-                    lane,
-                    RetrieverOutcome::Complete(batch(Vec::new(), lane.as_str())),
-                )
-            })
-            .collect(),
-    )
-}
-
 #[test]
-fn federated_authority_composes_every_lane_without_fallback_projection() {
-    let authority = federated_authority();
-    let request = request();
-    let authorized = authority
-        .compose_federated(&request, &query_view(), empty_federated_lanes(), 8, None)
-        .expect("federated composition");
-
-    assert_eq!(
-        authorized
-            .composition
-            .public_lane_statuses
-            .keys()
-            .copied()
-            .collect::<Vec<_>>(),
-        RetrieverKind::ALL_LANES
-    );
-    assert!(
-        authorized
-            .composition
-            .public_lane_statuses
-            .values()
-            .all(|status| *status == PublicRetrieverStatus::Complete)
-    );
-    assert!(authorized.page.ranked_candidates.is_empty());
-    assert!(authorized.page.cursor.is_none());
-    assert_eq!(
-        authority.compose(
-            &request,
-            &query_view(),
-            empty_foreground_lanes(),
-            &BTreeMap::new(),
-            8,
-            None,
-        ),
-        Err(QueryAuthorityErrorV1::AuthorityModeMismatch)
-    );
-}
-
-#[test]
-fn federated_authority_rejects_missing_or_duplicate_lanes() {
-    let authority = federated_authority();
+fn fallback_authority_rejects_missing_or_duplicate_lanes() {
+    let authority = authority();
     let request = request();
     let query = query_view();
-    let mut missing = empty_federated_lanes();
-    missing.retain(|lane| lane.lane != RetrieverKind::Diagnostic);
+    let mut missing = empty_foreground_lanes();
+    missing.retain(|lane| lane.lane != RetrieverKind::Graph);
     assert_eq!(
-        authority.compose_federated(&request, &query, missing, 8, None),
+        authority.compose(&request, &query, missing, &BTreeMap::new(), 8, None),
         Err(QueryAuthorityErrorV1::LaneSetMismatch)
     );
 
-    let mut duplicate = empty_federated_lanes();
+    let mut duplicate = empty_foreground_lanes();
     duplicate.push(duplicate[0].clone());
     assert_eq!(
-        authority.compose_federated(&request, &query, duplicate, 8, None),
+        authority.compose(&request, &query, duplicate, &BTreeMap::new(), 8, None,),
         Err(QueryAuthorityErrorV1::LaneSetMismatch)
     );
 }
@@ -345,6 +244,18 @@ fn paged_foreground_lanes() -> Vec<crate::retrieval::fusion::CompositionLaneInpu
             RetrieverOutcome::Complete(batch(Vec::new(), "graph")),
         ),
     ])
+}
+
+fn paged_composition() -> crate::retrieval::fusion::CompositionOutputV1 {
+    CompositionKernel::new(id("ranking.authority.v1"))
+        .compose(
+            &FusionStageInput {
+                profile: profile(),
+                lanes: paged_foreground_lanes(),
+            },
+            &no_caps(),
+        )
+        .expect("composition")
 }
 
 #[test]
@@ -532,7 +443,7 @@ fn authenticated_foreground_fallback_is_byte_stable_and_lane_bounded() {
 }
 
 #[test]
-fn retained_query_key_verifies_without_fallback_key_guessing() {
+fn retained_cursor_key_rotates_then_revokes_through_live_pagination() {
     let request = request();
     let query = query_view();
     let old_key = id::<RetrievalCursorKeyId>("retrieval-key.authority.old");
@@ -544,47 +455,112 @@ fn retained_query_key_verifies_without_fallback_key_guessing() {
         1_000_000,
     )
     .expect("old key");
-    let old_digest = keys
-        .digest_active_query(&request, &query)
-        .expect("old digest");
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system time")
+        .as_micros() as i64;
+    let old_cursor = CompositionKernel::new(id("ranking.authority.v1"))
+        .paginate_at(
+            &request,
+            &query,
+            &keys,
+            &paged_composition(),
+            1,
+            None,
+            tracedecay_domain::UtcMicros(now),
+        )
+        .expect("old cursor")
+        .cursor
+        .expect("continuation cursor");
+
     keys.rotate(
         id::<RetrievalCursorKeyId>("retrieval-key.authority.active"),
         8,
         vec![8_u8; 32],
     )
     .expect("rotation");
-    let authority = authority_with_keyring(keys);
-
+    let authority = authority_with_keyring(keys.clone());
     authority
-        .verify_authenticated_query(&old_key, &request, &query, &old_digest)
-        .expect("retained exact key verifies");
-    assert_eq!(
-        authority.verify_authenticated_query(
-            &id::<RetrievalCursorKeyId>("retrieval-key.authority.unknown"),
+        .compose(
             &request,
             &query,
-            &old_digest,
+            paged_foreground_lanes(),
+            &BTreeMap::new(),
+            1,
+            Some(&old_cursor),
+        )
+        .expect("retained key verifies the live continuation");
+
+    let unavailable_keys = RetrievalCursorKeyringV1::new(
+        request.scope.privacy_domain.clone(),
+        id::<RetrievalCursorKeyId>("retrieval-key.authority.active"),
+        8,
+        vec![8_u8; 32],
+        1_000_000,
+    )
+    .expect("active keyring without the retired key");
+    let unavailable_authority = authority_with_keyring(unavailable_keys);
+    assert_eq!(
+        unavailable_authority.compose(
+            &request,
+            &query,
+            paged_foreground_lanes(),
+            &BTreeMap::new(),
+            1,
+            Some(&old_cursor),
         ),
-        Err(QueryAuthorityErrorV1::QueryAuthentication(
-            QueryDigestAuthenticationError::KeyUnavailable,
+        Err(QueryAuthorityErrorV1::Retrieval(
+            tracedecay_domain::RetrievalError::CursorKeyUnavailable
         ))
     );
 
-    let mut tampered = old_digest.clone();
-    tampered.mac = QueryMac::new(format!("hmac-sha256:{}", "9".repeat(64))).expect("tampered MAC");
+    let mut tampered = old_cursor.clone();
+    tampered.signature =
+        QueryMac::new(format!("hmac-sha256:{}", "9".repeat(64))).expect("tampered signature");
     assert_eq!(
-        authority.verify_authenticated_query(&old_key, &request, &query, &tampered),
-        Err(QueryAuthorityErrorV1::QueryAuthentication(
-            QueryDigestAuthenticationError::AuthenticationFailed,
+        authority.compose(
+            &request,
+            &query,
+            paged_foreground_lanes(),
+            &BTreeMap::new(),
+            1,
+            Some(&tampered),
+        ),
+        Err(QueryAuthorityErrorV1::Retrieval(
+            tracedecay_domain::RetrievalError::CursorAuthenticationFailed
         ))
     );
 
     let mut wrong_scope = request.clone();
     wrong_scope.scope.privacy_domain = id("privacy.authority.other");
     assert_eq!(
-        authority.verify_authenticated_query(&old_key, &wrong_scope, &query, &old_digest),
+        authority.compose(
+            &wrong_scope,
+            &query,
+            paged_foreground_lanes(),
+            &BTreeMap::new(),
+            1,
+            Some(&old_cursor),
+        ),
         Err(QueryAuthorityErrorV1::QueryAuthentication(
-            QueryDigestAuthenticationError::PrivacyDomainMismatch,
+            QueryDigestAuthenticationError::PrivacyDomainMismatch
+        ))
+    );
+
+    keys.revoke(&old_cursor.key_id, old_cursor.key_epoch)
+        .expect("revocation");
+    let revoked_authority = authority_with_keyring(keys);
+    assert_eq!(
+        revoked_authority.compose(
+            &request,
+            &query,
+            paged_foreground_lanes(),
+            &BTreeMap::new(),
+            1,
+            Some(&old_cursor),
+        ),
+        Err(QueryAuthorityErrorV1::Retrieval(
+            tracedecay_domain::RetrievalError::CursorKeyRevoked
         ))
     );
 }
@@ -650,37 +626,4 @@ fn prepared_cursor_authentication_binds_principal_scope_and_temporal_mode() {
             ))
         );
     }
-}
-
-#[test]
-fn revoked_retained_query_key_is_rejected() {
-    let request = request();
-    let query = query_view();
-    let old_key = id::<RetrievalCursorKeyId>("retrieval-key.authority.revoked");
-    let mut keys = RetrievalCursorKeyringV1::new(
-        request.scope.privacy_domain.clone(),
-        old_key.clone(),
-        7,
-        vec![7_u8; 32],
-        1_000_000,
-    )
-    .expect("old key");
-    let old_digest = keys
-        .digest_active_query(&request, &query)
-        .expect("old digest");
-    keys.rotate(
-        id::<RetrievalCursorKeyId>("retrieval-key.authority.active"),
-        8,
-        vec![8_u8; 32],
-    )
-    .expect("rotation");
-    keys.revoke(&old_key, 7).expect("revocation");
-    let authority = authority_with_keyring(keys);
-
-    assert_eq!(
-        authority.verify_authenticated_query(&old_key, &request, &query, &old_digest),
-        Err(QueryAuthorityErrorV1::QueryAuthentication(
-            QueryDigestAuthenticationError::KeyRevoked,
-        ))
-    );
 }
