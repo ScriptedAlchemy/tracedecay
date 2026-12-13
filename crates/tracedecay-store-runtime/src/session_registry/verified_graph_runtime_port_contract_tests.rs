@@ -944,6 +944,111 @@ async fn detached_session_graph_store_close_refusal_restores_route_and_retry_clo
 }
 
 #[tokio::test]
+async fn pending_replacement_drop_fences_recovery_and_isolates_sibling() {
+    let fixture = ContractFixture::new("pending-replacement-drop").await;
+    let first_id = project_id("pending-replacement-first");
+    let second_id = project_id("pending-replacement-second");
+    let (first_memory, first_sessions) = fixture.mount_project(&first_id).await;
+    let (second_memory, second_sessions) = fixture.mount_project(&second_id).await;
+    let first_binding = first_sessions.binding().clone();
+    let second_binding = second_sessions.binding().clone();
+
+    fixture
+        .registry
+        .settle_project_session_graph_for_serving(&second_id)
+        .await
+        .expect("sibling session graph settles");
+    let sibling_graph = second_sessions.session_relation_graph_identity().unwrap();
+
+    let replacement = fixture
+        .registry
+        .reserve_project_session_replacement(&first_id)
+        .await
+        .expect("first replacement reservation")
+        .expect("first project is ready for replacement");
+    drop(replacement);
+
+    let owner_error = fixture
+        .registry
+        .project_sessions(first_id.clone(), fixture.project_roots(&first_id))
+        .await
+        .err()
+        .expect("recovery fence must reject a new owner lease");
+    let (owner_reason, owner_retryable, owner_detail) = owner_error
+        .project_route_context()
+        .expect("typed owner route refusal");
+    assert_eq!(owner_reason, "project_runtime_retiring");
+    assert!(owner_retryable);
+    assert!(
+        owner_detail.contains("Project runtime is unavailable while retirement is terminal"),
+        "owner admission must report the recovery fence, got: {owner_detail}"
+    );
+    assert!(
+        owner_detail.contains("prior retirement reservation was abandoned before a terminal proof"),
+        "pending reservation drop must retain ReservationAbandoned, got: {owner_detail}"
+    );
+    assert!(
+        fixture
+            .registry
+            .mounted_project_sessions(&first_id)
+            .await
+            .is_none(),
+        "recovery fence has no serving session lease"
+    );
+
+    let second_lease = fixture
+        .registry
+        .mounted_project_sessions(&second_id)
+        .await
+        .expect("sibling remains serving");
+    assert_eq!(second_lease.binding(), &second_binding);
+    assert_eq!(
+        second_lease.session_relation_graph_identity().unwrap(),
+        sibling_graph
+    );
+
+    drop((
+        first_sessions,
+        second_sessions,
+        second_lease,
+        first_memory,
+        second_memory,
+    ));
+    fixture.registry.cancel_memory_graph_reconciliation_tasks();
+    fixture
+        .registry
+        .shutdown_memory_graph_reconciliation_tasks()
+        .await
+        .expect("memory reconciliation workers drain");
+    fixture
+        .registry
+        .shutdown_terminal_tasks()
+        .await
+        .expect("terminal tasks drain");
+    fixture
+        .registry
+        .close_retained_graph_runtimes_for_shutdown(
+            std::time::Instant::now() + std::time::Duration::from_mins(1),
+        )
+        .await
+        .expect("recovery-retained owners close through real shutdown");
+
+    let first_replay = fixture
+        .registry
+        .remote_replay_transaction
+        .target_descriptor(&first_id)
+        .expect("pre-native abandonment leaves the exact replay route registered");
+    assert_eq!(first_replay.0, first_binding);
+    let second_replay = fixture
+        .registry
+        .remote_replay_transaction
+        .target_descriptor(&second_id)
+        .expect("sibling replay target survives");
+    assert_eq!(second_replay.0, second_binding);
+    assert_ne!(first_binding, second_binding);
+}
+
+#[tokio::test]
 async fn project_and_profile_memory_verified_heads_survive_registry_restart() {
     let temporary = TempDir::new().expect("restart fixture root");
     let profile_root = temporary.path().join("profile");
