@@ -314,17 +314,6 @@ fn git_worktree_scope_root_inventory(
     Ok((roots, receipt))
 }
 
-/// Apply never uses this projection by itself: scope collection seals the
-/// Git inventory and the mounted roots in one [`ScopeRootLivenessProofV1`].
-///
-/// Every failure is an `Err`, never a smaller set: a truncated live set is
-/// indistinguishable from stranding and would authorize deletion.
-pub fn resolve_live_code_index_roots(
-    project_root: &Path,
-) -> Result<BTreeSet<PathBuf>, &'static str> {
-    git_worktree_scope_root_inventory(project_root).map(|(roots, _)| roots)
-}
-
 /// Record both the literal path and its symlink-resolved form. The scope hash
 /// is taken over the canonical root string recorded at publication time, and a
 /// live root spelled differently must never be mistaken for a dead one.
@@ -439,36 +428,6 @@ pub struct ScopeRootRetentionReportV1 {
     pub plan: ScopeRootRetentionPlanV1,
     pub collected_scopes: Vec<StrandedCodeIndexScopeV1>,
     pub receipt: Option<ScopeRootRetentionReceiptV1>,
-}
-
-/// Read-only classification of every scope directory under one
-/// `code-index-v1/` store root against caller-supplied roots.
-///
-/// This API never seals an Apply-capable plan. Production collection uses
-/// [`plan_scope_root_retention_with_liveness_proof`] after the canonical
-/// authorities have produced a complete revision-bound receipt.
-#[tracing::instrument(name = "usecases.retention.plan_scope", level = "trace", skip_all)]
-pub fn plan_scope_root_retention(
-    store_root: &Path,
-    live_canonical_roots: &BTreeSet<PathBuf>,
-    minimum_stranding_age_secs: i64,
-    now_secs: i64,
-) -> Result<ScopeRootRetentionPlanV1, CodeGenerationRetentionErrorV1> {
-    if live_canonical_roots.is_empty() {
-        return Err(CodeGenerationRetentionErrorV1::UnsafeState(
-            "code-index scope reconciliation refused an empty live-root set".to_owned(),
-        ));
-    }
-    let live_scope_hashes = live_canonical_roots
-        .iter()
-        .map(|root| code_index_scope_hash(root))
-        .collect::<BTreeSet<_>>();
-    plan_scope_root_retention_from_hashes(
-        store_root,
-        &live_scope_hashes,
-        minimum_stranding_age_secs,
-        now_secs,
-    )
 }
 
 /// Plan an Apply-capable scope pass from the complete canonical liveness proof.
@@ -1096,16 +1055,14 @@ mod worktree_inventory_tests {
         let temporary = tempfile::TempDir::new().expect("repository root");
         let (primary, linked) = repository_with_linked_worktree(temporary.path());
 
-        let roots = resolve_live_code_index_roots(&primary)
+        let proof = scope_root_liveness_proof(&primary, &BTreeSet::new())
             .expect("git's own worktree registry is readable");
-        let hashes = roots
-            .iter()
-            .map(|root| code_index_scope_hash(root))
-            .collect::<BTreeSet<_>>();
         for root in [&primary, &linked] {
             let canonical = std::fs::canonicalize(root).expect("canonical worktree root");
             assert!(
-                hashes.contains(&code_index_scope_hash(&canonical)),
+                proof
+                    .live_scope_hashes
+                    .contains(&code_index_scope_hash(&canonical)),
                 "every live worktree root must be represented: {}",
                 canonical.display()
             );
@@ -1272,7 +1229,8 @@ mod worktree_inventory_tests {
     fn live_roots_fail_closed_outside_a_repository() {
         let temporary = tempfile::TempDir::new().expect("non-repository root");
         assert_eq!(
-            resolve_live_code_index_roots(temporary.path()).expect_err("non-repository"),
+            scope_root_liveness_proof(temporary.path(), &BTreeSet::new())
+                .expect_err("non-repository"),
             "git_repository_unavailable",
             "an unresolvable repository must never produce a smaller live set"
         );

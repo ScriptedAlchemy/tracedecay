@@ -2939,16 +2939,40 @@ fn live_root_set() -> BTreeSet<PathBuf> {
     [PathBuf::from(LIVE_ROOT)].into_iter().collect()
 }
 
-fn fixture_scope_liveness_proof(live_scope_hash: String) -> ScopeRootLivenessProofV1 {
+fn fixture_liveness_proof(
+    live_scope_hashes: BTreeSet<String>,
+) -> Result<ScopeRootLivenessProofV1, CodeGenerationRetentionErrorV1> {
     ScopeRootLivenessProofV1::new(
-        [live_scope_hash].into_iter().collect(),
+        live_scope_hashes,
         ScopeRootAuthorityReceiptV1 {
             revision: "git-r1".to_owned(),
             terminal_count: 1,
             digest: format!("sha256:{}", "2".repeat(64)),
         },
     )
-    .expect("valid fixture liveness proof")
+}
+
+fn fixture_scope_liveness_proof(live_scope_hash: String) -> ScopeRootLivenessProofV1 {
+    fixture_liveness_proof(BTreeSet::from([live_scope_hash])).expect("valid fixture liveness proof")
+}
+
+fn plan_with_live_roots(
+    store: &Path,
+    live_roots: &BTreeSet<PathBuf>,
+    age_secs: i64,
+    now: i64,
+) -> Result<ScopeRootRetentionPlanV1, CodeGenerationRetentionErrorV1> {
+    plan_scope_root_retention_with_liveness_proof(
+        store,
+        fixture_liveness_proof(
+            live_roots
+                .iter()
+                .map(|root| code_index_scope_hash(root))
+                .collect(),
+        )?,
+        age_secs,
+        now,
+    )
 }
 
 #[test]
@@ -3028,7 +3052,7 @@ fn scope_apply_collects_the_stranded_scope_and_keeps_the_live_one() {
 fn scope_plan_refuses_an_unproven_live_root_set() {
     let (store, _live, stranded) = fixture_scope_store();
 
-    let error = plan_scope_root_retention(
+    let error = plan_with_live_roots(
         store.path(),
         &BTreeSet::new(),
         DEFAULT_STRANDED_SCOPE_MINIMUM_AGE_SECS,
@@ -3060,22 +3084,22 @@ fn scope_plan_skips_the_stranding_age_when_the_recorded_root_is_gone() {
     let scope = store.path().join(&stranded);
 
     // No record: too young to collect.
-    let plan = plan_scope_root_retention(store.path(), &live_root_set(), 7 * 24 * 3600, now)
-        .expect("plan");
+    let plan =
+        plan_with_live_roots(store.path(), &live_root_set(), 7 * 24 * 3600, now).expect("plan");
     assert_eq!(plan.collectable_scopes.len(), 0);
     assert_eq!(plan.retained_immature_scopes.len(), 1);
 
     // A record naming a different root than the directory hash: still young.
     record_scope_root(&scope, Path::new("/repos/somewhere-else")).expect("record");
-    let plan = plan_scope_root_retention(store.path(), &live_root_set(), 7 * 24 * 3600, now)
-        .expect("plan");
+    let plan =
+        plan_with_live_roots(store.path(), &live_root_set(), 7 * 24 * 3600, now).expect("plan");
     assert_eq!(plan.collectable_scopes.len(), 0);
     assert_eq!(plan.retained_immature_scopes.len(), 1);
 
     // The genuine record for a root that never existed on this machine.
     record_scope_root(&scope, Path::new(STRANDED_ROOT)).expect("record");
-    let plan = plan_scope_root_retention(store.path(), &live_root_set(), 7 * 24 * 3600, now)
-        .expect("plan");
+    let plan =
+        plan_with_live_roots(store.path(), &live_root_set(), 7 * 24 * 3600, now).expect("plan");
     assert_eq!(plan.retained_immature_scopes.len(), 0);
     assert_eq!(plan.collectable_scopes.len(), 1);
     assert!(plan.collectable_scopes[0].root_missing);
@@ -3098,8 +3122,8 @@ fn scope_plan_skips_the_stranding_age_when_the_recorded_root_is_gone() {
     )
     .expect("payload");
     record_scope_root(&present_scope, &present_root).expect("record");
-    let plan = plan_scope_root_retention(store.path(), &live_root_set(), 7 * 24 * 3600, now)
-        .expect("plan");
+    let plan =
+        plan_with_live_roots(store.path(), &live_root_set(), 7 * 24 * 3600, now).expect("plan");
     assert_eq!(
         plan.collectable_scopes.len(),
         1,
@@ -3397,7 +3421,7 @@ fn scope_reconciliation_never_treats_its_own_artifacts_as_scopes() {
     std::fs::create_dir_all(store.path().join(SCOPE_RETENTION_QUARANTINE_DIRECTORY))
         .expect("create quarantine directory");
 
-    let plan = plan_scope_root_retention(
+    let plan = plan_with_live_roots(
         store.path(),
         &live_root_set(),
         DEFAULT_STRANDED_SCOPE_MINIMUM_AGE_SECS,

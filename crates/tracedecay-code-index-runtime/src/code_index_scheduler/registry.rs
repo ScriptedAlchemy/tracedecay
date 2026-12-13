@@ -3711,6 +3711,24 @@ impl CodeIndexSchedulerRegistryV1 {
         self.mounted.lock().await.keys().cloned().collect()
     }
 
+    /// Model the generation seated by a mounted in-memory scheduler.
+    #[cfg(any(test, feature = "test-helpers"))]
+    pub async fn set_seated_graph_generation_for_test(
+        &self,
+        project_root: &Path,
+        generation: CodeGenerationId,
+    ) -> Result<(), &'static str> {
+        let mounted = self.mounted.lock().await;
+        let owner = mounted
+            .get(project_root)
+            .ok_or("missing mounted scheduler fixture")?;
+        let CodeGraphActivationAuthorityV1::Memory { seated, .. } = &owner.graph_activation else {
+            return Err("expected an in-memory scheduler fixture");
+        };
+        *seated.write().map_err(|_| "poisoned graph seat")? = Some(generation);
+        Ok(())
+    }
+
     fn publication_authority_reset(
         worktree: &MountedCodeIndexWorktreeV1,
     ) -> Option<CodeIndexConvergenceParkedV1> {

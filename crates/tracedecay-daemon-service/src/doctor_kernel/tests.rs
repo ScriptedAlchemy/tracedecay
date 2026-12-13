@@ -944,3 +944,197 @@ fn an_expired_wal_checkpoint_fence_is_a_finding_naming_its_holder() {
         DoctorStorageFamilyReadV1::Absent
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn retention_census_protects_graph_predecessor_and_draining_owner_root() {
+    use std::process::Command;
+    use std::time::Duration;
+
+    use tracedecay_code_index_retention::code_index_generations::fixture::write_generation_store_fixture;
+    use tracedecay_code_index_runtime::code_index_scheduler::CodeIndexSchedulerRegistryV1;
+    use tracedecay_domain::ProjectId;
+    use tracedecay_global_db::tests::harness::RegisteredGlobalDbTestRuntime;
+    use tracedecay_runtime_core::path_safety::canonical_existing_identity;
+
+    tracedecay_global_db::register_registered_schema_installer();
+
+    let run_git = |root: &Path, args: &[&str]| {
+        let status =
+            Command::new(tracedecay_runtime_core::git::try_git_program().expect("git program"))
+                .current_dir(root)
+                .args(tracedecay_runtime_core::path_safety::plain_git_args(args))
+                .status()
+                .expect("run git fixture");
+        assert!(status.success(), "git {args:?} failed");
+    };
+    let initialize_git = |root: &Path| {
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/lib.rs"), "pub fn value() -> usize { 1 }\n").unwrap();
+        run_git(root, &["init", "-q", "-b", "main"]);
+        run_git(root, &["config", "user.name", "TraceDecay Test"]);
+        run_git(root, &["config", "user.email", "trace@example.invalid"]);
+        run_git(root, &["add", "."]);
+        run_git(root, &["commit", "-qm", "initial"]);
+    };
+
+    let temp = tempfile::tempdir().unwrap();
+    let profile_root = temp.path().join("profile");
+    let project_root = temp.path().join("project");
+    let draining_project_root = temp.path().join("draining-project");
+    initialize_git(&project_root);
+    initialize_git(&draining_project_root);
+    let project_root = canonical_existing_identity(&project_root).unwrap();
+    let draining_project_root = canonical_existing_identity(&draining_project_root).unwrap();
+
+    let runtime = RegisteredGlobalDbTestRuntime::profile(&profile_root)
+        .await
+        .unwrap();
+    let profile_database = runtime.profile_database_arc();
+    let schedulers = CodeIndexSchedulerRegistryV1::with_background_reconcile_permits(2, 1);
+    let admission = schedulers
+        .background_reconcile_admission()
+        .acquire_owned()
+        .await
+        .unwrap();
+    schedulers
+        .mount_worktree(
+            ProjectId::new("project.doctor-retention").unwrap(),
+            &project_root,
+            temp.path().join("code-index"),
+        )
+        .await
+        .unwrap();
+    schedulers
+        .mount_worktree(
+            ProjectId::new("project.doctor-draining-retention").unwrap(),
+            &draining_project_root,
+            temp.path().join("code-index"),
+        )
+        .await
+        .unwrap();
+
+    let generations = write_generation_store_fixture(
+        &tracedecay_code_index_runtime::code_index_scheduler::scoped_code_index_store_root(
+            &temp.path().join("code-index"),
+            &project_root,
+        ),
+        2,
+    );
+    let predecessor = generations[0].id.clone();
+    schedulers
+        .set_seated_graph_generation_for_test(&project_root, predecessor)
+        .await
+        .expect("seat graph predecessor");
+
+    let code_index_store_root =
+        tracedecay_code_index_runtime::code_index_scheduler::scoped_code_index_store_root(
+            &temp.path().join("code-index"),
+            &project_root,
+        );
+    let graph_path = temp.path().join("project.graph.db");
+    let authority =
+        DatabaseAuthority::acquire_test(&graph_path, "doctor retention graph fixture").unwrap();
+    let (graph, _) = Database::publish_test_runtime(
+        &graph_path,
+        &authority,
+        TestDatabaseRuntimeMode::Initialize,
+    )
+    .await
+    .unwrap();
+    graph
+        .execute_write_batch(
+            "install graph publication schema",
+            GRAPH_PUBLICATION_SCHEMA_V1,
+        )
+        .await
+        .unwrap();
+
+    let read = collect_code_generation_retention_findings(
+        &schedulers,
+        &profile_database,
+        &code_index_store_root,
+        &project_root,
+        &graph,
+    )
+    .await;
+    let finding = match read {
+        DoctorStorageFamilyReadV1::Observed { findings } => findings.into_iter().next().unwrap(),
+        DoctorStorageFamilyReadV1::ObservedIncomplete { findings, .. } => {
+            findings.into_iter().next().unwrap()
+        }
+        other => panic!("retention census must remain observed: {other:?}"),
+    };
+    let detail = format!("{:?}", finding.finding().evidence());
+    assert!(
+        finding.finding().evidence()[0]
+            .reference()
+            .as_str()
+            .contains("collectable-0.")
+            && finding.finding().evidence()[0]
+                .reference()
+                .as_str()
+                .contains("collectable-bytes-0b"),
+        "the graph-only predecessor must not be collectable: {detail}"
+    );
+    assert!(
+        finding.finding().coverage().completeness() == DoctorCoverageCompletenessV1::Complete,
+        "metadata census must retain its true coverage: {detail}"
+    );
+
+    std::fs::remove_dir_all(&draining_project_root).unwrap();
+    let scope_store = code_index_store_root.parent().unwrap();
+    let draining_scope = scope_store.join(
+        tracedecay_code_index_retention::code_index_generations::code_index_scope_hash(
+            &draining_project_root,
+        ),
+    );
+    std::fs::create_dir_all(draining_scope.join("code-generations-v1")).unwrap();
+    std::fs::write(
+        draining_scope.join("code-generations-v1/fixture"),
+        b"draining",
+    )
+    .unwrap();
+    let retired = schedulers
+        .retire_project_roots_with_deadline(
+            &BTreeSet::from([draining_project_root.clone()]),
+            Duration::from_millis(1),
+        )
+        .await;
+    assert!(
+        !retired,
+        "the blocked owner remains draining for this assertion"
+    );
+    assert_eq!(schedulers.retiring.lock().await.len(), 1);
+
+    let read = collect_code_generation_retention_findings(
+        &schedulers,
+        &profile_database,
+        &code_index_store_root,
+        &project_root,
+        &graph,
+    )
+    .await;
+    let finding = match read {
+        DoctorStorageFamilyReadV1::Observed { findings } => findings.into_iter().next().unwrap(),
+        DoctorStorageFamilyReadV1::ObservedIncomplete { findings, .. } => {
+            findings.into_iter().next().unwrap()
+        }
+        other => panic!("draining owner census must remain observed: {other:?}"),
+    };
+    let detail = format!("{:?}", finding.finding().evidence());
+    assert!(
+        finding.finding().evidence()[0]
+            .reference()
+            .as_str()
+            .contains("stranded-scopes-0.")
+            && finding.finding().evidence()[0]
+                .reference()
+                .as_str()
+                .contains("stranded-scope-bytes-0b"),
+        "the still-draining owner root must stay live: {detail}"
+    );
+    drop(admission);
+    tokio::time::timeout(Duration::from_secs(5), schedulers.shutdown())
+        .await
+        .expect("scheduler owners shut down after releasing the test permit");
+}

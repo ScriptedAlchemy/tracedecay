@@ -1,5 +1,5 @@
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, RwLock};
 
 use tempfile::TempDir;
 use tracedecay_contracts::ResolvedScope;
@@ -44,6 +44,7 @@ async fn unreadable_pending_source_preserves_the_last_complete_text_owner() {
             store.path().to_path_buf(),
             CodeGraphActivationAuthorityV1::Memory {
                 policy: Arc::new(AtomicBool::new(true)),
+                seated: Arc::new(RwLock::new(None)),
             },
             crate::config::registry_default_index_path_policy(),
             Some(Arc::new(UnavailablePendingSource)),
