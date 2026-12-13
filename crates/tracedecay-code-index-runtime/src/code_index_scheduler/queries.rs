@@ -348,10 +348,8 @@ impl CodeIndexSchedulerRegistryV1 {
         Ok(latest)
     }
 
-    /// Resolve one exact text generation from either the cursor-authenticated
-    /// route or an explicit caller pin. The ready serving slot is checked first
-    /// so a matching seat avoids scheduler and durable recovery; the scope
-    /// lookup itself scans the registry's `BTreeMap`.
+    /// A matching text generation avoids taking the scheduler mutex and
+    /// decoding a sealed generation from storage.
     async fn exact_text_generation_for_route(
         &self,
         scope: &tracedecay_contracts::ResolvedScope,
@@ -418,9 +416,8 @@ impl CodeIndexSchedulerRegistryV1 {
         Ok(latest)
     }
 
-    /// Resolve one exact graph generation from either the cursor-authenticated
-    /// route or an explicit caller pin. Unlike the text route, the retained
-    /// owner and graph retention own the fallback lookup.
+    /// A cursor or pin can still name a retained graph after the text owner
+    /// has advanced to a newer generation.
     async fn exact_graph_generation_for_route(
         &self,
         scope: &tracedecay_contracts::ResolvedScope,
