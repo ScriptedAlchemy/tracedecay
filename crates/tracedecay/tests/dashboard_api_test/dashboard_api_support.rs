@@ -2,8 +2,13 @@ pub(crate) use std::fs;
 pub(crate) use std::path::{Path, PathBuf};
 pub(crate) use std::process::Command;
 pub(crate) use std::sync::Arc;
+use std::sync::Once;
 pub(crate) use std::thread;
 pub(crate) use std::time::{Duration, Instant};
+
+use tracing_subscriber::filter::Targets;
+use tracing_subscriber::fmt::format::FmtSpan;
+use tracing_subscriber::layer::SubscriberExt;
 
 pub(crate) use crate::common::{
     MessageRecordBuilder, create_runtime, fake_codex_bin, get_json, http_agent,
@@ -24,6 +29,56 @@ pub(crate) use tracedecay_runtime_core::config::ProfileRoot;
 pub(crate) use tracedecay_runtime_core::path_safety::canonical_existing_identity;
 pub(crate) use tracedecay_sessions::admission::HostAdmissionScope;
 pub(crate) use tracedecay_sessions::runtime::{SessionMessageRecord, SessionRecord};
+
+pub(crate) fn trace_dashboard_requests() {
+    static INITIALIZED: Once = Once::new();
+    INITIALIZED.call_once(|| {
+        let mut targets = Targets::new()
+            .with_target(
+                "tracedecay_dashboard_api::automation_skills_api",
+                tracing::Level::TRACE,
+            )
+            .with_target(
+                "tracedecay_dashboard_api::automation_run_service",
+                tracing::Level::TRACE,
+            )
+            .with_target(
+                "tracedecay::daemon::dashboard_automation",
+                tracing::Level::TRACE,
+            )
+            .with_target(
+                "tracedecay_automation_runtime::automation::managed_skills",
+                tracing::Level::TRACE,
+            )
+            .with_target(
+                "tracedecay_automation_runtime::automation::skill_usage",
+                tracing::Level::TRACE,
+            )
+            .with_target("dashboard_test_configuration", tracing::Level::TRACE)
+            .with_target(
+                "tracedecay_daemon_service::invocation::configuration",
+                tracing::Level::TRACE,
+            );
+        if std::env::var_os("TRACEDECAY_SPAN_TIMINGS").is_some_and(|value| value == "1") {
+            targets = targets
+                .with_target(
+                    "tracedecay_dashboard_api::http_admission",
+                    tracing::Level::TRACE,
+                )
+                .with_target("tracedecay_api::http", tracing::Level::TRACE);
+        }
+        // Dashboard requests cross the test, server, and blocking-worker threads.
+        let timings = tracing_subscriber::fmt::layer()
+            .with_ansi(false)
+            .with_writer(std::io::stderr)
+            .with_thread_ids(true)
+            .with_span_events(FmtSpan::NEW | FmtSpan::CLOSE);
+        tracing::subscriber::set_global_default(
+            tracing_subscriber::registry().with(targets).with(timings),
+        )
+        .expect("install dashboard request timings");
+    });
+}
 
 pub(crate) fn test_fact_write_control() -> tracedecay_store::FactWriteControl {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -940,22 +995,28 @@ pub(crate) fn configure_codex_summarizer(
     project_id: &str,
     codex_bin: &Path,
 ) {
+    trace_dashboard_requests();
     let key = tracedecay_domain::configuration::LCM_SUMMARIZER_EXECUTABLES_SETTING_KEY;
     let configuration_url = format!("{base_url}/api/application/configuration");
-    let (status, current) = post_json_body(
-        agent,
-        &format!("{configuration_url}/configuration_get"),
-        &serde_json::json!({ "key": key }),
-    );
+    let endpoint = base_url.rsplit('@').next().expect("dashboard address");
+    let request = |operation, body: &Value| {
+        tracing::trace_span!(
+            target: "dashboard_test_configuration",
+            "dashboard.test.summarizer_configuration",
+            operation,
+            endpoint,
+        )
+        .in_scope(|| post_json_body(agent, &format!("{configuration_url}/{operation}"), body))
+    };
+    let (status, current) = request("configuration_get", &serde_json::json!({ "key": key }));
     assert_eq!(status, 200, "configuration read failed: {current}");
     let expected_revision = current
         .pointer("/value/outcome/value/payload/revision_id")
         .and_then(Value::as_str)
         .unwrap_or_else(|| panic!("configuration revision: {current}"))
         .to_owned();
-    let (status, receipt) = post_json_body(
-        agent,
-        &format!("{configuration_url}/configuration_set"),
+    let (status, receipt) = request(
+        "configuration_set",
         &serde_json::json!({
             "layer": {"kind": "project", "project_id": project_id},
             "key": key,
