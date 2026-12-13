@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { Outlet, useLocation } from 'react-router';
-import { channelForPathname } from '../channels.ts';
+import { workspaceForPathname } from '../workspaceCatalog.ts';
 import { NavRail } from './NavRail';
 import { ScopeBar } from './ScopeBar';
 import { ScopeUrlSync } from '../../data/scope/UrlSync.tsx';
@@ -51,7 +51,7 @@ export function Shell() {
   }, []);
   usePaletteHotkey(openPalette);
   const { pathname } = useLocation();
-  const channel = channelForPathname(pathname);
+  const channel = workspaceForPathname(pathname);
   return (
     // The chassis pads the frame at desktop widths only: below `md` the rail
     // is already compact and every pixel goes to the aperture.

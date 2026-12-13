@@ -21,7 +21,7 @@ import {
   type DashboardScope,
 } from '../../data/scope/store.ts';
 import { cn } from '../../ui/cn';
-import { CHANNELS, channelNumber } from '../channels.ts';
+import { WORKSPACES, workspaceNumber } from '../workspaceCatalog.ts';
 import { workspaceNavigationTarget } from '../workspaceNavigation.ts';
 
 /** 14-16px monoline glyphs (DESIGN-SYSTEM.md "Brand"). An anatomical Brain
@@ -158,7 +158,7 @@ function RailLink({
               isActive ? 'text-accent' : 'text-text-muted',
             )}
           >
-            {channelNumber(path)}
+            {workspaceNumber(path)}
           </span>
           <Icon aria-hidden size={14} strokeWidth={1.5} className="shrink-0" />
           <span className="truncate text-body">{label}</span>
@@ -264,12 +264,12 @@ export function NavRail() {
     >
       <BrandBlock />
       <div className="min-h-0 flex-1 overflow-auto">
-        {CHANNELS.map((channel) => (
+        {WORKSPACES.map((workspace) => (
           <RailLink
-            key={channel.path}
-            path={channel.path}
-            label={channel.label}
-            health={channel.path === 'observatory' ? health : undefined}
+            key={workspace.path}
+            path={workspace.path}
+            label={workspace.label}
+            health={workspace.path === 'observatory' ? health : undefined}
             scope={scope}
           />
         ))}

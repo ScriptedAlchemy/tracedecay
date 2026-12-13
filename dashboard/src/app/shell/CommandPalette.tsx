@@ -3,11 +3,11 @@ import { Command as CommandIcon, CornerDownLeft, Search } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import {
-  CHANNELS,
-  channelNumber,
+  WORKSPACES,
   paletteMatchesQuery,
+  workspaceNumber,
   workspaceSearchText,
-} from '../channels.ts';
+} from '../workspaceCatalog.ts';
 import { cn } from '../../ui/cn';
 import { workspaceNavigationTarget } from '../workspaceNavigation.ts';
 import { useProjectRegistry, projectRegistryPayload } from '../../data/query/projectRegistry.ts';
@@ -73,14 +73,14 @@ export function CommandPalette({
   const projects = useProjectRegistry({ enabled: open });
 
   const entries = useMemo<CommandPaletteRow[]>(() => {
-    const workspaceEntries = CHANNELS.map((channel) => ({
-      id: `nav:${channel.path}`,
-      label: channel.label,
-      hint: channel.taskHint,
-      searchText: workspaceSearchText(channel),
-      channel: channelNumber(channel.path),
+    const workspaceEntries = WORKSPACES.map((workspace) => ({
+      id: `nav:${workspace.path}`,
+      label: workspace.label,
+      hint: workspace.taskHint,
+      searchText: workspaceSearchText(workspace),
+      channel: workspaceNumber(workspace.path),
       action: () => {
-        const target = workspaceNavigationTarget(scope, channel.path, location);
+        const target = workspaceNavigationTarget(scope, workspace.path, location);
         if (target.to !== `${location.pathname}${location.search}${location.hash}`) {
           navigate(target.to, { replace: target.replace });
         }

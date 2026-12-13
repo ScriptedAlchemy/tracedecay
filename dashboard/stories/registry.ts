@@ -4,10 +4,10 @@
  * screenshot each surface across themes and widths, and the axe pass reports
  * per-surface accessibility violations against the same set.
  *
- * This mirrors `WORKSPACES` in `src/app/routes.tsx`. It is kept as a standalone
+ * This mirrors `WORKSPACES` in `src/app/workspaceCatalog.ts`. It is kept as a standalone
  * data module (no JSX / CSS imports) so it can be consumed from a plain Node /
  * Playwright context without dragging in the React app bundle. When a surface
- * is added or removed in routes.tsx, update this list in the same change. The
+ * is added or removed in the catalog, update this list in the same change. The
  * audit's coverage is only as complete as this registry.
  */
 

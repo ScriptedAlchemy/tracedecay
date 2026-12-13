@@ -5,7 +5,8 @@ import { RouterProvider } from 'react-router';
 import '../theme/tailwind.css';
 import { installDashboardAuthentication } from '../data/auth/install.ts';
 import { applyEmbeddedPublicPath, dashboardRouterBasename } from './embedBasename.ts';
-import { dashboardRouterForPath, ScopedEventsProvider } from './runtime.tsx';
+import { createDashboardRouter } from './router.tsx';
+import { ScopedEventsProvider } from './runtime.tsx';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -30,7 +31,7 @@ if (storedTheme === 'light' || storedTheme === 'dark') {
 
 const embedBasename = dashboardRouterBasename(window.location.pathname);
 applyEmbeddedPublicPath(embedBasename);
-const router = dashboardRouterForPath(window.location.pathname);
+const router = createDashboardRouter(embedBasename);
 
 createRoot(rootEl).render(
   <React.StrictMode>

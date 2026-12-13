@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { cn } from './cn';
-import { channelNumber } from '../app/channels.ts';
+import { workspaceNumber } from '../app/workspaceCatalog.ts';
 
 /**
  * Instrument primitives, the vocabulary the whole dashboard is drawn in.
@@ -543,7 +543,7 @@ export function WorkspaceHeader({
       className="flex min-h-9 shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-edge-subtle bg-surface-1 py-1 px-3"
     >
       <span className="td-value shrink-0 text-3xs text-text-muted" data-cell="numeric">
-        {channelNumber(path)}
+        {workspaceNumber(path)}
       </span>
       <h1 className="shrink-0 text-xs font-semibold uppercase tracking-[0.2em] text-text-primary">
         {title}

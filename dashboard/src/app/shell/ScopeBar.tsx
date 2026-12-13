@@ -9,7 +9,7 @@ import {
 } from '../../data/query/projectRegistry.ts';
 import { cn } from '../../ui/cn';
 import { launchBindingCaption, useScope } from '../../data/scope/store.ts';
-import { channelNumber, type Channel } from '../channels.ts';
+import { workspaceNumber, type Workspace } from '../workspaceCatalog.ts';
 
 function toggleTheme() {
   const root = document.documentElement;
@@ -34,7 +34,7 @@ export function ScopeBar({
   channel,
   onOpenPalette,
 }: {
-  channel?: Pick<Channel, 'path' | 'label'> | null;
+  channel?: Pick<Workspace, 'path' | 'label'> | null;
   onOpenPalette?: () => void;
 }) {
   const scope = useScope((s) => s.scope);
@@ -148,7 +148,7 @@ export function ScopeBar({
             data-active-channel={channel.path}
           >
             <span className="td-value text-2xs text-accent" data-cell="numeric">
-              {channelNumber(channel.path)}
+              {workspaceNumber(channel.path)}
             </span>
             <span className="td-title text-text-primary">{channel.label}</span>
           </span>
