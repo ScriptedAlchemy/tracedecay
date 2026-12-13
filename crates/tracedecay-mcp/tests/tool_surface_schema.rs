@@ -187,7 +187,7 @@ fn retrieve_tool_schema_requires_handle_and_canonical_project_selector() {
         .iter()
         .find(|tool| tool.name == "tracedecay_retrieve")
         .expect("tracedecay_retrieve definition");
-    let properties = tool_properties(&tools, "tracedecay_retrieve");
+    let properties = tool_properties(tools, "tracedecay_retrieve");
 
     assert!(properties.contains_key("handle"));
     assert!(properties.contains_key("offset"));
@@ -231,7 +231,7 @@ fn always_loaded_graph_tool_schemas_match_project_selector_authority() {
         "tracedecay_grep",
         "tracedecay_callers",
     ] {
-        let properties = tool_properties(&tools, name);
+        let properties = tool_properties(tools, name);
         assert!(properties.contains_key("project_selector"));
         for alias in ["project_id", "project_path", "project_root", "root"] {
             assert!(!properties.contains_key(alias));
@@ -244,7 +244,7 @@ fn always_loaded_graph_tool_schemas_match_project_selector_authority() {
 
     // `tracedecay_search` is authority-bound to the active project and rejects
     // selectors at dispatch, so advertising them would make the schema lie.
-    let search_properties = tool_properties(&tools, "tracedecay_search");
+    let search_properties = tool_properties(tools, "tracedecay_search");
     for key in [
         "project_selector",
         "project_id",
