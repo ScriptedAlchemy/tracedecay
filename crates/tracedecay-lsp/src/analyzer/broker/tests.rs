@@ -142,8 +142,9 @@ fn absent_analyzer_keeps_an_admitted_graph_fallback_provider() {
         CodeDiagnosticsSettings::default(),
     );
 
+    let admitted = block(broker.admitted_providers_for_files(&["src/lib.rs".to_owned()]));
     assert_eq!(
-        block(broker.admitted_providers_for_files(&["src/lib.rs".to_owned()])),
+        admitted,
         vec![AdmittedLspProvider {
             language: "rust".to_owned(),
             command: missing.to_string_lossy().into_owned(),
@@ -166,10 +167,7 @@ fn absent_analyzer_keeps_an_admitted_graph_fallback_provider() {
         .expect("configured adapter")
         .is_none()
     );
-    assert_eq!(
-        block(broker.mounted_providers_for_files(&["src/lib.rs".to_owned()])).len(),
-        0
-    );
+    assert!(admitted.iter().all(|provider| provider.mounted().is_none()));
 }
 
 #[cfg(unix)]
