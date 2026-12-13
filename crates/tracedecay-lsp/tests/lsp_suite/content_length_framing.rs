@@ -1,10 +1,7 @@
 //! Strict `Content-Length` framing as the stdio bridge and the analyzer
 //! client use it: one blocking reader over a dedicated thread's source.
 
-use std::cell::RefCell;
-use std::collections::VecDeque;
-use std::io;
-use std::rc::Rc;
+use std::io::{self, Cursor, Read};
 
 use tracedecay_daemon_protocol::MAX_LSP_FRAME_BYTES;
 use tracedecay_lsp::{
@@ -12,45 +9,25 @@ use tracedecay_lsp::{
     MAX_LSP_HEADER_BYTES,
 };
 
-/// One scripted source. Each read takes the next step: bytes, a read error,
-/// or EOF once the steps run out.
-struct ScriptedSource {
-    steps: VecDeque<io::Result<Vec<u8>>>,
-}
-
-impl ScriptedSource {
-    fn read(&mut self, chunk: &mut [u8]) -> io::Result<usize> {
-        match self.steps.pop_front() {
-            Some(Ok(bytes)) => {
-                let len = bytes.len().min(chunk.len());
-                chunk[..len].copy_from_slice(&bytes[..len]);
-                Ok(len)
-            }
-            Some(Err(error)) => Err(error),
-            None => Ok(0),
-        }
-    }
-}
-
-/// Every frame and failure `steps` yield through the production reader, which
-/// is driven until it ends. `observed` collects what the reader reports each
-/// time it waits for the source.
 fn read_all(
     steps: impl IntoIterator<Item = io::Result<Vec<u8>>>,
-    observed: &Rc<RefCell<Vec<bool>>>,
+    observed: &mut Vec<bool>,
 ) -> Vec<Result<Vec<u8>, AsyncContentLengthError>> {
-    let mut source = ScriptedSource {
-        steps: steps.into_iter().collect(),
-    };
+    let mut steps = steps.into_iter();
+    let mut current = Cursor::new(Vec::new());
     let mut reader = ContentLengthFrameReader::new(
-        move |chunk: &mut [u8]| source.read(chunk),
-        |is_partial: bool| observed.borrow_mut().push(is_partial),
+        |chunk| {
+            if current.position() == current.get_ref().len() as u64 {
+                let Some(step) = steps.next() else {
+                    return Ok(0);
+                };
+                current = Cursor::new(step?);
+            }
+            current.read(chunk)
+        },
+        |partial| observed.push(partial),
     );
-    let mut outcomes = Vec::new();
-    while let Some(outcome) = reader.next_frame() {
-        outcomes.push(outcome);
-    }
-    outcomes
+    std::iter::from_fn(|| reader.next_frame()).collect()
 }
 
 /// The frames, when every outcome is a frame.
@@ -61,10 +38,6 @@ fn frames(outcomes: Vec<Result<Vec<u8>, AsyncContentLengthError>>) -> Vec<Vec<u8
         .collect()
 }
 
-fn observed() -> Rc<RefCell<Vec<bool>>> {
-    Rc::new(RefCell::new(Vec::new()))
-}
-
 #[test]
 fn reader_preserves_opaque_bytes_split_across_reads_and_separates_back_to_back_frames() {
     let payload = b"\0not-json\r\n\xff";
@@ -73,7 +46,7 @@ fn reader_preserves_opaque_bytes_split_across_reads_and_separates_back_to_back_f
     let split = wire.chunks(3).map(|chunk| Ok(chunk.to_vec()));
 
     assert_eq!(
-        frames(read_all(split, &observed())),
+        frames(read_all(split, &mut Vec::new())),
         vec![payload.to_vec(), b"{}".to_vec()]
     );
 }
@@ -83,7 +56,7 @@ fn reader_accepts_a_frame_of_exactly_the_frame_cap() {
     let payload = vec![b'x'; MAX_LSP_FRAME_BYTES];
     let wire = ContentLengthCodec::encode(&payload).expect("encode exact cap");
 
-    assert_eq!(frames(read_all([Ok(wire)], &observed())), vec![payload]);
+    assert_eq!(frames(read_all([Ok(wire)], &mut Vec::new())), vec![payload]);
 }
 
 #[test]
@@ -95,7 +68,7 @@ fn reader_retries_a_read_interrupted_by_a_signal() {
     ];
 
     assert_eq!(
-        frames(read_all(steps, &observed())),
+        frames(read_all(steps, &mut Vec::new())),
         vec![b"{\"id\":1}".to_vec()]
     );
 }
@@ -104,7 +77,7 @@ fn reader_retries_a_read_interrupted_by_a_signal() {
 fn reader_rejects_an_oversized_header_then_ends() {
     let mut oversized_header = b"Content-Length: 2\r\n".to_vec();
     oversized_header.extend(std::iter::repeat_n(b'a', MAX_LSP_HEADER_BYTES));
-    let outcomes = read_all([Ok(oversized_header)], &observed());
+    let outcomes = read_all([Ok(oversized_header)], &mut Vec::new());
     assert!(
         matches!(
             outcomes.as_slice(),
@@ -118,10 +91,11 @@ fn reader_rejects_an_oversized_header_then_ends() {
     );
 }
 
+#[test]
 fn reader_reports_a_frame_truncated_by_eof() {
     let outcomes = read_all(
         [Ok(b"Content-Length: 9\r\n\r\n{\"id\"".to_vec())],
-        &observed(),
+        &mut Vec::new(),
     );
 
     assert!(matches!(
@@ -136,7 +110,7 @@ fn reader_reports_a_frame_truncated_by_eof() {
 fn reader_surfaces_a_source_error_once_then_ends() {
     let outcomes = read_all(
         [Err(io::Error::new(io::ErrorKind::BrokenPipe, "closed"))],
-        &observed(),
+        &mut Vec::new(),
     );
 
     assert!(matches!(
@@ -147,12 +121,12 @@ fn reader_surfaces_a_source_error_once_then_ends() {
 
 #[test]
 fn reader_reports_an_idle_source_then_a_held_partial_frame() {
-    let idle = observed();
-    assert!(read_all([], &idle).is_empty());
-    assert_eq!(idle.borrow().as_slice(), [false]);
+    let mut idle = Vec::new();
+    assert!(read_all([], &mut idle).is_empty());
+    assert_eq!(idle.as_slice(), [false]);
 
-    let partial = observed();
-    let outcomes = read_all([Ok(b"Content-Length: 2\r\n\r\n{".to_vec())], &partial);
+    let mut partial = Vec::new();
+    let outcomes = read_all([Ok(b"Content-Length: 2\r\n\r\n{".to_vec())], &mut partial);
     assert!(matches!(
         outcomes.as_slice(),
         [Err(AsyncContentLengthError::Codec(
@@ -161,7 +135,7 @@ fn reader_reports_an_idle_source_then_a_held_partial_frame() {
     ));
     // Reported idle before the first read, then holding a frame before the
     // read that met EOF.
-    assert_eq!(partial.borrow().as_slice(), [false, true, true]);
+    assert_eq!(partial.as_slice(), [false, true, true]);
 }
 
 /// A finished envelope must not look held: the analyzer's deadline poll reads
@@ -170,11 +144,13 @@ fn reader_reports_an_idle_source_then_a_held_partial_frame() {
 #[test]
 fn reader_clears_the_held_frame_flag_once_a_frame_completes() {
     let wire = ContentLengthCodec::encode(b"{}").expect("encode");
-    let seen = observed();
-    assert_eq!(frames(read_all([Ok(wire)], &seen)), vec![b"{}".to_vec()]);
+    let mut seen = Vec::new();
+    assert_eq!(
+        frames(read_all([Ok(wire)], &mut seen)),
+        vec![b"{}".to_vec()]
+    );
 
-    let reported = seen.borrow();
-    assert_eq!(reported.last(), Some(&false), "{reported:?}");
+    assert_eq!(seen.last(), Some(&false), "{seen:?}");
 }
 
 #[test]

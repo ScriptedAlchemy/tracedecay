@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use tracedecay_daemon_protocol::FramePoll;
+use tracedecay_daemon_protocol::{FramePoll, LspFrame};
 use tracedecay_runtime_core::child_pipe::{ChildPipeStop, child_pipe_stop};
 use tracedecay_runtime_core::native_runtime;
 
@@ -308,14 +308,13 @@ fn reap_child(child: &mut Child) -> io::Result<ExitStatus> {
 /// `partial` is published before each outcome, so an owner polling at a
 /// deadline never sees a finished envelope as held.
 fn deliver_frames(
-    mut read: impl FnMut(&mut [u8]) -> io::Result<usize>,
+    read: impl FnMut(&mut [u8]) -> io::Result<usize>,
     frames: &async_channel::Sender<FrameResult>,
     partial: &AtomicBool,
 ) {
-    let mut reader = ContentLengthFrameReader::new(
-        |buf: &mut [u8]| read(buf),
-        |is_partial| partial.store(is_partial, Ordering::Release),
-    );
+    let mut reader = ContentLengthFrameReader::new(read, |is_partial| {
+        partial.store(is_partial, Ordering::Release)
+    });
     while let Some(frame) = reader.next_frame() {
         if frames.send_blocking(frame).is_err() {
             return;
@@ -512,6 +511,8 @@ mod tests {
         assert_eq!(read(settled).unwrap(), FramePoll::Closed);
     }
 
+    #[cfg(unix)]
+    #[test]
     fn spawned_analyzer_delivers_every_frame_until_it_exits() {
         let mut command = Command::new("/bin/sh");
         command.args([
@@ -527,12 +528,20 @@ mod tests {
             );
             assert_eq!(
                 process.read_frame_until(deadline).await.unwrap(),
-                FramePoll::Frame(b"[]".to_vec())
+                FramePoll::Frame(b"[]".to_vec()),
                 "the second frame must follow the first"
             );
             assert_eq!(
                 process.read_frame_until(deadline).await.unwrap(),
                 FramePoll::Closed
+            );
+            assert!(
+                process
+                    .exit_status_until(deadline)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .success()
             );
             assert!(process.terminate().await.unwrap().success());
         })
