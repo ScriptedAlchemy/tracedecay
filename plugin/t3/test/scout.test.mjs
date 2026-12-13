@@ -1,0 +1,202 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { test } from 'node:test';
+import { FeatureContextInvocation } from '@t3tools/plugin-api/feature-context';
+import { FeatureEvidence, FeatureEvidenceError } from '@t3tools/plugin-api/feature-evidence';
+import { FeatureProjectStorage } from '@t3tools/plugin-api/feature-project-storage';
+import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
+import * as Cause from 'effect/Cause';
+import * as Deferred from 'effect/Deferred';
+import * as Effect from 'effect/Effect';
+import * as Fiber from 'effect/Fiber';
+import { decisionContext } from '../src/context.ts';
+
+const scope = { environmentId: 'environment', projectId: 'project', threadId: 'reader' };
+const request = {
+  scope, runId: 'current-run', attemptId: 'current-attempt', messageId: 'scout-message',
+  providerThreadId: 'provider', phase: 'start', text: 'tracedecay scout',
+};
+const after = (time, delta) => new Date(Date.parse(time) + delta).toISOString();
+const digest = cwd => createHash('sha256').update(cwd).digest('hex');
+const path = 'src/lib.rs';
+
+function fixture({ age = 5_000, phase = 'start' } = {}) {
+  const input = { ...request, phase };
+  const messageAt = new Date(Date.now() - 1_000).toISOString();
+  const editedAt = after(messageAt, -age);
+  const startedAt = after(editedAt, -2_000);
+  const runId = phase === 'start' ? 'previous-run' : input.runId;
+  const runStatus = phase === 'start' ? 'completed' : 'running';
+  const node = {
+    threadId: scope.threadId, runId, rootNodeId: 'root', providerThreadId: 'provider',
+    providerTurnId: 'native-turn', nativeItemRef: null, runtimeRequestId: null, checkpointScopeId: null,
+    startedAt, completedAt: editedAt,
+  };
+  const workspace = {
+    scope, revision: 'r1', watermark: 25, workspaceRoot: '/project', cwd: '/linked-checkout',
+    worktreePath: '/linked-checkout', branch: 'topic', projectArchived: false, threadArchived: false,
+    projectDeleted: false, threadDeleted: false,
+  };
+  const message = {
+    id: input.messageId, threadId: scope.threadId, runId: input.runId, nodeId: null, role: 'user',
+    createdBy: 'user', creationSource: 'web', text: input.text, streaming: false,
+    attachments: [], createdAt: messageAt, updatedAt: messageAt,
+  };
+  const run = {
+    id: runId, threadId: scope.threadId, ordinal: 1, providerInstanceId: 'codex',
+    modelSelection: { instanceId: 'codex', model: 'default' }, providerThreadId: 'provider',
+    userMessageId: 'original-message', rootNodeId: 'root', activeAttemptId: input.attemptId,
+    status: runStatus, requestedAt: startedAt, startedAt, completedAt: phase === 'start' ? editedAt : null,
+    checkpointId: null, contextHandoffId: null,
+  };
+  const file = {
+    ...node, id: 'edit', type: 'file_change', nodeId: 'tool', parentItemId: null, ordinal: 1,
+    status: 'completed', title: null, updatedAt: editedAt, fileName: path,
+    changes: [{ operation: 'update', path }], diffStr: 'private transcript material',
+  };
+  const tool = { ...node, id: 'tool', kind: 'tool_call', parentNodeId: 'root', status: 'completed', countsForRun: false };
+  const root = { ...node, id: 'root', kind: 'root_turn', parentNodeId: null, status: runStatus, countsForRun: true };
+  const changes = [
+    { sequence: 2, subject: 'thread', eventType: 'run.created', entityId: run.id },
+    { sequence: 9, subject: 'thread', eventType: 'turn-item.updated', entityId: file.id },
+  ];
+  const saved = {
+    path, worktree: digest(workspace.cwd), digest: 'a'.repeat(64), note: 'Keep the API stable.',
+    authoredAt: startedAt, threadId: 'author', revision: 2,
+  };
+  const notes = [
+    { ...saved, revision: 3, worktree: digest(workspace.workspaceRoot), note: 'Different checkout' },
+    saved,
+    { ...saved, revision: 1, note: 'Older decision' },
+  ];
+  const state = {
+    input, workspace, message, run, file, tool, root, changes, saved, notes,
+    coverage: 'complete', page: 'complete', record: 'complete', revision: 3, receipts: [],
+    evidenceReads: 0, noteReads: 0,
+  };
+  const tables = new Map([
+    ['message', [message]], ['run', [run]], ['turn-item', [file]], ['node', [tool, root]],
+  ]);
+  const evidence = {
+    readWorkspace: Effect.sync(() => { state.evidenceReads++; return { ...workspace }; }),
+    readChanges: ({ throughSequence }) => Effect.succeed({
+      completeness: state.coverage, throughSequence, items: changes,
+    }),
+    query: ({ kind, runId, turnItemFilter, revision }) => Effect.sync(() => {
+      assert.equal(kind, 'turn-item');
+      assert.equal(runId, run.id);
+      assert.equal(turnItemFilter, 'file-changes');
+      return {
+        completeness: state.page, revision, nextCursor: state.page === 'complete' ? null : 'more',
+        items: tables.get('turn-item').map(row => ({ id: row.id, runId: row.runId, characters: JSON.stringify(row).length })),
+      };
+    }),
+    readRecord: ({ kind, id, revision }) => Effect.suspend(() => {
+      if (kind === 'turn-item' && state.blockEdit) return state.blockEdit;
+      const row = tables.get(kind)?.find(row => row.id === id);
+      if (!row) return Effect.fail(new FeatureEvidenceError({ reason: 'not-found' }));
+      return Effect.succeed({ revision, completeness: state.record, nextOffset: null, json: JSON.stringify(row) });
+    }),
+  };
+  const storage = {
+    list: (id, { prefix }) => Effect.sync(() => {
+      assert.equal(id, 'decisions');
+      state.noteReads++;
+      return {
+        revision: state.revision, complete: true, records: notes.filter(note => prefix === `${note.path.length}/${note.path}/`)
+          .map(note => ({ key: prefix + String(Number.MAX_SAFE_INTEGER - note.revision).padStart(16, '0'), value: note })),
+      };
+    }),
+  };
+  const supply = program => program.pipe(
+    Effect.provideService(FeatureEvidence, evidence),
+    Effect.provideService(FeatureProjectStorage, storage),
+    Effect.provideService(FeatureServiceInvocation, {}),
+    Effect.provideService(FeatureContextInvocation, { queryDeliveries: () => Effect.succeed({
+      coverage: 'complete', nextCursor: null, items: state.receipts,
+    }) }),
+  );
+  state.collect = (turn = input) => Effect.runPromise(supply(decisionContext.collect(turn)));
+  state.revalidate = items => Effect.runPromise(supply(decisionContext.revalidate(input, items)));
+  state.fork = () => Effect.runFork(supply(decisionContext.collect(input)));
+  return state;
+}
+
+for (const phase of ['start', 'steer']) {
+  test(`Scout cites the latest saved decision for the owned edit at ${phase}`, async () => {
+    const state = fixture({ phase });
+    const [item, ...others] = await state.collect();
+    assert.deepEqual(others, []);
+    assert.equal(item.sourceId, 'decisions/2');
+    assert.match(item.text, /File freshness is unverified/);
+    assert.doesNotMatch(item.text, /private transcript material|Different checkout|Older decision/);
+    assert.deepEqual(JSON.parse(item.text.split('\n').at(-1)), {
+      edit: { id: 'edit', completedAt: state.file.completedAt },
+      decision: { ...state.saved, source: 'unavailable' },
+    });
+    assert.equal(await state.revalidate([item]), true);
+  });
+}
+
+test('ordinary prompts make no evidence reads', async () => {
+  const state = fixture();
+  for (const text of ['What changed?', 'Discuss tracedecay scout', 'tracedecay scout\n']) {
+    assert.deepEqual(await state.collect({ ...state.input, text }), []);
+  }
+  assert.equal(state.evidenceReads, 0);
+});
+
+test('Scout withholds evidence for invalid ownership, state, scope and coverage', async () => {
+  const cases = {
+    'provider prompt differs from the user message': s => { s.message.text = 'Something else'; },
+    'provider-authored text': s => { s.message.createdBy = 'agent'; },
+    'scheduled user text': s => { s.message.scheduledTaskId = 'timer'; },
+    'archived scope': s => { s.workspace.projectArchived = true; },
+    'scope changed since the edit': s => s.changes.push({ sequence: 21, subject: 'thread', eventType: 'thread.metadata-updated' }),
+    'project history was pruned': s => { s.coverage = 'resync-required'; },
+    'bounded page misses some edits': s => { s.page = 'more'; },
+    'record is incomplete': s => { s.record = 'more'; },
+    'no qualifying edit': s => { s.file.status = 'cancelled'; },
+    'edit outside the checkout': s => { s.file.changes[0].path = '/another-checkout/src/lib.rs'; },
+    'recent delegated edit': s => { s.tool.parentNodeId = 'delegate'; },
+    'different provider session': s => { s.root.providerThreadId = 'foreign'; },
+    'edit was rolled back': s => { s.run.status = 'rolled_back'; },
+    'edit move has an ambiguous citation': s => { s.file.changes[0].oldPath = 'src/old.rs'; },
+    'saved note is for a different checkout': s => s.notes.splice(1),
+  };
+  for (const [label, mutate] of Object.entries(cases)) {
+    const state = fixture();
+    mutate(state);
+    assert.deepEqual(await state.collect(), [], label);
+  }
+  assert.deepEqual(await fixture({ age: 60 * 60 * 1000 }).collect(), [], 'expired edit');
+});
+
+test('Scout invalidates a selection when its edit or note is withdrawn before delivery', async () => {
+  for (const change of ['edit', 'note', 'revision', 'receipt']) {
+    const state = fixture();
+    const items = await state.collect();
+    assert.equal(items.length, 1);
+    if (change === 'edit') state.file.status = 'cancelled';
+    if (change === 'note') state.notes.splice(0);
+    if (change === 'revision') state.workspace.revision = 'r2';
+    if (change === 'receipt') state.receipts.push({ receipt: {
+      contributorId: 'recall', runId: request.runId, messageId: request.messageId, attemptId: 'older-attempt',
+      phase: request.phase, status: 'uncertain', sources: [{ sourceId: items[0].sourceId }],
+    } });
+    assert.equal(await state.revalidate(items), false, change);
+  }
+});
+
+test('cancellation interrupts the edit read before any note is retrieved', async () => {
+  const state = fixture();
+  const reading = await Effect.runPromise(Deferred.make());
+  state.blockEdit = Deferred.succeed(reading, undefined).pipe(Effect.andThen(Effect.never));
+  const fiber = state.fork();
+  await Effect.runPromise(Deferred.await(reading));
+  await Effect.runPromise(Fiber.interrupt(fiber));
+  const exit = await Effect.runPromise(Fiber.await(fiber));
+  assert.equal(exit._tag, 'Failure');
+  assert.equal(Cause.hasInterrupts(exit.cause), true);
+  assert.equal(state.noteReads, 0);
+});
