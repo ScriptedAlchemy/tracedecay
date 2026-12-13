@@ -366,7 +366,7 @@ impl CodeIndexSchedulerRegistryV1 {
         }
         self.generation_for_controlled(scope, generation, None)
             .await
-            .map_err(|_| PreparedQueryErrorV1::Unavailable)?
+            .map_err(|_| PreparedQueryErrorV1::Unavailable)
             .map(|latest| latest.map(|latest| latest.text_generation_handle()))
     }
 
@@ -627,16 +627,29 @@ fn unavailable_for_generation<T>(
     finished_at: tracedecay_domain::UtcMicros,
     generation: CodeGenerationId,
 ) -> RetrievalPortOutcome<T> {
-    let RetrievalPortOutcome::Unavailable(mut evidence) = unavailable(finished_at) else {
-        unreachable!("unavailable helper returns the unavailable variant")
-    };
+    RetrievalPortOutcome::Unavailable(terminal_lane_evidence(
+        finished_at,
+        generation,
+        OmissionReason::Unavailable,
+    ))
+}
+
+fn terminal_lane_evidence<T>(
+    finished_at: UtcMicros,
+    generation: CodeGenerationId,
+    reason: OmissionReason,
+) -> RetrievalEvidence<T> {
+    let mut evidence = unanswered_evidence(finished_at);
     evidence.temporal.source_generation = Some(generation);
     evidence.omissions.push(Omission {
         domain: EvidenceDomain::Symbol,
         count: 0,
-        reason: OmissionReason::Unavailable,
+        reason,
     });
-    RetrievalPortOutcome::Unavailable(evidence)
+    if reason == OmissionReason::Stale {
+        evidence.temporal.freshness = FreshnessState::Stale;
+    }
+    evidence
 }
 
 /// A relation or navigation seed the caller named that this generation cannot
@@ -651,9 +664,7 @@ fn rejected_cursor<T>(
     generation: CodeGenerationId,
     error: PreparedQueryErrorV1,
 ) -> RetrievalPortOutcome<T> {
-    let RetrievalPortOutcome::Unavailable(mut evidence) = unavailable(finished_at) else {
-        unreachable!("unavailable helper returns the unavailable variant")
-    };
+    let mut evidence = unanswered_evidence(finished_at);
     // The unpinned sentinel asks this authority to resolve a generation; it
     // is never itself a source generation. If resolution fails before a
     // serving generation is selected, leave the source identity unbound so
@@ -2602,23 +2613,6 @@ fn retrieval_failure_omission(reason: &RetrievalFailure) -> OmissionReason {
     }
 }
 
-fn terminal_lane_evidence<T>(
-    finished_at: UtcMicros,
-    generation: CodeGenerationId,
-    reason: OmissionReason,
-) -> RetrievalEvidence<CodeQueryPage<T>> {
-    let RetrievalPortOutcome::Unavailable(mut evidence) =
-        unavailable_for_generation::<CodeQueryPage<T>>(finished_at, generation)
-    else {
-        unreachable!("generation unavailable helper returns unavailable evidence")
-    };
-    evidence.omissions[0].reason = reason;
-    if reason == OmissionReason::Stale {
-        evidence.temporal.freshness = FreshnessState::Stale;
-    }
-    evidence
-}
-
 #[allow(clippy::too_many_arguments)]
 fn finish_native_lane_page<T, N>(
     prepared: &impl PreparedCallableQueryStateV1,
@@ -2745,11 +2739,9 @@ where
                 | RetrievalFailure::StaleSource => RetrievalPortOutcome::Unavailable(evidence),
             }
         }
-        RetrieverOutcome::Denied => RetrievalPortOutcome::Unavailable(terminal_lane_evidence(
-            finished_at,
-            prepared.generation().clone(),
-            OmissionReason::Unavailable,
-        )),
+        RetrieverOutcome::Denied => {
+            unavailable_for_generation(finished_at, prepared.generation().clone())
+        }
         RetrieverOutcome::Stale(_) => RetrievalPortOutcome::Unavailable(terminal_lane_evidence(
             finished_at,
             prepared.generation().clone(),
