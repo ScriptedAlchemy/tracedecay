@@ -48,7 +48,9 @@ use crate::support;
 #[path = "verified_generation_contract/verify_once.rs"]
 mod verify_once;
 
-use support::{RegisteredGraph, TestCancellation, owner_registration, registration};
+use support::{
+    RegisteredGraph, TestCancellation, owner_registration, publish_through_phases, registration,
+};
 
 struct Probe {
     cancellation: RuntimeCancellationIdentityV1,
@@ -656,16 +658,15 @@ fn empty_generation_publishes_and_recovers_its_projection() {
         None,
         'e',
     );
-    let commit = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &record.publication.key,
-            None,
-        )
-        .expect("an empty generation must publish its projection marker");
+    let commit = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &record.publication.key,
+        None,
+    )
+    .expect("an empty generation must publish its projection marker");
     assert_eq!(commit.snapshot.generation(), &published.generation);
 
     // The commit's snapshot leases the engine; release it before reopening
@@ -710,16 +711,15 @@ fn no_change_recover_does_not_reread_full_generation() {
         None,
         'c',
     );
-    let commit = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &record.publication.key,
-            None,
-        )
-        .unwrap();
+    let commit = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &record.publication.key,
+        None,
+    )
+    .unwrap();
     assert_eq!(commit.snapshot.generation(), &published.generation);
     let first = take_graph_db_hydration_counters();
     assert!(
@@ -818,31 +818,29 @@ fn sealed_code_generation_publishes_with_its_supplied_manifest() {
     let (control, probe) = control_and_probe();
     let context = GraphPublicationOperationContextV1::new(&control, &probe).unwrap();
     assert_eq!(
-        registered
-            .registry
-            .publish_verified(
-                registration(registered.binding.clone(), temp.path()),
-                &mut authority,
-                &context,
-                &record.publication.key,
-                Some(Arc::new(foreign).into()),
-            )
-            .unwrap_err(),
+        publish_through_phases(
+            &registered.registry,
+            registration(registered.binding.clone(), temp.path()),
+            &mut authority,
+            &context,
+            &record.publication.key,
+            Some(Arc::new(foreign).into()),
+        )
+        .unwrap_err(),
         GraphDbError::conflict("replay.validate_publication_manifest_identity")
     );
 
     let (control, probe) = control_and_probe();
     let context = GraphPublicationOperationContextV1::new(&control, &probe).unwrap();
-    let commit = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &record.publication.key,
-            Some(Arc::new(sealed_manifest.clone()).into()),
-        )
-        .expect("the exact supplied sealed projection manifest must publish");
+    let commit = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &record.publication.key,
+        Some(Arc::new(sealed_manifest.clone()).into()),
+    )
+    .expect("the exact supplied sealed projection manifest must publish");
     assert_eq!(commit.head.key, record.publication.key);
     let snapshot = registered
         .registry
@@ -877,16 +875,15 @@ fn interrupted_publication_discard_reopens_the_generation_for_republish() {
     );
     let (control, probe) = control_and_probe();
     let context = GraphPublicationOperationContextV1::new(&control, &probe).unwrap();
-    let g1_commit = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &g1_record.publication.key,
-            None,
-        )
-        .unwrap();
+    let g1_commit = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &g1_record.publication.key,
+        None,
+    )
+    .unwrap();
     // g2 journaled by a publisher that died mid-activation: the replay row
     // exists but the verified head never advanced past g1.
     let g2 = manifest(identity.clone(), "interrupted-g2", "g2", vec![], vec![]);
@@ -958,16 +955,15 @@ fn interrupted_publication_discard_reopens_the_generation_for_republish() {
         Some(g1_commit.head),
         '3',
     );
-    let fresh_commit = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &fresh_record.publication.key,
-            None,
-        )
-        .expect("a fresh publication must land after the orphan discard");
+    let fresh_commit = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &fresh_record.publication.key,
+        None,
+    )
+    .expect("a fresh publication must land after the orphan discard");
     assert_eq!(fresh_commit.snapshot.generation(), &g2.generation);
     let snapshot = registered
         .registry
@@ -1002,16 +998,15 @@ fn retired_replay_survives_native_delete_failure_until_restart_cleanup_finalizes
     );
     let (control, probe) = control_and_probe();
     let context = GraphPublicationOperationContextV1::new(&control, &probe).unwrap();
-    let g1_commit = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &g1_record.publication.key,
-            None,
-        )
-        .unwrap();
+    let g1_commit = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &g1_record.publication.key,
+        None,
+    )
+    .unwrap();
     let g1_head = g1_commit.head.clone();
     drop(g1_commit);
 
@@ -1049,16 +1044,15 @@ fn retired_replay_survives_native_delete_failure_until_restart_cleanup_finalizes
     );
     let (control, probe) = control_and_probe();
     let context = GraphPublicationOperationContextV1::new(&control, &probe).unwrap();
-    let g2_commit = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &g2_record.publication.key,
-            None,
-        )
-        .unwrap();
+    let g2_commit = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &g2_record.publication.key,
+        None,
+    )
+    .unwrap();
     drop(g2_commit);
 
     let (control, probe) = control_and_probe();
@@ -1194,16 +1188,15 @@ fn deleted_code_generation_head_projection_retires_and_frees_native_rows() {
     );
     let (control, probe) = control_and_probe();
     let context = GraphPublicationOperationContextV1::new(&control, &probe).unwrap();
-    let g1_commit = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &g1_record.publication.key,
-            None,
-        )
-        .unwrap();
+    let g1_commit = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &g1_record.publication.key,
+        None,
+    )
+    .unwrap();
     let g1_head = g1_commit.head.clone();
     drop(g1_commit);
     let g1_sealed = g1
@@ -1239,16 +1232,15 @@ fn deleted_code_generation_head_projection_retires_and_frees_native_rows() {
     );
     let (control, probe) = control_and_probe();
     let context = GraphPublicationOperationContextV1::new(&control, &probe).unwrap();
-    let g2_commit = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &g2_record.publication.key,
-            None,
-        )
-        .unwrap();
+    let g2_commit = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &g2_record.publication.key,
+        None,
+    )
+    .unwrap();
     let g2_head = g2_commit.head.clone();
     drop(g2_commit);
     let g2_sealed = g2
@@ -1284,16 +1276,15 @@ fn deleted_code_generation_head_projection_retires_and_frees_native_rows() {
     );
     let (control, probe) = control_and_probe();
     let context = GraphPublicationOperationContextV1::new(&control, &probe).unwrap();
-    let g3_commit = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &g3_record.publication.key,
-            None,
-        )
-        .unwrap();
+    let g3_commit = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &g3_record.publication.key,
+        None,
+    )
+    .unwrap();
     let g3_head = g3_commit.head.clone();
     drop(g3_commit);
     let g3_sealed = g3
@@ -1521,16 +1512,15 @@ fn verified_generations_keep_old_reads_dependencies_and_leases_stable() {
         None,
         'a',
     );
-    let b1_commit = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &b1_record.publication.key,
-            None,
-        )
-        .unwrap();
+    let b1_commit = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &b1_record.publication.key,
+        None,
+    )
+    .unwrap();
 
     let dependency = GraphGenerationDependency::new(
         shared_name_b.clone(),
@@ -1566,16 +1556,15 @@ fn verified_generations_keep_old_reads_dependencies_and_leases_stable() {
         None,
         'b',
     );
-    let a1_commit = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &a1_record.publication.key,
-            None,
-        )
-        .unwrap();
+    let a1_commit = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &a1_record.publication.key,
+        None,
+    )
+    .unwrap();
     let a1_snapshot = registered
         .registry
         .verified_snapshot(
@@ -1620,16 +1609,15 @@ fn verified_generations_keep_old_reads_dependencies_and_leases_stable() {
         'c',
     );
     authority.cancel_after_cas = Some(Arc::clone(&probe.interruption));
-    registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &b2_record.publication.key,
-            None,
-        )
-        .unwrap();
+    publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &b2_record.publication.key,
+        None,
+    )
+    .unwrap();
     assert_eq!(authority.cas_calls, 3);
     assert_eq!(
         a1_snapshot
@@ -1658,16 +1646,15 @@ fn verified_generations_keep_old_reads_dependencies_and_leases_stable() {
         Some(a1_commit.head),
         'f',
     );
-    registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &a2_record.publication.key,
-            None,
-        )
-        .unwrap();
+    publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &a2_record.publication.key,
+        None,
+    )
+    .unwrap();
     drop(a1_snapshot);
 }
 
@@ -1688,16 +1675,15 @@ fn restart_reverification_installs_once_and_steady_reads_need_no_authority() {
         None,
         'd',
     );
-    let first = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &record.publication.key,
-            None,
-        )
-        .unwrap();
+    let first = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &record.publication.key,
+        None,
+    )
+    .unwrap();
     let first_head = first.head.clone();
     drop(first);
     let g2 = manifest(identity.clone(), "g2", "g2", vec![], vec![]);
@@ -1709,16 +1695,15 @@ fn restart_reverification_installs_once_and_steady_reads_need_no_authority() {
         Some(first_head),
         'e',
     );
-    registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &g2_record.publication.key,
-            None,
-        )
-        .unwrap();
+    publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &g2_record.publication.key,
+        None,
+    )
+    .unwrap();
     assert!(registered.close().unwrap());
     registered.mount().unwrap();
     registered
@@ -1803,16 +1788,15 @@ fn cancelled_restart_recovery_preserves_the_head_and_retries_exactly() {
         None,
         'd',
     );
-    let published = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &record.publication.key,
-            None,
-        )
-        .unwrap();
+    let published = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &record.publication.key,
+        None,
+    )
+    .unwrap();
     let expected_head = published.head.clone();
     drop(published);
     assert!(registered.close().unwrap());
@@ -1919,16 +1903,15 @@ fn first_publish_retry_seats_its_own_publication_already_at_the_head() {
         None,
         'a',
     );
-    let first = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &record.publication.key,
-            None,
-        )
-        .unwrap();
+    let first = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &record.publication.key,
+        None,
+    )
+    .unwrap();
     let first_head = first.head.clone();
     drop(first);
 
@@ -1936,16 +1919,15 @@ fn first_publish_retry_seats_its_own_publication_already_at_the_head() {
     // gone, and the retry arrives with the same journaled expected prior.
     assert!(registered.close().unwrap());
     registered.mount().unwrap();
-    let retried = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &record.publication.key,
-            None,
-        )
-        .expect("a first publication already at the verified head must seat");
+    let retried = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &record.publication.key,
+        None,
+    )
+    .expect("a first publication already at the verified head must seat");
     assert_eq!(retried.head, first_head);
     assert_eq!(
         registered
@@ -1981,16 +1963,15 @@ fn superseded_journaled_publication_seats_historically_on_retry() {
         None,
         'a',
     );
-    let g1_commit = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &g1_record.publication.key,
-            None,
-        )
-        .unwrap();
+    let g1_commit = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &g1_record.publication.key,
+        None,
+    )
+    .unwrap();
     let g1_head = g1_commit.head.clone();
     drop(g1_commit);
     let g2 = manifest(identity.clone(), "g2", "g2", vec![], vec![]);
@@ -2002,32 +1983,30 @@ fn superseded_journaled_publication_seats_historically_on_retry() {
         Some(g1_head.clone()),
         'b',
     );
-    registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &g2_record.publication.key,
-            None,
-        )
-        .unwrap();
+    publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &g2_record.publication.key,
+        None,
+    )
+    .unwrap();
 
     // Restart, then retry the superseded publication: its expected prior
     // (`None`) no longer matches the advanced head, but the journaled replay
     // is this producer's own history and must seat, not conflict.
     assert!(registered.close().unwrap());
     registered.mount().unwrap();
-    let historical = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &g1_record.publication.key,
-            None,
-        )
-        .expect("a superseded journaled publication must seat historically");
+    let historical = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &g1_record.publication.key,
+        None,
+    )
+    .expect("a superseded journaled publication must seat historically");
     assert_eq!(historical.head, g1_head);
     assert_eq!(
         historical.snapshot.generation(),
@@ -2074,16 +2053,15 @@ fn recovered_digest_seats_under_closing_and_superseded_head_conflict() {
         None,
         'a',
     );
-    let g1_commit = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &g1_record.publication.key,
-            None,
-        )
-        .unwrap();
+    let g1_commit = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &g1_record.publication.key,
+        None,
+    )
+    .unwrap();
     let g1_head = g1_commit.head.clone();
     drop(g1_commit);
     let g2 = manifest(identity.clone(), "g2", "g2", vec![], vec![]);
@@ -2095,16 +2073,15 @@ fn recovered_digest_seats_under_closing_and_superseded_head_conflict() {
         Some(g1_head.clone()),
         'b',
     );
-    let g2_commit = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &g2_record.publication.key,
-            None,
-        )
-        .unwrap();
+    let g2_commit = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &g2_record.publication.key,
+        None,
+    )
+    .unwrap();
     let g2_head = g2_commit.head.clone();
     drop(g2_commit);
 
@@ -2140,7 +2117,8 @@ fn recovered_digest_seats_under_closing_and_superseded_head_conflict() {
             drop(attachment);
             let (control, probe) = control_and_probe();
             let context = GraphPublicationOperationContextV1::new(&control, &probe).unwrap();
-            let commit = registry.publish_verified(
+            let commit = publish_through_phases(
+                &registry,
                 registration(binding, &root),
                 &mut authority,
                 &context,
@@ -2201,16 +2179,15 @@ fn recovered_digest_seats_under_closing_and_superseded_head_conflict() {
     // matching recovered digest and never displaces the installed head.
     let (control, probe) = control_and_probe();
     let context = GraphPublicationOperationContextV1::new(&control, &probe).unwrap();
-    let historical = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &g1_record.publication.key,
-            None,
-        )
-        .expect("the superseded publication must seat historically");
+    let historical = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &g1_record.publication.key,
+        None,
+    )
+    .expect("the superseded publication must seat historically");
     assert_eq!(
         historical.recovered_digest,
         g1_record.publication.expected_recovered_digest
@@ -2246,27 +2223,25 @@ fn cancellation_before_relational_cas_keeps_the_prior_head_current() {
         None,
         'e',
     );
-    let first = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &g1_record.publication.key,
-            None,
-        )
-        .unwrap();
+    let first = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &g1_record.publication.key,
+        None,
+    )
+    .unwrap();
     let calls_after_g1 = authority.cas_calls;
-    let exact = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &g1_record.publication.key,
-            None,
-        )
-        .unwrap();
+    let exact = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &g1_record.publication.key,
+        None,
+    )
+    .unwrap();
     assert_eq!(exact.head, first.head);
     assert_eq!(authority.cas_calls, calls_after_g1);
 
@@ -2281,16 +2256,15 @@ fn cancellation_before_relational_cas_keeps_the_prior_head_current() {
     );
     probe.interruption.store(1, Ordering::SeqCst);
     assert_eq!(
-        registered
-            .registry
-            .publish_verified(
-                registration(registered.binding.clone(), temp.path()),
-                &mut authority,
-                &context,
-                &g2_record.publication.key,
-                None,
-            )
-            .unwrap_err(),
+        publish_through_phases(
+            &registered.registry,
+            registration(registered.binding.clone(), temp.path()),
+            &mut authority,
+            &context,
+            &g2_record.publication.key,
+            None,
+        )
+        .unwrap_err(),
         tracedecay_graph_db::GraphDbError::Cancelled
     );
     assert_eq!(authority.cas_calls, calls_after_g1);
@@ -2327,16 +2301,15 @@ fn interrupted_publish_retry_converges_to_the_journaled_head() {
         None,
         'e',
     );
-    let first = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &g1_record.publication.key,
-            None,
-        )
-        .unwrap();
+    let first = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &g1_record.publication.key,
+        None,
+    )
+    .unwrap();
     let g1_head = first.head.clone();
     let calls_after_g1 = authority.cas_calls;
 
@@ -2351,16 +2324,15 @@ fn interrupted_publish_retry_converges_to_the_journaled_head() {
     );
     probe.interruption.store(1, Ordering::SeqCst);
     assert_eq!(
-        registered
-            .registry
-            .publish_verified(
-                registration(registered.binding.clone(), temp.path()),
-                &mut authority,
-                &context,
-                &g2_record.publication.key,
-                None,
-            )
-            .unwrap_err(),
+        publish_through_phases(
+            &registered.registry,
+            registration(registered.binding.clone(), temp.path()),
+            &mut authority,
+            &context,
+            &g2_record.publication.key,
+            None,
+        )
+        .unwrap_err(),
         tracedecay_graph_db::GraphDbError::Cancelled
     );
     assert_eq!(authority.cas_calls, calls_after_g1);
@@ -2378,16 +2350,15 @@ fn interrupted_publish_retry_converges_to_the_journaled_head() {
     );
 
     probe.interruption.store(0, Ordering::SeqCst);
-    let retried = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &g2_record.publication.key,
-            None,
-        )
-        .expect("an interrupted publication must resume from its journaled replay");
+    let retried = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &g2_record.publication.key,
+        None,
+    )
+    .expect("an interrupted publication must resume from its journaled replay");
     assert_eq!(retried.head.key, g2_record.publication.key);
     assert_eq!(retried.head.sequence.get(), g2_record.sequence.get());
     assert_eq!(
@@ -2423,16 +2394,15 @@ fn own_head_field_drift_on_retry_seats_the_linearized_publication() {
         None,
         'a',
     );
-    let first = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &g1_record.publication.key,
-            None,
-        )
-        .unwrap();
+    let first = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &g1_record.publication.key,
+        None,
+    )
+    .unwrap();
     let first_head = first.head.clone();
     drop(first);
 
@@ -2444,16 +2414,15 @@ fn own_head_field_drift_on_retry_seats_the_linearized_publication() {
     drifted.input_digest = digest('b');
     assert_ne!(drifted, &first_head);
 
-    let retried = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &g1_record.publication.key,
-            None,
-        )
-        .expect("a linearized own head must seat across digest-field drift");
+    let retried = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &g1_record.publication.key,
+        None,
+    )
+    .expect("a linearized own head must seat across digest-field drift");
     assert_eq!(retried.head.key, first_head.key);
     assert_eq!(
         registered
@@ -2487,16 +2456,15 @@ fn foreign_prior_head_is_preserved_as_conflict() {
         None,
         'a',
     );
-    let first = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &g1_record.publication.key,
-            None,
-        )
-        .unwrap();
+    let first = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &g1_record.publication.key,
+        None,
+    )
+    .unwrap();
     let g1_head = first.head.clone();
 
     let g2 = manifest(identity.clone(), "g2", "g2", vec![], vec![]);
@@ -2514,16 +2482,15 @@ fn foreign_prior_head_is_preserved_as_conflict() {
         .heads
         .insert(foreign.key.projection.clone(), foreign.clone());
 
-    let error = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &g2_record.publication.key,
-            None,
-        )
-        .unwrap_err();
+    let error = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &g2_record.publication.key,
+        None,
+    )
+    .unwrap_err();
     let tracedecay_graph_db::GraphDbError::Conflict { context } = error else {
         panic!("a foreign prior head must remain a typed conflict");
     };
@@ -2570,16 +2537,15 @@ fn cas_conflict_naming_this_publication_seats_the_incumbent_head() {
         None,
         'a',
     );
-    let commit = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &g1_record.publication.key,
-            None,
-        )
-        .expect("CAS Conflict that names this publication must seat");
+    let commit = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &g1_record.publication.key,
+        None,
+    )
+    .expect("CAS Conflict that names this publication must seat");
     assert_eq!(commit.head.key, g1_record.publication.key);
     assert_eq!(
         registered
@@ -2647,16 +2613,15 @@ fn labeled_byte_record_entities_reach_a_verified_head() {
         None,
         'a',
     );
-    let commit = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &record.publication.key,
-            None,
-        )
-        .unwrap();
+    let commit = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &record.publication.key,
+        None,
+    )
+    .unwrap();
     assert_eq!(commit.head.key, record.publication.key);
     let snapshot = registered
         .registry
@@ -2700,16 +2665,15 @@ fn registration_spelled_through_symlinked_ancestor_publishes() {
         None,
         'e',
     );
-    let commit = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), &aliased_store),
-            &mut authority,
-            &context,
-            &g1_record.publication.key,
-            None,
-        )
-        .unwrap();
+    let commit = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), &aliased_store),
+        &mut authority,
+        &context,
+        &g1_record.publication.key,
+        None,
+    )
+    .unwrap();
     assert_eq!(commit.head.key, g1_record.publication.key);
     assert_eq!(
         registered

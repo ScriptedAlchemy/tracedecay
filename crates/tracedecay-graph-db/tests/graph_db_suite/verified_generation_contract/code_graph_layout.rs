@@ -125,16 +125,15 @@ fn second_generation_supersedes_the_head_and_the_first_retires_without_head_reti
         '1',
     );
     let (control, probe) = control_and_probe();
-    let g1_commit = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &fresh_context(&control, &probe),
-            &g1_record.publication.key,
-            None,
-        )
-        .unwrap();
+    let g1_commit = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &fresh_context(&control, &probe),
+        &g1_record.publication.key,
+        None,
+    )
+    .unwrap();
     let g1_head = g1_commit.head.clone();
     drop(g1_commit);
     bind_sealed_source(
@@ -165,16 +164,15 @@ fn second_generation_supersedes_the_head_and_the_first_retires_without_head_reti
         "both generations of one code shard share a single projection",
     );
     let (control, probe) = control_and_probe();
-    let g2_commit = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &fresh_context(&control, &probe),
-            &g2_record.publication.key,
-            None,
-        )
-        .unwrap();
+    let g2_commit = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &fresh_context(&control, &probe),
+        &g2_record.publication.key,
+        None,
+    )
+    .unwrap();
     let g2_head = g2_commit.head.clone();
     drop(g2_commit);
     bind_sealed_source(
@@ -263,16 +261,15 @@ fn sweep_keeps_the_shared_head_while_the_deleted_generation_still_serves() {
         '1',
     );
     let (control, probe) = control_and_probe();
-    let g1_commit = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &fresh_context(&control, &probe),
-            &g1_record.publication.key,
-            None,
-        )
-        .unwrap();
+    let g1_commit = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &fresh_context(&control, &probe),
+        &g1_record.publication.key,
+        None,
+    )
+    .unwrap();
     let g1_head = g1_commit.head.clone();
     drop(g1_commit);
     bind_sealed_source(
@@ -338,16 +335,15 @@ fn sweep_keeps_the_shared_head_while_the_deleted_generation_still_serves() {
         '2',
     );
     let (control, probe) = control_and_probe();
-    let g2_commit = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &fresh_context(&control, &probe),
-            &g2_record.publication.key,
-            None,
-        )
-        .unwrap();
+    let g2_commit = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &fresh_context(&control, &probe),
+        &g2_record.publication.key,
+        None,
+    )
+    .unwrap();
     let g2_head = g2_commit.head.clone();
     drop(g2_commit);
     bind_sealed_source(
@@ -511,16 +507,15 @@ fn publish_generation(
         input,
     );
     let (control, probe) = control_and_probe();
-    let commit = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), root),
-            authority,
-            &fresh_context(&control, &probe),
-            &record.publication.key,
-            None,
-        )
-        .unwrap();
+    let commit = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), root),
+        authority,
+        &fresh_context(&control, &probe),
+        &record.publication.key,
+        None,
+    )
+    .unwrap();
     (record, commit)
 }
 
@@ -1138,16 +1133,15 @@ fn retiring_superseded_generations_shrinks_the_staging_container_on_checkpoint()
             input,
         );
         let (control, probe) = control_and_probe();
-        let commit = registered
-            .registry
-            .publish_verified(
-                registration(registered.binding.clone(), root),
-                &mut authority,
-                &fresh_context(&control, &probe),
-                &record.publication.key,
-                None,
-            )
-            .unwrap();
+        let commit = publish_through_phases(
+            &registered.registry,
+            registration(registered.binding.clone(), root),
+            &mut authority,
+            &fresh_context(&control, &probe),
+            &record.publication.key,
+            None,
+        )
+        .unwrap();
         expected = Some(commit.head.clone());
         drop(commit);
         last_record = Some(record);

@@ -38,7 +38,8 @@ fn omits_native_rows_and_recovers_only_persisted_native_rows() {
     let (control, probe) = control_and_probe();
     let context = GraphPublicationOperationContextV1::new(&control, &probe).unwrap();
     assert!(matches!(
-        registered.registry.publish_verified(
+        publish_through_phases(
+            &registered.registry,
             registration(registered.binding.clone(), temp.path()),
             &mut authority,
             &context,
@@ -60,7 +61,8 @@ fn omits_native_rows_and_recovers_only_persisted_native_rows() {
         GraphProperty::String("different-digest".to_owned()),
     );
     assert!(matches!(
-        registered.registry.publish_verified(
+        publish_through_phases(
+            &registered.registry,
             registration(registered.binding.clone(), temp.path()),
             &mut authority,
             &context,
@@ -70,16 +72,15 @@ fn omits_native_rows_and_recovers_only_persisted_native_rows() {
         Err(GraphDbError::Conflict { .. })
     ));
 
-    let committed = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &record.publication.key,
-            Some(Arc::new(row_manifest.clone()).into()),
-        )
-        .unwrap();
+    let committed = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &record.publication.key,
+        Some(Arc::new(row_manifest.clone()).into()),
+    )
+    .unwrap();
     assert_eq!(
         committed
             .snapshot
@@ -104,16 +105,15 @@ fn omits_native_rows_and_recovers_only_persisted_native_rows() {
     let (replay_control, replay_probe) = control_and_probe();
     let replay_context =
         GraphPublicationOperationContextV1::new(&replay_control, &replay_probe).unwrap();
-    let exact_replay = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &replay_context,
-            &record.publication.key,
-            Some(Arc::new(row_manifest).into()),
-        )
-        .unwrap();
+    let exact_replay = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &replay_context,
+        &record.publication.key,
+        Some(Arc::new(row_manifest).into()),
+    )
+    .unwrap();
     assert_eq!(exact_replay.head, expected_head);
     drop(exact_replay);
     assert!(registered.close().unwrap());
@@ -158,7 +158,8 @@ fn incomplete_pending_generation_cannot_advance_verified_head() {
     let context = GraphPublicationOperationContextV1::new(&control, &probe).unwrap();
 
     assert!(matches!(
-        registered.registry.publish_verified(
+        publish_through_phases(
+            &registered.registry,
             registration(registered.binding.clone(), temp.path()),
             &mut authority,
             &context,

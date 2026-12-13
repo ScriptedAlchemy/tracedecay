@@ -228,16 +228,15 @@ fn publish_sealed(
 ) -> tracedecay_graph_db::VerifiedGraphCommit {
     let (control, probe) = control_and_probe();
     let context = GraphPublicationOperationContextV1::new(&control, &probe).unwrap();
-    registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), root),
-            authority,
-            &context,
-            &record.publication.key,
-            Some(Arc::new(manifest.clone()).into()),
-        )
-        .unwrap()
+    publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), root),
+        authority,
+        &context,
+        &record.publication.key,
+        Some(Arc::new(manifest.clone()).into()),
+    )
+    .unwrap()
 }
 
 /// Puts `manifest`'s rows in the shared staging database before it is
@@ -266,16 +265,15 @@ fn publish_journaled(
 ) -> tracedecay_graph_db::VerifiedGraphCommit {
     let (control, probe) = control_and_probe();
     let context = GraphPublicationOperationContextV1::new(&control, &probe).unwrap();
-    registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), root),
-            authority,
-            &context,
-            key,
-            None,
-        )
-        .unwrap()
+    publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), root),
+        authority,
+        &context,
+        key,
+        None,
+    )
+    .unwrap()
 }
 
 fn release_sealed_head(
@@ -1506,16 +1504,15 @@ fn corrupt_sealed_artifact_repair_case(staged_rows_retained: bool) {
 
     // The canonical serialized activation path: the same head, republished
     // from the hydrated manifest.
-    let repaired = registered
-        .registry
-        .publish_verified(
-            registration(registered.binding.clone(), temp.path()),
-            &mut authority,
-            &context,
-            &record.publication.key,
-            Some(Arc::new(manifest.clone()).into()),
-        )
-        .expect("republishing the adopted head must repair the corrupt artifact");
+    let repaired = publish_through_phases(
+        &registered.registry,
+        registration(registered.binding.clone(), temp.path()),
+        &mut authority,
+        &context,
+        &record.publication.key,
+        Some(Arc::new(manifest.clone()).into()),
+    )
+    .expect("republishing the adopted head must repair the corrupt artifact");
     assert_snapshot_reads(&repaired.snapshot, &identity, "repaired");
     assert_projection_page_and_telemetry(&repaired.snapshot, &identity);
     let serves_from_sealed_store = repaired.snapshot.serves_from_sealed_store();
@@ -1723,22 +1720,21 @@ fn a_cancelled_release_never_leaves_a_row_set_recovery_cannot_serve() {
                 // Recovery may legitimately refuse (the rows are gone and the
                 // artifact alone cannot answer the walk); the canonical
                 // republish is then the repair, and it must succeed.
-                let repaired = registered
-                    .registry
-                    .publish_verified(
-                        registration(registered.binding.clone(), temp.path()),
-                        &mut authority,
-                        &context,
-                        &record.publication.key,
-                        Some(Arc::new(manifest.clone()).into()),
-                    )
-                    .unwrap_or_else(|republish| {
-                        panic!(
-                            "a release cancelled after {cancel_after} polls left \
+                let repaired = publish_through_phases(
+                    &registered.registry,
+                    registration(registered.binding.clone(), temp.path()),
+                    &mut authority,
+                    &context,
+                    &record.publication.key,
+                    Some(Arc::new(manifest.clone()).into()),
+                )
+                .unwrap_or_else(|republish| {
+                    panic!(
+                        "a release cancelled after {cancel_after} polls left \
                              {counts:?} of {full:?} rows that neither recovery \
                              ({error}) nor republication ({republish}) could serve"
-                        )
-                    });
+                    )
+                });
                 assert_snapshot_reads(&repaired.snapshot, &identity, "interrupted");
                 drop(repaired);
             }
@@ -1926,21 +1922,20 @@ fn a_partially_released_generation_is_repaired_from_its_manifest_and_swept() {
             drop(snapshot);
         }
         Err(error) => {
-            let repaired = registered
-                .registry
-                .publish_verified(
-                    registration(registered.binding.clone(), temp.path()),
-                    &mut authority,
-                    &context,
-                    &record.publication.key,
-                    Some(Arc::new(manifest.clone()).into()),
-                )
-                .unwrap_or_else(|republish| {
-                    panic!(
-                        "a release interrupted at {counts:?} of {full:?} rows left a row set \
+            let repaired = publish_through_phases(
+                &registered.registry,
+                registration(registered.binding.clone(), temp.path()),
+                &mut authority,
+                &context,
+                &record.publication.key,
+                Some(Arc::new(manifest.clone()).into()),
+            )
+            .unwrap_or_else(|republish| {
+                panic!(
+                    "a release interrupted at {counts:?} of {full:?} rows left a row set \
                          neither recovery ({error}) nor republication ({republish}) could serve"
-                    )
-                });
+                )
+            });
             assert!(
                 repaired.snapshot.serves_from_sealed_store(),
                 "the repair must rebuild the artifact, not read the partial rows"
