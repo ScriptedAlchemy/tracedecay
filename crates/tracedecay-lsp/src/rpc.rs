@@ -372,7 +372,9 @@ pub(crate) fn call_items_value(items: Vec<CallHierarchyItem>) -> Value {
     Value::Array(items.into_iter().map(call_item_value).collect())
 }
 
-pub(crate) fn call_item_value(item: CallHierarchyItem) -> Value {
+/// The `CallHierarchyItem` wire shape, shared by the response assembler and
+/// the broker request encoder so both directions cannot drift.
+pub(crate) fn call_item_value(item: &CallHierarchyItem) -> Value {
     json!({
         "name": item.name,
         "kind": item.kind,
@@ -388,7 +390,7 @@ pub(crate) fn incoming_calls_value(calls: Vec<IncomingCall>) -> Value {
             .into_iter()
             .map(|call| {
                 json!({
-                    "from": call_item_value(call.from),
+                    "from": call_item_value(&call.from),
                     "fromRanges": call.from_ranges.into_iter().map(range_value).collect::<Vec<_>>(),
                 })
             })
@@ -402,7 +404,7 @@ pub(crate) fn outgoing_calls_value(calls: Vec<OutgoingCall>) -> Value {
             .into_iter()
             .map(|call| {
                 json!({
-                    "to": call_item_value(call.to),
+                    "to": call_item_value(&call.to),
                     "fromRanges": call.from_ranges.into_iter().map(range_value).collect::<Vec<_>>(),
                 })
             })
@@ -425,26 +427,28 @@ pub(crate) fn signature_help_value(help: Option<SignatureHelp>) -> Value {
 }
 
 pub(crate) fn type_items_value(items: Vec<TypeHierarchyItem>) -> Value {
-    Value::Array(
-        items
-            .into_iter()
-            .map(|item| {
-                json!({
-                    "name": item.name,
-                    "kind": item.kind,
-                    "uri": item.uri,
-                    "range": range_value(item.range),
-                    "selectionRange": range_value(item.selection_range),
-                })
-            })
-            .collect(),
-    )
+    Value::Array(items.iter().map(type_item_value).collect())
 }
 
+/// The `TypeHierarchyItem` wire shape, shared by the response assembler and
+/// the broker request encoder so both directions cannot drift.
+pub(crate) fn type_item_value(item: &TypeHierarchyItem) -> Value {
+    json!({
+        "name": item.name,
+        "kind": item.kind,
+        "uri": item.uri,
+        "range": range_value(item.range),
+        "selectionRange": range_value(item.selection_range),
+    })
+}
+
+/// The LSP `Range` wire shape. Every position-bearing response renders ranges
+/// through this one function.
 pub(crate) fn range_value(range: LspRange) -> Value {
     json!({ "start": position_value(range.start), "end": position_value(range.end) })
 }
 
+/// The LSP `Position` wire shape: `line` then `character`.
 pub(crate) fn position_value(position: LspPosition) -> Value {
     json!({ "line": position.line, "character": position.character })
 }
@@ -999,5 +1003,108 @@ mod tests {
         );
         assert!(disabled.get("codeDescription").is_none());
         assert!(disabled.get("relatedInformation").is_none());
+    }
+
+    /// Call and type hierarchy items are rendered by one shared shape on both
+    /// the broker request and the client response, so the two directions
+    /// cannot drift apart.
+    #[test]
+    fn hierarchy_items_render_one_shared_wire_shape_in_both_directions() {
+        let range = |start: u32, end: u32| LspRange {
+            start: LspPosition {
+                line: 4,
+                character: start,
+            },
+            end: LspPosition {
+                line: 4,
+                character: end,
+            },
+        };
+        let call_item = CallHierarchyItem {
+            name: "caller".to_owned(),
+            kind: 12,
+            uri: "file:///root/lib.rs".to_owned(),
+            range: range(0, 9),
+            selection_range: range(3, 9),
+        };
+        let type_item = TypeHierarchyItem {
+            name: "Caller".to_owned(),
+            kind: 23,
+            uri: "file:///root/lib.rs".to_owned(),
+            range: range(0, 6),
+            selection_range: range(5, 11),
+        };
+
+        let call_wire = json!({
+            "name": "caller",
+            "kind": 12,
+            "uri": "file:///root/lib.rs",
+            "range": {
+                "start": { "line": 4, "character": 0 },
+                "end": { "line": 4, "character": 9 },
+            },
+            "selectionRange": {
+                "start": { "line": 4, "character": 3 },
+                "end": { "line": 4, "character": 9 },
+            },
+        });
+        let type_wire = json!({
+            "name": "Caller",
+            "kind": 23,
+            "uri": "file:///root/lib.rs",
+            "range": {
+                "start": { "line": 4, "character": 0 },
+                "end": { "line": 4, "character": 6 },
+            },
+            "selectionRange": {
+                "start": { "line": 4, "character": 5 },
+                "end": { "line": 4, "character": 11 },
+            },
+        });
+
+        assert_eq!(call_item_value(&call_item), call_wire);
+        assert_eq!(type_item_value(&type_item), type_wire);
+        assert_eq!(
+            semantic_response_value(SemanticResponse::CallHierarchyItems(vec![
+                call_item.clone()
+            ])),
+            json!([call_wire.clone()])
+        );
+        assert_eq!(
+            semantic_response_value(SemanticResponse::TypeHierarchyItems(vec![
+                type_item.clone()
+            ])),
+            json!([type_wire.clone()])
+        );
+        assert_eq!(
+            semantic_response_value(SemanticResponse::IncomingCalls(vec![IncomingCall {
+                from: call_item.clone(),
+                from_ranges: vec![range(1, 2)],
+            }])),
+            json!([{ "from": call_wire.clone(), "fromRanges": [range_value(range(1, 2))] }])
+        );
+        assert_eq!(
+            semantic_response_value(SemanticResponse::OutgoingCalls(vec![OutgoingCall {
+                to: call_item,
+                from_ranges: vec![range(1, 2)],
+            }])),
+            json!([{ "fromRanges": [range_value(range(1, 2))], "to": call_wire }])
+        );
+
+        // The broker request encoder must emit the very same item shape it
+        // later parses back, so a round trip is the identity.
+        let request_item = |item: &CallHierarchyItem| {
+            crate::lsp_semantic_request(&crate::SemanticRequest::IncomingCalls {
+                item: item.clone(),
+            })
+            .expect("hierarchy request")
+            .into_params()["item"]
+                .clone()
+        };
+        assert_eq!(request_item(&call_item), call_wire);
+        assert_eq!(
+            parse_call_item(&call_wire).expect("call item round trip"),
+            call_item
+        );
     }
 }
