@@ -3711,7 +3711,7 @@ impl CodeIndexSchedulerRegistryV1 {
         self.mounted.lock().await.keys().cloned().collect()
     }
 
-    /// Set the durable graph generation a mounted or draining owner reports.
+    /// Model the generation seated by a mounted in-memory scheduler.
     #[cfg(any(test, feature = "test-helpers"))]
     pub async fn set_seated_graph_generation_for_test(
         &self,
@@ -3719,19 +3719,13 @@ impl CodeIndexSchedulerRegistryV1 {
         generation: CodeGenerationId,
     ) {
         let project_root = canonical_existing_identity(project_root).expect("canonical root");
-        if let Some(worktree) = self.mounted.lock().await.get(&project_root) {
-            worktree
-                .graph_activation
-                .set_seated_generation_for_test(generation);
-            return;
-        }
-        if let Some(worktree) = self.retiring.lock().await.get(&project_root) {
-            worktree
-                .graph_activation
-                .set_seated_generation_for_test(generation);
-            return;
-        }
-        panic!("no mounted or retiring scheduler owner for {project_root:?}");
+        let mounted = self.mounted.lock().await;
+        let CodeGraphActivationAuthorityV1::Memory { seated, .. } =
+            &mounted[&project_root].graph_activation
+        else {
+            panic!("expected an in-memory scheduler fixture");
+        };
+        *seated.write().unwrap() = Some(generation);
     }
 
     fn publication_authority_reset(

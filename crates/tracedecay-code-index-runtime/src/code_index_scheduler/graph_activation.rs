@@ -278,7 +278,7 @@ impl CodeGraphActivationAuthorityV1 {
         match self {
             Self::Persistent { policy, .. } => policy,
             #[cfg(any(test, feature = "test-helpers"))]
-            Self::Memory { policy } => policy,
+            Self::Memory { policy, .. } => policy,
         }
     }
 
@@ -293,25 +293,15 @@ impl CodeGraphActivationAuthorityV1 {
 
     /// The generation whose durable graph this worktree last seated.
     pub fn seated_graph_generation(&self) -> Option<CodeGenerationId> {
-        match self {
-            Self::Persistent { seated, .. } => seated
-                .read()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone(),
-            #[cfg(any(test, feature = "test-helpers"))]
-            Self::Memory { seated, .. } => seated
-                .read()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone(),
-        }
-    }
-
-    #[cfg(any(test, feature = "test-helpers"))]
-    pub fn set_seated_generation_for_test(&self, generation: CodeGenerationId) {
         let seated = match self {
-            Self::Persistent { seated, .. } | Self::Memory { seated, .. } => seated,
+            Self::Persistent { seated, .. } => seated,
+            #[cfg(any(test, feature = "test-helpers"))]
+            Self::Memory { seated, .. } => seated,
         };
-        *seated.write().unwrap_or_else(PoisonError::into_inner) = Some(generation);
+        seated
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     fn record_seated(seated: &RwLock<Option<CodeGenerationId>>, generation: CodeGenerationId) {
