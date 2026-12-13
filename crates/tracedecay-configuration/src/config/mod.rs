@@ -33,9 +33,12 @@ use tracedecay_domain::configuration::{
     USER_SESSION_COMPACTION_DAYS_SETTING_KEY, USER_SESSION_HISTORY_IMPORT_ENABLED_SETTING_KEY,
     USER_SESSION_RETENTION_DAYS_SETTING_KEY, USER_SESSION_RETENTION_ENABLED_SETTING_KEY,
 };
-use tracedecay_domain::errors::{AutomationErrorMessage, Result, TraceDecayError};
+use tracedecay_domain::errors::{
+    AutomationErrorMessage, RETIRED_PR_TRACKING_CONFIGURATION_AUTHORITY, Result, TraceDecayError,
+};
 use tracedecay_domain::{IndexPathPolicyV1, ProjectId};
 use tracedecay_global_db::configuration::contracts::ConfigurationCurrentStateV1;
+use tracedecay_global_db::configuration::contracts::types::ConfigurationError;
 use tracedecay_global_db::{RegisteredGlobalDb, RegisteredGlobalDbLeaseV1};
 
 use model::{RetentionConfig, SyncConfig, TelemetryConfig};
@@ -215,6 +218,15 @@ pub trait PinnedRuntimeConfigurationCachePort: Send + Sync {
         profile_root: &Path,
         project_id: &ProjectId,
     ) -> Result<PinnedRuntimeConfiguration>;
+
+    /// The pin `profile_root` published for the checkout at `project_root`,
+    /// retargeted to that root, for readers that hold a route root but no
+    /// project identity.
+    fn cached_for_root(
+        &self,
+        profile_root: &Path,
+        project_root: &Path,
+    ) -> Result<PinnedRuntimeConfiguration>;
 }
 
 static PINNED_RUNTIME_CONFIGURATION_CACHE: OnceLock<Arc<dyn PinnedRuntimeConfigurationCachePort>> =
@@ -240,6 +252,15 @@ pub fn publish_pinned_runtime_configuration(
     configuration: PinnedRuntimeConfiguration,
 ) -> Result<()> {
     pinned_runtime_configuration_cache()?.publish(configuration)
+}
+
+/// The configuration the profile at `profile_root` published for
+/// `project_root`.
+pub fn cached_runtime_configuration(
+    profile_root: &Path,
+    project_root: &Path,
+) -> Result<PinnedRuntimeConfiguration> {
+    pinned_runtime_configuration_cache()?.cached_for_root(profile_root, project_root)
 }
 
 /// The summarizer executables the daemon published for the project store
@@ -433,6 +454,24 @@ fn required_lcm_summarizer_executables(
 fn config_error(message: impl Into<String>) -> TraceDecayError {
     TraceDecayError::Config {
         message: message.into(),
+    }
+}
+
+/// Map store/control-plane errors onto the typed daemon configuration failure.
+///
+/// Reset-required states stay resets; every other store failure is a
+/// configuration authority miss. Callers must not add a catch-all that
+/// collapses those.
+pub fn map_configuration_error(error: ConfigurationError) -> TraceDecayError {
+    match error {
+        ConfigurationError::RetiredPrTrackingResetRequired => TraceDecayError::reset_required(
+            RETIRED_PR_TRACKING_CONFIGURATION_AUTHORITY,
+            error.to_string(),
+        ),
+        ConfigurationError::ResetRequired { reason } => {
+            TraceDecayError::reset_required("configuration", reason)
+        }
+        error => config_error(format!("configuration authority unavailable: {error}")),
     }
 }
 
