@@ -239,7 +239,7 @@ fn routing_uses_only_explicitly_declared_capability_order() {
 }
 
 #[test]
-fn routing_fails_closed_on_revocation_cancellation_and_catalog_drift() {
+fn routing_fails_closed_on_revocation_cancellation_catalog_drift_and_ambiguity() {
     let capability = id::<CapabilityId>("capability.exact");
     let evaluator = CapabilityRoutingEvaluatorV1::default();
     let request = CapabilityRoutingRequestV1 {
@@ -278,11 +278,24 @@ fn routing_fails_closed_on_revocation_cancellation_and_catalog_drift() {
         vec![CapabilityRoutingReasonV1::RequestCancelled]
     );
 
-    let mut drifted = request;
+    let mut drifted = request.clone();
     drifted.candidates[0].catalog_digest = digest('9');
     assert_eq!(
         evaluator.evaluate(&drifted).ordered_reason_codes,
         vec![CapabilityRoutingReasonV1::CatalogSnapshotMismatch]
+    );
+
+    let mut ambiguous = request;
+    ambiguous.candidates.push(ambiguous.candidates[0].clone());
+    let decision = evaluator.evaluate(&ambiguous);
+    assert_eq!(
+        decision.disposition,
+        CapabilityRoutingDispositionV1::Indeterminate
+    );
+    assert_eq!(decision.selected_capability_id, None);
+    assert_eq!(
+        decision.ordered_reason_codes,
+        vec![CapabilityRoutingReasonV1::CandidateAmbiguous]
     );
 }
 
