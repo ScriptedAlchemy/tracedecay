@@ -161,15 +161,7 @@ pub(crate) async fn write_relation_projection(
     // Native graph I/O does not read this snapshot. Release its WAL slot
     // before publishing; the completion writer rechecks the exact receipt.
     drop(snapshot);
-    write_relation_projection_with_receipt(database, projection, expected, cancellation)
-}
 
-fn write_relation_projection_with_receipt(
-    database: &impl SessionTemporalRegisteredDb,
-    projection: &SessionRelationProjection,
-    expected: GraphWatermark,
-    cancellation: Arc<dyn GraphCancellation>,
-) -> SessionStoreResult<GraphWatermark> {
     let actual =
         projection_watermark(projection).map_err(|error| storage(RECEIPT_OPERATION, error))?;
     if actual != expected {
