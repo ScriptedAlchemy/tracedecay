@@ -9,7 +9,7 @@ use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags};
 
 use super::control::SnapshotReadControl;
-use super::with_suffix;
+use crate::store_telemetry::store_path_with_suffix;
 
 /// The WAL checkpoint loop checks `sqlite3_interrupt` once per frame, but does
 /// not invoke `SQLite`'s virtual-machine progress handler. A short wait keeps
@@ -68,7 +68,7 @@ pub(super) fn materialize_on_thread(path: &Path, control: &SnapshotReadControl) 
     drop(connection);
     control.checkpoint()?;
     for suffix in ["-wal", "-shm"] {
-        match fs::remove_file(with_suffix(path, suffix)) {
+        match fs::remove_file(store_path_with_suffix(path, suffix)) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),

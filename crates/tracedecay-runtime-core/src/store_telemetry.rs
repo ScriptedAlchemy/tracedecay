@@ -130,8 +130,9 @@ async fn read_journal_mode(db: &Database) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
+
     use super::store_path_with_suffix;
-    use std::path::Path;
 
     #[test]
     fn store_path_with_suffix_appends_wal() {
@@ -139,5 +140,21 @@ mod tests {
             store_path_with_suffix(Path::new("/tmp/graph.db"), "-wal"),
             Path::new("/tmp/graph.db-wal")
         );
+        assert_eq!(
+            store_path_with_suffix(Path::new("/tmp/graph.db"), ".dirty"),
+            Path::new("/tmp/graph.db.dirty")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn store_path_with_suffix_preserves_non_unicode_path_bytes() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
+        let path = PathBuf::from(OsString::from_vec(b"/tmp/d-\xff.db".to_vec()));
+        let suffix = store_path_with_suffix(&path, "-wal");
+
+        assert_eq!(suffix.as_os_str().as_bytes(), b"/tmp/d-\xff.db-wal");
     }
 }

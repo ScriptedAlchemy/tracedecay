@@ -71,6 +71,7 @@ pub fn format_number(n: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::format_bytes;
     use super::utf8_prefix_at_or_before;
 
     #[test]
@@ -86,5 +87,18 @@ mod tests {
         // 4-byte emoji at position 0; any budget < 4 (but > 0) walks back to 0.
         let s = "🦀tail";
         assert_eq!(utf8_prefix_at_or_before(s, 2), "");
+    }
+
+    #[test]
+    fn formats_binary_size_boundaries_with_one_decimal_place() {
+        assert_eq!(format_bytes(0), "0 B");
+        assert_eq!(format_bytes(1023), "1023 B");
+        assert_eq!(format_bytes(1024), "1.0 KB");
+        assert_eq!(format_bytes(1536), "1.5 KB");
+        assert_eq!(format_bytes(1_048_575), "1024.0 KB");
+        assert_eq!(format_bytes(1_048_576), "1.0 MB");
+        assert_eq!(format_bytes(1_572_864), "1.5 MB");
+        assert_eq!(format_bytes(1_073_741_823), "1024.0 MB");
+        assert_eq!(format_bytes(1_073_741_824), "1.0 GB");
     }
 }

@@ -12,7 +12,7 @@ use super::{
     STAGED_MEMBERS, ambiguous, leaf, present, present_at, require_schema_members, sha256_file,
     surviving_sidecars, verify_named_directory,
 };
-use crate::sqlite_read_snapshot::with_suffix;
+use crate::store_telemetry::store_path_with_suffix;
 
 /// Only a joined, handled failure can deposit the original members under
 /// the lease's private recovery names. No alias or backup is created.
@@ -118,7 +118,10 @@ impl InitializationDirectory {
         }
         self.verify_directory_name()?;
         for suffix in SIDECARS {
-            if present_at(&self.parent, leaf(&with_suffix(&self.destination, suffix))?)? {
+            if present_at(
+                &self.parent,
+                leaf(&store_path_with_suffix(&self.destination, suffix))?,
+            )? {
                 return Err(ambiguous(
                     "canonical SQLite sidecar is occupied during retry",
                 ));
