@@ -31,6 +31,6 @@ pub use settlement::{
     DeferredSettledOutcome, DeferredSettlementOutcome, DeferredSettlementPairSubmission,
     DeferredSettlementRequest, RetainedAutomationSettlementOutcome,
     RetainedAutomationSettlementProjection, RetainedSettlementPairWaiter, RetainedSettlementWaiter,
-    ReusedSchedulerSkipStartError, pinned_automation_configuration_digest,
+    pinned_automation_configuration_digest,
 };
 pub use terminal::{AutomationSettledTerminal, curate_receipt_outcome};

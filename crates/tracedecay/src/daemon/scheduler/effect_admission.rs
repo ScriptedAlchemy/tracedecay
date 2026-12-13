@@ -10,13 +10,10 @@ use tracedecay_automation_runtime::automation::registered_run_store::RegisteredA
 use super::{
     automation_scheduler_has_work, effective_automation_config_for_project,
     log_scheduler_automation_replay, log_scheduler_task_error, log_scheduler_task_start,
-    maybe_run_global_retention, run_user_jobs_scheduler_pass, scheduler_run_observer,
-    settle_scheduler_retained_automation,
+    maybe_run_global_retention, run_user_jobs_scheduler_pass, settle_scheduler_retained_automation,
 };
 use crate::daemon::engine::DaemonEngine;
-use tracedecay_automation_runtime::automation::effect_runtime::settlement::{
-    AutomationEffectAdmission, AutomationEffectAuthority,
-};
+use tracedecay_automation_runtime::automation::effect_runtime::settlement::AutomationEffectAdmission;
 use tracedecay_daemon_service::automation_effect::{
     prepare as prepare_automation_effect, scheduler_automation_request_id,
 };
@@ -300,41 +297,6 @@ fn scheduler_effect_run_control(
 
 pub(super) fn synchronize_scheduler_effect_control(run_control: &AutomationRunControl) {
     run_control.read_control().interrupted();
-}
-
-#[allow(
-    clippy::too_many_arguments,
-    reason = "Settlement keeps the effect and runner guard alive together while recording the exact project and task outcome."
-)]
-pub(super) async fn abandon_reused_scheduler_skip(
-    engine: &DaemonEngine,
-    project_id: &tracedecay_domain::ProjectId,
-    project_path: &Path,
-    task: AgentTaskKind,
-    run_control: &AutomationRunControl,
-    effect: AutomationEffectAuthority,
-    reused: tracedecay_automation_runtime::automation::runner::ReusedSchedulerSkip,
-    settlement_guard: tracedecay_automation_runtime::automation::runner::AutomationRunSettlementGuard,
-) -> Option<TraceDecayError> {
-    synchronize_scheduler_effect_control(run_control);
-    let settlement = match effect.start_reused_scheduler_skip_abandonment_observed(
-        reused,
-        settlement_guard,
-        Some(scheduler_run_observer(engine, project_id, project_path)),
-    ) {
-        Ok(settlement) => settlement,
-        Err(error) => {
-            log_scheduler_task_error(project_path, task, &error);
-            return Some((*error).into_error());
-        }
-    };
-    match settlement.wait().await {
-        Ok(_) => None,
-        Err(error) => {
-            log_scheduler_task_error(project_path, task, &error);
-            Some(error)
-        }
-    }
 }
 
 #[tracing::instrument(name = "daemon.scheduler.tick", level = "trace", skip_all)]

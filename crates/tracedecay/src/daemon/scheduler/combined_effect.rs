@@ -6,21 +6,22 @@ use tracedecay_automation_runtime::automation::combined_effect::{
     combined_dispatch_terminals, pair_mode,
 };
 
-use tracedecay_automation_runtime::automation::AutomationRunControl;
 use tracedecay_automation_runtime::automation::registered_run_store::RegisteredAutomationRunStore;
-use tracedecay_automation_runtime::automation::runner::CombinedReviewAutomationOptions;
+use tracedecay_automation_runtime::automation::run_ledger::AutomationRunLedgerRecord;
 use tracedecay_automation_runtime::automation::runner::{
-    RetainedAutomationRun, RetainedAutomationSettlementDisposition, SessionReflectorAutomationRun,
-    SkillWriterAutomationRun,
+    CombinedReviewAutomationOptions, RetainedAutomationRun,
     run_combined_review_with_backend_and_retrieval_for_retained_settlement,
     run_session_reflector_with_backend_and_retrieval_for_retained_settlement,
     run_skill_writer_with_backend_and_retrieval_for_retained_settlement,
 };
+use tracedecay_automation_runtime::automation::{AutomationCommittedReceipt, AutomationRunControl};
 use tracedecay_automation_runtime::ports::project_runtime::AutomationProjectContext;
 
 use super::scheduler_automation_effect;
 use crate::daemon::engine::DaemonEngine;
-use tracedecay_automation_runtime::automation::effect_runtime::AutomationSettledTerminal;
+use tracedecay_automation_runtime::automation::effect_runtime::{
+    AutomationSettledTerminal, RetainedAutomationSettlementOutcome,
+};
 
 use tracedecay_automation_runtime::automation::effect_runtime::settlement::{
     AutomationEffectAdmission, AutomationEffectAuthority, DeferredProblemSettlementRequest,
@@ -98,6 +99,17 @@ fn deferred_settlement_request(
     }
 }
 
+fn log_application_problem(
+    project_path: &Path,
+    task: tracedecay_automation_runtime::automation::backend::AgentTaskKind,
+    problem: &tracedecay_contracts::retained_surfaces::AutomationRunProblemV1,
+) {
+    log_daemon_event(
+        "scheduler_task_application_problem",
+        &super::scheduler_application_problem_log_fields(project_path, task, problem),
+    );
+}
+
 fn collect_settlement_result(
     project_path: &Path,
     task: tracedecay_automation_runtime::automation::backend::AgentTaskKind,
@@ -109,10 +121,7 @@ fn collect_settlement_result(
             if let DeferredSettlementOutcome::Settled(settled) = &outcome
                 && let Some(problem) = settled.terminal.problem()
             {
-                log_daemon_event(
-                    "scheduler_task_application_problem",
-                    &super::scheduler_application_problem_log_fields(project_path, task, problem),
-                );
+                log_application_problem(project_path, task, problem);
             }
             Some(outcome)
         }
@@ -141,39 +150,8 @@ impl CombinedEffectOutcome {
     }
 }
 
-trait ReplayLegSettlement {
-    fn into_ledger_settlement(
-        self,
-    ) -> (
-        tracedecay_automation_runtime::automation::run_ledger::AutomationRunLedgerRecord,
-        Option<tracedecay_automation_runtime::automation::AutomationCommittedReceipt>,
-    );
-}
-
-impl ReplayLegSettlement for SkillWriterAutomationRun {
-    fn into_ledger_settlement(
-        self,
-    ) -> (
-        tracedecay_automation_runtime::automation::run_ledger::AutomationRunLedgerRecord,
-        Option<tracedecay_automation_runtime::automation::AutomationCommittedReceipt>,
-    ) {
-        (self.ledger_record, self.committed_receipt)
-    }
-}
-
-impl ReplayLegSettlement for SessionReflectorAutomationRun {
-    fn into_ledger_settlement(
-        self,
-    ) -> (
-        tracedecay_automation_runtime::automation::run_ledger::AutomationRunLedgerRecord,
-        Option<tracedecay_automation_runtime::automation::AutomationCommittedReceipt>,
-    ) {
-        (self.ledger_record, self.committed_receipt)
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
-async fn settle_single_replay_leg<Run>(
+async fn settle_single_replay_leg<T, P>(
     engine: &DaemonEngine,
     project_id: &tracedecay_domain::ProjectId,
     project_path: &Path,
@@ -182,90 +160,50 @@ async fn settle_single_replay_leg<Run>(
     executing_kind: tracedecay_automation_runtime::automation::backend::AgentTaskKind,
     control: &AutomationRunControl,
     authority: AutomationEffectAuthority,
-    retained: RetainedAutomationRun<Run>,
+    retained: RetainedAutomationRun<T>,
+    projector: P,
 ) -> CombinedEffectOutcome
 where
-    Run: ReplayLegSettlement,
+    T: Send + 'static,
+    P: FnOnce(
+            T,
+        ) -> (
+            AutomationRunLedgerRecord,
+            Option<AutomationCommittedReceipt>,
+        ) + Send
+        + 'static,
 {
-    match retained.into_settlement_disposition() {
-        RetainedAutomationSettlementDisposition::Current {
-            result,
-            settlement_guard,
-        } => {
-            super::synchronize_scheduler_effect_control(control);
-            let terminal = match result {
-                Ok(run) => {
-                    let (ledger_record, committed_receipt) = run.into_ledger_settlement();
-                    authority
-                        .start_deferred_run_settlement_observed(
-                            ledger_record,
-                            committed_receipt,
-                            settlement_guard,
-                            Some(super::scheduler_run_observer(
-                                engine,
-                                project_id,
-                                project_path,
-                            )),
-                        )
-                        .wait()
-                        .await
-                        .map(|(terminal, _)| terminal)
-                }
-                Err(error) => authority
-                    .start_deferred_problem_settlement_observed(
-                        error,
-                        settlement_guard,
-                        Some(super::scheduler_run_observer(
-                            engine,
-                            project_id,
-                            project_path,
-                        )),
-                    )
-                    .wait()
-                    .await
-                    .map(|(problem, _)| AutomationSettledTerminal::Problem(problem)),
-            };
-            match terminal {
-                Ok(terminal) if replay_completed && terminal.is_completed() => {
-                    CombinedEffectOutcome::Completed
-                }
-                Ok(terminal) => {
-                    if let Some(problem) = terminal.problem() {
-                        log_daemon_event(
-                            "scheduler_task_application_problem",
-                            &super::scheduler_application_problem_log_fields(
-                                project_path,
-                                executing_kind,
-                                problem,
-                            ),
-                        );
-                    }
-                    CombinedEffectOutcome::Handled
-                }
-                Err(error) => {
-                    first_error.get_or_insert(error);
-                    CombinedEffectOutcome::Handled
-                }
+    super::synchronize_scheduler_effect_control(control);
+    let settlement = authority.start_retained_automation_settlement(
+        retained,
+        Some(super::scheduler_run_observer(
+            engine,
+            project_id,
+            project_path,
+        )),
+        projector,
+    );
+    match settlement.wait().await {
+        Ok(RetainedAutomationSettlementOutcome::Run { terminal, .. }) => {
+            if replay_completed && terminal.is_completed() {
+                return CombinedEffectOutcome::Completed;
             }
+            if let Some(problem) = terminal.problem() {
+                log_application_problem(project_path, executing_kind, problem);
+            }
+            CombinedEffectOutcome::Handled
         }
-        RetainedAutomationSettlementDisposition::ReusedSchedulerSkip {
-            reused,
-            settlement_guard,
-        } => {
-            if let Some(error) = super::effect_admission::abandon_reused_scheduler_skip(
-                engine,
-                project_id,
-                project_path,
-                executing_kind,
-                control,
-                authority,
-                reused,
-                settlement_guard,
-            )
-            .await
-            {
-                first_error.get_or_insert(error);
-            }
+        Ok(RetainedAutomationSettlementOutcome::Problem { problem, .. }) => {
+            log_application_problem(project_path, executing_kind, &problem);
+            CombinedEffectOutcome::Handled
+        }
+        Ok(
+            RetainedAutomationSettlementOutcome::Reused { .. }
+            | RetainedAutomationSettlementOutcome::AbandonedObserved { .. },
+        ) => CombinedEffectOutcome::Handled,
+        Err(error) => {
+            super::log_scheduler_task_error(project_path, executing_kind, &error);
+            first_error.get_or_insert(error);
             CombinedEffectOutcome::Handled
         }
     }
@@ -388,6 +326,7 @@ fn run_combined_scheduler_effect_inner<'a>(
                     &skill_control,
                     *skill,
                     retained,
+                    |run| (run.ledger_record, run.committed_receipt),
                 )
                 .await
             }
@@ -427,6 +366,7 @@ fn run_combined_scheduler_effect_inner<'a>(
                     &reflector_control,
                     *reflector,
                     retained,
+                    |run| (run.ledger_record, run.committed_receipt),
                 )
                 .await
             }
@@ -800,14 +740,16 @@ mod tests {
         AgentTaskBackend, AgentTaskKind, AgentTaskRequest, AgentTaskResponse,
     };
     use tracedecay_automation_runtime::automation::config::AutomationSettingsV1;
+    use tracedecay_automation_runtime::automation::effect_runtime::AutomationSettledTerminal;
     use tracedecay_automation_runtime::automation::registered_run_store::RegisteredAutomationRunStore;
     use tracedecay_automation_runtime::automation::run_ledger::{
-        AutomationRunStatus, AutomationTrigger,
+        AutomationRunLedgerRecord, AutomationRunStatus, AutomationTrigger,
     };
     use tracedecay_automation_runtime::automation::runner::{
         AutomationSessionRetrieval, AutomationSessionRetrievalFuture, AutomationTemporalRetrieval,
-        CombinedReviewAutomationOptions, RetainedAutomationSettlementDisposition,
+        CombinedReviewAutomationOptions,
     };
+    use tracedecay_automation_runtime::ports::project_runtime::AutomationProjectContext;
     use tracedecay_contracts::{
         CancellationSignal, ObservabilityHorizonV1, ObservabilityQueryPort, ObservabilityQueryV1,
     };
@@ -817,8 +759,9 @@ mod tests {
     };
 
     use super::{
-        AutomationEffectAdmission, CombinedEffectAdmission, CombinedEffectOutcome, TraceDecay,
-        prepare_combined_effects, run_combined_scheduler_effect,
+        AutomationEffectAdmission, CombinedEffectAdmission, CombinedEffectOutcome,
+        RetainedAutomationSettlementOutcome, TraceDecay, prepare_combined_effects,
+        run_combined_scheduler_effect,
         run_session_reflector_with_backend_and_retrieval_for_retained_settlement,
         run_skill_writer_with_backend_and_retrieval_for_retained_settlement,
         scheduler_automation_effect,
@@ -1069,6 +1012,130 @@ mod tests {
         }
     }
 
+    /// Publishes an exact scheduler skip for the skill writer under
+    /// `prior_skill_run_id` and settles the reflector under `combined_run_id`
+    /// as a skipped (not completed) replay, so a later skill-writer run for the
+    /// same disabled configuration reuses the prior skip.
+    #[allow(clippy::too_many_arguments)]
+    async fn settle_prior_skill_skip_and_replayed_reflector(
+        fixture: &CombinedAdmissionFixture,
+        automation_context: &AutomationProjectContext,
+        config: &AutomationSettingsV1,
+        backend: &RecordingEarlyGateBackend,
+        retrieval: &RecordingEarlyGateRetrieval,
+        options: &CombinedReviewAutomationOptions,
+        parent_control: &AutomationRunControl,
+        prior_skill_run_id: &str,
+        combined_run_id: &str,
+    ) -> (AutomationRunLedgerRecord, AutomationSettledTerminal) {
+        let prior_skill_options =
+            tracedecay_automation_runtime::automation::runner::SkillWriterAutomationOptions {
+                trigger: AutomationTrigger::Scheduler,
+                run_id: Some(prior_skill_run_id.to_owned()),
+                ..options.skill_writer.clone()
+            };
+        let AutomationEffectAdmission::Execute(prior_skill_authority) =
+            scheduler_automation_effect(
+                &fixture.engine,
+                fixture.memory.as_ref(),
+                parent_control,
+                &fixture.project_root,
+                &fixture.runs,
+                Some(prior_skill_run_id),
+                fixture.configuration_digest.clone(),
+                |run_id| {
+                    tracedecay_automation_runtime::automation::effect_runtime::skill_writer_run_request(
+                        run_id,
+                        &prior_skill_options,
+                    )
+                },
+            )
+            .await
+            .expect("reserve prior skill writer")
+            .0
+        else {
+            panic!("prior skill writer fixture must start as Execute")
+        };
+        let prior_skill_run = run_skill_writer_with_backend_and_retrieval_for_retained_settlement(
+            automation_context,
+            config,
+            &fixture.configuration_revision_id,
+            backend,
+            retrieval,
+            prior_skill_options,
+        )
+        .await;
+        let RetainedAutomationSettlementOutcome::Run {
+            record: prior_skill_record,
+            ..
+        } = prior_skill_authority
+            .start_retained_automation_settlement(prior_skill_run, None, |run| {
+                (run.ledger_record, run.committed_receipt)
+            })
+            .wait()
+            .await
+            .expect("publish prior exact scheduler skip")
+        else {
+            panic!("prior exact scheduler skip must settle as a current run")
+        };
+        assert_eq!(prior_skill_record.status, AutomationRunStatus::Skipped);
+        assert_eq!(
+            prior_skill_record.error.as_deref(),
+            Some("automation_disabled")
+        );
+
+        let reflector_admission = scheduler_automation_effect(
+            &fixture.engine,
+            fixture.memory.as_ref(),
+            parent_control,
+            &fixture.project_root,
+            &fixture.runs,
+            Some(combined_run_id),
+            fixture.configuration_digest.clone(),
+            |run_id| {
+                tracedecay_automation_runtime::automation::effect_runtime::session_reflector_run_request(
+                    run_id,
+                    &options.session_reflector,
+                )
+            },
+        )
+        .await
+        .expect("reserve replayed reflector")
+        .0;
+        let AutomationEffectAdmission::Execute(reflector_authority) = reflector_admission else {
+            panic!("replayed reflector fixture must start as Execute")
+        };
+        let mut reflector_options = options.session_reflector.clone();
+        reflector_options.trigger = AutomationTrigger::Scheduler;
+        reflector_options.run_id = Some(combined_run_id.to_owned());
+        let reflector_run =
+            run_session_reflector_with_backend_and_retrieval_for_retained_settlement(
+                automation_context,
+                config,
+                parent_control,
+                &fixture.configuration_revision_id,
+                backend,
+                retrieval,
+                reflector_options,
+            )
+            .await;
+        let RetainedAutomationSettlementOutcome::Run {
+            terminal: replayed_reflector,
+            ..
+        } = reflector_authority
+            .start_retained_automation_settlement(reflector_run, None, |run| {
+                (run.ledger_record, run.committed_receipt)
+            })
+            .wait()
+            .await
+            .expect("settle replayed reflector")
+        else {
+            panic!("first exact reflector skip must settle as a current run")
+        };
+        assert!(!replayed_reflector.is_completed());
+        (prior_skill_record, *replayed_reflector)
+    }
+
     async fn assert_conflict_abandons_fresh_sibling() {
         let fixture = CombinedAdmissionFixture::new().await;
         let run_id = "combined-conflict-skill";
@@ -1192,124 +1259,20 @@ mod tests {
             .expect("compose project automation context");
 
         let prior_skill_run_id = "combined-partial-replay-prior-skill";
-        let prior_skill_options =
-            tracedecay_automation_runtime::automation::runner::SkillWriterAutomationOptions {
-                trigger: AutomationTrigger::Scheduler,
-                run_id: Some(prior_skill_run_id.to_owned()),
-                ..options.skill_writer.clone()
-            };
-        let AutomationEffectAdmission::Execute(prior_skill_authority) =
-            scheduler_automation_effect(
-                &fixture.engine,
-                fixture.memory.as_ref(),
-                &parent_control,
-                &fixture.project_root,
-                &fixture.runs,
-                Some(prior_skill_run_id),
-                fixture.configuration_digest.clone(),
-                |run_id| {
-                    tracedecay_automation_runtime::automation::effect_runtime::skill_writer_run_request(
-                        run_id,
-                        &prior_skill_options,
-                    )
-                },
-            )
-            .await
-            .expect("reserve prior skill writer")
-            .0
-        else {
-            panic!("prior skill writer fixture must start as Execute")
-        };
-        let prior_skill_run = run_skill_writer_with_backend_and_retrieval_for_retained_settlement(
-            &automation_context,
-            &config,
-            &fixture.configuration_revision_id,
-            &backend,
-            &retrieval,
-            prior_skill_options.clone(),
-        )
-        .await;
-        let RetainedAutomationSettlementDisposition::Current {
-            result: Ok(prior_skill),
-            settlement_guard,
-        } = prior_skill_run.into_settlement_disposition()
-        else {
-            panic!("prior exact scheduler skip must be a current retained terminal")
-        };
-        prior_skill_authority
-            .start_deferred_run_settlement_observed(
-                prior_skill.ledger_record.clone(),
-                prior_skill.committed_receipt.clone(),
-                settlement_guard,
-                None,
-            )
-            .wait()
-            .await
-            .expect("publish prior exact scheduler skip");
-        assert_eq!(
-            prior_skill.ledger_record.status,
-            AutomationRunStatus::Skipped
-        );
-        assert_eq!(
-            prior_skill.ledger_record.error.as_deref(),
-            Some("automation_disabled")
-        );
-
         let combined_run_id = "combined-partial-replay-current";
-        let reflector_admission = scheduler_automation_effect(
-            &fixture.engine,
-            fixture.memory.as_ref(),
-            &parent_control,
-            &fixture.project_root,
-            &fixture.runs,
-            Some(combined_run_id),
-            fixture.configuration_digest.clone(),
-            |run_id| {
-                tracedecay_automation_runtime::automation::effect_runtime::session_reflector_run_request(
-                    run_id,
-                    &options.session_reflector,
-                )
-            },
-        )
-        .await
-        .expect("reserve replayed reflector")
-        .0;
-        let AutomationEffectAdmission::Execute(reflector_authority) = reflector_admission else {
-            panic!("replayed reflector fixture must start as Execute")
-        };
-        let mut reflector_options = options.session_reflector.clone();
-        reflector_options.trigger = AutomationTrigger::Scheduler;
-        reflector_options.run_id = Some(combined_run_id.to_owned());
-        let reflector_run =
-            run_session_reflector_with_backend_and_retrieval_for_retained_settlement(
+        let (prior_skill_record, replayed_reflector) =
+            settle_prior_skill_skip_and_replayed_reflector(
+                &fixture,
                 &automation_context,
                 &config,
-                &parent_control,
-                &fixture.configuration_revision_id,
                 &backend,
                 &retrieval,
-                reflector_options,
+                &options,
+                &parent_control,
+                prior_skill_run_id,
+                combined_run_id,
             )
             .await;
-        let RetainedAutomationSettlementDisposition::Current {
-            result: Ok(reflector_run),
-            settlement_guard,
-        } = reflector_run.into_settlement_disposition()
-        else {
-            panic!("first exact reflector skip must be a current retained terminal")
-        };
-        let replayed_reflector = reflector_authority
-            .start_deferred_run_settlement_observed(
-                reflector_run.ledger_record,
-                reflector_run.committed_receipt,
-                settlement_guard,
-                None,
-            )
-            .wait()
-            .await
-            .expect("settle replayed reflector")
-            .0;
-        assert!(!replayed_reflector.is_completed());
 
         let history_before = fixture
             .runs
@@ -1433,7 +1396,7 @@ mod tests {
                 .find_run_record(prior_skill_run_id)
                 .await
                 .expect("prior exact ledger lookup after reuse"),
-            Some(prior_skill.ledger_record.clone())
+            Some(prior_skill_record.clone())
         );
         assert!(
             fixture
@@ -1495,6 +1458,134 @@ mod tests {
                     if observation.run_ref == current_skill_run_id
             )
         }));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn partial_replay_rejects_reused_skip_for_a_foreign_admission() {
+        let fixture = CombinedAdmissionFixture::new().await;
+        let backend = RecordingEarlyGateBackend::new();
+        let retrieval = RecordingEarlyGateRetrieval::new();
+        let config = AutomationSettingsV1 {
+            enabled: false,
+            ..AutomationSettingsV1::default()
+        };
+        let parent_control = AutomationRunControl::from_interrupted(Arc::new(|| false));
+        let options = CombinedReviewAutomationOptions::default();
+        let automation_context = fixture
+            .memory
+            .automation_project_context(Some(fixture._temp.path().join("home")))
+            .expect("compose project automation context");
+        let prior_skill_run_id = "combined-foreign-replay-prior-skill";
+        let combined_run_id = "combined-foreign-replay-current";
+        let (prior_skill_record, replayed_reflector) =
+            settle_prior_skill_skip_and_replayed_reflector(
+                &fixture,
+                &automation_context,
+                &config,
+                &backend,
+                &retrieval,
+                &options,
+                &parent_control,
+                prior_skill_run_id,
+                combined_run_id,
+            )
+            .await;
+
+        // The skill writer runs under the current run id, but the authority it
+        // settles through was admitted for a different run: the retained reuse
+        // cannot be abandoned against it.
+        let current_skill_run_id = format!("{combined_run_id}_skills");
+        let foreign_skill_run_id = format!("{combined_run_id}_foreign_skills");
+        let (foreign_admission, _, skill_control) = scheduler_automation_effect(
+            &fixture.engine,
+            fixture.memory.as_ref(),
+            &parent_control,
+            &fixture.project_root,
+            &fixture.runs,
+            Some(&foreign_skill_run_id),
+            fixture.configuration_digest.clone(),
+            |run_id| {
+                tracedecay_automation_runtime::automation::effect_runtime::skill_writer_run_request(
+                    run_id,
+                    &options.skill_writer,
+                )
+            },
+        )
+        .await
+        .expect("reserve foreign skill writer");
+        let AutomationEffectAdmission::Execute(foreign_authority) = foreign_admission else {
+            panic!("foreign skill writer fixture must start as Execute")
+        };
+        let history_before = fixture
+            .runs
+            .load_run_records(10)
+            .await
+            .expect("run history before foreign replay");
+
+        let mut first_error = None;
+        let outcome = run_combined_scheduler_effect(
+            CombinedEffectAdmission::ReflectorReplay {
+                reflector: Box::new(replayed_reflector),
+                skill_run_id: current_skill_run_id.clone(),
+                skill_control,
+                skill: foreign_authority,
+            },
+            &fixture.engine,
+            &automation_context,
+            &config,
+            &fixture.configuration_revision_id,
+            &backend,
+            &retrieval,
+            options,
+            &mut first_error,
+        )
+        .await;
+
+        assert_eq!(outcome, CombinedEffectOutcome::Handled);
+        let error = first_error.expect("a foreign reused skip surfaces its validation error");
+        assert!(
+            error
+                .to_string()
+                .contains("reused scheduler skip does not match"),
+            "unexpected error: {error}"
+        );
+        assert_eq!(backend.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(retrieval.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            fixture
+                .runs
+                .load_run_records(10)
+                .await
+                .expect("run history after foreign replay"),
+            history_before,
+            "a rejected reuse publishes neither the prior skip again nor a current row"
+        );
+        assert_eq!(
+            fixture
+                .runs
+                .find_run_record(prior_skill_run_id)
+                .await
+                .expect("prior exact ledger lookup after rejection"),
+            Some(prior_skill_record)
+        );
+        assert!(
+            fixture
+                .runs
+                .find_run_record(&current_skill_run_id)
+                .await
+                .expect("current exact ledger lookup after rejection")
+                .is_none()
+        );
+        assert!(
+            tracedecay_automation_runtime::automation::scheduler::AutomationTaskLock::try_acquire(
+                &fixture.dashboard_root,
+                AgentTaskKind::SkillWriter,
+            )
+            .await
+            .expect("post-rejection skill task lock")
+            .is_some(),
+            "the retained guard is released once the failed settlement finishes"
+        );
     }
 
     #[tokio::test]
