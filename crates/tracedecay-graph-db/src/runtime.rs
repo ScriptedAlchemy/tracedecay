@@ -24,14 +24,9 @@ use crate::{
     GraphCancellation, GraphCommit, GraphDbError, GraphDbOpenOptions, GraphDurability,
     GraphEntityId, GraphIdempotencyKey, GraphMutation, GraphNamespace, GraphProjectionId,
     GraphPublication, GraphPublicationDigest, GraphPublicationInputDigest, GraphPublicationReceipt,
-    GraphRelation, GraphRelationId, GraphRelationKind, GraphRelationTarget, GraphWatermark,
-    GraphWriteBatch, ProjectionReplacement, TraversalRequest, TraversalResult, mutation, traversal,
+    GraphRelation, GraphRelationId, GraphRelationKind, GraphRelationTarget, GraphWriteBatch,
+    ProjectionReplacement, TraversalRequest, TraversalResult, mutation, traversal,
 };
-
-enum ReplacementPrecondition<'a> {
-    Unchecked,
-    Expected(Option<&'a GraphWatermark>),
-}
 
 /// A batch derived behind the upgradable snapshot-gate claim, ready to apply
 /// under the exclusive claim.
@@ -402,33 +397,10 @@ impl GraphDb {
     /// Rebuilds one disposable derived projection from its complete input.
     ///
     /// This replaces index materialization, never a canonical source record.
+    #[tracing::instrument(name = "graph_db.write.replace", level = "trace", skip_all)]
     pub fn replace_projection_unverified(
         &self,
         replacement: ProjectionReplacement,
-    ) -> Result<GraphCommit, GraphDbError> {
-        self.replace_projection_unverified_inner(replacement, ReplacementPrecondition::Unchecked)
-    }
-
-    /// Rebuilds a disposable projection only when its current watermark still
-    /// matches the caller's observation. Producers that derive a complete
-    /// replacement outside the graph write lock use this to prevent an older
-    /// source snapshot from overwriting a newer publication.
-    pub fn replace_projection_unverified_if_current(
-        &self,
-        replacement: ProjectionReplacement,
-        expected_watermark: Option<&GraphWatermark>,
-    ) -> Result<GraphCommit, GraphDbError> {
-        self.replace_projection_unverified_inner(
-            replacement,
-            ReplacementPrecondition::Expected(expected_watermark),
-        )
-    }
-
-    #[tracing::instrument(name = "graph_db.write.replace", level = "trace", skip_all)]
-    fn replace_projection_unverified_inner(
-        &self,
-        replacement: ProjectionReplacement,
-        precondition: ReplacementPrecondition<'_>,
     ) -> Result<GraphCommit, GraphDbError> {
         if replacement.cancellation.is_cancelled() {
             return Err(GraphDbError::Cancelled);
@@ -442,19 +414,6 @@ impl GraphDb {
         self.run_gated_batch(
             &|| Ok(()),
             |database| {
-                if let ReplacementPrecondition::Expected(expected) = precondition {
-                    let current = latest_projection(
-                        database,
-                        &replacement.namespace,
-                        &replacement.projection,
-                    )?
-                    .map(|state| state.commit.watermark);
-                    if current.as_ref() != expected {
-                        return Err(GraphDbError::conflict(
-                            "runtime.replace_projection_unverified_inner",
-                        ));
-                    }
-                }
                 let retained: BTreeSet<_> = replacement
                     .entities
                     .iter()

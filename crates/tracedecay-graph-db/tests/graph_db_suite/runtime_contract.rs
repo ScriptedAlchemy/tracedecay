@@ -766,68 +766,31 @@ fn reachability_excludes_relations_owned_by_another_projection() {
 }
 
 #[test]
-fn conditional_projection_replacement_rejects_a_stale_source_snapshot() {
+fn projection_replacement_removes_rows_absent_from_the_new_input() {
     let db = memory_db();
-    db.replace_projection_unverified(ProjectionReplacement {
-        namespace: namespace(),
-        projection: projection("memory"),
-        source_generation: generation("g1"),
-        next_watermark: watermark("w1"),
-        entities: vec![entity("current")],
-        relations: Vec::new(),
-        cancellation: live(),
-    })
-    .unwrap();
-
-    let stale = db
-        .replace_projection_unverified_if_current(
-            ProjectionReplacement {
-                namespace: namespace(),
-                projection: projection("memory"),
-                source_generation: generation("g2"),
-                next_watermark: watermark("w2"),
-                entities: vec![entity("stale")],
-                relations: Vec::new(),
-                cancellation: live(),
-            },
-            None,
-        )
-        .unwrap_err();
-    assert!(matches!(stale, GraphDbError::Conflict { .. }));
+    let replace = |generation_id: &str, watermark_id: &str, entities: Vec<GraphEntity>| {
+        db.replace_projection_unverified(ProjectionReplacement {
+            namespace: namespace(),
+            projection: projection("memory"),
+            source_generation: generation(generation_id),
+            next_watermark: watermark(watermark_id),
+            entities,
+            relations: Vec::new(),
+            cancellation: live(),
+        })
+        .unwrap();
+    };
+    replace("g1", "w1", vec![entity("current")]);
     assert!(db.traverse(traversal("current")).is_ok());
+
+    replace("g2", "w2", vec![entity("next")]);
+    assert!(db.traverse(traversal("next")).is_ok());
     assert!(matches!(
-        db.traverse(traversal("stale")),
+        db.traverse(traversal("current")),
         Err(GraphDbError::InvalidRequest { .. })
     ));
 
-    db.replace_projection_unverified_if_current(
-        ProjectionReplacement {
-            namespace: namespace(),
-            projection: projection("memory"),
-            source_generation: generation("g2"),
-            next_watermark: watermark("w2"),
-            entities: vec![entity("next")],
-            relations: Vec::new(),
-            cancellation: live(),
-        },
-        Some(&watermark("w1")),
-    )
-    .unwrap();
-    assert!(db.traverse(traversal("next")).is_ok());
-
-    db.replace_projection_unverified_if_current(
-        ProjectionReplacement {
-            namespace: namespace(),
-            projection: projection("memory"),
-            source_generation: generation("g3"),
-            next_watermark: watermark("w3"),
-            entities: Vec::new(),
-            relations: Vec::new(),
-            cancellation: live(),
-        },
-        Some(&watermark("w2")),
-    )
-    .unwrap();
+    replace("g3", "w3", Vec::new());
     assert!(matches!(
         db.traverse(traversal("next")),
         Err(GraphDbError::InvalidRequest { .. })
