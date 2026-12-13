@@ -4,10 +4,6 @@
 //! unavailable authority, and a failed read. The existing graph Explorer JSON
 //! remains unchanged; new structure consumers receive `DashboardEnvelopeV1`.
 
-use std::borrow::Cow;
-use std::collections::BTreeSet;
-use std::sync::Arc;
-
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -16,8 +12,11 @@ use axum::{Json, Router};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::borrow::Cow;
+use std::collections::BTreeSet;
+use std::sync::Arc;
 
-use super::graph_service::GraphReadAdmissionOperation;
+use super::graph_service::{GraphReadAdmissionOperation, admitted_graph};
 use super::read_model::{
     DashboardCoverageV1, DashboardDomainStateV1, DashboardEnvelopeV1, DashboardFreshnessV1,
     DashboardVersionV1, scope_from_state,
@@ -25,14 +24,11 @@ use super::read_model::{
 use super::util::{JsonPath, JsonQuery, query_rows};
 use super::{DashboardHttpRequestControlV1, DashboardState, RequestControl};
 use crate::graph::health::{dependency_depth, dsm_clusters};
-use crate::graph::queries::GraphQueryManager;
 use crate::graph::{CodeGraphReadError, GraphQueryError};
-use tracedecay_code_index::graph_projection::{
-    CodeGraphInteractiveReader, CodeGraphSemanticEdgeV1, CodeGraphSymbolSummaryV1,
-};
+use tracedecay_code_index::graph_projection::{CodeGraphSemanticEdgeV1, CodeGraphSymbolSummaryV1};
 use tracedecay_contracts::CallableCodeOperationKind;
 use tracedecay_domain::{RelationEdgeKindV1, SymbolOccurrenceId};
-use tracedecay_graph_db::GraphCancellation;
+use tracedecay_graph_query::VerifiedGraphQuery;
 use tracedecay_runtime_core::db::engine::params;
 use tracedecay_runtime_core::native_runtime;
 use tracedecay_session_memory::memory::entities::normalize_entity;
@@ -295,7 +291,7 @@ async fn call_chain(
                 .max_depth
                 .unwrap_or(MAX_CALL_CHAIN_DEPTH)
                 .clamp(1, MAX_CALL_CHAIN_DEPTH);
-            let graph = match admitted_graph::<CallChainMeasurementV1>(
+            let graph = match admitted_structure_graph::<CallChainMeasurementV1>(
                 &state,
                 &control,
                 CallableCodeOperationKind::Callees,
@@ -351,19 +347,18 @@ async fn call_chain(
                 }
                 Err(error) => return graph_error_response::<CallChainMeasurementV1>(&state, error),
             }
-            let path = match graph.reader.shortest_path(
+            let path = match graph.shortest_path(
                 &from_occurrence,
                 &to_occurrence,
                 &[RelationEdgeKindV1::Calls],
                 max_depth as u32,
                 STRATA_MAX_DEPENDENCY_EDGES,
-                Arc::clone(&graph.cancellation),
             ) {
                 Ok(path) => path,
                 Err(error) => {
                     return graph_error_response::<CallChainMeasurementV1>(
                         &state,
-                        crate::graph::map_projection_error(error),
+                        super::graph_service::graph_query_read_error(error),
                     );
                 }
             };
@@ -389,8 +384,8 @@ async fn call_chain(
                 },
                 2,
                 "endpoint nodes",
-                Some(graph.reader.generation().as_str().to_owned()),
-                graph.freshness,
+                Some(graph.generation().as_str().to_owned()),
+                graph.freshness(),
             )
         },
         tracing::trace_span!("dashboard_api.graph.call_chain"),
@@ -405,7 +400,7 @@ async fn strata(
 ) -> Response {
     tracing::Instrument::instrument(
         async move {
-            let graph = match admitted_graph::<StrataMeasurementV1>(
+            let graph = match admitted_structure_graph::<StrataMeasurementV1>(
                 &state,
                 &control,
                 CallableCodeOperationKind::Facets,
@@ -415,7 +410,7 @@ async fn strata(
                 Ok(graph) => graph,
                 Err(response) => return *response,
             };
-            let graph_generation = graph.reader.generation().as_str().to_owned();
+            let graph_generation = graph.generation().as_str().to_owned();
             let (snapshot, cache_state) = match state
                 .derived_snapshots
                 .strata
@@ -423,8 +418,7 @@ async fn strata(
                     let match_result = {
                         let _span = tracing::trace_span!("dashboard_api.graph.strata_dependencies")
                             .entered();
-                        GraphQueryManager::new(&graph.reader, Arc::clone(&graph.cancellation))
-                            .file_dependencies()
+                        graph.file_dependencies()
                     };
                     let dependencies = match match_result {
                         Ok(dependencies) => dependencies,
@@ -525,7 +519,7 @@ async fn strata(
                 snapshot.files_examined as u64,
                 "files",
                 Some(snapshot.graph_generation.clone()),
-                graph.freshness,
+                graph.freshness(),
             )
         },
         tracing::trace_span!("dashboard_api.graph.strata"),
@@ -541,7 +535,7 @@ async fn node_facts(
 ) -> Response {
     tracing::Instrument::instrument(
         async move {
-            let graph = match admitted_graph::<FactMatchesMeasurementV1>(
+            let graph = match admitted_structure_graph::<FactMatchesMeasurementV1>(
                 &state,
                 &control,
                 CallableCodeOperationKind::ExactOccurrence,
@@ -632,8 +626,8 @@ async fn node_facts(
                 measurement,
                 1,
                 "canonical fact-match arms",
-                Some(graph.reader.generation().as_str().to_owned()),
-                graph.freshness,
+                Some(graph.generation().as_str().to_owned()),
+                graph.freshness(),
             )
         },
         tracing::trace_span!("dashboard_api.graph.node_facts"),
@@ -649,7 +643,7 @@ async fn node_tests(
 ) -> Response {
     tracing::Instrument::instrument(
         async move {
-            let graph = match admitted_graph::<TestMapMeasurementV1>(
+            let graph = match admitted_structure_graph::<TestMapMeasurementV1>(
                 &state,
                 &control,
                 ApplicationSurfaceOperation::CodeCallers,
@@ -679,7 +673,7 @@ async fn node_tests(
                 Ok(node) => node,
                 Err(error) => return graph_error_response::<TestMapMeasurementV1>(&state, error),
             };
-            let graph_version = Some(graph.reader.generation().as_str().to_owned());
+            let graph_version = Some(graph.generation().as_str().to_owned());
             if !is_callable_kind(&node.kind) {
                 return measured_response(
                     &state,
@@ -696,7 +690,7 @@ async fn node_tests(
                     1,
                     "source symbols",
                     graph_version,
-                    graph.freshness,
+                    graph.freshness(),
                 );
             }
 
@@ -705,13 +699,12 @@ async fn node_tests(
             let match_result = {
                 let _span = tracing::trace_span!("dashboard_api.graph.test_map_impact").entered();
                 {
-                    graph.reader.impact(
+                    graph.impact(
                         std::slice::from_ref(&occurrence),
                         &[RelationEdgeKindV1::Calls],
                         TEST_CALLER_DEPTH as u32,
                         STRATA_MAX_FILES,
                         STRATA_MAX_DEPENDENCY_EDGES,
-                        Arc::clone(&graph.cancellation),
                     )
                 }
             };
@@ -720,7 +713,7 @@ async fn node_tests(
                 Err(error) => {
                     return graph_error_response::<TestMapMeasurementV1>(
                         &state,
-                        crate::graph::map_projection_error(error),
+                        super::graph_service::graph_query_read_error(error),
                     );
                 }
             };
@@ -738,17 +731,16 @@ async fn node_tests(
                 .iter()
                 .map(|caller| caller.summary.occurrence.clone())
                 .collect::<Vec<_>>();
-            let annotations = match graph.reader.callers(
+            let annotations = match graph.callers(
                 &caller_occurrences,
                 &[RelationEdgeKindV1::Annotates],
                 STRATA_MAX_DEPENDENCY_EDGES,
-                Arc::clone(&graph.cancellation),
             ) {
                 Ok(annotations) => annotations,
                 Err(error) => {
                     return graph_error_response::<TestMapMeasurementV1>(
                         &state,
-                        crate::graph::map_projection_error(error),
+                        super::graph_service::graph_query_read_error(error),
                     );
                 }
             };
@@ -815,7 +807,7 @@ async fn node_tests(
                 1,
                 "source symbols",
                 graph_version,
-                graph.freshness,
+                graph.freshness(),
             )
         },
         tracing::trace_span!("dashboard_api.graph.node_tests"),
@@ -830,7 +822,7 @@ async fn node_sessions(
     JsonPath(node_id): JsonPath<String>,
 ) -> Response {
     tracing::Instrument::instrument(async move {
-        let graph = match admitted_graph::<NodeSessionsMeasurementV1>(
+            let graph = match admitted_structure_graph::<NodeSessionsMeasurementV1>(
             &state,
             &control,
             CallableCodeOperationKind::ExactOccurrence,
@@ -903,80 +895,30 @@ async fn node_sessions(
             },
             eligible,
             "sessions with provider-native edited-file metadata",
-            Some(graph.reader.generation().as_str().to_owned()),
-            graph.freshness,
+            Some(graph.generation().as_str().to_owned()),
+            graph.freshness(),
         )
 
         }, tracing::trace_span!("dashboard_api.graph.node_sessions"))
     .await
 }
 
-struct AdmittedGraphReadV1 {
-    reader: CodeGraphInteractiveReader,
-    cancellation: Arc<dyn GraphCancellation>,
-    freshness: crate::graph::CodeGraphReadFreshnessV1,
-}
-
-#[tracing::instrument(
-    name = "dashboard_api.graph_structure.admitted_read",
-    level = "trace",
-    skip_all
-)]
-async fn admitted_graph<T: Serialize>(
+async fn admitted_structure_graph<T: Serialize>(
     state: &DashboardState,
     control: &DashboardHttpRequestControlV1,
     operation: impl Into<GraphReadAdmissionOperation>,
-) -> std::result::Result<AdmittedGraphReadV1, Box<Response>> {
-    let (Some(admission), Some(projection)) = (
-        state.code_graph_read_admission.as_ref(),
-        state.code_graph_projection_read_port.as_ref(),
-    ) else {
-        return Err(Box::new(unmeasured_response::<T>(
-            state,
-            StatusCode::SERVICE_UNAVAILABLE,
-            "graph_authority_unavailable",
-            "the exact-project verified code graph authority is unavailable",
-        )));
-    };
-    let operation = operation
-        .into()
-        .resolve()
-        .map_err(|error| Box::new(graph_error_response::<T>(state, error)))?;
-    // Admission and projection-open are the per-request store-open cost every
-    // structure route pays before any graph work; separate spans let a flat
-    // profile distinguish them from the traversal itself.
-    let context = tracing::Instrument::instrument(
-        admission.admit(crate::graph::CodeGraphReadAdmissionRequest::new(
-            &operation,
-            control.request_id(),
-            control.deadline(),
-            control.cancellation(),
-            control.observed_at(),
-        )),
-        tracing::trace_span!("dashboard_api.graph.structure_admission"),
-    )
-    .await
-    .map_err(|error| Box::new(graph_error_response::<T>(state, error)))?;
-    let cancellation = crate::graph::application_graph_cancellation(control.cancellation());
-    let verified = tracing::Instrument::instrument(
-        projection.open(crate::graph::CodeGraphReadRequest::new(
-            &context,
-            control.observed_at(),
-            Arc::clone(&cancellation),
-        )),
-        tracing::trace_span!("dashboard_api.graph.structure_open"),
-    )
-    .await
-    .map_err(|error| Box::new(graph_error_response::<T>(state, error)))?;
-    let freshness = verified.freshness();
-    let reader = verified
-        .reader_with_cancellation(&context, control.observed_at(), Arc::clone(&cancellation))
-        .map_err(|error| Box::new(graph_error_response::<T>(state, error)))?;
-    Ok(AdmittedGraphReadV1 {
-        reader,
-        cancellation,
-        freshness,
-    })
+) -> std::result::Result<VerifiedGraphQuery, Box<Response>> {
+    admitted_graph(state, control, operation)
+        .await
+        .map_err(|error| match error {
+            CodeGraphReadError::MissingRegistry => Box::new(unmeasured_response::<T>(
+                state,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "graph_authority_unavailable",
+                "the exact-project verified code graph authority is unavailable",
+            )),
+            error => Box::new(graph_error_response::<T>(state, error)),
+        })
 }
 
 fn parse_occurrence<T: Serialize>(
@@ -994,13 +936,12 @@ fn parse_occurrence<T: Serialize>(
 }
 
 fn symbol_summary(
-    graph: &AdmittedGraphReadV1,
+    graph: &VerifiedGraphQuery,
     occurrence: &SymbolOccurrenceId,
 ) -> std::result::Result<Option<CodeGraphSymbolSummaryV1>, CodeGraphReadError> {
     graph
-        .reader
-        .symbol_summary(occurrence, Arc::clone(&graph.cancellation))
-        .map_err(crate::graph::map_projection_error)
+        .symbol_summary(occurrence)
+        .map_err(super::graph_service::graph_query_read_error)
 }
 
 fn node_ref(
@@ -1043,7 +984,7 @@ fn node_ref(
 
 fn call_chain_steps(
     state: &DashboardState,
-    graph: &AdmittedGraphReadV1,
+    graph: &VerifiedGraphQuery,
     from: CodeGraphSymbolSummaryV1,
     path: Option<&[tracedecay_domain::CanonicalRelationEdgeV1]>,
 ) -> std::result::Result<Vec<CallChainStepV1>, CodeGraphReadError> {

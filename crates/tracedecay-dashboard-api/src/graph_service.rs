@@ -1,10 +1,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 use tracedecay_code_index::graph_projection::{
-    CodeGraphInteractiveReader, CodeGraphRankedSymbolV1, CodeGraphSemanticEdgeV1,
-    CodeGraphSymbolSummaryV1,
+    CodeGraphRankedSymbolV1, CodeGraphSemanticEdgeV1, CodeGraphSymbolSummaryV1,
 };
 use tracedecay_contracts::retrieval::catalog::primitive_read_operation;
 use tracedecay_contracts::{
@@ -13,10 +11,9 @@ use tracedecay_contracts::{
 use tracedecay_domain::{
     CanonicalRelationEdgeV1, ComplexityAnalysisV1, RelationEdgeKindV1, SymbolOccurrenceId,
 };
-use tracedecay_graph_db::GraphCancellation;
 use tracedecay_graph_query::{
-    CodeGraphReadAdmissionRequest, CodeGraphReadError, CodeGraphReadRequest,
-    application_graph_cancellation, map_projection_error,
+    CodeGraphReadError, GraphQueryError, VerifiedGraphQuery, VerifiedGraphQueryRequest,
+    open_verified_graph_query,
 };
 use tracedecay_tool_catalog::ApplicationSurfaceOperation;
 
@@ -211,12 +208,6 @@ pub(super) fn graph_envelope_freshness(
     }
 }
 
-struct AdmittedGraphReadV1 {
-    reader: CodeGraphInteractiveReader,
-    cancellation: Arc<dyn GraphCancellation>,
-    freshness: crate::graph::CodeGraphReadFreshnessV1,
-}
-
 pub(super) enum GraphReadAdmissionOperation {
     CallableCode(CallableCodeOperationKind),
     ApplicationSurface(ApplicationSurfaceOperation),
@@ -257,11 +248,11 @@ impl GraphReadAdmissionOperation {
 }
 
 #[tracing::instrument(name = "dashboard_api.graph.admitted_read", level = "trace", skip_all)]
-async fn admitted_graph(
+pub(super) async fn admitted_graph(
     state: &DashboardState,
     control: &DashboardHttpRequestControlV1,
     operation: impl Into<GraphReadAdmissionOperation>,
-) -> Result<AdmittedGraphReadV1, CodeGraphReadError> {
+) -> Result<VerifiedGraphQuery, CodeGraphReadError> {
     let (Some(admission), Some(projection)) = (
         state.code_graph_read_admission.as_ref(),
         state.code_graph_projection_read_port.as_ref(),
@@ -269,41 +260,28 @@ async fn admitted_graph(
         return Err(CodeGraphReadError::MissingRegistry);
     };
     let operation = operation.into().resolve()?;
-    // Admission and projection-open are the per-request store-open cost every
-    // explorer route pays before any graph work; separate spans let a flat
-    // profile distinguish them from the traversal itself.
-    let context = tracing::Instrument::instrument(
-        admission.admit(CodeGraphReadAdmissionRequest::new(
+    open_verified_graph_query(
+        admission.as_ref(),
+        projection.as_ref(),
+        VerifiedGraphQueryRequest::new(
             &operation,
             control.request_id(),
             control.deadline(),
             control.cancellation(),
-            control.observed_at(),
-        )),
-        tracing::trace_span!("dashboard_api.graph.explorer_admission"),
+        ),
+        None,
     )
-    .await?;
-    let cancellation = application_graph_cancellation(control.cancellation());
-    let verified = tracing::Instrument::instrument(
-        projection.open(CodeGraphReadRequest::new(
-            &context,
-            control.observed_at(),
-            Arc::clone(&cancellation),
-        )),
-        tracing::trace_span!("dashboard_api.graph.explorer_open"),
-    )
-    .await?;
-    let freshness = verified.freshness();
-    let reader = verified.reader_with_cancellation(
-        &context,
-        control.observed_at(),
-        Arc::clone(&cancellation),
-    )?;
-    Ok(AdmittedGraphReadV1 {
-        reader,
-        cancellation,
-        freshness,
-    })
+    .await
+    .map_err(graph_query_read_error)
+}
+
+pub(super) fn graph_query_read_error(error: GraphQueryError) -> CodeGraphReadError {
+    match error {
+        GraphQueryError::Read(error) => error,
+        error => CodeGraphReadError::Unavailable {
+            detail: error.to_string(),
+        },
+    }
 }
 
 pub async fn overview_payload(
@@ -312,18 +290,16 @@ pub async fn overview_payload(
 ) -> Result<GraphServiceReadV1<GraphOverviewPayloadV1>, CodeGraphReadError> {
     let graph = admitted_graph(state, control, CallableCodeOperationKind::Facets).await?;
     let census = graph
-        .reader
-        .census(LARGEST_FILES, Arc::clone(&graph.cancellation))
-        .map_err(map_projection_error)?;
+        .census(LARGEST_FILES)
+        .map_err(graph_query_read_error)?;
     let top_connected = graph
-        .reader
-        .degree_ranking(TOP_CONNECTED_SYMBOLS, Arc::clone(&graph.cancellation))
-        .map_err(map_projection_error)?
+        .degree_ranking(TOP_CONNECTED_SYMBOLS)
+        .map_err(graph_query_read_error)?
         .ranked
         .iter()
         .map(ranked_node)
         .collect::<Result<Vec<_>, _>>()?;
-    let generation = graph.reader.generation().as_str().to_owned();
+    let generation = graph.generation().as_str().to_owned();
     Ok(GraphServiceReadV1 {
         payload: GraphOverviewPayloadV1 {
             totals: GraphTotalsV1 {
@@ -359,7 +335,7 @@ pub async fn overview_payload(
             top_connected,
         },
         generation,
-        freshness: graph.freshness,
+        freshness: graph.freshness(),
     })
 }
 
@@ -377,15 +353,13 @@ pub async fn search_payload(
     )
     .await?;
     let page = graph
-        .reader
         .search_symbols(
             query,
             None,
             non_negative_usize(offset, "graph search offset")?,
             non_negative_usize(limit, "graph search limit")?,
-            Arc::clone(&graph.cancellation),
         )
-        .map_err(map_projection_error)?;
+        .map_err(graph_query_read_error)?;
     let occurrences: Vec<_> = page
         .symbols
         .iter()
@@ -408,8 +382,8 @@ pub async fn search_payload(
             count: results.len(),
             results,
         },
-        generation: graph.reader.generation().as_str().to_owned(),
-        freshness: graph.freshness,
+        generation: graph.generation().as_str().to_owned(),
+        freshness: graph.freshness(),
     })
 }
 
@@ -421,9 +395,8 @@ pub async fn node_payload(
     let graph = admitted_graph(state, control, CallableCodeOperationKind::ExactOccurrence).await?;
     let occurrence = parse_occurrence(node_id)?;
     let summary = graph
-        .reader
-        .symbol_summary(&occurrence, Arc::clone(&graph.cancellation))
-        .map_err(map_projection_error)?;
+        .symbol_summary(&occurrence)
+        .map_err(graph_query_read_error)?;
     let payload = if let Some(summary) = summary {
         let degrees = degree_map(&graph, std::slice::from_ref(&occurrence))?;
         Some(GraphNodePayloadV1 {
@@ -434,8 +407,8 @@ pub async fn node_payload(
     };
     Ok(GraphServiceReadV1 {
         payload,
-        generation: graph.reader.generation().as_str().to_owned(),
-        freshness: graph.freshness,
+        generation: graph.generation().as_str().to_owned(),
+        freshness: graph.freshness(),
     })
 }
 
@@ -448,39 +421,26 @@ pub async fn neighbors_payload(
     let graph = admitted_graph(state, control, ApplicationSurfaceOperation::CodeCallers).await?;
     let occurrence = parse_occurrence(node_id)?;
     if graph
-        .reader
-        .symbol_summary(&occurrence, Arc::clone(&graph.cancellation))
-        .map_err(map_projection_error)?
+        .symbol_summary(&occurrence)
+        .map_err(graph_query_read_error)?
         .is_none()
     {
         return Ok(GraphServiceReadV1 {
             payload: None,
-            generation: graph.reader.generation().as_str().to_owned(),
-            freshness: graph.freshness,
+            generation: graph.generation().as_str().to_owned(),
+            freshness: graph.freshness(),
         });
     }
     let seeds = [occurrence.clone()];
     let callers = single_seed(
         graph
-            .reader
-            .callers(
-                &seeds,
-                &[],
-                MAX_GRAPH_RELATIONS,
-                Arc::clone(&graph.cancellation),
-            )
-            .map_err(map_projection_error)?,
+            .callers(&seeds, &[], MAX_GRAPH_RELATIONS)
+            .map_err(graph_query_read_error)?,
     )?;
     let callees = single_seed(
         graph
-            .reader
-            .callees(
-                &seeds,
-                &[],
-                MAX_GRAPH_RELATIONS,
-                Arc::clone(&graph.cancellation),
-            )
-            .map_err(map_projection_error)?,
+            .callees(&seeds, &[], MAX_GRAPH_RELATIONS)
+            .map_err(graph_query_read_error)?,
     )?;
     let mut neighbor_occurrences = BTreeSet::new();
     for edge in callers.iter().chain(&callees) {
@@ -512,9 +472,8 @@ pub async fn neighbors_payload(
             Ok(rows)
         };
     let counts = graph
-        .reader
-        .edge_kind_counts(&occurrence, Arc::clone(&graph.cancellation))
-        .map_err(map_projection_error)?;
+        .edge_kind_counts(&occurrence)
+        .map_err(graph_query_read_error)?;
     let mut merged = counts.outgoing;
     for (kind, count) in counts.incoming {
         *merged.entry(kind).or_default() += count;
@@ -538,8 +497,8 @@ pub async fn neighbors_payload(
                 })
                 .collect(),
         }),
-        generation: graph.reader.generation().as_str().to_owned(),
-        freshness: graph.freshness,
+        generation: graph.generation().as_str().to_owned(),
+        freshness: graph.freshness(),
     })
 }
 
@@ -561,9 +520,8 @@ pub async fn subgraph_payload(
         None
     } else {
         graph
-            .reader
-            .search_symbols(query, None, 0, 1, Arc::clone(&graph.cancellation))
-            .map_err(map_projection_error)?
+            .search_symbols(query, None, 0, 1)
+            .map_err(graph_query_read_error)?
             .symbols
             .into_iter()
             .next()
@@ -572,34 +530,21 @@ pub async fn subgraph_payload(
     let (mode, seed_id, nodes, nodes_capped) = if let Some(seed) = seed {
         let seed_id = Some(seed.as_str().to_owned());
         match graph
-            .reader
-            .symbol_summary(&seed, Arc::clone(&graph.cancellation))
-            .map_err(map_projection_error)?
+            .symbol_summary(&seed)
+            .map_err(graph_query_read_error)?
         {
             None => ("seeded", seed_id, Vec::new(), false),
             Some(seed_summary) => {
                 let seeds = [seed.clone()];
                 let incoming = single_seed(
                     graph
-                        .reader
-                        .callers(
-                            &seeds,
-                            &[],
-                            MAX_GRAPH_RELATIONS,
-                            Arc::clone(&graph.cancellation),
-                        )
-                        .map_err(map_projection_error)?,
+                        .callers(&seeds, &[], MAX_GRAPH_RELATIONS)
+                        .map_err(graph_query_read_error)?,
                 )?;
                 let outgoing = single_seed(
                     graph
-                        .reader
-                        .callees(
-                            &seeds,
-                            &[],
-                            MAX_GRAPH_RELATIONS,
-                            Arc::clone(&graph.cancellation),
-                        )
-                        .map_err(map_projection_error)?,
+                        .callees(&seeds, &[], MAX_GRAPH_RELATIONS)
+                        .map_err(graph_query_read_error)?,
                 )?;
                 let mut seen: BTreeSet<&SymbolOccurrenceId> = BTreeSet::from([&seed]);
                 let mut selected = vec![seed_summary];
@@ -629,9 +574,8 @@ pub async fn subgraph_payload(
         ("seeded", None, Vec::new(), false)
     } else {
         let ranking = graph
-            .reader
-            .degree_ranking(node_budget.max(1), Arc::clone(&graph.cancellation))
-            .map_err(map_projection_error)?;
+            .degree_ranking(node_budget.max(1))
+            .map_err(graph_query_read_error)?;
         let capped = ranking.symbol_count > node_budget;
         let nodes = ranking
             .ranked
@@ -652,14 +596,8 @@ pub async fn subgraph_payload(
         Vec::new()
     } else {
         graph
-            .reader
-            .edges_among(
-                &selected,
-                &[],
-                MAX_GRAPH_RELATIONS,
-                Arc::clone(&graph.cancellation),
-            )
-            .map_err(map_projection_error)?
+            .edges_among(&selected, &[], MAX_GRAPH_RELATIONS)
+            .map_err(graph_query_read_error)?
     };
     let edges_capped = edges.len() > edge_budget;
     edges.truncate(edge_budget);
@@ -681,8 +619,8 @@ pub async fn subgraph_payload(
                 edges: edge_limit,
             },
         },
-        generation: graph.reader.generation().as_str().to_owned(),
-        freshness: graph.freshness,
+        generation: graph.generation().as_str().to_owned(),
+        freshness: graph.freshness(),
     })
 }
 
@@ -697,7 +635,6 @@ pub async fn path_payload(
     let from_occurrence = parse_occurrence(from)?;
     let to_occurrence = parse_occurrence(to)?;
     let path = graph
-        .reader
         .shortest_path(
             &from_occurrence,
             &to_occurrence,
@@ -706,9 +643,8 @@ pub async fn path_payload(
                 detail: format!("graph path depth is invalid: {error}"),
             })?,
             MAX_GRAPH_RELATIONS,
-            Arc::clone(&graph.cancellation),
         )
-        .map_err(map_projection_error)?;
+        .map_err(graph_query_read_error)?;
     let (ids, summaries, edges) = if let Some(edges) = path.path {
         let mut ids = vec![from_occurrence.clone()];
         ids.extend(edges.iter().map(|edge| edge.to_occurrence.clone()));
@@ -743,8 +679,8 @@ pub async fn path_payload(
                 .collect(),
             max_depth,
         },
-        generation: graph.reader.generation().as_str().to_owned(),
-        freshness: graph.freshness,
+        generation: graph.generation().as_str().to_owned(),
+        freshness: graph.freshness(),
     })
 }
 
@@ -769,15 +705,14 @@ fn single_seed(
 }
 
 fn summaries_for(
-    graph: &AdmittedGraphReadV1,
+    graph: &VerifiedGraphQuery,
     occurrences: &[SymbolOccurrenceId],
 ) -> Result<Vec<CodeGraphSymbolSummaryV1>, CodeGraphReadError> {
     let mut summaries = Vec::with_capacity(occurrences.len());
     for occurrence in occurrences {
         let Some(summary) = graph
-            .reader
-            .symbol_summary(occurrence, Arc::clone(&graph.cancellation))
-            .map_err(map_projection_error)?
+            .symbol_summary(occurrence)
+            .map_err(graph_query_read_error)?
         else {
             return Err(CodeGraphReadError::Corrupt {
                 detail: format!("selected symbol {occurrence} is absent"),
@@ -789,16 +724,15 @@ fn summaries_for(
 }
 
 fn degree_map(
-    graph: &AdmittedGraphReadV1,
+    graph: &VerifiedGraphQuery,
     occurrences: &[SymbolOccurrenceId],
 ) -> Result<BTreeMap<SymbolOccurrenceId, u64>, CodeGraphReadError> {
     if occurrences.is_empty() {
         return Ok(BTreeMap::new());
     }
     Ok(graph
-        .reader
-        .degrees(occurrences, Arc::clone(&graph.cancellation))
-        .map_err(map_projection_error)?
+        .degrees(occurrences)
+        .map_err(graph_query_read_error)?
         .into_iter()
         .map(|degree| {
             (
@@ -967,5 +901,193 @@ mod complexity_rendering_tests {
             (exact.branches, exact.loops, exact.max_nesting),
             (Some(7), Some(2), Some(3))
         );
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod acquisition_tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use tracedecay_contracts::{
+        CancellationSignal, Deadline, RequestContext, ResolvedScope, now_micros,
+    };
+    use tracedecay_domain::UtcMicros;
+
+    use crate::authority_tests::DashboardStateFixture;
+    use crate::graph::{
+        CodeGraphProjectionReadPort, CodeGraphReadAdmissionFuture, CodeGraphReadAdmissionPort,
+        CodeGraphReadAdmissionRequest, CodeGraphReadFuture, CodeGraphReadRequest,
+        VerifiedCodeGraphRead,
+    };
+
+    use super::*;
+
+    fn scope(tag: &str) -> ResolvedScope {
+        ResolvedScope::new(
+            tracedecay_domain::ProjectId::new(format!("project.{tag}")).expect("project"),
+            tracedecay_domain::RepositoryId::new(format!("repository.{tag}")).expect("repository"),
+            tracedecay_domain::WorktreeId::new(format!("worktree.{tag}")).expect("worktree"),
+            Some(tracedecay_domain::RefId::new(format!("refs/heads/{tag}")).expect("reference")),
+        )
+        .expect("scope")
+    }
+
+    fn admitted_context(
+        request: &CodeGraphReadAdmissionRequest<'_>,
+        scope: &ResolvedScope,
+    ) -> RequestContext {
+        let actor = tracedecay_domain::ActorId::new("actor.dashboard-acquisition").expect("actor");
+        let grant = tracedecay_contracts::CapabilityGrantSnapshot::new(
+            tracedecay_contracts::CapabilityGrantId::new("grant.dashboard-acquisition")
+                .expect("grant"),
+            1,
+            tracedecay_domain::ManifestDigest::new(format!("sha256:{}", "a".repeat(64)))
+                .expect("digest"),
+            actor.clone(),
+            request.observed_at,
+            UtcMicros(i64::MAX),
+            scope.clone(),
+            std::collections::BTreeSet::from([request.operation.capability_id().clone()]),
+            std::collections::BTreeSet::from([request.operation.use_case_id().clone()]),
+            tracedecay_contracts::DisclosureClass::Evidence,
+        )
+        .expect("grant");
+        RequestContext::new(
+            actor,
+            scope.clone(),
+            grant,
+            request.request_id.clone(),
+            request.deadline.clone(),
+            request.cancellation.context(),
+        )
+        .expect("context")
+    }
+
+    struct ImmediateAdmission {
+        scope: ResolvedScope,
+    }
+
+    impl CodeGraphReadAdmissionPort for ImmediateAdmission {
+        fn admit<'a>(
+            &'a self,
+            request: CodeGraphReadAdmissionRequest<'a>,
+        ) -> CodeGraphReadAdmissionFuture<'a> {
+            let scope = self.scope.clone();
+            Box::pin(async move { Ok(admitted_context(&request, &scope)) })
+        }
+    }
+
+    struct WaitingProjection;
+
+    impl CodeGraphProjectionReadPort for WaitingProjection {
+        fn open<'a>(&'a self, request: CodeGraphReadRequest<'a>) -> CodeGraphReadFuture<'a> {
+            Box::pin(async move {
+                request
+                    .live_cancellation
+                    .expect("dashboard acquisition binds live cancellation")
+                    .cancelled()
+                    .await;
+                std::future::pending::<Result<VerifiedCodeGraphRead, CodeGraphReadError>>().await
+            })
+        }
+    }
+
+    struct DelayedProjection {
+        delay: Duration,
+    }
+
+    impl CodeGraphProjectionReadPort for DelayedProjection {
+        fn open<'a>(&'a self, _request: CodeGraphReadRequest<'a>) -> CodeGraphReadFuture<'a> {
+            let delay = self.delay;
+            Box::pin(async move {
+                tokio::time::sleep(delay).await;
+                panic!("projection wait must end through the deadline");
+            })
+        }
+    }
+
+    fn control(
+        cancellation: CancellationSignal,
+        observed_at: UtcMicros,
+        deadline_at: UtcMicros,
+    ) -> DashboardHttpRequestControlV1 {
+        DashboardHttpRequestControlV1::test_fixture_with(
+            "dashboard-shared-acquisition",
+            cancellation,
+            observed_at,
+            deadline_at,
+        )
+    }
+
+    #[tokio::test]
+    async fn missing_authority_remains_a_typed_registry_missing_error() {
+        let fixture =
+            DashboardStateFixture::open("project.dashboard-shared-missing-registry").await;
+        let control = control(
+            CancellationSignal::active("cancel.dashboard-shared-missing").expect("cancel"),
+            UtcMicros(1),
+            UtcMicros(i64::MAX),
+        );
+
+        let error = admitted_graph(&fixture.state, &control, CallableCodeOperationKind::Facets)
+            .await
+            .err()
+            .expect("missing authority must be typed");
+        assert_eq!(error, CodeGraphReadError::MissingRegistry);
+    }
+
+    #[tokio::test]
+    async fn live_cancellation_reaches_the_shared_projection_wait() {
+        let mut fixture =
+            DashboardStateFixture::open("project.dashboard-shared-cancellation").await;
+        let scope = scope("dashboard-shared-cancellation");
+        fixture.state.code_graph_read_admission = Some(Arc::new(ImmediateAdmission {
+            scope: scope.clone(),
+        }));
+        fixture.state.code_graph_projection_read_port = Some(Arc::new(WaitingProjection));
+        let cancellation =
+            CancellationSignal::active("cancel.dashboard-shared-cancellation").expect("cancel");
+        let control = control(cancellation.clone(), UtcMicros(1), UtcMicros(i64::MAX));
+        let open = admitted_graph(
+            &fixture.state,
+            &control,
+            CallableCodeOperationKind::ExactOccurrence,
+        );
+        let cancel = async move {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            cancellation.cancel(now_micros());
+        };
+
+        let (result, _) = tokio::join!(open, cancel);
+        assert_eq!(
+            result.err().expect("cancelled open"),
+            CodeGraphReadError::Cancelled
+        );
+    }
+
+    #[tokio::test]
+    async fn deadline_is_rechecked_after_the_projection_wait() {
+        let mut fixture = DashboardStateFixture::open("project.dashboard-shared-deadline").await;
+        let scope = scope("dashboard-shared-deadline");
+        fixture.state.code_graph_read_admission = Some(Arc::new(ImmediateAdmission {
+            scope: scope.clone(),
+        }));
+        fixture.state.code_graph_projection_read_port = Some(Arc::new(DelayedProjection {
+            delay: Duration::from_millis(80),
+        }));
+        let cancellation =
+            CancellationSignal::active("cancel.dashboard-shared-deadline").expect("cancel");
+        let observed_at = now_micros();
+        let deadline =
+            Deadline::new(UtcMicros(observed_at.0.saturating_add(20_000))).expect("deadline");
+        let control = control(cancellation, observed_at, deadline.expires_at);
+
+        let error = admitted_graph(&fixture.state, &control, CallableCodeOperationKind::Facets)
+            .await
+            .err()
+            .expect("deadline open");
+        assert_eq!(error, CodeGraphReadError::TimedOut);
     }
 }
