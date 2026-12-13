@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 import importlib.util
 import json
 from types import SimpleNamespace
@@ -235,6 +236,14 @@ class ParallelSweepTests(unittest.TestCase):
             [phase["label"] for phase in parallel["phases"]],
         )
         self.assertTrue(all(phase["outcome"]["returncode"] == 0 for phase in parallel["phases"]))
+
+    def test_report_timestamps_include_discovery_and_the_last_effect(self) -> None:
+        status, report = self._run(2)
+        self.assertEqual(status, 0)
+        start = datetime.fromisoformat(report["started_at"].replace("Z", "+00:00")).timestamp()
+        finish = datetime.fromisoformat(report["finished_at"].replace("Z", "+00:00")).timestamp()
+        self.assertLessEqual(start, self._records("reads")[0]["at"])
+        self.assertGreaterEqual(finish, max(row["finished"] for row in self._records("effect")))
 
     def test_pool_never_exceeds_the_requested_job_count(self) -> None:
         """Measure live phases from their own start/finish records, not from elapsed time."""

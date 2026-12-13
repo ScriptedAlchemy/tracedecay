@@ -547,7 +547,9 @@ def run(args: argparse.Namespace) -> int:
                 if phase is not None:
                     phases.append(phase)
                 effect_reports[name] = None if phase is None else _read_phase_report(phase)
-            report = merge_phase_reports(manifest, _read_phase_report(read_phase), effect_reports, deadline.expired())
+            report.update(merge_phase_reports(
+                manifest, _read_phase_report(read_phase), effect_reports, deadline.expired(),
+            ))
         execution_errors = _phase_execution_errors(phases)
         if execution_errors:
             existing = report.get("fatal")
@@ -557,7 +559,6 @@ def run(args: argparse.Namespace) -> int:
         report["fatal"] = str(error)
         report["fatal_problem_code"] = "tool_sweep.orchestration_failed"
     finally:
-        report["started_at"] = report.get("started_at", utc_now())
         report["finished_at"] = utc_now()
         report["phases"] = [phase.value() for phase in phases]
         write_final_report(args.out, report)
