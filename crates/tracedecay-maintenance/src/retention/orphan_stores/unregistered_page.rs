@@ -15,11 +15,12 @@ use super::fence::{
     capture_store_content_fence_controlled, capture_store_directory_fence,
     open_store_directory_nofollow,
 };
+use super::pages::walk_store_stats_controlled;
 use super::{
     CollectionCompletionV1, CollectionControl, CollectionFailureKind, CollectionOutcome,
     StoreContentFence, StoreDirectoryFence, UnregisteredCollectionPlan, UnregisteredStoreFinding,
-    dir_size_bytes_controlled, execute_unregistered_collection_controlled,
-    manifest_names_abandoned_root, newest_mtime_secs_controlled, plan_unregistered_collection,
+    execute_unregistered_collection_controlled, manifest_names_abandoned_root,
+    plan_unregistered_collection,
 };
 
 pub const DEFAULT_UNREGISTERED_STORE_PAGE_LIMIT: usize = 8;
@@ -228,19 +229,16 @@ async fn census_unregistered_project_dirs_page(
         if UnregisteredSweepCompletionV1::interrupted(cancellation, deadline).is_some() {
             return Ok(None);
         }
-        let Ok(last_write_secs) = newest_mtime_secs_controlled(&data_root, control) else {
-            return Ok(None);
-        };
-        let Ok(size_bytes) = dir_size_bytes_controlled(&data_root, control) else {
+        let Ok(stats) = walk_store_stats_controlled(&data_root, control) else {
             return Ok(None);
         };
         let abandoned_root = manifest_names_abandoned_root(&data_root, profile_root);
         findings.push(UnregisteredStoreFinding {
             project_dir_name: name,
             data_root,
-            age_secs: now.saturating_sub(last_write_secs).max(0),
-            size_bytes,
-            expected_payload_mtime_secs: last_write_secs,
+            age_secs: now.saturating_sub(stats.newest_mtime_secs).max(0),
+            size_bytes: stats.size_bytes,
+            expected_payload_mtime_secs: stats.newest_mtime_secs,
             expected_data_root_fence,
             expected_content_fence,
             abandoned_root,

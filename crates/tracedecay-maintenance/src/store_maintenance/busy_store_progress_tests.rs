@@ -11,7 +11,6 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -24,11 +23,9 @@ use tracedecay_code_index_retention::code_index_generations::{
 use tracedecay_code_index_runtime::code_index_scheduler::CodeIndexSchedulerRegistryV1;
 use tracedecay_global_db::tests::harness::RegisteredGlobalDbTestRuntime;
 use tracedecay_runtime_core::cancellation::CancellationToken;
-use tracedecay_runtime_core::resident_memory::{
-    DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1, ProcessResidentMemoryV1,
-};
 use tracedecay_runtime_core::storage::profile_sharded_data_root;
 
+use super::registered_tests::unmounted_scheduler_registry;
 use super::{
     CodeGenerationRetentionOutcomeV1, GENERATION_STORE_BUSY_DEFERRALS_BEFORE_WAIT,
     RegisteredProjectStoreV1, run_registered_code_generation_retention,
@@ -65,14 +62,7 @@ async fn fixture() -> Fixture {
     let data_root = profile_sharded_data_root(&profile_root, "proj_busy");
     let store_root = code_index_store_root(&data_root, &checkout);
     write_generation_store_fixture(&store_root, SUPERSEDED_GENERATIONS);
-    let schedulers =
-        CodeIndexSchedulerRegistryV1::with_resident_memory_and_progress_producer_incarnation(
-            1,
-            Arc::new(ProcessResidentMemoryV1::new(
-                DEFAULT_PROCESS_RESIDENT_MEMORY_LIMIT_V1,
-            )),
-            1,
-        );
+    let schedulers = unmounted_scheduler_registry();
     Fixture {
         _temp: temp,
         store: RegisteredProjectStoreV1 {

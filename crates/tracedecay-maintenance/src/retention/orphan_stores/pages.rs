@@ -13,7 +13,7 @@ use super::collection::unbounded_deadline;
 use super::collection::{RegularFileSnapshot, read_regular_file};
 use super::fence::{
     StoreContentFence, StoreDirectoryFence, capture_store_content_fence,
-    capture_store_content_fence_controlled, capture_store_directory_fence,
+    capture_store_directory_fence,
 };
 use super::unregistered_page::{
     DEFAULT_UNREGISTERED_STORE_PAGE_LIMIT, UnregisteredStoreSweepReport,
@@ -35,65 +35,25 @@ pub(super) struct StoreWalkStats {
 }
 
 /// One no-follow walk for age and size. Symlinks contribute mtime but are
-/// never followed or billed, matching the prior separate walk policies.
-pub(super) fn walk_store_stats(dir: &Path) -> StoreWalkStats {
-    fn walk(path: &Path, newest: &mut i64, size: &mut u64) {
-        let Ok(entries) = std::fs::read_dir(path) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let Ok(meta) = entry.path().symlink_metadata() else {
-                continue;
-            };
-            if let Ok(modified) = meta.modified()
-                && let Ok(elapsed) = modified.duration_since(std::time::UNIX_EPOCH)
-            {
-                *newest = (*newest).max(elapsed.as_secs() as i64);
-            }
-            if meta.is_symlink() {
-                continue;
-            }
-            if meta.is_dir() {
-                walk(&entry.path(), newest, size);
-            } else if meta.is_file() {
-                *size = size.saturating_add(meta.len());
-            }
-        }
-    }
-    let mut newest = 0i64;
-    let mut size = 0u64;
-    walk(dir, &mut newest, &mut size);
-    StoreWalkStats {
-        newest_mtime_secs: newest,
-        size_bytes: size,
-    }
-}
-
-/// Controlled counterpart of [`walk_store_stats`]. Every recursive descent
-/// checks the maintenance admission before asking the next directory for
-/// entries, so a cancellation cannot turn age accounting into an unbounded
-/// traversal. Ordinary I/O remains best-effort exactly as in the unbounded
-/// census; only the caller-owned interruption is surfaced distinctly.
-fn walk_store_stats_controlled(
+/// never followed or billed. `check` runs before each directory read and each
+/// entry; ordinary I/O failures are skipped, so only the caller's own
+/// interruption surfaces as an error.
+fn walk_store_stats_checked<E>(
     dir: &Path,
-    control: CollectionControl<'_>,
-) -> Result<StoreWalkStats, CollectionFailureKind> {
-    fn walk(
+    check: &dyn Fn() -> Result<(), E>,
+) -> Result<StoreWalkStats, E> {
+    fn walk<E>(
         path: &Path,
         newest: &mut i64,
         size: &mut u64,
-        control: CollectionControl<'_>,
-    ) -> Result<(), CollectionFailureKind> {
-        if control.completion().is_some() {
-            return Err(CollectionFailureKind::Cancelled);
-        }
+        check: &dyn Fn() -> Result<(), E>,
+    ) -> Result<(), E> {
+        check()?;
         let Ok(entries) = std::fs::read_dir(path) else {
             return Ok(());
         };
         for entry in entries {
-            if control.completion().is_some() {
-                return Err(CollectionFailureKind::Cancelled);
-            }
+            check()?;
             let Ok(entry) = entry else {
                 continue;
             };
@@ -109,7 +69,7 @@ fn walk_store_stats_controlled(
                 continue;
             }
             if meta.is_dir() {
-                walk(&entry.path(), newest, size, control)?;
+                walk(&entry.path(), newest, size, check)?;
             } else if meta.is_file() {
                 *size = size.saturating_add(meta.len());
             }
@@ -119,28 +79,40 @@ fn walk_store_stats_controlled(
 
     let mut newest = 0i64;
     let mut size = 0u64;
-    walk(dir, &mut newest, &mut size, control)?;
+    walk(dir, &mut newest, &mut size, check)?;
     Ok(StoreWalkStats {
         newest_mtime_secs: newest,
         size_bytes: size,
     })
 }
 
-pub(crate) fn newest_mtime_secs_controlled(
+/// Unbounded walk for the registry census, which runs off the async runtime.
+pub(super) fn walk_store_stats(dir: &Path) -> StoreWalkStats {
+    let Ok(stats) = walk_store_stats_checked::<std::convert::Infallible>(dir, &|| Ok(()));
+    stats
+}
+
+/// Walk bounded by the maintenance admission: every recursive descent and
+/// every entry checks it, so a cancellation cannot turn age and size
+/// accounting into an unbounded traversal.
+pub(super) fn walk_store_stats_controlled(
+    dir: &Path,
+    control: CollectionControl<'_>,
+) -> Result<StoreWalkStats, CollectionFailureKind> {
+    walk_store_stats_checked(dir, &|| {
+        if control.completion().is_some() {
+            Err(CollectionFailureKind::Cancelled)
+        } else {
+            Ok(())
+        }
+    })
+}
+
+pub(super) fn newest_mtime_secs_controlled(
     dir: &Path,
     control: CollectionControl<'_>,
 ) -> Result<i64, CollectionFailureKind> {
     walk_store_stats_controlled(dir, control).map(|stats| stats.newest_mtime_secs)
-}
-
-/// Size-only controlled walk for collection callers. It preserves the
-/// best-effort accounting policy for unreadable entries while bounding
-/// traversal by the caller's admission control.
-pub(crate) fn dir_size_bytes_controlled(
-    dir: &Path,
-    control: CollectionControl<'_>,
-) -> Result<u64, CollectionFailureKind> {
-    walk_store_stats_controlled(dir, control).map(|stats| stats.size_bytes)
 }
 
 /// Build the on-disk store census from the registry. Reads manifests and sizes
@@ -163,14 +135,10 @@ pub async fn build_store_census(
     > = Box::pin(db.list_code_projects(usize::MAX));
     let projects = listed.await?;
     let census = tracedecay_runtime_core::erase_send!(
-        build_store_census_for_projects(db, profile_root, &projects, None,),
-        tracedecay_domain::errors::Result<Option<Vec<StoreCensusEntry>>>
+        build_store_census_for_projects(db, profile_root, &projects),
+        tracedecay_domain::errors::Result<Vec<StoreCensusEntry>>
     );
-    census
-        .await?
-        .ok_or_else(|| tracedecay_domain::errors::TraceDecayError::Config {
-            message: "unbounded store census was unexpectedly interrupted".to_owned(),
-        })
+    census.await
 }
 
 #[derive(Debug, Clone)]
@@ -199,11 +167,7 @@ pub async fn build_store_census_page(
     let next_cursor = has_more
         .then(|| projects.last().map(|project| project.project_id.clone()))
         .flatten();
-    let entries = build_store_census_for_projects(db, profile_root, &projects, None)
-        .await?
-        .ok_or_else(|| tracedecay_domain::errors::TraceDecayError::Config {
-            message: "unbounded store census page was unexpectedly interrupted".to_owned(),
-        })?;
+    let entries = build_store_census_for_projects(db, profile_root, &projects).await?;
     Ok(StoreCensusPageV1 {
         entries,
         next_cursor,
@@ -214,39 +178,22 @@ async fn build_store_census_for_projects(
     db: &RegisteredGlobalDb,
     profile_root: &Path,
     projects: &[tracedecay_global_db::CodeProjectRecord],
-    control: Option<CollectionControl<'_>>,
-) -> tracedecay_domain::errors::Result<Option<Vec<StoreCensusEntry>>> {
+) -> tracedecay_domain::errors::Result<Vec<StoreCensusEntry>> {
     let mut census = Vec::new();
     // Aliases and the git common directory are part of the identity: a linked
     // worktree or a second enrolled checkout keeps the store live even when
     // this row's canonical root is gone.
-    let contexts = match control {
-        Some(control) => match control
-            .race(db.project_registry_contexts_for_projects(projects))
-            .await
-        {
-            Ok(Ok(contexts)) => contexts,
-            Ok(Err(error)) => return Err(error),
-            Err(_) => return Ok(None),
-        },
-        None => {
-            let contexts: Pin<
-                Box<
-                    dyn Future<
-                            Output = tracedecay_domain::errors::Result<
-                                Vec<tracedecay_global_db::ProjectRegistryContext>,
-                            >,
-                        > + Send
-                        + '_,
-                >,
-            > = Box::pin(db.project_registry_contexts_for_projects(projects));
-            contexts.await?
-        }
-    };
-    for context in contexts {
-        if control.is_some_and(|control| control.completion().is_some()) {
-            return Ok(None);
-        }
+    let contexts: Pin<
+        Box<
+            dyn Future<
+                    Output = tracedecay_domain::errors::Result<
+                        Vec<tracedecay_global_db::ProjectRegistryContext>,
+                    >,
+                > + Send
+                + '_,
+        >,
+    > = Box::pin(db.project_registry_contexts_for_projects(projects));
+    for context in contexts.await? {
         let project = &context.project;
         // Checkout paths only: the git-common-dir alias names the repository's
         // shared git directory, which is not a checkout that can use the store.
@@ -260,42 +207,22 @@ async fn build_store_census_for_projects(
             })
             .map(|alias| PathBuf::from(&alias.alias_path))
             .collect::<Vec<_>>();
-        let stores = match control {
-            Some(control) => match control
-                .race(db.try_list_store_instances_for_project(&project.project_id))
-                .await
-            {
-                Ok(Ok(stores)) => stores,
-                Ok(Err(error)) => return Err(error),
-                Err(_) => return Ok(None),
-            },
-            None => {
-                let stores: Pin<
-                    Box<
-                        dyn Future<
-                                Output = tracedecay_domain::errors::Result<
-                                    Vec<tracedecay_global_db::StoreInstanceRecord>,
-                                >,
-                            > + Send
-                            + '_,
-                    >,
-                > = Box::pin(db.try_list_store_instances_for_project(&project.project_id));
-                stores.await?
-            }
-        };
-        for store in stores {
-            if control.is_some_and(|control| control.completion().is_some()) {
-                return Ok(None);
-            }
+        let stores: Pin<
+            Box<
+                dyn Future<
+                        Output = tracedecay_domain::errors::Result<
+                            Vec<tracedecay_global_db::StoreInstanceRecord>,
+                        >,
+                    > + Send
+                    + '_,
+            >,
+        > = Box::pin(db.try_list_store_instances_for_project(&project.project_id));
+        for store in stores.await? {
             if store.storage_mode != "profile_sharded" {
                 continue;
             }
             let data_root = profile_root.join(&store.store_relpath);
-            let cheap = match inspect_store_leaf_cheap(profile_root, &data_root, control).await {
-                Ok(Some(cheap)) => cheap,
-                Ok(None) => return Ok(None),
-                Err(error) => return Err(error),
-            };
+            let cheap = inspect_store_leaf_cheap(profile_root, &data_root).await?;
             let last_write_secs = store
                 .last_write_at
                 .filter(|value| *value > 0)
@@ -322,13 +249,8 @@ async fn build_store_census_for_projects(
             });
         }
     }
-    if attach_lazy_content_fences(&mut census, profile_root, control)
-        .await?
-        .is_none()
-    {
-        return Ok(None);
-    }
-    Ok(Some(census))
+    attach_lazy_content_fences(&mut census, profile_root).await;
+    Ok(census)
 }
 
 struct CheapStoreInspect {
@@ -369,80 +291,30 @@ fn inspect_store_leaf_cheap_sync(profile_root: &Path, data_root: &Path) -> Cheap
 async fn inspect_store_leaf_cheap(
     profile_root: &Path,
     data_root: &Path,
-    control: Option<CollectionControl<'_>>,
-) -> tracedecay_domain::errors::Result<Option<CheapStoreInspect>> {
-    if let Some(control) = control {
-        if control.completion().is_some() {
-            return Ok(None);
-        }
-        let manifest_path =
-            data_root.join(tracedecay_runtime_core::storage::STORE_MANIFEST_FILENAME);
-        let expected_manifest_bytes = match read_regular_file(&manifest_path) {
-            RegularFileSnapshot::Bytes(bytes) => Some(bytes),
-            RegularFileSnapshot::Missing | RegularFileSnapshot::Unverifiable => None,
-        };
-        let parsed_manifest = expected_manifest_bytes.as_deref().map(|bytes| {
-            serde_json::from_slice::<tracedecay_runtime_core::storage::StoreManifest>(bytes).ok()
-        });
-        let manifest_readable = matches!(parsed_manifest, Some(Some(_)));
-        let manifest_root = parsed_manifest
-            .flatten()
-            .map(|manifest| manifest.project_root);
-        let stats = match walk_store_stats_controlled(data_root, control) {
-            Ok(stats) => stats,
-            Err(_) => return Ok(None),
-        };
-        let expected_data_root_fence = capture_store_directory_fence(profile_root, data_root)
-            .unwrap_or(StoreDirectoryFence::Unverifiable);
-        return Ok(Some(CheapStoreInspect {
-            expected_payload_mtime_secs: stats.newest_mtime_secs,
-            size_bytes: stats.size_bytes,
-            expected_data_root_fence,
-            expected_manifest_bytes,
-            manifest_readable,
-            manifest_root,
-        }));
-    }
+) -> tracedecay_domain::errors::Result<CheapStoreInspect> {
     let profile_root = profile_root.to_path_buf();
     let data_root = data_root.to_path_buf();
     native_runtime::spawn_blocking(move || inspect_store_leaf_cheap_sync(&profile_root, &data_root))
         .await
-        .map(Some)
         .map_err(|error| tracedecay_domain::errors::TraceDecayError::Config {
             message: format!("store census inspect join failed: {error}"),
         })
 }
 
-async fn attach_lazy_content_fences(
-    census: &mut [StoreCensusEntry],
-    profile_root: &Path,
-    control: Option<CollectionControl<'_>>,
-) -> tracedecay_domain::errors::Result<Option<()>> {
+async fn attach_lazy_content_fences(census: &mut [StoreCensusEntry], profile_root: &Path) {
     for entry in census.iter_mut() {
         if matches!(classify_one(entry), StoreDisposition::Live) {
             continue;
         }
-        if control.is_some_and(|control| control.completion().is_some()) {
-            return Ok(None);
-        }
         let profile_root = profile_root.to_path_buf();
         let data_root = entry.data_root.clone();
-        entry.expected_content_fence = if let Some(control) = control {
-            match capture_store_content_fence_controlled(&profile_root, &data_root, control) {
-                Ok(fence) => fence,
-                Err(CollectionFailureKind::Cancelled) => return Ok(None),
-                Err(_) => StoreContentFence::Unverifiable,
-            }
-        } else {
-            native_runtime::spawn_blocking(move || {
-                capture_store_content_fence(&profile_root, &data_root)
-                    .unwrap_or(StoreContentFence::Unverifiable)
-            })
-            .await
-            .unwrap_or(StoreContentFence::Unverifiable)
-        };
+        entry.expected_content_fence = native_runtime::spawn_blocking(move || {
+            capture_store_content_fence(&profile_root, &data_root)
+                .unwrap_or(StoreContentFence::Unverifiable)
+        })
+        .await
+        .unwrap_or(StoreContentFence::Unverifiable);
     }
-    Ok(Some(()))
 }
 
 /// The report returned by a sweep: the full classified plan plus, when
