@@ -1,0 +1,260 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { FeatureEvidence, FeatureEvidenceError, FeatureLinkedPullRequest } from '@t3tools/plugin-api/feature-evidence';
+import { FeatureProjectStorage } from '@t3tools/plugin-api/feature-project-storage';
+import { FeatureInvocation } from '@t3tools/plugin-api/feature-server';
+import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
+import * as Effect from 'effect/Effect';
+import * as Schema from 'effect/Schema';
+import { boatChecks } from '../src/impact.ts';
+import { impact, inspectBoat } from '../src/impactHost.ts';
+
+const linkKey = { host: 'github.com', repository: 'example/repo', number: 7 };
+const scope = { environmentId: 'env', projectId: 'project', threadId: 'thread' };
+const workspace = { scope, workspaceRoot: '/project', worktreePath: null, revision: 'core:2:7' };
+const head = 'a'.repeat(40);
+const otherHead = 'f'.repeat(40);
+const digest = 'c'.repeat(64);
+const analysis = {
+  state: 'ready', path: 'src/lib.rs', worktree: 'd'.repeat(64), digest, sourceDigest: digest,
+  generation: '1', head, reused: false, selection: 'symbol',
+  symbols: [{ path: 'src/lib.rs', name: 'target', line: 1 }], callers: [],
+  tests: [{ path: 'src/lib.rs', name: 'reaching', line: 9 }],
+  coverage: {
+    state: 'partial', scope: 'supplied_files', relationSemantics: 'static_candidates',
+    filesListed: 1, filesIndexed: 1, filesPartial: 0, filesUnsupported: 0, filesWithheld: 0,
+    edgeAbstentions: 0, testProviderState: 'ready', testAttributionLimited: false,
+    resultLimitReached: false,
+  },
+  omitted: 0,
+};
+const timestamp = '2026-12-01T00:00:00.000Z';
+const detailValue = (overrides = {}) => ({
+  provider: 'github',
+  capabilities: {
+    diff: true, comment: false, actions: [], mergeMethods: [], search: true,
+    review: { inlineComment: false, reply: false, resolve: false, verdicts: [] },
+    reviewers: { request: false, listCandidates: false },
+  },
+  viewerPermissions: { actions: [], comment: false, resolve: false, verdicts: [], requestReviewers: false },
+  projectId: 'project', projectTitle: 'Project', workspaceRoot: '/project',
+  repository: 'example/repo', number: 7, title: 'Linked PR', body: 'Provider description',
+  url: 'https://github.com/example/repo/pull/7', author: null, state: 'open', isDraft: false,
+  mergeability: 'unknown', additions: 1, deletions: 0, changedFiles: 1,
+  headBranch: 'feature', headSha: head, baseBranch: 'main',
+  createdAt: timestamp, updatedAt: timestamp, observedAt: 123,
+  mergedAt: null, closedAt: null, reviewers: [], labels: [], checks: [],
+  mergeCapabilities: { merge: false, squash: false, rebase: false },
+  ...overrides,
+});
+const activityValue = (overrides = {}) => ({
+  comments: [], commentCount: 201, commentsTruncated: true,
+  reviewThreadsTruncated: true, reviewThreads: [],
+  commits: [
+    { oid: head, messageHeadline: 'Change', committedDate: timestamp },
+    { oid: 'b'.repeat(40), messageHeadline: 'Earlier', committedDate: timestamp },
+  ],
+  ...overrides,
+});
+const checksValue = (overrides = {}) => ({
+  state: 'open', observedAt: 124, workflowApprovalsRequired: 1,
+  checks: [
+    { name: 'verify', status: 'failure', description: null, url: null },
+    { name: 'later', status: 'pending', description: null, url: null, placeholder: true },
+  ],
+  ...overrides,
+});
+const decodePart = Schema.decodeUnknownSync(FeatureLinkedPullRequest);
+const part = (name, value, extra = {}) =>
+  decodePart({ revision: 'core:2:7', linkKey, part: name, value, ...extra });
+const fullParts = () => ({
+  detail: part('detail', detailValue()),
+  activity: part('activity', activityValue()),
+  checks: part('checks', checksValue()),
+});
+const fail = reason => Effect.fail(new FeatureEvidenceError({ reason }));
+
+function runImpact(readLinkedPullRequest, requested = linkKey) {
+  const invocation = {
+    scope: { ...scope, type: 'thread' }, principal: { sessionId: 'test' },
+    queryProjectWorker: () => Effect.succeed(analysis),
+  };
+  return Effect.runPromise(impact.handle({ path: 'src/lib.rs', linkedPullRequest: requested }).pipe(
+    Effect.provideService(FeatureInvocation, invocation),
+    Effect.provideService(FeatureEvidence, {
+      readWorkspace: Effect.succeed(workspace), readLinkedPullRequest,
+    }),
+    Effect.provideService(FeatureProjectStorage, {
+      list: () => Effect.succeed({ records: [], revision: 0, complete: true }),
+    }),
+    Effect.provideService(FeatureServiceInvocation, invocation),
+  ));
+}
+const serve = (parts, seen) => ({ part: name }) => {
+  seen?.push(name);
+  const entry = parts[name];
+  assert.ok(entry !== undefined, `unexpected part ${name}`);
+  return Effect.isEffect(entry) ? entry : Effect.succeed(entry);
+};
+
+test('impact joins detail, activity and checks from one link and revision without attributing checks to a commit', async () => {
+  const seen = [];
+  const value = await runImpact(serve(fullParts(), seen));
+  assert.deepEqual(seen, ['detail', 'activity', 'checks']);
+  assert.deepEqual(value.analysis.tests.map(item => item.name), ['reaching']);
+  const linked = value.linkedChecks;
+  assert.deepEqual(Schema.decodeUnknownSync(boatChecks.output)(linked), linked);
+  assert.equal(linked.state, 'observed');
+  assert.deepEqual(linked.linkKey, linkKey);
+  assert.equal(linked.revision, 'core:2:7');
+  assert.equal(linked.headSha, head);
+  assert.equal(linked.headRef, 'feature');
+  assert.equal(linked.baseRef, 'main');
+  assert.equal(linked.comparedToLocalCommit, 'same');
+  assert.equal(linked.checksTargetCommit, 'unknown');
+  assert.equal(linked.detailObservedAt, 123);
+  assert.equal(linked.observedAt, 124);
+  assert.deepEqual(linked.parts, [
+    { part: 'detail', state: 'observed', observedAt: 123 },
+    { part: 'activity', state: 'observed', observedAt: null },
+    { part: 'checks', state: 'observed', observedAt: 124 },
+  ]);
+  assert.deepEqual(linked.activity, {
+    commentCount: 201, commentsShown: 0, commentsTruncated: true,
+    reviewThreadsTruncated: true, reviewThreadsShown: 0,
+    commitCount: 2, commits: [head, 'b'.repeat(40)],
+  });
+  assert.deepEqual(linked.counts, [{ status: 'failure', count: 1 }]);
+  assert.deepEqual(linked.attention, [{ name: 'verify', status: 'failure' }]);
+  assert.equal(linked.approvals, 1);
+  assert.equal(linked.incomplete, true);
+});
+
+test('uncontracted check revisions are stripped by the public decoder and never supply the head', async () => {
+  const parts = fullParts();
+  parts.detail = part('detail', detailValue({ headSha: undefined }));
+  parts.checks = part('checks', checksValue({ headSha: head, baseSha: otherHead }));
+  assert.equal(parts.checks.value.headSha, undefined);
+  const value = await runImpact(serve(parts));
+  assert.equal(value.linkedChecks.headSha, null);
+  assert.equal(value.linkedChecks.comparedToLocalCommit, 'unknown');
+  assert.equal(value.linkedChecks.checksTargetCommit, 'unknown');
+  assert.equal(value.linkedChecks.headRef, 'feature');
+});
+
+test('a different detail head compares different while checks stay unattributed', async () => {
+  const parts = fullParts();
+  parts.detail = part('detail', detailValue({ headSha: otherHead }));
+  const value = await runImpact(serve(parts));
+  assert.equal(value.linkedChecks.headSha, otherHead);
+  assert.equal(value.linkedChecks.comparedToLocalCommit, 'different');
+  assert.equal(value.linkedChecks.checksTargetCommit, 'unknown');
+});
+
+test('null checks stay visible beside observed detail and activity, and native analysis survives', async () => {
+  const parts = fullParts();
+  parts.checks = part('checks', null);
+  const value = await runImpact(serve(parts));
+  assert.deepEqual(value.analysis.tests.map(item => item.name), ['reaching']);
+  const linked = value.linkedChecks;
+  assert.equal(linked.state, 'observed');
+  assert.equal(linked.pullRequestState, 'open');
+  assert.deepEqual(linked.counts, []);
+  assert.deepEqual(linked.parts.find(entry => entry.part === 'checks'),
+    { part: 'checks', state: 'unavailable', observedAt: null });
+  assert.equal(linked.observedAt, null);
+  assert.equal(linked.incomplete, true);
+});
+
+test('when every provider part is unavailable the observation is unavailable and native analysis survives', async () => {
+  const value = await runImpact(serve({
+    detail: fail('unavailable'), activity: fail('unavailable'), checks: part('checks', null),
+  }));
+  assert.deepEqual(value.analysis.tests.map(item => item.name), ['reaching']);
+  assert.deepEqual(value.linkedChecks, { state: 'unavailable' });
+});
+
+test('an unavailable part is marked without discarding the observed parts', async () => {
+  const parts = fullParts();
+  parts.activity = fail('unavailable');
+  const value = await runImpact(serve(parts));
+  const linked = value.linkedChecks;
+  assert.equal(linked.state, 'observed');
+  assert.equal(linked.activity, null);
+  assert.deepEqual(linked.parts.map(entry => `${entry.part}:${entry.state}`),
+    ['detail:observed', 'activity:unavailable', 'checks:observed']);
+  assert.equal(linked.incomplete, true);
+});
+
+test('a reply naming a different part is treated as unavailable for the part that was asked', async () => {
+  const parts = fullParts();
+  parts.activity = parts.checks;
+  const value = await runImpact(serve(parts));
+  assert.equal(value.linkedChecks.activity, null);
+  assert.deepEqual(value.linkedChecks.parts.map(entry => `${entry.part}:${entry.state}`),
+    ['detail:observed', 'activity:unavailable', 'checks:observed']);
+});
+
+test('absent review-thread coverage is reported as unknown, not as complete', async () => {
+  const parts = fullParts();
+  parts.activity = part('activity', activityValue({
+    reviewThreadsTruncated: undefined, commentsTruncated: false, commentCount: 0,
+  }));
+  const value = await runImpact(serve(parts));
+  assert.equal(value.linkedChecks.activity.reviewThreadsTruncated, null);
+  assert.equal(value.linkedChecks.activity.commentsTruncated, false);
+});
+
+test('parts from different revisions or links are withheld as stale', async () => {
+  const mismatchedRevision = fullParts();
+  mismatchedRevision.activity = part('activity', activityValue(), { revision: 'core:2:8' });
+  assert.deepEqual((await runImpact(serve(mismatchedRevision))).linkedChecks, { state: 'stale' });
+
+  const mismatchedLink = fullParts();
+  mismatchedLink.checks = part('checks', checksValue(), {
+    linkKey: { ...linkKey, number: 8 },
+  });
+  assert.deepEqual((await runImpact(serve(mismatchedLink))).linkedChecks, { state: 'stale' });
+});
+
+test('a host-normalized link case still binds to the requested link', async () => {
+  const parts = fullParts();
+  const value = await runImpact(serve(parts), { ...linkKey, repository: 'Example/REPO' });
+  assert.equal(value.linkedChecks.state, 'observed');
+  assert.deepEqual(value.linkedChecks.linkKey, linkKey);
+});
+
+test('link and scope failures keep their distinct outcomes', async () => {
+  const unlinked = await runImpact(serve({
+    detail: fail('not-found'), activity: fail('not-found'), checks: fail('not-found'),
+  }));
+  assert.deepEqual(unlinked.linkedChecks, { state: 'unlinked' });
+
+  const removedMidRead = fullParts();
+  removedMidRead.activity = fail('not-found');
+  assert.deepEqual((await runImpact(serve(removedMidRead))).linkedChecks, { state: 'stale' });
+
+  const stale = fullParts();
+  stale.checks = fail('stale');
+  assert.deepEqual((await runImpact(serve(stale))).linkedChecks, { state: 'stale' });
+
+  await assert.rejects(runImpact(serve({
+    detail: fail('invalid-scope'), activity: fail('unavailable'), checks: fail('unavailable'),
+  })), error => error instanceof FeatureEvidenceError && error.reason === 'invalid-scope');
+});
+
+test('boat checks expose the same observation without a local commit comparison', async () => {
+  const seen = [];
+  const value = await Effect.runPromise(inspectBoat.handle(linkKey).pipe(
+    Effect.provideService(FeatureEvidence, {
+      readWorkspace: Effect.succeed(workspace),
+      readLinkedPullRequest: serve(fullParts(), seen),
+    }),
+  ));
+  assert.deepEqual(seen, ['detail', 'activity', 'checks']);
+  assert.deepEqual(Schema.decodeUnknownSync(boatChecks.output)(value), value);
+  assert.equal(value.headSha, head);
+  assert.equal(value.comparedToLocalCommit, 'unknown');
+  assert.equal(value.checksTargetCommit, 'unknown');
+  assert.deepEqual(value.attention, [{ name: 'verify', status: 'failure' }]);
+});

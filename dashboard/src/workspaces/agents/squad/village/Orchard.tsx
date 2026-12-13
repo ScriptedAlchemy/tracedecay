@@ -132,6 +132,8 @@ export function Excursions({
   );
 }
 
+const observationTime = (at: number | null) => at === null ? 'time unknown' : new Date(at).toLocaleString();
+
 export function CheckDetails({
   source,
   item,
@@ -158,7 +160,9 @@ export function CheckDetails({
           <>
             <strong>
               Provider report · {value.pullRequestState} ·{' '}
-              {value.counts.map((c) => c.count + ' ' + c.status).join(' · ') || 'No checks reported'}
+              {value.parts.some((part) => part.part === 'checks' && part.state === 'observed')
+                ? value.counts.map((c) => c.count + ' ' + c.status).join(' · ') || 'No checks reported'
+                : 'Checks unavailable'}
             </strong>
             {value.approvals ? (
               <span>
@@ -171,8 +175,14 @@ export function CheckDetails({
               </span>
             ))}
             <small>
-              Head {value.headSha ?? 'unknown'} ·{' '}
-              {value.observedAt !== null ? new Date(value.observedAt).toLocaleString() : 'Time unavailable'} ·{' '}
+              PR head {value.headSha ?? 'unknown'} · Details observed {observationTime(value.detailObservedAt)}
+            </small>
+            <small>Checked commit unknown · Checks observed {observationTime(value.observedAt)}</small>
+            <small>
+              {value.parts.map(({ part, state }) => part + ' ' + state).join(' · ')} ·{' '}
+              {value.activity?.commentsTruncated && 'Comments truncated · '}
+              {value.activity?.reviewThreadsTruncated && 'Review threads truncated · '}
+              {value.activity?.reviewThreadsTruncated === null && 'Review thread coverage unknown · '}
               {value.incomplete ? 'Incomplete results' : 'Partial coverage'}
             </small>
           </>

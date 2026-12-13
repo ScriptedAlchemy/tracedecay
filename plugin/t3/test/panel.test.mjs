@@ -116,7 +116,9 @@ test('emitted workspace panel retries an uncertain decision with its original co
             ],
           } };
           if (operation.localId === 'boat-checks') return {ok:true, value:{
-            state:'observed',headSha:'89abcde',observedAt:123,pullRequestState:'open',
+            state:'observed',headSha:'89abcde',observedAt:123,detailObservedAt:99,pullRequestState:'open',
+            parts: ['detail','checks','activity'].map(part => ({part,state:'observed'})),
+            activity: {commentsTruncated:true,reviewThreadsTruncated:true},
             counts:[{count:1,status:'failure'}],attention:[{name:'Bridge tests',status:'failure'}],approvals:1,incomplete:true,
           }};
           if (operation.localId === 'squad' && window.state === 'offline')
@@ -193,6 +195,11 @@ test('emitted workspace panel retries an uncertain decision with its original co
     await page.getByText(/In disrepair · 102 days since update at sync/).waitFor();
     await button('Inspect checks').click();
     await page.getByText('Bridge tests · failure').waitFor();
+    const checkReport = await page.locator('.td-town-checks').innerText();
+    assert.match(checkReport, /PR head 89abcde/);
+    assert.match(checkReport, /Checked commit unknown/);
+    assert.match(checkReport, /Comments truncated/);
+    assert.match(checkReport, /Review threads truncated/);
     const providerReads = await page.evaluate(()=>window.reads.filter(r=>!['squad','checkout-map'].includes(r.operation)));
     assert.deepEqual(providerReads[0].scope, {type:'project',environmentId:'env',projectId:'project'});
     assert.equal(providerReads[1].scope.threadId,'thread');

@@ -36,6 +36,15 @@ export interface OpenIssues {
 export type BoatReport = { readonly state: 'unavailable' | 'unlinked' | 'stale' } | {
   readonly state: 'observed';
   readonly headSha: string | null;
+  readonly detailObservedAt: number | null;
+  readonly parts: readonly {
+    readonly part: 'detail' | 'activity' | 'checks';
+    readonly state: 'observed' | 'unavailable';
+  }[];
+  readonly activity: {
+    readonly commentsTruncated: boolean;
+    readonly reviewThreadsTruncated: boolean | null;
+  } | null;
   readonly observedAt: number | null;
   readonly pullRequestState: string;
   readonly counts: readonly { readonly status: string; readonly count: number }[];

@@ -89,6 +89,30 @@ export async function fixtureHost(t, projectId, packaged, retainedRoot) {
   const linkKey = { host: 'github.com', repository: 'example/fixture', number: 7 };
   let providerReads = 0;
   const provider = Layer.mock(PullRequestService)({
+    detail: request => Effect.sync(() => {
+      assert.deepEqual(request, { ...linkKey, projectId, allowStale: false });
+      return {
+        provider: 'github',
+        capabilities: {
+          diff: true, comment: false, actions: [], mergeMethods: [], search: true,
+          review: { inlineComment: false, reply: false, resolve: false, verdicts: [] },
+          reviewers: { request: false, listCandidates: false },
+        },
+        viewerPermissions: { actions: [], comment: false, resolve: false, verdicts: [], requestReviewers: false },
+        projectId, projectTitle: 'Fixture', workspaceRoot, repository: linkKey.repository,
+        number: linkKey.number, title: 'Linked fixture', body: '', author: null,
+        url: 'https://github.com/example/fixture/pull/7',
+        state: 'open', isDraft: false, mergeability: 'unknown', additions: 1, deletions: 0,
+        changedFiles: 1, headBranch: 'main', baseBranch: 'main',
+        createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+        observedAt: 122, mergedAt: null, closedAt: null, reviewers: [], labels: [], checks: [],
+        mergeCapabilities: { merge: false, squash: false, rebase: false },
+      };
+    }),
+    activity: request => Effect.sync(() => {
+      assert.deepEqual(request, { ...linkKey, projectId, allowStale: false });
+      return { comments: [], commentCount: 0, commentsTruncated: false, reviewThreads: [], commits: [] };
+    }),
     checks: request => Effect.sync(() => {
       assert.deepEqual(request, { ...linkKey, projectId, allowStale: false });
       providerReads++;

@@ -17,24 +17,48 @@ export const remember = defineFeatureCommand({
     }))),
   error: Schema.Never,
 });
+const projectRevision = RememberInput.fields.projectRevision;
+export const retract = defineFeatureCommand({
+  localId: 'retract', version: '1',
+  input: Schema.Struct({
+    path: Decision.fields.path, revision: Decision.fields.revision.check(Schema.isGreaterThan(0)), projectRevision,
+  }),
+  output: Schema.Struct({ projectRevision }),
+  error: Schema.Never,
+});
 export const decisionDomain = {
   localId: 'knowledge', stateVersion: 1,
-  commands: [{ localId: remember.localId, version: remember.version }], events: [], tasks: [],
+  commands: [
+    { localId: remember.localId, version: remember.version }, { localId: retract.localId, version: retract.version },
+  ], events: [], tasks: [],
 } as const;
 export const decisions = {
   localId: 'decisions', schemaVersion: 1, minimumReaderVersion: 1, migrations: [],
 } as const;
 
+const partCoverage = Schema.Struct({
+  part: Schema.Literals(['detail', 'activity', 'checks']),
+  state: Schema.Literals(['observed', 'unavailable']),
+  observedAt: Schema.NullOr(Schema.Finite),
+});
+const activitySummary = Schema.Struct({
+  commentCount: Schema.Int, commentsShown: Schema.Int, commentsTruncated: Schema.Boolean,
+  reviewThreadsTruncated: Schema.NullOr(Schema.Boolean), reviewThreadsShown: Schema.Int,
+  commitCount: Schema.Int, commits: Schema.Array(Schema.String),
+});
 const checks = Schema.Union([
   Schema.Struct({ state: Schema.Literals(['unavailable', 'unlinked', 'stale']) }),
   Schema.Struct({
     state: Schema.Literal('observed'), linkKey: ThreadPullRequestKey, revision: Schema.String,
     pullRequestState: PullRequestState, headSha: Schema.NullOr(Schema.String),
-    observedAt: Schema.NullOr(Schema.Finite),
+    headRef: Schema.NullOr(Schema.String), baseRef: Schema.NullOr(Schema.String),
+    observedAt: Schema.NullOr(Schema.Finite), detailObservedAt: Schema.NullOr(Schema.Finite),
+    parts: Schema.Array(partCoverage),
     comparedToLocalCommit: Schema.Literals(['same', 'different', 'unknown']),
+    checksTargetCommit: Schema.Literal('unknown'),
     counts: Schema.Array(Schema.Struct({ status: PullRequestCheckStatus, count: Schema.Int })),
     attention: Schema.Array(Schema.Struct({ name: Schema.String, status: PullRequestCheckStatus })),
-    approvals: Schema.NullOr(Schema.Int),
+    approvals: Schema.NullOr(Schema.Int), activity: Schema.NullOr(activitySummary),
     incomplete: Schema.Boolean, coverage: Schema.Literal('partial'),
   }),
 ]);

@@ -85,16 +85,23 @@ test('hosted impact opens code and cited decisions with optional PR checks', asy
       assert.deepEqual(input, { path, symbol: 'target' });
       return Effect.succeed(ready);
     },
-    readLinkedPullRequest: query => {
-      assert.deepEqual(query, { linkKey, part: 'checks' });
-      return Effect.succeed({
+    readLinkedPullRequest: query => Effect.succeed(({
+      detail: {
+        part: 'detail', linkKey, revision: 'checks-1',
+        value: { state: 'open', headSha: head, headBranch: 'feature', baseBranch: 'main', observedAt: 122 },
+      },
+      activity: {
+        part: 'activity', linkKey, revision: 'checks-1',
+        value: { comments: [], commentCount: 0, commentsTruncated: false, reviewThreads: [], commits: [] },
+      },
+      checks: {
         part: 'checks', linkKey, revision: 'checks-1',
         value: {
-          state: 'open', headSha: head, observedAt: 123,
+          state: 'open', observedAt: 123,
           checks: [{ name: 'verify', status: 'failure' }, { name: 'other', status: 'pending', placeholder: true }],
         },
-      });
-    },
+      },
+    })[query.part]),
   });
   assert.deepEqual(Schema.decodeUnknownSync(readImpact.output)(result), {
     analysis: ready, projectRevision: 3, more: true,
@@ -102,9 +109,21 @@ test('hosted impact opens code and cited decisions with optional PR checks', asy
       { ...saved, source: 'matching' }, { ...changed, source: 'changed' }, { ...other, source: 'other-worktree' },
     ],
     linkedChecks: {
-      state: 'observed', linkKey, revision: 'checks-1', pullRequestState: 'open', headSha: head, observedAt: 123,
-      comparedToLocalCommit: 'same', counts: [{ status: 'failure', count: 1 }],
-      attention: [{ name: 'verify', status: 'failure' }], approvals: null, incomplete: true, coverage: 'partial',
+      state: 'observed', linkKey, revision: 'checks-1', pullRequestState: 'open', headSha: head,
+      headRef: 'feature', baseRef: 'main', observedAt: 123, detailObservedAt: 122,
+      parts: [
+        { part: 'detail', state: 'observed', observedAt: 122 },
+        { part: 'activity', state: 'observed', observedAt: null },
+        { part: 'checks', state: 'observed', observedAt: 123 },
+      ],
+      comparedToLocalCommit: 'same', checksTargetCommit: 'unknown',
+      counts: [{ status: 'failure', count: 1 }],
+      attention: [{ name: 'verify', status: 'failure' }], approvals: null,
+      activity: {
+        commentCount: 0, commentsShown: 0, commentsTruncated: false,
+        reviewThreadsTruncated: null, reviewThreadsShown: 0, commitCount: 0, commits: [],
+      },
+      incomplete: true, coverage: 'partial',
     },
   });
   assert.deepEqual(Schema.decodeUnknownSync(boatChecks.output)(result.linkedChecks), result.linkedChecks);
