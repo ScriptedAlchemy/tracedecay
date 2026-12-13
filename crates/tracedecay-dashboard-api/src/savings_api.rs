@@ -41,7 +41,7 @@ use tracedecay_domain::{CoverageStateV1, ObservationScopeV1};
 use tracedecay_session_memory::provider_usage::{
     AggregatedProviderUsageCountersV1, ProviderUsageAggregateV1, ProviderUsageCoverageV1,
     ProviderUsageDeltaV1, price_provider_usage, provider_usage_aggregate,
-    provider_usage_range_start,
+    provider_usage_range_start, sum_optional_counters,
 };
 
 use super::read_model::{DashboardCoverageV1, DashboardEnvelopeV1, scope_from_state};
