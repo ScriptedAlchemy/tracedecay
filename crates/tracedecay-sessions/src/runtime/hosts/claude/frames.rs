@@ -1,6 +1,5 @@
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
 use tracedecay_capture::claude::{ClaudeSpawnParent, normalize_spawned, stable_record_id};
 use tracedecay_domain::{ObservationOrderingDomainV1, ObservationSourceRangeV1};
 
@@ -71,17 +70,14 @@ pub struct ClaudeSourceFrame {
     pub offset: u64,
     pub end_offset: u64,
     pub resume_fingerprint: u64,
-    scope_record: Value,
     parsed_record: Option<ParsedObservationRecordV1>,
+    /// Direct native frame `cwd` extracted before canonical normalization.
+    pub(super) cwd: Option<PathBuf>,
 }
 
 impl ClaudeSourceFrame {
     pub fn take_parsed_record(&mut self) -> Option<ParsedObservationRecordV1> {
         self.parsed_record.take()
-    }
-
-    pub(super) const fn scope_value(&self) -> &Value {
-        &self.scope_record
     }
 }
 
@@ -208,16 +204,13 @@ pub fn try_scan_claude_source_frames_with_resume(
         let Ok(range) = ObservationSourceRangeV1::new(frame.offset, frame.end_offset) else {
             return Ok(None);
         };
-        let mut scope_record = None;
+        let mut cwd = None;
         let Ok(record) = parse_normalized_observation_record_v1(
             &frame.bytes,
             range,
             ObservationOrderingDomainV1::FileBytes,
             |native| {
-                scope_record = Some(serde_json::json!({
-                    "type": native.get("type").cloned().unwrap_or(Value::Null),
-                    "cwd": native.get("cwd").cloned().unwrap_or(Value::Null),
-                }));
+                cwd = super::source_records::native_cwd(&native);
                 let stable_record_id =
                     stable_record_id(&native, &identity.session_id, frame.offset)?;
                 normalize_spawned(
@@ -242,7 +235,7 @@ pub fn try_scan_claude_source_frames_with_resume(
             offset: frame.offset,
             end_offset: frame.end_offset,
             resume_fingerprint: frame.resume_fingerprint,
-            scope_record: scope_record.unwrap_or(Value::Null),
+            cwd,
             parsed_record: Some(record),
         });
     }
@@ -319,6 +312,21 @@ mod tests {
                 .unwrap();
         assert_eq!(envelope.provider().as_str(), "claude");
         assert_eq!(envelope.stable_record_id().as_str(), "message.fixture");
-        assert_eq!(scan.frames[0].scope_value()["type"], "user");
+        assert_eq!(scan.frames[0].cwd, Some(temp.path().to_path_buf()));
+    }
+
+    #[test]
+    fn missing_or_empty_native_cwd_leaves_scope_unset() {
+        let temp = TempDir::new().unwrap();
+        let path = temp.path().join("session.jsonl");
+        let mut record = json!({"type":"user", "sessionId":"session", "uuid":"one", "message":{"role":"user","content":"first"}});
+        let first = record.to_string();
+        record["uuid"] = json!("two");
+        record["cwd"] = json!("");
+        std::fs::write(&path, format!("{first}\n{record}\n")).unwrap();
+        let identity = identify_claude_source(temp.path(), &path).unwrap();
+        let scan = scan_claude_source_frames(identity, StoredCursor::default(), None).unwrap();
+        assert_eq!(scan.frames.len(), 2);
+        assert!(scan.frames.iter().all(|frame| frame.cwd.is_none()));
     }
 }

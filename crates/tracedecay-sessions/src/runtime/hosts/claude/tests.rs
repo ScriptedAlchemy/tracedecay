@@ -40,7 +40,7 @@ fn bounded_scan_carries_identity_cursor_generation_and_coverage() {
     assert_eq!(scan.frames.len(), 1);
     assert_eq!(scan.frames[0].offset, 0);
     assert_eq!(scan.frames[0].end_offset, complete.len() as u64);
-    assert_eq!(scan.frames[0].scope_value()["type"], "summary");
+    assert_eq!(scan.frames[0].cwd, None);
     assert_eq!(
         scan.coverage,
         ClaudeFrameCoverage::Deferred {
