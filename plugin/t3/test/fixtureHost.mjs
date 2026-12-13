@@ -114,13 +114,14 @@ export async function fixtureHost(t, projectId, packaged, retainedRoot) {
         errors: [], nextCursors: { orchard: 'private' }, trackers: [{ configured: true }] };
     }),
   });
-  const base = Layer.mergeAll(deliveries, registry, provider, issues, Layer.succeed(ServerEnvironmentIdentity, {
+  const services = Layer.mergeAll(deliveries, registry, provider, issues, Layer.succeed(ServerEnvironmentIdentity, {
     getEnvironmentId: Effect.succeed(environmentId),
   })).pipe(Layer.provideMerge(stores));
+  const base = (await load('plugins/FinalizationContributions')).layer.pipe(Layer.provideMerge(services));
   const cacheRoot = join(root, 'cache');
   const infrastructure = Layer.mergeAll(
     (await load('plugins/DomainRegistry')).layer, (await load('plugins/TaskRegistry')).layer,
-    Storage.layer, Sink.layerFromStoresWithDomains, Evidence.layer, coordinator,
+    Storage.layer, Sink.layerFromStoresWithFeatures, Evidence.layer, coordinator,
     Workers.layerFromCacheRoot(cacheRoot).pipe(
       Layer.provide(Resources.layerFromRoot(packaged ? join(root, 'no-development-resources') : join(dist, 'resources')).pipe(Layer.provide(Processes.streamLayer)))),
   ).pipe(Layer.provideMerge(base));

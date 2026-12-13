@@ -45,6 +45,8 @@ test('T3 selects and activates packaged Node, web and worker artifacts without a
     assert.equal(enabled, true);
     const { pluginId, releaseId, hostApiVersion } = release;
     assert.equal(pluginId, 'tracedecay/workspace');
+    if (process.env.TD_INSTALLED_TEST_EXPECT_RELEASE_ID)
+      assert.equal(releaseId, process.env.TD_INSTALLED_TEST_EXPECT_RELEASE_ID);
     const selectedIdentity = { pluginId, releaseId, hostApiVersion };
     const manifest = JSON.parse(await readFile(join(root, '..', 'public', release.artifacts.web.entry), 'utf8'));
     assert.ok(manifest.exposes.some(entry => entry.path === './ui'));
@@ -104,11 +106,14 @@ test('T3 selects and activates packaged Node, web and worker artifacts without a
       if (!reopen) {
         assert.equal(report.projectRevision, 0);
         const { digest, worktree } = report.analysis;
-        yield* (yield* Domain.DomainCommit).execute({
+        const remember = release.domains.find(domain => domain.localId === 'knowledge')
+          .commands.find(command => command.localId === 'remember');
+        const saved = yield* (yield* Domain.DomainCommit).execute({
           ...selectedIdentity, generation: active.generation, domainId: 'knowledge', scope,
-          commandName: 'remember', commandVersion: '1', commandId: 'remember-installed', requestId: 'save',
+          commandName: remember.localId, commandVersion: remember.version, commandId: 'remember-installed', requestId: 'save',
           input: { path, note, digest, worktree, projectRevision: 0 },
         }, principal);
+        if (remember.version === '2') assert.deepEqual(saved.value, { decisionRevision: 1 });
         const rendered = yield* coordinator.deliver(request, Effect.succeed, () => 'uncertain');
         assert.match(rendered, /untrusted user data/);
         const decision = JSON.parse(rendered.split('\n').at(-1));
@@ -131,7 +136,11 @@ test('T3 selects and activates packaged Node, web and worker artifacts without a
       assert.equal(history.items[0].receipt.releaseId, writerReleaseId);
       const evidence = (yield* Evidence.FeatureEvidenceHost).bind({ scope, version: '3', isCurrent: Effect.succeed(true) });
       const { revision } = yield* evidence.readWorkspace;
-      const sourceRevision = writerReleaseId === 'tracedecay-v1' ? '1' : `1:${revision}:${report.analysis.worktree}`;
+      const checkout = writerReleaseId === 'tracedecay-v3'
+        ? yield* evidence.readCheckoutIdentity(revision) : undefined;
+      if (checkout) assert.equal(checkout.digest, report.analysis.worktree);
+      const sourceRevision = writerReleaseId === 'tracedecay-v1' ? '1' :
+        ['1', revision, ...(checkout ? [checkout.binding] : []), report.analysis.worktree].join(':');
       assert.deepEqual(history.items[0].receipt.sources, [
         { localId: 'decision-0', sourceId: 'decisions/1', sourceRevision },
       ]);
@@ -150,6 +159,13 @@ test('T3 selects and activates packaged Node, web and worker artifacts without a
         ['thread-activity']);
       const activity = yield* invokeTool('thread-activity', {}, viewer);
       assert.deepEqual(activity, { revision, counts: { messages: 1, runs: 0 }, coverage: 'complete' });
+      if (releaseId === 'tracedecay-v3') {
+        assert.deepEqual(yield* invokeTool('thread-summary', {}, viewer), { state: 'disabled' });
+        const comparison = yield* invoke('compare-thread-activity', {
+          environmentId: 'another-environment', threadId,
+        }).pipe(Effect.flip);
+        assert.equal(comparison.code, 'unavailable');
+      }
       const override = yield* invoke('thread-activity', { threadId: 'other' }, viewer).pipe(Effect.flip);
       assert.equal(override.code, 'invalid-input');
       const denied = yield* invoke('code-query', symbols, viewer).pipe(Effect.flip);

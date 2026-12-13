@@ -1,9 +1,11 @@
-import { defineFeatureOperation } from '@t3tools/plugin-api/feature';
-import { FeatureEvidencePage } from '@t3tools/plugin-api/feature-evidence';
 import type { FeatureProjectWorkerResource } from '@t3tools/plugin-api/feature-project-workers';
 import type { FeaturePluginRelease } from '@t3tools/plugin-api/feature-release';
 import { featureHostCompatibility } from '@t3tools/plugin-api/feature-sharing';
-import * as Schema from 'effect/Schema';
+import { adoptionCollection } from './adoption/store.ts';
+import {
+  hostedSummaryCollection, hostedSummaryDomain, hostedSummaryFinalization, hostedSummarySourceDefinition, readHostedSummary,
+} from './lcm/hostedDefinition.ts';
+import { comparePeerActivity, comparePeerActivityTool, readActivity, threadActivityTool } from './peerActivity.ts';
 import { readCode } from './codeQuery.ts';
 import { readDecisions } from './decisionSearch.ts';
 import { boatChecks, decisionDomain, decisions, readImpact } from './impact.ts';
@@ -19,24 +21,11 @@ export const collection = {
   localId: 'execution', schemaVersion: 1, minimumReaderVersion: 1, migrations: [],
 } as const;
 
-export const activityLimit = 100;
-const count = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: activityLimit }));
-export const readActivity = defineFeatureOperation({
-  localId: 'thread-activity', version: '1', scope: 'thread', access: 'read',
-  input: Schema.Record(Schema.String, Schema.Never),
-  output: Schema.Struct({
-    revision: FeatureEvidencePage.fields.revision,
-    counts: Schema.Struct({ messages: count, runs: count }),
-    coverage: Schema.Literals(['complete', 'partial']),
-  }),
-  error: Schema.Never,
-});
-
 declare const __TRACEDECAY_RESOURCES__: readonly FeatureProjectWorkerResource[];
 function projectWorker(resources: readonly FeatureProjectWorkerResource[]) {
   return {
     ...(resources[0] && { resources: [resources[0], ...resources.slice(1)] as const }),
-    localId: 'project', version: 9, evidence: { version: '2' },
+    localId: 'project', version: 10, evidence: { version: '2' },
     restart: { attempts: 3, delayMs: 500 },
   } as const;
 }
@@ -46,8 +35,10 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
   return {
     ...identity, ...featureHostCompatibility, format: 29,
     evidence: { version: '3', openIssues: true },
-    projectWorkers: [projectWorker(resources)], projectStorage: [collection, decisions],
-    domains: [decisionDomain], contexts: [recall],
+    projectWorkers: [projectWorker(resources)],
+    projectStorage: [collection, decisions, hostedSummaryCollection, adoptionCollection.declaration],
+    domains: [decisionDomain, hostedSummaryDomain], contexts: [recall],
+    finalizations: [hostedSummaryFinalization],
     providedServices: [
       { localId: 'summary-plan', token: summaryPlanToken },
       { localId: 'summary-read', token: summaryReadToken },
@@ -66,12 +57,13 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
       title: 'Search project decisions',
       description: 'List saved decisions for this project, optionally filtered by repository-relative path. Supply a query for ranked matches with score and decay. Ranking requires filesystem read access. Use code impact to verify citations.',
     }, {
-      localId: readActivity.localId, access: 'read', operationId: readActivity.localId, linkedEnvironments: true,
-      title: 'Count thread activity',
-      description: `Count messages and runs at one thread revision. Pass empty input. For a linked environment, specify its environmentId and threadId. Counts stop at ${activityLimit} each. Partial coverage means at least one count is a lower bound.`,
-    }],
+      localId: readHostedSummary.localId, access: 'read', operationId: readHostedSummary.localId,
+      title: 'Read thread summary',
+      description: 'Read the latest cited summary of this thread with empty input. Summaries require explicit opt-in. Check the state before using the result. This read never starts generation.',
+    }, threadActivityTool, comparePeerActivityTool],
     operations: [
-      projectSurvey, threadSurvey, openIssues, boatChecks, readSquad, readImpact, readCode, readDecisions, readActivity,
+      projectSurvey, threadSurvey, openIssues, boatChecks, readSquad, readImpact, readCode, readDecisions,
+      readActivity, comparePeerActivity, readHostedSummary, hostedSummarySourceDefinition,
     ].map(({ localId, version, scope, access }) => ({ localId, version, scope, access })),
     contributions: [
       { kind: 'workspace.panel', localId: 'agents', title: 'TraceDecay Agents', order: 30 },

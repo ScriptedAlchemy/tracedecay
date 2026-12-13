@@ -78,14 +78,20 @@ test('emitted workspace panel retries an uncertain decision with its original co
       window.opened = [];
       window.reads = [];
       window.state = 'ready';
+      window.decisionHistory = 'initial';
       await window.mount({
         commandAvailability: () => ({ available: true }),
         async command(identity, domain, command, input, options) {
           const { scope, commandId } = options;
-          window.saves.push({ domain, command: command.localId, input, scope, commandId });
-          if (window.saves.length === 1) return { ok: false, commandId, code: 'deadline', uncertain: true };
-          return { ok: true, commandId, replayed: true, revision: 1, value: {
-            ...input, revision: 6, threadId: scope.threadId, authoredAt: '2026-12-12T00:00:00Z',
+          const replayed = window.saves.some(save => save.commandId === commandId);
+          window.saves.push({ domain, command: command.localId, version: command.version, input, scope, commandId });
+          if (input.note !== 'Second decision' && !replayed)
+            return { ok: false, commandId, code: 'deadline', uncertain: true };
+          window.decisionHistory = input.note === 'Keep this public' ? 'saved' : input.note === 'Second decision' ? 'removed' : 'other-worktree';
+          window.decision = { path: input.path, digest: input.digest, worktree: input.worktree, note: input.note,
+            revision: input.projectRevision + 1, threadId: scope.threadId, authoredAt: '2026-12-12T00:00:00Z' };
+          return { ok: true, commandId, replayed, revision: window.saves.length, value: {
+            decisionRevision: window.decision.revision,
           } };
         },
         async invoke(identity, operation, input, options) {
@@ -135,9 +141,14 @@ test('emitted workspace panel retries an uncertain decision with its original co
             }],
           } };
           const entry = { path: 'src/lib.rs', name: 'caller', line: 2 };
-          return { ok: true, value: { decisions: [], more: false, projectRevision: 5, analysis: {
+          const history = window.decisionHistory;
+          const changedCheckout = history === 'other-worktree';
+          const source = changedCheckout ? 'other-worktree' : 'matching';
+          const decisions = history === 'saved' || changedCheckout ? [{ ...window.decision, source }] : [];
+          const projectRevision = history === 'initial' ? 5 : window.decision.revision + (history === 'removed' ? 1 : 0);
+          return { ok: true, value: { decisions, more: false, projectRevision, analysis: {
             state: 'ready', path: input.path, selection: 'symbol', generation: 'sample', head: null,
-            digest: 'a'.repeat(64), worktree: 'b'.repeat(64), sourceDigest: 'sanitized', reused: false,
+            digest: 'a'.repeat(64), worktree: (changedCheckout ? 'c' : 'b').repeat(64), sourceDigest: 'sanitized', reused: false,
             omitted: 0, symbols: [], callers: [entry], tests: [], coverage: {
               state: 'partial', scope: 'supplied_files', relationSemantics: 'static_candidates',
               filesListed: 1, filesIndexed: 1, filesUnsupported: 0, filesWithheld: 0, filesPartial: 0,
@@ -207,7 +218,11 @@ test('emitted workspace panel retries an uncertain decision with its original co
     assert.equal(saves[0].input.projectRevision, 5);
     assert.equal(saves[0].scope.threadId, 'thread');
     assert.equal(saves[0].command, 'remember');
-    assert.deepEqual(reads.find(read => read.operation === 'impact').scope, saves[0].scope);
+    assert.equal(saves[0].version, '2');
+    const impactReads = reads.filter(read => read.operation === 'impact');
+    assert.deepEqual(impactReads.at(-1), impactReads.at(-2));
+    assert.deepEqual(impactReads.at(-1).scope, saves[0].scope);
+    assert.equal(await page.getByRole('button', { name: 'Open cited file' }).count(), 1);
     const resources = JSON.parse(await readFile(join(remote, '../resources.json'), 'utf8'));
     if (resources.length) {
       const estate=page.locator('.td-estate');
@@ -250,6 +265,21 @@ test('emitted workspace panel retries an uncertain decision with its original co
       assert.equal(await button('Repository').count(), 0);
       assert.equal(reads.some(read => read.operation === 'checkout-map'), false);
     }
+    await page.getByLabel('Repository path').fill('src/lib.rs');
+    await button('Inspect').click();
+    const decision = page.getByLabel('Decision for this file');
+    await decision.fill('Second decision');
+    await button('Save decision').click();
+    await page.getByText(/This decision is unavailable in the current history/).waitFor();
+    assert.equal(await page.getByText('Keep this public', { exact: true }).count(), 0);
+    assert.equal(await page.getByText('Second decision', { exact: true }).count(), 0);
+    await decision.fill('Decision from prior checkout');
+    await button('Save decision').click();
+    await page.getByText(/Save status unknown/).waitFor();
+    await button('Retry same save').click();
+    await page.getByText(/Inspect again to check the current history/).waitFor();
+    assert.equal(await page.getByText('Decision from prior checkout', { exact: true }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: 'Open cited file' }).count(), 0);
     const openRequest = page.getByRole('button', { name: 'Open request' });
     const change = state => page.evaluate(state => { window.state = state; window.refresh(); }, state);
     for (const state of ['retrying', 'offline']) {
@@ -434,4 +464,82 @@ test('Bramblewick replays recorded work from canonical T3 storage',
       assert.equal(await playback.getByRole('slider').count(), 0);
       assert.deepEqual(errors, []);
     });
+  });
+
+test('the emitted summary panel requests consent, retries one change and hides withdrawn evidence',
+  { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
+    const { page, errors } = await openPanel(t);
+    await page.evaluate(async () => {
+      const scope = { environmentId: 'env', projectId: 'project', threadId: 'conversation' };
+      const listeners = new Set();
+      window.saves = [];
+      window.sources = [];
+      window.invalidate = () => listeners.forEach(fn => fn());
+      window.summary = { state: 'disabled' };
+      await window.mount({
+        commandAvailability: () => ({ available: true }),
+        async command(identity, domain, command, input, { commandId, scope }) {
+          window.saves.push({ domain, command: command.localId, commandId, input, scope });
+          if (window.saves.length === 1) return { ok: false, uncertain: true, code: 'deadline', commandId };
+          window.summary = input.enabled ? { state: 'empty', modelSelection: input.modelSelection } : { state: 'disabled' };
+          return { ok: true, commandId, value: input };
+        },
+        async invoke(identity, operation, input, options) {
+          switch (operation.localId) {
+            case 'squad': return { ok: true, value: { revision: 1, state: 'ready', threads: [], next: null } };
+            case 'thread-summary': return { ok: true, value: window.summary };
+            case 'thread-summary-source':
+              window.sources.push({ scope: options.scope, input });
+              return { ok: true, value: window.withdrawn ? { state: 'stale' } : { state: 'ready', text: 'Original message' } };
+            default: return { ok: false, code: 'unavailable' };
+          }
+        },
+      }, { scope, actions: {}, activity: { subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); } } });
+    });
+    const button = name => page.getByRole('button', { name, exact: true });
+    const toggle = page.getByText('Thread summary', { exact: true });
+    await toggle.click();
+    await page.getByText(/provider may charge/).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.saves), []);
+    await page.getByLabel('Generator instance ID').fill('fixture');
+    await page.getByLabel('Model name').fill('simulated');
+    await button('Enable summaries').click();
+    await button('Retry the same change').click();
+    await page.getByText(/No summary yet/).waitFor();
+    const saves = await page.evaluate(() => window.saves);
+    assert.equal(saves.length, 2);
+    assert.deepEqual(saves[0], saves[1]);
+    assert.equal(saves[0].domain, 'summary');
+    assert.equal(saves[0].command, 'configure');
+    assert.ok(saves[0].commandId);
+    assert.deepEqual(saves[0].input, { enabled: true, modelSelection: { instanceId: 'fixture', model: 'simulated' } });
+    await page.evaluate(() => {
+      window.summary = { state: 'ready', summary: {
+        revision: 'a'.repeat(64), modelSelection: window.saves[0].input.modelSelection,
+        statements: [{ text: 'Persist the decision.', sourceKeys: ['b'.repeat(64)] }],
+        sources: [{ key: 'b'.repeat(64), role: 'user', ordinal: 2 }],
+      } };
+    });
+    await button('Refresh summary').click();
+    const citation = button('User message · item 2');
+    await citation.click();
+    await page.getByText('Original message').waitFor();
+    assert.deepEqual(await page.evaluate(() => window.sources), [{
+      scope: { environmentId: 'env', projectId: 'project', threadId: 'conversation' },
+      input: { key: 'b'.repeat(64), revision: 'a'.repeat(64) },
+    }]);
+    await page.evaluate(() => window.invalidate());
+    await page.getByText('Original message').waitFor({ state: 'detached' });
+    await citation.waitFor({ state: 'detached' });
+    await page.evaluate(() => { window.withdrawn = true; });
+    await button('Refresh summary').click();
+    await citation.click();
+    await page.getByText(/Summary unavailable/).waitFor();
+    assert.equal(await page.getByText('Persist the decision.').count(), 0);
+    await button('Disable summaries').click();
+    await button('Enable summaries').waitFor();
+    assert.deepEqual(await page.evaluate(() => window.saves.at(-1).input), { enabled: false });
+    await toggle.click();
+    await button('Enable summaries').waitFor({ state: 'detached' });
+    assert.deepEqual(errors, []);
   });

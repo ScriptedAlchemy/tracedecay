@@ -4,9 +4,11 @@ import { copyFile, mkdir, mkdtemp, readdir, realpath, rename, rm, symlink, write
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { after, before, test } from 'node:test';
+import { featureResourceDirectory } from '@t3tools/plugin-api/feature-resources';
+import { identity } from '../src/schema.ts';
 
 const here = import.meta.dirname;
-const staged = resolve(here, '../dist/resources');
+const staged = resolve(here, '../dist/resources', featureResourceDirectory(identity.pluginId, identity.releaseId));
 const timeoutMs = 20_000;
 const unavailable = { state: 'unavailable' };
 const symbols = { projectCode: { operation: 'symbols', filePath: 'src/a.ts' } };
@@ -18,14 +20,13 @@ let helper;
 let scratchRoot;
 
 before(async () => {
-  const entry = (await readdir(staged, { recursive: true })).find(name => name.endsWith('engine.node.gz'));
-  assert.ok(entry, 'The emitted engine addon is missing under dist/resources.');
+  const entry = await realpath(join(staged, 'engine.node.gz'));
   scratchRoot = await realpath(await mkdtemp('/tmp/td-reader-identity-'));
   // The worker loads the emitted addon from beside its entry point.
   helper = join(scratchRoot, 'helper');
   await mkdir(helper);
   await copyFile(resolve(here, '../engine.mjs'), join(helper, 'engine.mjs'));
-  await symlink(join(staged, entry), join(helper, 'engine.node.gz'));
+  await symlink(entry, join(helper, 'engine.node.gz'));
 });
 after(() => rm(scratchRoot, { recursive: true, force: true }));
 

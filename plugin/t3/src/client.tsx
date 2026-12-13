@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RequestOwner, Squad, MapQuery } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { SquadView } from '../../../dashboard/src/workspaces/agents/squad/SquadView.tsx';
 import { ImpactPanel } from './ImpactPanel.tsx';
+import { SummaryPanel } from './SummaryPanel.tsx';
 import { squadForProject, threadKey } from './projection.ts';
 import { readPages } from './readPages.ts';
 import { boatChecks } from './impact.ts';
@@ -147,6 +148,7 @@ function ProjectPanel({ environmentId, projectId, workspace }: {
 
   return <div style={{ minHeight: 0, minWidth: 0, height: '100%', overflow: 'auto', flex: 1 }}>
     {workspace && canInspect && <ImpactPanel scope={workspace.scope} actions={workspace.actions} inspectFile={inspect} work={current?.work ?? []} />}
+    {workspace && canInspect && <SummaryPanel scope={workspace.scope} activity={workspace.activity} />}
     {notice && <p role="status">{notice}</p>}
     {model && <SquadView
       model={notice ? { ...model, coverage: { ...model.coverage, stale: true } } : model}

@@ -112,11 +112,11 @@ the companion.
 the canonical descriptor for the build's resources, before installation fills in the
 artifact entries. `package.mjs` recomputes that descriptor from `src/` and refuses to
 package when the two differ or the file is missing. A bundle that implements worker
-version 8 can therefore never ship under a version 9 descriptor. Rebuild and package
+version 9 can therefore never ship under a version 10 descriptor. Rebuild and package
 from the same sources.
 
-The paired release is `tracedecay-v2`. It keeps the plugin ID
-`tracedecay/workspace` used by `tracedecay-v1`. Before shipping a different
+The paired release is `tracedecay-v3`. It keeps the plugin ID
+`tracedecay/workspace` used by `tracedecay-v2`. Before shipping a different
 build, set a new `identity.releaseId` in `src/schema.ts` and rebuild every
 target under that ID. The native resource directory also derives from the
 release ID. Keep each published release and its pin immutable.
@@ -135,3 +135,21 @@ public files, and restart with the same T3 profile. The profile owns project
 data and delivery receipts. T3 refuses access to a project collection if the
 selected release falls below the collection's persisted reader compatibility
 floor.
+
+### Test an upgrade with the previous package
+
+After building the new native release, run the following command from the
+TraceDecay root. Choose the previous single-target distribution for the same
+platform and a stock T3 host that supports both releases.
+
+```sh
+T3_ROOT=/path/to/t3code TD_PREVIOUS_DISTRIBUTION=/path/to/previous-release \
+  node --test plugin/t3/test/package.test.mjs
+```
+
+The test refuses a reused release ID. It starts three processes with a shared
+temporary profile. The previous release saves a cited decision and delivers it
+once. After a file edit, both the candidate and the previous release must
+identify the changed citation, preserve the original receipt and refuse a
+second delivery. This checks plugin compatibility on one host schema. Moving
+from the fork database requires a separate [adoption check](ADOPTION.md).

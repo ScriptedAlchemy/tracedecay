@@ -2,7 +2,7 @@ import { summaryReader } from './summaryRead.ts';
 import { memoryPlanner } from './memoryPlan.ts';
 import { summaryPlanner } from './summaryPlan.ts';
 import type { ThreadId } from '@t3tools/contracts';
-import { FeatureEvidence, FeatureEvidenceError, FeatureProjectEvidence } from '@t3tools/plugin-api/feature-evidence';
+import { FeatureEvidenceError, FeatureProjectEvidence } from '@t3tools/plugin-api/feature-evidence';
 import {
   FeatureProjectStorage, FeatureProjectStorageWriter, FeatureProjectStorageError, FeatureProjectStorageRecord,
   type FeatureProjectStorageCommit,
@@ -27,7 +27,10 @@ import { Decision, decisions } from './impact.ts';
 import { issueWork } from './threadWork.ts';
 import { impact, inspectBoat, knowledge } from './impactHost.ts';
 import { fileOrder, toolOrder } from './projection.ts';
-import { activityLimit, collection, readActivity, worker } from './release.ts';
+import { collection, worker } from './release.ts';
+import { adoptionCollection } from './adoption/store.ts';
+import { hostedSummary, hostedSummaryReader, hostedSummarySource, hostedSummaryStorage } from './lcm/hosted.ts';
+import { peerActivity, threadActivity } from './peerActivity.ts';
 import { Checkpoint, ThreadSummary, identity, openIssues, readSquad, projectSurvey, threadSurvey, Survey } from './schema.ts';
 
 const PREFIX = 'thread/';
@@ -345,30 +348,16 @@ const checkoutMap = implementFeatureOperation(threadSurvey, Effect.fn('TraceDeca
     .pipe(Effect.flatMap(decodeSurvey), Effect.mapError(unavailableMap));
 }));
 
-const threadActivity = implementFeatureOperation(readActivity, Effect.fn('TraceDecay.threadActivity')(function* () {
-  const evidence = yield* FeatureEvidence;
-  const workspace = yield* evidence.readWorkspace;
-  if (workspace.threadArchived || workspace.threadDeleted || workspace.projectArchived || workspace.projectDeleted)
-    return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
-  const { revision } = workspace;
-  const messages = yield* evidence.query({ kind: 'message', revision, limit: activityLimit });
-  const runs = yield* evidence.query({ kind: 'run', revision, limit: activityLimit });
-  return {
-    revision,
-    counts: { messages: messages.items.length, runs: runs.items.length },
-    coverage: messages.completeness === 'more' || runs.completeness === 'more' ? 'partial' : 'complete',
-  } as const;
-}));
-
 export const featurePlugin = {
   ...identity, target: 'node',
   providedServices: [summaryPlanner, summaryReader, memoryPlanner],
-  domains: [knowledge], contexts: [decisionContext],
+  domains: [knowledge, hostedSummary], contexts: [decisionContext],
   projectStorage: [
     { declaration: collection, schema: Schema.Union([Checkpoint, ThreadSummary]), migrations: [] },
     { declaration: decisions, schema: Decision, migrations: [] },
+    hostedSummaryStorage, adoptionCollection,
   ],
   projectWorkers: [{ declaration: worker, run: synchronize }],
   activate: Effect.succeed([read, impact, orchard, inspectBoat, projectMap, checkoutMap,
-    codeQuery, decisionSearch, threadActivity]),
+    codeQuery, decisionSearch, threadActivity, peerActivity, hostedSummaryReader, hostedSummarySource]),
 } satisfies ServerFeaturePlugin;

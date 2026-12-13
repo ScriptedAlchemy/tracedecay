@@ -13,6 +13,7 @@ export interface SummaryPlanInput {
   readonly maxBytes: number;
   readonly maxSources: number;
   readonly fanIn: number;
+  readonly closed?: boolean;
 }
 
 export interface SummaryPlanLeaf {
@@ -63,7 +64,7 @@ export function planTextSummaries(input: TextSummaryPlanInput): SummaryPlan | un
 
 // The hosted planner receives redacted source sizes. Use the LCM byte bound when
 // exact tokenizer input is unavailable. Keep small open tails for the next pass.
-export function planSummaries({ ranges, rootDepths, maxBytes, maxSources, fanIn }: SummaryPlanInput): SummaryPlan | undefined {
+export function planSummaries({ ranges, rootDepths, maxBytes, maxSources, fanIn, closed = false }: SummaryPlanInput): SummaryPlan | undefined {
   const leaves: SummaryPlanLeaf[] = [];
   let start = 0;
   while (start < ranges.length) {
@@ -84,7 +85,7 @@ export function planSummaries({ ranges, rootDepths, maxBytes, maxSources, fanIn 
       if (range.endsReply) lastReply = end;
     }
     if (end === start) return undefined;
-    if (end === ranges.length && !fragment && end - start < 8) break;
+    if (end === ranges.length && !closed && !fragment && end - start < 8) break;
     // Complete an exchange before splitting a long backlog. A source divided
     // into fragments still needs a leaf for its final, possibly short, suffix.
     if (end < ranges.length && !ranges[end]!.covered && lastReply > start + 1) end = lastReply;

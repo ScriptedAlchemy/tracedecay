@@ -820,7 +820,7 @@ test('a changed worker cache refreshes version 8 summaries with recorded message
   assert.deepEqual(rebuilt.deliveries, [
     { messageId: 'mcp-receipt', senderThreadId: 'reviewer', recipientThreadId: 'lead', at: timestamp },
   ]);
-  assert.equal(store.records.get('checkpoint').cache, 'workspace-9');
+  assert.equal(store.records.get('checkpoint').cache, `workspace-${worker.version}`);
 });
 
 test('a thread change replaces saved work and checkout metadata', async () => {
