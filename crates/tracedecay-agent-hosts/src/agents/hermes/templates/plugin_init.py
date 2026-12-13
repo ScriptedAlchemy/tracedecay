@@ -92,6 +92,7 @@ FACT_STORE_EXACT_ROUTES = {
 
 MEMORY_TOOL_MAP = {
     "fact_store": {"resolve_action": True},
+    "fact_store_schema": {"local_schema_lookup": True},
     "fact_feedback": {"tracedecay_name": "tracedecay_fact_feedback"},
     "memory_status": {"tracedecay_name": "tracedecay_memory_status"},
 }
@@ -109,17 +110,23 @@ LCM_NATIVE_SCHEMAS = [
         "name": "lcm_grep",
         "description": (
             "Search the plugin-local LCM database for past conversation content. "
-            "Default scope is the active session and returns raw messages and summary nodes."
+            "Searches the active session’s raw messages by default. Set "
+            "include_summaries to also return summary nodes. Results are ranked by relevance."
         ),
         "parameters": {
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "Search query."},
-                "limit": {"type": "integer", "description": "Max results to return.", "default": 10},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Max results to return.", "default": 10},
+                "include_summaries": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Include matching summaries with the raw messages.",
+                },
                 "sort": {
                     "type": "string",
-                    "enum": ["recency", "relevance", "hybrid"],
-                    "description": "How to order matches.",
+                    "enum": ["relevance"],
+                    "description": "How to order matches. Only relevance ranking is supported.",
                     "default": "relevance",
                 },
                 "session_scope": {
@@ -136,11 +143,11 @@ LCM_NATIVE_SCHEMAS = [
                     "description": "Optional raw-message role filter.",
                 },
                 "time_from": {
-                    "anyOf": [{"type": "number"}, {"type": "string"}],
+                    "anyOf": [{"type": "integer", "minimum": 0}, {"type": "string"}],
                     "description": "Optional inclusive minimum raw-message timestamp. Accepts Unix seconds, RFC3339, YYYY-MM-DD, or relative time like 'last hour'.",
                 },
                 "time_to": {
-                    "anyOf": [{"type": "number"}, {"type": "string"}],
+                    "anyOf": [{"type": "integer", "minimum": 0}, {"type": "string"}],
                     "description": "Optional inclusive maximum raw-message timestamp. Accepts Unix seconds, RFC3339, YYYY-MM-DD, or relative time like 'last hour'.",
                 },
             },
@@ -154,7 +161,7 @@ LCM_NATIVE_SCHEMAS = [
             "type": "object",
             "properties": {
                 "session_id": {"type": "string", "description": "Explicit LCM session id to load."},
-                "limit": {"type": "integer", "description": "Maximum raw messages to return.", "default": 100},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Maximum raw messages to return.", "default": 100},
                 "max_content_chars": {
                     "type": "integer",
                     "description": "Maximum content characters to include per message.",
@@ -170,11 +177,11 @@ LCM_NATIVE_SCHEMAS = [
                     "description": "Optional role filter.",
                 },
                 "time_from": {
-                    "type": "number",
+                    "type": "integer", "minimum": 0,
                     "description": "Optional inclusive minimum message timestamp.",
                 },
                 "time_to": {
-                    "type": "number",
+                    "type": "integer", "minimum": 0,
                     "description": "Optional inclusive maximum message timestamp.",
                 },
             },
@@ -758,25 +765,68 @@ def _memory_schema(tracedecay_name: str, hermes_name: str):
     }
 
 
+def _fact_store_action_schema(action: str) -> dict:
+    """One action's exact flat schema, with its own `$defs`."""
+    tool = TOOL_SCHEMAS_BY_NAME[FACT_STORE_EXACT_ROUTES[action]]
+    schema = copy.deepcopy(tool["parameters"])
+    schema["properties"]["action"] = {"type": "string", "const": action}
+    schema["required"] = ["action", *schema.get("required", ())]
+    schema["description"] = tool.get("description", "")
+    return schema
+
+
+def _fact_store_schema_lookup_schema():
+    """Lookup tool for clients that drop `oneOf` branches; None when the
+    catalog advertises no fact-store action."""
+    if not FACT_STORE_EXACT_ROUTES:
+        return None
+    return {
+        "name": "fact_store_schema",
+        "description": (
+            "Show the required and optional arguments for one fact_store action. Runs locally."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": sorted(FACT_STORE_EXACT_ROUTES)},
+            },
+            "required": ["action"],
+            "additionalProperties": False,
+        },
+    }
+
+
+def _fact_store_schema_lookup(args: dict) -> str:
+    action = args.get("action")
+    if set(args) != {"action"} or not isinstance(action, str) or action not in FACT_STORE_EXACT_ROUTES:
+        return tools.error_payload(
+            "fact_store_schema requires exactly one advertised action: "
+            + ", ".join(sorted(FACT_STORE_EXACT_ROUTES))
+        )
+    return json.dumps({
+        "action": action,
+        "tool": FACT_STORE_EXACT_ROUTES[action],
+        "parameters": _fact_store_action_schema(action),
+    })
+
+
 def _collapsed_fact_store_schema() -> dict:
     """Hermes-facing fact_store(action=...) built from the exact-route catalog."""
     definitions = {}
     branches = []
-    for action, name in sorted(FACT_STORE_EXACT_ROUTES.items()):
-        tool = TOOL_SCHEMAS_BY_NAME[name]
-        branch = copy.deepcopy(tool["parameters"])
+    for action in sorted(FACT_STORE_EXACT_ROUTES):
+        branch = _fact_store_action_schema(action)
         for key, definition in branch.pop("$defs", {}).items():
             if definitions.setdefault(key, definition) != definition:
                 raise ValueError(f"conflicting fact_store schema definition: {key}")
-        branch["properties"]["action"] = {"type": "string", "const": action}
-        branch["required"] = ["action", *branch.get("required", ())]
-        branch["description"] = tool.get("description", "")
         branches.append(branch)
     return {
         "name": "fact_store",
         "description": (
             "Holographic memory fact store. Set action and pass that operation's "
-            "arguments in the same object. Curation requires a project."
+            "arguments in the same object. Curation requires a project. A client "
+            "that cannot read the per-action branches below gets one action's "
+            "exact schema from fact_store_schema(action=...)."
         ),
         "parameters": {
             "type": "object",
@@ -1048,11 +1098,20 @@ def _project_selector_path(selector):
     return selector.get("path") or selector.get("project_path")
 
 
-def _direct_project_root(candidate, explicit, hermes_home):
+def _direct_project_root(candidate, explicit, hermes_home, *, require_registered=False):
     route_state, resolved = _project_scope_resolution(candidate, hermes_home)
-    if route_state == "unregistered" and explicit:
+    if route_state == "unregistered" and explicit and not require_registered:
         return _code_project_root(explicit=explicit, hermes_home=hermes_home)
     return resolved if route_state == "registered" else None
+
+
+def _project_only_memory_tool(name):
+    """Memory tools with no user-scope fallback act only on a registered project."""
+    return "memory_scope" not in TOOL_SCHEMAS_BY_NAME[name]["parameters"]["properties"]
+
+
+def _effect_args_for_resolved_root(tool_args):
+    return {key: value for key, value in tool_args.items() if key != "project_selector"}
 
 
 def _call_memory_tool(name, args, resolve_project, hermes_home, *, preference_default=False):
@@ -1095,10 +1154,10 @@ def _call_memory_tool(name, args, resolve_project, hermes_home, *, preference_de
     project_root = resolve_project(selected_root)
     if selected_root:
         # Keep effects on the active project. Reads can select another registered store.
-        if name not in READ_ONLY_TOOL_NAMES and (
-            not project_root or os.path.realpath(project_root) != os.path.realpath(selected_root)
-        ):
-            return tools.error_payload(f"{name}: a mutating selector requires the active project")
+        if name not in READ_ONLY_TOOL_NAMES:
+            if not project_root or os.path.realpath(project_root) != os.path.realpath(selected_root):
+                return tools.error_payload(f"{name}: a mutating selector requires the active project")
+            tool_args = _effect_args_for_resolved_root(tool_args)
         project_root = project_root or selected_root
     if not project_root and (scope == "project" or not has_memory_scope):
         return tools.error_payload(f"{name} requires a registered project")
@@ -1125,7 +1184,10 @@ def _make_project_safe_handler(name, handler, hermes_home):
                     return selected_root
                 explicit = kwargs.get("project_root")
                 candidate = explicit or kwargs.get("cwd") or _runtime_working_directory()
-                return _direct_project_root(candidate, explicit, hermes_home)
+                return _direct_project_root(
+                    candidate, explicit, hermes_home,
+                    require_registered=_project_only_memory_tool(name),
+                )
 
             return _call_memory_tool(name, tool_args, resolve_project, hermes_home)
         return memory_handler
@@ -1624,18 +1686,32 @@ def _tokens_from_native_max(max_tokens):
     except Exception:
         return None
 
+
 def _native_expand_target(args: dict):
     provided = [key for key in ("node_id", "store_id", "externalized_ref") if args.get(key) is not None]
-    if len(provided) > 1:
+    if len(provided) != 1:
         return None, "lcm_expand expects exactly one of node_id, store_id, or externalized_ref"
-    if not provided:
-        return None, None
     key = provided[0]
     if key == "node_id":
         return {"kind": "summary_node", "node_id": str(args[key])}, None
     if key == "store_id":
-        return {"kind": "raw_message", "store_id": args[key]}, None
+        store_id = args[key]
+        if isinstance(store_id, bool) or not isinstance(store_id, int) or store_id < 0:
+            return None, "lcm_expand store_id must be a non-negative integer"
+        return {"kind": "raw_message", "store_id": store_id}, None
     return {"kind": "external_payload", "payload_ref": args[key]}, None
+
+def _validate_native_grep(args: dict):
+    query = args.get("query")
+    if not isinstance(query, str) or not query.strip():
+        return "lcm_grep query must be a non-empty string"
+    if args.get("session_scope", "current") not in ("current", "all", "session"):
+        return "lcm_grep session_scope must be one of current, all, session"
+    if args.get("sort", "relevance") != "relevance":
+        return "lcm_grep supports only relevance ranking"
+    if not isinstance(args.get("include_summaries", False), bool):
+        return "lcm_grep include_summaries must be a boolean"
+    return None
 
 def _native_describe_target(args: dict):
     provided = [key for key in ("node_id", "externalized_ref") if args.get(key) is not None]
@@ -1650,7 +1726,23 @@ def _native_describe_target(args: dict):
 
 def _translate_lcm_args(native_name: str, args: dict) -> dict:
     translated = dict(args or {})
+    if native_name in ("lcm_grep", "lcm_load_session"):
+        if "limit" in translated and (type(translated["limit"]) is not int or not 1 <= translated["limit"] <= 100):
+            return {"error": f"{native_name} limit must be an integer from 1 to 100"}
+        for key, dest in (("time_from", "start_time"), ("time_to", "end_time")):
+            if key not in translated:
+                continue
+            value = translated.pop(key)
+            if isinstance(value, float) and value.is_integer() and 0 <= value < 2**53:
+                value = int(value)
+            if not (type(value) is int and value >= 0):
+                if native_name != "lcm_grep" or not isinstance(value, str) or not value.strip():
+                    return {"error": f"Invalid {key} for {native_name}"}
+            translated[dest] = value
     if native_name == "lcm_grep":
+        error = _validate_native_grep(translated)
+        if error is not None:
+            return {"error": error}
         if "session_scope" in translated:
             translated["scope"] = translated.pop("session_scope")
         else:
@@ -1658,10 +1750,6 @@ def _translate_lcm_args(native_name: str, args: dict) -> dict:
         translated.setdefault("sort", "relevance")
         translated.setdefault("include_summaries", False)
         translated.setdefault("temporal_mode", {"kind": "current"})
-        if "time_from" in translated:
-            translated["start_time"] = translated.pop("time_from")
-        if "time_to" in translated:
-            translated["end_time"] = translated.pop("time_to")
         return translated
     if native_name == "lcm_load_session":
         translated.setdefault("limit", 100)
@@ -1669,10 +1757,6 @@ def _translate_lcm_args(native_name: str, args: dict) -> dict:
         translated.setdefault("temporal_mode", {"kind": "forensic"})
         if "max_content_chars" in translated:
             translated["content_limit"] = translated.pop("max_content_chars")
-        if "time_from" in translated:
-            translated["start_time"] = translated.pop("time_from")
-        if "time_to" in translated:
-            translated["end_time"] = translated.pop("time_to")
         return translated
     if native_name == "lcm_describe":
         if "target" not in translated:
@@ -1684,12 +1768,19 @@ def _translate_lcm_args(native_name: str, args: dict) -> dict:
         translated.pop("externalized_ref", None)
         return translated
     if native_name == "lcm_expand":
-        if "target" not in translated:
+        if "target" in translated:
+            if any(key in translated for key in ("node_id", "store_id", "externalized_ref")):
+                return {"error": "lcm_expand expects only one target"}
+            schema = TOOL_SCHEMAS_BY_NAME["tracedecay_lcm_expand"]["parameters"]
+            try:
+                _validate_memory_input(translated["target"], schema["properties"]["target"], schema, "target")
+            except ValueError as exc:
+                return {"error": f"lcm_expand {exc}"}
+        else:
             target, error = _native_expand_target(translated)
             if error is not None:
                 return {"error": error}
-            if target is not None:
-                translated["target"] = target
+            translated["target"] = target
         for public_key in ("node_id", "store_id", "externalized_ref"):
             translated.pop(public_key, None)
         translated.pop("source_offset", None)
@@ -1718,10 +1809,12 @@ def _handle_lcm_tool_call(name, arguments=None, config=None, **kwargs) -> str:
         tool_args.setdefault("session_id", kwargs["session_id"])
     if (
         native_name == "lcm_grep"
-        and tool_args.get("scope") == "current"
+        and tool_args.get("scope") in ("current", "session")
         and not tool_args.get("session_id")
     ):
-        return tools.error_payload("lcm_grep current scope requires a Hermes session_id")
+        return tools.error_payload(
+            f"lcm_grep {tool_args['scope']} scope requires a Hermes session_id"
+        )
     project_root = kwargs.get("project_root")
     tool_args = _lcm_store_args(tool_args, project_root)
     if tracedecay_name == "tracedecay_lcm_expand_query":
@@ -2094,12 +2187,21 @@ class TracedecayMemoryProvider(MemoryProvider):
         except Exception as exc:
             logger.warning("tracedecay memory provider save_config failed: %s", exc)
 
+    def _active_project_root(self, tracedecay_name):
+        root = self.project_root and _code_project_root(
+            explicit=self.project_root, hermes_home=self.hermes_home
+        )
+        if root and _project_only_memory_tool(tracedecay_name):
+            return _resolved_project_scope(root, self.hermes_home)
+        return root
+
     def get_tool_schemas(self):
         # A required canonical tool this catalog does not advertise is left
         # out (reported by register()) rather than described by a stand-in.
         described = (
             _memory_schema("tracedecay_fact_feedback", "fact_feedback"),
             _memory_schema("tracedecay_memory_status", "memory_status"),
+            _fact_store_schema_lookup_schema(),
         )
         return [_collapsed_fact_store_schema(), *(s for s in described if s is not None)]
 
@@ -2113,6 +2215,8 @@ class TracedecayMemoryProvider(MemoryProvider):
         if not isinstance(tool_args, dict):
             return tools.error_payload(f"{tool_name} arguments must be an object")
         tool_args = dict(tool_args)
+        if mapping.get("local_schema_lookup"):
+            return _fact_store_schema_lookup(tool_args)
         action = None
         if mapping.get("resolve_action"):
             action = tool_args.pop("action", None)
@@ -2128,9 +2232,7 @@ class TracedecayMemoryProvider(MemoryProvider):
         return _call_memory_tool(
             tracedecay_name,
             tool_args,
-            lambda _selected_root: self.project_root and _code_project_root(
-                explicit=self.project_root, hermes_home=self.hermes_home
-            ),
+            lambda _selected_root: self._active_project_root(tracedecay_name),
             self.hermes_home,
             preference_default=action in ("add", "update") and tool_args.get("category") == "user_pref",
         )

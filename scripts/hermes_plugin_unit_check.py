@@ -590,7 +590,7 @@ def _check_canonical_metadata(plugin, plugin_dir: Path, ctx):
     try:
         assert plugin._memory_schema("tracedecay_fact_feedback", "fact_feedback") is None
         names = [schema["name"] for schema in ctx.provider.get_tool_schemas()]
-        assert names == ["fact_store", "memory_status"], names
+        assert names == ["fact_store", "memory_status", "fact_store_schema"], names
         refused = ctx.provider.handle_tool_call("fact_feedback", {"fact_id": 1})
         assert "does not advertise" in refused, refused
     finally:
@@ -754,11 +754,24 @@ def _check_fact_store(plugin, ctx, host_home: Path, runtime_project: Path):
         assert_call(invoke_provider({"action": "search", **selected}), "search", expected, str(runtime_project))
         assert_call(invoke_direct("search", selected, cwd=str(host_home)), "search", expected, str(other_project))
         selected_effect = {"content": "fixture", "project_selector": {"project_id": active_id}}
+        before = len(preflights)
         assert_call(invoke_provider({"action": "add", **selected_effect}), "add", {
-            **selected_effect, "memory_scope": "project",
+            "content": "fixture", "memory_scope": "project",
         }, str(runtime_project))
+        assert preflights[before:] == [active_id], preflights[before:]
+        before = len(preflights)
         refuse(invoke_provider, {"action": "add", "content": "fixture", "project_selector": {"project_id": selected_id}})
         refuse(invoke_direct, "add", selected_effect, cwd=str(runtime_project))
+        assert preflights[before:] == [selected_id], preflights[before:]
+
+        unregistered = runtime_project.with_name("unregistered-project")
+        unregistered.mkdir()
+        provider.project_root = str(unregistered)
+        refuse(invoke_provider, {"action": "curate"})
+        refuse(invoke_direct, "curate", {}, project_root=str(unregistered), cwd=str(host_home))
+        provider.project_root = str(runtime_project)
+        assert_call(invoke_direct("curate", {}, project_root=str(runtime_project), cwd=str(host_home)),
+                    "curate", {}, str(runtime_project))
 
         provider.project_root = None
         assert_call(provider.handle_tool_call({"function": {"name": "fact_store", "arguments": json.dumps({
@@ -771,6 +784,94 @@ def _check_fact_store(plugin, ctx, host_home: Path, runtime_project: Path):
         refuse(invoke_provider, {"action": "list", "memory_scope": "project"}, cwd=str(runtime_project))
         refuse(invoke_direct, "list", {"memory_scope": "project"}, cwd=str(host_home))
     ok("all fact actions preserve their exact schema and invocation in both registration modes")
+
+
+def _check_fact_store_schema_lookup(plugin, ctx, host_home: Path, runtime_project: Path):
+    """A client that keeps only root-level properties still reaches exact schemas."""
+    provider = ctx.provider
+    schemas = {s["name"]: s for s in provider.get_tool_schemas()}
+    assert list(schemas) == ["fact_store", "fact_feedback", "memory_status", "fact_store_schema"], list(schemas)
+    lookup = schemas["fact_store_schema"]["parameters"]
+    actions = sorted(plugin.FACT_STORE_EXACT_ROUTES)
+    assert lookup["required"] == ["action"] and lookup["additionalProperties"] is False, lookup
+    assert lookup["properties"] == {"action": {"type": "string", "enum": actions}}, lookup
+    assert "fact_store_schema" in schemas["fact_store"]["description"]
+    assert "fact_store_schema" not in ctx.tools, "the lookup belongs to the active provider only"
+
+    inactive = StubCtx()
+    inactive.config = {"memory": {"provider": "honcho"}}
+    plugin.register(inactive)
+    assert "fact_store_schema" not in inactive.tools, "inactive mode already lists exact per-action tools"
+
+    spawned = []
+
+    def forbidden(argv, **_kwargs):
+        spawned.append(argv)
+        raise AssertionError(argv)
+
+    with patch.object(plugin.tools.subprocess, "run", forbidden):
+        for action in actions:
+            exact = plugin.TOOL_SCHEMAS_BY_NAME[f"tracedecay_fact_store_{action}"]["parameters"]
+            result = json.loads(provider.handle_tool_call("fact_store_schema", {"action": action}))
+            assert result["action"] == action and result["tool"] == f"tracedecay_fact_store_{action}", result
+            schema = result["parameters"]
+            assert schema["properties"]["action"] == {"type": "string", "const": action}, schema
+            assert {k: v for k, v in schema["properties"].items() if k != "action"} == exact["properties"]
+            assert schema["required"] == ["action", *exact.get("required", ())], schema
+            assert schema["additionalProperties"] is False
+            assert schema.get("$defs", {}) == exact.get("$defs", {}), action
+            for reference in _local_references(schema):
+                assert reference.removeprefix("#/$defs/") in schema["$defs"], (action, reference)
+        for bad in ({}, {"action": "unknown"}, {"action": ["search"]}, {"action": "search", "extra": 1},
+                    {"action": "tracedecay_fact_store_search"}):
+            assert json.loads(provider.handle_tool_call("fact_store_schema", bad)).get("error"), bad
+    assert spawned == []
+
+    routes = dict(plugin.FACT_STORE_EXACT_ROUTES)
+    removed = plugin.FACT_STORE_EXACT_ROUTES.pop("probe")
+    try:
+        names = {s["name"]: s for s in provider.get_tool_schemas()}
+        assert "probe" not in names["fact_store_schema"]["parameters"]["properties"]["action"]["enum"]
+        assert json.loads(provider.handle_tool_call("fact_store_schema", {"action": "probe"})).get("error")
+        plugin.FACT_STORE_EXACT_ROUTES.clear()
+        assert "fact_store_schema" not in [s["name"] for s in provider.get_tool_schemas()]
+    finally:
+        plugin.FACT_STORE_EXACT_ROUTES.clear()
+        plugin.FACT_STORE_EXACT_ROUTES.update(routes)
+    assert removed == "tracedecay_fact_store_probe"
+
+    root_view = schemas["fact_store"]["parameters"]["properties"]
+    assert set(root_view) == {"action"}, root_view
+    dispatched = []
+
+    def capture(argv, **_kwargs):
+        dispatched.append((argv[argv.index("--json") - 1], json.loads(argv[argv.index("--args") + 1])))
+        return ToolResult()
+
+    provider.project_root = str(runtime_project)
+    with patch.object(plugin.tools.subprocess, "run", capture):
+        assert json.loads(provider.handle_tool_call("fact_store", {"action": "search"})).get("error")
+        assert dispatched == []
+        looked_up = json.loads(provider.handle_tool_call("fact_store_schema", {"action": "search"}))
+        needed = [f for f in looked_up["parameters"]["required"] if f != "action"]
+        assert needed == ["query"], looked_up
+        call = {"action": "search", "query": "orchard"}
+        assert json.loads(provider.handle_tool_call("fact_store", call)) == {}
+    assert dispatched == [("tracedecay_fact_store_search", {
+        "format": "json", "query": "orchard", "memory_scope": "project",
+    })], dispatched
+    ok("strict clients read exact fact_store schemas on demand and keep validation before dispatch")
+
+
+def _local_references(schema):
+    if isinstance(schema, dict):
+        if isinstance(schema.get("$ref"), str):
+            yield schema["$ref"]
+        for child in schema.values():
+            yield from _local_references(child)
+    elif isinstance(schema, list):
+        for child in schema:
+            yield from _local_references(child)
 
 
 def _check_response_envelope_table(plugin):
@@ -905,6 +1006,113 @@ def _check_lcm_retrieval_scope(plugin, ctx, host_home: Path, runtime_project: Pa
     ]
 
 
+def _check_lcm_native_alias(plugin, ctx, host_home: Path):
+    """The registered `lcm_grep` and `lcm_expand` accept what the retained route accepts."""
+    registered = {name: entry["schema"] for name, entry in ctx.tools.items() if name.startswith("lcm_")}
+    grep = registered["lcm_grep"]
+    properties = grep["parameters"]["properties"]
+    retained = plugin.TOOL_SCHEMAS_BY_NAME["tracedecay_lcm_grep"]["parameters"]["properties"]
+    assert properties["include_summaries"]["default"] is False
+    assert properties["sort"]["enum"] == ["relevance"]
+    for name in ("lcm_grep", "lcm_load_session"):
+        fields = registered[name]["parameters"]["properties"]
+        limit = fields["limit"]
+        assert (limit["minimum"], limit["maximum"]) == (1, 100)
+    for key, retained_key in (("time_from", "start_time"), ("time_to", "end_time")):
+        assert properties[key]["anyOf"] == retained[retained_key]["oneOf"]
+        assert registered["lcm_load_session"]["parameters"]["properties"][key]["type"] == "integer"
+
+    calls = []
+
+    def capture(argv, **_kwargs):
+        calls.append((argv[argv.index("--json") - 1], json.loads(argv[argv.index("--args") + 1])))
+        return ToolResult()
+
+    def invoke(name, args, **kwargs):
+        kwargs.setdefault("cwd", str(host_home))
+        return json.loads(ctx.tools[name]["handler"](args, **kwargs))
+
+    def refused(name, args, **kwargs):
+        before = len(calls)
+        result = invoke(name, args, **kwargs)
+        assert result.get("error") and len(calls) == before, (name, args, result, calls[before:])
+
+    with patch.object(plugin.tools.subprocess, "run", capture):
+        for args, expected in (
+            ({"query": "q"}, {"scope": "current"}),
+            ({"query": "q", "include_summaries": True}, {"scope": "current", "include_summaries": True}),
+            ({"query": "q", "sort": "relevance", "session_scope": "all"}, {"scope": "all"}),
+            ({"query": "q", "session_scope": "session", "session_id": "other"}, {"scope": "session", "session_id": "other"}),
+            ({"query": "q", "time_from": 0, "time_to": 2_000_000_000},
+             {"scope": "current", "start_time": 0, "end_time": 2_000_000_000}),
+            ({"query": "q", "time_from": "2026-01-01", "time_to": "2033-05-18T03:33:20Z"},
+             {"scope": "current", "start_time": "2026-01-01", "end_time": "2033-05-18T03:33:20Z"}),
+            ({"query": "q", "time_to": "last hour"}, {"scope": "current", "end_time": "last hour"}),
+        ):
+            before = len(calls)
+            assert invoke("lcm_grep", args, session_id="hermes-session") == {}
+            (route, payload), = calls[before:]
+            assert route == "tracedecay_lcm_grep", route
+            for field, value in expected.items():
+                assert payload[field] == value, (args, payload)
+            assert payload["include_summaries"] is expected.get("include_summaries", False), payload
+            assert payload["sort"] == "relevance" and payload["provider"] == "hermes", payload
+            assert payload.get("session_id") == expected.get("session_id", "hermes-session"), payload
+        for args in (
+            {"query": "q", "sort": "recency"},
+            {"query": "q", "sort": "hybrid"},
+            {"query": "q", "time_to": 2_000_000_000.25},
+            {"query": "q", "time_from": -1},
+            {"query": "q", "time_from": True},
+            {"query": "q", "time_to": [1]},
+            {"query": "q", "include_summaries": "yes"},
+            {"query": "q", "session_scope": "everything"},
+        ):
+            refused("lcm_grep", args, session_id="hermes-session")
+        refused("lcm_grep", {"query": "q"})
+        refused("lcm_grep", {"query": "q", "session_scope": "current"})
+        refused("lcm_grep", {"query": "q", "session_scope": "session"})
+        refused("lcm_grep", {"session_scope": "all"}, session_id="hermes-session")
+
+        for name, required in (("lcm_grep", {"query": "q"}), ("lcm_load_session", {"session_id": "s"})):
+            for limit in (0, 101, True, 1.5):
+                refused(name, {**required, "limit": limit}, session_id="s")
+            for limit in (1, 100):
+                before = len(calls)
+                assert invoke(name, {**required, "limit": limit}, session_id="s") == {}
+                (route, payload), = calls[before:]
+                assert route == "tracedecay_" + name and payload["limit"] == limit
+        for value in (-1, True, 1.5, "last hour"):
+            refused("lcm_load_session", {"session_id": "s", "time_from": value})
+        assert invoke("lcm_load_session", {"session_id": "s", "time_from": 0, "time_to": 25}) == {}
+        assert calls[-1][1]["start_time"] == 0 and calls[-1][1]["end_time"] == 25
+
+        before = len(calls)
+        assert invoke("lcm_expand", {"node_id": "summary-v1:abc", "max_tokens": 10}, session_id="s") == {}
+        (route, payload), = calls[before:]
+        assert route == "tracedecay_lcm_expand" and payload["target"] == {
+            "kind": "summary_node", "node_id": "summary-v1:abc",
+        } and payload["content_limit"] == 40, payload
+        for args in (
+            {},
+            {"max_tokens": 10},
+            {"node_id": "a", "store_id": 1},
+            {"store_id": "seven"},
+            {"store_id": -1},
+            {"store_id": True},
+            {"target": "summary"},
+            {"target": {}},
+            {"target": {"kind": "unknown"}},
+            {"target": {"kind": []}},
+            {"target": {"kind": "raw_message"}},
+            {"target": {"kind": "raw_message", "store_id": 1}, "node_id": "summary-v1:abc"},
+        ):
+            refused("lcm_expand", args, session_id="s")
+        missing = invoke("lcm_expand", {}, session_id="s")
+        assert missing["error"] == "lcm_expand expects exactly one of node_id, store_id, or externalized_ref"
+    ok("native lcm_grep and lcm_expand accept only what the retained route accepts")
+
+
 def _check_lcm_handler_configuration(plugin, host_home: Path, runtime_project: Path):
     ctx = StubCtx()
     ctx.hermes_home = str(host_home)
@@ -1031,8 +1239,8 @@ def _check_provider_verbs(plugin, ctx, host_home: Path, messages: list):
     assert provider.project_root != str(host_home)
     provider.project_root = expected_project_root
     schema_names = [schema["name"] for schema in provider.get_tool_schemas()]
-    assert schema_names == ["fact_store", "fact_feedback", "memory_status"], schema_names
-    ok("memory schemas collapsed to 3")
+    assert schema_names == ["fact_store", "fact_feedback", "memory_status", "fact_store_schema"], schema_names
+    ok("memory schemas collapsed to 3 plus the fact_store_schema lookup")
 
     calls = []
     transcript_calls = []
@@ -1315,6 +1523,39 @@ def _stop_daemon(proc: subprocess.Popen):
         proc.wait(timeout=5)
 
 
+def _check_selected_effect_reaches_cli(plugin, work: Path, home: Path, env: dict):
+    """A fact write selecting its own project, by that project's real id, is
+    accepted by the real CLI through the active provider."""
+    project = work / "selected-effect-project"
+    project.mkdir()
+    (project / "main.py").write_text("def inventory_count():\n    return 1\n", encoding="utf-8")
+    initialised = subprocess.run(
+        [plugin.tools.TRACEDECAY_BIN, "init", "--path", str(project), "--wait"],
+        env=env, cwd=str(home), capture_output=True, text=True, timeout=120,
+    )
+    assert initialised.returncode == 0, initialised.stderr
+    provider = plugin.TracedecayMemoryProvider()
+    provider.initialize(session_id="selected-effect", hermes_home=str(work / "selected-effect-home"),
+                        project_root=str(project))
+    assert provider.project_root == str(project), provider.project_root
+
+    def call(request):
+        return _call_until_tool_ready(lambda: json.loads(provider.handle_tool_call("fact_store", request)))
+
+    def payload(result):
+        assert "error" not in result, result
+        text = json.loads(result["content"][0]["text"]) if "content" in result else result
+        return text["outcome"]["value"]["payload"]
+
+    owner = payload(call({"action": "list", "limit": 1}))["owner"]["project_id"]
+    selected = {"project_selector": {"project_id": owner}}
+    added = payload(call({"action": "add", "content": "selected effect fixture", **selected}))
+    assert added["result"]["disposition"] == "added", added
+    found = payload(call({"action": "search", "query": "selected effect fixture", **selected}))
+    assert [hit["fact"]["content"] for hit in found["hits"]] == ["selected effect fixture"], found
+    ok("an effect selecting its own project reaches the real CLI and is stored")
+
+
 def _check_hermes_lcm_session_census(plugin, work: Path):
     """One ingested Hermes session shows its message; a session that was not
     ingested shows none. Status is asked only for the session id."""
@@ -1379,6 +1620,7 @@ def _check_hermes_lcm_session_census(plugin, work: Path):
         assert _session_message_count(present, "gate-hermes-session") == 1, present
         assert _session_message_count(absent, "gate-empty-session") == 0, absent
         ok("LCM status counts the ingested session only")
+        _check_selected_effect_reaches_cli(plugin, work, home, daemon_env)
     finally:
         _stop_daemon(daemon)
         for key, value in saved_env.items():
@@ -1401,8 +1643,10 @@ def run_checks(work: Path):
     _check_nudge_kill_switch(plugin, ctx)
     _check_canonical_metadata(plugin, plugin_dir, ctx)
     _check_fact_store(plugin, ctx, host_home, runtime_project)
+    _check_fact_store_schema_lookup(plugin, ctx, host_home, runtime_project)
     _check_response_envelope_table(plugin)
     messages = _check_lcm_retrieval_scope(plugin, ctx, host_home, runtime_project)
+    _check_lcm_native_alias(plugin, ctx, host_home)
     _check_lcm_handler_configuration(plugin, host_home, runtime_project)
     _check_expand_query_degradation(plugin)
     _check_no_hermes_storage_routing(plugin)

@@ -318,8 +318,8 @@ def main():
 
     provider.initialize("stock-check-session", project_root=project_root)
     schema_names = [schema["name"] for schema in provider.get_tool_schemas()]
-    assert schema_names == ["fact_store", "fact_feedback", "memory_status"], schema_names
-    ok("memory tool schemas collapsed to fact_store/fact_feedback/memory_status")
+    assert schema_names == ["fact_store", "fact_feedback", "memory_status", "fact_store_schema"], schema_names
+    ok("memory tool schemas collapsed to fact_store/fact_feedback/memory_status plus the fact_store_schema lookup")
 
     assert_tool_dispatch_success(
         provider.handle_tool_call(
