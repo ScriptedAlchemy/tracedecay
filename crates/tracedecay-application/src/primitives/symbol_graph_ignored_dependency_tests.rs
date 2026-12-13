@@ -34,9 +34,9 @@ use tracedecay_graph_db::{
 };
 use tracedecay_temporal_query::execution::BindingDigest;
 use tracedecay_temporal_query::resolution::ValidatedAuthorization;
-use tracedecay_temporal_query::snapshot::TemporalSnapshotRequest;
 use tracedecay_temporal_query::snapshot::{
-    KernelVersions, TemporalExecutionSnapshot, TemporalWatermarks,
+    KernelVersions, TemporalExecutionSnapshot, TemporalRetrievalScope, TemporalSnapshotRequest,
+    TemporalWatermarks,
 };
 use tracedecay_tool_catalog::{CapabilityId, SchemaId, UseCaseId};
 
@@ -509,7 +509,9 @@ fn application_context() -> (ResolvedScope, RequestContext, ApplicationOperation
 
 fn cursor_snapshot(scope: &ResolvedScope, context: &RequestContext) -> TemporalExecutionSnapshot {
     let request = TemporalSnapshotRequest::new(
-        SessionId::new("session.symbol-graph-ignored-dependency").expect("session"),
+        TemporalRetrievalScope::Session(
+            SessionId::new("session.symbol-graph-ignored-dependency").expect("session"),
+        ),
         scope.scope_digest.as_str(),
         format!("sha256:{}", "b".repeat(64)),
         context.grant().digest.as_str(),
@@ -537,6 +539,7 @@ fn cursor_snapshot(scope: &ResolvedScope, context: &RequestContext) -> TemporalE
         },
         None,
         ValidatedAuthorization::Authorized,
+        None,
     )
     .expect("snapshot")
 }

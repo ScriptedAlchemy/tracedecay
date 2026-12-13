@@ -492,9 +492,9 @@ mod tests {
     use tracedecay_temporal_query::cursor::InMemoryCursorAuthenticator;
     use tracedecay_temporal_query::execution::BindingDigest;
     use tracedecay_temporal_query::resolution::ValidatedAuthorization;
-    use tracedecay_temporal_query::snapshot::TemporalSnapshotRequest;
     use tracedecay_temporal_query::snapshot::{
-        KernelVersions, TemporalExecutionSnapshot, TemporalWatermarks,
+        KernelVersions, TemporalExecutionSnapshot, TemporalRetrievalScope, TemporalSnapshotRequest,
+        TemporalWatermarks,
     };
 
     const NOW: UtcMicros = UtcMicros(1_000);
@@ -775,7 +775,9 @@ mod tests {
             CodeGenerationId::new(format!("generation.symbol-graph.cursor.{watermark}"))
                 .expect("generation");
         let request = TemporalSnapshotRequest::new(
-            SessionId::new("session.symbol-graph").expect("session"),
+            TemporalRetrievalScope::Session(
+                SessionId::new("session.symbol-graph").expect("session"),
+            ),
             scope.scope_digest.as_str(),
             format!("sha256:{}", "d".repeat(64)),
             context.grant().digest.as_str(),
@@ -808,6 +810,7 @@ mod tests {
             },
             Some(key),
             ValidatedAuthorization::Authorized,
+            None,
         )
         .expect("execution snapshot");
         SymbolGraphCursorSnapshot::new(temporal, code_generation_id)

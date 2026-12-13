@@ -1011,97 +1011,81 @@ fn retrieval_query(
     request: &DashboardLcmReadRequestV1,
     cursor: Option<String>,
 ) -> Option<SessionTemporalQuery> {
-    let (session_id, cursor, query_text, limit, retrieval_scope, roles, source, time_range) =
-        match request {
-            DashboardLcmReadRequestV1::Overview { query, .. } => (
-                SessionId::new("session.dashboard-lcm.root").ok()?,
+    let (cursor, query_text, limit, retrieval_scope, roles, source, time_range) = match request {
+        DashboardLcmReadRequestV1::Overview { query, .. } => (
+            cursor,
+            query.as_str(),
+            500,
+            SessionRetrievalScope::AllSessionsInAuthorizedRoot,
+            Vec::new(),
+            None,
+            SessionSearchTimeRange::default(),
+        ),
+        DashboardLcmReadRequestV1::Search {
+            query,
+            limit,
+            cursor: _,
+            role,
+            source,
+            session_id,
+            since,
+            until,
+        } => {
+            let scope = if let Some(session_id) = session_id.as_deref() {
+                SessionRetrievalScope::Session(SessionId::new(session_id).ok()?)
+            } else {
+                SessionRetrievalScope::AllSessionsInAuthorizedRoot
+            };
+            (
                 cursor,
                 query.as_str(),
+                *limit,
+                scope,
+                role.iter().cloned().collect(),
+                source.clone(),
+                SessionSearchTimeRange {
+                    start_time: *since,
+                    end_time: *until,
+                },
+            )
+        }
+        DashboardLcmReadRequestV1::Session {
+            session_id,
+            limit,
+            cursor: _,
+        } => (
+            cursor,
+            "",
+            *limit,
+            SessionRetrievalScope::Session(SessionId::new(session_id).ok()?),
+            Vec::new(),
+            None,
+            SessionSearchTimeRange::default(),
+        ),
+        DashboardLcmReadRequestV1::Timeline { session_id, .. } => {
+            let scope = if let Some(session_id) = session_id.as_deref() {
+                SessionRetrievalScope::Session(SessionId::new(session_id).ok()?)
+            } else {
+                SessionRetrievalScope::AllSessionsInAuthorizedRoot
+            };
+            (
+                cursor,
+                "",
                 500,
-                SessionRetrievalScope::AllSessionsInAuthorizedRoot,
+                scope,
                 Vec::new(),
                 None,
                 SessionSearchTimeRange::default(),
-            ),
-            DashboardLcmReadRequestV1::Search {
-                query,
-                limit,
-                cursor: _,
-                role,
-                source,
-                session_id,
-                since,
-                until,
-            } => {
-                let root = session_id
-                    .as_deref()
-                    .map_or("session.dashboard-lcm.root", |session_id| session_id);
-                let session = SessionId::new(root).ok()?;
-                let scope = if session_id.is_some() {
-                    SessionRetrievalScope::Session(session.clone())
-                } else {
-                    SessionRetrievalScope::AllSessionsInAuthorizedRoot
-                };
-                (
-                    session,
-                    cursor,
-                    query.as_str(),
-                    *limit,
-                    scope,
-                    role.iter().cloned().collect(),
-                    source.clone(),
-                    SessionSearchTimeRange {
-                        start_time: *since,
-                        end_time: *until,
-                    },
-                )
-            }
-            DashboardLcmReadRequestV1::Session {
-                session_id,
-                limit,
-                cursor: _,
-            } => {
-                let session = SessionId::new(session_id).ok()?;
-                (
-                    session.clone(),
-                    cursor,
-                    "",
-                    *limit,
-                    SessionRetrievalScope::Session(session),
-                    Vec::new(),
-                    None,
-                    SessionSearchTimeRange::default(),
-                )
-            }
-            DashboardLcmReadRequestV1::Timeline { session_id, .. } => {
-                let root = session_id
-                    .as_deref()
-                    .unwrap_or("session.dashboard-lcm.root");
-                let session = SessionId::new(root).ok()?;
-                let scope = if session_id.is_some() {
-                    SessionRetrievalScope::Session(session.clone())
-                } else {
-                    SessionRetrievalScope::AllSessionsInAuthorizedRoot
-                };
-                (
-                    session,
-                    cursor,
-                    "",
-                    500,
-                    scope,
-                    Vec::new(),
-                    None,
-                    SessionSearchTimeRange::default(),
-                )
-            }
-        };
+            )
+        }
+    };
     let limit = usize::try_from(limit.max(1)).ok()?.min(MAX_CONTEXT_RECORDS);
     // Selection must fit the canonical context assembler before hydration. Larger
     // dashboard windows advance only through its opaque cursor, preserving the
     // same immutable authorization and frozen participant manifest per page.
     let execution_limits = admitted_execution_limits(limit);
     let query = SessionTemporalQuery::new(
-        session_id,
+        retrieval_scope,
         None,
         query_text,
         cursor,
@@ -1123,8 +1107,7 @@ fn retrieval_query(
     )
     .ok()?
     .with_cursor_request(dashboard_cursor_request(request).ok()?)
-    .with_execution_limits(execution_limits)
-    .with_retrieval_scope(retrieval_scope);
+    .with_execution_limits(execution_limits);
     Some(query.with_semantic_filter(
         tracedecay_temporal_query::snapshot::TemporalCandidateFilterV1 {
             source,

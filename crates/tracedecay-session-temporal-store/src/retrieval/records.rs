@@ -95,9 +95,9 @@ pub(super) fn build_record_query_with_relations(
     let retained_summary_anchor_input =
         retained_summary_anchor_values(&relations.retained_summary_anchors, &mut params)?;
     let scope_param = params.len() + 1;
-    params.push(SqlValue::Text(
-        snapshot.request().session_id().as_str().to_string(),
-    ));
+    params.push(scope.session_id().map_or(SqlValue::Null, |session_id| {
+        SqlValue::Text(session_id.to_string())
+    }));
     let generation_param = params.len() + 1;
     params.push(SqlValue::Integer(
         i64::try_from(snapshot.watermarks().generation)

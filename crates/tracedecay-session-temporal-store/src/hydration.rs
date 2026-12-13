@@ -1375,8 +1375,11 @@ mod tests {
     use tracedecay_temporal_query::execution::BindingDigest;
     use tracedecay_temporal_query::execution::TemporalPortError;
     use tracedecay_temporal_query::resolution::ValidatedAuthorization;
-    use tracedecay_temporal_query::snapshot::{KernelVersions, TemporalWatermarks};
-    use tracedecay_temporal_query::snapshot::{TemporalAuthorizedRoot, TemporalSnapshotRequest};
+    use tracedecay_temporal_query::snapshot::{
+        KernelVersions, TemporalAuthorizedRoot, TemporalParticipantAuthorization,
+        TemporalParticipantGeneration, TemporalParticipantManifest, TemporalRetrievalScope,
+        TemporalSnapshotRequest, TemporalWatermarks,
+    };
 
     struct RegisteredHydrationRead {
         read: DatabaseEngineReadSnapshot,
@@ -2249,58 +2252,67 @@ mod tests {
     ) -> TemporalExecutionSnapshot {
         authorized_snapshot_for_scope(
             anchor,
-            tracedecay_temporal_query::snapshot::TemporalRetrievalScope::Session(
-                SessionId::new("session-1").expect("session"),
-            ),
+            TemporalRetrievalScope::Session(SessionId::new("session-1").expect("session")),
             control,
-        )
-    }
-
-    fn authorized_root_snapshot(anchor: &RetrievalAnchorRecord) -> TemporalExecutionSnapshot {
-        authorized_snapshot_for_scope(
-            anchor,
-            tracedecay_temporal_query::snapshot::TemporalRetrievalScope::AllSessionsInAuthorizedRoot,
-            ExecutionControl::default(),
+            None,
         )
     }
 
     fn authorized_snapshot_for_scope(
         anchor: &RetrievalAnchorRecord,
-        scope: tracedecay_temporal_query::snapshot::TemporalRetrievalScope,
+        scope: TemporalRetrievalScope,
         control: ExecutionControl,
+        frozen_source: Option<&ObservationSourceIdentityV1>,
     ) -> TemporalExecutionSnapshot {
+        let watermarks = TemporalWatermarks {
+            generation: 1,
+            source: 0,
+            projection: 0,
+            index: 0,
+            summary: 0,
+        };
+        let configuration_digest =
+            BindingDigest::new("configuration", digest('9')).expect("configuration");
+        let request = TemporalSnapshotRequest::new(
+            scope,
+            digest('7'),
+            digest('8'),
+            anchor.authorization().access_policy_digest.as_str(),
+            TemporalModeV1::Current,
+            RetrievalGrainV1::LogicalMessage,
+        )
+        .expect("request")
+        .with_authorized_root(
+            TemporalAuthorizedRoot::profile("profile-1", "store-1", "root-1")
+                .expect("profile root"),
+        )
+        .expect("authorized root")
+        .with_execution_control(control);
+        let participants = frozen_source.map(|source| {
+            let participant = TemporalParticipantGeneration::new(
+                source.session_id().clone(),
+                source.provider().as_str(),
+                watermarks,
+                watermarks.projection,
+                &configuration_digest,
+                request.access_digest(),
+                TemporalParticipantAuthorization::Authorized,
+                TemporalSourceAccess::Available,
+            )
+            .expect("participant");
+            TemporalParticipantManifest::new(vec![participant]).expect("manifest")
+        });
         TemporalExecutionSnapshot::new_authorized(
-            TemporalSnapshotRequest::new(
-                SessionId::new("session-1").expect("session"),
-                digest('7'),
-                digest('8'),
-                anchor.authorization().access_policy_digest.as_str(),
-                TemporalModeV1::Current,
-                RetrievalGrainV1::LogicalMessage,
-            )
-            .expect("request")
-            .with_authorized_root(
-                TemporalAuthorizedRoot::profile("profile-1", "store-1", "root-1")
-                    .expect("profile root"),
-            )
-            .expect("authorized root")
-            .with_retrieval_scope(scope)
-            .with_execution_control(control),
-            TemporalWatermarks {
-                generation: 1,
-                source: 0,
-                projection: 0,
-                index: 0,
-                summary: 0,
-            },
+            request,
+            watermarks,
             KernelVersions {
                 schema: 1,
                 ranking: 1,
-                configuration_digest: BindingDigest::new("configuration", digest('9'))
-                    .expect("configuration"),
+                configuration_digest,
             },
             None,
             ValidatedAuthorization::Authorized,
+            participants,
         )
         .expect("snapshot")
     }
@@ -2326,7 +2338,12 @@ mod tests {
             )
             .await;
 
-        let snapshot = authorized_root_snapshot(&anchor);
+        let snapshot = authorized_snapshot_for_scope(
+            &anchor,
+            TemporalRetrievalScope::AllSessionsInAuthorizedRoot,
+            ExecutionControl::default(),
+            Some(observation.source()),
+        );
         let read = runtime.hydration_read_for_test().await;
         let adapter = read.adapter();
         assert_eq!(

@@ -886,12 +886,9 @@ impl<'a> SessionTemporalReadPort<'a> {
         let control = snapshot.request().execution_control();
         control.checkpoint()?;
         if !snapshot.has_authoritative_participant_manifest() {
-            if matches!(
-                snapshot.retrieval_scope(),
-                TemporalRetrievalScope::AllSessionsInAuthorizedRoot
-            ) {
+            let TemporalRetrievalScope::Session(session_id) = snapshot.retrieval_scope() else {
                 return Err(TemporalPortError::UnauthorizedSnapshot);
-            }
+            };
             let generation = i64::try_from(snapshot.watermarks().generation)
                 .map_err(|error| read_error(SNAPSHOT_OPERATION, error))?;
             let mut rows = self
@@ -901,7 +898,7 @@ impl<'a> SessionTemporalReadPort<'a> {
                      FROM session_temporal_generations
                      WHERE session_id = ?1 AND generation = ?2
                      LIMIT 2",
-                    (snapshot.request().session_id().as_str(), generation),
+                    (session_id.as_str(), generation),
                 )
                 .await
                 .map_err(|error| read_error(SNAPSHOT_OPERATION, error))?;

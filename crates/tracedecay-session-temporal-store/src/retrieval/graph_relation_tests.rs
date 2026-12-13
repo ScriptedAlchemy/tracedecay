@@ -16,7 +16,8 @@ use tracedecay_temporal_query::snapshot::{
     KernelVersions, TemporalExecutionSnapshot, TemporalWatermarks,
 };
 use tracedecay_temporal_query::snapshot::{
-    TemporalCandidateFilterV1, TemporalSessionScopeFilterV1, TemporalSnapshotRequest,
+    TemporalCandidateFilterV1, TemporalRetrievalScope, TemporalSessionScopeFilterV1,
+    TemporalSnapshotRequest,
 };
 
 use super::SessionTemporalReadPort;
@@ -38,7 +39,7 @@ fn session() -> SessionId {
 fn snapshot(control: ExecutionControl) -> TemporalExecutionSnapshot {
     TemporalExecutionSnapshot::new_authorized(
         TemporalSnapshotRequest::new(
-            session(),
+            TemporalRetrievalScope::Session(session()),
             digest('1'),
             digest('2'),
             digest('3'),
@@ -62,6 +63,7 @@ fn snapshot(control: ExecutionControl) -> TemporalExecutionSnapshot {
         },
         None,
         ValidatedAuthorization::Authorized,
+        None,
     )
     .expect("snapshot")
 }

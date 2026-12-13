@@ -19,8 +19,7 @@ use tracedecay_contracts::{
     RetainedSurfaceExecutionFutureV1, now_micros,
 };
 use tracedecay_domain::{
-    ManifestDigest, ProjectId, RetrievalGrainV1, SessionId, TemporalModeV1, UserProfileId,
-    canonical_sha256,
+    ManifestDigest, ProjectId, RetrievalGrainV1, TemporalModeV1, UserProfileId, canonical_sha256,
 };
 use tracedecay_runtime_core::native_runtime;
 use tracedecay_session_memory::context::{ResolvedSessionIdentity, SessionRootId, SessionStoreId};
@@ -53,7 +52,6 @@ use tracedecay_global_db::{RegisteredGlobalDb, RegisteredGlobalDbLeaseV1};
 use tracedecay_runtime_core::timeutil::{SearchTimeBound, parse_search_time_filter_bound};
 mod refresh;
 
-const MESSAGE_SEARCH_ROOT_SESSION_ID: &str = "session.message-search.root";
 /// The admitted retrieval ceiling; a larger context budget is refused rather
 /// than trimmed.
 const MESSAGE_SEARCH_CONTEXT_BYTES: u64 = crate::session_retrieval::APPLICATION_RETRIEVAL_MAX_BYTES;
@@ -607,11 +605,7 @@ impl MessageSearchInput {
                 .parameter("workflow_agent", &self.workflow_agent)
         })?;
         SessionTemporalQuery::new(
-            SessionId::new(MESSAGE_SEARCH_ROOT_SESSION_ID).map_err(|_| {
-                RetainedSurfaceExecutionErrorV1::unavailable(
-                    "the message-search root session anchor could not be constructed",
-                )
-            })?,
+            SessionRetrievalScope::AllSessionsInAuthorizedRoot,
             self.provider.provider_id().map(str::to_owned),
             &self.query,
             self.cursor.clone(),
@@ -629,7 +623,6 @@ impl MessageSearchInput {
         .map(|query| {
             query
                 .with_cursor_request(cursor_request)
-                .with_retrieval_scope(SessionRetrievalScope::AllSessionsInAuthorizedRoot)
                 .with_freshness_policy(if self.require_fresh {
                     SessionFreshnessPolicy::RequireFresh
                 } else {

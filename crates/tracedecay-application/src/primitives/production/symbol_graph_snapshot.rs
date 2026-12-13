@@ -10,9 +10,9 @@ use tracedecay_domain::{
 };
 use tracedecay_temporal_query::execution::BindingDigest;
 use tracedecay_temporal_query::resolution::ValidatedAuthorization;
-use tracedecay_temporal_query::snapshot::TemporalSnapshotRequest;
 use tracedecay_temporal_query::snapshot::{
-    KernelVersions, TemporalExecutionSnapshot, TemporalWatermarks,
+    KernelVersions, TemporalExecutionSnapshot, TemporalRetrievalScope, TemporalSnapshotRequest,
+    TemporalWatermarks,
 };
 
 use super::super::concrete::{SymbolGraphCursorSnapshot, SymbolGraphCursorSnapshotAuthority};
@@ -135,12 +135,14 @@ impl SymbolGraphCursorSnapshotAuthority for ProjectSymbolGraphCursorSnapshotAuth
                 )
             })?;
             let request = TemporalSnapshotRequest::new(
-                SessionId::new("session.daemon.primitive").map_err(|_| {
-                    symbol_graph_snapshot_failure(
-                        "application.symbol-graph.session",
-                        "could not mint primitive session id",
-                    )
-                })?,
+                TemporalRetrievalScope::Session(
+                    SessionId::new("session.daemon.primitive").map_err(|_| {
+                        symbol_graph_snapshot_failure(
+                            "application.symbol-graph.session",
+                            "could not mint primitive session id",
+                        )
+                    })?,
+                ),
                 context.scope().scope_digest.as_str(),
                 request_digest.as_str(),
                 context.grant().digest.as_str(),
@@ -191,6 +193,7 @@ impl SymbolGraphCursorSnapshotAuthority for ProjectSymbolGraphCursorSnapshotAuth
                 },
                 Some(self.key.clone()),
                 ValidatedAuthorization::Authorized,
+                None,
             )
             .map_err(|_| {
                 symbol_graph_snapshot_failure(

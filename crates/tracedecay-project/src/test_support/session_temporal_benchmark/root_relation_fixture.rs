@@ -186,9 +186,9 @@ pub(super) async fn refresh_sessions(
     })
 }
 
-pub(super) fn root_relation_query(anchor_session: SessionId) -> BenchResult<SessionTemporalQuery> {
+pub(super) fn root_relation_query() -> BenchResult<SessionTemporalQuery> {
     SessionTemporalQuery::new(
-        anchor_session,
+        SessionRetrievalScope::AllSessionsInAuthorizedRoot,
         Some("codex".to_owned()),
         "pipeline",
         None,
@@ -202,7 +202,6 @@ pub(super) fn root_relation_query(anchor_session: SessionId) -> BenchResult<Sess
             estimator_version: "words-v1".to_owned(),
         },
     )
-    .map(|query| query.with_retrieval_scope(SessionRetrievalScope::AllSessionsInAuthorizedRoot))
     .map_err(|error| format!("root relation query: {error}"))
 }
 

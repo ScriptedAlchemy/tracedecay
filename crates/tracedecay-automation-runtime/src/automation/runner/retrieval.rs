@@ -122,7 +122,6 @@ impl VersionedTokenEstimator for AutomationWordEstimator {
 
 struct ProductionAutomationSessionAuthorizer {
     identity: ResolvedSessionIdentity,
-    anchor_session_id: SessionId,
     retrieval_scope: SessionRetrievalScope,
     provider: Option<String>,
     grant_id: &'static str,
@@ -142,8 +141,7 @@ impl SessionScopeAuthorizer for ProductionAutomationSessionAuthorizer {
         {
             return Err(SessionAuthorizationError::WrongContext);
         }
-        if request.session_id() != &self.anchor_session_id
-            || request.retrieval_scope() != &self.retrieval_scope
+        if request.retrieval_scope() != &self.retrieval_scope
             || request.provider_scope() != self.provider.as_deref()
             || request.temporal_mode() != TemporalModeV1::Forensic
             || request.grain() != RetrievalGrainV1::LogicalMessage
@@ -254,7 +252,6 @@ impl AutomationSessionRetrieval for ProductionAutomationSessionRetrieval {
             let service = SessionRetrievalService::new(
                 ProductionAutomationSessionAuthorizer {
                     identity: self.identity.clone(),
-                    anchor_session_id: query.session_id().clone(),
                     retrieval_scope: query.retrieval_scope().clone(),
                     provider: query.provider().map(str::to_owned),
                     grant_id: "grant.automation.session-evidence.project",
@@ -341,7 +338,7 @@ pub(super) async fn retrieve_automation_session_evidence(
         ))
         .clamp(1, AUTOMATION_SESSION_MAX_RESULTS as usize);
     let temporal_query = SessionTemporalQuery::new(
-        anchor_session_id,
+        retrieval_scope,
         provider,
         query_text,
         None,
@@ -367,7 +364,6 @@ pub(super) async fn retrieve_automation_session_evidence(
         message: format!("invalid automation session forensic query: {error}"),
     })?
     .with_execution_limits(AUTOMATION_SESSION_EXECUTION_LIMITS)
-    .with_retrieval_scope(retrieval_scope)
     .with_freshness_policy(SessionFreshnessPolicy::RequireFresh);
     Ok(retrieval.retrieve(temporal_query).await)
 }
@@ -804,7 +800,9 @@ mod authority_tests {
 
     async fn typed_reject_reason(retrieval: &dyn AutomationSessionRetrieval) -> &'static str {
         let query = SessionTemporalQuery::new(
-            SessionId::new("session.automation.parity").expect("session id"),
+            SessionRetrievalScope::Session(
+                SessionId::new("session.automation.parity").expect("session id"),
+            ),
             None,
             "parity",
             None,
@@ -897,7 +895,9 @@ mod authority_tests {
         .expect("bounded request");
 
         let oversized = SessionTemporalQuery::new(
-            SessionId::new("session.automation.bounded").expect("session id"),
+            SessionRetrievalScope::Session(
+                SessionId::new("session.automation.bounded").expect("session id"),
+            ),
             Some("cursor".to_owned()),
             "oversized automation evidence",
             None,

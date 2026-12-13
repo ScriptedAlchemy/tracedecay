@@ -72,7 +72,7 @@ use tracedecay_domain::test_fixtures::repeated_sha256_text as digest;
 fn snapshot(generation: u64) -> TemporalExecutionSnapshot {
     TemporalExecutionSnapshot::new_authorized(
         TemporalSnapshotRequest::new(
-            SessionId::new("session-snapshot").expect("session"),
+            TemporalRetrievalScope::Session(SessionId::new("session-snapshot").expect("session")),
             digest('1'),
             digest('2'),
             digest('3'),
@@ -95,6 +95,7 @@ fn snapshot(generation: u64) -> TemporalExecutionSnapshot {
         },
         None,
         ValidatedAuthorization::Authorized,
+        None,
     )
     .expect("snapshot")
 }
@@ -121,7 +122,7 @@ fn scoped_snapshot_for_session(
 ) -> TemporalExecutionSnapshot {
     TemporalExecutionSnapshot::new_authorized(
         TemporalSnapshotRequest::new(
-            SessionId::new(session_id).expect("session"),
+            TemporalRetrievalScope::Session(SessionId::new(session_id).expect("session")),
             digest('1'),
             digest('2'),
             digest('3'),
@@ -146,33 +147,18 @@ fn scoped_snapshot_for_session(
         },
         None,
         ValidatedAuthorization::Authorized,
+        None,
     )
     .expect("snapshot")
 }
 
 fn root_snapshot_with_mode(
     generation: u64,
-    provider: Option<&str>,
     mode: TemporalModeV1,
+    participants: Vec<TemporalParticipantGeneration>,
 ) -> TemporalExecutionSnapshot {
-    let request = TemporalSnapshotRequest::new(
-        SessionId::new("session-snapshot").expect("session"),
-        digest('1'),
-        digest('2'),
-        digest('3'),
-        mode,
-        RetrievalGrainV1::Session,
-    )
-    .expect("request")
-    .with_authorized_root(
-        TemporalAuthorizedRoot::profile("profile-1", "store-1", "root-1").expect("profile root"),
-    )
-    .expect("authorized root")
-    .with_retrieval_scope(TemporalRetrievalScope::AllSessionsInAuthorizedRoot)
-    .with_provider_scope(provider.map(str::to_string))
-    .expect("provider scope");
     TemporalExecutionSnapshot::new_authorized(
-        request,
+        root_preparation_request(mode),
         TemporalWatermarks {
             generation,
             source: 0,
@@ -188,6 +174,7 @@ fn root_snapshot_with_mode(
         },
         None,
         ValidatedAuthorization::Authorized,
+        Some(TemporalParticipantManifest::new(participants).expect("participant manifest")),
     )
     .expect("snapshot")
 }
@@ -209,7 +196,7 @@ fn participant(
         },
         generation,
         &BindingDigest::new("configuration", digest('4')).expect("configuration"),
-        &BindingDigest::new("authorization", digest('2')).expect("authorization"),
+        &BindingDigest::new("authorization", digest('3')).expect("authorization"),
         TemporalParticipantAuthorization::Authorized,
         TemporalSourceAccess::Available,
     )
@@ -218,15 +205,14 @@ fn participant(
 
 #[test]
 fn prepared_root_candidates_bind_each_frozen_participant_generation() {
-    let snapshot = root_snapshot_with_mode(99, None, TemporalModeV1::Forensic)
-        .with_participant_manifest(
-            TemporalParticipantManifest::new(vec![
-                participant("session-a", "claude", 2),
-                participant("session-b", "codex", 7),
-            ])
-            .expect("participant manifest"),
-        )
-        .expect("root snapshot");
+    let snapshot = root_snapshot_with_mode(
+        99,
+        TemporalModeV1::Forensic,
+        vec![
+            participant("session-a", "claude", 2),
+            participant("session-b", "codex", 7),
+        ],
+    );
     let mut candidate = candidate_for_anchor("anchor-a");
     candidate.session = Some("session-a".to_string());
     candidate.source = Some("claude".to_string());
@@ -251,7 +237,19 @@ fn prepared_root_candidates_bind_each_frozen_participant_generation() {
 }
 
 fn root_preparation_request(mode: TemporalModeV1) -> TemporalSnapshotRequest {
-    root_snapshot_with_mode(1, None, mode).request().clone()
+    TemporalSnapshotRequest::new(
+        TemporalRetrievalScope::AllSessionsInAuthorizedRoot,
+        digest('1'),
+        digest('2'),
+        digest('3'),
+        mode,
+        RetrievalGrainV1::Session,
+    )
+    .expect("request")
+    .with_authorized_root(
+        TemporalAuthorizedRoot::profile("profile-1", "store-1", "root-1").expect("profile root"),
+    )
+    .expect("authorized root")
 }
 
 #[tokio::test]
@@ -2911,7 +2909,14 @@ async fn root_record_hydration_rejects_cross_session_copy_and_assertion_traps() 
         .expect("registered profile runtime");
     runtime.seed_cross_session_record_fixture_for_test().await;
     let read = runtime.retrieval_read_for_test().await;
-    let snapshot = root_snapshot_with_mode(1, None, TemporalModeV1::Forensic);
+    let snapshot = root_snapshot_with_mode(
+        1,
+        TemporalModeV1::Forensic,
+        vec![
+            participant("session-a", "claude", 1),
+            participant("session-b", "claude", 1),
+        ],
+    );
     let mut candidate_a = candidate_for_anchor("same-anchor");
     candidate_a.session = Some("session-a".to_string());
     let kinds_a = read
@@ -2936,7 +2941,11 @@ async fn current_record_hydration_retains_non_superseding_assertions_for_resolut
         .expect("registered profile runtime");
     runtime.seed_cross_session_record_fixture_for_test().await;
     let read = runtime.retrieval_read_for_test().await;
-    let snapshot = root_snapshot_with_mode(1, None, TemporalModeV1::Current);
+    let snapshot = root_snapshot_with_mode(
+        1,
+        TemporalModeV1::Current,
+        vec![participant("session-b", "claude", 1)],
+    );
     let mut candidate = candidate_for_anchor("same-anchor");
     candidate.session = Some("session-b".to_string());
 

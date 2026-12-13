@@ -24,7 +24,7 @@ use crate::context::{
 };
 use crate::session::types::{
     SessionAccess, SessionAuthorizationError, SessionAuthorizationGrant, SessionRequestBinding,
-    SessionScopeAuthorizationRequest, SessionScopeAuthorizer,
+    SessionRetrievalScope, SessionScopeAuthorizationRequest, SessionScopeAuthorizer,
 };
 
 const MAX_VERSION_LEN: usize = 128;
@@ -601,7 +601,7 @@ where
     let request = SessionScopeAuthorizationRequest::new(
         context.actor().clone(),
         binding.identity().clone(),
-        target.session_id.clone(),
+        SessionRetrievalScope::Session(target.session_id.clone()),
         target.source_scope.clone(),
         target.temporal_mode,
         target.grain,

@@ -33,9 +33,9 @@ use tracedecay_tool_catalog::{CapabilityId, UseCaseId};
 use tracedecay_temporal_query::cursor::InMemoryCursorAuthenticator;
 use tracedecay_temporal_query::cursor::{CursorError, StableSortKey, encode_cursor, verify_cursor};
 use tracedecay_temporal_query::execution::BindingDigest;
-use tracedecay_temporal_query::snapshot::TemporalSnapshotRequest;
 use tracedecay_temporal_query::snapshot::{
-    KernelVersions, TemporalExecutionSnapshot, TemporalWatermarks,
+    KernelVersions, TemporalExecutionSnapshot, TemporalRetrievalScope, TemporalSnapshotRequest,
+    TemporalWatermarks,
 };
 
 use tracedecay_temporal_query::resolution::ValidatedAuthorization;
@@ -1301,7 +1301,7 @@ fn operation_resume_snapshot(
     ))
     .map_err(|_| OperationEventError::ResumeUnavailable)?;
     let request = TemporalSnapshotRequest::new(
-        session_id,
+        TemporalRetrievalScope::Session(session_id),
         root_digest,
         request_digest.as_str(),
         access_digest,
@@ -1330,6 +1330,7 @@ fn operation_resume_snapshot(
         },
         Some(key),
         ValidatedAuthorization::Authorized,
+        None,
     )
     .map_err(|_| OperationEventError::ResumeUnavailable)
 }

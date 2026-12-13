@@ -29,9 +29,9 @@ use tracedecay_store::{
 };
 use tracedecay_temporal_query::execution::{BindingDigest, ExecutionControl};
 use tracedecay_temporal_query::resolution::ValidatedAuthorization;
-use tracedecay_temporal_query::snapshot::TemporalSnapshotRequest;
 use tracedecay_temporal_query::snapshot::{
-    KernelVersions, TemporalExecutionSnapshot, TemporalWatermarks,
+    KernelVersions, TemporalExecutionSnapshot, TemporalRetrievalScope, TemporalSnapshotRequest,
+    TemporalWatermarks,
 };
 
 const PROVIDER: &str = "lcm-benchmark";
@@ -282,7 +282,7 @@ async fn build_fixture() -> Fixture {
     let watermarks = frozen.watermarks();
     let snapshot = TemporalExecutionSnapshot::new_authorized(
         TemporalSnapshotRequest::new(
-            session_id,
+            TemporalRetrievalScope::Session(session_id),
             digest('1'),
             digest('2'),
             access_digest.expect("benchmark access digest is retained"),
@@ -305,6 +305,7 @@ async fn build_fixture() -> Fixture {
         },
         None,
         ValidatedAuthorization::Authorized,
+        None,
     )
     .expect("benchmark temporal snapshot is valid");
     Fixture {

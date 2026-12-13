@@ -10,9 +10,9 @@ use tracedecay_temporal_query::cursor::SessionCursorAuthenticator;
 use tracedecay_temporal_query::cursor::{CursorError, StableSortKey, encode_cursor, verify_cursor};
 use tracedecay_temporal_query::execution::BindingDigest;
 use tracedecay_temporal_query::resolution::ValidatedAuthorization;
-use tracedecay_temporal_query::snapshot::TemporalSnapshotRequest;
 use tracedecay_temporal_query::snapshot::{
-    KernelVersions, TemporalExecutionSnapshot, TemporalWatermarks,
+    KernelVersions, TemporalExecutionSnapshot, TemporalRetrievalScope, TemporalSnapshotRequest,
+    TemporalWatermarks,
 };
 
 const PR_CONTEXT_CURSOR_SESSION: &str = "session.daemon.pr-context";
@@ -320,9 +320,11 @@ fn pr_context_cursor_snapshot(
         })?
         .max(1);
     let request = TemporalSnapshotRequest::new(
-        SessionId::new(PR_CONTEXT_CURSOR_SESSION).map_err(|error| TraceDecayError::Config {
-            message: format!("invalid PR context cursor session: {error}"),
-        })?,
+        TemporalRetrievalScope::Session(SessionId::new(PR_CONTEXT_CURSOR_SESSION).map_err(
+            |error| TraceDecayError::Config {
+                message: format!("invalid PR context cursor session: {error}"),
+            },
+        )?),
         identity_digest.as_str(),
         digest.as_str(),
         identity_digest.as_str(),
@@ -352,6 +354,7 @@ fn pr_context_cursor_snapshot(
         },
         Some(key),
         authorization,
+        None,
     )
     .map_err(|error| TraceDecayError::Config {
         message: format!("invalid PR context cursor snapshot: {error}"),

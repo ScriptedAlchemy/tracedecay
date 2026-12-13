@@ -42,8 +42,8 @@ use tracedecay_session_memory::context::{
 use tracedecay_session_memory::session::{
     AuthorizationGrantId, SessionAuthorizationError, SessionAuthorizationGrant,
     SessionRequestBinding, SessionRetrievalConfiguration, SessionRetrievalOutcome,
-    SessionRetrievalService, SessionScopeAuthorizationRequest, SessionScopeAuthorizer,
-    SessionTemporalQuery,
+    SessionRetrievalScope, SessionRetrievalService, SessionScopeAuthorizationRequest,
+    SessionScopeAuthorizer, SessionTemporalQuery,
 };
 use tracedecay_session_temporal_store::{
     RegisteredGlobalDbSessionTemporalExecution, SessionTemporalAccess,
@@ -848,7 +848,7 @@ async fn run_one_repetition(repetition: usize) -> BenchResult<RepetitionMeasurem
     );
     let query = |grain: RetrievalGrainV1, text: &str| {
         SessionTemporalQuery::new(
-            prepared.session.clone(),
+            SessionRetrievalScope::Session(prepared.session.clone()),
             Some("codex".to_owned()),
             text.to_owned(),
             None,
@@ -887,7 +887,7 @@ async fn run_one_repetition(repetition: usize) -> BenchResult<RepetitionMeasurem
         .retrieve(
             &context,
             &binding,
-            root_relation_fixture::root_relation_query(prepared.session.clone())?,
+            root_relation_fixture::root_relation_query()?,
         )
         .await;
     root_relation_fixture::require_root_relation_hydration(

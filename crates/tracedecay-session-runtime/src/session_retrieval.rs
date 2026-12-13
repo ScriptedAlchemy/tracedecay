@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use tracedecay_contracts::RequestContext;
 use tracedecay_contracts::retained_surfaces::TemporalWatermarksV1;
 use tracedecay_domain::{
-    ActorId, ContextOmissionReasonV1, HydrationStateV1, ProjectId, RetrievalGrainV1, SessionId,
+    ActorId, ContextOmissionReasonV1, HydrationStateV1, ProjectId, RetrievalGrainV1,
     TemporalCandidateChannelV1, TemporalCoverageCountsV1, TemporalModeV1,
 };
 use tracedecay_session_memory::context::{
@@ -475,7 +475,6 @@ impl VersionedTokenEstimator for MessageSearchWordEstimator {
 struct DaemonSessionRetrievalAuthorizer {
     actor: ActorId,
     identity: ResolvedSessionIdentity,
-    session_id: SessionId,
     retrieval_scope: SessionRetrievalScope,
     temporal_mode: TemporalModeV1,
     grain: RetrievalGrainV1,
@@ -497,8 +496,7 @@ impl SessionScopeAuthorizer for DaemonSessionRetrievalAuthorizer {
         {
             return Err(SessionAuthorizationError::WrongContext);
         }
-        if request.session_id() != &self.session_id
-            || request.retrieval_scope() != &self.retrieval_scope
+        if request.retrieval_scope() != &self.retrieval_scope
             || request.provider_scope() != self.provider.as_deref()
             || request.temporal_mode() != self.temporal_mode
             || request.grain() != self.grain
@@ -595,7 +593,6 @@ impl DaemonSessionRetrievalService {
         let authorizer = DaemonSessionRetrievalAuthorizer {
             actor: context.actor().clone(),
             identity: self.root.identity.clone(),
-            session_id: query.session_id().clone(),
             retrieval_scope: query.retrieval_scope().clone(),
             temporal_mode: query.temporal_mode(),
             grain: query.grain(),

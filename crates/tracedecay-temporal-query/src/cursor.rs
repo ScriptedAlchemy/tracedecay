@@ -483,14 +483,14 @@ mod tests {
 
     use super::*;
     use crate::cursor::{CursorKeyError, CursorSignature, SessionCursorAuthenticator};
-    use crate::execution::BindingDigest;
+    use crate::execution::{BindingDigest, TemporalPortError};
     use crate::ranking::RankingCandidate;
-    use crate::snapshot::TemporalSnapshotRequest;
+    use crate::resolution::types::ValidatedAuthorization;
     use crate::snapshot::{
-        KernelVersions, MAX_TEMPORAL_PARTICIPANTS, TemporalExecutionSnapshot,
-        TemporalParticipantAuthorization, TemporalParticipantGeneration,
+        KernelVersions, MAX_TEMPORAL_PARTICIPANTS, TemporalAuthorizedRoot,
+        TemporalExecutionSnapshot, TemporalParticipantAuthorization, TemporalParticipantGeneration,
         TemporalParticipantManifest, TemporalPreparedCandidateCohort, TemporalRetrievalScope,
-        TemporalSourceAccess, TemporalWatermarks,
+        TemporalSnapshotRequest, TemporalSourceAccess, TemporalWatermarks,
     };
 
     const TEST_NOW_MICROS: i64 = 1_800_000_000_000_000;
@@ -555,7 +555,7 @@ mod tests {
         let session_id: SessionId =
             serde_json::from_str(&format!("\"{session}\"")).expect("valid session id");
         let request = TemporalSnapshotRequest::new(
-            session_id,
+            TemporalRetrievalScope::Session(session_id),
             digest('0'),
             digest('1'),
             digest(access),
@@ -565,7 +565,7 @@ mod tests {
             RetrievalGrainV1::Turn,
         )
         .expect("valid request");
-        TemporalExecutionSnapshot::new(
+        TemporalExecutionSnapshot::new_authorized(
             request,
             TemporalWatermarks {
                 generation: 7,
@@ -584,6 +584,8 @@ mod tests {
                 key_id: SessionCursorKeyIdV1::new(key_id).expect("valid key id"),
                 version: SessionCursorVersionV1::new(key_version).expect("valid key version"),
             }),
+            ValidatedAuthorization::Authorized,
+            None,
         )
         .expect("valid snapshot")
     }
@@ -594,19 +596,34 @@ mod tests {
 
     /// A root-wide snapshot, the only scope that carries a prepared cohort.
     fn root_snapshot() -> TemporalExecutionSnapshot {
+        root_snapshot_with_manifest(Some(participant_manifest(7))).expect("root snapshot")
+    }
+
+    fn root_snapshot_with_manifest(
+        participants: Option<TemporalParticipantManifest>,
+    ) -> Result<TemporalExecutionSnapshot, TemporalPortError> {
         let session = snapshot('2', 13);
-        TemporalExecutionSnapshot::new(
-            session
-                .request()
-                .clone()
-                .with_retrieval_scope(TemporalRetrievalScope::AllSessionsInAuthorizedRoot),
+        let request = TemporalSnapshotRequest::new(
+            TemporalRetrievalScope::AllSessionsInAuthorizedRoot,
+            session.root_digest().as_str(),
+            session.request_digest().as_str(),
+            session.access_digest().as_str(),
+            session.temporal_mode(),
+            session.grain(),
+        )?
+        .with_authorized_root(TemporalAuthorizedRoot::profile(
+            "profile-1",
+            "store-1",
+            "root-1",
+        )?)?;
+        TemporalExecutionSnapshot::new_authorized(
+            request,
             session.watermarks(),
             session.versions().clone(),
             session.cursor_key().cloned(),
+            ValidatedAuthorization::Authorized,
+            participants,
         )
-        .expect("root snapshot")
-        .with_participant_manifest(participant_manifest(7))
-        .expect("participant manifest")
     }
 
     fn auth(secret: u8) -> KeyAuth {
@@ -847,40 +864,34 @@ mod tests {
     }
 
     #[test]
+    fn root_wide_snapshot_requires_frozen_participants() {
+        assert_eq!(
+            root_snapshot_with_manifest(None),
+            Err(TemporalPortError::UnauthorizedSnapshot)
+        );
+    }
+
+    #[test]
+    fn exact_session_snapshot_rejects_foreign_participants() {
+        let session = snapshot_for("session-2", '2', 13);
+        assert_eq!(
+            TemporalExecutionSnapshot::new_authorized(
+                session.request().clone(),
+                session.watermarks(),
+                session.versions().clone(),
+                session.cursor_key().cloned(),
+                ValidatedAuthorization::Authorized,
+                Some(participant_manifest(7)),
+            ),
+            Err(TemporalPortError::UnauthorizedSnapshot)
+        );
+    }
+
+    #[test]
     fn root_wide_cursor_is_restart_stable_and_scope_is_unambiguous() {
         let provider = auth(7);
         let session_snapshot = snapshot('2', 13);
-        let session_id = SessionId::new("compatibility-session").expect("valid session");
-        let request = TemporalSnapshotRequest::new(
-            session_id,
-            digest('0'),
-            digest('1'),
-            digest('2'),
-            TemporalModeV1::AsOf {
-                cutoff: tracedecay_domain::UtcMicros(42),
-            },
-            RetrievalGrainV1::Turn,
-        )
-        .expect("valid request")
-        .with_retrieval_scope(TemporalRetrievalScope::AllSessionsInAuthorizedRoot);
-        let root_snapshot = TemporalExecutionSnapshot::new(
-            request,
-            TemporalWatermarks {
-                generation: 7,
-                source: 11,
-                projection: 13,
-                index: 17,
-                summary: 19,
-            },
-            KernelVersions {
-                schema: 3,
-                ranking: 5,
-                configuration_digest: BindingDigest::new("configuration_digest", digest('3'))
-                    .expect("valid digest"),
-            },
-            session_snapshot.cursor_key().cloned(),
-        )
-        .expect("valid root snapshot");
+        let root_snapshot = root_snapshot();
         let encoded =
             encode_cursor(&root_snapshot, &binding(), &sort_key(), &provider).expect("encode");
 
@@ -896,8 +907,10 @@ mod tests {
         );
 
         let restarted_auth = auth(7);
+        let reopened_root = root_snapshot_with_manifest(Some(participant_manifest(7)))
+            .expect("reopened root snapshot");
         assert_eq!(
-            verify_cursor(&encoded, &root_snapshot, &binding(), &restarted_auth),
+            verify_cursor(&encoded, &reopened_root, &binding(), &restarted_auth),
             Ok(sort_key())
         );
         assert_eq!(
@@ -910,19 +923,8 @@ mod tests {
     fn root_wide_cursor_size_is_constant_across_participant_counts() {
         let provider = auth(7);
         let root_snapshot = |participant_count| {
-            let request = snapshot('2', 13)
-                .request()
-                .clone()
-                .with_retrieval_scope(TemporalRetrievalScope::AllSessionsInAuthorizedRoot);
-            TemporalExecutionSnapshot::new(
-                request,
-                snapshot('2', 13).watermarks(),
-                snapshot('2', 13).versions().clone(),
-                snapshot('2', 13).cursor_key().cloned(),
-            )
-            .expect("root snapshot")
-            .with_participant_manifest(participant_manifest_with_count(participant_count))
-            .expect("participant manifest")
+            root_snapshot_with_manifest(Some(participant_manifest_with_count(participant_count)))
+                .expect("root snapshot")
         };
 
         let one = encode_cursor(&root_snapshot(1), &binding(), &sort_key(), &provider)
@@ -1388,7 +1390,7 @@ mod tests {
         let session_id: SessionId =
             serde_json::from_str("\"session-1\"").expect("valid session id");
         let request = TemporalSnapshotRequest::new(
-            session_id,
+            TemporalRetrievalScope::Session(session_id),
             digest('0'),
             digest('1'),
             digest('2'),
@@ -1400,7 +1402,7 @@ mod tests {
         .expect("valid request")
         .with_provider_scope(Some("claude".to_string()))
         .expect("provider");
-        let scoped = TemporalExecutionSnapshot::new(
+        let scoped = TemporalExecutionSnapshot::new_authorized(
             request,
             TemporalWatermarks {
                 generation: 7,
@@ -1419,6 +1421,8 @@ mod tests {
                 key_id: SessionCursorKeyIdV1::new("key-1").expect("valid key id"),
                 version: SessionCursorVersionV1::new(1).expect("valid key version"),
             }),
+            ValidatedAuthorization::Authorized,
+            None,
         )
         .expect("scoped snapshot");
         let encoded = encode_cursor(&scoped, &binding(), &sort_key(), &provider).expect("encode");

@@ -346,7 +346,11 @@ async fn copy_lineage_comes_from_grafeo_without_a_sql_relation_table() {
     candidate.session = Some("session-b".to_string());
     let records = records_from_projection(
         &read,
-        &root_snapshot_with_mode(1, None, TemporalModeV1::Forensic),
+        &root_snapshot_with_mode(
+            1,
+            TemporalModeV1::Forensic,
+            vec![participant("session-b", "claude", 1)],
+        ),
         candidate,
         &record_request(),
         relation_projection(
@@ -928,8 +932,14 @@ fn current_relation_reads_reject_a_stale_graph_generation() {
         index: 2,
         summary: 2,
     };
-    let snapshot = scoped_snapshot(2, Some("claude"))
-        .with_participant_manifest(
+    let session_snapshot = scoped_snapshot(2, Some("claude"));
+    let snapshot = TemporalExecutionSnapshot::new_authorized(
+        session_snapshot.request().clone(),
+        session_snapshot.watermarks(),
+        session_snapshot.versions().clone(),
+        None,
+        ValidatedAuthorization::Authorized,
+        Some(
             TemporalParticipantManifest::new(vec![
                 TemporalParticipantGeneration::new(
                     SessionId::new("session-snapshot").expect("participant session"),
@@ -944,8 +954,9 @@ fn current_relation_reads_reject_a_stale_graph_generation() {
                 .expect("stale graph participant"),
             ])
             .expect("participant manifest"),
-        )
-        .expect("root snapshot");
+        ),
+    )
+    .expect("session snapshot");
     let mut candidate = candidate_for_anchor("anchor-summary-current");
     candidate.channel = TemporalCandidateChannelV1::Summary;
     candidate.retriever_record_id = "summary-current".to_string();
