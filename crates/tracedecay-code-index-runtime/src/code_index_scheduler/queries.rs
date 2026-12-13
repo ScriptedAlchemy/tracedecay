@@ -184,16 +184,6 @@ impl CodeIndexSchedulerRegistryV1 {
         authority.compose(request, query_view, lanes, anchor_tiers, page_size, cursor)
     }
 
-    pub async fn generation_for(
-        &self,
-        scope: &tracedecay_contracts::ResolvedScope,
-        generation_id: &CodeGenerationId,
-    ) -> Result<Option<LatestCompleteCodeIndexV1>, code_search::CodeIndexSearchUnavailableReasonV1>
-    {
-        self.generation_for_controlled(scope, generation_id, None)
-            .await
-    }
-
     #[tracing::instrument(name = "query.generation.resolve", level = "trace", skip_all)]
     pub async fn generation_for_controlled(
         &self,
@@ -319,17 +309,19 @@ impl CodeIndexSchedulerRegistryV1 {
         let resolution = async {
             if let Some(cursor) = page.cursor.as_ref() {
                 let expected_generation = (!is_unpinned_latest(requested)).then_some(requested);
-                let scope = request.scope().clone();
                 route_authenticated_prepared_query_cursor(
                     authority,
                     routing,
                     cursor.as_str(),
                     current_utc_micros()?,
                     expected_generation,
-                    |generation| async move { self.generation_for(&scope, &generation).await },
+                    |generation| async move {
+                        self.generation_for_controlled(request.scope(), &generation, None)
+                            .await
+                            .map_err(|_| PreparedQueryErrorV1::Unavailable)
+                    },
                 )?
-                .await
-                .map_err(|_| PreparedQueryErrorV1::Unavailable)?
+                .await?
                 // The generation this authenticated cursor pages is no
                 // longer held, so no later retry can serve it either.
                 .ok_or(PreparedQueryErrorV1::Stale)
@@ -338,7 +330,7 @@ impl CodeIndexSchedulerRegistryV1 {
                     .await
                     .ok_or(PreparedQueryErrorV1::Unavailable)
             } else {
-                self.generation_for(request.scope(), requested)
+                self.generation_for_controlled(request.scope(), requested, None)
                     .await
                     .map_err(|_| PreparedQueryErrorV1::Unavailable)?
                     .ok_or(PreparedQueryErrorV1::GenerationNotHeld)
@@ -358,13 +350,13 @@ impl CodeIndexSchedulerRegistryV1 {
 
     /// Resolve one exact text generation from either the cursor-authenticated
     /// route or an explicit caller pin. The ready serving slot is checked first
-    /// because it is O(1); durable recovery remains the fallback.
+    /// so a matching seat avoids scheduler and durable recovery; the scope
+    /// lookup itself scans the registry's `BTreeMap`.
     async fn exact_text_generation_for_route(
         &self,
         scope: &tracedecay_contracts::ResolvedScope,
         generation: &CodeGenerationId,
-    ) -> Result<Option<LatestCodeTextGenerationV1>, code_search::CodeIndexSearchUnavailableReasonV1>
-    {
+    ) -> Result<Option<LatestCodeTextGenerationV1>, PreparedQueryErrorV1> {
         if let Some(latest) = self
             .latest_text_serving_for_scope(scope)
             .await
@@ -372,8 +364,9 @@ impl CodeIndexSchedulerRegistryV1 {
         {
             return Ok(Some(latest));
         }
-        self.generation_for(scope, generation)
+        self.generation_for_controlled(scope, generation, None)
             .await
+            .map_err(|_| PreparedQueryErrorV1::Unavailable)?
             .map(|latest| latest.map(|latest| latest.text_generation_handle()))
     }
 
@@ -390,7 +383,6 @@ impl CodeIndexSchedulerRegistryV1 {
         let resolution = async {
             if let Some(cursor) = page.cursor.as_ref() {
                 let expected_generation = (!is_unpinned_latest(requested)).then_some(requested);
-                let scope = request.scope().clone();
                 route_authenticated_prepared_query_cursor(
                     authority,
                     routing,
@@ -398,12 +390,11 @@ impl CodeIndexSchedulerRegistryV1 {
                     current_utc_micros()?,
                     expected_generation,
                     |generation| async move {
-                        self.exact_text_generation_for_route(&scope, &generation)
+                        self.exact_text_generation_for_route(request.scope(), &generation)
                             .await
                     },
                 )?
-                .await
-                .map_err(|_| PreparedQueryErrorV1::Unavailable)?
+                .await?
                 .ok_or(PreparedQueryErrorV1::Stale)
             } else if is_unpinned_latest(requested) {
                 self.latest_text_fresh_for_scope(request.scope())
@@ -411,8 +402,7 @@ impl CodeIndexSchedulerRegistryV1 {
                     .ok_or(PreparedQueryErrorV1::Unavailable)
             } else {
                 self.exact_text_generation_for_route(request.scope(), requested)
-                    .await
-                    .map_err(|_| PreparedQueryErrorV1::Unavailable)?
+                    .await?
                     .ok_or(PreparedQueryErrorV1::GenerationNotHeld)
             }
         };
@@ -435,8 +425,7 @@ impl CodeIndexSchedulerRegistryV1 {
         &self,
         scope: &tracedecay_contracts::ResolvedScope,
         generation: &CodeGenerationId,
-    ) -> Result<Option<LatestCodeTextGenerationV1>, code_search::CodeIndexSearchUnavailableReasonV1>
-    {
+    ) -> Result<Option<LatestCodeTextGenerationV1>, PreparedQueryErrorV1> {
         if let Some(latest) = self
             .retained_text_owner_freshness_for_scope(scope)
             .await
@@ -447,7 +436,7 @@ impl CodeIndexSchedulerRegistryV1 {
         }
         self.retained_graph_generation_for_scope(scope, generation)
             .await
-            .map_err(|_| code_search::CodeIndexSearchUnavailableReasonV1::GenerationUnavailable)
+            .map_err(|_| PreparedQueryErrorV1::Unavailable)
     }
 
     async fn resolve_graph_serving_generation(
@@ -464,7 +453,6 @@ impl CodeIndexSchedulerRegistryV1 {
         let resolution = async {
             if let Some(cursor) = page.cursor.as_ref() {
                 let expected_generation = (!is_unpinned_latest(requested)).then_some(requested);
-                let scope = request.scope().clone();
                 route_authenticated_prepared_query_cursor(
                     authority,
                     routing,
@@ -472,12 +460,11 @@ impl CodeIndexSchedulerRegistryV1 {
                     current_utc_micros()?,
                     expected_generation,
                     |generation| async move {
-                        self.exact_graph_generation_for_route(&scope, &generation)
+                        self.exact_graph_generation_for_route(request.scope(), &generation)
                             .await
                     },
                 )?
-                .await
-                .map_err(|_| PreparedQueryErrorV1::Unavailable)?
+                .await?
                 .ok_or(PreparedQueryErrorV1::Stale)
             } else if is_unpinned_latest(requested) {
                 self.current_text_owner_for_scope(request.scope(), deadline)
@@ -485,8 +472,7 @@ impl CodeIndexSchedulerRegistryV1 {
                     .ok_or(PreparedQueryErrorV1::Unavailable)
             } else {
                 self.exact_graph_generation_for_route(request.scope(), requested)
-                    .await
-                    .map_err(|_| PreparedQueryErrorV1::Unavailable)?
+                    .await?
                     .ok_or(PreparedQueryErrorV1::GenerationNotHeld)
             }
         };
@@ -4573,58 +4559,44 @@ mod tests {
     fn rejected_exact_generation_errors_keep_their_typed_refusal_contracts() {
         let generation = CodeGenerationId::new("generation.cursor-refusal").expect("generation");
 
-        let stale = rejected_cursor::<CodeQueryPage<String>>(
+        let failed = |error: PreparedQueryErrorV1| match rejected_cursor::<CodeQueryPage<String>>(
             UtcMicros(1),
             generation.clone(),
-            PreparedQueryErrorV1::Stale,
-        );
-        let RetrievalPortOutcome::Failed(stale_evidence) = stale else {
-            panic!("a stale cursor is a terminal failed evidence outcome: {stale:?}");
+            error,
+        ) {
+            RetrievalPortOutcome::Failed(evidence) => evidence,
+            outcome => panic!("expected a terminal failed outcome: {outcome:?}"),
         };
+        let refused = |error: PreparedQueryErrorV1| match rejected_cursor::<CodeQueryPage<String>>(
+            UtcMicros(1),
+            generation.clone(),
+            error,
+        ) {
+            RetrievalPortOutcome::Refused(_, problem) => problem,
+            outcome => panic!("expected a typed refusal: {outcome:?}"),
+        };
+
         assert_eq!(
-            stale_evidence.omissions[0].reason,
+            failed(PreparedQueryErrorV1::Stale).omissions[0].reason,
             OmissionReason::CursorExpired
         );
-
-        let foreign = rejected_cursor::<CodeQueryPage<String>>(
-            UtcMicros(1),
-            generation.clone(),
-            PreparedQueryErrorV1::Foreign,
-        );
-        let RetrievalPortOutcome::Failed(foreign_evidence) = foreign else {
-            panic!("a foreign cursor is a terminal failed evidence outcome: {foreign:?}");
-        };
         assert_eq!(
-            foreign_evidence.omissions[0].reason,
+            failed(PreparedQueryErrorV1::Foreign).omissions[0].reason,
             OmissionReason::CursorForeign
         );
 
-        let not_held = rejected_cursor::<CodeQueryPage<String>>(
-            UtcMicros(1),
-            generation.clone(),
-            PreparedQueryErrorV1::GenerationNotHeld,
-        );
-        let RetrievalPortOutcome::Refused(_, problem) = not_held else {
-            panic!("an unheld pin is a typed refusal: {not_held:?}");
-        };
+        let not_held = refused(PreparedQueryErrorV1::GenerationNotHeld);
         assert!(
             matches!(
-                problem.as_ref(),
+                not_held.as_ref(),
                 ApplicationProblem::NotFoundOrNotAuthorized { .. }
             ),
-            "generation-not-held must stay not-found/not-authorized: {problem:?}"
+            "generation-not-held must stay not-found/not-authorized: {not_held:?}"
         );
 
-        let invalid = rejected_cursor::<CodeQueryPage<String>>(
-            UtcMicros(1),
-            generation,
-            PreparedQueryErrorV1::Invalid,
-        );
-        let RetrievalPortOutcome::Refused(_, problem) = invalid else {
-            panic!("an invalid cursor is a typed refusal: {invalid:?}");
-        };
+        let invalid = refused(PreparedQueryErrorV1::Invalid);
         assert_eq!(
-            problem
+            invalid
                 .diagnostic()
                 .map(|diagnostic| diagnostic.code.as_str()),
             Some("cursor.invalid")
