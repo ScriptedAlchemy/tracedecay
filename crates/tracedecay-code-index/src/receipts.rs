@@ -129,12 +129,6 @@ pub fn batch_can_activate(batch: &ProjectionBatchReceiptV1) -> bool {
     })
 }
 
-/// No-op projection decisions: reused chunks are request-authenticated and do
-/// not emit per-chunk decisions after the parent-delta receipt cut.
-pub fn decisions_for_noop(_changes: &ChangedCodeChunkSetV1) -> Vec<ChunkProjectionDecisionV1> {
-    Vec::new()
-}
-
 /// Request authentication shared by the expanded and replayed receipt paths.
 pub(crate) fn validate_request(
     request: &ProjectionBatchRequestV1,
@@ -624,8 +618,7 @@ mod tests {
         );
         assert!(changeset_is_noop(&changes));
         let request = batch_request(changes);
-        let decisions = decisions_for_noop(&request.changes);
-        let batch = build_batch_receipt(&request, &decisions).expect("no-op batch builds");
+        let batch = build_batch_receipt(&request, &[]).expect("no-op batch builds");
 
         // Zero work: reused_count covers the set; no affected rows.
         assert!(batch_proves_zero_work(&batch));
@@ -636,8 +629,7 @@ mod tests {
 
         // Replaying the identical no-op batch reproduces the identical
         // publication digest: the receipt proves the replay did nothing.
-        let replayed = build_batch_receipt(&request, &decisions_for_noop(&request.changes))
-            .expect("replay builds");
+        let replayed = build_batch_receipt(&request, &[]).expect("replay builds");
         assert_eq!(batch, replayed);
     }
 

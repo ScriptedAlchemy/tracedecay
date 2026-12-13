@@ -2536,9 +2536,9 @@ where
 
         let intake = self.intake_at(request.sealed_at, registry_for_snapshot(&request.snapshot)?);
         let capability = intake
-            .admit(request.snapshot.clone())
+            .admit(request.snapshot)
             .map_err(CodeIndexProductionErrorV1::Intake)?;
-        let validated = capability.snapshot().clone();
+        let validated = capability.snapshot();
         let captured_files = captured_files(&validated.snapshot, request.captured_files)?;
 
         lexical_page_source::checkpoint(control)?;
@@ -2557,7 +2557,7 @@ where
                     .plan_increment_with_invalidation(
                         parent.manifest(),
                         parent.snapshot(),
-                        &validated,
+                        validated,
                         &request.changed_files,
                         &request.invalidations,
                     )
@@ -2569,7 +2569,7 @@ where
                     .collect::<BTreeSet<_>>();
                 let manifest = planner
                     .plan_generation_with_invalidation(
-                        &validated,
+                        validated,
                         Some(parent.manifest()),
                         &triggers,
                         request.sealed_at,
@@ -2585,7 +2585,7 @@ where
             None => (
                 planner
                     .plan_generation_with_invalidation(
-                        &validated,
+                        validated,
                         None,
                         &request.invalidations,
                         request.sealed_at,

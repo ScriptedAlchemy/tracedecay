@@ -337,15 +337,6 @@ impl StaticLanguageRegistry {
             .expect("compiled extraction descriptors must be unique")
     }
 
-    /// Build a registry from explicit descriptors (test seams and pinned
-    /// custom registries). Invalid duplicate lookup keys panic here to
-    /// preserve the infallible constructor; use [`Self::try_from_descriptors`]
-    /// to receive the typed domain rejection instead.
-    pub fn from_descriptors(descriptors: Vec<LanguageDescriptorV1>) -> Self {
-        Self::try_from_descriptors(descriptors)
-            .expect("language descriptors must have unique language, alias, and extension keys")
-    }
-
     /// Try to build a registry from explicit canonical descriptors.
     pub fn try_from_descriptors(
         mut descriptors: Vec<LanguageDescriptorV1>,
