@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { FeatureContextInvocation } from '@t3tools/plugin-api/feature-context';
 import { FeatureEvidence, FeatureEvidenceError } from '@t3tools/plugin-api/feature-evidence';
-import { FeatureProjectStorage } from '@t3tools/plugin-api/feature-project-storage';
+import { FeatureProjectStorage, FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
 import * as Cause from 'effect/Cause';
 import * as Deferred from 'effect/Deferred';
@@ -78,11 +78,18 @@ function fixture({ age = 5_000, phase = 'start' } = {}) {
     ['message', [message]], ['run', [run]], ['turn-item', [file]], ['node', [tool, root]],
   ]);
   const evidence = {
-    readWorkspace: Effect.sync(() => { state.evidenceReads++; return { ...workspace }; }),
-    readChanges: ({ throughSequence }) => Effect.succeed({
-      completeness: state.coverage, throughSequence, items: changes,
+    readWorkspace: Effect.suspend(() => {
+      state.evidenceReads++;
+      return state.failWorkspace
+        ? Effect.fail(new FeatureEvidenceError({ reason: state.failWorkspace }))
+        : Effect.sync(() => ({ ...workspace }));
     }),
-    query: ({ kind, runId, turnItemFilter, revision }) => Effect.sync(() => {
+    readChanges: ({ throughSequence }) => state.failChanges
+      ? Effect.fail(new FeatureEvidenceError({ reason: state.failChanges }))
+      : Effect.succeed({ completeness: state.coverage, throughSequence, items: changes }),
+    query: ({ kind, runId, turnItemFilter, revision }) => state.failPage
+      ? Effect.fail(new FeatureEvidenceError({ reason: state.failPage }))
+      : Effect.sync(() => {
       assert.equal(kind, 'turn-item');
       assert.equal(runId, run.id);
       assert.equal(turnItemFilter, 'file-changes');
@@ -99,7 +106,9 @@ function fixture({ age = 5_000, phase = 'start' } = {}) {
     }),
   };
   const storage = {
-    list: (id, { prefix }) => Effect.sync(() => {
+    list: (id, { prefix }) => state.failNotes
+      ? Effect.fail(new FeatureProjectStorageError({ reason: state.failNotes }))
+      : Effect.sync(() => {
       assert.equal(id, 'decisions');
       state.noteReads++;
       return {
@@ -112,9 +121,8 @@ function fixture({ age = 5_000, phase = 'start' } = {}) {
     Effect.provideService(FeatureEvidence, evidence),
     Effect.provideService(FeatureProjectStorage, storage),
     Effect.provideService(FeatureServiceInvocation, {}),
-    Effect.provideService(FeatureContextInvocation, { queryDeliveries: () => Effect.succeed({
-      coverage: 'complete', nextCursor: null, items: state.receipts,
-    }) }),
+    Effect.provideService(FeatureContextInvocation, { queryDeliveries: () => Effect.succeed(state.pages
+      ? state.pages.shift() : { coverage: 'complete', nextCursor: null, items: state.receipts }) }),
   );
   state.collect = (turn = input) => Effect.runPromise(supply(decisionContext.collect(turn)));
   state.revalidate = items => Effect.runPromise(supply(decisionContext.revalidate(input, items)));
@@ -199,4 +207,74 @@ test('cancellation interrupts the edit read before any note is retrieved', async
   assert.equal(exit._tag, 'Failure');
   assert.equal(Cause.hasInterrupts(exit.cause), true);
   assert.equal(state.noteReads, 0);
+});
+
+test('Scout degrades quietly when evidence or storage is stale, missing or invalid', async () => {
+  const cases = {
+    'workspace is unavailable': s => { s.failWorkspace = 'unavailable'; },
+    'change history is stale': s => { s.failChanges = 'stale'; },
+    'change history needs a resync': s => { s.coverage = 'resync-required'; },
+    'edit page is unavailable': s => { s.failPage = 'internal'; },
+    'edit record is missing': s => { s.blockEdit = Effect.fail(new FeatureEvidenceError({ reason: 'not-found' })); },
+    'edit record is truncated': s => { s.record = 'more'; },
+    'decision storage is unavailable': s => { s.failNotes = 'unavailable'; },
+    'decision storage holds an invalid record': s => { s.notes[1].revision = 99; },
+  };
+  for (const [label, mutate] of Object.entries(cases)) {
+    const state = fixture();
+    mutate(state);
+    assert.deepEqual(await state.collect(), [], label);
+  }
+});
+
+test('Scout never rejects and never reads evidence for text that is not the exact command', async () => {
+  const state = fixture();
+  state.failWorkspace = 'internal';
+  for (const text of ['tracedecay scout', 'tracedecay scout ', ' tracedecay scout', 'Tracedecay scout',
+    'please run tracedecay scout', 'tracedecay scout\nmore']) {
+    const items = await state.collect({ ...state.input, text });
+    assert.deepEqual(items, [], JSON.stringify(text));
+  }
+  // Only the exact command reaches evidence; the others must not have read any.
+  assert.equal(state.evidenceReads, 1);
+});
+
+test('revalidate follows every delivery page and withholds on a prior accepted or uncertain send', async () => {
+  const receipt = { contributorId: 'recall', runId: request.runId, messageId: request.messageId,
+    attemptId: 'older-attempt', phase: request.phase, status: 'uncertain',
+    sources: [{ sourceId: 'decisions/2' }] };
+  for (const status of ['accepted', 'uncertain']) {
+    const state = fixture();
+    const items = await state.collect();
+    // The matching receipt sits on the second page, behind an unrelated first page.
+    state.pages = [
+      { coverage: 'complete', nextCursor: 'page-2', items: [] },
+      { coverage: 'unknown', nextCursor: null, items: [{ receipt: { ...receipt, status } }] },
+    ];
+    assert.equal(await state.revalidate(items), false, status);
+  }
+});
+
+test('revalidate ignores receipts for another message, an unsent send, or an empty source list', async () => {
+  const base = { contributorId: 'recall', runId: request.runId, messageId: request.messageId,
+    attemptId: 'older-attempt', phase: request.phase, status: 'accepted',
+    sources: [{ sourceId: 'decisions/2' }] };
+  for (const receipt of [
+    { ...base, messageId: 'another-message' },
+    { ...base, status: 'unsent' },
+    { ...base, sources: [] },
+    { ...base, contributorId: 'another-contributor' },
+  ]) {
+    const state = fixture();
+    const items = await state.collect();
+    state.receipts.push({ receipt });
+    assert.equal(await state.revalidate(items), true, JSON.stringify(receipt));
+  }
+});
+
+test('revalidate withholds when the delivery journal is expired', async () => {
+  const state = fixture();
+  const items = await state.collect();
+  state.pages = [{ coverage: 'expired', nextCursor: null, items: [] }];
+  assert.equal(await state.revalidate(items), false);
 });
