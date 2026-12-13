@@ -702,7 +702,7 @@ fn every_supported_hook_token_has_exact_typed_routing_and_skips_startup() {
     let command = Cli::command();
     for hook in CAPTURE_ONLY {
         assert!(
-            Cli::command().find_subcommand(hook).is_none(),
+            command.find_subcommand(hook).is_none(),
             "{hook} must not be duplicated as a Clap response route"
         );
         // Extra argv reaches the boundary's no-argument refusal before
@@ -775,20 +775,18 @@ fn every_supported_hook_token_has_exact_typed_routing_and_skips_startup() {
         ("hook-pi-event", HookResponseCommand::PiEvent),
         ("hook-droid-event", HookResponseCommand::DroidEvent),
     ];
-    let clap_hooks: Vec<String> = command
+    let mut clap_hooks: Vec<&str> = command
         .get_subcommands()
-        .map(|subcommand| subcommand.get_name().to_owned())
+        .map(clap::Command::get_name)
         .filter(|name| name.starts_with("hook-"))
         .collect();
     let mut expected_response = expected_routes
         .iter()
         .map(|(name, _)| *name)
         .collect::<Vec<_>>();
-    expected_response.sort();
-    let mut actual_response = clap_hooks.clone();
-    actual_response.sort();
-    assert_eq!(actual_response, expected_response);
-    assert_eq!(clap_hooks.len(), 17);
+    expected_response.sort_unstable();
+    clap_hooks.sort_unstable();
+    assert_eq!(clap_hooks, expected_response);
     for (name, _) in expected_routes {
         let subcommand = command
             .find_subcommand(name)
@@ -803,7 +801,7 @@ fn every_supported_hook_token_has_exact_typed_routing_and_skips_startup() {
                 &command,
                 Commands::HookResponse(actual) if *actual == expected
             ),
-            "{hook} must parse to its exhaustive typed response route: {command:?}"
+            "{hook} must parse to {expected:?}"
         );
         assert!(
             should_skip_startup_maintenance(&command),
@@ -828,7 +826,8 @@ fn every_supported_hook_token_has_exact_typed_routing_and_skips_startup() {
             "{hook} must retain strict no-argument validation"
         );
         let help = Cli::try_parse_from(["tracedecay", hook, "--help"])
-            .expect_err("hidden hook routes still own their help output");
+            .err()
+            .expect("hidden hook routes still own their help output");
         assert_eq!(
             help.kind(),
             clap::error::ErrorKind::DisplayHelp,
