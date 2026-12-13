@@ -167,6 +167,9 @@ impl<'a> GraphQueryManager<'a> {
     /// the prefix still keeps a symbol inside it alive. Filtering the census
     /// before the relation scan would drop those incoming edges and report
     /// live symbols as dead.
+    ///
+    /// Constants and statics are excluded because extraction omits value
+    /// reads within the declaring file. Data keys and headings are excluded.
     #[tracing::instrument(name = "usecases.graph.dead_code", level = "trace", skip_all)]
     pub async fn find_dead_code(
         &self,
@@ -175,6 +178,33 @@ impl<'a> GraphQueryManager<'a> {
         path_prefix: Option<&str>,
         limit: Option<usize>,
     ) -> Result<Vec<CodeGraphSymbolSummaryV1>> {
+        if let Some(kind) = kinds
+            .iter()
+            .find(|kind| !dead_code_supports_kind(kind.as_str()))
+        {
+            return Err(invalid_request(&format!(
+                "dead code cannot judge `{}` symbols because extraction omits reads within the declaring file",
+                kind.as_str()
+            )));
+        }
+        // Data extractors project keys as constants and tables and headings as
+        // modules. File nodes do not enter the symbol projection.
+        let data_files = if kinds.is_empty() || kinds.contains(&NodeKind::Module) {
+            let _span = tracing::trace_span!("usecases.graph.dead_code.files").entered();
+            self.reader
+                .files(MAX_ANALYTICAL_SYMBOLS, Arc::clone(&self.cancellation))
+                .map_err(GraphQueryError::from)?
+                .into_iter()
+                .filter(|file| {
+                    file.language
+                        .as_ref()
+                        .is_some_and(|language| is_data_language(language.as_str()))
+                })
+                .map(|file| file.file_occurrence_id)
+                .collect::<HashSet<_>>()
+        } else {
+            HashSet::new()
+        };
         let symbols = {
             let _span = tracing::trace_span!("usecases.graph.dead_code.symbols").entered();
             {
@@ -253,6 +283,11 @@ impl<'a> GraphQueryManager<'a> {
                 };
                 tracedecay_domain::path_matches_scope(path, path_prefix)
                     && (kind_filter.is_empty() || kind_filter.contains(metadata.kind.as_str()))
+                    && dead_code_supports_kind(&metadata.kind)
+                    && symbol
+                        .binding
+                        .as_ref()
+                        .is_some_and(|binding| !data_files.contains(&binding.file))
                     && (include_public || metadata.visibility != "public")
                     && metadata.simple_name != "main"
                     && !classification.is_test_entrypoint(path, metadata)
@@ -693,6 +728,16 @@ pub fn is_test_marker(record: &tracedecay_code_index::lineage::LineageSymbolReco
     tracedecay_code_index::is_test_marker(record)
 }
 
+/// Whether dead code accepts the wire spelling of a known [`NodeKind`].
+pub fn dead_code_supports_kind(kind: &str) -> bool {
+    !matches!(kind, "const" | "static")
+}
+
+/// Languages whose symbols are data keys or prose headings, not code.
+fn is_data_language(language: &str) -> bool {
+    matches!(language, "json" | "toml" | "markdown")
+}
+
 fn unavailable(detail: &str) -> GraphQueryError {
     GraphQueryError::EvidenceUnavailable {
         reason_code: "verified-code-graph-evidence-unavailable",
@@ -936,12 +981,15 @@ mod dead_code_scope_tests {
     };
     use tracedecay_graph_db::NeverCancelled;
 
-    use super::{CodeGraphInteractiveReader, GraphQueryManager, NodeKind};
+    use super::{
+        CodeGraphInteractiveReader, CodeGraphReadError, GraphQueryError, GraphQueryManager,
+        NodeKind,
+    };
 
-    /// One unreferenced function the census should consider dead.
     struct FixtureSymbol {
         path: &'static str,
         name: &'static str,
+        kind: NodeKind,
     }
 
     fn fixture_id<T>(value: impl Into<String>) -> T
@@ -958,6 +1006,16 @@ mod dead_code_scope_tests {
         T::Error: Debug,
     {
         fixture_id(format!("sha256:{ordinal:064x}"))
+    }
+
+    /// The language the indexer assigns `path`, by its extension.
+    fn fixture_language(path: &str) -> &'static str {
+        match path.rsplit('.').next() {
+            Some("json") => "json",
+            Some("toml") => "toml",
+            Some("md") => "markdown",
+            _ => "rust",
+        }
     }
 
     /// Publishes `symbols` into an in-memory generation, drawing a `Calls` edge
@@ -981,7 +1039,10 @@ mod dead_code_scope_tests {
                     files.push(SanitizedCodeFileV1 {
                         file_occurrence_id: occurrence.clone(),
                         logical_path: fixture.path.to_owned(),
-                        language: Some(LanguageId::new("rust").expect("fixture language")),
+                        language: Some(
+                            LanguageId::new(fixture_language(fixture.path))
+                                .expect("fixture language"),
+                        ),
                         content_digest: fixture_digest(5_000 + files.len()),
                         disposition: SnapshotFileDispositionV1::Present,
                     });
@@ -994,7 +1055,7 @@ mod dead_code_scope_tests {
                 identity: fixture_digest(1_000 + ordinal),
                 qualified_name: fixture.name.to_owned(),
                 simple_name: fixture.name.to_owned(),
-                kind: "function".to_owned(),
+                kind: fixture.kind.as_str().to_owned(),
                 visibility: "private".to_owned(),
                 branches: 0,
                 loops: 0,
@@ -1099,14 +1160,17 @@ mod dead_code_scope_tests {
                 FixtureSymbol {
                     path: "benchmark_data/index-bench/a.rs",
                     name: "bench_alpha",
+                    kind: NodeKind::Function,
                 },
                 FixtureSymbol {
                     path: "benchmark_data/index-bench/b.rs",
                     name: "bench_beta",
+                    kind: NodeKind::Function,
                 },
                 FixtureSymbol {
                     path: "crates/product/src/lib.rs",
                     name: "orphan_gamma",
+                    kind: NodeKind::Function,
                 },
             ],
             &[],
@@ -1145,14 +1209,17 @@ mod dead_code_scope_tests {
                 FixtureSymbol {
                     path: "benchmark_data/index-bench/a.rs",
                     name: "bench_caller",
+                    kind: NodeKind::Function,
                 },
                 FixtureSymbol {
                     path: "crates/product/src/lib.rs",
                     name: "called_from_the_corpus",
+                    kind: NodeKind::Function,
                 },
                 FixtureSymbol {
                     path: "crates/product/src/orphan.rs",
                     name: "orphan_delta",
+                    kind: NodeKind::Function,
                 },
             ],
             &[(0, 1)],
@@ -1169,5 +1236,73 @@ mod dead_code_scope_tests {
             vec!["crates/product/src/orphan.rs"],
             "a symbol called only from outside the prefix is still alive"
         );
+    }
+
+    #[tokio::test]
+    async fn data_file_symbols_are_not_dead_code_candidates() {
+        let reader = fixture_reader(
+            &[
+                FixtureSymbol {
+                    path: "docs/guide.md",
+                    name: "usage_heading",
+                    kind: NodeKind::Module,
+                },
+                FixtureSymbol {
+                    path: "package.json",
+                    name: "engines",
+                    kind: NodeKind::Const,
+                },
+                FixtureSymbol {
+                    path: "config/settings.toml",
+                    name: "server",
+                    kind: NodeKind::Module,
+                },
+                FixtureSymbol {
+                    path: "src/lib.rs",
+                    name: "orphan_module",
+                    kind: NodeKind::Module,
+                },
+                FixtureSymbol {
+                    path: "src/limits.rs",
+                    name: "limit",
+                    kind: NodeKind::Static,
+                },
+            ],
+            &[],
+        );
+        let manager = GraphQueryManager::new(&reader, Arc::new(NeverCancelled));
+
+        for kinds in [&[NodeKind::Module][..], &[]] {
+            let dead = manager
+                .find_dead_code(kinds, false, None, Some(10))
+                .await
+                .expect("dead-code census");
+            assert_eq!(reported_paths(&dead), vec!["src/lib.rs"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn value_kinds_are_refused_instead_of_reported() {
+        let reader = fixture_reader(
+            &[FixtureSymbol {
+                path: "src/lib.rs",
+                name: "orphan_code",
+                kind: NodeKind::Function,
+            }],
+            &[],
+        );
+        let manager = GraphQueryManager::new(&reader, Arc::new(NeverCancelled));
+
+        for kind in [NodeKind::Const, NodeKind::Static] {
+            let error = manager
+                .find_dead_code(&[NodeKind::Function, kind.clone()], true, None, Some(10))
+                .await
+                .expect_err("a value kind cannot be judged");
+            let GraphQueryError::Read(CodeGraphReadError::InvalidRequest { detail }) = &error
+            else {
+                panic!("a value kind must be an invalid request: {error:?}");
+            };
+            assert!(detail.contains(&format!("`{}`", kind.as_str())), "{detail}");
+        }
     }
 }
