@@ -508,10 +508,10 @@ fn find_hook_analytics_rows(profile: &std::path::Path) -> Vec<serde_json::Value>
 }
 
 #[cfg(unix)]
-fn latest_pre_compact_row(
-    rows: &[serde_json::Value],
+fn latest_pre_compact_row<'a>(
+    rows: &'a [serde_json::Value],
     session_id: &str,
-) -> Option<&serde_json::Value> {
+) -> Option<&'a serde_json::Value> {
     rows.iter().rev().find(|row| {
         row["event"] == "hook_completed"
             && row["agent"] == "cursor"
