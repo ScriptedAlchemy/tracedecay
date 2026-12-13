@@ -26,7 +26,7 @@ use serde_json::Value;
 use thiserror::Error;
 use tracedecay_contracts::catalog_composition::CatalogCompositionError;
 use tracedecay_contracts::feedback::{
-    FeedbackAdvisoryCycleSurfaceRequestV1, FeedbackProximityReadRequestV1,
+    FeedbackAdvisoryCycleSurfaceRequestV1, FeedbackHandleRequestV1, FeedbackProximityReadRequestV1,
     TestResultsSurfaceRequestV1,
 };
 use tracedecay_contracts::git::{
@@ -222,8 +222,6 @@ fn adapt_shipped_diagnostics_request(
     }))
 }
 
-pub type FeedbackSurfaceRequest = tracedecay_contracts::feedback::FeedbackHandleRequestV1;
-
 #[derive(Debug, Serialize, Deserialize)]
 pub enum ApplicationSurfaceRequest {
     GitRead(GitReadSurfaceRequest),
@@ -233,7 +231,7 @@ pub enum ApplicationSurfaceRequest {
     NativeIntegration(NativeIntegrationSurfaceRequest),
     /// Every handle-addressed feedback read, including impact and affected
     /// tests: the operation selects the daemon route, the handle is the body.
-    Feedback(FeedbackSurfaceRequest),
+    Feedback(FeedbackHandleRequestV1),
     FeedbackAdvisoryCycle(FeedbackAdvisoryCycleSurfaceRequestV1),
     FeedbackProximity(FeedbackProximityReadRequestV1),
     TestResults(TestResultsSurfaceRequestV1),
@@ -797,10 +795,10 @@ pub fn parse_application_surface_request(
         | ApplicationSurfaceOperation::FeedbackList
         | ApplicationSurfaceOperation::FeedbackImpact
         | ApplicationSurfaceOperation::AffectedTests => {
-            let request: FeedbackSurfaceRequest = serde_json::from_value(value)
+            let request: FeedbackHandleRequestV1 = serde_json::from_value(value)
                 .map_err(ApplicationSurfaceAdapterError::invalid_request)?;
             Ok(ApplicationSurfaceRequest::Feedback(
-                FeedbackSurfaceRequest::new(request.request_handle)
+                FeedbackHandleRequestV1::new(request.request_handle)
                     .map_err(|_| ApplicationSurfaceAdapterError::InvalidRequestHandle)?,
             ))
         }

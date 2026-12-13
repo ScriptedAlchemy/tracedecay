@@ -8,13 +8,13 @@ use tracedecay_api::{
     CanonicalInvocationResult, HttpApplicationControls, HttpApplicationRequest, HttpSseEvent,
     application_router,
 };
+use tracedecay_contracts::feedback::FeedbackHandleRequestV1;
 use tracedecay_contracts::{
     APPLICATION_DEFAULT_PROFILE_ID, ApplicationContractError, CancellationSignal, Deadline,
     RequestId, ResultContractRef, RetryDirective, SafeDiagnostic, StreamEvent,
 };
 use tracedecay_daemon_protocol::{
-    ApplicationSurfaceRequest, BindingResolution, CatalogBindingResolver, FeedbackSurfaceRequest,
-    RequestedOutputFormat,
+    ApplicationSurfaceRequest, BindingResolution, CatalogBindingResolver, RequestedOutputFormat,
 };
 use tracedecay_daemon_service::application_surface::{
     resolve_application_surface_dispatch, resolve_http_application_surface_dispatch,
@@ -176,7 +176,7 @@ fn cli_mcp_and_http_dispatch_feedback_list_to_one_callable_contract() {
     let operation = ApplicationSurfaceOperation::FeedbackList;
     let request = || {
         ApplicationSurfaceRequest::Feedback(
-            FeedbackSurfaceRequest::new("rh_missing-application-parity".to_owned())
+            FeedbackHandleRequestV1::new("rh_missing-application-parity".to_owned())
                 .expect("feedback request"),
         )
     };

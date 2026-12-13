@@ -32,6 +32,7 @@ use tracedecay_application::operation_stream::{
 };
 use tracedecay_application::primitives::StorageStatusPrimitiveRequest;
 use tracedecay_code_index_runtime::code_index_scheduler::CodeIndexHintPolicyV1;
+use tracedecay_contracts::feedback::FeedbackHandleRequestV1;
 use tracedecay_contracts::feedback::{
     FEEDBACK_DIAGNOSTICS_CAPABILITY_ID_V1, FEEDBACK_LIST_CAPABILITY_ID_V1,
     FeedbackDiagnosticsReadRequestV1,
@@ -47,7 +48,7 @@ use tracedecay_contracts::{
     RequestId, ResolvedScope, ResultContractRef,
 };
 use tracedecay_daemon_protocol::{
-    ApplicationSurfaceInvocationResult, ApplicationSurfaceRequest, FeedbackSurfaceRequest,
+    ApplicationSurfaceInvocationResult, ApplicationSurfaceRequest,
     parse_application_surface_request,
 };
 use tracedecay_daemon_protocol::{
@@ -1021,7 +1022,7 @@ fn normalize_application_envelope(value: &mut Value) {
 
 fn feedback_diagnostics_request(request_handle: &str) -> ApplicationSurfaceRequest {
     ApplicationSurfaceRequest::Feedback(
-        FeedbackSurfaceRequest::new(request_handle.to_owned()).expect("feedback request"),
+        FeedbackHandleRequestV1::new(request_handle.to_owned()).expect("feedback request"),
     )
 }
 
