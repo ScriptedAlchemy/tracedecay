@@ -358,8 +358,10 @@ fn a_receipt_spool_root_that_is_not_a_directory_is_reported_on_status() {
     let home = tempfile::TempDir::new().unwrap();
     let home = home.path().canonicalize().unwrap();
     let project = init_git_project(&home);
-    let _daemon = spawn_tracedecay_daemon(&home);
+    let daemon = spawn_tracedecay_daemon(&home);
     tracedecay(&home, &project, &["init"]);
+    // Stop replay before replacing its spool so it cannot create files during removal.
+    drop(daemon);
     let layout = default_profile_sharded_layout(&project, &home.join(".tracedecay")).unwrap();
     let receipts =
         hook_delivery_receipt_spool_root(&layout.data_root, NativeHostIdentityV1::CursorDesktop);
@@ -368,6 +370,7 @@ fn a_receipt_spool_root_that_is_not_a_directory_is_reported_on_status() {
     }
     std::fs::create_dir_all(receipts.parent().unwrap()).unwrap();
     std::fs::write(&receipts, b"not a receipt spool").unwrap();
+    let _daemon = spawn_tracedecay_daemon(&home);
     capture_edit(&home, &project, "after-unsafe-root");
 
     let failed = json!({
