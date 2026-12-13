@@ -249,7 +249,7 @@ rust_test(
     rustc_flags = perf_rustc_flags(0),
     crate_features = ["default", "full", "lite", "medium", "production", "rmcp-benchmark", "test-helpers", "test-transport", "token-counting"],
     compile_data = glob(["assets/**", "data/**", "fixtures/**", "resources/**", "tests/common/**", "tests/fixtures/**", "tests/session_suite/**", "vendor/**"], allow_empty = True) + ["//crates/tracedecay-agent-hosts:src_agents_hermes_templates", "//tests:shared_fixtures"],
-    data = glob(["assets/**", "data/**", "fixtures/**", "resources/**", "tests/common/**", "tests/fixtures/**", "tests/session_suite/**", "vendor/**"], allow_empty = True) + ["//tests:support"] + ["//tests:fixtures"] + ["//scripts:run-session-temporal-benchmark.sh"],
+    data = glob(["assets/**", "data/**", "fixtures/**", "resources/**", "tests/common/**", "tests/fixtures/**", "tests/session_suite/**", "vendor/**"], allow_empty = True) + ["//tests:support"] + ["//scripts:run-session-temporal-benchmark.sh"],
     rustc_env = {"CARGO_TARGET_TMPDIR": "/tmp"},
 )
 
