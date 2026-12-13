@@ -143,6 +143,7 @@ verify an existing installation offline using the same output and trusted pin.
   installation and runtime test before advertising it. The automated ELF and
   merge fixtures alone establish no runtime support. Ambiguous ELF libc,
   universal Mach-O, Windows and 32-bit libraries are refused.
+  [Qualify every target](#qualify-every-target) before publishing a companion.
 - T3 allows 64 MiB per file and 512 MiB per inventory. A companion is limited
   to 8 MiB. The expanded addon is limited to 192 MiB.
 - On a mismatch, check the execution host and the trusted release pin. Never
@@ -152,6 +153,48 @@ verify an existing installation offline using the same output and trusted pin.
   the abandoned staging directory under its output lock. A corrupt download
   cannot replace the selected release. Keep the previous installation selected
   until verification of the separate candidate succeeds.
+
+## Qualify every target
+
+A companion may name a target only after its exact inventory answered a native
+query on a matching host. On each execution host, run the smoke command against
+the final single-target or combined source with its trusted pin. Use the runtime
+that will host the worker: the default is the current Node, `--runtime` selects
+another executable, and `--electron` runs a packaged Electron binary as Node.
+
+```sh
+node plugin/t3/qualification.mjs smoke "$SOURCE" "$PIN" > "$TARGET-node.json"
+node plugin/t3/qualification.mjs smoke "$SOURCE" "$PIN" \
+  --runtime "$APP_EXECUTABLE" --electron > "$TARGET-electron.json"
+```
+
+The smoke selects the variant for that runtime's OS, CPU, libc and Node-API
+level. It refuses an indeterminate libc. It checks the inventory digest, both
+worker files against their declarations and the addon header against the
+target. It then starts the shipped `engine.mjs` with `PATH=/usr/bin:/bin`,
+no global Git configuration and a temporary home, and requests symbols from a
+synthetic Git repository over `query-v1`. The receipt records the inventory,
+descriptor, companion pin, runtime versions and the verified source digest.
+
+Before publishing, check each advertised runtime against the receipts from trusted runners.
+
+```sh
+node plugin/t3/qualification.mjs check "$SOURCE" "$PIN" --require node receipts/*.json
+node plugin/t3/qualification.mjs check "$SOURCE" "$PIN" --require electron receipts/*.json
+```
+
+The check fails and names each target without a passing receipt for its
+inventory and descriptor from a matching runtime at or above its Node-API level.
+Merging preserves inventories and descriptors, so per-target receipts remain
+valid for the combined companion. Remove an unqualified variant by merging only
+qualified inputs. Never edit the companion. Receipts from emulated or foreign
+hosts do not qualify a target. Verify runner provenance separately. The check
+uses local records and cannot establish where they came from. Omitting
+`--require` checks for at least one runtime per target. These commands require
+a runtime that can execute Node scripts and do not verify a self-contained
+server executable. Run `TD_QUALIFY_DISTRIBUTION="$SOURCE"
+TD_QUALIFY_SHA256="$PIN" node --test plugin/t3/test/qualification.test.mjs`
+to repeat the smoke with corrupted-copy refusals.
 
 ## Select a release or roll back
 

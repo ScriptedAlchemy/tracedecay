@@ -13,6 +13,8 @@ mkdir "$stage/package"
 seed="$stage/seed"
 node plugin/t3/package.mjs "$T3_ROOT" "$seed" --target darwin-arm64
 pin=$(shasum -a 256 "$seed/federation-artifacts.json" | cut -d' ' -f1)
+node plugin/t3/qualification.mjs smoke "$seed" "$pin" > "$out/node-receipt.json"
+node plugin/t3/qualification.mjs check "$seed" "$pin" --require node "$out/node-receipt.json"
 cat > "$stage/package/package.json" <<JSON
 {
   "name": "@tracedecay/t3-darwin-arm64",

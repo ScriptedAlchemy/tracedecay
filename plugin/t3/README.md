@@ -86,7 +86,7 @@ When a provider reports compaction, the Agents panel shows the last status and t
 
 ## Inspect a worktree and save a decision
 
-Build the native release on the target machine. The development packager accepts macOS and Linux on arm64 or x64. Only macOS arm64 has been exercised.
+Build the native release on the target machine. The development packager accepts macOS and Linux on arm64 or x64. Publish only targets that pass the [qualification check](DISTRIBUTION.md#qualify-every-target) on a matching host. Native runs have covered macOS arm64 and Linux x64 with glibc. macOS x64, Linux arm64 and musl have not been run.
 
 ```sh
 bazel build //crates/tracedecay-engine-node:addon

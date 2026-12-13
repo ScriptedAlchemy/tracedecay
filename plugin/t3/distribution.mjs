@@ -19,7 +19,7 @@ const maxMetadataBytes = 8 * 1024 * 1024;
 const maxAddonBytes = 192 * 1024 * 1024;
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
-async function boundedFile(file, limit) {
+export async function boundedFile(file, limit) {
   const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     const stat = await handle.stat();
@@ -132,7 +132,7 @@ export async function buildSnapshot(dist, release, target) {
   return canonicalArtifactJson({ descriptorSha256: sha256(release), target, files });
 }
 
-function workerResources(release) {
+export function workerResources(release) {
   const resources = release.projectWorkers.flatMap(worker => worker.resources ?? []);
   const engine = resources.find(resource => resource.localId === 'engine');
   const addon = resources.find(resource => resource.localId === 'addon');
@@ -259,7 +259,7 @@ export async function stageSelection(stage, directory, store, variant) {
   await stage.stageInstalledPluginStore(join(directory, 'plugin-artifacts'), environment, platform, architecture);
 }
 
-async function pinnedVariants({ directory, pin }) {
+export async function pinnedVariants({ directory, pin }) {
   const bytes = await boundedFile(join(directory, companionName), maxMetadataBytes);
   if (sha256(bytes) !== pin) throw new Error('The companion differs from the trusted SHA-256 pin.');
   const manifest = JSON.parse(bytes);

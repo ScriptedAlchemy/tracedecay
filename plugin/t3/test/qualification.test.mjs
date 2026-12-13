@@ -1,0 +1,106 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { chmod, cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
+import { hostTarget, pinnedVariants, targetKey } from '../distribution.mjs';
+import { checkDistribution, expectedQuery, probeRuntime, qualifyDistribution, receiptKind, requireQualified, requiredChecks }
+  from '../qualification.mjs';
+import { traceDecayRelease } from '../src/release.ts';
+
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+const resources = (platform, architecture) => [{ localId: 'engine', kind: 'node-worker', path: 'engine.mjs',
+  protocol: 'query-v1', size: 1, sha256: '1'.repeat(64), platforms: [platform], architectures: [architecture],
+  maxInputBytes: 1, maxFrameBytes: 1 }, { localId: 'addon', kind: 'data', path: 'engine.node.gz', size: 1,
+  sha256: '0'.repeat(64), platforms: [platform], architectures: [architecture], maxInputBytes: 1, maxFrameBytes: 1 }];
+const variant = (platform, architecture, libc, inventory) => ({ platform, architecture, libc, minNapi: 8,
+  release: traceDecayRelease('n', 'w', resources(platform, architecture)), inventorySha256: inventory.repeat(64) });
+const receiptFor = (item, runtime = {}) => ({
+  format: 1, kind: receiptKind, result: 'pass', pluginId: item.release.pluginId, releaseId: item.release.releaseId,
+  target: targetKey(item), inventorySha256: item.inventorySha256, minNapi: item.minNapi,
+  query: { ...expectedQuery, ms: 5 }, resources: { engine: '1'.repeat(64), addon: '0'.repeat(64) },
+  descriptorSha256: sha256(canonicalArtifactJson(item.release)), checks: [...requiredChecks],
+  runtime: { kind: 'node', node: '26.14.0', platform: item.platform, architecture: item.architecture, libc: item.libc, napi: 10, ...runtime },
+});
+
+test('only targets with a host-native receipt for their exact inventory can be advertised', () => {
+  const mac = variant('darwin', 'arm64', undefined, 'a');
+  const linux = variant('linux', 'x64', 'glibc', 'b');
+  const musl = variant('linux', 'arm64', 'musl', 'c');
+  assert.deepEqual(requireQualified([mac, linux], [receiptFor(mac), receiptFor(linux), receiptFor(linux, { kind: 'electron', electron: '44.10.1' })]),
+    [{ target: 'darwin-arm64', runtimes: ['node'] }, { target: 'linux-x64-glibc', runtimes: ['node', 'electron'] }]);
+  assert.throws(() => requireQualified([mac, linux, musl], [receiptFor(mac), receiptFor(linux)]),
+    /Unqualified targets: linux-arm64-musl \(c{64}\)/);
+  assert.throws(() => requireQualified([mac], []), /Unqualified targets: darwin-arm64/);
+  const refused = (receipt, why) => assert.throws(() => requireQualified([linux], [receipt]), /Unqualified/, why);
+  assert.throws(() => requireQualified([mac], [receiptFor(mac)], 'electron'), /Unqualified/);
+  refused(receiptFor(linux, { kind: 'other' }), 'unknown runtime');
+  refused(receiptFor(linux, { kind: 'electron' }), 'missing Electron version');
+  refused({ ...receiptFor(linux), minNapi: 1 }, 'different target ABI');
+  refused({ ...receiptFor(linux), resources: undefined }, 'missing worker hashes');
+  refused({ ...receiptFor(linux), query: undefined }, 'missing query');
+  refused({ ...receiptFor(linux), query: { ...expectedQuery, sourceDigest: '9'.repeat(64) } }, 'wrong source bytes');
+  refused({ ...receiptFor(linux), checks: requiredChecks.join(',') }, 'checks string');
+  refused(receiptFor(mac), 'another target');
+  refused({ ...receiptFor(linux), inventorySha256: 'd'.repeat(64) }, 'other inventory bytes');
+  refused({ ...receiptFor(linux), descriptorSha256: 'd'.repeat(64) }, 'other descriptor');
+  refused({ ...receiptFor(linux), releaseId: 'tracedecay-other' }, 'other release');
+  refused({ ...receiptFor(linux), result: 'fail' }, 'failed run');
+  refused({ ...receiptFor(linux), kind: 'other' }, 'unknown receipt');
+  refused({ ...receiptFor(linux), checks: requiredChecks.filter(check => check !== 'worker-query') }, 'no query');
+  refused(receiptFor(linux, { libc: 'musl' }), 'ran under musl');
+  refused(receiptFor(linux, { architecture: 'arm64' }), 'ran on another CPU');
+  refused(receiptFor(linux, { platform: 'darwin', libc: undefined }), 'ran on another OS');
+  refused(receiptFor(linux, { napi: 7 }), 'runtime below the addon Node-API level');
+  refused({ ...receiptFor(linux), runtime: undefined }, 'no runtime');
+});
+
+const distribution = process.env.TD_QUALIFY_DISTRIBUTION;
+const pin = process.env.TD_QUALIFY_SHA256;
+
+test('the shipped worker answers a native query on this host and fails closed on changed bytes',
+  { skip: !distribution || !pin, timeout: 180000 }, async () => {
+    const { napi, ...host } = hostTarget();
+    const runtime = await probeRuntime(process.execPath);
+    assert.equal(targetKey(runtime), targetKey(host));
+    assert.equal(runtime.napi, napi);
+    const receipt = await qualifyDistribution(distribution, pin);
+    assert.equal(receipt.result, 'pass');
+    assert.equal(receipt.target, targetKey(host));
+    assert.equal(receipt.runtime.kind, 'node');
+    assert.equal(receipt.query.path, 'src/checkout.ts');
+    const variants = await pinnedVariants({ directory: distribution, pin });
+    const selected = variants.filter(item => targetKey(item) === targetKey(host));
+    assert.deepEqual(requireQualified(selected, [receipt]), [{ target: targetKey(host), runtimes: ['node'] }]);
+    const others = variants.filter(item => targetKey(item) !== targetKey(host));
+    if (others.length)
+      await assert.rejects(checkDistribution(distribution, pin, [receipt]), error =>
+        error.message.startsWith('Unqualified targets: ') && others.every(item => error.message.includes(targetKey(item))));
+    else assert.equal((await checkDistribution(distribution, pin, [receipt])).length, 1);
+    await assert.rejects(qualifyDistribution(distribution, '0'.repeat(64)), /trusted SHA-256/);
+
+    // Private copies only. A changed addon or helper must stop before the worker runs.
+    const root = await mkdtemp(join(tmpdir(), 'tracedecay-qualify-test-'));
+    try {
+      const installed = join('plugin-artifacts/installed', receipt.inventorySha256);
+      const inventory = JSON.parse(await readFile(join(distribution, installed, 'inventory.json')));
+      for (const [name, pattern] of [['engine.node.gz', /addon bytes differ/], ['engine.mjs', /engine bytes differ/]]) {
+        const copy = join(root, name);
+        await cp(distribution, copy, { recursive: true });
+        const file = join(copy, installed, 'files', inventory.targets.resources, name);
+        const bytes = await readFile(file);
+        bytes[bytes.length >> 1] ^= 1;
+        await chmod(file, 0o600);
+        await writeFile(file, bytes);
+        await assert.rejects(qualifyDistribution(copy, pin), pattern);
+      }
+      const unsupported = join(root, 'unsupported');
+      await cp(distribution, unsupported, { recursive: true });
+      await rm(join(unsupported, installed), { recursive: true });
+      await assert.rejects(qualifyDistribution(unsupported, pin), /ENOENT/);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
