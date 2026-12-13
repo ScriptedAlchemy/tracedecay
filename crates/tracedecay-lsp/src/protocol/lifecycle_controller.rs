@@ -276,7 +276,7 @@ where
         self.diagnostics.refresh_request = None;
         self.diagnostics.refresh_needed = false;
         self.diagnostics.workspace_results.clear();
-        self.clear_workspace_diagnostics();
+        self.diagnostics.retire_workspace_refreshes();
         self.context.subscriptions.clear();
         self.context.currentness.clear();
         self.context.pending_requests.clear();
@@ -290,7 +290,7 @@ where
     /// exact ones the owner authorized dropping.
     pub(super) fn clear_removed_workspace_root_state(&mut self, removed: &[AdmittedRoot]) {
         for root in removed {
-            self.retire_workspace_diagnostic_refresh(root.uri());
+            self.diagnostics.retire_workspace_refresh(root.uri());
         }
         let belongs_to_removed_root =
             |uri: &str| removed.iter().any(|root| root.contains_document(uri));
@@ -343,12 +343,6 @@ where
         self.diagnostics
             .workspace_results
             .retain(|uri, _| !belongs_to_removed_root(uri));
-        self.diagnostics
-            .workspace_snapshots
-            .retain(|root_uri, _| !removed.iter().any(|root| root.matches_root_uri(root_uri)));
-        self.diagnostics
-            .workspace_failures
-            .retain(|root_uri, _| !removed.iter().any(|root| root.matches_root_uri(root_uri)));
         self.context.currentness.retain(|(_, uri), _| {
             uri.as_deref()
                 .is_none_or(|uri| !belongs_to_removed_root(uri))
@@ -460,7 +454,7 @@ where
         match self.lifecycle.control.shutdown() {
             Ok(()) => {
                 self.clear_document_diagnostics();
-                self.clear_workspace_diagnostics();
+                self.diagnostics.retire_workspace_refreshes();
                 self.diagnostics.published.clear();
                 self.diagnostics.debounce.clear();
                 let _ = self.enqueue_value(success_response(response_id, Value::Null));
