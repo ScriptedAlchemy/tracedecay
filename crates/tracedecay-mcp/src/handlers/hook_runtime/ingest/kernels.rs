@@ -424,10 +424,14 @@ async fn capture_codex_project(
         project_id,
         ctx.max_new_bytes,
         ctx.cancellation,
+        tracedecay_sessions::runtime::source::TranscriptDiscoveryBounds::default_walk(),
     )
     .await?;
     let messages_upserted =
         drain_host_observation_projections(ctx.facade, &scope, ctx.cancellation).await?;
+    if let Some(error) = admitted.discovery_error {
+        return Err(map_transcript_ingest_error(&error));
+    }
     Ok(TranscriptCaptureOutcome {
         messages_upserted,
         source_deferred: admitted.deferred,

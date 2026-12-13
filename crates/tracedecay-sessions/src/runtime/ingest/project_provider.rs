@@ -239,19 +239,13 @@ impl<'a> ProjectProviderRun<'a> {
                 }
                 Err(error) => Err(error),
             },
-            None => run_blocking_transcript_section("codex", {
-                let source = source.clone();
-                move || {
-                    source
-                        .discover_transcript_paths_with_frontier(
-                            TranscriptDiscoveryBounds::default_walk(),
-                            frontier,
-                        )
-                        .map(Arc::new)
-                }
-            })
-            .await
-            .and_then(|pass| pass),
+            None => source
+                .discover_transcript_paths_with_frontier_async(
+                    TranscriptDiscoveryBounds::default_walk(),
+                    frontier,
+                )
+                .await
+                .map(Arc::new),
         };
         let pass = match discovered {
             Ok(pass) => pass,
