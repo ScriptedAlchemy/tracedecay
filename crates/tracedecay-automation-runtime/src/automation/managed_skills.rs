@@ -607,7 +607,9 @@ pub async fn list_managed_skills(profile_root: &Path) -> Result<Vec<ManagedSkill
     list_managed_skills_unlocked(profile_root)
 }
 
-pub fn load_active_managed_skills_snapshot(profile_root: &Path) -> Result<Vec<ManagedSkill>> {
+pub(crate) fn load_active_managed_skills_snapshot(
+    profile_root: &Path,
+) -> Result<Vec<ManagedSkill>> {
     let _lock = lock_skill_store(profile_root)?;
     Ok(list_managed_skills_unlocked(profile_root)?
         .into_iter()

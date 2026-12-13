@@ -23,7 +23,7 @@ use tracedecay_automation_runtime::automation::skill_materialization::{
     MaterializationHost, MaterializationScope, materialize_skill,
 };
 use tracedecay_automation_runtime::automation::skill_targets::{
-    SkillInstallTarget, install_managed_skills,
+    SkillInstallTarget, install_managed_skills, load_active_managed_skills_for_target,
 };
 use tracedecay_automation_runtime::automation::skill_writer::{
     ManagedSkillDeploymentStatus, deploy_managed_skills_to_project,
@@ -319,11 +319,10 @@ async fn materialization_writes_its_manifest_through_the_given_bundle() {
     let profile_root = profile_with_skill(temp.path(), "code-slop-cleanup").await;
     let _serial = serial();
     let skills =
-        tracedecay_automation_runtime::automation::managed_skills::load_active_managed_skills_snapshot(
-            &profile_root,
-        )
-        .unwrap();
-    let skill = &skills[0];
+        load_active_managed_skills_for_target(&profile_root, SkillInstallTarget::Claude).unwrap();
+    let [skill] = skills.as_slice() else {
+        panic!("expected one active skill for Claude");
+    };
     let scope = MaterializationScope::global(MaterializationHost::Claude, temp.path().join("home"));
     materialize_skill(&bundle_a(), &scope, skill, "install-a").unwrap();
     let a_writes = drain(&A_LOG);
