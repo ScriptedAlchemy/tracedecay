@@ -1,11 +1,7 @@
-//! Helpers shared verbatim by multiple language extractors.
+//! File identity, spans and traversal state shared by language extractors.
 //!
-//! Extractors whose traversal state is exactly the common shape use
-//! [`ExtractionState`]; the rest keep a private state struct with their
-//! language-specific fields, so the helpers below take the individual pieces
-//! of state they need (source bytes, file path, unresolved-ref sink) instead
-//! of a state struct. Bodies are moved here unchanged from the per-language
-//! copies so extraction output stays byte-identical.
+//! Adapters with language-specific state share the file root with those
+//! using [`ExtractionState`] so their containment edges use the same keys.
 
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -75,7 +71,7 @@ impl<'s> ExtractionState<'s> {
             .join("::")
     }
 
-    /// Returns the current parent node ID, or None if at file root level.
+    /// The file is the parent of top-level items while its frame is active.
     pub(crate) fn parent_node_id(&self) -> Option<&str> {
         self.node_stack.last().map(|(_, id)| id.as_str())
     }
@@ -101,13 +97,8 @@ pub(crate) fn file_node(file_path: &str, source: &str, tree: &Tree, updated_at: 
     )
 }
 
-/// The canonical `File` root for an adapter that already holds the root's
-/// identity, its `end_line`, or both: a traversal state that keys its edges
-/// by the file ID, or a span computed before the root is built.
-///
-/// `id` is the line-zero file key [`file_node`] mints. Taking it rather than
-/// minting it keeps a state's `file_node_id` and its root one value, with no
-/// second hash per extraction.
+/// Adapters can reuse the line-zero ID already computed for containment
+/// edges. An unparsed document can supply its span without a tree.
 pub(crate) fn file_node_with_id_and_end_line(
     file_path: &str,
     id: String,
@@ -142,14 +133,9 @@ pub(crate) fn file_node_with_id_and_end_line(
     }
 }
 
-/// Run the canonical file-root and selected root-child pipeline for an
-/// adapter whose traversal state is [`ExtractionState`].
-///
-/// The file root is inserted before root children so parent qualification and
-/// containment resolve to it. The stack frame is popped before completion,
-/// matching the per-language pipeline this replaces. Child selection, metrics,
-/// disposition, and canonical result ordering remain owned by
-/// [`crate::parsed_extraction`].
+/// The file frame gives top-level items a parent for qualified names and
+/// containment. [`crate::parsed_extraction`] selects the children to visit
+/// and orders the result for both full and changed-region reads.
 pub(crate) fn extract_root_children(
     file_path: &str,
     source: &str,
@@ -167,8 +153,6 @@ pub(crate) fn extract_root_children(
     let metrics = crate::parsed_extraction::visit_root_children(tree, scope, |child| {
         visit(&mut state, child);
     });
-
-    state.node_stack.pop();
 
     crate::parsed_extraction::ParsedExtraction::complete(state.into_result(start), scope, metrics)
 }
@@ -584,26 +568,15 @@ mod tests {
         assert_eq!(node.complexity_analysis, ComplexityAnalysisV1::Complete);
     }
 
-    /// The adapters that hand in a precomputed span, or the file ID their
-    /// state already keys edges by, must get the same root `file_node` builds
-    /// from the tree: the supplied ID and `end_line` are used as given, and
-    /// every other field is the canonical default.
     #[test]
-    fn file_node_with_id_and_end_line_matches_the_tree_derived_root() {
+    fn precomputed_file_root_preserves_the_supplied_edge_key_and_span() {
         let source = "fn first() {}\r\nfn second() {}\r\n";
         let tree = parse("rust", source);
-        let from_tree = file_node("root.rs", source, &tree, 123_456);
-        let supplied_id = generate_node_id("root.rs", &NodeKind::File, "root.rs", 0);
-
-        let precomputed = file_node_with_id_and_end_line(
-            "root.rs",
-            supplied_id.clone(),
-            from_tree.end_line,
-            123_456,
-        );
-
-        assert_eq!(precomputed, from_tree);
-        assert_eq!(precomputed.id, supplied_id);
+        let mut expected = file_node("root.rs", source, &tree, 123_456);
+        expected.id = "precomputed-edge-key".to_owned();
+        expected.end_line = 42;
+        let root = file_node_with_id_and_end_line("root.rs", expected.id.clone(), 42, 123_456);
+        assert_eq!(root, expected);
     }
 
     #[test]
