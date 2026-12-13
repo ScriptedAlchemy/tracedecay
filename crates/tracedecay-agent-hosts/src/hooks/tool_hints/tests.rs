@@ -367,7 +367,7 @@ fn every_tool_a_hint_names_is_cataloged() {
                 assert!(
                     catalog.contains(token),
                     "the {} hint names {token}, which no host can call",
-                    spec.key
+                    spec.intent.as_key()
                 );
             }
         }

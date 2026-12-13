@@ -383,17 +383,16 @@ impl CapabilityRoutingEvaluatorV1 {
         let mut saw_denied = false;
         let mut reasons = Vec::new();
         for capability_id in &request.declared_capability_order {
-            let candidates = request
+            let mut candidates = request
                 .candidates
                 .iter()
-                .filter(|candidate| &candidate.capability_id == capability_id)
-                .collect::<Vec<_>>();
-            let Some(candidate) = candidates.first().copied() else {
+                .filter(|candidate| &candidate.capability_id == capability_id);
+            let Some(candidate) = candidates.next() else {
                 reasons.push(CapabilityRoutingReasonV1::DeclaredCandidateMissing);
                 saw_unavailable = true;
                 continue;
             };
-            if candidates.len() != 1 {
+            if candidates.next().is_some() {
                 reasons.push(CapabilityRoutingReasonV1::CandidateAmbiguous);
                 saw_unavailable = true;
                 continue;
