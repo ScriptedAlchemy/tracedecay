@@ -71,7 +71,7 @@ pub fn begin_prepared_candidate_pull(
     request: &TemporalSnapshotRequest,
     state: &mut CandidateReadState,
 ) -> Result<ExecutionLimits, TemporalPortError> {
-    begin_pull_request(
+    begin_pull(
         request,
         state,
         |limits| {
@@ -106,7 +106,7 @@ pub async fn pull_candidate_page(
     state: &mut CandidateReadState,
 ) -> Result<BoundedPage<RankingCandidate>, TemporalPortError> {
     let limits = begin_pull(
-        snapshot,
+        snapshot.request(),
         state,
         |limits| {
             (
@@ -153,7 +153,7 @@ pub async fn pull_temporal_record_page(
     state: &mut TemporalRecordReadState,
 ) -> Result<BoundedPage<TemporalRecord>, TemporalPortError> {
     let limits = begin_pull(
-        snapshot,
+        snapshot.request(),
         state,
         |limits| {
             (
@@ -187,15 +187,6 @@ pub async fn pull_temporal_record_page(
 /// exhausted-state guard. `select_caps` picks the (item count, total bytes,
 /// item bytes) triple this read family is admitted against.
 fn begin_pull<T>(
-    snapshot: &TemporalExecutionSnapshot,
-    state: &ReadState<T>,
-    select_caps: impl FnOnce(&ExecutionLimits) -> (usize, usize, usize),
-    resources: ReadBudgetResources,
-) -> Result<ExecutionLimits, TemporalPortError> {
-    begin_pull_request(snapshot.request(), state, select_caps, resources)
-}
-
-fn begin_pull_request<T>(
     request: &TemporalSnapshotRequest,
     state: &ReadState<T>,
     select_caps: impl FnOnce(&ExecutionLimits) -> (usize, usize, usize),

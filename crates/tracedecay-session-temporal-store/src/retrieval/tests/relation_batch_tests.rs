@@ -150,12 +150,12 @@ fn two_session_snapshot() -> TemporalExecutionSnapshot {
 
 /// A production-sized record page: 64 items plus the lookahead candidate.
 fn full_page_request() -> PageRequest {
-    PageRequest::for_test(64, 64 * 1024, 8 * 1024, 64, 512)
+    initial_record_request(64, 64 * 1024, 8 * 1024)
 }
 
 /// Relation budget of three: `page_item_limit` two plus the lookahead.
 fn three_relation_request() -> PageRequest {
-    PageRequest::for_test(2, 64 * 1024, 8 * 1024, 2, 512)
+    initial_record_request(2, 64 * 1024, 8 * 1024)
 }
 
 fn exhausted(limit: u64) -> TemporalPortError {

@@ -7,7 +7,7 @@ use tracedecay_domain::{
     SessionCursorVersionV1, SessionId, SignedCursorKeyRefV1, TemporalModeV1,
 };
 
-use super::snapshot::{TemporalExecutionSnapshot, TemporalRetrievalScope};
+use super::snapshot::TemporalExecutionSnapshot;
 
 mod authentication;
 
@@ -42,7 +42,7 @@ pub struct StableSortKey {
 /// half; walking inside one window keeps the same keyset.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct CursorPosition {
+pub(crate) struct CursorPosition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub candidate_keyset: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -120,7 +120,7 @@ struct CursorPayload {
     request_digest: String,
     filter_digest: String,
     root_digest: String,
-    scope_kind: CursorScopeKind,
+    scope_kind: String,
     session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     provider_scope: Option<String>,
@@ -141,9 +141,6 @@ struct CursorPayload {
     position: CursorPosition,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-struct CursorScopeKind(String);
-
 impl CursorPayload {
     fn from_snapshot(
         snapshot: &TemporalExecutionSnapshot,
@@ -151,8 +148,6 @@ impl CursorPayload {
         position: CursorPosition,
         issued_at_micros: i64,
     ) -> Result<Self, CursorError> {
-        validate_position(&position)?;
-        snapshot.cursor_key().ok_or(CursorError::KeyUnavailable)?;
         let expires_at_micros = issued_at_micros
             .checked_add(CURSOR_LIFETIME_MICROS)
             .ok_or(CursorError::Malformed)?;
@@ -163,9 +158,8 @@ impl CursorPayload {
             request_digest: snapshot.request_digest().as_str().to_string(),
             filter_digest: snapshot.filter_digest().as_str().to_string(),
             root_digest: snapshot.root_digest().as_str().to_string(),
-            scope_kind: cursor_scope_kind(snapshot.request().retrieval_scope()),
+            scope_kind: snapshot.retrieval_scope().kind().to_string(),
             session_id: snapshot
-                .request()
                 .retrieval_scope()
                 .session_id()
                 .map(ToString::to_string),
@@ -213,7 +207,7 @@ pub fn encode_cursor(
 }
 
 /// Mint a continuation for `position` in the result set `binding` names.
-pub fn encode_cursor_position(
+pub(crate) fn encode_cursor_position(
     snapshot: &TemporalExecutionSnapshot,
     binding: &CursorBindingV1,
     position: &CursorPosition,
@@ -229,11 +223,12 @@ fn encode_cursor_at(
     authenticator: &(impl SessionCursorAuthenticator + ?Sized),
     issued_at_micros: i64,
 ) -> Result<String, CursorError> {
+    validate_position(position)?;
+    let key_ref = snapshot.cursor_key().ok_or(CursorError::KeyUnavailable)?;
     let payload =
         CursorPayload::from_snapshot(snapshot, binding, position.clone(), issued_at_micros)?;
     let payload_bytes = serde_json::to_vec(&payload).map_err(|_| CursorError::Malformed)?;
     let payload_hex = hex::encode(payload_bytes);
-    let key_ref = snapshot.cursor_key().ok_or(CursorError::KeyUnavailable)?;
     let key_id_hex = hex::encode(key_ref.key_id.as_str().as_bytes());
     if key_id_hex.is_empty()
         || key_id_hex.len() > MAX_CURSOR_KEY_ID_HEX_BYTES
@@ -267,7 +262,7 @@ pub fn verify_cursor(
 
 /// Verify a continuation against the snapshot and the request `binding`
 /// the presenting request builds.
-pub fn verify_cursor_position(
+pub(crate) fn verify_cursor_position(
     encoded: &str,
     expected: &TemporalExecutionSnapshot,
     binding: &CursorBindingV1,
@@ -356,8 +351,8 @@ fn verify_bindings(
     if payload.root_digest != expected.root_digest().as_str() {
         return Err(CursorError::RootMismatch);
     }
-    let expected_scope = expected.request().retrieval_scope();
-    if payload.scope_kind != cursor_scope_kind(expected_scope) {
+    let expected_scope = expected.retrieval_scope();
+    if payload.scope_kind != expected_scope.kind() {
         return Err(CursorError::SessionMismatch);
     }
     if payload.session_id.as_deref() != expected_scope.session_id().map(SessionId::as_str) {
@@ -415,15 +410,6 @@ fn verify_bindings(
         return Err(CursorError::CandidateCohortMismatch);
     }
     Ok(())
-}
-
-fn cursor_scope_kind(scope: &TemporalRetrievalScope) -> CursorScopeKind {
-    match scope {
-        TemporalRetrievalScope::Session(_) => CursorScopeKind("session".to_string()),
-        TemporalRetrievalScope::AllSessionsInAuthorizedRoot => {
-            CursorScopeKind("all_sessions_in_authorized_root".to_string())
-        }
-    }
 }
 
 fn validate_position(position: &CursorPosition) -> Result<(), CursorError> {
@@ -503,8 +489,8 @@ mod tests {
     use crate::snapshot::{
         KernelVersions, MAX_TEMPORAL_PARTICIPANTS, TemporalExecutionSnapshot,
         TemporalParticipantAuthorization, TemporalParticipantGeneration,
-        TemporalParticipantManifest, TemporalPreparedCandidateCohort, TemporalSourceAccess,
-        TemporalWatermarks,
+        TemporalParticipantManifest, TemporalPreparedCandidateCohort, TemporalRetrievalScope,
+        TemporalSourceAccess, TemporalWatermarks,
     };
 
     const TEST_NOW_MICROS: i64 = 1_800_000_000_000_000;
@@ -902,10 +888,7 @@ mod tests {
         let payload: CursorPayload =
             serde_json::from_slice(&hex::decode(payload_hex).expect("payload hex"))
                 .expect("payload json");
-        assert_eq!(
-            payload.scope_kind,
-            cursor_scope_kind(&TemporalRetrievalScope::AllSessionsInAuthorizedRoot)
-        );
+        assert_eq!(payload.scope_kind, "all_sessions_in_authorized_root");
         assert_eq!(payload.session_id, None);
         assert_eq!(
             root_snapshot.retrieval_scope(),
@@ -1144,8 +1127,7 @@ mod tests {
         );
         mismatch!(
             |payload: &mut CursorPayload| {
-                payload.scope_kind =
-                    cursor_scope_kind(&TemporalRetrievalScope::AllSessionsInAuthorizedRoot);
+                payload.scope_kind = "all_sessions_in_authorized_root".to_string();
                 payload.session_id = None;
             },
             CursorError::SessionMismatch

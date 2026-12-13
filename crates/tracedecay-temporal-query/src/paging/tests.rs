@@ -127,6 +127,15 @@ fn participant_manifest_is_sorted_unique_bounded_and_epoch_bound() {
     ])
     .expect("changed manifest");
     assert_ne!(manifest.epoch_digest(), changed.epoch_digest());
+    let mut stale = serde_json::to_value(&changed).expect("serialize manifest");
+    stale["e"] = serde_json::json!(manifest.epoch_digest());
+    let stale: TemporalParticipantManifest = serde_json::from_value(stale).expect("manifest wire");
+    assert_eq!(
+        stale.validate(),
+        Err(TemporalPortError::InvalidBinding {
+            field: "participant_manifest_epoch",
+        })
+    );
 
     assert_eq!(
         TemporalParticipantManifest::new(vec![
@@ -1614,8 +1623,7 @@ fn bounded_page_sink_caps_initial_capacity_for_attacker_limits() {
     let mut state = CandidateReadState::new(limits);
     let control = ExecutionControl::default();
     let sink = state.begin_page(&control, 256, None, CANDIDATE_READ_BUDGET);
-    assert!(sink.preallocated_capacity() <= MAX_BOUNDED_PAGE_PREALLOC);
-    assert!(sink.preallocated_capacity() <= MAX_PAGE_ITEMS_CAP);
+    assert!(sink.items.capacity() <= MAX_BOUNDED_PAGE_PREALLOC.min(MAX_PAGE_ITEMS_CAP));
 }
 
 #[test]

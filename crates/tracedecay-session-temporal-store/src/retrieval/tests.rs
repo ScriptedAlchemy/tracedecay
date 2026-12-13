@@ -27,7 +27,8 @@ use tracedecay_temporal_query::paging::{
     PageStatus,
 };
 use tracedecay_temporal_query::paging::{
-    TemporalRecord, begin_prepared_candidate_pull, commit_prepared_candidate_pull,
+    TemporalRecord, TemporalRecordReadState, begin_prepared_candidate_pull,
+    commit_prepared_candidate_pull,
 };
 use tracedecay_temporal_query::plan_temporal_candidates;
 use tracedecay_temporal_query::ranking::RankingCandidate;
@@ -381,7 +382,13 @@ async fn root_candidate_preparation_preserves_live_cancellation() {
 }
 
 fn record_request() -> PageRequest {
-    PageRequest::for_test(32, 64 * 1024, 8 * 1024, 32, 512)
+    initial_record_request(32, 64 * 1024, 8 * 1024)
+}
+
+fn initial_record_request(items: usize, total_bytes: usize, item_bytes: usize) -> PageRequest {
+    let limits =
+        PageLimits::new(items, total_bytes, item_bytes, items).expect("record page limits");
+    TemporalRecordReadState::new(limits).request(512, None)
 }
 
 fn candidate_for_anchor(anchor_id: &str) -> RankingCandidate {
@@ -3114,7 +3121,7 @@ async fn oversized_evidence_json_never_reaches_occurrence_rows() {
     let read = runtime.retrieval_read_for_test().await;
 
     let snapshot = scoped_snapshot_with_mode(1, None, TemporalModeV1::Forensic);
-    let request = PageRequest::for_test(32, 4096, 128, 32, 512);
+    let request = initial_record_request(32, 4096, 128);
     assert!(
         !read
             .record_kinds(&snapshot, candidate_for_anchor("anchor-evidence"), &request,)
@@ -3169,7 +3176,7 @@ async fn record_query_plan_is_keyset_indexed_without_per_candidate_work() {
         },
     )
     .collect::<Vec<_>>();
-    let request = PageRequest::for_test(37, 64 * 1024, 8 * 1024, 37, 512);
+    let request = initial_record_request(37, 64 * 1024, 8 * 1024);
     let snapshot = scoped_snapshot_for_session(
         "session-plan-inside",
         1,
