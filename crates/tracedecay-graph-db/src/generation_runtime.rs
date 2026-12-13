@@ -1199,13 +1199,10 @@ impl GraphDb {
                     PreparedGraphBatch {
                         batch,
                         metadata: mutation::CommitMetadata {
-                            digest: digest.clone(),
+                            digest,
                             generation_dependency_digest: None,
-                            publication_record: (!reuse_receipt).then_some((
-                                idempotency_key.clone(),
-                                digest,
-                                input_digest.clone(),
-                            )),
+                            publication_record: (!reuse_receipt)
+                                .then_some((idempotency_key.clone(), input_digest.clone())),
                         },
                         endpoint_namespaces,
                     },
@@ -1296,11 +1293,10 @@ impl GraphDb {
                     PreparedGraphBatch {
                         batch,
                         metadata: mutation::CommitMetadata {
-                            digest: digest.clone(),
+                            digest,
                             generation_dependency_digest: Some(context.dependency_digest.clone()),
                             publication_record: Some((
                                 idempotency_key.clone(),
-                                digest,
                                 input_digest.clone(),
                             )),
                         },
