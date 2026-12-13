@@ -1295,10 +1295,10 @@ mod tests {
         )
         .await
         .expect("prepare combined partial replay");
-        assert!(matches!(
-            &admission,
-            CombinedEffectAdmission::ReflectorReplay { .. }
-        ));
+        let CombinedEffectAdmission::ReflectorReplay { reflector, .. } = &admission else {
+            panic!("expected a partial reflector replay");
+        };
+        assert_eq!(reflector.as_ref(), &replayed_reflector);
         assert!(current_skill_journal.is_file());
 
         let journal_lock = std::fs::OpenOptions::new()
