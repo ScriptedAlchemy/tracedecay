@@ -7707,7 +7707,7 @@ export const SchemaConvergenceFindingV1Schema: z.ZodObject<{
 
 export const SchemaConvergenceStageV1Schema: z.ZodLiteral<"registered_schema"> = z.literal("registered_schema");
 
-export const SchemaConvergenceStateV1Schema: z.ZodType<"completed" | "pending" | "running" | "retrying" | "degraded", unknown> = z.union([z.enum(["completed", "pending", "running"]), z.literal("retrying"), z.literal("degraded")]);
+export const SchemaConvergenceStateV1Schema: z.ZodType<"completed" | "pending" | "running" | "degraded", unknown> = z.union([z.enum(["completed", "pending", "running"]), z.literal("degraded")]);
 
 /** Stable, canonical catalog identity for `SchemaId`. */
 export const SchemaIdSchema: z.ZodType<string, unknown> = z.string();
