@@ -17,6 +17,7 @@ use tracedecay_global_db::profile_registry_maintenance::{
     ProfileRegistryMaintenanceRuntime, remove_store_directory, verify_store_path_absent,
 };
 
+use crate::application_cli::config_error;
 use crate::global;
 
 use tracedecay_contracts::retrieval::{
@@ -489,9 +490,7 @@ pub(crate) fn annotate_reset_required(
         _ => return error,
     };
     let remedy = tracedecay_mcp::reset_required_remedy(authority, project_root);
-    tracedecay_domain::errors::TraceDecayError::Config {
-        message: format!("{error}\n\n{remedy}"),
-    }
+    config_error(format!("{error}\n\n{remedy}"))
 }
 
 /// The text the process boundary prints after `Error: `. A route refusal

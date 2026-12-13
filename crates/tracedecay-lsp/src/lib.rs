@@ -91,7 +91,8 @@ pub use diagnostics::{
     project_upstream_diagnostics, utf16_position_to_byte_offset,
 };
 pub use framing::{
-    AsyncContentLengthError, ContentLengthCodec, ContentLengthCodecError, MAX_LSP_HEADER_BYTES,
+    AsyncContentLengthError, ContentLengthCodec, ContentLengthCodecError, ContentLengthFrameReader,
+    MAX_LSP_HEADER_BYTES,
 };
 pub use gateway::{
     AdmittedRoot, AnalyzerCancellationAdapter, CallHierarchyItem, DaemonLspGateway,

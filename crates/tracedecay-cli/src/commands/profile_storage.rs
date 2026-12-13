@@ -15,6 +15,7 @@ use tracedecay_runtime_core::storage::{
 };
 use tracedecay_store_runtime::DaemonSessionRuntimeRegistryV1;
 
+use crate::application_cli::config_error;
 use crate::cli::ProfileStorageAction;
 use tracedecay_contracts::retrieval::{AdminCliResultV1, AdminCliSurfaceRequestV1};
 use tracedecay_maintenance::retention::storage_report::{
@@ -62,11 +63,8 @@ async fn reset_retired_pr_tracking(
     assume_yes: bool,
 ) -> Result<()> {
     const OPERATION: &str = "reset-retired-pr-tracking";
-    let config = |message: &str| TraceDecayError::Config {
-        message: message.to_owned(),
-    };
     if !assume_yes {
-        return Err(config(
+        return Err(config_error(
             "reset-retired-pr-tracking requires --yes to confirm; configuration was not changed",
         ));
     }
@@ -89,7 +87,7 @@ async fn reset_retired_pr_tracking(
     let lifecycle = match try_acquire_exclusive_for_profile(&profile_root, OPERATION)? {
         ExclusiveLeaseAttempt::Acquired(lease) => lease,
         ExclusiveLeaseAttempt::Busy { .. } => {
-            return Err(config(
+            return Err(config_error(
                 "the profile is in use; stop the daemon and wait for any other maintenance before resetting retired PR tracking",
             ));
         }
@@ -105,8 +103,10 @@ async fn reset_retired_pr_tracking(
     let profile_database = Box::pin(registry.profile_database()).await?;
     let context = Box::pin(profile_database.project_registry_context_by_selector(&project_root))
         .await?
-        .ok_or_else(|| config("the selected root has no registered project in this profile"))?;
-    validate_project_id(&context.project.project_id).map_err(config)?;
+        .ok_or_else(|| {
+            config_error("the selected root has no registered project in this profile")
+        })?;
+    validate_project_id(&context.project.project_id).map_err(config_error)?;
     let project_id = ProjectId::new(context.project.project_id.as_str()).map_err(|error| {
         TraceDecayError::Config {
             message: format!("invalid registered project identity: {error}"),

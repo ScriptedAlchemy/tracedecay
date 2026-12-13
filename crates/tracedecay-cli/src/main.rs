@@ -736,13 +736,14 @@ pub(crate) fn registered_project_path_selector(
     if !tracedecay_global_db::RegisteredGlobalDb::is_explicit_project_path_selector(selector) {
         return Ok(selector.to_owned());
     }
-    let config_error = |message| tracedecay_domain::errors::TraceDecayError::Config { message };
     tracedecay_runtime_core::path_safety::canonical_existing_identity(Path::new(selector.trim()))
-        .map_err(|error| config_error(format!("--project-path '{selector}': {error}")))?
+        .map_err(|error| {
+            crate::application_cli::config_error(format!("--project-path '{selector}': {error}"))
+        })?
         .into_os_string()
         .into_string()
         .map_err(|path| {
-            config_error(format!(
+            crate::application_cli::config_error(format!(
                 "--project-path '{selector}' resolves to a non-UTF-8 path '{}'",
                 path.to_string_lossy()
             ))

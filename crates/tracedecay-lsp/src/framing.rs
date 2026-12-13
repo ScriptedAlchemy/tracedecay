@@ -14,6 +14,9 @@ use tracedecay_daemon_protocol::{LspFrame, MAX_LSP_FRAME_BYTES};
 /// A framing header is metadata, not an unbounded side channel.
 pub const MAX_LSP_HEADER_BYTES: usize = 16 * 1024;
 
+/// Bytes pulled from the source by one read.
+const READ_CHUNK_BYTES: usize = 8 * 1024;
+
 /// Strict LSP `Content-Length` envelope failures.
 ///
 /// Framing failures are reported before any payload reaches the daemon
@@ -76,6 +79,82 @@ impl Encoder<&[u8]> for ContentLengthCodec {
 
     fn encode(&mut self, frame: &[u8], output: &mut BytesMut) -> Result<(), Self::Error> {
         encode_frame(frame, output).map_err(Into::into)
+    }
+}
+
+/// Blocking strict LSP `Content-Length` frame reader.
+///
+/// The analyzer's stdout thread and the stdio bridge's stdin thread each own
+/// one blocking source, so this is the single pull loop over the decoder.
+/// LSP requires CRLF-delimited headers. The optional standard `Content-Type`
+/// header is accepted, but duplicate or unknown headers are rejected rather
+/// than silently choosing an interpretation. This prevents framing
+/// desynchronizing a reconnecting bridge after malformed input.
+pub struct ContentLengthFrameReader<R, W> {
+    source: R,
+    /// Told whether an unfinished frame is held whenever the reader is about
+    /// to wait for the source.
+    waiting: W,
+    codec: ContentLengthCodec,
+    buffered: BytesMut,
+    chunk: Vec<u8>,
+    /// Set by a clean EOF or the first failure; no further item is yielded.
+    ended: bool,
+}
+
+impl<R, W> ContentLengthFrameReader<R, W>
+where
+    R: FnMut(&mut [u8]) -> io::Result<usize>,
+    W: FnMut(bool),
+{
+    /// Reads through `source`, which returns `Ok(0)` at EOF. `waiting` lets an
+    /// owner on another thread tell an idle source from a held partial frame.
+    pub fn new(source: R, waiting: W) -> Self {
+        Self {
+            source,
+            waiting,
+            codec: ContentLengthCodec::new(),
+            buffered: BytesMut::new(),
+            chunk: vec![0; READ_CHUNK_BYTES],
+            ended: false,
+        }
+    }
+
+    /// The next frame, or the first framing or I/O failure. `None` means the
+    /// stream ended: the source reached a clean EOF, or a failure was already
+    /// returned.
+    pub fn next_frame(&mut self) -> Option<Result<LspFrame, AsyncContentLengthError>> {
+        while !self.ended {
+            let decoded = match self.codec.decode(&mut self.buffered) {
+                Ok(None) => {
+                    (self.waiting)(!self.buffered.is_empty());
+                    match (self.source)(&mut self.chunk) {
+                        Ok(0) => {
+                            self.ended = true;
+                            match self.codec.decode_eof(&mut self.buffered) {
+                                Ok(None) => return None,
+                                outcome => outcome,
+                            }
+                        }
+                        Ok(read) => {
+                            self.buffered.extend_from_slice(&self.chunk[..read]);
+                            continue;
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(error) => Err(AsyncContentLengthError::Io(error)),
+                    }
+                }
+                decoded => decoded,
+            };
+            // Publish the buffer the owner will see before it observes this
+            // outcome. Otherwise a finished envelope still looks partial, and
+            // an owner polling at a deadline reports a held frame for an idle
+            // source.
+            (self.waiting)(!self.buffered.is_empty());
+            self.ended |= decoded.is_err();
+            return decoded.transpose();
+        }
+        None
     }
 }
 

@@ -15,14 +15,12 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use tokio_util::bytes::BytesMut;
-use tokio_util::codec::Decoder;
 use tracedecay_daemon_protocol::{FramePoll, LspFrame};
 use tracedecay_runtime_core::child_pipe::{ChildPipeStop, child_pipe_stop};
 use tracedecay_runtime_core::native_runtime;
 
 use super::error::{AnalyzerResult as Result, AnalyzerRuntimeError as TraceDecayError};
-use crate::{AsyncContentLengthError, ContentLengthCodec};
+use crate::{AsyncContentLengthError, ContentLengthCodec, ContentLengthFrameReader};
 
 const STDERR_CAPTURE_BYTES: usize = 8192;
 
@@ -98,7 +96,7 @@ impl AnalyzerProcess {
         let partial = Arc::clone(&partial_frame);
         let mut stdout_watch = stdout_watch;
         spawn_thread("tracedecay-lsp-analyzer-stdout", name, move || {
-            read_frames(
+            deliver_frames(
                 &mut |buf: &mut [u8]| stdout_watch.read(&mut stdout, buf),
                 &frame_sender,
                 &partial,
@@ -303,47 +301,22 @@ fn reap_child(child: &mut Child) -> io::Result<ExitStatus> {
     }
 }
 
-/// Decodes strict frames from `stdout` until EOF, the first failure, or the
+/// Decodes strict frames from `read` until EOF, the first failure, or the
 /// client hanging up. The channel holds one frame, so an unread stdout
 /// backpressures the analyzer as an unpolled reader did.
-fn read_frames(
-    mut read: impl FnMut(&mut [u8]) -> io::Result<usize>,
+///
+/// `partial` is published before each outcome, so an owner polling at a
+/// deadline never sees a finished envelope as held.
+fn deliver_frames(
+    read: impl FnMut(&mut [u8]) -> io::Result<usize>,
     frames: &async_channel::Sender<FrameResult>,
     partial: &AtomicBool,
 ) {
-    let mut codec = ContentLengthCodec::new();
-    let mut buffered = BytesMut::new();
-    let mut chunk = vec![0; 8 * 1024];
-    loop {
-        let decoded = match codec.decode(&mut buffered) {
-            Ok(None) => {
-                partial.store(!buffered.is_empty(), Ordering::Release);
-                match read(&mut chunk) {
-                    Ok(0) => match codec.decode_eof(&mut buffered) {
-                        Ok(None) => return,
-                        decoded => decoded,
-                    },
-                    Ok(read) => {
-                        buffered.extend_from_slice(&chunk[..read]);
-                        continue;
-                    }
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(error) => Err(error.into()),
-                }
-            }
-            decoded => decoded,
-        };
-        // Publish the buffer the reader will see before it observes this
-        // outcome. Otherwise a finished envelope still looks partial, and the
-        // next deadline reports `DeadlineElapsed` for an idle pipe.
-        partial.store(!buffered.is_empty(), Ordering::Release);
-        let failed = decoded.is_err();
-        if let Some(frame) = decoded.transpose()
-            && frames.send_blocking(frame).is_err()
-        {
-            return;
-        }
-        if failed {
+    let mut reader = ContentLengthFrameReader::new(read, |is_partial| {
+        partial.store(is_partial, Ordering::Release);
+    });
+    while let Some(frame) = reader.next_frame() {
+        if frames.send_blocking(frame).is_err() {
             return;
         }
     }
@@ -408,7 +381,7 @@ mod tests {
         let partial = Arc::clone(&partial_frame);
         std::thread::spawn(move || {
             let mut feed = feed;
-            read_frames(
+            deliver_frames(
                 &mut |buf: &mut [u8]| feed.read(buf),
                 &frame_sender,
                 &partial,
@@ -536,6 +509,43 @@ mod tests {
 
         drop(send);
         assert_eq!(read(settled).unwrap(), FramePoll::Closed);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn spawned_analyzer_delivers_every_frame_until_it_exits() {
+        let mut command = Command::new("/bin/sh");
+        command.args([
+            "-c",
+            "printf 'Content-Length: 2\\r\\n\\r\\n{}Content-Length: 2\\r\\n\\r\\n[]'",
+        ]);
+        native_runtime::block_on(async {
+            let mut process = AnalyzerProcess::spawn(command, "two-frames").await.unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            assert_eq!(
+                process.read_frame_until(deadline).await.unwrap(),
+                FramePoll::Frame(b"{}".to_vec())
+            );
+            assert_eq!(
+                process.read_frame_until(deadline).await.unwrap(),
+                FramePoll::Frame(b"[]".to_vec()),
+                "the second frame must follow the first"
+            );
+            assert_eq!(
+                process.read_frame_until(deadline).await.unwrap(),
+                FramePoll::Closed
+            );
+            assert!(
+                process
+                    .exit_status_until(deadline)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .success()
+            );
+            assert!(process.terminate().await.unwrap().success());
+        })
+        .unwrap();
     }
 
     #[cfg(unix)]
