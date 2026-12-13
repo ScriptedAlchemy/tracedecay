@@ -4,7 +4,7 @@ use std::io::Read;
 use std::path::Path;
 use std::process::Command;
 
-use tracedecay_domain::{GitFileModeV1, GitOidV1, GitOperationStateV1};
+use tracedecay_domain::{GitFileModeV1, GitOidV1};
 use tracedecay_private_fs::framed_log::{DirectorySyncPolicy, sync_directory};
 use tracedecay_runtime_core::git::try_git_program;
 use tracedecay_runtime_core::path_safety::plain_host_path;
@@ -64,24 +64,6 @@ pub fn parse_git_oid(
     let text = std::str::from_utf8(output)
         .map_err(|_| NativeGitIndexError::MalformedOutput { operation })?;
     GitOidV1::new(text.trim()).map_err(|_| NativeGitIndexError::MalformedOutput { operation })
-}
-
-pub fn current_operation_state(git_dir: &Path) -> GitOperationStateV1 {
-    if git_dir.join("MERGE_HEAD").is_file() {
-        GitOperationStateV1::Merge
-    } else if git_dir.join("rebase-merge").is_dir() || git_dir.join("rebase-apply").is_dir() {
-        GitOperationStateV1::Rebase
-    } else if git_dir.join("CHERRY_PICK_HEAD").is_file() {
-        GitOperationStateV1::CherryPick
-    } else if git_dir.join("REVERT_HEAD").is_file() {
-        GitOperationStateV1::Revert
-    } else if git_dir.join("BISECT_LOG").is_file() {
-        GitOperationStateV1::Bisect
-    } else if git_dir.join("sequencer").is_dir() {
-        GitOperationStateV1::Sequencer
-    } else {
-        GitOperationStateV1::None
-    }
 }
 
 #[tracing::instrument(
