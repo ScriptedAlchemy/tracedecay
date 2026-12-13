@@ -18,6 +18,7 @@ use tracedecay_contracts::{
     ApplicationProblem, ApplicationUnavailableClassV1, LegalAction, RetryDirective, SafeDiagnostic,
     now_micros,
 };
+use tracedecay_lsp::analyzer::broker::AdmittedLspProvider;
 use tracedecay_runtime_core::logging::log_daemon_event;
 
 /// What the project-open advisory mount is doing for its checkout. The
@@ -324,12 +325,16 @@ async fn try_mount(
         .map(|file| file.logical_path.clone())
         .collect::<Vec<_>>();
     indexed_files.sort();
-    let admitted_providers = {
-        let mut broker = state.diagnostic_broker.lock().await;
-        let admitted = broker.admitted_providers_for_files(&indexed_files).await;
-        state.mounted_providers = broker.mounted_providers_for_files(&indexed_files).await;
-        admitted
-    };
+    let admitted_providers = state
+        .diagnostic_broker
+        .lock()
+        .await
+        .admitted_providers_for_files(&indexed_files)
+        .await;
+    state.mounted_providers = admitted_providers
+        .iter()
+        .filter_map(AdmittedLspProvider::mounted)
+        .collect();
     // Feedback first, then the LSP owner it feeds. The published feedback
     // cycle is what every reader (and `DaemonInvocationService::feedback_cycle`)
     // treats as "this project's diagnostics authority"; upgrading the LSP owner
