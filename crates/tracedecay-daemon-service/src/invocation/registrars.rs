@@ -853,7 +853,7 @@ impl DaemonConfigurationRuntimeRegistrar {
             profile_id,
             selection,
         )
-        .map_err(tracedecay_configuration::map_profile_worker_configuration_error)?;
+        .map_err(tracedecay_configuration::map_configuration_error)?;
         let observed_at = now_micros();
         let authority = registered
             .grants
@@ -876,7 +876,7 @@ impl DaemonConfigurationRuntimeRegistrar {
             &expected_revision,
         )
         .await
-        .map_err(tracedecay_configuration::map_profile_worker_configuration_error)
+        .map_err(tracedecay_configuration::map_configuration_error)
     }
 
     #[allow(clippy::too_many_arguments)]

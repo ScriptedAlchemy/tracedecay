@@ -126,7 +126,7 @@ impl DaemonInvocationState {
         .await?;
         let configured = configuration
             .code_index_workers()
-            .map_err(tracedecay_configuration::map_profile_worker_configuration_error)?;
+            .map_err(tracedecay_configuration::map_configuration_error)?;
         let history_import_enabled =
             tracedecay_configuration::config::session_history_import_enabled_from_profile_snapshot(
                 &configuration.snapshot,

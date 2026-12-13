@@ -26,13 +26,9 @@ use crate::daemon::engine::DaemonEngine;
 use crate::daemon::invocation_state::DaemonInvocationState;
 #[cfg(not(unix))]
 use crate::daemon::project_open_admission::ProjectOpenGates;
-#[cfg(unix)]
-use crate::daemon::project_open_admission::ProjectOpenTaskClaim;
 #[cfg(not(unix))]
 use crate::daemon::project_open_orchestration::schedule_portable_project_server_warmup;
 use crate::daemon::project_routing::bind_authenticated_profile_identity;
-#[cfg(unix)]
-use crate::daemon::project_routing::project_open_task_capacity_error;
 
 const REGISTRY_PAGE: usize = 256;
 
@@ -246,11 +242,11 @@ async fn open_for_spooled_hooks(
                     .await?;
             let mut engine = engine.clone();
             engine.store_administration = administration;
-            match engine.begin_project_open(handshake, None).await? {
-                ProjectOpenTaskClaim::InFlight(_) => Ok(()),
-                ProjectOpenTaskClaim::Failed(failure) => Err(failure.to_error()),
-                ProjectOpenTaskClaim::Saturated => Err(project_open_task_capacity_error()),
-            }
+            engine
+                .begin_project_open(handshake, None)
+                .await?
+                .in_flight()?;
+            Ok(())
         }
         #[cfg(not(unix))]
         SpoolOpener::Portable(owners) => {

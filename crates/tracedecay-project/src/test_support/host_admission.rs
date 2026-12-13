@@ -941,12 +941,13 @@ impl HostAdmissionTestRuntimeV1 {
         project_root: &Path,
         layout: &tracedecay_runtime_core::storage::StoreLayout,
     ) -> Result<tracedecay_configuration::config::PinnedRuntimeConfiguration> {
-        crate::config::ensure_runtime_configuration_for_registered_database(
+        crate::config::open_runtime_configuration_for_registered_database(
             project_root,
             layout,
             self.project_configuration_database_for_test()?,
         )
         .await
+        .map(|opened| opened.configuration)
     }
 
     pub async fn resolve_runtime_configuration_for_test(
