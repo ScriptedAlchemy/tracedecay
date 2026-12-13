@@ -199,9 +199,10 @@ serialized record each have a 65,536-byte limit. The record includes the digest
 and storage envelope, which reduce the usable JSON budget. An oversized export
 fails before publication. Apply the complete artifact in one call.
 
-The ordinary TraceDecay release keeps the collection out of recall, model
-context, tools, and worker indexing. It shows a snapshot to clients only after
-the reviewed handoff below.
+The ordinary TraceDecay release keeps the collection out of automatic recall,
+model tools, and worker indexing. It shows a snapshot to clients only after the
+reviewed handoff below. A direct user command can select one adopted fact for
+model context after its message sources are verified.
 
 ## Hand the snapshot to the ordinary release
 
@@ -252,7 +253,7 @@ nothing visible. Restart with a new invocation ID.
 Then restart the host with the ordinary release selected and the maintenance
 release removed. Both releases use the plugin ID `tracedecay/workspace`, so only
 one of them can be selected at a time. The ordinary release exposes two
-thread-scoped read operations. Neither is a model tool or a recall context.
+thread-scoped read operations. Neither is a model tool or an automatic recall source.
 [Adopted readers](src/adoption/read.ts)
 
 - `adopted-decisions` lists every adopted fact with its original ID and
@@ -271,6 +272,28 @@ a handoff, in another project, and for unauthorized principals both operations
 return `unavailable`. After a reviewed retraction they return `retracted` with
 only its revision and digest. A changed or redacted canonical source refuses
 verification as `evidence-unavailable` without hiding the record.
+
+### Explicitly recall one adopted decision
+
+In the thread that owns every cited message, send
+`tracedecay recall-adopted <factId>` as a direct web or mobile user message.
+The adopted-history panel shows this command for saved, current records with
+message references in the selected thread. The command uses the ordinary T3
+context delivery and receipt path; it does not write another copy of the fact.
+
+Delivery requires the reviewed handoff, a saved fact without a successor, and
+current canonical message digests. The reader checks run state and source
+redaction, then rechecks the adoption collection and thread revision. T3 repeats
+that validation before sending and fences accepted or uncertain prior deliveries.
+Retractions, tombstones, changed sources, other-thread sources, and commands
+authored by agents or automation contribute no context. Facts without message
+evidence and facts too large to fit with their complete provenance remain
+available in the inspection panel. The context labels the fact as imported
+historical data; verification establishes its citations, not its correctness.
+
+Existing path-based recall, search ranking and automatic context do not consume
+adopted facts. Their exports do not contain the file citations, timestamps and
+ranking metadata those callers require.
 
 ## Record a retraction
 

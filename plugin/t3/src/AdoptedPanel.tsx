@@ -6,14 +6,14 @@ import {
   type AdoptedReaders, type AdoptedView, type Verification,
 } from './AdoptedRead.ts';
 import type { AdoptedFact, AdoptedSummary } from './adoption/readDefinition.ts';
-import { readAdoptedDecisions, readAdoptedSummaries } from './adoption/readDefinition.ts';
+import { adoptedRecallCommand, readAdoptedDecisions, readAdoptedSummaries } from './adoption/readDefinition.ts';
 import { identity } from './schema.ts';
 import './ImpactPanel.css';
 
 type Props = Pick<WorkspacePanelProps, 'scope' | 'activity'>;
 type Ready = Extract<AdoptedView, { state: 'ready' }>;
 
-function Fact({ fact }: { fact: AdoptedFact }) {
+function Fact({ fact, threadId }: { fact: AdoptedFact; threadId: string }) {
   return <li aria-label={`Adopted decision ${fact.id}`}>
     <p><code>{fact.id}</code> · revision {fact.revision}
       {fact.status === 'forgotten' && ' · forgotten'}
@@ -26,6 +26,11 @@ function Fact({ fact }: { fact: AdoptedFact }) {
     {fact.status === 'saved' && fact.sources.length > 0 && <p>
       {fact.sources.length} cited {fact.sources.length === 1 ? 'message' : 'messages'}
       {fact.userSourcePositions.length > 0 && ` · ${fact.userSourcePositions.length} from the user`}
+    </p>}
+    {fact.status === 'saved' && !fact.supersededBy && fact.sources.length > 0 &&
+      fact.sources.every(source => source.threadId === threadId) && <p>
+      To use this decision in a message, send <code>{adoptedRecallCommand(fact.id)}</code>.
+      {' '}Its sources will be checked again before delivery.
     </p>}
     {fact.history.length > 0 && <details>
       <summary>History ({fact.history.length})</summary>
@@ -62,13 +67,15 @@ function Summary({ summary, verify }: {
   </li>;
 }
 
-function Adopted({ view, verify }: { view: Ready; verify: (id: string, signal: AbortSignal) => Promise<Verification> }) {
+function Adopted({ view, verify, threadId }: {
+  view: Ready; verify: (id: string, signal: AbortSignal) => Promise<Verification>; threadId: string;
+}) {
   const { adoption } = view;
   return <section aria-label="Adopted history">
     <p>Reviewed snapshot revision {adoption.revision} from project <code>{adoption.source.projectId}</code>.
-      Read-only. These records are never added to recall or model context.</p>
+      Read-only. These records stay out of automatic recall. A direct recall command selects one decision for model context.</p>
     <h4>Decisions ({view.facts.length})</h4>
-    <ol>{view.facts.map(fact => <Fact key={fact.id} fact={fact} />)}</ol>
+    <ol>{view.facts.map(fact => <Fact key={fact.id} fact={fact} threadId={threadId} />)}</ol>
     <h4>Summaries for this thread ({view.summaries.length})</h4>
     <ol>{view.summaries.map(summary => <Summary key={summary.id} summary={summary} verify={verify} />)}</ol>
   </section>;
@@ -119,7 +126,7 @@ function AdoptedDetails({ scope: { environmentId, projectId, threadId }, activit
   const notice = viewNotice(view);
   return <>
     {notice && <p role="status">{notice}</p>}
-    {ready && <Adopted key={ready.adoption.digest} view={ready} verify={verify} />}
+    {ready && <Adopted key={ready.adoption.digest} view={ready} verify={verify} threadId={threadId} />}
     <button type="button" onClick={() => setRefresh(n => n + 1)}>Refresh adopted history</button>
   </>;
 }

@@ -37,7 +37,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 180
     env:
-      T3_PIN_SHA: d8dc2ff243234107f4a7df3908cd6cb5b4c1112c
+      T3_PIN_SHA: 5911ada7b7394c5758888019f030b2f86b5bca7b
       T3_ROOT: ${{ github.workspace }}/t3code
       TRACEDECAY_ENGINE_ADDON: ${{ github.workspace }}/bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node
     steps:
@@ -79,6 +79,8 @@ jobs:
           test -s "$TRACEDECAY_ENGINE_ADDON"
           node --test crates/tracedecay-engine-node/tests/conformance.cjs
           bazel test --config=ci --test_output=errors //crates/tracedecay-memory-ranking:unit_test
+          bazel test --config=ci --test_output=errors \
+            --test_filter=production::memory_store::tests //crates/tracedecay-code-index:unit_test
 
       - uses: ./.github/actions/setup-pnpm
 
@@ -118,6 +120,31 @@ jobs:
             plugin/t3/test/nativeSelector.test.mjs plugin/t3/test/projectCode.test.mjs \
             plugin/t3/test/distribution.test.mjs plugin/t3/test/package.test.mjs \
             plugin/t3/test/peerActivity.test.mjs plugin/t3/test/portableParity.test.mjs
+
+      - name: Exercise memory, generation, adoption and context delivery
+        run: |
+          node --test --test-concurrency=1 \
+            plugin/t3/test/readerRetention.test.mjs plugin/t3/test/decisionSearch.test.mjs \
+            plugin/t3/test/backgroundConsumerSearch.test.mjs plugin/t3/test/curation.test.mjs \
+            plugin/t3/test/curationAssist.test.mjs plugin/t3/test/modelReviewHost.test.mjs \
+            plugin/t3/test/generationModel.test.mjs plugin/t3/test/summary*.test.mjs \
+            plugin/t3/test/finalization.test.mjs plugin/t3/test/context.test.mjs \
+            plugin/t3/test/contextPolicy.test.mjs plugin/t3/test/deliveryRecovery.test.mjs \
+            plugin/t3/test/hostDeliveryScope.test.mjs plugin/t3/test/retraction.test.mjs \
+            plugin/t3/test/adoption*.test.mjs plugin/t3/test/adoptedConsumer.test.mjs \
+            plugin/t3/test/adoptedContext.test.mjs
+
+      - name: Install the host browser used by emitted remote tests
+        working-directory: t3code/apps/web
+        run: pnpm exec playwright install chromium
+
+      - name: Exercise Bramblewick and emitted plugin interactions
+        run: |
+          pnpm --filter @tracedecay/dashboard exec vitest run \
+            src/workspaces/agents/squad/SquadView.dom.test.tsx \
+            src/workspaces/agents/squad/village/Village.dom.test.tsx
+          node --test --test-concurrency=1 plugin/t3/test/panel*.test.mjs \
+            plugin/t3/test/adoptedConsumerPanel.test.mjs plugin/t3/test/villageReplayCases.test.mjs
 
       - name: Install the canary archive offline and query it through T3
         run: |

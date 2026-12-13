@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { boundedDecisionTitle, searchBackgroundConsumers, stableDecisionKey } from '../src/backgroundConsumerSearch.ts';
+import {
+  boundedDecisionTitle, decisionResultKey, readDecisionResultKey, searchBackgroundConsumers, stableDecisionKey,
+} from '../src/backgroundConsumerSearch.ts';
 import { readDecisions } from '../src/decisionSearch.ts';
+import { identity } from '../src/schema.ts';
 
 function invokeStub(result) {
   const calls = [];
@@ -32,7 +35,7 @@ test('search source maps ready decisions to validated palette destinations', asy
   assert.deepEqual(page.results, [{
     id: resultKey,
     title: 'src/foo.ts · revision 7',
-    destination: { pageId: 'tracedecay/workspace/squad', resultKey },
+    destination: { pageId: 'tracedecay/workspace/squad', resultKey: decisionResultKey('src/foo.ts', 7) },
   }]);
 });
 
@@ -43,6 +46,36 @@ test('search result keys and titles stay within the host palette contract', () =
   assert.ok(key.length <= 128);
   const title = boundedDecisionTitle(path, 9007199254740991);
   assert.ok(title.length <= 200);
+  for (const path of ['src/文件.ts', '界'.repeat(360), 'src/' + '😀'.repeat(175), 'src/"quoted".ts']) {
+    const resultKey = decisionResultKey(path, 9007199254740991);
+    assert.match(resultKey, /^[A-Za-z0-9:._~-]{1,2048}$/);
+    assert.ok(new TextEncoder().encode(resultKey).length < 1480);
+    assert.deepEqual(readDecisionResultKey(resultKey), { path, revision: 9007199254740991 });
+  }
+  for (const invalid of ['decision:1:aaaaaaaa', 'decision:0:p:eA', 'decision:1:p:Li4veA',
+    'decision:9007199254740992:p:eA', 'decision:1:p:_w', 'decision:1:p:eA=='])
+    assert.equal(readDecisionResultKey(invalid), undefined);
+});
+
+test('the palette preserves the canonical collection cursor and exact destination between pages', async () => {
+  const next = {
+    pluginId: identity.pluginId, collectionId: 'decisions', environmentId: 'env', projectId: 'project',
+    revision: 140, prefix: '', afterKey: '360/' + '界'.repeat(360) + '/9007199254740990',
+  };
+  const stub = invokeStub({ ok: true, value: { state: 'ready', decisions: [], next } });
+  const request = { query: 'needle', limit: 10, signal: new AbortController().signal, ...stub };
+  const first = await searchBackgroundConsumers(request);
+  assert.deepEqual(first, { results: [], nextCursor: JSON.stringify(next) });
+  const second = invokeStub({ ok: true, value: {
+    state: 'ready', decisions: [{ path: 'src/needle.ts', revision: 1 }], next: null,
+  } });
+  const found = await searchBackgroundConsumers({ ...request, ...second, cursor: first.nextCursor });
+  assert.deepEqual(second.calls[0].input, { query: 'needle', limit: 10, cursor: next });
+  assert.deepEqual(readDecisionResultKey(found.results[0].destination.resultKey), { path: 'src/needle.ts', revision: 1 });
+  assert.equal(found.nextCursor, undefined);
+  const invalid = invokeStub({ ok: true });
+  assert.deepEqual(await searchBackgroundConsumers({ ...request, ...invalid, cursor: '{"revision":1}' }), { results: [] });
+  assert.equal(invalid.calls.length, 0);
 });
 
 test('empty queries and unavailable reads make no search invocation', async () => {

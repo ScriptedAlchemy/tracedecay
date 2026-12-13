@@ -169,6 +169,32 @@ test('sealed facts keep occurrence identities, byte spans and evidence tied to o
   assert.throws(() => engine.facts(), { code: 'Closing' });
 });
 
+test('native status returns the retained census without graph rows and rejects selectors', async t => {
+  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
+  t.after(() => engine.close());
+  await assert.rejects(engine.selectProjectCodeV1('status', 1, 1), /no indexed generation/);
+  const path = 'lib.rs';
+  await engine.index([{ path, source: 'pub fn target() {}\npub fn caller() { target(); unbound(); }\n' }]);
+  const facts = await engine.facts();
+  const status = await engine.selectProjectCodeV1('status', 1, 1);
+  assert.equal(status.state, 'not-required');
+  assert.deepEqual(status.summary, {
+    nodes: facts.symbols.length, edges: facts.relations.length, files: facts.files.length,
+    pending: facts.unresolved.length, indexedLanguages: ['rust'], unverified: false,
+  });
+  for (const key of ['files', 'symbols', 'relations', 'unresolved']) assert.deepEqual(status[key], []);
+  assert.equal(status.truncated, false);
+  assert.throws(() => engine.selectProjectCodeV1('status', 1, 1, path), { code: 'InvalidArg' });
+  assert.throws(() => engine.selectProjectCodeV1('status', 1, 1, undefined, 'target'), { code: 'InvalidArg' });
+  await engine.index([{ path, source: 'pub fn replacement() {}\n' }]);
+  const next = await engine.selectProjectCodeV1('status', 1, 1);
+  assert.equal(next.summary.nodes, 1);
+  assert.equal(next.summary.edges, 0);
+  assert.equal(next.summary.pending, 0);
+  engine.close();
+  assert.throws(() => engine.selectProjectCodeV1('status', 1, 1), { code: 'Closing' });
+});
+
 test('retained TypeScript bindings refer to their own parser statement after target changes', async t => {
   const engine = new CodeEngine('fixture.project', 'fixture.worktree');
   t.after(() => engine.close());
@@ -197,18 +223,22 @@ test('retained TypeScript bindings refer to their own parser statement after tar
 test('retained indexing matches a full rebuild and rejects an invalid or cancelled replacement', async t => {
   const engine = new CodeEngine('fixture.project', 'fixture.worktree');
   const other = new CodeEngine('fixture.project', 'other.worktree');
-  t.after(() => { engine.close(); other.close(); });
+  const cold = new CodeEngine('fixture.project', 'fixture.worktree');
+  t.after(() => { engine.close(); other.close(); cold.close(); });
   const path = 'defs.ts';
   const source = 'export function greet() {}\n';
   const use = 'use.ts';
   const caller = 'import { greet } from "./defs";\nexport function invoke() { greet(); }\n';
   const edit = caller.replace('greet();', '    42 ;');
+  const nextHead = 'b'.repeat(40);
   const initial = await engine.index([{ path, source }, { path: use, source: caller },
-    { path: 'omit.ts', source: 'export function omit() {}' }]);
+    { path: 'omit.ts', source: 'export function omit() {}' }], 'a'.repeat(40));
+  const incumbent = await engine.facts(true);
   const keep = { path, digest: digest(source) };
   const changed = [{ path: use, source: edit }];
   await assert.rejects(other.indexRetained(changed, [keep]), /do not match the active generation/);
   await assert.rejects(engine.indexRetained(changed, [{ ...keep, digest: digest(edit) }]), /do not match the active generation/);
+  assert.deepEqual(await engine.facts(true), incumbent);
   assert.throws(() => engine.indexRetained(changed, [{ path: use, digest: digest(caller) }]), /duplicate path/);
   const cancelled = engine.indexRetained(changed, [keep]);
   assert.throws(() => engine.facts(), /in-flight/);
@@ -216,13 +246,15 @@ test('retained indexing matches a full rebuild and rejects an invalid or cancell
   await assert.rejects(cancelled, { code: 'Cancelled' });
   assert.equal((await engine.impact(path, 'greet')).generation, initial.generation);
   assert.equal((await engine.impact(path, 'greet')).callers[0].name, 'invoke');
+  assert.deepEqual(await engine.facts(true), incumbent);
 
-  const updated = await engine.indexRetained(changed, [keep]);
+  const updated = await engine.indexRetained(changed, [keep], nextHead);
+  assert.equal(updated.headCommit, nextHead);
   assert.equal(updated.coverage.filesListed, 2);
   assert.deepEqual((await engine.impact(path, 'greet')).callers, []);
   const next = await engine.facts(true);
-  await engine.index([{ path, source }, ...changed]);
-  assert.deepEqual(await engine.facts(true), next);
+  await cold.index([{ path, source }, ...changed], nextHead);
+  assert.deepEqual(await cold.facts(true), next);
 });
 
 const fact = {

@@ -4,6 +4,13 @@ import * as Schema from 'effect/Schema';
 import { forkHistoryEvent, forkVerdict, summaryPosition } from './schema.ts';
 
 const Id = Schema.String.check(Schema.isPattern(/^[^\s\p{Cc}]{1,256}$/u));
+const validId = Schema.is(Id);
+const recallPrefix = 'tracedecay recall-adopted ';
+export const adoptedRecallCommand = (factId: string) => recallPrefix + factId;
+export const adoptedRecallId = (text: string) => {
+  const id = text.startsWith(recallPrefix) ? text.slice(recallPrefix.length) : '';
+  return validId(id) ? id : undefined;
+};
 const Count = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }));
 const Revision = Count.check(Schema.isGreaterThan(0));
 const Digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
@@ -49,7 +56,7 @@ export type AdoptedFact = typeof AdoptedFact.Type;
 
 /**
  * Facts, tombstones, revisions and feedback history from a reviewed snapshot
- * after its explicit handoff. Read-only; never part of recall or model context.
+ * after its explicit handoff. Read-only; automatic recall never consumes them.
  */
 export const readAdoptedDecisions = defineFeatureOperation({
   localId: 'adopted-decisions', version: '1', scope: 'thread', access: 'read',

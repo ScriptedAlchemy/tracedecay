@@ -130,6 +130,7 @@ function fixture() {
         Effect.provideService(FeatureProjectStorageWriter, {
           commit: (collection, { expectedRevision, changes }) => Effect.gen(function* () {
             assert.equal(collection, 'decision-review-receipts');
+            live.beforeReceiptCommit?.(changes[0].value.outcome);
             if (original.revision !== revision || expectedRevision !== receiptRevision)
               return yield* new FeatureProjectStorageError({ reason: 'conflict' });
             for (const { key, value } of changes) receipts.set(key, value);
@@ -147,6 +148,10 @@ function fixture() {
       if (original.revision === revision) commit(plan);
       return plan;
     }),
+    otherThreadWrite: () => {
+      receipts.set('other-thread', { attempt: 'other-review', outcome: 'completed' });
+      receiptRevision++;
+    },
     read: (target = binding, ownedScope = scope) => {
       let snapshots = 0;
       return provide(modelReviewReader.handle(decodeRead(target)).pipe(
@@ -160,6 +165,22 @@ function fixture() {
     },
   };
 }
+
+test('unrelated reviews racing reservation and completion do not lose the answer or send twice', () =>
+  Effect.runPromise(Effect.gen(function* () {
+    const host = fixture();
+    const conflicts = new Set(['dispatched', 'completed']);
+    host.live.beforeReceiptCommit = outcome => {
+      if (conflicts.delete(outcome)) host.otherThreadWrite();
+    };
+    const requested = yield* host.request();
+    yield* host.run(requested.jobs[0]);
+    const result = yield* host.read();
+    assert.equal(result.state, 'ready');
+    assert.equal(host.calls.length, 1);
+    assert.equal(conflicts.size, 0);
+  })),
+);
 
 test('only one exact selection enters the request, read or job', () => {
   assert.deepEqual(decodeRequest(input), input);

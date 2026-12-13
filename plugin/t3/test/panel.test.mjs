@@ -9,6 +9,7 @@ import { featureClientShareKeys } from '@t3tools/plugin-api/feature-sharing';
 import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
 import { fixtureHost } from './fixtureHost.mjs';
+import { openTools } from './openPanel.mjs';
 
 async function browserHost(t, web, require) {
   const { createRsbuild } = await import(pathToFileURL(require.resolve('@rsbuild/core')));
@@ -24,6 +25,9 @@ async function browserHost(t, web, require) {
     import { createElement } from 'react';
     import { createRoot } from 'react-dom/client';
     ${featureClientShareKeys.map((key, index) => `import * as m${index} from "${key}";`).join('\n')}
+    const bounds = document.createElement('style');
+    bounds.textContent = 'html, body, #root { height: 100%; margin: 0; } #root { display: flex; min-width: 0; min-height: 0; }';
+    document.head.append(bounds);
     createInstance({ name: 't3_web_host', remotes: [], shareStrategy: 'loaded-first',
       shared: makeFeatureHostShares({${featureClientShareKeys.map((key, index) => `"${key}":m${index}`).join(',')}}) });
     window.mount = async (client, props) => {
@@ -165,12 +169,21 @@ test('emitted workspace panel retries an uncertain decision with its original co
         actions: { openResource(resource) { window.opened.push(resource); return { status: 'completed' }; } },
       });
     });
-    await page.getByText('Scout', { exact: true }).first().waitFor();
+    const button = name => page.getByRole('button', { name, exact: true });
+    await button('Requests').waitFor();
+    const tools = page.locator('details.td-world-tools');
+    await tools.waitFor({ state: 'visible' });
+    assert.equal(await tools.evaluate(element => element.open), false, 'the game opens with Tools collapsed');
+    assert.equal(await button('Agents').getAttribute('aria-expanded'), 'false');
+    assert.equal(await button('Requests').getAttribute('aria-expanded'), 'false');
+    await button('Requests').click();
     const compaction = page.getByText(/Provider compaction interrupted/);
+    assert.equal(await compaction.isVisible(), false, 'provider details stay inside Tools');
     assert.equal(await compaction.locator('time').getAttribute('datetime'), '2026-12-12T00:02:00.000Z');
     const visit = page.getByLabel('Visit issue or pull request');
-    const button = name => page.getByRole('button', { name, exact: true });
-    await visit.waitFor();
+    const explore = page.locator('.td-town-world-menus').getByText('Explore', { exact: true });
+    await explore.waitFor();
+    assert.equal(await visit.isVisible(), false, 'exploration controls stay in their closed world menu');
     assert.deepEqual(await page.evaluate(() => window.reads.filter(r=>r.operation!=='checkout-map').map(r=>r.operation)), ['squad']);
     assert.equal(await button('Watch').isDisabled(), true);
     await button('Replay').click();
@@ -185,6 +198,8 @@ test('emitted workspace panel retries an uncertain decision with its original co
     await page.keyboard.press('Tab');
     assert.equal(await button('Watch').getAttribute('aria-pressed'), 'false');
     await button('Pause animation').click();
+    await button('Close details').click();
+    await explore.click();
     await button('Explore open issues').click();
     await page.getByText(/Partial list · 2 open · 1 linked here/).waitFor();
     await visit.selectOption('issue-2');
@@ -192,6 +207,7 @@ test('emitted workspace panel retries an uncertain decision with its original co
     await visit.selectOption('issue-3');
     await page.getByText('Open · In progress').waitFor();
     await button('✕ CI failed · #1').click();
+    await explore.click();
     await page.getByText(/In disrepair · 102 days since update at sync/).waitFor();
     await button('Inspect checks').click();
     await page.getByText('Bridge tests · failure').waitFor();
@@ -206,6 +222,7 @@ test('emitted workspace panel retries an uncertain decision with its original co
     assert.deepEqual(providerReads[1].input,{host:'github.com',repository:'demo/mill',number:1});
     await page.locator('.td-town-caption').getByRole('button',{name:'Scout'}).click();
     await button('Inspect current file').click();
+    assert.equal(await tools.evaluate(element => element.open), true, 'the explicit file inspection opens Tools');
     await page.getByText('src/lib.rs:2').waitFor();
     await page.getByLabel('Repository path').fill('src/lib.rs');
     await page.getByLabel('Symbol (optional)').fill('target');
@@ -233,6 +250,9 @@ test('emitted workspace panel retries an uncertain decision with its original co
     assert.deepEqual(impactReads.at(-1), impactReads.at(-2));
     assert.deepEqual(impactReads.at(-1).scope, saves[0].scope);
     assert.equal(await page.getByRole('button', { name: 'Open cited file' }).count(), 1);
+    await tools.locator(':scope > summary').focus();
+    await page.keyboard.press('Escape');
+    assert.equal(await tools.evaluate(element => element.open), false, 'Escape returns from Tools to the world');
     const resources = JSON.parse(await readFile(join(remote, '../resources.json'), 'utf8'));
     if (resources.length) {
       const estate=page.locator('.td-estate');
@@ -240,6 +260,7 @@ test('emitted workspace panel retries an uncertain decision with its original co
       await estate.locator('button[data-building="forge"][aria-pressed="true"]').waitFor();
       assert.equal(await estate.getByLabel('File path').inputValue(), 'src/lib.rs');
       await button('Visit Scout').click();
+      await button('Close details').click();
       await button('Repository').click();
       await estate.getByRole('button',{name:/src.*124/}).waitFor();
       assert.equal(await page.evaluate(()=>window.reads.find(r=>r.operation==='checkout-map').scope.threadId),'thread');
@@ -264,6 +285,7 @@ test('emitted workspace panel retries an uncertain decision with its original co
       const fileRead = await page.evaluate(()=>window.reads.filter(r=>r.operation==='impact').at(-1));
       assert.equal(fileRead.input.path,'src/lib.rs');
       assert.equal(fileRead.scope.threadId,'thread');
+      await tools.locator(':scope > summary').click();
       await estate.getByRole('button',{name:'Visit Scout'}).waitFor();
       await button('Branches').click();
       await estate.getByRole('button',{name:/old-work/}).click();
@@ -275,6 +297,7 @@ test('emitted workspace panel retries an uncertain decision with its original co
       assert.equal(await button('Repository').count(), 0);
       assert.equal(reads.some(read => read.operation === 'checkout-map'), false);
     }
+    await openTools(page);
     await page.getByLabel('Repository path').fill('src/lib.rs');
     await button('Inspect').click();
     const decision = page.getByLabel('Decision for this file');
@@ -290,6 +313,7 @@ test('emitted workspace panel retries an uncertain decision with its original co
     await page.getByText(/Inspect again to check the current history/).waitFor();
     assert.equal(await page.getByText('Decision from prior checkout', { exact: true }).count(), 0);
     assert.equal(await page.getByRole('button', { name: 'Open cited file' }).count(), 0);
+    await button('Requests').click();
     const openRequest = page.getByRole('button', { name: 'Open request' });
     const change = state => page.evaluate(state => { window.state = state; window.refresh(); }, state);
     for (const state of ['retrying', 'offline']) {
@@ -495,7 +519,8 @@ test('the emitted summary panel requests consent, retries one change and hides w
         async command(identity, domain, command, input, { commandId, scope }) {
           window.saves.push({ domain, command: command.localId, commandId, input, scope });
           if (window.saves.length === 1) return { ok: false, uncertain: true, code: 'deadline', commandId };
-          window.summary = input.enabled ? { state: 'empty', modelSelection: input.modelSelection } : { state: 'disabled' };
+          window.summary = input.enabled ? { state: 'empty', modelSelection: input.modelSelection,
+            includeTools: input.includeTools ?? false, multiStep: input.multiStep ?? false } : { state: 'disabled' };
           return { ok: true, commandId, value: input };
         },
         async invoke(identity, operation, input, options) {
@@ -513,6 +538,7 @@ test('the emitted summary panel requests consent, retries one change and hides w
         },
       }, { scope, actions: {}, activity: { subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); } } });
     });
+    await openTools(page);
     const button = name => page.getByRole('button', { name, exact: true });
     const toggle = page.getByText('Thread summary', { exact: true });
     await toggle.click();
@@ -535,9 +561,10 @@ test('the emitted summary panel requests consent, retries one change and hides w
     assert.equal(saves[0].domain, 'summary');
     assert.equal(saves[0].command, 'configure');
     assert.ok(saves[0].commandId);
-    assert.deepEqual(saves[0].input, { enabled: true, modelSelection: { instanceId: 'fixture', model: 'simulated', source: 'provider' } });
+    assert.deepEqual(saves[0].input, { enabled: true, multiStep: true,
+      modelSelection: { instanceId: 'fixture', model: 'simulated', source: 'provider' } });
     await page.evaluate(() => {
-      window.summary = { state: 'ready', summary: {
+      window.summary = { state: 'ready', includeTools: false, multiStep: true, summary: {
         revision: 'a'.repeat(64), modelSelection: window.saves[0].input.modelSelection,
         statements: [{ text: 'Persist the decision.', sourceKeys: ['b'.repeat(64)] }],
         sources: [{ key: 'b'.repeat(64), role: 'user', ordinal: 2 }],
@@ -568,7 +595,7 @@ test('the emitted summary panel requests consent, retries one change and hides w
     await button('Enable summaries').click();
     await page.getByText(/Automatic summaries use HTTP generator/).waitFor();
     assert.deepEqual(await page.evaluate(() => window.saves.at(-1).input),
-      { enabled: true, modelSelection: { instanceId: 'fixture', model: 'simulated' } });
+      { enabled: true, multiStep: true, modelSelection: { instanceId: 'fixture', model: 'simulated' } });
     await toggle.click();
     await button('Enable summaries').waitFor({ state: 'detached' });
     assert.deepEqual(errors, []);

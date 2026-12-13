@@ -8,7 +8,9 @@ import * as Schema from 'effect/Schema';
 import { generatorFields, Model, providerFields } from '../generationModel.ts';
 
 export const summaryPolicyVersion = 1;
-export const maxSummarySources = 12;
+export const maxSummarySources = 32;
+export const maxSummaryLeaves = 8;
+export const maxSummarySteps = maxSummaryLeaves * 2 - 1;
 export const maxHistoryPrevious = 23;
 export const maxHistoryMatches = 5;
 export const maxSourceExcerpt = 4_000;
@@ -18,7 +20,8 @@ const sourceIdLength = Schema.isMaxLength(512);
 const Position = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const Config = Schema.Union([
   Schema.Struct({ enabled: Schema.Literal(false) }),
-  Schema.Struct({ enabled: Schema.Literal(true), modelSelection: Model }),
+  Schema.Struct({ enabled: Schema.Literal(true), modelSelection: Model,
+    includeTools: Schema.optionalKey(Schema.Boolean), multiStep: Schema.optionalKey(Schema.Boolean) }),
 ]);
 const Publication = Schema.Struct({ runId: RunId, ordinal: Position, revision: Digest });
 const generationIssue = Schema.optionalKey(Schema.Literals(['generator-unavailable', 'no-publication', 'interrupted']));
@@ -26,8 +29,10 @@ export const HostedSummaryState = Schema.Struct({
   generationIssue,
   configuration: Schema.Union([
     Schema.Struct({ enabled: Schema.Literal(false) }),
-    Schema.Struct({ enabled: Schema.Literal(true), ...providerFields }),
-    Schema.Struct({ enabled: Schema.Literal(true), ...generatorFields }),
+    Schema.Struct({ enabled: Schema.Literal(true), ...providerFields,
+      includeTools: Schema.optionalKey(Schema.Boolean), multiStep: Schema.optionalKey(Schema.Boolean) }),
+    Schema.Struct({ enabled: Schema.Literal(true), ...generatorFields,
+      includeTools: Schema.optionalKey(Schema.Boolean), multiStep: Schema.optionalKey(Schema.Boolean) }),
   ]),
   enabledSince: Schema.optionalKey(Schema.String),
   optInRevision: Schema.optionalKey(Position),
@@ -37,24 +42,46 @@ export const HostedSummaryState = Schema.Struct({
 });
 export const initialHostedSummaryState = { configuration: { enabled: false } } as const;
 
-export const SummaryCitation = Schema.Struct({
+const citationFields = {
   key: Digest,
-  messageId: MessageId.check(sourceIdLength),
   itemId: TurnItemId.check(sourceIdLength),
   runId: RunId.check(sourceIdLength),
   nodeId: Schema.NullOr(NodeId.check(sourceIdLength)),
   ordinal: Position,
   provenance: Schema.Literals(['web', 'mobile', 'provider']),
-  role: Schema.Literals(['user', 'assistant']),
   digest: Digest,
   start: Schema.Literal(0),
   end: Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(24_000)),
-});
+};
+export const SummaryCitation = Schema.Union([
+  Schema.Struct({ ...citationFields, messageId: MessageId.check(sourceIdLength), role: Schema.Literals(['user', 'assistant']) }),
+  Schema.Struct({ ...citationFields, role: Schema.Literal('tool'), messageId: Schema.optionalKey(Schema.Never),
+    itemType: Schema.Literals(['command_execution', 'file_change', 'file_search', 'web_search', 'todo_list', 'proposed_plan']),
+  }),
+]);
 export const SummaryOutput = Schema.Struct({
   statements: Schema.Array(Schema.Struct({
     text: Schema.String.check(Schema.isNonEmpty(), Schema.isTrimmed(), Schema.isMaxLength(600)),
     sourceKeys: Schema.Array(Digest).check(Schema.isMinLength(1), Schema.isMaxLength(maxSummarySources)),
   })).check(Schema.isMinLength(1), Schema.isMaxLength(8)),
+});
+const stepIndex = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: maxSummarySteps - 1 }));
+const sourceRange = {
+  start: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: maxSummarySources - 1 })),
+  end: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maxSummarySources })),
+};
+export const HostedSummaryWorkflow = Schema.Struct({
+  promptLimit: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 24_000 })),
+  current: stepIndex,
+  nodes: Schema.NonEmptyArray(Schema.Union([
+    Schema.Struct({ ...sourceRange, kind: Schema.Literal('leaf') }),
+    Schema.Struct({ ...sourceRange, kind: Schema.Literal('rollup'), children: Schema.Tuple([stepIndex, stepIndex]) }),
+  ])).check(Schema.isMaxLength(maxSummarySteps)),
+});
+export const HostedSummaryStep = Schema.Struct({
+  status: Schema.Literal('summary-step'), interval: Digest, index: stepIndex,
+  outcome: Schema.optionalKey(Schema.Literals(['completed', 'not-dispatched'])),
+  output: Schema.optionalKey(SummaryOutput),
 });
 const lineage = {
   scope: PluginOperationScope,
@@ -74,18 +101,24 @@ const Published = Schema.Struct({
 export const HostedSummaryRecord = Schema.Union([
   Schema.Struct({ ...lineage, status: Schema.Literal('reserved'),
     outcome: Schema.optionalKey(Schema.Literals(['completed', 'not-dispatched'])),
+    output: Schema.optionalKey(SummaryOutput),
+    workflow: Schema.optionalKey(HostedSummaryWorkflow),
   }),
   Published,
 ]);
 
 export const HostedSummaryLatestAttempt = Schema.Struct({ status: Schema.Literal('latest-attempt'), runId: RunId });
 
+const publicEvidenceWorkflow = {
+  id: 'public-evidence-workflow', fromVersion: 1, toVersion: 2,
+  checksum: 'c5ee061c0e413d25cb581d01bc326a6fe6578c0a3645e35c464deaaf762dbcd2',
+} as const;
 export const hostedSummaryCollection = {
-  localId: 'summaries', schemaVersion: 1, minimumReaderVersion: 1, migrations: [],
+  localId: 'summaries', schemaVersion: 2, minimumReaderVersion: 2, migrations: [publicEvidenceWorkflow],
 } as const satisfies FeatureProjectCollectionDeclaration;
 export const hostedSummaryTask = {
-  localId: 'summarize-completed-run', version: 1, lane: 'maintenance', resourceClass: 'generation',
-  cancellation: 'thread', recovery: 'process-bound', maxAttempts: 1, timeoutMs: 30_000, retryDelayMs: 0,
+  localId: 'summarize-completed-run', version: 2, lane: 'maintenance', resourceClass: 'generation',
+  cancellation: 'thread', recovery: 'process-bound', maxAttempts: 3, timeoutMs: 30_000, retryDelayMs: 100,
 } as const satisfies FeatureTaskDeclaration;
 export const configureHostedSummary = defineFeatureCommand({
   localId: 'configure', version: '1', input: Config, output: Config, error: Schema.Literal('already-enabled'),
@@ -101,7 +134,7 @@ export const hostedSummaryDomain = {
 } as const satisfies FeatureDomainDeclaration;
 export const hostedSummaryFinalization = {
   // T3 pins the domain state version in each immutable finalization declaration.
-  localId: 'summarize-completed-run', version: 2, phase: 'terminal', statuses: ['completed'], includeResultText: false,
+  localId: 'summarize-completed-run', version: 3, phase: 'terminal', statuses: ['completed'], includeResultText: false,
   domainId: hostedSummaryDomain.localId, taskId: hostedSummaryTask.localId, taskVersion: hostedSummaryTask.version,
 } as const satisfies FeatureFinalizationDeclaration;
 
@@ -110,8 +143,10 @@ export const readHostedSummary = defineFeatureOperation({
   input: Schema.Record(Schema.String, Schema.Never),
   output: Schema.Union([
     Schema.Struct({ state: Schema.Literals(['disabled', 'unavailable']) }),
-    Schema.Struct({ state: Schema.Literals(['empty', 'stale']), modelSelection: Model, generationIssue }),
-    Schema.Struct({ state: Schema.Literal('ready'), summary: Published, generationIssue }),
+    Schema.Struct({ state: Schema.Literals(['empty', 'stale']), modelSelection: Model,
+      includeTools: Schema.Boolean, multiStep: Schema.Boolean, generationIssue }),
+    Schema.Struct({ state: Schema.Literal('ready'), summary: Published,
+      includeTools: Schema.Boolean, multiStep: Schema.Boolean, generationIssue }),
   ]),
   error: Schema.Never,
 });

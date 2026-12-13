@@ -1,3 +1,5 @@
+import type { ReactNode } from 'react';
+
 export interface Checkout {
   readonly id: string;
   readonly name: string;
@@ -204,6 +206,7 @@ export interface SquadViewProps {
   readonly projectWork?: ProjectWork;
   readonly onInspectFile?: (actor: Actor, path: string) => void;
   readonly onOpenRequest?: (owner: RequestOwner) => Promise<void>;
+  readonly utilityControls?: ReactNode;
 }
 
 export function actorStatus(actor: Actor): string {

@@ -267,6 +267,7 @@ impl CodeEngine {
         line: Option<u32>,
     ) -> Result<AsyncTask<SelectJob>> {
         let operation = match owned_string(operation, 16)?.as_str() {
+            "status" => Operation::Status,
             "symbols" => Operation::Symbols,
             "callers" => Operation::Callers,
             _ => return Err(invalid_input("unsupported project-code selection")),
@@ -284,7 +285,9 @@ impl CodeEngine {
                 .as_ref()
                 .is_some_and(|value| value.is_empty() || value.encode_utf16().count() > 512)
             || operation == Operation::Callers && name.is_none()
-            || path.is_none() && name.is_none()
+            || operation != Operation::Status && path.is_none() && name.is_none()
+            || operation == Operation::Status
+                && (path.is_some() || name.is_some() || line.is_some())
             || line == Some(0)
         {
             return Err(invalid_input("invalid bounded project-code selector"));

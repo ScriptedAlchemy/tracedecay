@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { openPanel } from './openPanel.mjs';
+import { openPanel, openTools } from './openPanel.mjs';
 
 test('emitted decision panel retracts one decision, retries the same command and drops the stale report',
   { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
@@ -45,6 +45,7 @@ test('emitted decision panel retracts one decision, retries the same command and
         actions: { openResource() { return { status: 'completed' }; } },
       });
     });
+    await openTools(page);
     await page.getByText('Code impact and decisions').click();
     await page.getByLabel('Repository path').fill('src/lib.rs');
     await page.getByRole('button', { name: 'Inspect', exact: true }).click();

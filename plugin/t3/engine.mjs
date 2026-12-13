@@ -14,6 +14,10 @@ const unavailable = Object.freeze({ state: 'unavailable' });
 const frameBytes = 65_536;
 const resultBytes = frameBytes - 64; // Reserve the query-v1 envelope and numeric request ID.
 const maxFile = 1024 * 1024;
+// One reader serializes native work and keeps only the two most recently used
+// physical checkouts. Their generations share the addon's process-wide resident
+// memory admission budget; thread and path aliases never create another owner.
+const retainedWorktrees = 2;
 const importEvidence = new Set(['dependencies', 'references', 'impact', 'affected']);
 // Nearby context shares the roster with query matches. Only matches can
 // spend the larger budget.
@@ -577,15 +581,42 @@ export function createReader({ workspaceRoot, projectId }, addon) {
   const { signal } = stop;
   const lookup = path => repository(path, signal).catch(() => null);
   const binding = lookup(workspaceRoot);
-  let current;
-  function clearGeneration() {
-    current?.engine.close();
-    current = undefined;
+  const generations = new Map();
+  function clearGeneration(root) {
+    const retained = generations.get(root);
+    if (!retained) return;
+    generations.delete(root);
+    retained.engine.cancel();
+    retained.engine.close();
+  }
+  function clearGenerations() {
+    for (const root of generations.keys()) clearGeneration(root);
+  }
+  function pruneGenerations() {
+    for (const { checkout } of generations.values()) {
+      try {
+        if (realpathSync.native(checkout.root) === checkout.root &&
+            directoryIdentity(checkout.root) === checkout.rootIdentity &&
+            directoryIdentity(checkout.commonDirectory) === checkout.commonIdentity) continue;
+      } catch { /* A removed checkout no longer owns a retained generation. */ }
+      clearGeneration(checkout.root);
+    }
+  }
+  function retainedGeneration(checkout) {
+    const retained = generations.get(checkout.root);
+    if (retained && !sameCheckout(retained.checkout, checkout)) {
+      clearGeneration(checkout.root);
+      return undefined;
+    }
+    if (retained) {
+      generations.delete(checkout.root);
+      generations.set(checkout.root, retained);
+    }
+    return retained;
   }
   function close() {
     stop.abort();
-    current?.engine.cancel();
-    clearGeneration();
+    clearGenerations();
   }
   let busy = false;
   async function query(worktreePath, input) {
@@ -621,16 +652,26 @@ export function createReader({ workspaceRoot, projectId }, addon) {
     const registered = await binding;
     signal.throwIfAborted();
     if (!registered) return unavailable;
+    pruneGenerations();
     const checkoutPath = resolve(worktreePath ?? workspaceRoot);
     if (checkoutPath.length > 4096) return unavailable;
     async function boundCheckout() {
       const main = await lookup(workspaceRoot);
       signal.throwIfAborted();
-      if (!sameCheckout(registered, main)) return null;
-      if (worktreePath === null) return main;
+      if (!sameCheckout(registered, main)) {
+        clearGenerations();
+        return null;
+      }
+      if (worktreePath == null) return main;
       const linked = await lookup(worktreePath);
       signal.throwIfAborted();
-      return linked && sameCommonDirectory(registered, linked) ? linked : null;
+      if (linked && sameCommonDirectory(registered, linked)) return linked;
+      // Release an invalidated physical checkout without disturbing its peers.
+      // realpath also handles a registered alias whose target was replaced.
+      let root = checkoutPath;
+      try { root = realpathSync.native(worktreePath); } catch { /* The path was removed. */ }
+      clearGeneration(root);
+      return null;
     }
     const checkout = await boundCheckout();
     if (!checkout || checkout.root.length > 4096) return unavailable;
@@ -640,7 +681,7 @@ export function createReader({ workspaceRoot, projectId }, addon) {
       result = await readCheckout(checkout, checkoutPath, input);
     } finally {
       stillBound = sameCheckout(checkout, await boundCheckout());
-      if (!stillBound) clearGeneration();
+      if (!stillBound) clearGeneration(checkout.root);
     }
     return stillBound ? result : unavailable;
   }
@@ -651,7 +692,8 @@ export function createReader({ workspaceRoot, projectId }, addon) {
     }
     const code = input.projectCode;
     const worktree = digest(checkout.root);
-    const retained = current && sameCheckout(current.checkout, checkout) ? current : undefined;
+    const retained = retainedGeneration(checkout);
+    let current = retained;
     if (code && !languages) {
       const { revision, languages: descriptors } = catalog();
       languages = { catalogRevision: revision, languages: descriptors
@@ -681,8 +723,9 @@ export function createReader({ workspaceRoot, projectId }, addon) {
     if (compare) return projectReport(checkoutPath, code.operation, languages, snapshot, retained);
     if (!snapshot || !snapshot.files.length || (other && !snapshot.files.some(file => file.path === other))) return code ? unavailable : { state: 'missing' };
     if (!retained) {
-      current?.engine.close();
+      while (generations.size >= retainedWorktrees) clearGeneration(generations.keys().next().value);
       current = { checkout, engine: new CodeEngine(projectId, worktree) };
+      generations.set(checkout.root, current);
     }
     const reused = current.fingerprint === snapshot.fingerprint;
     if (!reused) {
@@ -697,6 +740,7 @@ export function createReader({ workspaceRoot, projectId }, addon) {
       signal.throwIfAborted();
       current = { checkout, engine: current.engine, indexed, indexedAt: Date.now(),
         generation: ++generation, fingerprint: snapshot.fingerprint, roster: roster(snapshot) };
+      generations.set(checkout.root, current);
     }
     // Identical samples can have distinct selectors. Refresh follows the most recent one.
     Object.assign(current, { path, other, terms, hints: snapshot.hints,
@@ -710,6 +754,16 @@ export function createReader({ workspaceRoot, projectId }, addon) {
       return checked;
     }
     if (code) {
+      if (code.operation === 'status') {
+        // The native selector already owns the census. A first status read
+        // needs neither graph rows nor a traversal across the addon boundary.
+        const census = current.stats ? undefined : generationCensus(
+          (await current.engine.selectProjectCodeV1('status', 1, 1)).summary, current.indexedAt);
+        signal.throwIfAborted();
+        if (!await verifySnapshot()) return unavailable;
+        if (census) Object.assign(current, census);
+        return projectReport(checkoutPath, code.operation, languages, snapshot, current);
+      }
       if (code.operation === 'symbols' || code.operation === 'callers') {
         const selector = code.operation === 'symbols' ? code : code.symbol;
         const select = async limit => {
@@ -721,8 +775,7 @@ export function createReader({ workspaceRoot, projectId }, addon) {
         };
         let limit = code.limit ?? 50;
         let selection = await select(limit);
-        const { nodes, edges, files, indexedLanguages, pending, unverified } = selection.summary;
-        const census = { stats: { nodes, edges, files, lastUpdated: current.indexedAt }, indexedLanguages, pending, unverified };
+        const census = generationCensus(selection.summary, current.indexedAt);
         const report = projectReport(checkoutPath, code.operation, languages, snapshot, { ...current, ...census });
         while (limit > 0) {
           const checked = await verifySnapshot();
@@ -739,23 +792,17 @@ export function createReader({ workspaceRoot, projectId }, addon) {
         return unavailable;
       }
       if (code.operation === 'tests' && current.indexed.coverage.testAttributionLimited) return unavailable;
-      // The native facts include every edge and symbol. A status refresh only
-      // needs the small counters for this generation, even on large projects.
-      const facts = code.operation === 'status' && current.stats ? null :
-        await current.engine.facts(importEvidence.has(code.operation));
+      const facts = await current.engine.facts(importEvidence.has(code.operation));
       signal.throwIfAborted();
       const checked = await verifySnapshot();
       if (!checked) return unavailable;
-      if (facts) {
-        current.stats = { nodes: facts.symbols.length, edges: facts.relations.length,
-          files: facts.files.length, lastUpdated: current.indexedAt };
-        current.indexedLanguages = [...new Set(facts.files.map(file => file.language))].sort();
-        current.pending = facts.unresolved.length;
-        current.unverified = facts.files.some(file => !current.roster.has(file.path) ||
-          file.digest !== 'sha256:' + current.roster.get(file.path));
-      }
+      current.stats = { nodes: facts.symbols.length, edges: facts.relations.length,
+        files: facts.files.length, lastUpdated: current.indexedAt };
+      current.indexedLanguages = [...new Set(facts.files.map(file => file.language))].sort();
+      current.pending = facts.unresolved.length;
+      current.unverified = facts.files.some(file => !current.roster.has(file.path) ||
+        file.digest !== 'sha256:' + current.roster.get(file.path));
       const report = projectReport(checkoutPath, code.operation, languages, snapshot, current);
-      if (code.operation === 'status') return report;
       return projectQuery(code, report, facts, checked, current.indexed.sourceWindows);
     }
     const impact = await current.engine.impact(input.path, input.symbol);
@@ -821,6 +868,10 @@ function validQuery(query) {
 
 function roster(snapshot) {
   return new Map(snapshot.files.map(file => [file.path, file.sha]));
+}
+
+function generationCensus({ nodes, edges, files, indexedLanguages, pending, unverified }, lastUpdated) {
+  return { stats: { nodes, edges, files, lastUpdated }, indexedLanguages, pending, unverified };
 }
 
 function rankedSources(files) {

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { FeatureContextInvocation, type FeatureContextRequest } from '@t3tools/plugin-api/feature-context';
 import { FeatureEvidence } from '@t3tools/plugin-api/feature-evidence';
 import {
   FeatureProjectStorage,
@@ -241,5 +242,18 @@ export const readHandedOffAdoption = Effect.fn('TraceDecay.readHandedOffAdoption
   const current = yield* load(scope);
   if (current === null) return null;
   if (current.record.export.payload.type === 'retraction') return current;
+  return current.record.handoff ? current : null;
+});
+
+/** The direct-user context caller separately verifies the exact persisted request. */
+export const readContextAdoption = Effect.fn('TraceDecay.readContextAdoption')(function* (request: FeatureContextRequest) {
+  const { scope, principal, pluginId, consumerPluginId } = yield* FeatureServiceInvocation;
+  const invocation = yield* FeatureContextInvocation;
+  if (scope.type !== 'thread' || !('runId' in principal) || principal.runId !== request.runId ||
+      consumerPluginId !== pluginId || !sameProject(scope, request.scope) || scope.threadId !== request.scope.threadId ||
+      !sameProject(invocation.scope, scope) || invocation.scope.threadId !== scope.threadId)
+    return yield* new AdoptionError({ reason: 'unauthorized' });
+  const current = yield* load(scope);
+  if (current === null || current.record.export.payload.type === 'retraction') return current;
   return current.record.handoff ? current : null;
 });

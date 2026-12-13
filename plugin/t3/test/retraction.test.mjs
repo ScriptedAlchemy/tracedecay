@@ -4,8 +4,12 @@ import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { FeatureInvocation } from '@t3tools/plugin-api/feature-server';
 import * as Effect from 'effect/Effect';
+import * as Fiber from 'effect/Fiber';
 import * as Layer from 'effect/Layer';
+import * as Result from 'effect/Result';
+import { decisionSearch, readDecisions } from '../src/decisionSearch.ts';
 import { remember, retract } from '../src/impact.ts';
 import { identity } from '../src/schema.ts';
 import { featurePlugin } from '../src/server.ts';
@@ -22,6 +26,64 @@ const inFlightNote = 'RETRACT-SYNTHETIC-63304 in-flight note';
 const keptNote = 'RETRACT-SYNTHETIC-74415 kept note';
 const foreignNote = 'RETRACT-SYNTHETIC-85526 other project note';
 const retractedNotes = [modernNote, historicalNote, inFlightNote];
+
+test('ordinary decision search fences a real retraction committed while native ranking is held', options, async t => {
+  let entered;
+  let release;
+  const ranking = new Promise(resolve => { entered = resolve; });
+  const gate = new Promise(resolve => { release = resolve; });
+  t.after(() => release());
+  const source = {
+    ...featurePlugin,
+    activate: featurePlugin.activate.pipe(Effect.map(operations => operations.map(operation =>
+      operation.definition === readDecisions ? {
+        ...decisionSearch,
+        handle: input => Effect.gen(function* () {
+          const invocation = yield* FeatureInvocation;
+          assert.ok(invocation.queryProjectWorker);
+          return yield* decisionSearch.handle(input).pipe(Effect.provideService(FeatureInvocation, {
+            ...invocation,
+            queryProjectWorker: (worker, resource, query) => Effect.gen(function* () {
+              if (query.memoryRank) {
+                entered();
+                yield* Effect.promise(() => gate);
+              }
+              return yield* invocation.queryProjectWorker(worker, resource, query);
+            }),
+          }));
+        }),
+      } : operation))),
+  };
+  const host = await setupContext(t, undefined, { source });
+  const { scope, Runtime, Domain, principal } = host;
+  await host.run(Effect.gen(function* () {
+    yield* host.save(0, inFlightNote);
+    const runtime = yield* Runtime.FeatureRuntime;
+    const generation = runtime.catalog[0].generation;
+    const read = (requestId, input) => runtime.invoke({
+      ...identity, generation, scope, requestId, input,
+      operationId: readDecisions.localId, operationVersion: readDecisions.version,
+    }, principal);
+    const pending = yield* read('held-search', { query: 'in-flight' }).pipe(
+      Effect.result, Effect.forkScoped({ startImmediately: true }),
+    );
+    yield* Effect.promise(() => ranking);
+    const committed = yield* (yield* Domain.DomainCommit).execute({
+      ...identity, generation, scope, domainId: 'knowledge', commandId: 'held-retraction', requestId: 'held-retraction',
+      commandName: retract.localId, commandVersion: retract.version,
+      input: { path, revision: 1, projectRevision: 1 },
+    }, principal);
+    assert.deepEqual(committed.value, { projectRevision: 2 });
+    release();
+    const result = yield* Fiber.join(pending);
+    assert.ok(Result.isFailure(result));
+    assert.equal(result.failure.code, 'plugin-error');
+    assert.equal(result.failure.pluginError?.reason, 'stale');
+    const reopened = yield* read('reopen-after-retraction', { path, revision: 1 });
+    assert.deepEqual(reopened.value.decisions, []);
+    assert.equal(reopened.value.projectRevision, 2);
+  }));
+});
 
 test('a retracted decision stays erased across delivery, reopen and exact retries', options, async t => {
   const host = await setupContext(t, undefined, { source: featurePlugin });

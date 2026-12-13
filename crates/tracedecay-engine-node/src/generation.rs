@@ -5,8 +5,8 @@ use std::sync::Arc;
 use napi::Result;
 use napi_derive::napi;
 use tracedecay_code_index::production::{
-    CodeIndexBuildRequestV1, CodeIndexProductionConfigV1, CodeIndexProductionOwnerV1,
-    CodeIndexPublishedGenerationV1, CodeIndexRepositoryParseIdentityV1,
+    CodeIndexBuildRequestV1, CodeIndexGenerationScopeV1, CodeIndexProductionConfigV1,
+    CodeIndexProductionOwnerV1, CodeIndexPublishedGenerationV1, CodeIndexRepositoryParseIdentityV1,
     MemorySealedPublicationStoreV1,
 };
 use tracedecay_code_index::test_attribution::GenerationTestJoinDispositionV1;
@@ -76,6 +76,7 @@ pub struct Impact {
 
 pub(crate) struct Generation {
     sealed: CodeIndexPublishedGenerationV1,
+    publication: MemorySealedPublicationStoreV1,
     pub(crate) selector: SelectorIndex,
     prepared: BTreeMap<String, PreparedFile>,
     _resident_memory: ResidentMemoryReservationV1,
@@ -115,15 +116,54 @@ pub(crate) fn build_generation(
         privacy_key_epoch: 1,
         max_snapshot_age_micros: None,
     };
-    // A private store per rebuild bounds history and lets cancellation or decode
-    // failure discard the candidate while the last decoded generation stays live.
-    let store = MemorySealedPublicationStoreV1::default();
+    let generation_scope = CodeIndexGenerationScopeV1::for_snapshot(&snapshot);
+    let operation = memory.begin_operation();
+    // Share only the incumbent's immutable packs. Publication happens in an
+    // independent slot, so cancellation or a failed decode cannot replace it.
+    let store = match previous {
+        Some(previous) => previous.publication.fork_active(
+            &generation_scope,
+            &previous.sealed.manifest().generation_id,
+            &operation,
+        ),
+        None => Ok(MemorySealedPublicationStoreV1::default()),
+    }
+    .map_err(production_error)?;
     let mut owner = CodeIndexProductionOwnerV1::new(config, store.clone()).map_err(native_error)?;
+    let mut build_captured_files = captured_files.clone();
+    if let Some(previous) = previous
+        && owner
+            .active_generation(&generation_scope, &operation)
+            .map_err(production_error)?
+            .is_some()
+    {
+        let incumbent_files = previous
+            .sealed
+            .snapshot()
+            .files
+            .iter()
+            .map(|file| (&file.file_occurrence_id, file))
+            .collect::<HashMap<_, _>>();
+        let unchanged = snapshot
+            .files
+            .iter()
+            .filter(|file| {
+                incumbent_files
+                    .get(&file.file_occurrence_id)
+                    .is_some_and(|incumbent| *incumbent == *file)
+            })
+            .map(|file| &file.file_occurrence_id)
+            .collect::<HashSet<_>>();
+        // Captured bytes request extraction, including during a cold fallback.
+        // Omit only identical rows after the canonical compatibility check so
+        // the owner carries their sealed artifacts through either build path.
+        build_captured_files.retain(|file| !unchanged.contains(&file.file_occurrence_id));
+    }
     let request = CodeIndexBuildRequestV1 {
         resident_memory: Arc::clone(memory),
         sealed_at: snapshot.captured_at,
         snapshot,
-        captured_files: captured_files.clone(),
+        captured_files: build_captured_files,
         changed_files: BTreeSet::new(),
         invalidations: BTreeSet::new(),
         ignored_source_admissions: Vec::new(),
@@ -143,7 +183,16 @@ pub(crate) fn build_generation(
         .map_err(production_error)?;
     control.checkpoint()?;
     let sealed = store
-        .decode(published.manifest_bytes(), &memory.begin_operation())
+        .decode(published.manifest_bytes(), &operation)
+        .map_err(production_error)?;
+    // The successor is self-contained. Retain exactly its current pack roster
+    // and manifest, releasing superseded history before the candidate escapes.
+    let publication = store
+        .fork_active(
+            &generation_scope,
+            &sealed.manifest().generation_id,
+            &operation,
+        )
         .map_err(production_error)?;
     drop(published);
     drop(owner);
@@ -226,6 +275,7 @@ pub(crate) fn build_generation(
     Ok((
         Generation {
             sealed,
+            publication,
             selector,
             prepared,
             _resident_memory: resident_memory,

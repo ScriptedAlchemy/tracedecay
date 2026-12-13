@@ -1,9 +1,10 @@
 .td-estate {
   container: estate / inline-size;
   color: var(--squad-ink);
-  background: #142e29;
+  background: #171a23;
   min-width: 0;
 }
+.td-squad-board > .td-estate { flex: 1; overflow: auto; padding-top: 4.5rem; }
 .td-estate form,
 .td-estate nav,
 .td-estate header,
@@ -25,15 +26,15 @@
   min-width: 0;
   padding: 7px 10px;
   color: #fff5d9;
-  background: #102820;
-  border: 1px solid #598276;
+  background: #242833;
+  border: 1px solid #ffffff30;
   border-radius: 8px;
   font: inherit;
   font-size: 14px;
   color-scheme: dark;
 }
 .td-estate form input::placeholder {
-  color: #b2cabc;
+  color: #b9bac6;
 }
 .td-estate details button {
   max-width: 100%;
@@ -50,12 +51,12 @@
 }
 .td-estate header span,
 .td-estate-note {
-  color: #c3d9c9;
+  color: #c4c2cc;
   font-size: 13px;
 }
 .td-estate-note {
   justify-content: start;
-  border-top: 1px solid #395648;
+  border-top: 1px solid #ffffff26;
 }
 .td-estate-note strong,
 .td-estate-note details {
@@ -73,8 +74,8 @@
 .td-estate button,
 .td-estate select {
   color: inherit;
-  background: #203e36;
-  border: 1px solid #496256;
+  background: #252833;
+  border: 1px solid #ffffff30;
   border-radius: 8px;
   padding: 6px 10px;
   font-size: 13px;

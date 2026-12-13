@@ -37,6 +37,10 @@ run().then(console.log, error => {
 - `cancel()` returns true when it accepts a cancellation request for active work. The rejected rebuild leaves the previous generation available. An instance accepts one asynchronous job at a time, with a 30-second cooperative work budget. The native boundary throws synchronously for invalid inputs, busy or closed instances, and rejects the promise for worker failures.
 - `close()` is idempotent. It cancels active work cooperatively and refuses new jobs. Each successful index replaces the previous generation in memory. The caller supplies source discovery and the optional HEAD label. Restarting the process requires indexing the roster again.
 
+Updates build privately over the active sealed generation after the canonical code-index compatibility check. Unchanged snapshot rows reuse their sealed extraction artifacts; the canonical planner decides whether graph and index pages can carry forward or must be rebuilt. This also applies when callers supply all source bodies through `index`. Changed files still parse through the current extraction kernel; the addon does not retain mutable Tree-sitter edit state between jobs.
+
+The active store holds one manifest and its bounded physical pack roster. A candidate shares immutable parent payloads, then drops superseded store history before it can replace the active generation. Decoded query state and the sealed store become visible together only after the job's final cancellation check. Failed or cancelled candidates leave the incumbent intact, and closing the engine releases its retained generation and packs.
+
 ## Project memory
 
 The addon also exports `rankBatch(query, tokens, candidates, now, signal?)`. This stateless function takes a query string and its search tokens, prepares one MAP-C query vector, and returns a promise for evidence in candidate order. It shares the encoder and scoring primitives with project-memory fact search. The caller supplies the lexical scores, candidate data and clock. Ranking opens no store.

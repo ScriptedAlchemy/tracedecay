@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto';
-import { OrchestrationV2ConversationMessageJson, OrchestrationV2RunJson, OrchestrationV2TurnItemJson } from '@t3tools/contracts';
+import { OrchestrationV2ConversationMessageJson, OrchestrationV2RunJson, OrchestrationV2TurnItemJson,
+  type PluginOperationScope } from '@t3tools/contracts';
+import type { FeatureContextRequest } from '@t3tools/plugin-api/feature-context';
 import { FeatureEvidence, FeatureEvidenceError } from '@t3tools/plugin-api/feature-evidence';
 import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { AdoptionError, sameProject, type AdoptionExport, type AdoptionProject } from './schema.ts';
-import { readAdoption, readHandedOffAdoption } from './store.ts';
+import { readAdoption, readContextAdoption, readHandedOffAdoption } from './store.ts';
 
 type Snapshot = Extract<AdoptionExport['payload'], { type: 'snapshot' }>;
 type Summary = Snapshot['summaries'][number];
@@ -110,22 +112,12 @@ function isTextBoundary(text: string, offset: number) {
 
 type StoredAdoption = Effect.Success<ReturnType<typeof readAdoption>>;
 
-// The maintenance task reads its authorized target. The ordinary release reads
-// only a handed-off record. Both read it before and after the evidence pass.
-const verifyLineage = <E, R>(summaryId: string, read: Effect.Effect<StoredAdoption, E, R>) => Effect.gen(function* () {
-  const before = yield* read;
-  if (!before) return yield* missing();
-  const { payload, revision } = before.record.export;
-  if (payload.type === 'retraction') return yield* new AdoptionError({ reason: 'retracted' });
-
-  const { scope } = yield* FeatureServiceInvocation;
-  const root = payload.summaries.find(summary => summary.id === summaryId);
-  if (scope.type !== 'thread') return yield* new AdoptionError({ reason: 'unauthorized' });
-  if (!root) return yield* missing();
-  if (scope.threadId !== root.threadId) return yield* new AdoptionError({ reason: 'scope-mismatch' });
-  const sources = orderedSources(payload.summaries, root);
-  if (sources === null) return yield* incomplete();
-
+// Summary expansion and explicit fact recall use the same canonical message,
+// run, redaction and snapshot fences. Neither path fabricates source records.
+const verifySources = <E, R>(before: NonNullable<StoredAdoption>, read: Effect.Effect<StoredAdoption, E, R>,
+  sources: readonly Source[], scope: PluginOperationScope) => Effect.gen(function* () {
+  if (sources.length === 0 || sources.length > maxEdges || sources.some(source =>
+    source.projectId !== scope.projectId || source.threadId !== scope.threadId)) return yield* incomplete();
   const evidence = yield* FeatureEvidence;
   const readWorkspace = evidence.readWorkspace.pipe(Effect.flatMap(workspace =>
     sameProject(workspace.scope, scope) && workspace.scope.threadId === scope.threadId &&
@@ -198,7 +190,7 @@ const verifyLineage = <E, R>(summaryId: string, read: Effect.Effect<StoredAdopti
   if (after?.collectionRevision !== before.collectionRevision || after.record.digest !== before.record.digest ||
       (yield* readWorkspace).revision !== evidenceRevision) return yield* stale();
   return {
-    summaryId, revision, adoptionDigest: before.record.digest, evidenceRevision,
+    revision: before.record.export.revision, adoptionDigest: before.record.digest, evidenceRevision,
     sources: sources.map(source => ({
       ...(source.kind === 'message' ? { messageId: source.messageId } : { itemId: source.itemId }),
       digest: source.digest, ...(source.range && { range: source.range }),
@@ -206,7 +198,46 @@ const verifyLineage = <E, R>(summaryId: string, read: Effect.Effect<StoredAdopti
   };
 });
 
+// The maintenance task reads its authorized target. Ordinary readers require
+// an explicit handoff; the source pass reopens that same read after validation.
+const verifyLineage = <E, R>(summaryId: string, read: Effect.Effect<StoredAdoption, E, R>) => Effect.gen(function* () {
+  const before = yield* read;
+  if (!before) return yield* missing();
+  const { payload } = before.record.export;
+  if (payload.type === 'retraction') return yield* new AdoptionError({ reason: 'retracted' });
+  const { scope } = yield* FeatureServiceInvocation;
+  if (scope.type !== 'thread') return yield* new AdoptionError({ reason: 'unauthorized' });
+  const root = payload.summaries.find(summary => summary.id === summaryId);
+  if (!root) return yield* missing();
+  if (scope.threadId !== root.threadId) return yield* new AdoptionError({ reason: 'scope-mismatch' });
+  const sources = orderedSources(payload.summaries, root);
+  if (sources === null) return yield* incomplete();
+  return { summaryId, ...yield* verifySources(before, read, sources, scope) };
+});
+
 export const verifyAdoptionLineage = (target: AdoptionProject, summaryId: string) =>
   verifyLineage(summaryId, readAdoption(target)).pipe(Effect.withSpan('TraceDecay.verifyAdoptionLineage'));
 export const verifyHandedOffLineage = (summaryId: string) =>
   verifyLineage(summaryId, readHandedOffAdoption()).pipe(Effect.withSpan('TraceDecay.verifyHandedOffLineage'));
+
+export const verifyContextFact = Effect.fn('TraceDecay.verifyContextFact')(function* (
+  request: FeatureContextRequest, factId: string,
+) {
+  const read = readContextAdoption(request);
+  const before = yield* read;
+  if (!before) return yield* missing();
+  const { payload } = before.record.export;
+  if (payload.type === 'retraction') return yield* new AdoptionError({ reason: 'retracted' });
+  if (!before.record.handoff) return yield* missing();
+  const fact = payload.facts.find(row => row.id === factId);
+  const lineage = payload.fork?.facts.find(row => row.factId === factId);
+  if (fact?.status !== 'saved' || lineage?.supersededBy != null) return yield* missing();
+  // Message-only facts without canonical evidence stay in the inspection UI.
+  // Retained user-source markers and categories are not invented citations.
+  const sources = fact.sources.map(source => ({ ...source, kind: 'message' as const }));
+  const verified = yield* verifySources(before, read, sources, request.scope);
+  return { fact, ...verified, adoption: {
+    digest: before.record.digest, handoffDigest: before.record.handoff.digest,
+    collectionRevision: before.collectionRevision, source: before.record.export.source,
+  }, supersedes: lineage?.supersedes ?? null, verdict: lineage?.verdict ?? null };
+});

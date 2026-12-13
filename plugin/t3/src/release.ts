@@ -18,7 +18,7 @@ import { memoryPlanToken, summaryPlanToken, summaryReadToken } from './services.
 import { backgroundConsumerInventoryToken, backgroundConsumerPlanToken } from './backgroundConsumer.ts';
 
 export const recall = {
-  localId: 'recall', version: 2, order: 30, policy: 'optional', maxTokens: 1024,
+  localId: 'recall', version: 3, order: 30, policy: 'optional', maxTokens: 1024,
   phases: ['start', 'steer'], sessionTransition: '1',
 } as const;
 

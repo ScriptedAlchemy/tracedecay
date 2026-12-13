@@ -118,7 +118,7 @@ test('standalone cancellation leaves no decision or open history handle', option
   assert.equal(report.projectRevision, 0);
 });
 
-test('the native reader switches only between worktrees of the same repository', options, async t => {
+test('the native reader retains isolated generations while switching worktrees', options, async t => {
   const root = await repository(t);
   const git = (...args) => execFileSync('git', args, {
     cwd: root, env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
@@ -140,9 +140,21 @@ test('the native reader switches only between worktrees of the same repository',
   assert.notEqual(main.digest, other.digest);
   assert.deepEqual(other.callers, []);
   const returned = await reader.query(null, input);
-  assert.equal(returned.reused, false);
+  assert.equal(returned.reused, true);
+  assert.equal(returned.generation, main.generation);
   assert.equal(returned.digest, main.digest);
   assert.deepEqual(returned.callers.map(row => row.name), ['caller']);
+  await writeFile(join(root, input.path), 'pub fn target() {}\npub fn new_caller() { target(); }');
+  const edited = await reader.query(null, input);
+  assert.equal(edited.reused, false);
+  assert.notEqual(edited.generation, main.generation);
+  assert.deepEqual(edited.callers.map(row => row.name), ['new_caller']);
+  const warmOther = await reader.query(checkout, input);
+  assert.equal(warmOther.reused, true);
+  assert.equal(warmOther.generation, other.generation);
+  assert.equal(warmOther.digest, other.digest);
+  assert.deepEqual(warmOther.callers, []);
+  assert.equal((await reader.query(null, input)).reused, true);
 });
 
 test('linked worktrees share decisions without claiming each other’s files, even after removal', options, async t => {

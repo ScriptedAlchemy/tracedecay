@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use tracedecay_domain::{CodeGenerationId, ManifestDigest};
 use tracedecay_runtime_core::resident_memory::ResidentMemoryOperationV1;
 
-use super::resident_bytes::{ARC_HEADER_BYTES, btree_bytes};
+use super::resident_bytes::{ARC_HEADER_BYTES, btree_bytes, hash_table_bytes, hash_table_capacity};
 use super::{
     CodeIndexAtomicPublicationPort, CodeIndexGenerationScopeV1, CodeIndexPreparationPort,
     CodeIndexProductionErrorV1, CodeIndexPublicationStoreErrorV1, CodeIndexPublishedGenerationV1,
@@ -34,6 +34,7 @@ struct MemorySealedStateV1 {
     manifests: HashMap<CodeGenerationId, Arc<[u8]>>,
     publications: u64,
     reads: HashMap<ManifestDigest, u64>,
+    _metadata_memory: Option<ConstructionMemoryV1>,
 }
 
 /// Sealed generations held in memory, one active generation per scope.
@@ -45,6 +46,83 @@ pub struct MemorySealedPublicationStoreV1 {
 impl MemorySealedPublicationStoreV1 {
     fn state(&self) -> std::sync::MutexGuard<'_, MemorySealedStateV1> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Fork exactly the expected active generation into an independent store.
+    ///
+    /// Only its manifest and physical pack lookup entries are retained. The
+    /// immutable payload owner, including its resident-memory reservation, is
+    /// shared; other scopes and superseded generations stay in the source
+    /// store. A successor can publish privately through the returned store and
+    /// fork its new active generation again before replacing the incumbent.
+    pub fn fork_active(
+        &self,
+        scope: &CodeIndexGenerationScopeV1,
+        expected_generation: &CodeGenerationId,
+        operation: &ResidentMemoryOperationV1,
+    ) -> Result<Self, CodeIndexProductionErrorV1> {
+        scope.validate()?;
+        let state = self.state();
+        let Some((generation, manifest, payloads)) = state.active.get(scope) else {
+            return Err(CodeIndexPublicationStoreErrorV1::CompareAndSwap.into());
+        };
+        if generation != expected_generation {
+            return Err(CodeIndexPublicationStoreErrorV1::CompareAndSwap.into());
+        }
+        let segment_capacity = hash_table_capacity::<(
+            ManifestDigest,
+            Arc<MemoryCommittedPayloadsV1>,
+        )>(payloads.packs.len())?;
+        let manifest_capacity = hash_table_capacity::<(CodeGenerationId, Arc<[u8]>)>(1)?;
+        let metadata_bytes = size_of::<Mutex<MemorySealedStateV1>>()
+            .saturating_add(ARC_HEADER_BYTES)
+            .saturating_add(hash_table_bytes::<(
+                ManifestDigest,
+                Arc<MemoryCommittedPayloadsV1>,
+            )>(segment_capacity))
+            .saturating_add(hash_table_bytes::<(CodeGenerationId, Arc<[u8]>)>(
+                manifest_capacity,
+            ))
+            .saturating_add(btree_bytes(
+                1,
+                size_of::<(CodeIndexGenerationScopeV1, MemoryActivePublicationV1)>(),
+            ))
+            .saturating_add(scope.repository.as_str().len())
+            .saturating_add(scope.reference.as_ref().map_or(0, |id| id.as_str().len()))
+            .saturating_add(scope.worktree.as_ref().map_or(0, |id| id.as_str().len()))
+            .saturating_add(generation.as_str().len().saturating_mul(2))
+            .saturating_add(payloads.packs.keys().fold(0_usize, |bytes, digest| {
+                bytes.saturating_add(digest.as_str().len())
+            }))
+            // The published carrier's reservation can end before this store.
+            // Retain a charge for the encoded manifest as well as our indexes.
+            .saturating_add(ARC_HEADER_BYTES)
+            .saturating_add(manifest.len());
+        let mut memory = ConstructionMemoryV1::new(operation.clone())?;
+        memory.resize(metadata_bytes as u64)?;
+        let segments = payloads
+            .packs
+            .keys()
+            .cloned()
+            .map(|digest| (digest, Arc::clone(payloads)))
+            .collect();
+        Ok(Self {
+            state: Arc::new(Mutex::new(MemorySealedStateV1 {
+                segments,
+                active: BTreeMap::from([(
+                    scope.clone(),
+                    (
+                        generation.clone(),
+                        Arc::clone(manifest),
+                        Arc::clone(payloads),
+                    ),
+                )]),
+                manifests: HashMap::from([(generation.clone(), Arc::clone(manifest))]),
+                publications: 0,
+                reads: HashMap::new(),
+                _metadata_memory: Some(memory),
+            })),
+        })
     }
 
     /// A reader over every physical payload pack this store holds.
@@ -1064,10 +1142,14 @@ impl CodeIndexAtomicPublicationPort for MemorySealedPublicationStoreV1 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::production::sparse_differential_tests::publish;
     use crate::production::worker_tests::{
         decoded_generation, worker_config, worker_request_with_source,
     };
-    use crate::production::{CodeIndexProductionOwnerV1, UninterruptibleCodeIndexControlV1};
+    use crate::production::{
+        CodeIndexExecutionControlV1, CodeIndexInterruptionV1, CodeIndexProductionOwnerV1,
+        UninterruptibleCodeIndexControlV1,
+    };
 
     fn decoded_fixture() -> Arc<CodeIndexPublishedGenerationV1> {
         let mut owner = CodeIndexProductionOwnerV1::new(
@@ -1086,6 +1168,328 @@ mod tests {
             )
             .expect("source publication");
         decoded_generation(&built)
+    }
+
+    #[test]
+    fn active_forks_drop_history_and_other_scopes_but_share_committed_payloads() {
+        let store = MemorySealedPublicationStoreV1::default();
+        let mut owner = CodeIndexProductionOwnerV1::new(worker_config(), store.clone())
+            .expect("production owner");
+        let first_request =
+            worker_request_with_source("file.fork.first", 1_100_000, b"pub fn first() {}\n");
+        let memory = Arc::clone(&first_request.resident_memory);
+        let operation = memory.begin_operation();
+        let scope = CodeIndexGenerationScopeV1::for_snapshot(&first_request.snapshot);
+        let first = owner
+            .build_and_publish(first_request, &UninterruptibleCodeIndexControlV1)
+            .expect("initial publication");
+        let historical_payloads = Arc::downgrade(&store.state().active[&scope].2);
+        let mut next_request =
+            worker_request_with_source("file.fork.next", 1_200_000, b"pub fn next() {}\n");
+        next_request.resident_memory = Arc::clone(&memory);
+        let next = owner
+            .build_and_publish(next_request, &UninterruptibleCodeIndexControlV1)
+            .expect("successor publication");
+        let mut other_request =
+            worker_request_with_source("file.fork.other", 1_300_000, b"pub fn other() {}\n");
+        other_request.resident_memory = Arc::clone(&memory);
+        other_request.snapshot.worktree =
+            Some(tracedecay_domain::WorktreeId::new("worktree.other").expect("other worktree"));
+        let other_scope = CodeIndexGenerationScopeV1::for_snapshot(&other_request.snapshot);
+        let other = owner
+            .build_and_publish(other_request, &UninterruptibleCodeIndexControlV1)
+            .expect("independent scope publication");
+        let foreign_payloads = Arc::downgrade(&store.state().active[&other_scope].2);
+        assert_eq!(store.active_scopes(), 2);
+        assert!(matches!(
+            store.fork_active(&scope, &first.manifest().generation_id, &operation),
+            Err(CodeIndexProductionErrorV1::Publication(
+                CodeIndexPublicationStoreErrorV1::CompareAndSwap
+            ))
+        ));
+        assert!(matches!(
+            store.fork_active(&other_scope, &next.manifest().generation_id, &operation),
+            Err(CodeIndexProductionErrorV1::Publication(
+                CodeIndexPublicationStoreErrorV1::CompareAndSwap
+            ))
+        ));
+        let generation = next.manifest().generation_id.clone();
+        let fork = store
+            .fork_active(&scope, &generation, &operation)
+            .expect("active fork");
+        assert!(!store.shares_state_with(&fork));
+        assert_eq!(fork.active_scopes(), 1);
+        assert!(
+            fork.manifest_bytes(&first.manifest().generation_id)
+                .is_none()
+        );
+        assert!(
+            fork.manifest_bytes(&other.manifest().generation_id)
+                .is_none()
+        );
+        let active_payloads = {
+            let incumbent = store.state();
+            let retained = fork.state();
+            let payloads = &retained.active[&scope].2;
+            assert!(Arc::ptr_eq(&incumbent.active[&scope].2, payloads));
+            assert!(Arc::ptr_eq(
+                &incumbent.active[&scope].1,
+                &retained.active[&scope].1,
+            ));
+            assert_eq!(retained.manifests.len(), 1);
+            assert_eq!(retained.segments.len(), payloads.packs.len());
+            assert!(
+                retained
+                    .segments
+                    .values()
+                    .all(|owner| Arc::ptr_eq(owner, payloads))
+            );
+            Arc::downgrade(payloads)
+        };
+        drop(first);
+        drop(next);
+        drop(other);
+        drop(owner);
+        drop(store);
+        assert!(historical_payloads.upgrade().is_none());
+        assert!(foreign_payloads.upgrade().is_none());
+        assert!(active_payloads.upgrade().is_some());
+        assert!(memory.snapshot().used_bytes > 0);
+        assert_eq!(
+            fork.decode_active(&scope, &operation)
+                .expect("fork remains readable")
+                .expect("active generation")
+                .manifest()
+                .generation_id,
+            generation,
+        );
+        drop(fork);
+        assert!(active_payloads.upgrade().is_none());
+        assert_eq!(memory.snapshot().used_bytes, 0);
+    }
+
+    #[test]
+    fn forked_successors_reuse_unchanged_extractions_and_match_cold_answers() {
+        for file_count in [2, 16] {
+            let mut files = vec![
+                ("defs.ts".to_owned(), "export function greet() {}\n".to_owned()),
+                (
+                    "use.ts".to_owned(),
+                    "import { greet } from './defs';\nexport function invoke() { greet(); return 1; }\n".to_owned(),
+                ),
+            ];
+            files.extend((2..file_count).map(|index| {
+                (
+                    format!("spare{index}.ts"),
+                    format!("export function spare{index}() {{ return {index}; }}\n"),
+                )
+            }));
+            files.sort();
+            let changed = files
+                .iter()
+                .position(|(path, _)| path == "use.ts")
+                .expect("caller");
+            let store = MemorySealedPublicationStoreV1::default();
+            let mut owner = CodeIndexProductionOwnerV1::new(worker_config(), store.clone())
+                .expect("initial owner");
+            let (parent, parent_operation) = publish(&mut owner, &files, None, false, 1_100_000);
+            assert_eq!(
+                owner.retained_parse_stats().full_extractions,
+                file_count as u64
+            );
+            let scope = CodeIndexGenerationScopeV1::for_snapshot(parent.snapshot());
+            let parent_generation = parent.manifest().generation_id.clone();
+            let successor = store
+                .fork_active(&scope, &parent_generation, &parent_operation)
+                .expect("private successor store");
+            let parent_packs = successor.state().active[&scope]
+                .2
+                .packs
+                .iter()
+                .map(|(digest, bytes)| (digest.clone(), Arc::downgrade(bytes)))
+                .collect::<BTreeMap<_, _>>();
+            drop(parent);
+            drop(owner);
+            drop(store);
+            let mut owner = CodeIndexProductionOwnerV1::new(worker_config(), successor.clone())
+                .expect("fresh successor owner");
+            assert_eq!(owner.retained_parse_stats().full_extractions, 0);
+            files[changed].1 = files[changed].1.replace("return 1;", "return 2;");
+            let (edited, edited_operation) =
+                publish(&mut owner, &files, Some(changed), true, 1_200_000);
+            assert_eq!(
+                owner.retained_parse_stats().full_extractions,
+                1,
+                "only the changed file is extracted, including a cold fallback",
+            );
+            assert_eq!(edited.cold_reason().is_some(), file_count == 2);
+            let cold_store = MemorySealedPublicationStoreV1::default();
+            let mut cold_owner =
+                CodeIndexProductionOwnerV1::new(worker_config(), cold_store.clone())
+                    .expect("independent cold owner");
+            let (cold, cold_operation) =
+                publish(&mut cold_owner, &files, Some(changed), false, 1_200_000);
+            assert_eq!(
+                cold_owner.retained_parse_stats().full_extractions,
+                file_count as u64
+            );
+            assert_eq!(
+                edited.metadata().generation_statistics(),
+                cold.metadata().generation_statistics(),
+            );
+            if edited.cold_reason().is_none() {
+                assert_eq!(edited.lane_digest(), cold.lane_digest());
+            }
+            let active_generation = edited.manifest().generation_id.clone();
+            let retained = successor
+                .fork_active(&scope, &active_generation, &edited_operation)
+                .expect("bounded committed successor");
+            assert!(retained.manifest_bytes(&parent_generation).is_none());
+            assert_eq!(retained.state().manifests.len(), 1);
+            assert!(retained.state().segments.len() <= MAX_SEALED_GENERATION_CONTENT_PACKS_V1 + 1);
+            drop(edited);
+            drop(owner);
+            drop(successor);
+            if file_count == 16 {
+                assert!(
+                    retained.state().active[&scope]
+                        .2
+                        .packs
+                        .iter()
+                        .any(|(digest, bytes)| {
+                            parent_packs
+                                .get(digest)
+                                .and_then(std::sync::Weak::upgrade)
+                                .is_some_and(|parent| Arc::ptr_eq(bytes, &parent))
+                        }),
+                    "sparse successors retain an unchanged physical pack without copying its bytes"
+                );
+            }
+            let restored = retained
+                .decode_active(&scope, &edited_operation)
+                .expect("successor is self-contained")
+                .expect("active successor");
+            let cold = cold_store
+                .decode(cold.manifest_bytes(), &cold_operation)
+                .expect("cold generation decodes");
+            assert_eq!(restored.edges(), cold.edges());
+            assert_eq!(restored.unresolved_calls, cold.unresolved_calls);
+            assert_eq!(restored.imports(), cold.imports());
+            assert_eq!(restored.coverage(), cold.coverage());
+        }
+    }
+
+    #[test]
+    fn failed_cancelled_and_discarded_successors_preserve_the_incumbent() {
+        struct CancelOnFileWorker {
+            caller: std::thread::ThreadId,
+            reached: std::sync::atomic::AtomicBool,
+        }
+        impl CodeIndexExecutionControlV1 for CancelOnFileWorker {
+            fn is_cancelled(&self) -> bool {
+                let cancelled = std::thread::current().id() != self.caller;
+                if cancelled {
+                    self.reached
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                cancelled
+            }
+            fn is_deadline_exceeded(&self) -> bool {
+                false
+            }
+        }
+        let store = MemorySealedPublicationStoreV1::default();
+        let mut owner =
+            CodeIndexProductionOwnerV1::new(worker_config(), store.clone()).expect("initial owner");
+        let request =
+            worker_request_with_source("file.fork.kept", 1_100_000, b"pub fn kept() {}\n");
+        let memory = Arc::clone(&request.resident_memory);
+        let operation = memory.begin_operation();
+        let parent = owner
+            .build_and_publish(request, &UninterruptibleCodeIndexControlV1)
+            .expect("incumbent publication");
+        let scope = CodeIndexGenerationScopeV1::for_snapshot(parent.snapshot());
+        let generation = parent.manifest().generation_id.clone();
+        let incumbent = store
+            .fork_active(&scope, &generation, &operation)
+            .expect("incumbent store");
+        let manifest = incumbent
+            .manifest_bytes(&generation)
+            .expect("incumbent manifest");
+        drop(parent);
+        drop(owner);
+        drop(store);
+        let incumbent_bytes = memory.snapshot().used_bytes;
+        for outcome in ["failed", "cancelled", "discarded"] {
+            let successor = incumbent
+                .fork_active(&scope, &generation, &operation)
+                .expect("private successor");
+            let mut owner = CodeIndexProductionOwnerV1::new(worker_config(), successor.clone())
+                .expect("successor owner");
+            let mut request = worker_request_with_source(
+                "file.fork.changed",
+                1_200_000,
+                b"pub fn changed() {}\n",
+            );
+            request.resident_memory = Arc::clone(&memory);
+            match outcome {
+                "failed" => {
+                    request.captured_files.clear();
+                    assert!(
+                        owner
+                            .build_and_publish(request, &UninterruptibleCodeIndexControlV1)
+                            .is_err()
+                    );
+                    assert_eq!(successor.publications(), 0);
+                }
+                "cancelled" => {
+                    let control = CancelOnFileWorker {
+                        caller: std::thread::current().id(),
+                        reached: std::sync::atomic::AtomicBool::new(false),
+                    };
+                    assert!(matches!(
+                        owner.build_and_publish(request, &control),
+                        Err(CodeIndexProductionErrorV1::Interrupted(
+                            CodeIndexInterruptionV1::Cancelled
+                        ))
+                    ));
+                    assert!(control.reached.load(std::sync::atomic::Ordering::Relaxed));
+                    assert_eq!(successor.publications(), 0);
+                }
+                _ => {
+                    let published = owner
+                        .build_and_publish(request, &UninterruptibleCodeIndexControlV1)
+                        .expect("private candidate commits before the caller accepts it");
+                    assert_ne!(published.manifest().generation_id, generation);
+                    assert_eq!(successor.publications(), 1);
+                }
+            }
+            assert!(Arc::ptr_eq(
+                &incumbent
+                    .manifest_bytes(&generation)
+                    .expect("incumbent manifest"),
+                &manifest,
+            ));
+            assert_eq!(
+                incumbent
+                    .decode_active(&scope, &operation)
+                    .expect("incumbent still decodes")
+                    .expect("active incumbent")
+                    .manifest()
+                    .generation_id,
+                generation,
+            );
+            drop(owner);
+            drop(successor);
+            assert_eq!(
+                memory.snapshot().used_bytes,
+                incumbent_bytes,
+                "{outcome} candidate releases its charge"
+            );
+        }
+        drop(manifest);
+        drop(incumbent);
+        assert_eq!(memory.snapshot().used_bytes, 0);
     }
 
     #[test]

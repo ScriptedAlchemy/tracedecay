@@ -14,6 +14,7 @@ import { identity, openIssues, readSquad, projectSurvey, threadSurvey, type Thre
 import { backgroundComposerCodec } from './backgroundConsumerComposer.ts';
 import { DecisionSearchResult } from './backgroundConsumerResult.tsx';
 import { backgroundConsumerSearchSource } from './backgroundConsumerSearch.ts';
+import './client.css';
 
 declare const __TRACEDECAY_HAS_ENGINE__: boolean;
 
@@ -55,14 +56,16 @@ function savePanelState(panel: string, state: PanelState) {
   }
 }
 
-function ProjectPanel({ environmentId, projectId, workspace }: {
+function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
   environmentId: string;
   projectId: string;
   workspace?: WorkspacePanelProps;
+  pageActions?: PluginPageProps['actions'];
 }) {
   const client = useFeatureClient();
   const activity = workspace?.activity;
   const inspect = useRef<((path: string) => void) | null>(null);
+  const tools = useRef<HTMLDetailsElement | null>(null);
   const [compaction, setCompaction] = useState<ThreadSummary['compaction']>();
   const [model, setModel] = useState<Squad | null>(null);
   const [notice, setNotice] = useState<string | null>('Reading project evidence…');
@@ -178,10 +181,11 @@ function ProjectPanel({ environmentId, projectId, workspace }: {
     };
   }, [activity, client, environmentId, projectId, panel, threadId]);
 
+  const requestAction = workspace?.actions.openResource ?? pageActions?.openRuntimeRequest;
   async function openRequest(owner: RequestOwner) {
-    if (!workspace || owner.environmentId !== environmentId || owner.projectId !== projectId)
+    if (!requestAction || owner.environmentId !== environmentId || owner.projectId !== projectId)
       throw new Error('This request belongs to a different project.');
-    const result = workspace.actions.openResource({
+    const result = await requestAction({
       kind: 'runtime-request', environmentId, threadId: owner.threadId, requestId: owner.requestId,
     });
     if (result.status === 'refused') throw new Error(`T3 declined to open this request (${result.reason}).`);
@@ -189,23 +193,43 @@ function ProjectPanel({ environmentId, projectId, workspace }: {
     savePanelState(panel, { selectedId, focus: owner });
   }
 
-  return <div style={{ minHeight: 0, minWidth: 0, height: '100%', overflow: 'auto', flex: 1 }}>
-    {workspace && canInspect && <ImpactPanel scope={workspace.scope} actions={workspace.actions} inspectFile={inspect} work={current?.work ?? []} />}
-    {workspace && canInspect && <SummaryPanel scope={workspace.scope} activity={workspace.activity} />}
-    {workspace && <AdoptedPanel scope={workspace.scope} activity={workspace.activity} />}
-    {workspace && canInspect && !notice && compaction && <p role="status">
-      Provider compaction {compaction.status} · <time dateTime={compaction.updatedAt}>
-        {new Date(compaction.updatedAt).toLocaleString()}
-      </time>
-    </p>}
-    {notice && <p role="status">{notice}</p>}
+  function inspectPath(path: string) {
+    if (tools.current) tools.current.open = true;
+    inspect.current?.(path);
+  }
+
+  const utilities = workspace && <details className="td-world-tools" ref={tools}>
+    <summary>Tools</summary>
+    <div className="td-world-tools-content">
+      {canInspect && <ImpactPanel scope={workspace.scope} actions={workspace.actions} inspectFile={inspect} work={current?.work ?? []} />}
+      {canInspect && <SummaryPanel scope={workspace.scope} activity={workspace.activity} />}
+      <AdoptedPanel scope={workspace.scope} activity={workspace.activity} />
+      {canInspect && !notice && compaction && <p role="status" className="td-world-compaction">
+        Provider compaction {compaction.status} · <time dateTime={compaction.updatedAt}>
+          {new Date(compaction.updatedAt).toLocaleString()}
+        </time>
+      </p>}
+    </div>
+  </details>;
+
+  return <div className={`td-project-world${model ? '' : ' td-project-world-loading'}`}
+    onKeyDownCapture={event => {
+      if (event.key !== 'Escape' || !tools.current?.open) return;
+      event.preventDefault();
+      event.stopPropagation();
+      tools.current.open = false;
+      tools.current.querySelector<HTMLElement>(':scope > summary')?.focus();
+    }}>
+    {!model && utilities}
+    {notice && <p className="td-project-world-notice" role="status">{notice}</p>}
     {model && <SquadView
       model={notice ? { ...model, coverage: { ...model.coverage, stale: true } } : model}
       selectedId={selectedId}
+      utilityControls={utilities}
       projectWork={{
         ...(__TRACEDECAY_HAS_ENGINE__ && { readMap }),
         ...(workspace && canInspect && !notice && !model.coverage.stale && {
-          inspectPath: (path: string) => inspect.current?.(path),
+          inspectPath,
         }),
         async readIssues(signal) {
           const result = await client.invoke(identity, openIssues, {}, {
@@ -227,7 +251,7 @@ function ProjectPanel({ environmentId, projectId, workspace }: {
         }),
       }}
       {...(current && selectedId === current.id && canInspect && !notice && !model.coverage.stale && {
-        onInspectFile: (actor, path) => { if (actor.id === current.id) inspect.current?.(path); },
+        onInspectFile: (actor, path) => { if (actor.id === current.id) inspectPath(path); },
       })}
       {...(returning && { returnToRequest: returning })}
       onSelect={id => {
@@ -235,7 +259,7 @@ function ProjectPanel({ environmentId, projectId, workspace }: {
         savePanelState(panel, { selectedId: next });
         select(next);
       }}
-      {...(workspace && !notice && !model.coverage.stale && { onOpenRequest: openRequest })}
+      {...(requestAction && !notice && !model.coverage.stale && { onOpenRequest: openRequest })}
     />}
   </div>;
 }
@@ -246,7 +270,7 @@ function Panel(props: WorkspacePanelProps) {
     environmentId={environmentId} projectId={projectId} workspace={props} />;
 }
 
-function ProjectPage({ scope: { environmentId, projectId, threadId }, resultKey }: PluginPageProps) {
+function ProjectPage({ scope: { environmentId, projectId, threadId }, resultKey, actions }: PluginPageProps) {
   if (!environmentId || !projectId) return <p role="status">Select a project to see its agents.</p>;
   if (resultKey?.startsWith('decision:')) {
     if (!threadId) return <p role="status">Open this decision from a thread.</p>;
@@ -254,7 +278,7 @@ function ProjectPage({ scope: { environmentId, projectId, threadId }, resultKey 
       scope={{ environmentId, projectId, threadId }} resultKey={resultKey} />;
   }
   return <ProjectPanel key={JSON.stringify([environmentId, projectId])}
-    environmentId={environmentId} projectId={projectId} />;
+    environmentId={environmentId} projectId={projectId} pageActions={actions} />;
 }
 export const uiPlugin = {
   ...identity, target: 'web',

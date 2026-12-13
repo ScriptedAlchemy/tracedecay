@@ -76,7 +76,7 @@ function fixture() {
     assert.equal(expectedRevision, storageRevision);
     for (const { type, key, value } of changes) {
       assert.equal(type, 'put');
-      records.set(key, { key, schemaVersion: 1, value });
+      records.set(key, { key, schemaVersion: hostedSummaryCollection.schemaVersion, value });
     }
     return { revision: ++storageRevision, replayed: false };
   });

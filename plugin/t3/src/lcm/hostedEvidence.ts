@@ -27,13 +27,20 @@ const incomplete = () => new FeatureEvidenceError({ reason: 'invalid-input' });
 const stale = () => new FeatureEvidenceError({ reason: 'stale' });
 
 type Message = typeof OrchestrationV2ConversationMessageJson.Type;
-type MessageItem = Extract<typeof OrchestrationV2TurnItemJson.Type, { type: 'user_message' | 'assistant_message' }>;
+type Item = typeof OrchestrationV2TurnItemJson.Type;
+type MessageItem = Extract<Item, { type: 'user_message' | 'assistant_message' }>;
 export type Source = { readonly citation: typeof SummaryCitation.Type; readonly text: string };
+type CitationFields = Omit<Extract<Source['citation'], { role: 'tool' }>, 'key'> |
+  Omit<Exclude<Source['citation'], { role: 'tool' }>, 'key'>;
 type Row = FeatureEvidencePage['items'][number];
 
 export const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-export const citationKey = ({ messageId, itemId, runId, nodeId, ordinal, role, provenance, digest: textDigest, start, end }: Omit<Source['citation'], 'key'>) =>
-  digest([messageId, itemId, runId, nodeId, ordinal, role, provenance, textDigest, start, end]);
+export const citationKey = (source: CitationFields) => {
+  const { messageId, itemId, runId, nodeId, ordinal, role, provenance, digest: textDigest, start, end } = source;
+  return digest([messageId, itemId, runId, nodeId, ordinal, role, provenance, textDigest, start, end,
+    ...(source.role === 'tool' ? [source.itemType] : []),
+  ]);
+};
 export const scopeKey = ({ environmentId, projectId, threadId }: PluginOperationScope) =>
   digest([environmentId, projectId, threadId]);
 export const checkoutKey = ({ workspaceRoot, cwd, worktreePath, branch }: FeatureEvidenceWorkspace) =>
@@ -135,8 +142,40 @@ function sanitizeMessage(text: string) {
   return text.replace(/\r\n?/g, '\n');
 }
 
+function publicToolEvidence(item: Item) {
+  if (!['completed', 'failed', 'cancelled', 'interrupted'].includes(item.status) || item.completedAt === null) return null;
+  let body;
+  switch (item.type) {
+    case 'command_execution':
+      if (item.outputOmitted || item.monitor || item.completionWake) return null;
+      body = { input: item.input, output: item.output, exitCode: item.exitCode, outputIndicatesFailure: item.outputIndicatesFailure };
+      break;
+    case 'file_change':
+      body = { fileName: item.fileName, additions: item.additions, deletions: item.deletions,
+        diffStr: item.diffStr, oldStr: item.oldStr, newStr: item.newStr, changes: item.changes };
+      break;
+    case 'file_search': body = { pattern: item.pattern, results: item.results }; break;
+    case 'web_search': body = { patterns: item.patterns, results: item.results }; break;
+    case 'todo_list': body = { steps: item.steps, explanation: item.explanation }; break;
+    case 'proposed_plan':
+      if (item.streaming) return null;
+      body = { markdown: item.markdown };
+      break;
+    default: return null;
+  }
+  // The digest covers the public payload and status, not native references or
+  // private reasoning. Redacted/omitted and oversized evidence is never covered.
+  const plain = (value: unknown): boolean => typeof value === 'string'
+    ? value === '' || sanitizeMessage(value) !== null
+    : Array.isArray(value) ? value.every(plain)
+    : value !== null && typeof value === 'object' ? Object.values(value).every(plain) : true;
+  if (!plain(body)) return null;
+  const text = sanitizeMessage(JSON.stringify({ type: item.type, status: item.status, ...body }));
+  return text === null ? null : { type: item.type, text };
+}
+
 export const readRunSources = Effect.fn('TraceDecay.summaryRunSources')(function* (
-  workspace: FeatureEvidenceWorkspace, runId: RunId,
+  workspace: FeatureEvidenceWorkspace, runId: RunId, includeTools = false,
 ) {
   const { scope, revision } = workspace;
   const run = yield* decodeRun(yield* readJson('run', runId, revision)).pipe(Effect.mapError(parseError));
@@ -149,18 +188,38 @@ export const readRunSources = Effect.fn('TraceDecay.summaryRunSources')(function
   const itemRows = yield* readRows('turn-item', runId, revision);
   if ([...messageRows, ...itemRows].reduce((total, row) => total + row.characters, 0) > maxRunEvidenceCharacters) return null;
   const items = new Map<string, MessageItem>();
+  const toolSources: Source[] = [];
+  let uncovered = 0;
   for (const row of itemRows) {
     // A large unsupported item has no public type metadata. Refuse this run if its kind can't be established.
     const json = yield* readJson('turn-item', row.id, revision, row.characters);
     const { type } = yield* decodeItemKind(json).pipe(Effect.mapError(parseError));
-    if (type !== 'user_message' && type !== 'assistant_message') continue;
+    if (type !== 'user_message' && type !== 'assistant_message') {
+      if (type === 'reasoning') {
+        const item = yield* decodeItem(json).pipe(Effect.mapError(parseError));
+        if (item.id !== row.id || item.runId !== runId || item.threadId !== scope.threadId) return yield* incomplete();
+        // Private reasoning is outside both public-evidence policies.
+        if (item.type !== 'reasoning' || item.streaming || item.status !== 'completed') uncovered++;
+        continue;
+      }
+      if (!includeTools) { uncovered++; continue; }
+      const item = yield* decodeItem(json).pipe(Effect.mapError(parseError));
+      if (item.id !== row.id || item.runId !== runId || item.threadId !== scope.threadId) return yield* incomplete();
+      const body = publicToolEvidence(item);
+      if (body === null) { uncovered++; continue; }
+      const fields = { itemId: item.id, runId, nodeId: item.nodeId, ordinal: item.ordinal,
+        role: 'tool' as const, provenance: 'provider' as const, itemType: body.type,
+        digest: digest(body.text), start: 0 as const, end: body.text.length };
+      toolSources.push({ citation: { key: citationKey(fields), ...fields }, text: body.text });
+      continue;
+    }
     const item = yield* decodeItem(json).pipe(Effect.mapError(parseError));
     if (item.id !== row.id || item.runId !== runId || item.threadId !== scope.threadId ||
         (item.type !== 'user_message' && item.type !== 'assistant_message') || items.has(item.messageId)) return yield* incomplete();
     items.set(item.messageId, item);
   }
   if (items.size !== messageRows.length) return null;
-  const sources: Source[] = [];
+  const sources: Source[] = [...toolSources];
   for (const row of messageRows) {
     const item = items.get(row.id);
     if (!item || row.message?.threadId !== scope.threadId) return null;
@@ -176,8 +235,8 @@ export const readRunSources = Effect.fn('TraceDecay.summaryRunSources')(function
     sources.push({ citation: { key: citationKey(fields), ...fields }, text });
   }
   sources.sort((a, b) => a.citation.ordinal - b.citation.ordinal);
-  if (sources[0]?.citation.messageId !== run.userMessageId || sources[0].citation.role !== 'user' ||
-      sources.at(-1)?.citation.role !== 'assistant' ||
+  if (sources.length > maxSummarySources || sources[0]?.citation.messageId !== run.userMessageId || sources[0].citation.role !== 'user' ||
+      !sources.some(source => source.citation.role === 'assistant') ||
       sources.some(({ citation }, index) => index > 0 && citation.ordinal === sources[index - 1]?.citation.ordinal)) return null;
-  return { run, sources, hasOtherItems: itemRows.length !== items.size };
+  return { run, sources, hasOtherItems: uncovered > 0 };
 });

@@ -56,7 +56,7 @@ function SavedSummary({ scope }: Pick<Props, 'scope'>) {
 
   return <details onToggle={event => { if (!event.currentTarget.open) clear(); }}>
     <summary>Open a saved summary</summary>
-    <p>Use a run ID from this thread’s current opt-in. This checks the cited messages without calling a model.</p>
+    <p>Use a run ID from this thread’s current opt-in. This checks the cited sources without calling a model.</p>
     <form onSubmit={event => { event.preventDefault(); void expand(event.currentTarget); }}>
       <label>Saved run ID<input name="runId" required maxLength={512} onChange={clear} /></label>
       <button type="submit">Open summary</button>
@@ -170,10 +170,15 @@ function SummaryDetails({ scope: { environmentId, projectId, threadId }, activit
         {report.generationIssue === 'generator-unavailable'
           ? 'T3 could not use the selected model. To choose again, disable summaries and then enable them with a current selection.'
           : report.generationIssue === 'interrupted'
-            ? 'T3 has no confirmed outcome for the latest summary attempt. The provider may have processed it and charged for it. T3 will send each eligible run at most once. Check the original messages for this run. Automatic summaries can continue on later runs.'
-            : 'The latest attempt produced no usable summary. The provider may have charged for it. T3 will send each eligible run at most once.'}
+            ? 'T3 has no confirmed outcome for the latest summary step. It may still be running, or the provider may have processed it and charged for it. T3 does not resend an unconfirmed step. Check the original sources for this run. Automatic summaries can continue on later runs.'
+            : 'The latest run did not produce a usable summary. A request that reached the provider may have incurred a charge. T3 does not resend a completed step.'}
       </p>}
       {model && <p>Automatic summaries use {model.source === 'provider' ? 'T3 provider' : 'HTTP generator'} {model.instanceId} / {model.model}.</p>}
+      {report && 'includeTools' in report && <p>Summary evidence: {report.includeTools
+        ? 'messages and public tool results.' : 'messages only.'}</p>}
+      {report && 'multiStep' in report && <p>{report.multiStep
+        ? 'Larger runs may use up to fifteen sequential model requests.'
+        : 'This opt-in allows one model request per run. Disable and enable summaries again to allow larger runs.'}</p>}
       {notice && <p>{notice}</p>}
     </div>
     {model && !busy && !pending && <>
@@ -186,21 +191,27 @@ function SummaryDetails({ scope: { environmentId, projectId, threadId }, activit
         <ul>{sourceKeys.map(key => {
           const source = report.summary.sources.find(s => s.key === key);
           return source && <Citation key={key} scope={scope} revision={report.summary.revision}
-            sourceKey={key} label={`${source.role === 'user' ? 'User' : 'Assistant'} message · item ${source.ordinal}`}
+            sourceKey={key} label={`${source.role === 'tool' ? source.itemType.replaceAll('_', ' ') :
+              (source.role === 'user' ? 'User message' : 'Assistant message')} · item ${source.ordinal}`}
             onStale={hideSummary} />;
         })}</ul>
       </li>)}
     </ol>}
     {canChange && !pending && report?.state === 'disabled' && <form onSubmit={event => {
       event.preventDefault();
-      const input = { enabled: true, modelSelection: selectedModel(event.currentTarget) };
+      const input = { enabled: true, multiStep: true, modelSelection: selectedModel(event.currentTarget),
+        ...(new FormData(event.currentTarget).has('includeTools') && { includeTools: true }),
+      };
       if (!valid(input)) return setNotice('Choose a provider and model or enter a configured generator.');
       void configure({ id: crypto.randomUUID(), input });
     }}>
       <p>After each eligible run, T3 will send messages from this thread to the model you select.
-        Your provider may charge for this.</p>
+        Larger runs use up to fifteen sequential requests to summarize sections and combine their cited results.
+        Your provider may charge for each request.</p>
       <fieldset disabled={busy}>
         <GenerationChoice scope={scope} />
+        <label><input type="checkbox" name="includeTools" />Include public tool results and code changes</label>
+        <p>This also sends command output, searches and plans from the thread. Private reasoning is excluded.</p>
         <button type="submit">Enable summaries</button>
       </fieldset>
     </form>}

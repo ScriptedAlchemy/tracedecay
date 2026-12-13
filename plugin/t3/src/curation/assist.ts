@@ -25,6 +25,7 @@ import {
   ReviewBinding, ReviewJob, ReviewProviderOutput, ReviewReceipt, ReviewRecommendation, ReviewState,
 } from './assistDefinition.ts';
 import { DecisionFeedback, decisionFeedbackCollection } from './definition.ts';
+import { retryStorageConflict } from '../projectStorage.ts';
 
 type Binding = typeof ReviewBinding.Type;
 type State = typeof ReviewState.Type;
@@ -169,19 +170,27 @@ const reviewTask = defineFeatureTask({
       const recordKey = receiptKey(binding);
       const read = () => storedReceipt(
         (id, record) => storage.read(id, record).pipe(Effect.mapError(() => unavailable)), recordKey);
-      const { revision, receipt } = yield* read();
-      if (receipt?.attempt === key || unconfirmedAttempt(receipt) !== state.confirmUncertainAttempt)
-        return unavailablePlan;
       const save = (outcome: Receipt['outcome'], expectedRevision: number, value: Receipt = { attempt: key, outcome }) =>
         writer.commit(collectionId, {
           mutationId: outcome, expectedRevision,
           changes: [{ type: 'put', key: recordKey, value }],
       });
-      if ((yield* Clock.currentTimeMillis) >= expiresAt) return unavailablePlan;
-      activeAttempts.add(key);
-      const reservation = yield* save('dispatched', revision).pipe(Effect.mapError(() => unavailable));
-      if (reservation.replayed) return unavailablePlan;
-      const previousUncertainty = receipt?.outcome === 'dispatched' ? receipt : undefined;
+      const reservation = yield* Effect.gen(function* () {
+        const { revision, receipt } = yield* read();
+        if (receipt?.attempt === key || unconfirmedAttempt(receipt) !== state.confirmUncertainAttempt ||
+            (yield* Clock.currentTimeMillis) >= expiresAt) return null;
+        activeAttempts.add(key);
+        const result = yield* save('dispatched', revision);
+        return { ...result, previousUncertainty: receipt?.outcome === 'dispatched' ? receipt : undefined };
+      }).pipe(retryStorageConflict, Effect.mapError(() => unavailable));
+      if (reservation === null || reservation.replayed) return unavailablePlan;
+      const { previousUncertainty } = reservation;
+      const saveOutcome = (outcome: Receipt['outcome'], value?: Receipt) => Effect.gen(function* () {
+        const latest = yield* read();
+        if (latest.receipt?.attempt !== key) return false;
+        yield* save(outcome, latest.revision, value);
+        return true;
+      }).pipe(retryStorageConflict, Effect.mapError(() => unavailable));
       // Provider discovery and the durable reservation can outlive a withdrawal.
       // Recheck the note, vote and cited file before releasing the prompt.
       const currentDecision = yield* checkCurrent(claim.scope, binding, queryProjectWorker).pipe(Effect.result);
@@ -189,7 +198,7 @@ const reviewTask = defineFeatureTask({
       if (Result.isFailure(currentDecision) || remaining <= 0 ||
           currentDecision.success.checkout.binding !== before.checkout.binding ||
           currentDecision.success.saved.note !== before.saved.note) {
-        yield* save('not-dispatched', reservation.revision, previousUncertainty).pipe(Effect.mapError(() => unavailable));
+        yield* saveOutcome('not-dispatched', previousUncertainty);
         if (Result.isFailure(currentDecision)) return yield* Effect.fail(currentDecision.failure);
         return remaining <= 0 ? unavailablePlan : plan({ state: 'stale', binding, key });
       }
@@ -202,9 +211,8 @@ const reviewTask = defineFeatureTask({
       const outcome = Result.isSuccess(response) || response.failure.code === 'invalid-output' ? 'completed' :
         ['invalid-input', 'unsupported'].includes(response.failure.code) ? 'not-dispatched' : undefined;
       if (outcome !== undefined) {
-        const latest = yield* read();
-        if (latest.receipt?.attempt !== key) return unavailablePlan;
-        yield* save(outcome, latest.revision, outcome === 'not-dispatched' ? previousUncertainty : undefined).pipe(Effect.mapError(() => unavailable));
+        if (!(yield* saveOutcome(outcome, outcome === 'not-dispatched' ? previousUncertainty : undefined)))
+          return unavailablePlan;
       }
       if (Result.isFailure(response)) return unavailablePlan;
       const recommendation = yield* decodeRecommendation(response.success).pipe(Effect.mapError(() => unavailable));

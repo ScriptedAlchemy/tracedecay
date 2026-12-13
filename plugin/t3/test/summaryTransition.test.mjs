@@ -12,7 +12,7 @@ import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import { decisionContext } from '../src/context.ts';
 import { hostedSummary } from '../src/lcm/hosted.ts';
-import { hostedSummaryDomain } from '../src/lcm/hostedDefinition.ts';
+import { hostedSummaryCollection, hostedSummaryDomain } from '../src/lcm/hostedDefinition.ts';
 import { recall, traceDecayRelease } from '../src/release.ts';
 import { featurePlugin } from '../src/server.ts';
 import { fixtureHost } from './fixtureHost.mjs';
@@ -78,12 +78,13 @@ function fixture() {
     read: (_collection, key) => Effect.sync(() => ({ revision: storageRevision, record: records.get(key) ?? null })),
   };
   const commit = ({ changes }) => Effect.sync(() => {
-    for (const { key, value } of changes) records.set(key, { key, schemaVersion: 1, value });
+    for (const { key, value } of changes) records.set(key, { key, schemaVersion: hostedSummaryCollection.schemaVersion, value });
     return { revision: ++storageRevision, replayed: false };
   });
-  function configure(enabled) {
+  function configure(enabled, includeTools = false) {
     const plan = Result.getOrThrow(domain.commands[0].decide({
-      command: enabled ? { enabled, modelSelection } : { enabled }, snapshot: snapshot(), logicalTime: enabledAt, allocatedIds: [],
+      command: enabled ? { enabled, modelSelection, ...(includeTools && { includeTools }) } : { enabled },
+      snapshot: snapshot(), logicalTime: enabledAt, allocatedIds: [],
     }));
     state = decodePlan(plan).state;
     domainRevision++;
@@ -112,8 +113,14 @@ function fixture() {
     runs.set(id, { run, message: messages, 'turn-item': items });
     return id;
   }
-  function publish(ordinal, citeAll = true) {
+  function publish(ordinal, citeAll = true, publicTools = false) {
     const id = addRun(ordinal);
+    if (publicTools) {
+      const items = runs.get(id)['turn-item'];
+      items.push({ ...items[1], id: id + '/command', ordinal: 3, type: 'command_execution',
+        input: 'pnpm test', output: '13 tests passed', exitCode: 0 });
+      items.push({ ...items[1], id: id + '/reasoning', ordinal: 4, type: 'reasoning', text: 'private reasoning' });
+    }
     const claim = { taskId: id, commandId: id, attempt: 1, workerId: 'worker', pluginId: 'tracedecay', domainId: 'summary', generation: 'activation', scope };
     return Effect.runPromise(domain.tasks[0].run({
       phase: 'terminal', status: 'completed', runId: id, completedAt, checkpointId: null, resultText: null, resultTruncated: false,
@@ -130,8 +137,10 @@ function fixture() {
         // Simulated output only. No provider is reached in this test.
         generate: ({ prompt }) => Effect.sync(() => {
           generations++;
-          const [user, assistant] = JSON.parse(prompt.slice(prompt.indexOf('[')));
-          return { statements: [{ text: `Run ${ordinal} decided answer ${ordinal}.`, sourceKeys: citeAll ? [user.key, assistant.key] : [assistant.key] }] };
+          const sources = JSON.parse(prompt.slice(prompt.indexOf('[')));
+          assert.ok(!prompt.includes('private reasoning'));
+          return { statements: [{ text: `Run ${ordinal} decided answer ${ordinal}.`,
+            sourceKeys: citeAll ? sources.map(source => source.key) : [sources[1].key] }] };
         }),
       }),
       Effect.flatMap(plan => Effect.gen(function* () {
@@ -171,9 +180,14 @@ function fixture() {
     addToolItem: id => {
       const items = runs.get(id)['turn-item'];
       const { messageId: _message, phase: _phase, streaming: _streaming, ...item } = items[1];
-      items.push({ ...item, id: id + '/reasoning', ordinal: 3, type: 'reasoning', text: 'private reasoning' });
+      items.push({ ...item, id: id + '/notice', ordinal: 3, type: 'system_notice', message: 'Uncovered provider notice' });
+    },
+    addPrivateReasoning: id => {
+      const items = runs.get(id)['turn-item'];
+      items.push({ ...items[1], id: id + '/reasoning', ordinal: 3, type: 'reasoning', text: 'private reasoning' });
     },
     redact: id => { runs.get(id).message[1].text = '[redacted]'; runs.get(id)['turn-item'][1].text = '[redacted]'; },
+    withholdCommand: id => { runs.get(id)['turn-item'].find(item => item.type === 'command_execution').outputOmitted = true; },
     removePublication: id => {
       const [key] = [...records].find(([, { value }]) => value.status === 'published' && value.runId === id);
       records.delete(key);
@@ -188,6 +202,33 @@ function fixture() {
 }
 
 const continueSession = { action: 'continue' };
+
+test('messages-only handoff excludes completed private reasoning without requiring public tool consent', async () => {
+  const app = fixture();
+  app.configure(true);
+  await app.publish(1);
+  app.addPrivateReasoning('run-1');
+  const result = await app.transition({ through: 1 });
+  assert.equal(result.action, 'restart');
+  assert.ok(!result.summary.includes('private reasoning'));
+  const [run] = JSON.parse(result.summary.split('\n')[1]);
+  assert.deepEqual(run.sources.map(source => source.role), ['user', 'assistant']);
+});
+
+test('tool opt-in hands off cited public command evidence and refuses newly withheld output', async () => {
+  const app = fixture();
+  app.configure(true, true);
+  await app.publish(1, true, true);
+  const result = await app.transition({ through: 1 });
+  assert.equal(result.action, 'restart');
+  assert.ok(!result.summary.includes('private reasoning'));
+  const [run] = JSON.parse(result.summary.split('\n')[1]);
+  assert.deepEqual(run.sources.map(source => source.role), ['user', 'assistant', 'tool']);
+  assert.equal(run.sources[2].itemId, 'run-1/command');
+  assert.deepEqual(run.statements[0].sourceKeys, run.sources.map(source => source.key));
+  app.withholdCommand('run-1');
+  assert.deepEqual(await app.transition({ through: 1 }), continueSession);
+});
 
 test('a direct handoff request proposes one cited, untrusted summary covering every run in range', async () => {
   const app = fixture();
@@ -242,7 +283,7 @@ test('holes, stale sources, mismatches, races and budget limits never propose a 
     'publication newer than the host range': app => app.publish(4),
     'redacted source': app => app.redact('run-2'),
     'uncited source': async app => { await app.publish(4, false); return { through: 4 }; },
-    'uncovered tool or reasoning item': app => app.addToolItem('run-3'),
+    'uncovered public item': app => app.addToolItem('run-3'),
     'host revision differs': () => ({ revision: 'revision-0' }),
     'summary exceeds the host budget': () => ({ maxSummaryBytes: 400 }),
     'a publication was deleted during the read': app => app.raceAtFinalRead(() => app.removePublication('run-2')),

@@ -110,7 +110,7 @@ for (const mode of ['generator', 'concurrent', 'provider']) {
       yield* configure({ enabled: true, modelSelection: selected });
       const duplicate = yield* configure({ enabled: true, modelSelection: selected }).pipe(Effect.flip);
       assert.equal(duplicate.pluginError, 'already-enabled');
-      assert.deepEqual(yield* read(), { state: 'empty', modelSelection: selected });
+      assert.deepEqual(yield* read(), { state: 'empty', modelSelection: selected, includeTools: false, multiStep: false });
       const turn = exchange(scope.threadId, 2, yield* DateTime.now);
       yield* sink.write({ events: [turn.started] });
       yield* sink.write({ events: turn.terminal });
@@ -126,6 +126,8 @@ for (const mode of ['generator', 'concurrent', 'provider']) {
       assert.deepEqual(JSON.parse(calls[0].prompt.split('\n')[1]).map(row => row.text), [question, answer]);
       const report = yield* read();
       assert.equal(report.state, 'ready');
+      assert.equal(report.includeTools, false);
+      assert.equal(report.multiStep, false);
       assert.deepEqual(report.summary.modelSelection, selected);
       assert.equal(report.summary.statements[0].text, 'Persist the decision.');
       const source = { key: report.summary.statements[0].sourceKeys[0], revision: report.summary.revision };
@@ -172,7 +174,7 @@ for (const mode of ['generator', 'concurrent', 'provider']) {
       assert.ok(Option.isNone(yield* prepare(2)));
       assert.deepEqual(yield* read(hostedSummaryHistoryDefinition, match), { state: 'stale' });
       assert.deepEqual((yield* read(hostedSummaryHistoryDefinition, { query: 'persist' })).summaries, []);
-      assert.deepEqual(yield* read(), { state: 'stale', modelSelection: selected });
+      assert.deepEqual(yield* read(), { state: 'stale', modelSelection: selected, includeTools: false, multiStep: false });
       assert.deepEqual(yield* read(hostedSummarySourceDefinition, source), { state: 'stale' });
       yield* configure({ enabled: false });
       assert.deepEqual(yield* read(), { state: 'disabled' });
@@ -204,7 +206,8 @@ test('a missing T3 generator leaves a visible failure and never falls back to an
       assert.equal(yield* drain, 1);
       const { value } = yield* runtime.invoke({ ...target, requestId: 'check', operationId: readHostedSummary.localId,
         operationVersion: readHostedSummary.version, input: {} }, host.principal);
-      assert.deepEqual(value, { state: 'empty', modelSelection, generationIssue: 'generator-unavailable' });
+      assert.deepEqual(value, { state: 'empty', modelSelection, includeTools: false, multiStep: false,
+        generationIssue: 'generator-unavailable' });
     }));
   });
 
@@ -250,7 +253,8 @@ test('an interrupted summary is visible after startup reconciliation and the nex
     const { EffectOutboxV2 } = await serverImports().load('orchestration-v2/EffectOutbox');
     await host.run(Effect.gen(function* () {
       yield* (yield* EffectOutboxV2).reconcileAfterProcessLoss;
-      const interrupted = { state: 'empty', modelSelection, generationIssue: 'interrupted' };
+      const interrupted = { state: 'empty', modelSelection, includeTools: false, multiStep: false,
+        generationIssue: 'interrupted' };
       assert.deepEqual(yield* read, interrupted);
       const sink = yield* host.Sink.EventSinkV2;
       yield* sink.write({ events: [first.duplicate] });

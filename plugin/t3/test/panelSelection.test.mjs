@@ -27,10 +27,12 @@ async function mountSquad(t) {
     window.requests = [request('lead', 'root-approval', 'grandchild', 'Nested approval')];
     window.mode = 'ready';
     window.opened = [];
+    window.readScopes = [];
     window.client = {
       commandAvailability: () => ({ available: false }),
-      async invoke(_identity, operation) {
+      async invoke(_identity, operation, _input, options) {
         if (operation.localId !== 'squad') return { ok: false, code: 'forbidden', retryable: false };
+        window.readScopes.push(options.scope);
         if (window.mode === 'denied') return { ok: false, code: 'forbidden', retryable: false };
         return { ok: true, value: { revision: 1, state: 'ready', next: null, threads: [{
           type: 'thread', threadId: 'lead', revision: '1', watermark: 1, gaps: [],
@@ -44,6 +46,15 @@ async function mountSquad(t) {
       actions: { openResource(resource) { window.opened.push(resource); return { status: 'completed' }; } },
     });
     window.show = (next = scope) => window.mount(window.client, window.props(next));
+    window.showProject = (next = { environmentId: scope.environmentId, projectId: scope.projectId }) => window.mount(window.client, {
+      scope: next,
+      actions: { async openRuntimeRequest(resource) {
+        if (window.refuseRequest) return { status: 'refused', reason: 'unavailable' };
+        window.opened.push(resource);
+        return { status: 'completed' };
+      } },
+      openPluginView: async () => false,
+    }, 'navigation.page');
   }, scope);
   await install();
   return { page, errors, install };
@@ -51,6 +62,12 @@ async function mountSquad(t) {
 
 const selectedHeading = page => page.getByRole('region', { name: 'Selected agent' }).locator('h3');
 const attention = page => page.getByRole('region', { name: 'Attention' });
+async function openAttention(page) {
+  const requests = page.getByRole('button', { name: 'Requests', exact: true });
+  await requests.waitFor();
+  if (!await attention(page).isVisible()) await requests.click();
+  await attention(page).waitFor();
+}
 const focusedRequest = page => page.evaluate(() => {
   const active = document.activeElement;
   return active?.textContent === 'Open request' ? active.closest('li')?.textContent ?? '' : (active?.tagName ?? '');
@@ -59,14 +76,51 @@ async function remount(page, next) {
   await page.evaluate(() => window.unmount());
   await page.getByRole('region', { name: 'Attention' }).waitFor({ state: 'detached' });
   await page.evaluate(next => window.show(next), next ?? scope);
-  await attention(page).waitFor();
+  await openAttention(page);
 }
+
+test('the project page opens the exact owning request and restores only its own project selection',
+  { skip: !process.env.T3_ROOT, timeout: 90000 }, async t => {
+    const { page, errors } = await mountSquad(t);
+    await page.evaluate(() => {
+      window.requests[0].owner.threadId = 'grandchild';
+      window.requests[0].owner.requestId = 'deep-request';
+      window.showProject();
+    });
+    await openAttention(page);
+    await attention(page).getByRole('button', { name: 'Grandchild', exact: true }).click();
+    await attention(page).getByRole('button', { name: 'Open request' }).click();
+    assert.deepEqual(await page.evaluate(() => window.opened), [
+      { kind: 'runtime-request', environmentId: 'env', threadId: 'grandchild', requestId: 'deep-request' },
+    ]);
+    assert.ok((await page.evaluate(() => window.readScopes)).every(value =>
+      value.type === 'project' && value.environmentId === 'env' && value.projectId === 'project' && !('threadId' in value)));
+
+    await page.evaluate(() => window.unmount());
+    await attention(page).waitFor({ state: 'detached' });
+    await page.evaluate(() => window.showProject({ environmentId: 'env', projectId: 'other-project' }));
+    await openAttention(page);
+    assert.equal(await selectedHeading(page).count(), 0);
+    await page.evaluate(() => window.unmount());
+    await attention(page).waitFor({ state: 'detached' });
+    await page.evaluate(() => window.showProject());
+    await openAttention(page);
+    assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
+    assert.match(await focusedRequest(page), /deep-request/);
+
+    await page.evaluate(() => { window.refuseRequest = true; });
+    await attention(page).getByRole('button', { name: 'Open request' }).click();
+    await attention(page).getByRole('alert').waitFor();
+    assert.equal((await page.evaluate(() => window.opened)).length, 1);
+    assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
+    assert.deepEqual(errors, []);
+  });
 
 test('the emitted panel keeps its scoped selection across ordinary remounts and returns focus to a request once',
   { skip: !process.env.T3_ROOT, timeout: 90000 }, async t => {
     const { page, errors } = await mountSquad(t);
     await page.evaluate(() => window.show());
-    await attention(page).waitFor();
+    await openAttention(page);
     await attention(page).getByRole('button', { name: 'Grandchild', exact: true }).click();
     assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
     assert.deepEqual(await page.evaluate(() => window.opened), []);
@@ -107,6 +161,7 @@ test('a remembered selection never leaks into a foreign scope and returns with i
 }, async t => {
   const { page, errors } = await mountSquad(t);
   await page.evaluate(() => window.show());
+  await openAttention(page);
   await attention(page).getByRole('button', { name: 'Grandchild', exact: true }).click();
   assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
   for (const foreign of [
@@ -116,7 +171,7 @@ test('a remembered selection never leaks into a foreign scope and returns with i
   ]) {
     await page.evaluate(() => window.unmount());
     await page.evaluate(next => window.show(next), foreign);
-    await page.getByRole('region', { name: 'Agent roster' }).waitFor();
+    await openAttention(page);
     assert.equal(await selectedHeading(page).count(), 0, JSON.stringify(foreign));
   }
   await remount(page);
@@ -129,6 +184,7 @@ test('a browser reload restores the scoped selection without replaying request n
 }, async t => {
   const { page, errors, install } = await mountSquad(t);
   await page.evaluate(() => window.show());
+  await openAttention(page);
   await attention(page).getByRole('button', { name: 'Grandchild', exact: true }).click();
   await attention(page).getByRole('button', { name: 'Open request' }).click();
 
@@ -136,7 +192,7 @@ test('a browser reload restores the scoped selection without replaying request n
   await page.waitForFunction(() => typeof window.mount === 'function');
   await install();
   await page.evaluate(next => window.show(next), { ...scope, environmentId: 'other-env' });
-  await attention(page).waitFor();
+  await openAttention(page);
   assert.equal(await selectedHeading(page).count(), 0);
   await remount(page);
   assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
@@ -149,6 +205,7 @@ test('a remembered selection is released when project access is revoked and neve
   { skip: !process.env.T3_ROOT, timeout: 90000 }, async t => {
     const { page, errors } = await mountSquad(t);
     await page.evaluate(() => window.show());
+    await openAttention(page);
     await attention(page).getByRole('button', { name: 'Grandchild', exact: true }).click();
     assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
     await remount(page);
@@ -160,7 +217,7 @@ test('a remembered selection is released when project access is revoked and neve
     await page.evaluate(() => { window.mode = 'ready'; });
     await page.evaluate(() => window.unmount());
     await page.evaluate(() => window.show());
-    await attention(page).waitFor();
+    await openAttention(page);
     assert.equal(await selectedHeading(page).count(), 0, 'the revoked selection came back');
 
     await attention(page).getByRole('button', { name: 'Grandchild', exact: true }).click();

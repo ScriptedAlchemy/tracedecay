@@ -38,8 +38,8 @@ export const summaryHandoff = Effect.fn('TraceDecay.summaryHandoff')(function* (
     if (pointer === undefined) return continueSession;
     const value = yield* loadHostedPublication(read, pointer.runId, pointer);
     if (value === null) return continueSession;
-    // The sources must equal the run's complete current set, every source must be cited, and the
-    // run may hold no tool, reasoning or other item that the summary could not have covered.
+    // Every public source in the selected evidence policy must be cited. A run
+    // with an unsupported or withheld public item cannot prove handoff coverage.
     const result = yield* validateHostedPublication(read, value);
     if (result.state !== 'ready' || result.hasOtherItems) return continueSession;
     const cited = new Set(value.statements.flatMap(({ sourceKeys }) => sourceKeys));
@@ -48,7 +48,9 @@ export const summaryHandoff = Effect.fn('TraceDecay.summaryHandoff')(function* (
       model: value.modelSelection, policyVersion: value.policyVersion,
       runId: value.runId, ordinal: value.ordinal, revision: value.revision,
       statements: value.statements,
-      sources: value.sources.map(({ key, messageId, role, provenance }) => ({ key, messageId, role, provenance })),
+      sources: value.sources.map(source => ({ key: source.key, role: source.role, provenance: source.provenance,
+        ...(source.role === 'tool' ? { itemId: source.itemId, itemType: source.itemType } : { messageId: source.messageId }),
+      })),
     });
   }
 

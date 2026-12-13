@@ -23,6 +23,7 @@ interface VillageProps {
   streets: readonly (readonly Resident[])[];
   selectedId: string | null;
   onSelect: (id: string) => void;
+  onShowRequests?: () => void;
   onUnavailable: () => void;
   stale: boolean;
   subtitle?: string;
@@ -80,6 +81,7 @@ export function Village({
   streets,
   selectedId,
   onSelect,
+  onShowRequests,
   onUnavailable,
   stale,
   subtitle,
@@ -384,7 +386,7 @@ export function Village({
           <div className="td-town-title">
             <strong>Bramblewick</strong>
             <span className="td-town-region">{habitat.title}</span>
-            <span>
+            {(replay || watch.watching || subtitle || far || !people.length || spot || streets.length !== 1) && <span>
               {replay
                 ? 'Replay'
                 : watch.watching
@@ -399,10 +401,14 @@ export function Village({
                           ? 'The harbor'
                           : spot
                             ? 'Linked garden'
-                            : streets.length === 1
-                              ? 'Squad village'
-                              : 'Street ' + (index + 1) + ' of ' + streets.length}
-            </span>
+                            : 'Street ' + (index + 1) + ' of ' + streets.length}
+            </span>}
+            {!replay && view && (
+              <p className="td-town-map-counts">
+                {view.detailed} visible · {view.residents - view.detailed}{' '}
+                {view.level === 'home' ? 'outside view' : 'folded'} · {omissions}
+              </p>
+            )}
           </div>
           <div className="td-town-tools">
             {!replay && (
@@ -524,12 +530,6 @@ export function Village({
             </span>
           )}
         </div>
-        {!replay && view && (
-          <p className="td-town-map-counts">
-            {view.detailed} visible · {view.residents - view.detailed}{' '}
-            {view.level === 'home' ? 'outside view' : 'folded'} · {omissions}
-          </p>
-        )}
         {(people.length > 0 || replayNotice) && (
           <PlaybackBar
             replay={replay}
@@ -556,8 +556,10 @@ export function Village({
             available={moments.length > 0}
           />
         )}
-        {!replay && (
-          <Excursions
+        <div className="td-town-world-menus">
+        {!replay && (projectWork || places.size > 0) && <details>
+          <summary>Explore</summary>
+          <div className="td-town-menu-content"><Excursions
             explore={explore}
             places={places}
             visit={visit}
@@ -565,8 +567,19 @@ export function Village({
             source={projectWork}
             orchard={orchard}
             stale={stale}
-          />
-        )}
+          /></div>
+        </details>}
+        {!replay && streets.length > 1 && <details>
+          <summary>Streets</summary>
+          <div className="td-town-menu-content"><StreetGuide
+            streets={streets}
+            index={index}
+            walk={walk}
+            discriminators={discriminators}
+            stale={stale}
+          /></div>
+        </details>}
+        </div>
         {replay || watch.watching ? null : spot ? (
           <div className="td-town-caption td-town-destination" aria-live="polite">
             <strong title={spot.item.title ?? spot.item.scope}>
@@ -655,7 +668,8 @@ export function Village({
             )}
             {!scrubbing && chosen.requests > 0 && (
               <span>
-                {chosen.requests} pending {chosen.requests === 1 ? 'request' : 'requests'} · See Attention
+                {chosen.requests} pending {chosen.requests === 1 ? 'request' : 'requests'}
+                {onShowRequests && <button type="button" onClick={onShowRequests}>Show requests</button>}
               </span>
             )}
             {!scrubbing && !chosen.requests && !chosen.active.length && (
@@ -708,15 +722,6 @@ export function Village({
           </div>
         ) : null}
       </div>
-      {!replay && streets.length > 1 && (
-        <StreetGuide
-          streets={streets}
-          index={index}
-          walk={walk}
-          discriminators={discriminators}
-          stale={stale}
-        />
-      )}
     </>
   );
 }

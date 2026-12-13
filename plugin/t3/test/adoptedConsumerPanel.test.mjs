@@ -98,7 +98,10 @@ test('adopted panel shows a reviewed snapshot read-only and closes on unavailabl
       details.dispatchEvent(new dom.window.Event('toggle'));
     });
     await settle();
-    assert.match(text(), /Reviewed snapshot revision 3 from project source-project\.\s*Read-only\. These records are never added to recall or model context\./);
+    assert.match(text(), /Reviewed snapshot revision 3 from project source-project\.\s*Read-only\. These records stay out of automatic recall\./);
+    assert.match(text(), /tracedecay recall-adopted f1/);
+    assert.match(text(), /tracedecay recall-adopted f3/);
+    assert.doesNotMatch(text(), /tracedecay recall-adopted f2/);
     assert.match(text(), /Decisions \(3\)/);
     assert.match(text(), /Rust builds go through Bazel/);
     assert.match(text(), /standing \(by person\)/);
