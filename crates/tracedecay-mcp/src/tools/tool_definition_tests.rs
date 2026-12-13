@@ -130,23 +130,17 @@ fn fact_store_curate_exposes_only_caller_owned_bounds() {
 }
 
 #[test]
-fn format_capable_tools_advertise_markdown_json_without_tables() {
+fn format_capable_tools_advertise_markdown_and_json_with_markdown_as_default() {
     let tools = get_tool_definitions().expect("tool definitions");
     for tool_name in crate::format_capable_tool_names() {
         let tool = tools
             .iter()
             .find(|tool| tool.name == *tool_name)
             .unwrap_or_else(|| panic!("{tool_name} missing tool definition"));
-        assert_eq!(
-            tool.input_schema["properties"]["format"],
-            json!({
-                "type": "string",
-                "enum": ["markdown", "json"],
-                "default": "markdown",
-                "description": "Output format. Default 'markdown' (compact, LLM-optimized; no tables). 'json' for machine-readable output."
-            }),
-            "{tool_name} format schema"
-        );
+        let format = &tool.input_schema["properties"]["format"];
+        assert_eq!(format["type"], "string", "{tool_name}");
+        assert_eq!(format["enum"], json!(["markdown", "json"]), "{tool_name}");
+        assert_eq!(format["default"], "markdown", "{tool_name}");
     }
 }
 

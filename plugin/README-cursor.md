@@ -99,14 +99,11 @@ generated from `plugin/commands/`.
 
 ## Auto-review and `permissions.json`
 
-Since Cursor 3.6, Auto-review is the default run mode: every MCP call that is
-not allowlisted goes through a classifier subagent before it runs, which adds
-latency to every TraceDecay call. The plugin does **not** install
-`permissions.json` for you (when `permissions.json` defines `mcpAllowlist`, it
-*replaces* your in-app MCP allowlist entirely, so installing one silently would
-clobber your settings). To let TraceDecay's read-only tools run without
-per-call review, add the snippet below to `~/.cursor/permissions.json`
-(per-user) or `<workspace>/.cursor/permissions.json` (per-repo):
+Cursor's Auto-review checks MCP calls outside the allowlist. The plugin leaves
+`permissions.json` up to you. An `mcpAllowlist` in that file replaces the
+in-app MCP allowlist. Add this example to `~/.cursor/permissions.json` for
+per-user approval or `<workspace>/.cursor/permissions.json` for per-repo
+approval.
 
 ```json
 {
@@ -260,16 +257,14 @@ per-call review, add the snippet below to `~/.cursor/permissions.json`
 
 Notes:
 
-- The list contains exactly the tools that declare `readOnlyHint: true`. Edit
-  tools (`str_replace`, `replace_symbol`, ...), the test runner, session
-  baseline, memory writes, and LCM lifecycle tools are not listed, so they
-  still go through review. `tracedecay_workflows` is the read-only history
-  view of past Claude multi-agent `wf_*` runs; it does not start or control
-  orchestration.
-- One borderline entry: `tracedecay_dashboard` starts a localhost server. It
-  is non-destructive, but remove that line if you want a prompt first.
-  `tracedecay_diagnostics` is a read; the daemon runs a TypeScript project's
-  own `tsc` in the background regardless of this list.
+- This example covers a subset of tools with `readOnlyHint: true`.
+  `tracedecay_feedback_proximity` and `tracedecay_redundancy` remain subject
+  to review. Editing, test runs, session baselines, memory writes, and LCM
+  lifecycle tools also remain subject to review.
+- `tracedecay_dashboard` starts a localhost server and is excluded.
+  `tracedecay_workflows` reads the history of Claude multi-agent `wf_*` runs.
+  `tracedecay_diagnostics` reads published findings. The daemon runs a
+  TypeScript project's own `tsc` in the background regardless of this list.
 - `tracedecay_retrieve` only dereferences the required `handle` from a
   project-local truncated MCP response. Use it for one omitted span; do not
   reassemble the stored body into the conversation. It does not re-run the

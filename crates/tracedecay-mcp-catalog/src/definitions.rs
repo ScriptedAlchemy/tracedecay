@@ -388,8 +388,6 @@ pub fn tool_defaults_to_markdown(tool_name: &str) -> bool {
 
 fn add_format_property(definitions: &mut [ToolDefinition]) -> Result<(), McpCatalogError> {
     for definition in matching_tool_definitions_mut(definitions, format_capable_tool_names()) {
-        // Repeated once per format-capable tool in every `tools/list`, so the
-        // wording stays short.
         add_request_property(
             &mut definition.input_schema,
             "format",
@@ -397,7 +395,7 @@ fn add_format_property(definitions: &mut [ToolDefinition]) -> Result<(), McpCata
                 "type": "string",
                 "enum": ["markdown", "json"],
                 "default": "markdown",
-                "description": "Output format. Default 'markdown' (compact, LLM-optimized; no tables). 'json' for machine-readable output."
+                "description": "Compact, table-free Markdown or machine-readable JSON."
             }),
             RequestPropertyMerge::Replace,
         )?;

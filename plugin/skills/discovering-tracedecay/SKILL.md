@@ -7,11 +7,20 @@ metadata:
 
 # Discovering TraceDecay
 
-Every TraceDecay tool is on tools/list. Tools outside the most-used set may be
-stubs with a short description and an open schema: call a stub by name, and a
-rejected call returns its full input schema. `tracedecay tool <name> --help`
-shows the same parameters. This is capability discovery, not a prerequisite for
-ordinary reads, local edits, or clarification.
+The default MCP catalog lists eligible tools by name in `tools/list`. Some
+are stubs with a short description and an open schema. Use the host's tool
+search when it defers full schemas. Run `tracedecay tool <name> --help` to
+inspect parameters without calling the tool.
+
+Call a stub by name when you know the arguments. The next `tools/list`
+includes its full schema. If the host keeps the original list, rejected
+calls include the full input schema. Follow the usual approvals before
+calling a tool that can make changes.
+
+A filtered catalog profile can omit names. If the host blocks calls to
+omitted tools, use the CLI for a permitted operation or start a session with the
+default catalog. `--full-tool-list` supplies full schemas for the selected
+catalog. Tool visibility and approvals are independent.
 
 Choose by the missing evidence: exploration locates code; tracing follows call
 relationships; impact connects changes to dependents and tests; review evaluates

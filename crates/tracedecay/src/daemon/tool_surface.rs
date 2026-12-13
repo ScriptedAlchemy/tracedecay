@@ -1,14 +1,11 @@
 //! The tool list one `tracedecay serve` session shows its host.
 //!
-//! A host without native tool deferral pays for every `tools/list`
-//! definition on every turn, and the catalog holds well over a hundred tools.
-//! Hosts register only the names `tools/list` carries, so withholding a name
-//! makes that tool uncallable on any host that does not re-list. The serve
-//! proxy therefore keeps every catalog name on the list and stubs the tools
-//! the catalog does not mark `_meta["anthropic/alwaysLoad"]`: the name, the
-//! description's first sentence, an accept-anything schema, and a note to call
-//! it by name. Calling a stub forwards the call unchanged, puts the tool's
-//! full schema on this session's list, and announces
+//! Some hosts only allow calls to names in their initial `tools/list`.
+//! The serve proxy keeps every eligible name in the default list. Tools
+//! marked `_meta["anthropic/alwaysLoad"]` keep their full definitions.
+//! A stub carries the name, the description's first sentence, an open input
+//! schema, and a recovery hint. Calling a stub forwards the call unchanged,
+//! puts the tool's full schema on this session's list, and announces
 //! `notifications/tools/list_changed`. Until the host re-lists, every error
 //! result from that tool carries its full input schema, so a guessed call can
 //! be corrected on a host that ignores `list_changed`. `tools/call` is never
@@ -63,10 +60,10 @@ pub(super) fn parse_env_switch(
 const TOOL_LIST_CHANGED: &str = "notifications/tools/list_changed";
 /// Characters of the description's first sentence a stub keeps.
 const STUB_DESCRIPTION_CHARS: usize = 200;
-const STUB_NOTE: &str = "[Stub: call by name; a rejected call returns the full schema.]";
-const STUB_INSTRUCTIONS_NOTE: &str = "\n\nThis session lists the most-used tools with full \
-     schemas and every other tool as a stub. Call a stub by name: the next tools/list \
-     carries its full schema, and a rejected call returns that schema until then.";
+const STUB_NOTE: &str = "[Stub. Errors include full input schema.]";
+const STUB_INSTRUCTIONS_NOTE: &str = "\n\nCall a stub by name with known arguments. Refresh \
+     tools/list for its full schema. Errors include that schema until then. Inspect arguments \
+     with tracedecay tool <name> --help.";
 
 /// One host session's advertised tool set.
 #[derive(Debug)]
@@ -184,9 +181,9 @@ impl ToolSurface {
                     instructions.push_str("\n\nThis session uses the ");
                     instructions.push_str(&self.catalog_profile);
                     instructions.push_str(
-                        " catalog profile and does not list the tools it excludes. Every \
-                         TraceDecay tool stays callable by name, and a called tool joins \
-                         the list.",
+                        " catalog profile. It omits some tool names. If your host allows calls \
+                         to omitted tools by name, calling one adds its full schema to the \
+                         next tools/list.",
                     );
                 }
             } else {
@@ -422,6 +419,8 @@ mod tests {
             "a loaded tool must not be announced twice"
         );
         assert!(has_full_schema(&served(&mut surface)[1]));
+        let mut fresh_session = ToolSurface::new(false, None).expect("surface");
+        assert!(!has_full_schema(&served(&mut fresh_session)[1]));
     }
 
     #[test]
@@ -573,7 +572,7 @@ mod tests {
         let compact = instructions(&mut withholding_impact(true));
         assert!(
             compact.starts_with("Base.\n\nThis session uses the compact catalog profile")
-                && compact.contains("callable by name"),
+                && compact.contains("to omitted tools by name"),
             "{compact}"
         );
     }
