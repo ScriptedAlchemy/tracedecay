@@ -32,7 +32,6 @@ pub use frames::{
     ClaudeSourceFrameScan, ClaudeSourceScanIdentity, identify_claude_source,
     try_scan_claude_source_frames_with_resume,
 };
-use source_records::record_cwd;
 pub use source_records::transcript_cwd;
 
 #[cfg(test)]
@@ -151,10 +150,7 @@ impl ClaudeSource {
             .flatten()
             .or_else(|| {
                 if scan_start == 0 {
-                    scan.frames
-                        .iter()
-                        .map(ClaudeSourceFrame::scope_value)
-                        .find_map(record_cwd)
+                    scan.frames.iter().find_map(|frame| frame.cwd.clone())
                 } else {
                     None
                 }
@@ -177,7 +173,7 @@ impl ClaudeSource {
         // next sweep retries the identity lookup.
         let mut memberships = Vec::with_capacity(scan.frames.len());
         for frame in &scan.frames {
-            let line_cwd = record_cwd(frame.scope_value()).or_else(|| session_cwd.clone());
+            let line_cwd = frame.cwd.clone().or_else(|| session_cwd.clone());
             let membership = scope_matcher.membership(line_cwd.as_deref());
             if membership == ProjectMembership::Unknown {
                 return None;
