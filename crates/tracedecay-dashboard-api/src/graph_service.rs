@@ -1033,7 +1033,8 @@ mod acquisition_tests {
 
         let error = admitted_graph(&fixture.state, &control, CallableCodeOperationKind::Facets)
             .await
-            .expect_err("missing authority must be typed");
+            .err()
+            .expect("missing authority must be typed");
         assert_eq!(error, CodeGraphReadError::MissingRegistry);
     }
 
@@ -1061,7 +1062,7 @@ mod acquisition_tests {
 
         let (result, _) = tokio::join!(open, cancel);
         assert_eq!(
-            result.expect_err("cancelled open"),
+            result.err().expect("cancelled open"),
             CodeGraphReadError::Cancelled
         );
     }
@@ -1085,7 +1086,8 @@ mod acquisition_tests {
 
         let error = admitted_graph(&fixture.state, &control, CallableCodeOperationKind::Facets)
             .await
-            .expect_err("deadline open");
+            .err()
+            .expect("deadline open");
         assert_eq!(error, CodeGraphReadError::TimedOut);
     }
 }

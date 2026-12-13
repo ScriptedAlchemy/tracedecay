@@ -117,7 +117,8 @@ async fn missing_graph_authority_keeps_the_structure_unavailable_response() {
         tracedecay_contracts::CallableCodeOperationKind::Facets,
     )
     .await
-    .expect_err("missing structure authority must remain a response");
+    .err()
+    .expect("missing structure authority must remain a response");
     let (status, body) = response_body(*response).await;
 
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
@@ -191,7 +192,8 @@ async fn structure_interruptions_keep_their_typed_http_responses() {
             tracedecay_contracts::CallableCodeOperationKind::Facets,
         )
         .await
-        .expect_err("typed interruption must become a response");
+        .err()
+        .expect("typed interruption must become a response");
         let (actual_status, body) = response_body(*response).await;
 
         assert_eq!(actual_status, status);
