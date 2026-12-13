@@ -135,31 +135,21 @@ pub fn read_code_index_scope(store_root: PathBuf) -> CodeIndexScopeV1 {
     }
 }
 
-/// Every scope and its current recorded root, for callers needing a full census.
-pub fn code_index_scopes(
-    data_root: &Path,
-) -> Result<Vec<CodeIndexScopeV1>, CodeGenerationRetentionErrorV1> {
-    code_index_scope_directories(data_root)
-        .map(|scopes| scopes.into_iter().map(read_code_index_scope).collect())
-}
-
 /// Whether the scope's recorded canonical root has left the filesystem.
 ///
-/// `true` only when a record exists, hashes to `scope_hash` (so a stray or
-/// tampered record cannot condemn a different scope), and the path is
+/// `true` only when [`read_code_index_scope`] proves a root (so a stray or
+/// tampered record cannot condemn a different scope) and that path is
 /// definitively absent. Any other observation, no record, a mismatch, a
 /// present root, or an unreadable one, is `false`: the age gate decides.
-fn recorded_scope_root_missing(scope_root: &Path, scope_hash: &str) -> bool {
-    let Ok(recorded) = std::fs::read_to_string(scope_root.join(SCOPE_ROOT_RECORD_FILE)) else {
-        return false;
-    };
-    if recorded.is_empty() || code_index_scope_hash(Path::new(&recorded)) != scope_hash {
-        return false;
-    }
-    matches!(
-        std::fs::symlink_metadata(Path::new(&recorded)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound
-    )
+fn recorded_scope_root_missing(scope_root: &Path) -> bool {
+    read_code_index_scope(scope_root.to_path_buf())
+        .recorded_root
+        .is_some_and(|recorded| {
+            matches!(
+                std::fs::symlink_metadata(recorded),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound
+            )
+        })
 }
 
 /// One `code-index-v1/` scope directory whose scope hash matches no live
@@ -279,7 +269,7 @@ pub fn code_index_store_root(data_root: &Path, project_root: &Path) -> PathBuf {
 /// Worktree metadata is visited one entry at a time. Retain only the roots
 /// needed by the caller and fixed-size entry digests, so a busy repository
 /// cannot permanently disable retention by crossing a worktree-count limit.
-pub fn git_worktree_scope_root_inventory(
+fn git_worktree_scope_root_inventory(
     project_root: &Path,
 ) -> Result<(BTreeSet<PathBuf>, ScopeRootAuthorityReceiptV1), &'static str> {
     let repository = tracedecay_runtime_core::git_open::open(project_root)
@@ -338,7 +328,7 @@ pub fn resolve_live_code_index_roots(
 /// Record both the literal path and its symlink-resolved form. The scope hash
 /// is taken over the canonical root string recorded at publication time, and a
 /// live root spelled differently must never be mistaken for a dead one.
-pub fn insert_live_root_variants(roots: &mut BTreeSet<PathBuf>, root: &Path) {
+fn insert_live_root_variants(roots: &mut BTreeSet<PathBuf>, root: &Path) {
     roots.insert(root.to_path_buf());
     if let Ok(resolved) = std::fs::canonicalize(root) {
         roots.insert(resolved);
@@ -554,7 +544,7 @@ pub(super) fn plan_scope_root_retention_from_hashes(
 
         let scope_root = entry.path();
         let (size_bytes, newest_mtime_secs) = measure_scope_tree(&scope_root)?;
-        let root_missing = recorded_scope_root_missing(&scope_root, &scope_hash);
+        let root_missing = recorded_scope_root_missing(&scope_root);
         let scope = StrandedCodeIndexScopeV1 {
             scope_hash,
             size_bytes,
@@ -665,8 +655,7 @@ pub fn execute_scope_root_retention(
         }
         // The plan's age bypass must still hold at execution: a root that
         // reappeared since the mark phase is no longer provably abandoned.
-        let root_missing =
-            scope.root_missing && recorded_scope_root_missing(&scope_root, &scope.scope_hash);
+        let root_missing = scope.root_missing && recorded_scope_root_missing(&scope_root);
         if !root_missing
             && now_secs.saturating_sub(newest_mtime_secs) < plan.minimum_stranding_age_secs
         {
@@ -1348,7 +1337,6 @@ mod scope_inventory_tests {
             SCOPE_ROOT_RECORD_FILE, code_index_scope_directories, code_index_store_root,
             read_code_index_scope, record_scope_root,
         };
-        use crate::code_index_generations::code_index_scopes;
 
         struct RecordOpenWatch {
             reader: File,
@@ -1418,20 +1406,11 @@ mod scope_inventory_tests {
             let scopes = code_index_scope_directories(&data_root).expect("initial inventory");
             assert_eq!(scopes.len(), SCOPES);
             let mut observations = RecordOpenWatch::new(&scopes);
-            let mut eager_opens = 0;
             let mut selected_opens = 0;
             for selected in &scopes {
                 // Separate file watches distinguish every record in a pass.
                 // Drain after every pass so adjacent rounds cannot coalesce
-                // events or accumulate a quadratic inotify queue.
-                assert_eq!(
-                    code_index_scopes(&data_root).expect("eager census").len(),
-                    SCOPES
-                );
-                let opens = observations.drain_opens();
-                assert_eq!(opens, SCOPES);
-                eager_opens += opens;
-
+                // events, and the selected read below proves the watch is live.
                 assert_eq!(
                     code_index_scope_directories(&data_root).expect("fresh inventory"),
                     scopes
@@ -1450,7 +1429,6 @@ mod scope_inventory_tests {
                 assert_eq!(opens, 1);
                 selected_opens += opens;
             }
-            assert_eq!(eager_opens, SCOPES * SCOPES);
             assert_eq!(selected_opens, SCOPES);
         }
     }
