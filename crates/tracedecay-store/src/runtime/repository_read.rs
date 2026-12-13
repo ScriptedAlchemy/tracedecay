@@ -15,15 +15,14 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 use tracedecay_domain::{
     CanonicalObservationIdV1, CodeGenerationId, ConfigurationRevisionId, DurableObservationV1,
-    FactLineageEventV1, FactOwnerV1, FileOccurrenceId, GenerationDiagnosticV1,
-    GitIndexIdempotencyKey, GitIndexPreviewId, GitIndexPreviewV1, NativeAlias, ObservationScopeV1,
-    ObservationSourceCursorV1, ObservationSourceIdentityV1, ProjectionGenerationId, RepositoryId,
-    RetrievalAnchorId, RetrievalAnchorRecord, SourceBindingIdentityV1, SourceBindingOwnerV1,
-    SourceNativeObjectIdV1, UtcMicros,
+    FactLineageEventV1, FactOwnerV1, FileOccurrenceId, GenerationDiagnosticV1, NativeAlias,
+    ObservationScopeV1, ObservationSourceCursorV1, ObservationSourceIdentityV1,
+    ProjectionGenerationId, RetrievalAnchorId, RetrievalAnchorRecord, SourceBindingIdentityV1,
+    SourceBindingOwnerV1, SourceNativeObjectIdV1, UtcMicros,
 };
 
 use crate::{
-    ConfigurationRevisionRecordV1, FactCurrentQuery, FactLineageQuery, GitIndexTransactionRecordV1,
+    ConfigurationRevisionRecordV1, FactCurrentQuery, FactLineageQuery,
     RepositoryProvenanceAttachmentV1, RetrievalAnchorDerivativeV1,
     RetrievalAnchorDispositionRecordV1, RetrievalAnchorTombstoneV1, SourceAcquisitionQueueStateV1,
     SourceCommitReceiptSummaryV1, SourcePendingProjectionV1, SourceStoreStateV1,
@@ -31,21 +30,17 @@ use crate::{
     StoredFactV1,
 };
 
-/// One repository read operation, dispatched across the profile, project,
-/// external-source, session, and code families.
+/// One repository read operation dispatched across the owned read families.
 ///
-/// This enum mirrors [`RepositoryWritePayloadV1`](crate::RepositoryWritePayloadV1)
-/// family for family: the write payload is a single closed enum spanning all
-/// typed families even though no single executor owns every family. The
-/// repository attachment executes profile/project/session and rejects code
-/// (which the graph shard owns); the read contract keeps the same unified vocabulary with the same ownership split.
+/// This enum mirrors the closed family shape of
+/// [`RepositoryWritePayloadV1`](crate::RepositoryWritePayloadV1), while only
+/// the repository attachment's owned projections are admitted here.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum RepositoryReadOperationV1 {
     Profile(ProfileReadOperationV1),
     Project(ProjectReadOperationV1),
     ExternalSource(ExternalSourceReadOperationV1),
-    Code(CodeReadOperationV1),
 }
 
 impl RepositoryReadOperationV1 {
@@ -70,7 +65,6 @@ impl RepositoryReadOperationV1 {
             Self::Project(ProjectReadOperationV1::RetrievalAnchor(operation)) => {
                 retrieval_owner_matches_shard(retrieval_read_owner(operation), &binding.shard_id)
             }
-            Self::Code(operation) => code_read_matches_shard(operation, &binding.shard_id),
         };
         if valid {
             Ok(())
@@ -196,18 +190,6 @@ fn retrieval_owner_matches_shard(owner: &FactOwnerV1, shard: &StoreShardIdV1) ->
     }
 }
 
-fn code_read_matches_shard(operation: &CodeReadOperationV1, shard: &StoreShardIdV1) -> bool {
-    let StoreShardScopeV1::Code { repository_id, .. } = &shard.scope else {
-        return false;
-    };
-    match operation {
-        CodeReadOperationV1::RecoveryCandidates(query) => &query.repository_id == repository_id,
-        CodeReadOperationV1::Preview(_)
-        | CodeReadOperationV1::TransactionRecord(_)
-        | CodeReadOperationV1::RecoveryRepositories(_) => true,
-    }
-}
-
 fn shard_family(scope: &StoreShardScopeV1) -> &'static str {
     match scope {
         StoreShardScopeV1::Profile => "profile",
@@ -227,7 +209,6 @@ pub enum RepositoryReadResultV1 {
     Profile(ProfileReadResultV1),
     Project(Box<ProjectReadResultV1>),
     ExternalSource(ExternalSourceReadResultV1),
-    Code(Box<CodeReadResultV1>),
 }
 
 /// Profile-family (configuration) read operations.
@@ -459,78 +440,14 @@ pub enum DiagnosticReadResultV1 {
     Record(Box<Option<GenerationDiagnosticV1>>),
 }
 
-/// Code-family (Git index transaction) read operations.
-///
-/// These mirror the read surface of
-/// [`GitIndexTransactionStore`](crate::GitIndexTransactionStore): a point lookup
-/// of an immutable preview, a point lookup of a durable transaction record by
-/// its application idempotency key, and the two recovery listings. The recovery
-/// listings are keyset-paginated because a repository can accumulate an
-/// unbounded number of transaction records and a profile an unbounded number of
-/// repositories that need recovery.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum CodeReadOperationV1 {
-    Preview(GitIndexPreviewId),
-    TransactionRecord(GitIndexIdempotencyKey),
-    RecoveryCandidates(CodeRecoveryCandidatesQueryV1),
-    RecoveryRepositories(CodeRecoveryRepositoriesQueryV1),
-}
-
-/// Keyset-paginated request for a repository's non-terminal recovery records.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct CodeRecoveryCandidatesQueryV1 {
-    pub repository_id: RepositoryId,
-    /// Exclusive lower bound; walk starts after this idempotency key.
-    pub after: Option<GitIndexIdempotencyKey>,
-    /// Maximum records returned. Zero yields an empty page.
-    pub limit: u32,
-}
-
-/// Keyset-paginated request for the repositories that hold recovery records.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct CodeRecoveryRepositoriesQueryV1 {
-    /// Exclusive lower bound; walk starts after this repository id.
-    pub after: Option<RepositoryId>,
-    /// Maximum repositories returned. Zero yields an empty page.
-    pub limit: u32,
-}
-
-/// Code-family read results.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum CodeReadResultV1 {
-    Preview(Box<Option<GitIndexPreviewV1>>),
-    TransactionRecord(Box<Option<GitIndexTransactionRecordV1>>),
-    RecoveryCandidates(CodeRecoveryCandidatesPageV1),
-    RecoveryRepositories(CodeRecoveryRepositoriesPageV1),
-}
-
-/// One keyset page of recovery transaction records.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct CodeRecoveryCandidatesPageV1 {
-    pub records: Vec<GitIndexTransactionRecordV1>,
-    /// Cursor to resume after the last returned record, or `None` at the end.
-    pub next: Option<GitIndexIdempotencyKey>,
-}
-
-/// One keyset page of repositories with recovery records.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct CodeRecoveryRepositoriesPageV1 {
-    pub repositories: Vec<RepositoryId>,
-    /// Cursor to resume after the last returned repository, or `None` at the end.
-    pub next: Option<RepositoryId>,
-}
-
 #[cfg(test)]
 mod tests {
     use tracedecay_domain::{
-        BrainId, FactOwnerV1, ProjectId, RepositoryId, RetrievalAnchorId, SessionId, UserProfileId,
-        WorktreeId,
+        BrainId, FactOwnerV1, ProjectId, RetrievalAnchorId, SessionId, UserProfileId,
     };
 
     use super::*;
-    use crate::{CodeShardScopeV1, StoreAuthorityEpochV1, StoreIncarnationV1};
+    use crate::{StoreAuthorityEpochV1, StoreIncarnationV1};
 
     fn binding(profile: &str, scope: StoreShardScopeV1) -> StoreRuntimeBindingV1 {
         StoreRuntimeBindingV1::new(
@@ -632,35 +549,5 @@ mod tests {
             &FactOwnerV1::Profile,
             &profile_memory_a.shard_id,
         ));
-    }
-
-    #[test]
-    fn repository_code_reads_cannot_cross_bound_runtime_identity() {
-        let repository_a = RepositoryId::new("repository.a").unwrap();
-        let repository_b = RepositoryId::new("repository.b").unwrap();
-        let code_binding = binding(
-            "profile.a",
-            StoreShardScopeV1::Code {
-                project_id: project("project.a"),
-                repository_id: repository_a.clone(),
-                scope: CodeShardScopeV1::Worktree {
-                    worktree_id: WorktreeId::new("worktree.a").unwrap(),
-                },
-            },
-        );
-        let wrong_repository = RepositoryReadOperationV1::Code(
-            CodeReadOperationV1::RecoveryCandidates(CodeRecoveryCandidatesQueryV1 {
-                repository_id: repository_b,
-                after: None,
-                limit: 1,
-            }),
-        );
-        assert_eq!(
-            wrong_repository
-                .validate_for_binding(&code_binding)
-                .unwrap_err()
-                .to_string(),
-            "operation repository read is incompatible with shard family code"
-        );
     }
 }

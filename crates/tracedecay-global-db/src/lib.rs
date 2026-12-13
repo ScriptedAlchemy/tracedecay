@@ -116,7 +116,7 @@ pub use automation_run_state::{
     AutomationRunTaskSummaryV1,
 };
 pub use git_index_transactions::{
-    GitIndexPreviewInputGcResult, GitIndexReadExecutor, GlobalDbGitIndexTransactionStore,
+    GitIndexPreviewInputGcResult, GlobalDbGitIndexTransactionStore,
     ensure_git_index_transaction_schema,
 };
 pub use native_integration::{GlobalDbNativeIntegrationStore, ensure_native_integration_schema};

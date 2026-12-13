@@ -74,16 +74,6 @@ impl<'db> GlobalDbGitIndexTransactionStore<'db> {
         read_preview_input_from_transaction(&snapshot, preview_id, observed_at).await
     }
 
-    pub async fn purge_expired_preview_inputs(
-        &self,
-        observed_at: UtcMicros,
-        limit: usize,
-    ) -> GitIndexTransactionStoreResult<usize> {
-        self.purge_expired_preview_inputs_and_next(observed_at, limit)
-            .await
-            .map(|result| result.purged)
-    }
-
     pub async fn next_live_preview_input_expiry(
         &self,
     ) -> GitIndexTransactionStoreResult<Option<UtcMicros>> {
@@ -421,14 +411,17 @@ impl<'db> GlobalDbGitIndexTransactionStore<'db> {
         let snapshot = self.read_snapshot().await?;
         let inspection_recovery =
             needs_inspection_recovery_transactions(&snapshot, repository_id).await?;
-        let records = records_for_repository(&snapshot, repository_id).await?;
-        Ok(records
-            .into_iter()
-            .filter(|record| {
-                record.journal.requires_recovery()
-                    || inspection_recovery.contains(&record.journal.transaction_id)
-            })
-            .collect())
+        let mut records = records_for_repository(&snapshot, repository_id).await?;
+        records.retain(|record| {
+            record.journal.requires_recovery()
+                || inspection_recovery.contains(&record.journal.transaction_id)
+        });
+        records.sort_by(|left, right| {
+            left.idempotency_key
+                .as_str()
+                .cmp(right.idempotency_key.as_str())
+        });
+        Ok(records)
     }
 
     pub async fn recovery_repositories(&self) -> GitIndexTransactionStoreResult<Vec<RepositoryId>> {
@@ -463,6 +456,7 @@ impl<'db> GlobalDbGitIndexTransactionStore<'db> {
                 .map_err(invalid_domain)?;
             repositories.push(repository_id);
         }
+        repositories.sort();
         Ok(repositories)
     }
 
