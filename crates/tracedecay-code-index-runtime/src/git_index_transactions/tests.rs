@@ -510,7 +510,7 @@ fn linked_worktree_runner_resolves_its_own_git_directory() {
     )
     .expect("linked worktree operation marker");
     assert_eq!(
-        NativeGitIntelligence::operation_state(runner.git_dir),
+        NativeGitIntelligence::operation_state(&runner.git_dir),
         GitOperationStateV1::Merge
     );
     assert_eq!(
