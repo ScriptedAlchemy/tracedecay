@@ -113,11 +113,11 @@ fn compose_node_independent_definitions(
     let catalog_operations = catalog_mcp_tool_names(catalog);
     let mut definitions = get_tool_definitions()?
         .iter()
-        .cloned()
         .filter(|definition| {
             !catalog_operations.contains(&definition.name)
                 || visible_operations.contains(&definition.name)
         })
+        .cloned()
         .collect::<Vec<_>>();
     super::dispatch::attach_dispatch_metadata(&mut definitions)?;
     Ok(definitions)

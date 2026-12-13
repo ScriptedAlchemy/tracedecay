@@ -460,7 +460,7 @@ fn tools_section(rows: &[AnalyticsToolCounts]) -> Result<AnalyticsToolsSectionV1
         .map(|definition| definition.name.as_str())
         .filter(|name| !called_available_defined.contains(*name))
         .collect();
-    zero_call.sort();
+    zero_call.sort_unstable();
     let zero_call_count = zero_call.len();
     let sample: Vec<String> = zero_call
         .into_iter()
