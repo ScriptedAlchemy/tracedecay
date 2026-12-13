@@ -142,10 +142,11 @@ compaction metadata. Keep the same compatible host for upgrade and rollback.
 
 **Before returning to v4**, stop pending provider reviews and disable provider
 summaries in each opted-in thread while v5 is active. V4 cannot interpret,
-cancel or disable those settings. If v4 drains queued provider tasks, they fail
-without calling an HTTP generator with the same ID. Returning to v5 restores
-the settings but does not retry the failed tasks. A review can still appear
-pending until it expires. Cancel it in v5 before requesting another review.
+cancel or disable those settings. V4 reports both reads as unavailable. If it
+drains queued provider tasks, they fail without calling an HTTP generator
+with the same ID. Returning to v5 restores the settings without retrying those
+tasks. V5 can show the review as pending until 60 seconds after the original
+request. Cancel it in v5 before requesting another review.
 An opt-in left enabled resumes on future eligible runs. An interrupted
 generation may still count against usage.
 
