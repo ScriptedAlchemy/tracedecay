@@ -6,6 +6,9 @@ import { join, resolve, sep } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { featureClientShareKeys } from '@t3tools/plugin-api/feature-sharing';
+import * as DateTime from 'effect/DateTime';
+import * as Effect from 'effect/Effect';
+import { fixtureHost } from './fixtureHost.mjs';
 
 async function browserHost(t, web, require) {
   const { createRsbuild } = await import(pathToFileURL(require.resolve('@rsbuild/core')));
@@ -38,32 +41,37 @@ async function browserHost(t, web, require) {
   return join(root, 'dist');
 }
 
+async function openPanel(t) {
+  const web = resolve(process.env.T3_ROOT, 'apps/web');
+  const require = createRequire(join(web, 'package.json'));
+  const { chromium } = require('playwright');
+  const host = await browserHost(t, web, require);
+  const remote = resolve(import.meta.dirname, '../dist/web');
+  const browser = await chromium.launch({
+    headless: true,
+    args: process.platform === 'darwin' ? ['--enable-gpu', '--use-angle=metal'] : ['--enable-unsafe-swiftshader'],
+  });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ reducedMotion: 'reduce', viewport: { width: 460, height: 840 } });
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.setDefaultTimeout(8000);
+  const origin = 'http://127.0.0.1:41273';
+  await page.route('**/*', route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== origin) return route.abort();
+    const isRemote = url.pathname.startsWith('/remote/');
+    const root = isRemote ? remote : host;
+    const path = resolve(root, url.pathname.slice(isRemote ? 8 : 1));
+    return path.startsWith(root + sep) ? route.fulfill({ path }) : route.abort();
+  });
+  await page.goto(origin + '/host.html');
+  return { page, remote, errors };
+}
+
 test('emitted workspace panel retries an uncertain decision with its original command and loses stale access',
   { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
-    const web = resolve(process.env.T3_ROOT, 'apps/web');
-    const require = createRequire(join(web, 'package.json'));
-    const { chromium } = require('playwright');
-    const host = await browserHost(t, web, require);
-    const remote = resolve(import.meta.dirname, '../dist/web');
-    const browser = await chromium.launch({
-      headless: true,
-      args: process.platform === 'darwin' ? ['--enable-gpu', '--use-angle=metal'] : ['--enable-unsafe-swiftshader'],
-    });
-    t.after(() => browser.close());
-    const page = await browser.newPage({ reducedMotion: 'reduce', viewport: { width: 460, height: 840 } });
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-    page.setDefaultTimeout(8000);
-    const origin = 'http://127.0.0.1:41273';
-    await page.route('**/*', route => {
-      const url = new URL(route.request().url());
-      if (url.origin !== origin) return route.abort();
-      const isRemote = url.pathname.startsWith('/remote/');
-      const root = isRemote ? remote : host;
-      const path = resolve(root, url.pathname.slice(isRemote ? 8 : 1));
-      return path.startsWith(root + sep) ? route.fulfill({ path }) : route.abort();
-    });
-    await page.goto(origin + '/host.html');
+    const { page, remote, errors } = await openPanel(t);
     await page.evaluate(async () => {
       const scope = { environmentId: 'env', projectId: 'project', threadId: 'thread' };
       window.saves = [];
@@ -261,4 +269,169 @@ test('emitted workspace panel retries an uncertain decision with its original co
     assert.equal(await openRequest.count(), 0);
     assert.equal(await page.getByText('Keep this public', { exact: true }).count(), 0);
     assert.deepEqual(errors, []);
+  });
+
+test('Bramblewick replays recorded work from canonical T3 storage',
+  { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
+    const projectId = 'bramblewick-replay';
+    const threadId = 'pump-repair';
+    const runId = 'pump-repair-run';
+    const rootNodeId = 'pump-repair-turn';
+    const childNodeId = 'pump-repair-delegate';
+    const { run, infrastructure, createProject, threadCreated, Sink, readRoster, environmentId, workspaceRoot } =
+      await fixtureHost(t, projectId);
+    const scope = { projectId, threadId, environmentId };
+    const at = minute => DateTime.makeUnsafe('2026-12-12T08:0' + minute + ':00Z');
+    const event = (type, payload, occurredAt) => ({
+      type, payload, occurredAt, threadId, id: type + ':' + payload.id,
+    });
+    const node = (id, parentNodeId, kind, status, finishedAt) => event('node.updated', {
+      id, threadId, runId, rootNodeId, parentNodeId, kind, status, countsForRun: true,
+      providerThreadId: null, providerTurnId: null, nativeItemRef: null, runtimeRequestId: null,
+      checkpointScopeId: null, startedAt: at(0), completedAt: finishedAt,
+    }, finishedAt);
+    const commandInput = "/bin/zsh -lc 'cargo test bramblewick_fixture_pump_pressure'";
+    const commandOutput = 'fixture-only: pump pressure exceeded the limit';
+    const commandTitle = 'fixture-only detail: pump check';
+    const patchBody = 'fixture-only patch text';
+    const records = [
+      { id: 'pressure-edit', minute: 1, owner: rootNodeId, status: 'completed', type: 'file_change',
+        fileName: 'src/pump.rs', changes: [{ operation: 'update', path: 'src/pump.rs' }], diffStr: patchBody },
+      { id: 'read-worktree', minute: 2, owner: rootNodeId, status: 'completed', type: 'command_execution',
+        input: 'git status --short # bramblewick-fixture', output: 'fixture-only: dirty pump', exitCode: 0 },
+      { id: 'pressure-test', minute: 3, owner: childNodeId, status: 'failed', type: 'command_execution',
+        input: commandInput, output: commandOutput, exitCode: 101, title: commandTitle },
+      { id: 'failed-valve-edit', minute: 3, owner: childNodeId, status: 'failed', type: 'file_change',
+        fileName: 'src/valve.rs', changes: [{ operation: 'update', path: 'src/valve.rs' }] },
+      { id: 'correct-pressure', minute: 4, owner: childNodeId, status: 'completed', type: 'file_change',
+        fileName: 'src/pump.rs', changes: [{ operation: 'update', path: 'src/pump.rs' }] },
+    ];
+    const seed = Effect.gen(function* () {
+      const sink = yield* Sink.EventSinkV2;
+      yield* createProject;
+      yield* sink.write({ events: [
+        threadCreated(scope, { title: 'Pump repair' }),
+        event('run.created', {
+          id: runId, threadId, ordinal: 1, providerInstanceId: 'codex',
+          modelSelection: { instanceId: 'codex', model: 'default' },
+          providerThreadId: null, userMessageId: 'pump-repair-request', rootNodeId,
+          activeAttemptId: null, status: 'completed', requestedAt: at(0), startedAt: at(0),
+          completedAt: at(5), checkpointId: null, contextHandoffId: null,
+        }, at(5)),
+        node(rootNodeId, null, 'root_turn', 'completed', at(5)),
+        node(childNodeId, rootNodeId, 'subagent', 'completed', at(4)),
+        event('subagent.updated', {
+          id: childNodeId, threadId, runId, parentNodeId: rootNodeId, origin: 'provider_native',
+          createdBy: 'agent', driver: 'codex', providerInstanceId: 'codex', providerThreadId: null,
+          childThreadId: null, nativeTaskRef: null, prompt: 'Check the pressure limits.', title: 'Millwright',
+          model: null, status: 'completed', result: null, startedAt: at(2), completedAt: at(4), updatedAt: at(4),
+        }, at(4)),
+        ...records.flatMap(({ minute, owner, ...item }, ordinal) => {
+          const completedAt = at(minute);
+          const nodeId = 'tool:' + item.id;
+          return [
+            node(nodeId, owner, 'tool_call', item.status, completedAt),
+            event('turn-item.updated', {
+              threadId, runId, nodeId, providerThreadId: null, providerTurnId: null,
+              nativeItemRef: null, parentItemId: null, ordinal, title: null,
+              startedAt: at(minute - 1), completedAt, updatedAt: completedAt, ...item,
+            }, completedAt),
+          ];
+        }),
+      ] });
+    });
+    await run(seed, infrastructure);
+    const { outcome, first } = await run(Effect.gen(function* () {
+      const end = performance.now() + 10000;
+      let response = yield* readRoster();
+      while (response.outcome.status === 'busy' && performance.now() < end) {
+        yield* Effect.sleep('35 millis');
+        response = yield* readRoster();
+      }
+      return response;
+    }));
+    assert.equal(outcome.status, 'complete');
+    assert.equal(outcome.truncated, false);
+    assert.equal(first.value.next, null);
+    assert.equal(first.value.threads.length, 1);
+    const privateText = [commandInput, 'bramblewick_fixture_pump_pressure', commandOutput, commandTitle, patchBody,
+      workspaceRoot, records[1].input, records[1].output];
+
+    await t.test('the emitted worker preserves attribution and terminal outcomes', () => {
+      const [{ actors, operations }] = first.value.threads;
+      const root = actors.find(actor => actor.name === 'Pump repair');
+      const child = actors.find(actor => actor.name === 'Millwright');
+      assert.equal(child.parentId, root.id);
+      assert.deepEqual(operations, []);
+      assert.deepEqual(root.files.map(({ at, path, status, checkoutId }) => ({ at, path, status, checkoutId })), [
+        { at: DateTime.formatIso(at(1)), path: 'src/pump.rs', status: 'completed', checkoutId: root.checkout.id },
+      ]);
+      assert.deepEqual(child.files.map(({ at, path, status, checkoutId }) => ({ at, path, status, checkoutId })), [
+        { at: DateTime.formatIso(at(3)), path: 'src/valve.rs', status: 'failed', checkoutId: null },
+        { at: DateTime.formatIso(at(4)), path: 'src/pump.rs', status: 'completed', checkoutId: null },
+      ]);
+      for (const hidden of privateText) assert.ok(!JSON.stringify(first).includes(hidden), 'Private fixture detail leaked');
+      for (const [actor, expected] of [
+        [root, { at: DateTime.formatIso(at(2)), kind: 'command', status: 'completed', checkoutId: root.checkout.id, exitCode: 0 }],
+        [child, { at: DateTime.formatIso(at(3)), kind: 'test', status: 'failed', checkoutId: null, exitCode: 101 }],
+      ]) {
+        assert.equal(actor.tools?.length, 1, actor.name + ' should own one finished tool');
+        const [{ id, ...tool }] = actor.tools;
+        assert.ok(id);
+        assert.deepEqual(tool, expected);
+      }
+      assert.notEqual(root.tools[0].id, child.tools[0].id);
+    });
+
+    await t.test('the emitted Chromium panel can play, pause, seek and return to live', async t => {
+      const { page, errors } = await openPanel(t);
+      await page.clock.install();
+      await page.evaluate(async ({ scope, roster }) => {
+        const { revision } = roster.value;
+        await window.mount({
+          commandAvailability: () => ({ available: false }),
+          async invoke(identity, operation, input) {
+            if (operation.localId !== 'squad') return { ok: false, code: 'unavailable', retryable: false };
+            return input.knownRevision === revision
+              ? { ok: true, value: { revision, state: 'unchanged', next: null, threads: [] } }
+              : roster;
+          },
+        }, { scope, actions: { openResource() { throw new Error('Unexpected resource open'); } } });
+      }, { scope, roster: first });
+      const button = name => page.getByRole('button', { name, exact: true });
+      const playback = page.locator('.td-town-playback');
+      const moment = minute => playback.locator('time[datetime="' + DateTime.formatIso(at(minute)) + '"]');
+      await button('Replay').click();
+      await moment(1).waitFor();
+      await playback.getByRole('listitem').filter({ hasText: /Pump repair.*completed.*src\/pump\.rs/ }).waitFor();
+
+      await button('Play').click();
+      await moment(2).waitFor();
+      await button('Pause').click();
+      await playback.getByRole('listitem').filter({ hasText: /Pump repair.*command.*completed/i }).waitFor();
+      await page.clock.fastForward(6000);
+      assert.ok(await moment(2).isVisible());
+
+      await button('Play').click();
+      await moment(3).waitFor();
+      assert.equal(await playback.getByRole('listitem').count(), 2);
+      await playback.getByRole('listitem').filter({ hasText: /Millwright.*test.*failed.*101/i }).waitFor();
+      await playback.getByRole('listitem').filter({ hasText: /Millwright.*failed.*src\/valve\.rs/ }).waitFor();
+      const visibleText = await page.locator('body').innerText();
+      for (const hidden of privateText) assert.ok(!visibleText.includes(hidden), 'Private fixture detail is visible');
+      await moment(4).waitFor();
+      assert.match(await playback.getByRole('listitem').innerText(), /Millwright.*completed[\s\S]*src\/pump\.rs/);
+      assert.doesNotMatch(await playback.innerText(), /test command|exit code|tests?\s+(?:passed|succeeded)|(?:passed|succeeded)\s+tests?/i);
+      const slider = playback.getByRole('slider');
+      await slider.press('Home');
+      await moment(1).waitFor();
+      await button('Next observation').click();
+      await moment(2).waitFor();
+      await button('Previous observation').click();
+      await moment(1).waitFor();
+      await button('Back to live').click();
+      await button('Watch').waitFor();
+      assert.equal(await playback.getByRole('slider').count(), 0);
+      assert.deepEqual(errors, []);
+    });
   });
