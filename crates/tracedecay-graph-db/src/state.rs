@@ -1836,6 +1836,44 @@ mod tests {
         );
     }
 
+    const PUBLICATION_INPUT_DIGEST: &str =
+        "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    /// Commits `batch` with a durable publication record through the gated
+    /// write and commit metadata that generation staging uses.
+    fn stage_with_publication_record(
+        database: &crate::GraphDb,
+        mut batch: GraphWriteBatch,
+        key: &crate::GraphIdempotencyKey,
+    ) -> (crate::GraphCommit, String) {
+        let digest = batch.validate_and_digest().unwrap();
+        let commit = database
+            .run_gated_batch(
+                &|| Ok(()),
+                |_native| {
+                    Ok(crate::runtime::GraphBatchPlan::Apply(
+                        crate::runtime::PreparedGraphBatch {
+                            metadata: crate::mutation::CommitMetadata {
+                                digest: digest.clone(),
+                                generation_dependency_digest: None,
+                                publication_record: Some((
+                                    key.clone(),
+                                    digest.clone(),
+                                    PUBLICATION_INPUT_DIGEST.to_owned(),
+                                )),
+                            },
+                            batch,
+                            endpoint_namespaces: crate::mutation::RelationEndpointNamespaces::new(),
+                        },
+                        (),
+                    ))
+                },
+                |_native, commit, ()| Ok(commit),
+            )
+            .unwrap();
+        (commit, digest)
+    }
+
     #[test]
     fn colliding_native_keys_keep_publication_reads_and_mutations_isolated_after_reopen() {
         let directory = tempfile::tempdir().unwrap();
@@ -1881,29 +1919,15 @@ mod tests {
                 Arc::new(NeverCancelled),
             )
             .unwrap();
-            let publication = crate::GraphPublication {
-                namespace: namespace.clone(),
-                idempotency_key: crate::GraphIdempotencyKey::new(format!("publication:{encoded}"))
-                    .unwrap(),
-                input_digest: crate::GraphPublicationInputDigest::new(format!(
-                    "sha256:{}",
-                    "a".repeat(64)
-                ))
-                .unwrap(),
-                source_generation: batch.source_generation.clone(),
-                expected_watermark: None,
-                next_watermark: batch.next_watermark.clone(),
-                batch,
-                cancellation: Arc::new(NeverCancelled),
-            };
-            database.publish_unverified(publication.clone()).unwrap();
-            publications.push((publication, entity, relation));
+            let key = crate::GraphIdempotencyKey::new(format!("publication:{encoded}")).unwrap();
+            let (commit, digest) = stage_with_publication_record(&database, batch.clone(), &key);
+            publications.push((batch, key, commit, digest, entity, relation));
         }
         drop(database);
         owner.close().unwrap();
         let owner = crate::GraphDbOwner::open(options).unwrap();
         let database = owner.issue_lease().unwrap();
-        for ((publication, entity, relation), watermark) in
+        for ((batch, key, commit, digest, entity, relation), watermark) in
             publications.iter().zip(["first", "second"])
         {
             assert_eq!(
@@ -1918,19 +1942,19 @@ mod tests {
                     .unwrap(),
                 Some(relation.clone())
             );
-            let receipt = database
-                .publication_receipt(
-                    &namespace,
-                    &publication.idempotency_key,
-                    Arc::new(NeverCancelled),
-                )
-                .unwrap()
+            let (stored, projection) = database
+                .read_intact(&NeverCancelled, |native| {
+                    Ok((
+                        super::publication(native, &namespace, key)?.unwrap(),
+                        super::latest_projection(native, &namespace, &batch.projection)?.unwrap(),
+                    ))
+                })
                 .unwrap();
-            assert_eq!(receipt.commit.watermark.as_str(), watermark);
-            assert_eq!(
-                database.publish_unverified(publication.clone()).unwrap(),
-                receipt.commit
-            );
+            assert_eq!(stored.commit.watermark.as_str(), watermark);
+            assert_eq!(&stored.commit, commit);
+            assert_eq!(&stored.digest, digest);
+            assert_eq!(stored.input_digest, PUBLICATION_INPUT_DIGEST);
+            assert_eq!(&projection.commit, commit);
             let traversed = database
                 .traverse(crate::TraversalRequest {
                     namespace: namespace.clone(),
@@ -1952,12 +1976,12 @@ mod tests {
                 vec![entity.identity.clone()]
             );
         }
-        let (first, entity, relation) = &publications[0];
+        let (first, _, _, _, entity, relation) = &publications[0];
         database
             .apply_unverified(
                 GraphWriteBatch::new(
                     namespace.clone(),
-                    first.batch.projection.clone(),
+                    first.projection.clone(),
                     SourceGeneration::new("deleted").unwrap(),
                     GraphWatermark::new("deleted").unwrap(),
                     vec![
@@ -1985,13 +2009,13 @@ mod tests {
             database
                 .entity(
                     &namespace,
-                    &publications[1].1.identity,
+                    &publications[1].4.identity,
                     Arc::new(NeverCancelled)
                 )
                 .unwrap(),
-            Some(publications[1].1.clone())
+            Some(publications[1].4.clone())
         );
-        database.apply_unverified(first.batch.clone()).unwrap();
+        database.apply_unverified(first.clone()).unwrap();
         assert_eq!(
             database
                 .entity(&namespace, &entity.identity, Arc::new(NeverCancelled))

@@ -8,10 +8,10 @@ use tempfile::TempDir;
 use tracedecay_domain::canonical_text::sha256_hex;
 use tracedecay_graph_db::{
     GraphBudgetKind, GraphCancellation, GraphDbError, GraphDbLeaseV1, GraphDbOwner, GraphEntity,
-    GraphEntityId, GraphFormatVersion, GraphIdempotencyKey, GraphLabel, GraphMutation,
-    GraphNamespace, GraphProjectionId, GraphPublication, GraphPublicationInputDigest,
-    GraphRelation, GraphRelationId, GraphRelationKind, GraphTraversalDirection, GraphWatermark,
-    GraphWriteBatch, NeverCancelled, ProjectionReplacement, SourceGeneration, TraversalRequest,
+    GraphEntityId, GraphFormatVersion, GraphLabel, GraphMutation, GraphNamespace,
+    GraphProjectionId, GraphRelation, GraphRelationId, GraphRelationKind, GraphTraversalDirection,
+    GraphWatermark, GraphWriteBatch, NeverCancelled, ProjectionReplacement, SourceGeneration,
+    TraversalRequest,
 };
 
 use crate::support;
@@ -797,25 +797,6 @@ fn projection_replacement_removes_rows_absent_from_the_new_input() {
     ));
 }
 
-fn publication(key: &str, expected: Option<&str>) -> GraphPublication {
-    GraphPublication {
-        namespace: namespace(),
-        idempotency_key: GraphIdempotencyKey::new(key).unwrap(),
-        input_digest: GraphPublicationInputDigest::new(format!("sha256:{}", "a".repeat(64)))
-            .unwrap(),
-        source_generation: generation("g1"),
-        expected_watermark: expected.map(watermark),
-        next_watermark: watermark("w1"),
-        batch: batch(
-            "code",
-            "g1",
-            "w1",
-            vec![GraphMutation::UpsertEntity(entity("a"))],
-        ),
-        cancellation: live(),
-    }
-}
-
 #[test]
 fn invalid_projection_replacement_preserves_prior_graph() {
     let db = memory_db();
@@ -856,67 +837,6 @@ fn invalid_projection_replacement_preserves_prior_graph() {
 }
 
 #[test]
-fn publication_replay_returns_original_commit() {
-    let db = memory_db();
-    let first = db.publish_unverified(publication("event-1", None)).unwrap();
-    let receipt = db
-        .publication_receipt(
-            &namespace(),
-            &GraphIdempotencyKey::new("event-1").unwrap(),
-            live(),
-        )
-        .unwrap()
-        .unwrap();
-    assert_eq!(receipt.commit, first);
-    assert_eq!(
-        receipt.digest.as_str(),
-        "30c21d149c315104e69ae124767e8b0cd79aa3694575f4bc5d3eba84a4712b9a"
-    );
-    assert_eq!(
-        receipt.input_digest.as_str(),
-        format!("sha256:{}", "a".repeat(64))
-    );
-    let second = db.publish_unverified(publication("event-1", None)).unwrap();
-    assert_eq!(first, second);
-    assert!(
-        db.publication_receipt(
-            &namespace(),
-            &GraphIdempotencyKey::new("missing-event").unwrap(),
-            live(),
-        )
-        .unwrap()
-        .is_none()
-    );
-    assert_eq!(
-        db.publication_receipt(
-            &namespace(),
-            &GraphIdempotencyKey::new("event-1").unwrap(),
-            Arc::new(Cancelled),
-        )
-        .unwrap_err(),
-        GraphDbError::Cancelled
-    );
-}
-
-#[test]
-fn publication_changed_input_and_stale_watermark_conflict() {
-    let db = memory_db();
-    db.publish_unverified(publication("event-1", None)).unwrap();
-    let mut changed = publication("event-1", None);
-    changed.next_watermark = watermark("w2");
-    changed.batch.next_watermark = watermark("w2");
-    assert!(matches!(
-        db.publish_unverified(changed).unwrap_err(),
-        GraphDbError::Conflict { .. }
-    ));
-    assert!(matches!(
-        db.publish_unverified(publication("event-2", Some("stale")))
-            .unwrap_err(),
-        GraphDbError::Conflict { .. }
-    ));
-}
-
-#[test]
 fn persistent_close_and_reopen_preserves_graph() {
     let temp = TempDir::new().unwrap();
     let (registered, db) = RegisteredGraph::open_lease(temp.path()).unwrap();
@@ -936,22 +856,6 @@ fn persistent_close_and_reopen_preserves_graph() {
 
     let reopened = registered.reopen_lease().unwrap();
     assert_eq!(reopened.traverse(traversal("a")).unwrap().visits.len(), 2);
-}
-
-#[test]
-fn publication_state_survives_reopen() {
-    let temp = TempDir::new().unwrap();
-    let (registered, db) = RegisteredGraph::open_lease(temp.path()).unwrap();
-    let first = db.publish_unverified(publication("event-1", None)).unwrap();
-    drop(db);
-    registered.close().unwrap();
-    let reopened = registered.reopen_lease().unwrap();
-    assert_eq!(
-        reopened
-            .publish_unverified(publication("event-1", None))
-            .unwrap(),
-        first
-    );
 }
 
 #[test]
@@ -1105,7 +1009,13 @@ fn superseded_format_store_rebuild_removes_proven_old_seals_but_keeps_unproven()
             .unwrap(),
         None
     );
-    db.publish_unverified(publication("event-1", None)).unwrap();
+    db.apply_unverified(batch(
+        "code",
+        "g1",
+        "w1",
+        vec![GraphMutation::UpsertEntity(entity("a"))],
+    ))
+    .unwrap();
     assert_eq!(
         db.entity(&namespace(), &entity_id("a"), live()).unwrap(),
         Some(entity("a"))

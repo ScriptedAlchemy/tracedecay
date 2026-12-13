@@ -16,15 +16,14 @@ use crate::recovery::{
     validate_or_initialize_format,
 };
 use crate::state::{
-    FormatState, latest_projection, load_entity_locator, outgoing_relation_projections,
-    projection_entities, projection_relations, publication,
+    FormatState, load_entity_locator, outgoing_relation_projections, projection_entities,
+    projection_relations,
 };
 use crate::verified_marker::{ContainerIdentity, GenerationMarkers};
 use crate::{
     GraphCancellation, GraphCommit, GraphDbError, GraphDbOpenOptions, GraphDurability,
-    GraphEntityId, GraphIdempotencyKey, GraphMutation, GraphNamespace, GraphProjectionId,
-    GraphPublication, GraphPublicationDigest, GraphPublicationInputDigest, GraphPublicationReceipt,
-    GraphRelation, GraphRelationId, GraphRelationKind, GraphRelationTarget, GraphWriteBatch,
+    GraphEntityId, GraphMutation, GraphNamespace, GraphProjectionId, GraphRelation,
+    GraphRelationId, GraphRelationKind, GraphRelationTarget, GraphWriteBatch,
     ProjectionReplacement, TraversalRequest, TraversalResult, mutation, traversal,
 };
 
@@ -464,86 +463,6 @@ impl GraphDb {
             },
             |_database, commit, ()| Ok(commit),
         )
-    }
-
-    /// Records an idempotent derived-index publication.
-    ///
-    /// This is local replay metadata for a rebuildable graph projection, not
-    /// publication to a durable source-of-truth authority.
-    #[tracing::instrument(name = "graph_db.write.publish", level = "trace", skip_all)]
-    pub fn publish_unverified(
-        &self,
-        mut publication_request: GraphPublication,
-    ) -> Result<GraphCommit, GraphDbError> {
-        let digests = publication_request.validate_and_digest()?;
-        let _snapshot_gate = self.wait_snapshot_gate_write();
-        let guard = self.write_guard()?;
-        let database = guard.as_ref().ok_or(GraphDbError::Closed)?;
-        if publication_request.cancellation.is_cancelled()
-            || publication_request.batch.cancellation.is_cancelled()
-        {
-            return Err(GraphDbError::Cancelled);
-        }
-        if let Some(existing) = publication(
-            database,
-            &publication_request.namespace,
-            &publication_request.idempotency_key,
-        )? {
-            return if existing.digest == digests.publication {
-                Ok(existing.commit)
-            } else {
-                Err(GraphDbError::conflict("runtime.publish_unverified"))
-            };
-        }
-        let current = latest_projection(
-            database,
-            &publication_request.namespace,
-            &publication_request.batch.projection,
-        )?
-        .map(|state| state.commit.watermark);
-        if current.as_ref() != publication_request.expected_watermark.as_ref() {
-            return Err(GraphDbError::conflict("runtime.publish_unverified"));
-        }
-        let publication_record = (
-            publication_request.idempotency_key,
-            digests.publication,
-            publication_request.input_digest.as_str().to_owned(),
-        );
-        let mut state = self.state_write_guard()?;
-        let state = state
-            .as_mut()
-            .ok_or_else(|| GraphDbError::unavailable("graph format state is unavailable"))?;
-        self.apply_locked(
-            database,
-            state,
-            publication_request.batch,
-            mutation::CommitMetadata {
-                digest: digests.batch,
-                generation_dependency_digest: None,
-                publication_record: Some(publication_record),
-            },
-            &mutation::RelationEndpointNamespaces::new(),
-            &|| Ok(()),
-        )
-    }
-
-    pub fn publication_receipt(
-        &self,
-        namespace: &GraphNamespace,
-        idempotency_key: &GraphIdempotencyKey,
-        cancellation: Arc<dyn GraphCancellation>,
-    ) -> Result<Option<GraphPublicationReceipt>, GraphDbError> {
-        self.read_intact(cancellation.as_ref(), |database| {
-            publication(database, namespace, idempotency_key)
-        })?
-        .map(|stored| {
-            Ok(GraphPublicationReceipt {
-                digest: GraphPublicationDigest::from_persisted(stored.digest)?,
-                input_digest: GraphPublicationInputDigest::from_persisted(stored.input_digest)?,
-                commit: stored.commit,
-            })
-        })
-        .transpose()
     }
 
     #[tracing::instrument(name = "graph_db.traversal", level = "trace", skip_all)]

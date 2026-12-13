@@ -14,7 +14,6 @@ mod point_read;
 mod projection;
 mod projection_identity_index;
 mod projection_read;
-mod publication;
 mod read_meter;
 mod recovery;
 mod registry;
@@ -76,14 +75,6 @@ pub use projection::{NeverCancelled, ProjectionReplacement};
 pub use projection_read::{
     GraphProjectionPage, GraphProjectionReadRequest, GraphProjectionTelemetry,
     GraphProjectionTelemetryRequest,
-};
-#[cfg(any(feature = "test-helpers", feature = "eval-helpers"))]
-pub use publication::{
-    GraphPublication, GraphPublicationDigest, GraphPublicationInputDigest, GraphPublicationReceipt,
-};
-#[cfg(not(any(feature = "test-helpers", feature = "eval-helpers")))]
-pub(crate) use publication::{
-    GraphPublication, GraphPublicationDigest, GraphPublicationInputDigest, GraphPublicationReceipt,
 };
 pub use read_meter::{GraphReadCost, GraphReadMeter};
 pub use recovery::VerifiedGraphCommit;
