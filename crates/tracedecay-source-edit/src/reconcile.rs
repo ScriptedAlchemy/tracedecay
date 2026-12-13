@@ -142,7 +142,6 @@ fn recover_reconciliation_attempt(
         publish_reconciled_receipts(durability, &journal)?;
     }
     let Some(stored) = durability.load_receipt(
-        &ReceiptFamily::ORIGINAL,
         &ReceiptFamily::RECONCILIATION,
         &request.attempt_idempotency_key,
     )?
@@ -285,11 +284,7 @@ fn reconcile_prepared_source_edit_controlled(
                 EffectTermination::Completed,
                 None,
             )?;
-            durability.persist_receipt(
-                &ReceiptFamily::ORIGINAL,
-                &ReceiptFamily::RECONCILIATION,
-                &record,
-            )?;
+            durability.persist_receipt(&ReceiptFamily::RECONCILIATION, &record)?;
             return Ok(record.into_live_application_result(outcome, None));
         }
         SourceEditReconciliationDispositionV1::ConfirmCommitted { committed_state } => {
@@ -410,11 +405,7 @@ fn publish_reconciled_receipts(
         return Ok(false);
     };
     durability.persist_receipt(&ReceiptFamily::ORIGINAL, original)?;
-    durability.persist_receipt(
-        &ReceiptFamily::ORIGINAL,
-        &ReceiptFamily::RECONCILIATION,
-        attempt,
-    )?;
+    durability.persist_receipt(&ReceiptFamily::RECONCILIATION, attempt)?;
     durability.clear_journal()?;
     Ok(true)
 }
@@ -897,11 +888,7 @@ mod tests {
         )
         .unwrap();
         durability
-            .persist_receipt(
-                &ReceiptFamily::ORIGINAL,
-                &ReceiptFamily::RECONCILIATION,
-                &completed,
-            )
+            .persist_receipt(&ReceiptFamily::RECONCILIATION, &completed)
             .unwrap();
 
         assert!(

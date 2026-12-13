@@ -588,7 +588,6 @@ async fn reconciliation_receipt_gap_survives_process_exit_and_original_replay() 
         );
         let inspection = durability
             .load_receipt(
-                &ReceiptFamily::ORIGINAL,
                 &ReceiptFamily::RECONCILIATION,
                 &IdempotencyKey::new("gap.inspect").unwrap(),
             )
@@ -634,7 +633,6 @@ async fn reconciliation_receipt_gap_survives_process_exit_and_original_replay() 
         assert!(
             durability
                 .load_receipt(
-                    &ReceiptFamily::ORIGINAL,
                     &ReceiptFamily::RECONCILIATION,
                     &request.attempt_idempotency_key
                 )
