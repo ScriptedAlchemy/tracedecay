@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 
 use super::{FixedGitIndexRunner, NativeGitIndexError};
 use tempfile::tempdir;
+use tracedecay_application::git_intelligence::NativeGitIntelligence;
+use tracedecay_domain::GitOperationStateV1;
 use tracedecay_runtime_core::cancellation::CancellationToken;
 use tracedecay_runtime_core::git::GitCommandBounds;
 
@@ -425,6 +427,95 @@ fn repository_control_redirection_never_retargets_a_retained_runner() {
     assert!(
         runner.refs_digest().is_err(),
         "the runner must fail closed instead of following the replacement .git authority"
+    );
+}
+
+#[test]
+fn linked_worktree_runner_resolves_its_own_git_directory() {
+    let main = tempdir().expect("main repository");
+    assert!(
+        Command::new("git")
+            .current_dir(main.path())
+            .args(["init", "--quiet", "-b", "main"])
+            .status()
+            .expect("git init starts")
+            .success()
+    );
+    fs::write(main.path().join("file.txt"), b"base\n").expect("base file");
+    assert!(
+        Command::new("git")
+            .current_dir(main.path())
+            .args(["add", "--", "file.txt"])
+            .status()
+            .expect("git add starts")
+            .success()
+    );
+    assert!(
+        Command::new("git")
+            .current_dir(main.path())
+            .args([
+                "-c",
+                "user.name=TraceDecay",
+                "-c",
+                "user.email=tracedecay@example.invalid",
+                "commit",
+                "--quiet",
+                "-m",
+                "base",
+            ])
+            .status()
+            .expect("git commit starts")
+            .success()
+    );
+
+    let linked_parent = tempdir().expect("linked worktree parent");
+    let linked = linked_parent.path().join("linked");
+    let worktree = Command::new("git")
+        .current_dir(main.path())
+        .args([
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "feature/operation-state",
+            linked.to_str().expect("linked path"),
+        ])
+        .status()
+        .expect("git worktree add starts");
+    assert!(worktree.success());
+
+    let output = Command::new("git")
+        .current_dir(&linked)
+        .args(["rev-parse", "--absolute-git-dir"])
+        .output()
+        .expect("resolve linked git dir");
+    assert!(output.status.success());
+    let expected_git_dir = std::path::PathBuf::from(String::from_utf8_lossy(&output.stdout).trim())
+        .canonicalize()
+        .expect("canonical linked git dir");
+    let runner = FixedGitIndexRunner::new(&linked).expect("linked runner");
+
+    assert_eq!(runner.git_dir, expected_git_dir);
+    assert_ne!(
+        runner.git_dir,
+        main.path()
+            .canonicalize()
+            .expect("canonical main root")
+            .join(".git")
+    );
+
+    fs::write(
+        runner.git_dir.join("MERGE_HEAD"),
+        "0123456789abcdef0123456789abcdef01234567\n",
+    )
+    .expect("linked worktree operation marker");
+    assert_eq!(
+        NativeGitIntelligence::operation_state(runner.git_dir),
+        GitOperationStateV1::Merge
+    );
+    assert_eq!(
+        NativeGitIntelligence::operation_state(&main.path().join(".git")),
+        GitOperationStateV1::None
     );
 }
 
