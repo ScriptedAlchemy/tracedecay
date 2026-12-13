@@ -71,31 +71,89 @@ previousRevision, revision })` with the previous source revision from the
 operator's records and the source's newer retraction revision. Review and approve
 that metadata-only artifact independently.
 
-## Bind the task and apply the reviewed input
+## Run adoption on a disposable host
 
-1. Use an isolated host. Release v3 declares the `project-adoption` collection
-   and registers its storage schema on the server. It has no public import command,
-   MCP tool, or automatic import job. A trusted operator task must supply the
-   reviewed artifact and approval separately.
-2. Run `applyAdoption(json, reviewedDigest)` inside the plugin's authorized task.
-   Use the task's `FeatureServiceInvocation`, `FeatureProjectStorage`, and
-   `FeatureProjectStorageWriter` provided by T3. The invocation must own the exact
-   target environment and project. Project and thread task scopes are supported.
-3. Keep the offline JSON and `readAdoption(target)` results inside the trusted
-   operator path. Pass the approved digest separately. Use only receipts or
-   metadata in durable task payloads, results, and logs.
-4. After interruption, apply the same reviewed input again. An exact retry
-   returns the original collection revision with `replayed: true`. A changed
-   export, foreign record, or conflicting snapshot stops publication.
+Use a T3 source checkout with installed dependencies and the matching
+TraceDecay plugin dependencies prepared. Use a disposable T3 base directory
+with the intended environment ID, a registered target project, and an existing
+thread in that project. To verify lineage, use the thread that owns the cited
+messages. Keep external networking and provider credentials out of the host.
+
+From the TraceDecay repository root, build the maintenance remote into an
+empty scratch directory. It reads the operator's file at activation. The
+build takes only the output directory.
+
+```sh
+adoption_work=$(mktemp -d)
+node plugin/t3/src/adoption/operatorBuild.ts "$adoption_work"
+python3 -m http.server 17691 --bind 127.0.0.1 --directory "$adoption_work/adoption-node"
+```
+
+In the shell used to start the disposable host, set the exact canonical IDs
+and generate a fresh invocation ID. Use a private read-only copy of the
+reviewed JSON. Supply its path and the independently approved digest in the
+host process environment.
+
+```sh
+export TD_ADOPTION_TARGET='{"environmentId":"…","projectId":"…","threadId":"…"}'
+export TD_ADOPTION_RUN=$(node --input-type=module -e 'import {randomUUID} from "node:crypto"; console.log(randomUUID())')
+export TD_ADOPTION_ACTION=apply
+export TD_ADOPTION_ARTIFACT=/operator-input/reviewed-adoption.json
+export TD_ADOPTION_APPROVAL_SHA256='<independently approved digest>'
+export T3CODE_FEATURE_PLUGINS=$(node plugin/t3/src/adoption/operatorCommand.ts selection http://127.0.0.1:17691/mf-manifest.json)
+T3CODE_TELEMETRY_ENABLED=false T3CODE_TAILSCALE_SERVE=false \
+  node "$T3_ROOT/apps/server/src/bin.ts" serve --mode desktop \
+  --base-dir "$adoption_base" --host 127.0.0.1 --port 17692
+```
+
+Set `adoption_base` to the dedicated base directory and `T3_ROOT` to the
+compatible T3 checkout. The maintenance and ordinary TraceDecay releases use
+the same plugin ID and project collection. Select the maintenance release by
+itself.
+
+From a second trusted terminal with the same `T3_ROOT`, `adoption_base`,
+`TD_ADOPTION_TARGET` and `TD_ADOPTION_RUN`, issue a short-lived local session and
+pass the bearer token directly to the command over stdin.
+
+```sh
+node "$T3_ROOT/apps/server/src/bin.ts" auth session issue --base-dir "$adoption_base" \
+  --token-only --scope orchestration:read --scope orchestration:operate \
+  --label adoption-maintenance --ttl '5 minutes' | \
+  node plugin/t3/src/adoption/operatorCommand.ts run http://127.0.0.1:17692
+```
+
+The authenticated command submits only the invocation ID to the admitted
+thread. T3 schedules the maintenance task and supplies its invocation and
+project storage. Wait for the completed receipt. An applied receipt reports
+the collection revision and whether storage replayed the approved artifact.
+Task refusals return a bounded reason and a nonzero exit code. After an
+interruption, restart with a new invocation ID and the same separately
+approved input. Replaying a completed import returns its original collection
+revision.
+
+For metadata inspection, start with `TD_ADOPTION_ACTION=inspect` and a fresh
+invocation ID. To verify an imported summary against that thread's canonical
+evidence, use `TD_ADOPTION_ACTION=verify-lineage` and set
+`TD_ADOPTION_SUMMARY_ID` in the host process. Inspection reports the stored
+type, source revision, digest, and collection revision. Lineage verification
+reports a digest, source revision, and count of verified references. It
+refuses sources the host cannot verify. Omit the artifact path and approval
+variables for both actions. Stop the maintenance host and artifact server
+when the operation is complete.
+
+Run `node plugin/t3/src/adoption/operatorCommand.ts review <file>` to produce the
+review receipt locally. Save its digest independently after reviewing the
+export and any conversion loss report. Commands and receipts carry metadata.
+The reviewed snapshot lives in T3's dedicated project collection.
+[Maintenance feature](src/adoption/operator.ts)
 
 The host writes one record in an atomic collection commit. The JSON input and
 serialized record each have a 65,536-byte limit. The record includes the digest
 and storage envelope, which reduce the usable JSON budget. An oversized export
 fails before publication. Apply the complete artifact in one call.
 
-The adapter exports the task functions and collection. The operator-only input
-path and release registration are integration steps. Keep this collection out
-of recall, model context, client reads, and worker indexing.
+The ordinary TraceDecay release keeps the collection out of recall, model
+context, client reads, and worker indexing.
 
 ## Record a retraction
 
@@ -117,12 +175,14 @@ Run the source-level tests from `plugin/t3` with Node 26 and the clean T3 checko
 installed dependencies.
 
 ```sh
-TMPDIR=/tmp T3_ROOT=/path/to/clean/t3code node --test test/cleanAdoption.test.mjs
+TMPDIR=/tmp T3_ROOT=/path/to/clean/t3code node --test test/cleanAdoption.test.mjs test/adoptionOperator.test.mjs
 ```
 
 The tests use synthetic exports and temporary SQLite databases. They cover
 reopen, task revocation, concurrent publication, and stale host receipt replay.
-They exercise the clean host's storage adapter directly.
+The maintenance tests exercise T3’s feature runtime, command admission,
+outbox, task worker, storage, subscriptions, and canonical evidence services.
+They reopen the same temporary SQLite database between runs.
 
 ## Run the historical fork rehearsal
 
