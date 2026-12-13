@@ -2,8 +2,8 @@ use std::time::Instant;
 
 use tempfile::tempdir;
 use tracedecay_domain::{
-    MAX_OBSERVATION_RECORD_BYTES, RetrievalAnchorId, RetrievalGrainV1, SessionId, TemporalModeV1,
-    TemporalValidityV1, UtcMicros,
+    MAX_OBSERVATION_RECORD_BYTES, RetrievalAnchorId, RetrievalGrainV1, SessionId,
+    TemporalCandidateChannelV1, TemporalModeV1, TemporalValidityV1, UtcMicros,
 };
 
 use super::candidates::*;
@@ -18,7 +18,6 @@ use tracedecay_runtime_core::db::{
     DatabaseEngineReadSnapshot, TestDatabaseRuntimeScope,
     engine::{Connection, Executor, TestConnection, Value as SqlValue},
 };
-use tracedecay_temporal_query::candidates::CandidateChannel;
 use tracedecay_temporal_query::execution::{
     BindingDigest, ExecutionControl, ExecutionLimits, await_controlled,
 };
@@ -390,7 +389,7 @@ fn candidate_for_anchor(anchor_id: &str) -> RankingCandidate {
         stable_id: "exact:occurrence-1".to_string(),
         anchor_id: RetrievalAnchorId::new(anchor_id).expect("anchor"),
         retriever_record_id: "occurrence-1".to_string(),
-        channel: CandidateChannel::ExactMessage,
+        channel: TemporalCandidateChannelV1::ExactMessage,
         raw_score: 1_000,
         knowledge_at_micros: 1,
         logical_message: Some("message-1".to_string()),
@@ -2370,7 +2369,7 @@ async fn exact_candidate_matches_embedded_literal_and_returns_utf8_byte_range() 
         .expect("embedded exact match");
     let candidate = candidate_from_row(
         &row,
-        CandidateChannel::ExactMessage,
+        TemporalCandidateChannelV1::ExactMessage,
         &TemporalRetrievalScope::Session(SessionId::new("session-snapshot").expect("session")),
         1,
     )
@@ -2955,7 +2954,7 @@ async fn derived_candidate_materializes_boundaries_with_canonical_evidence_linka
     let read = runtime.retrieval_read_for_test().await;
     let snapshot = scoped_snapshot_with_mode(1, None, TemporalModeV1::Forensic);
     let mut candidate = candidate_for_anchor("derived-span-anchor");
-    candidate.channel = CandidateChannel::Span;
+    candidate.channel = TemporalCandidateChannelV1::Span;
     candidate.retriever_record_id = "span-evidence-id".to_string();
 
     let records = read.records(&snapshot, candidate, &record_request()).await;
@@ -2997,7 +2996,7 @@ async fn derived_candidate_reads_only_its_boundary_occurrences() {
         let read = runtime.retrieval_read_for_test().await;
         let snapshot = scoped_snapshot_with_mode(1, None, TemporalModeV1::Forensic);
         let mut candidate = candidate_for_anchor("derived-span-anchor");
-        candidate.channel = CandidateChannel::Span;
+        candidate.channel = TemporalCandidateChannelV1::Span;
         candidate.retriever_record_id = "span-evidence-id".to_string();
         read.records(&snapshot, candidate, &record_request()).await
     }
@@ -3052,7 +3051,7 @@ async fn interior_span_member_is_read_through_its_own_candidate() {
     let read = runtime.retrieval_read_for_test().await;
     let snapshot = scoped_snapshot_with_mode(1, None, TemporalModeV1::Forensic);
     let mut candidate = candidate_for_anchor("member-anchor-2");
-    candidate.channel = CandidateChannel::Lexical;
+    candidate.channel = TemporalCandidateChannelV1::Lexical;
 
     let records = read.records(&snapshot, candidate, &record_request()).await;
 
@@ -3078,10 +3077,10 @@ async fn a_boundary_that_also_matches_directly_is_charged_once() {
     let read = runtime.retrieval_read_for_test().await;
     let snapshot = scoped_snapshot_with_mode(1, None, TemporalModeV1::Forensic);
     let mut group = candidate_for_anchor("derived-span-anchor");
-    group.channel = CandidateChannel::Span;
+    group.channel = TemporalCandidateChannelV1::Span;
     group.retriever_record_id = "span-evidence-id".to_string();
     let mut direct = candidate_for_anchor("member-anchor-0");
-    direct.channel = CandidateChannel::Lexical;
+    direct.channel = TemporalCandidateChannelV1::Lexical;
 
     let records = read
         .records_for_candidates(&snapshot, vec![direct, group], &record_request())
@@ -3157,7 +3156,7 @@ async fn record_query_plan_is_keyset_indexed_without_per_candidate_work() {
             stable_id: format!("exact:{occurrence_id}"),
             anchor_id: RetrievalAnchorId::new(anchor_id).expect("anchor"),
             retriever_record_id: occurrence_id.to_string(),
-            channel: CandidateChannel::ExactMessage,
+            channel: TemporalCandidateChannelV1::ExactMessage,
             raw_score: 1_000,
             knowledge_at_micros: knowledge_at,
             logical_message: Some(message_id.to_string()),

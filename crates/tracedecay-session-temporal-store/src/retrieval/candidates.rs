@@ -1,12 +1,10 @@
 use std::cmp;
 
-use tracedecay_domain::MAX_OBSERVATION_RECORD_BYTES;
+use tracedecay_domain::{MAX_OBSERVATION_RECORD_BYTES, TemporalCandidateChannelV1};
 
 use tracedecay_capture::parse_rfc3339_timestamp;
 use tracedecay_runtime_core::db::engine::Value as SqlValue;
-use tracedecay_temporal_query::candidates::{
-    CandidateChannel, CandidateClause, is_fts_boolean_operator,
-};
+use tracedecay_temporal_query::candidates::{CandidateClause, is_fts_boolean_operator};
 use tracedecay_temporal_query::execution::{ReadBudgetAccounting, TemporalPortError};
 use tracedecay_temporal_query::paging::{CandidateFieldCaps, PageRequest};
 use tracedecay_temporal_query::ranking::RankingCandidate;
@@ -95,18 +93,18 @@ enum RootAuthorityChannel {
 }
 
 impl RootAuthorityChannel {
-    const fn from_candidate(channel: CandidateChannel) -> Self {
+    const fn from_candidate(channel: TemporalCandidateChannelV1) -> Self {
         match channel {
-            CandidateChannel::Summary => Self::Summary,
-            CandidateChannel::Span | CandidateChannel::Burst => Self::Derived,
-            CandidateChannel::Anchor
-            | CandidateChannel::Scope
-            | CandidateChannel::ExactMessage
-            | CandidateChannel::Phrase
-            | CandidateChannel::Entity
-            | CandidateChannel::Time
-            | CandidateChannel::Lexical
-            | CandidateChannel::LexicalRelaxed => Self::Occurrence,
+            TemporalCandidateChannelV1::Summary => Self::Summary,
+            TemporalCandidateChannelV1::Span | TemporalCandidateChannelV1::Burst => Self::Derived,
+            TemporalCandidateChannelV1::Anchor
+            | TemporalCandidateChannelV1::Scope
+            | TemporalCandidateChannelV1::ExactMessage
+            | TemporalCandidateChannelV1::Phrase
+            | TemporalCandidateChannelV1::Entity
+            | TemporalCandidateChannelV1::Time
+            | TemporalCandidateChannelV1::Lexical
+            | TemporalCandidateChannelV1::LexicalRelaxed => Self::Occurrence,
         }
     }
 
@@ -400,18 +398,24 @@ pub(super) async fn query_candidate_clause(
         root_project_key.map(|project_key| SqlValue::Text(project_key.to_string()));
     let temporal_mode = SqlValue::Text(snapshot_request.temporal_mode().as_str().to_string());
     let occurrence_fts_query = match clause.channel {
-        CandidateChannel::Lexical => fts_all_terms(&clause.value),
-        CandidateChannel::LexicalRelaxed => fts_drop_one_terms(&clause.value),
+        TemporalCandidateChannelV1::Lexical => fts_all_terms(&clause.value),
+        TemporalCandidateChannelV1::LexicalRelaxed => fts_drop_one_terms(&clause.value),
         _ => fts_phrase(&clause.value),
     };
     let (sql, params) = match (scope, clause.channel) {
-        (TemporalRetrievalScope::AllSessionsInAuthorizedRoot, CandidateChannel::Scope) => {
+        (
+            TemporalRetrievalScope::AllSessionsInAuthorizedRoot,
+            TemporalCandidateChannelV1::Scope,
+        ) => {
             return Err(read_message(
                 CANDIDATE_OPERATION,
                 "scope scans require an exact session",
             ));
         }
-        (TemporalRetrievalScope::AllSessionsInAuthorizedRoot, CandidateChannel::Anchor) => (
+        (
+            TemporalRetrievalScope::AllSessionsInAuthorizedRoot,
+            TemporalCandidateChannelV1::Anchor,
+        ) => (
             ROOT_ANCHOR_CANDIDATE_QUERY,
             vec![
                 root_project_key.ok_or_else(|| {
@@ -430,7 +434,10 @@ pub(super) async fn query_candidate_clause(
         // `🚨 :: --`) is an empty FTS phrase, which FTS5 resolves to EOF: zero
         // rows through the index and no retained-row text scan. That is a
         // measured empty channel, not a budget refusal.
-        (TemporalRetrievalScope::AllSessionsInAuthorizedRoot, CandidateChannel::ExactMessage) => (
+        (
+            TemporalRetrievalScope::AllSessionsInAuthorizedRoot,
+            TemporalCandidateChannelV1::ExactMessage,
+        ) => (
             ROOT_EXACT_CANDIDATE_QUERY,
             vec![
                 root_project_key.clone().ok_or_else(|| {
@@ -453,10 +460,10 @@ pub(super) async fn query_candidate_clause(
         ),
         (
             TemporalRetrievalScope::AllSessionsInAuthorizedRoot,
-            CandidateChannel::Phrase
-            | CandidateChannel::Entity
-            | CandidateChannel::Lexical
-            | CandidateChannel::LexicalRelaxed,
+            TemporalCandidateChannelV1::Phrase
+            | TemporalCandidateChannelV1::Entity
+            | TemporalCandidateChannelV1::Lexical
+            | TemporalCandidateChannelV1::LexicalRelaxed,
         ) => (
             ROOT_OCCURRENCE_FTS_QUERY,
             vec![
@@ -476,7 +483,7 @@ pub(super) async fn query_candidate_clause(
                 SqlValue::Integer(limit),
             ],
         ),
-        (TemporalRetrievalScope::AllSessionsInAuthorizedRoot, CandidateChannel::Time) => {
+        (TemporalRetrievalScope::AllSessionsInAuthorizedRoot, TemporalCandidateChannelV1::Time) => {
             let (start, end) = iso_day_bounds(&clause.value)?;
             (
                 ROOT_TIME_CANDIDATE_QUERY,
@@ -501,30 +508,32 @@ pub(super) async fn query_candidate_clause(
         }
         // An empty Summary clause is the scope-browse summary LISTING; a
         // non-empty one is the full-text match.
-        (TemporalRetrievalScope::AllSessionsInAuthorizedRoot, CandidateChannel::Summary)
-            if clause.value.trim().is_empty() =>
-        {
-            (
-                ROOT_SUMMARY_BROWSE_CANDIDATE_QUERY,
-                vec![
-                    root_project_key.ok_or_else(|| {
-                        read_message(CANDIDATE_OPERATION, "authorized root is missing")
-                    })?,
-                    provider.clone(),
-                    SqlValue::Integer(cursor.knowledge_at),
-                    SqlValue::Text(cursor.session_id.clone()),
-                    SqlValue::Text(cursor.stable_id.clone()),
-                    SqlValue::Integer(source_stable_cap),
-                    SqlValue::Integer(anchor_cap),
-                    SqlValue::Integer(metadata_cap),
-                    SqlValue::Integer(item_cap),
-                    SqlValue::Integer(stable_cap),
-                    SqlValue::Integer(limit),
-                    temporal_mode.clone(),
-                ],
-            )
-        }
-        (TemporalRetrievalScope::AllSessionsInAuthorizedRoot, CandidateChannel::Summary) => (
+        (
+            TemporalRetrievalScope::AllSessionsInAuthorizedRoot,
+            TemporalCandidateChannelV1::Summary,
+        ) if clause.value.trim().is_empty() => (
+            ROOT_SUMMARY_BROWSE_CANDIDATE_QUERY,
+            vec![
+                root_project_key.ok_or_else(|| {
+                    read_message(CANDIDATE_OPERATION, "authorized root is missing")
+                })?,
+                provider.clone(),
+                SqlValue::Integer(cursor.knowledge_at),
+                SqlValue::Text(cursor.session_id.clone()),
+                SqlValue::Text(cursor.stable_id.clone()),
+                SqlValue::Integer(source_stable_cap),
+                SqlValue::Integer(anchor_cap),
+                SqlValue::Integer(metadata_cap),
+                SqlValue::Integer(item_cap),
+                SqlValue::Integer(stable_cap),
+                SqlValue::Integer(limit),
+                temporal_mode.clone(),
+            ],
+        ),
+        (
+            TemporalRetrievalScope::AllSessionsInAuthorizedRoot,
+            TemporalCandidateChannelV1::Summary,
+        ) => (
             ROOT_SUMMARY_CANDIDATE_QUERY,
             vec![
                 root_project_key.ok_or_else(|| {
@@ -545,7 +554,7 @@ pub(super) async fn query_candidate_clause(
         ),
         (
             TemporalRetrievalScope::AllSessionsInAuthorizedRoot,
-            CandidateChannel::Span | CandidateChannel::Burst,
+            TemporalCandidateChannelV1::Span | TemporalCandidateChannelV1::Burst,
         ) => (
             ROOT_DERIVED_CANDIDATE_QUERY,
             vec![
@@ -553,8 +562,8 @@ pub(super) async fn query_candidate_clause(
                     read_message(CANDIDATE_OPERATION, "authorized root is missing")
                 })?,
                 SqlValue::Text(match clause.channel {
-                    CandidateChannel::Span => "span".to_string(),
-                    CandidateChannel::Burst => "burst".to_string(),
+                    TemporalCandidateChannelV1::Span => "span".to_string(),
+                    TemporalCandidateChannelV1::Burst => "burst".to_string(),
                     _ => unreachable!("derived candidate channel"),
                 }),
                 provider,
@@ -565,24 +574,26 @@ pub(super) async fn query_candidate_clause(
                 SqlValue::Integer(limit),
             ],
         ),
-        (TemporalRetrievalScope::Session(session_id), CandidateChannel::ExactMessage) => (
-            EXACT_CANDIDATE_QUERY,
-            vec![
-                SqlValue::Text(session_id.as_str().to_string()),
-                SqlValue::Integer(generation),
-                provider,
-                SqlValue::Text(clause.value.clone()),
-                SqlValue::Integer(cursor.knowledge_at),
-                SqlValue::Text(cursor.stable_id.clone()),
-                SqlValue::Integer(source_stable_cap),
-                SqlValue::Integer(anchor_cap),
-                SqlValue::Integer(metadata_cap),
-                SqlValue::Integer(item_cap),
-                SqlValue::Integer(exact_source_cap),
-                SqlValue::Integer(limit),
-            ],
-        ),
-        (TemporalRetrievalScope::Session(session_id), CandidateChannel::Anchor) => (
+        (TemporalRetrievalScope::Session(session_id), TemporalCandidateChannelV1::ExactMessage) => {
+            (
+                EXACT_CANDIDATE_QUERY,
+                vec![
+                    SqlValue::Text(session_id.as_str().to_string()),
+                    SqlValue::Integer(generation),
+                    provider,
+                    SqlValue::Text(clause.value.clone()),
+                    SqlValue::Integer(cursor.knowledge_at),
+                    SqlValue::Text(cursor.stable_id.clone()),
+                    SqlValue::Integer(source_stable_cap),
+                    SqlValue::Integer(anchor_cap),
+                    SqlValue::Integer(metadata_cap),
+                    SqlValue::Integer(item_cap),
+                    SqlValue::Integer(exact_source_cap),
+                    SqlValue::Integer(limit),
+                ],
+            )
+        }
+        (TemporalRetrievalScope::Session(session_id), TemporalCandidateChannelV1::Anchor) => (
             ANCHOR_CANDIDATE_QUERY,
             vec![
                 SqlValue::Text(session_id.as_str().to_string()),
@@ -595,7 +606,7 @@ pub(super) async fn query_candidate_clause(
                 temporal_mode.clone(),
             ],
         ),
-        (TemporalRetrievalScope::Session(session_id), CandidateChannel::Scope) => (
+        (TemporalRetrievalScope::Session(session_id), TemporalCandidateChannelV1::Scope) => (
             SCOPE_CANDIDATE_QUERY,
             vec![
                 SqlValue::Text(session_id.as_str().to_string()),
@@ -612,10 +623,10 @@ pub(super) async fn query_candidate_clause(
         ),
         (
             TemporalRetrievalScope::Session(session_id),
-            CandidateChannel::Phrase
-            | CandidateChannel::Entity
-            | CandidateChannel::Lexical
-            | CandidateChannel::LexicalRelaxed,
+            TemporalCandidateChannelV1::Phrase
+            | TemporalCandidateChannelV1::Entity
+            | TemporalCandidateChannelV1::Lexical
+            | TemporalCandidateChannelV1::LexicalRelaxed,
         ) => (
             OCCURRENCE_FTS_QUERY,
             vec![
@@ -632,7 +643,7 @@ pub(super) async fn query_candidate_clause(
                 SqlValue::Integer(limit),
             ],
         ),
-        (TemporalRetrievalScope::Session(session_id), CandidateChannel::Time) => {
+        (TemporalRetrievalScope::Session(session_id), TemporalCandidateChannelV1::Time) => {
             let (start, end) = iso_day_bounds(&clause.value)?;
             (
                 TIME_CANDIDATE_QUERY,
@@ -654,7 +665,7 @@ pub(super) async fn query_candidate_clause(
         }
         // An empty Summary clause is the scope-browse summary LISTING; a
         // non-empty one is the full-text match.
-        (TemporalRetrievalScope::Session(session_id), CandidateChannel::Summary)
+        (TemporalRetrievalScope::Session(session_id), TemporalCandidateChannelV1::Summary)
             if clause.value.trim().is_empty() =>
         {
             (
@@ -674,7 +685,7 @@ pub(super) async fn query_candidate_clause(
                 ],
             )
         }
-        (TemporalRetrievalScope::Session(session_id), CandidateChannel::Summary) => (
+        (TemporalRetrievalScope::Session(session_id), TemporalCandidateChannelV1::Summary) => (
             SUMMARY_CANDIDATE_QUERY,
             vec![
                 SqlValue::Text(session_id.as_str().to_string()),
@@ -692,15 +703,15 @@ pub(super) async fn query_candidate_clause(
         ),
         (
             TemporalRetrievalScope::Session(session_id),
-            CandidateChannel::Span | CandidateChannel::Burst,
+            TemporalCandidateChannelV1::Span | TemporalCandidateChannelV1::Burst,
         ) => (
             DERIVED_CANDIDATE_QUERY,
             vec![
                 SqlValue::Text(session_id.as_str().to_string()),
                 SqlValue::Integer(generation),
                 SqlValue::Text(match clause.channel {
-                    CandidateChannel::Span => "span".to_string(),
-                    CandidateChannel::Burst => "burst".to_string(),
+                    TemporalCandidateChannelV1::Span => "span".to_string(),
+                    TemporalCandidateChannelV1::Burst => "burst".to_string(),
                     _ => unreachable!("derived candidate channel"),
                 }),
                 provider,
@@ -718,7 +729,7 @@ pub(super) async fn query_candidate_clause(
 
 pub(super) fn candidate_from_row(
     row: &TemporalSqlRow,
-    channel: CandidateChannel,
+    channel: TemporalCandidateChannelV1,
     scope: &TemporalRetrievalScope,
     session_generation: u64,
 ) -> Result<RankingCandidate, TemporalPortError> {
@@ -734,7 +745,7 @@ pub(super) fn candidate_from_row(
     let source_partition: String = row
         .get(7)
         .map_err(|error| read_error(CANDIDATE_OPERATION, error))?;
-    let exact_ranges = if channel == CandidateChannel::ExactMessage {
+    let exact_ranges = if channel == TemporalCandidateChannelV1::ExactMessage {
         let snippet: String = row
             .get(8)
             .map_err(|error| read_error(CANDIDATE_OPERATION, error))?;
@@ -755,7 +766,7 @@ pub(super) fn candidate_from_row(
     let participant_generation = match scope {
         TemporalRetrievalScope::Session(_) => session_generation,
         TemporalRetrievalScope::AllSessionsInAuthorizedRoot => row
-            .get(if channel == CandidateChannel::ExactMessage {
+            .get(if channel == TemporalCandidateChannelV1::ExactMessage {
                 10
             } else {
                 8
@@ -787,21 +798,21 @@ pub(super) fn candidate_from_row(
     })
 }
 
-pub(super) const fn candidate_score(channel: CandidateChannel) -> i64 {
+pub(super) const fn candidate_score(channel: TemporalCandidateChannelV1) -> i64 {
     match channel {
-        CandidateChannel::Scope => 100,
-        CandidateChannel::Anchor => 1_100,
-        CandidateChannel::ExactMessage => 1_000,
-        CandidateChannel::Phrase => 800,
-        CandidateChannel::Span => 780,
-        CandidateChannel::Burst => 760,
-        CandidateChannel::Entity => 700,
-        CandidateChannel::Time => 600,
-        CandidateChannel::Summary => 500,
-        CandidateChannel::Lexical => 400,
+        TemporalCandidateChannelV1::Scope => 100,
+        TemporalCandidateChannelV1::Anchor => 1_100,
+        TemporalCandidateChannelV1::ExactMessage => 1_000,
+        TemporalCandidateChannelV1::Phrase => 800,
+        TemporalCandidateChannelV1::Span => 780,
+        TemporalCandidateChannelV1::Burst => 760,
+        TemporalCandidateChannelV1::Entity => 700,
+        TemporalCandidateChannelV1::Time => 600,
+        TemporalCandidateChannelV1::Summary => 500,
+        TemporalCandidateChannelV1::Lexical => 400,
         // Below every strict channel: a relaxed hit answered a query no strict
         // tier could, and never outranks one that did.
-        CandidateChannel::LexicalRelaxed => 380,
+        TemporalCandidateChannelV1::LexicalRelaxed => 380,
     }
 }
 

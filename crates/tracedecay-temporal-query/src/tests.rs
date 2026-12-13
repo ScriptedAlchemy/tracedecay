@@ -14,7 +14,7 @@ use tracedecay_domain::{
     TemporalCandidateChannelV1, TemporalModeV1, TemporalValidityV1, UtcMicros, VectorWatermark,
 };
 
-use super::candidates::{CandidateChannel, CandidatePlan};
+use super::candidates::CandidatePlan;
 use super::context::{ContextBudget, TokenPolicy, VersionedTokenEstimator};
 use super::cursor::{CursorError, verify_cursor};
 use super::execution::{BindingDigest, ExecutionLimits};
@@ -247,7 +247,7 @@ fn candidate(stable_id: &str, anchor_id: &str, raw_score: i64) -> RankingCandida
         stable_id: stable_id.to_string(),
         anchor_id: anchor(anchor_id),
         retriever_record_id: stable_id.to_string(),
-        channel: CandidateChannel::Phrase,
+        channel: TemporalCandidateChannelV1::Phrase,
         raw_score,
         knowledge_at_micros: raw_score,
         logical_message: Some(format!("logical-{anchor_id}")),
@@ -490,7 +490,7 @@ fn candidate_export_projects_lossless_temporal_evidence_without_hydration() {
     block_on(async {
         let phrase = candidate("a", "a", 20);
         let mut lexical = phrase.clone();
-        lexical.channel = CandidateChannel::Lexical;
+        lexical.channel = TemporalCandidateChannelV1::Lexical;
         let port = FakeReadPort::new(
             vec![phrase, lexical, candidate("b", "b", 10)],
             vec![
@@ -1263,7 +1263,7 @@ fn derived_group_candidate_never_ranks_as_a_standalone_row() {
     block_on(async {
         let derived_anchor = anchor("derived-span");
         let mut derived = candidate("derived-span", "derived-span", 20);
-        derived.channel = CandidateChannel::Span;
+        derived.channel = TemporalCandidateChannelV1::Span;
         derived.retriever_record_id = "span-evidence-id".to_string();
         let mut member = occurrence('a', "source-occurrence", 20);
         member.evidence = member
@@ -1313,7 +1313,7 @@ fn derived_group_candidate_never_ranks_as_a_standalone_row() {
 fn a_group_member_that_matched_on_its_own_is_covered_once() {
     block_on(async {
         let mut group = candidate("derived-span", "derived-span", 20);
-        group.channel = CandidateChannel::Span;
+        group.channel = TemporalCandidateChannelV1::Span;
         group.retriever_record_id = "span-evidence-id".to_string();
         let direct = candidate("source-occurrence", "source-occurrence", 30);
         let mut member = occurrence('a', "source-occurrence", 20);
@@ -1880,11 +1880,14 @@ fn every_context_byte_budget_omits_records_instead_of_refusing_the_page() {
 fn empty_and_goal_queries_plan_a_scope_sweep_while_text_queries_do_not() {
     for query in ["", " \t\n"] {
         let plan = super::plan_temporal_candidates(query, None, false);
-        assert!(plan.contains(CandidateChannel::Scope, ""), "{query:?}");
+        assert!(
+            plan.contains(TemporalCandidateChannelV1::Scope, ""),
+            "{query:?}"
+        );
     }
     assert!(
         super::plan_temporal_candidates("cargo test", None, true)
-            .contains(CandidateChannel::Scope, "")
+            .contains(TemporalCandidateChannelV1::Scope, "")
     );
 
     let text = super::plan_temporal_candidates("cargo test 2026-07-18", None, false);
@@ -1893,6 +1896,6 @@ fn empty_and_goal_queries_plan_a_scope_sweep_while_text_queries_do_not() {
         !text
             .clauses()
             .iter()
-            .any(|clause| clause.channel == CandidateChannel::Scope)
+            .any(|clause| clause.channel == TemporalCandidateChannelV1::Scope)
     );
 }

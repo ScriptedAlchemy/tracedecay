@@ -19,7 +19,7 @@ use tracedecay_domain::{
     CompactContextConflictV1, CompactContextLineageEdgeV1, CompactContextOmissionV1,
     ContextOmissionReasonV1, CursorBindingV1, HydrationStateV1, RetrievalAnchorId,
     RetrieverCoverage, SessionAuthorityClassV1, SessionSummaryRecordV1, TemporalAssertionKindV1,
-    TemporalCoverageCountsV1,
+    TemporalCandidateChannelV1, TemporalCoverageCountsV1,
 };
 use zeroize::Zeroizing;
 
@@ -529,7 +529,7 @@ pub async fn execute_temporal_candidate_export(
         .filter(|candidate| {
             matches!(
                 candidate.channel,
-                candidates::CandidateChannel::Span | candidates::CandidateChannel::Burst
+                TemporalCandidateChannelV1::Span | TemporalCandidateChannelV1::Burst
             )
         })
         .map(|candidate| candidate.anchor_id.clone())
@@ -544,7 +544,7 @@ pub async fn execute_temporal_candidate_export(
         .filter(|candidate| {
             !matches!(
                 candidate.channel,
-                candidates::CandidateChannel::Span | candidates::CandidateChannel::Burst
+                TemporalCandidateChannelV1::Span | TemporalCandidateChannelV1::Burst
             )
         })
         .map(|candidate| candidate.anchor_id.clone())

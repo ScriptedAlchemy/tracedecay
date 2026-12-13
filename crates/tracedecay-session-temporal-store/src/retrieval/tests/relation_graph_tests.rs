@@ -92,7 +92,7 @@ async fn summary_search_ids(
     provider: &str,
     generation: u64,
     mode: TemporalModeV1,
-    channel: CandidateChannel,
+    channel: TemporalCandidateChannelV1,
     value: &str,
 ) -> Vec<String> {
     let snapshot = scoped_snapshot_for_session(session_id, generation, Some(provider), mode);
@@ -105,7 +105,7 @@ async fn summary_search_ids(
         &CandidateClause {
             channel,
             value: value.to_string(),
-            exact: channel == CandidateChannel::Anchor,
+            exact: channel == TemporalCandidateChannelV1::Anchor,
         },
         &CandidateCursor {
             clause: 0,
@@ -177,7 +177,7 @@ async fn current_summary_records(
     projection: SessionRelationProjection,
 ) -> Vec<TemporalRecord> {
     let mut candidate = candidate_for_anchor(anchor_id);
-    candidate.channel = CandidateChannel::Summary;
+    candidate.channel = TemporalCandidateChannelV1::Summary;
     candidate.retriever_record_id = summary_id.to_string();
     candidate.session = Some(session_id.to_string());
     candidate.source = None;
@@ -389,7 +389,7 @@ async fn summary_sources_and_predecessor_come_from_grafeo() {
         .await;
     let read = runtime.retrieval_read_for_test().await;
     let mut candidate = candidate_for_anchor("historical-summary-anchor");
-    candidate.channel = CandidateChannel::Summary;
+    candidate.channel = TemporalCandidateChannelV1::Summary;
     candidate.retriever_record_id = "historical-summary".to_string();
     let records = records_from_projection(
         &read,
@@ -479,7 +479,7 @@ async fn provider_filter_uses_grafeo_retained_summary_anchors() {
     };
     let candidate = || {
         let mut candidate = candidate_for_anchor("anchor-summary-provider");
-        candidate.channel = CandidateChannel::Summary;
+        candidate.channel = TemporalCandidateChannelV1::Summary;
         candidate.retriever_record_id = "summary-provider".to_string();
         candidate
     };
@@ -645,7 +645,7 @@ async fn current_temporal_reads_serve_summaries_while_raw_revision_work_is_only_
             PROVIDER,
             generation,
             TemporalModeV1::Current,
-            CandidateChannel::Summary,
+            TemporalCandidateChannelV1::Summary,
             SUMMARY_TEXT,
         )
         .await,
@@ -659,7 +659,7 @@ async fn current_temporal_reads_serve_summaries_while_raw_revision_work_is_only_
             PROVIDER,
             generation,
             TemporalModeV1::Current,
-            CandidateChannel::Anchor,
+            TemporalCandidateChannelV1::Anchor,
             &anchor_id,
         )
         .await,
@@ -739,7 +739,7 @@ async fn current_temporal_reads_hide_a_partially_invalidated_summary_across_rest
             TemporalModeV1::AsOf {
                 cutoff: UtcMicros(i64::MAX),
             },
-            CandidateChannel::Summary,
+            TemporalCandidateChannelV1::Summary,
             SUMMARY_TEXT,
         )
         .await,
@@ -753,7 +753,7 @@ async fn current_temporal_reads_hide_a_partially_invalidated_summary_across_rest
             PROVIDER,
             generation,
             TemporalModeV1::Current,
-            CandidateChannel::Summary,
+            TemporalCandidateChannelV1::Summary,
             SUMMARY_TEXT,
         )
         .await
@@ -767,7 +767,7 @@ async fn current_temporal_reads_hide_a_partially_invalidated_summary_across_rest
             PROVIDER,
             generation,
             TemporalModeV1::Current,
-            CandidateChannel::Anchor,
+            TemporalCandidateChannelV1::Anchor,
             &anchor_id,
         )
         .await
@@ -820,7 +820,7 @@ async fn current_temporal_reads_hide_a_partially_invalidated_summary_across_rest
             PROVIDER,
             generation,
             TemporalModeV1::Current,
-            CandidateChannel::Summary,
+            TemporalCandidateChannelV1::Summary,
             SUMMARY_TEXT,
         )
         .await
@@ -876,7 +876,7 @@ async fn anchor_lookups_that_resolve_a_summary_read_its_summary_relations() {
     // candidate arrives on the anchor channel carrying the summary's evidence
     // role and summary identity, never an occurrence identity.
     let mut candidate = candidate_for_anchor("anchor-summary-provider");
-    candidate.channel = CandidateChannel::Anchor;
+    candidate.channel = TemporalCandidateChannelV1::Anchor;
     candidate.evidence_role = Some("summary".to_string());
     candidate.retriever_record_id = "summary-provider".to_string();
     let records = records_from_projection(
@@ -947,7 +947,7 @@ fn current_relation_reads_reject_a_stale_graph_generation() {
         )
         .expect("root snapshot");
     let mut candidate = candidate_for_anchor("anchor-summary-current");
-    candidate.channel = CandidateChannel::Summary;
+    candidate.channel = TemporalCandidateChannelV1::Summary;
     candidate.retriever_record_id = "summary-current".to_string();
     candidate.source = Some("claude".to_string());
 

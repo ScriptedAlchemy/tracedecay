@@ -20,7 +20,8 @@ use tracedecay_domain::{
     ObservationSourceIdentityV1, ObservationSourceRangeV1, PayloadReferenceV1,
     ProjectionGenerationId, ProviderId, RetentionClass, RetrievalAnchorId, SanitizationReceiptId,
     SanitizationReceiptRefV1, SanitizationReceiptV1, SanitizerDispositionV1, SensitivityV1,
-    SessionId, TemporalModeV1, UtcMicros, derive_exact_observation_anchor_id,
+    SessionId, TemporalCandidateChannelV1, TemporalModeV1, UtcMicros,
+    derive_exact_observation_anchor_id,
 };
 use tracedecay_lcm::contracts::{LcmDataFreshness, LcmRetrievalOutcome};
 use tracedecay_session_temporal_store::SessionTemporalAccess;
@@ -438,7 +439,7 @@ async fn fifty_real_page_results_use_one_registered_frozen_snapshot() {
     summary.stable_id = "summary.page.25".to_owned();
     summary.evidence_role = Some("summary".to_owned());
     summary.contributions = vec![RetrieverContribution {
-        channel: tracedecay_temporal_query::candidates::CandidateChannel::Summary,
+        channel: TemporalCandidateChannelV1::Summary,
         source: Some(summary_fixture.provider.clone()),
         retriever_record_id: "summary.page.25".to_owned(),
         retriever_ordinal: 0,
