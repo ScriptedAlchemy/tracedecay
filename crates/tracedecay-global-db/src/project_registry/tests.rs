@@ -21,6 +21,79 @@ use crate::tests::harness::RegisteredGlobalDbTestRuntime;
 
 #[cfg(unix)]
 #[test]
+fn native_project_path_alias_round_trips_non_unicode_bytes() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt as _;
+
+    let path = PathBuf::from(OsString::from_vec(b"/tmp/native-\xff".to_vec()));
+    let expected = super::canonical_project_path(&path);
+    let alias = super::project_path_alias_key(&path);
+    let decoded = super::decode_native_project_path_alias(&alias)
+        .expect("decode native alias")
+        .expect("native alias is path-shaped");
+    assert_eq!(decoded, expected);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn lossless_project_path_list_preserves_non_unicode_ledger_bytes() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt as _;
+
+    let harness = RegisteredGlobalDbHarness::open("lossless-native-project-list").await;
+    let path = harness
+        .registered
+        .db_path()
+        .parent()
+        .expect("database parent")
+        .join(OsString::from_vec(b"native-ledger-\xff".to_vec()));
+    harness
+        .registered
+        .try_upsert_project_tokens(&path, 7)
+        .await
+        .expect("write native ledger path");
+
+    assert_eq!(
+        harness
+            .registered
+            .try_list_project_paths()
+            .await
+            .expect("list native ledger paths"),
+        vec![super::canonical_project_path(&path)]
+    );
+}
+
+#[test]
+fn native_project_path_alias_refuses_other_platform_and_malformed_hex() {
+    let foreign = format!(
+        "{}-other-platform-{}",
+        super::NATIVE_PROJECT_PATH_ALIAS_PREFIX,
+        hex::encode([b'/', b't', b'm', b'p'])
+    );
+    assert!(super::decode_native_project_path_alias(&foreign).is_err());
+
+    let malformed = format!(
+        "{}-{}-zz",
+        super::NATIVE_PROJECT_PATH_ALIAS_PREFIX,
+        tracedecay_runtime_core::os_str_bytes::native_os_str_platform()
+    );
+    assert!(super::decode_native_project_path_alias(&malformed).is_err());
+}
+
+#[cfg(windows)]
+#[test]
+fn native_project_path_alias_refuses_odd_windows_bytes() {
+    let malformed = format!(
+        "{}-{}-00",
+        super::NATIVE_PROJECT_PATH_ALIAS_PREFIX,
+        tracedecay_runtime_core::os_str_bytes::native_os_str_platform()
+    );
+    let error = super::decode_native_project_path_alias(&malformed).unwrap_err();
+    assert!(error.contains("odd byte length"), "{error}");
+}
+
+#[cfg(unix)]
+#[test]
 fn ephemeral_admission_resolves_missing_profiles_through_symlinked_parents() {
     let temporary = tempfile::tempdir().unwrap();
     let alias = temporary.path().join("alias");
@@ -87,7 +160,9 @@ async fn large_registry_fixture() -> (tempfile::TempDir, TestConnection) {
         large_registry_root().display(),
         std::path::MAIN_SEPARATOR
     );
-    let native_prefix = super::encode_native_project_path(Path::new(&root_prefix));
+    let native_prefix = tracedecay_runtime_core::os_str_bytes::native_os_str_bytes(
+        Path::new(&root_prefix).as_os_str(),
+    );
     let native_pad: &[u8] = if cfg!(windows) { &[0] } else { &[] };
     connection
         .execute_batch(
@@ -154,7 +229,7 @@ async fn large_registry_fixture() -> (tempfile::TempDir, TestConnection) {
                     10001 - value
              FROM sequence",
             params![
-                super::native_project_path_platform(),
+                tracedecay_runtime_core::os_str_bytes::native_os_str_platform(),
                 root_prefix,
                 native_prefix,
                 native_pad

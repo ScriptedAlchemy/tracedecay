@@ -446,81 +446,36 @@ pub(super) fn project_path_alias_key(project_path: &Path) -> String {
 
 fn native_project_path_alias_key(path: &Path) -> String {
     encode_native_project_path_alias(
-        native_project_path_platform(),
-        &encode_native_project_path(path),
+        tracedecay_runtime_core::os_str_bytes::native_os_str_platform(),
+        &tracedecay_runtime_core::os_str_bytes::native_os_str_bytes(path.as_os_str()),
     )
 }
 
-#[cfg(unix)]
-pub(super) fn native_project_path_platform() -> &'static str {
-    "unix-bytes"
-}
-
-#[cfg(windows)]
-pub(super) fn native_project_path_platform() -> &'static str {
-    "windows-utf16le"
-}
-
-#[cfg(not(any(unix, windows)))]
-pub(super) fn native_project_path_platform() -> &'static str {
-    "rust-os-str"
-}
-
-pub(super) fn encode_native_project_path(path: &Path) -> Vec<u8> {
-    tracedecay_runtime_core::os_str_bytes::native_os_str_bytes(path.as_os_str())
-}
-
-#[cfg(unix)]
-pub(super) fn decode_native_project_path(
-    platform: &str,
-    bytes: Vec<u8>,
-) -> Result<PathBuf, String> {
-    use std::ffi::OsString;
-    use std::os::unix::ffi::OsStringExt as _;
-
-    if platform != native_project_path_platform() {
-        return Err(format!(
-            "native project path belongs to platform '{platform}'"
-        ));
+fn decode_native_project_path(platform: &str, bytes: Vec<u8>) -> Result<PathBuf, String> {
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (platform, bytes);
+        return Err("native project paths are unsupported on this platform".to_owned());
     }
-    Ok(PathBuf::from(OsString::from_vec(bytes)))
-}
 
-#[cfg(windows)]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "all platform implementations share the owned database-value contract"
-)]
-pub(super) fn decode_native_project_path(
-    platform: &str,
-    bytes: Vec<u8>,
-) -> Result<PathBuf, String> {
-    use std::ffi::OsString;
-    use std::os::windows::ffi::OsStringExt as _;
+    #[cfg(any(unix, windows))]
+    {
+        use tracedecay_runtime_core::os_str_bytes::NativeOsStrDecodeError;
 
-    if platform != native_project_path_platform() {
-        return Err(format!(
-            "native project path belongs to platform '{platform}'"
-        ));
+        tracedecay_runtime_core::os_str_bytes::native_os_str_from_bytes(platform, bytes)
+            .map(PathBuf::from)
+            .map_err(|error| match error {
+                NativeOsStrDecodeError::UnsupportedPlatform { platform } => {
+                    format!("native project path belongs to platform '{platform}'")
+                }
+                NativeOsStrDecodeError::OddByteLength => {
+                    "native Windows project path has odd byte length".to_owned()
+                }
+                NativeOsStrDecodeError::UnsupportedPlatformRuntime => {
+                    "native project paths are unsupported on this platform".to_owned()
+                }
+            })
     }
-    if !bytes.len().is_multiple_of(2) {
-        return Err("native Windows project path has odd byte length".to_string());
-    }
-    let wide = bytes
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
-        .collect::<Vec<_>>();
-    Ok(PathBuf::from(OsString::from_wide(&wide)))
-}
-
-#[cfg(not(any(unix, windows)))]
-pub(super) fn decode_native_project_path(
-    _platform: &str,
-    _bytes: Vec<u8>,
-) -> Result<PathBuf, String> {
-    Err("native project paths are unsupported on this platform".to_string())
 }
 
 pub(super) fn encode_native_project_path_alias(platform: &str, native_path: &[u8]) -> String {
@@ -544,13 +499,16 @@ pub(super) fn decode_native_project_path_alias(alias: &str) -> Result<Option<Pat
     {
         let prefix = format!(
             "{NATIVE_PROJECT_PATH_ALIAS_PREFIX}-{}-",
-            native_project_path_platform()
+            tracedecay_runtime_core::os_str_bytes::native_os_str_platform()
         );
         let Some(encoded) = alias.strip_prefix(&prefix) else {
             return Err("native project path alias belongs to another platform".to_string());
         };
         let bytes = hex::decode(encoded).map_err(|error| error.to_string())?;
-        let path = decode_native_project_path(native_project_path_platform(), bytes);
+        let path = decode_native_project_path(
+            tracedecay_runtime_core::os_str_bytes::native_os_str_platform(),
+            bytes,
+        );
         #[cfg(windows)]
         let path = path.map_err(native_project_path_alias_decode_error);
         path.map(Some)
@@ -1122,8 +1080,10 @@ impl RegisteredGlobalDb {
                             params![
                                 authority_project_id.as_str(),
                                 canonical_root,
-                                native_project_path_platform(),
-                                encode_native_project_path(&canonical_project_root),
+                                tracedecay_runtime_core::os_str_bytes::native_os_str_platform(),
+                                tracedecay_runtime_core::os_str_bytes::native_os_str_bytes(
+                                    canonical_project_root.as_os_str()
+                                ),
                                 now,
                                 git_common_dir_text,
                                 git_remote_url,
