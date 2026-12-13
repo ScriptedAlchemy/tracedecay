@@ -83,6 +83,10 @@ interface TraceNeighborhood {
   readonly expanded: ReadonlyMap<string, GraphNeighborsPayloadV1>;
   /** At least one expansion is still in flight. */
   readonly expanding: boolean;
+  /** Re-read the root and every expansion currently selected from its result. */
+  readonly refetch: () => Promise<unknown>;
+  /** A manual or background read is currently running. */
+  readonly refetching: boolean;
 }
 
 /**
@@ -121,28 +125,32 @@ export function useTraceNeighborhood(focusId: string): TraceNeighborhood {
         fetchEnvelope(scopedUrl(scope, neighborsUrl(id)), GraphNeighborsPayloadV1Schema, { signal }),
       staleTime: 60_000,
     })),
+    // TanStack structurally shares the data array across unrelated renders.
+    // A changed payload or a refusal must rebuild the model even if the
+    // query status stays the same.
+    combine: (queries) => ({
+      data: queries.map((query) => query.data),
+      fetching: queries.some((query) => query.isFetching),
+      refetch: queries.map((query) => query.refetch),
+    }),
   });
 
-  // `useQueries` returns a fresh array every render, so memoising on it would
-  // rebuild the model, and therefore tear down and re-seed the simulation,
-  // sixty times a second. The identity that matters is which ids have
-  // settled, which is exactly what this signature carries.
-  const signature = hop1.map((id, i) => `${id}:${expansions[i]?.status ?? 'idle'}`).join('|');
   const expanded = useMemo(() => {
-    const out = new Map<string, GraphNeighborsPayloadV1>();
-    hop1.forEach((id, i) => {
-      const payload = envelopePayload(
-        expansions[i]?.data as EnvelopeResult<GraphNeighborsPayloadV1> | undefined,
-      );
-      if (payload) out.set(id, payload);
+    const next = new Map<string, GraphNeighborsPayloadV1>();
+    hop1.forEach((id, index) => {
+      const payload = envelopePayload(expansions.data[index]);
+      if (payload) next.set(id, payload);
     });
-    return out;
-  }, [signature]);
+    return next;
+  }, [hop1, expansions.data]);
 
   return {
     pending: root.isPending,
     result: root.data,
     expanded,
-    expanding: expansions.some((q) => q.isPending),
+    expanding: expansions.fetching,
+    refetch: () =>
+      Promise.allSettled([root.refetch(), ...expansions.refetch.map((refetch) => refetch())]),
+    refetching: root.isFetching || expansions.fetching,
   };
 }
