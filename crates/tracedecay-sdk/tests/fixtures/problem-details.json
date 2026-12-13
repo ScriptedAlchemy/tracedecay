@@ -18,6 +18,23 @@
     },
     {
       "detail": {
+        "kind": "daemon_unreachable",
+        "socket": "/tmp/tracedecay-daemon.sock",
+        "named_by": null,
+        "service_unit": {
+          "state": "not_installed"
+        }
+      },
+      "kind": "unavailable",
+      "code": "daemon.unreachable",
+      "message": "TraceDecay daemon socket '/tmp/tracedecay-daemon.sock' is not available. No managed TraceDecay daemon service is installed. Run `tracedecay daemon install-service` only if you want a managed daemon.",
+      "retry": "after_delay",
+      "legal_actions": [
+        "retry"
+      ]
+    },
+    {
+      "detail": {
         "kind": "code_graph_rewarming",
         "retry_after_millis": 7940
       },

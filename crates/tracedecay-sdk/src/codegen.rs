@@ -90,11 +90,15 @@ pub fn write_sdk_sources(root: &Path) -> Result<(), Box<dyn Error>> {
     // Render every artifact before changing the checkout, so a rendering
     // failure cannot leave a half-written package behind.
     let rust_operations = render_rust_operations(&operations, &unavailable)?;
-    let types = render_types();
+    let problem_detail = canonical_problem_detail_contract(&operations)?;
+    let types = render_types(&problem_detail);
     let typescript_operations = render_operations(&operations, &unavailable)?;
     let index = render_index();
-    let dashboard_application =
-        render_dashboard_application(&operations, &canonical_dashboard_bindings()?)?;
+    let dashboard_application = render_dashboard_application(
+        &operations,
+        &canonical_dashboard_bindings()?,
+        &problem_detail,
+    )?;
 
     write(&root.join(RUST_OPERATIONS_PATH), &rust_operations)?;
     write(
@@ -1037,8 +1041,95 @@ fn render_rust_operations(
     Ok(out)
 }
 
-fn render_types() -> String {
-    format!("{HEADER}{TYPES_SOURCE}{}", operation_terminations_source())
+struct ProblemDetailContract {
+    type_declarations: String,
+    detail_type: String,
+    schema: String,
+}
+
+fn canonical_problem_detail_contract(
+    operations: &[Operation],
+) -> Result<ProblemDetailContract, Box<dyn Error>> {
+    let definitions = operations
+        .iter()
+        .find_map(|operation| operation.result_schema.body.get("$defs")?.as_object())
+        .ok_or("canonical application problem detail definitions are absent")?;
+    let definition = definitions
+        .get("ApplicationProblemDetailV1")
+        .ok_or("canonical application problem detail definition is absent")?;
+
+    let mut reachable = BTreeSet::new();
+    let mut pending = vec!["ApplicationProblemDetailV1".to_owned()];
+    while let Some(name) = pending.pop() {
+        if !reachable.insert(name.clone()) {
+            continue;
+        }
+        let body = definitions
+            .get(&name)
+            .ok_or_else(|| format!("unresolved canonical problem detail definition: {name}"))?;
+        let mut references = Vec::new();
+        collect_references(body, &mut references)?;
+        pending.extend(references);
+    }
+
+    let names = reachable
+        .iter()
+        .map(|name| (name.clone(), name.clone()))
+        .collect::<BTreeMap<_, _>>();
+    let mut type_declarations = String::new();
+    for name in &reachable {
+        if name == "ApplicationProblemDetailV1" {
+            continue;
+        }
+        let body = definitions
+            .get(name)
+            .ok_or_else(|| format!("unresolved canonical problem detail definition: {name}"))?;
+        let rendered = render_schema_type_at(body, &names)?;
+        emit!(type_declarations, "type {name} = {rendered};");
+    }
+    let detail_type = render_schema_type_at(definition, &names)?;
+    let mut closure = serde_json::Map::new();
+    for name in &reachable {
+        closure.insert(
+            name.clone(),
+            definitions
+                .get(name)
+                .ok_or_else(|| format!("unresolved canonical problem detail definition: {name}"))?
+                .clone(),
+        );
+    }
+    let mut schema = definition.clone();
+    schema["$defs"] = Value::Object(closure);
+    Ok(ProblemDetailContract {
+        type_declarations,
+        detail_type,
+        schema: serde_json::to_string(&schema)?,
+    })
+}
+
+fn render_types(problem_detail: &ProblemDetailContract) -> String {
+    let validator = format!(
+        "const APPLICATION_PROBLEM_DETAIL_SCHEMA: CanonicalJsonSchema = {};\n\
+         function isProblemDetail(value: unknown): boolean {{\n\
+         \x20 try {{\n\
+         \x20\x20 decodeCanonicalSchema(value, APPLICATION_PROBLEM_DETAIL_SCHEMA);\n\
+         \x20\x20 return true;\n\
+         \x20 }} catch {{\n\
+         \x20\x20 return false;\n\
+         \x20 }}\n\
+         }}",
+        problem_detail.schema
+    );
+    let source = TYPES_SOURCE
+        .replace(
+            "export type ApplicationProblemDetailV1 = __CANONICAL_PROBLEM_DETAIL_TYPE__;",
+            &format!(
+                "{}\nexport type ApplicationProblemDetailV1 = {};",
+                problem_detail.type_declarations, problem_detail.detail_type
+            ),
+        )
+        .replace("__CANONICAL_PROBLEM_DETAIL_VALIDATOR__", &validator);
+    format!("{HEADER}{source}{}", operation_terminations_source())
 }
 
 /// The runtime list of terminal event names, derived from the catalog enum so
@@ -1055,8 +1146,9 @@ fn operation_terminations_source() -> String {
 fn render_dashboard_application(
     operations: &[Operation],
     dashboard_bindings: &BTreeMap<String, Vec<String>>,
+    problem_detail: &ProblemDetailContract,
 ) -> Result<String, Box<dyn Error>> {
-    let mut out = render_types();
+    let mut out = render_types(problem_detail);
     out.push_str(
         "\nexport interface ApplicationHttpBinding { readonly bindingIds: readonly [string, ...string[]]; readonly resultSchema: { readonly schemaId: string; readonly revision: number }; readonly terminalStates: readonly string[]; readonly cancellation: CanonicalCancellation; readonly receipt: \"operation\" | \"durable_effect\"; readonly reconciliation: \"not_required\" | \"required\" }\n\
          export const APPLICATION_HTTP_BINDINGS = {\n",
@@ -1135,7 +1227,7 @@ export type CanonicalJsonSchema = Readonly<Record<string, unknown>>;
 export type CanonicalCancellation = Readonly<Record<string, unknown>>;
 export interface ContractRef { schema_id: string; schema_revision: number; [key: string]: unknown }
 export interface SafeDiagnostic { code: string; message: string; [key: string]: unknown }
-export type ApplicationProblemDetailV1 = { kind: "parked"; cause: string; remedy: string; retries_on_wake: boolean; [key: string]: unknown } | { kind: "stale_refresh_frontier"; requested: number; committed: number; active: number; [key: string]: unknown } | { kind: "stale_precondition"; field: string; requested: number; current: number; [key: string]: unknown } | { kind: "lock_deadline"; resource: string; deadline_ms: number; [key: string]: unknown } | { kind: "diagnostics_unsupported"; file: string | null; searched: { path: string; present: boolean; [key: string]: unknown }[]; [key: string]: unknown } | { kind: "reset_required"; authority: string; found_version: number | null; required_version: number | null; reason: string; remedy: string; [key: string]: unknown } | { kind: "diagnostics_pending"; producer: string; generation: string | null; [key: string]: unknown } | { kind: "code_graph_rewarming"; retry_after_millis: number; [key: string]: unknown } | { kind: "project_open_backoff"; retry_after_millis: number; cause: string; [key: string]: unknown };
+export type ApplicationProblemDetailV1 = __CANONICAL_PROBLEM_DETAIL_TYPE__;
 export interface OperationReceipt { started_at: number; ended_at: number; effective_deadline: unknown; cancellation: unknown | null; budget: { units_consumed: number; bytes_consumed: number; elapsed_micros: number; [key: string]: unknown }; termination: OperationTermination; [key: string]: unknown }
 export interface EffectReceipt { operation: string; request_id: string; actor: string; scope: Record<string, unknown>; effect_class: string; idempotency_key: string; input_digest: string; expected_state: string; policy_digest: string; configuration_digest: string; catalog_digest: string; privacy_digest: string; outcome: EffectTermination; committed_state: string | null; external_proof: string | null; [key: string]: unknown }
 export type PageCursor = { kind: "opaque"; cursor: string; [key: string]: unknown }; export interface PageState { sort_contract_id: string; sort_revision: number; total: number | null; returned: number; cursor: PageCursor | null; expires_at: number | null; [key: string]: unknown }
@@ -1197,10 +1289,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isSafeUnsignedInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-}
-
-function isSafeInteger(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value);
 }
 
 function isBoundedOpaqueString(value: unknown, maximumBytes: number): value is string {
@@ -1296,64 +1384,7 @@ function isDiagnostic(value: unknown): boolean {
   );
 }
 
-function isProblemDetail(value: unknown): boolean {
-  if (!isRecord(value)) {
-    return false;
-  }
-  switch (value.kind) {
-    case "parked":
-      return (
-        typeof value.cause === "string" &&
-        typeof value.remedy === "string" &&
-        typeof value.retries_on_wake === "boolean"
-      );
-    case "stale_refresh_frontier":
-      return (
-        isSafeUnsignedInteger(value.requested) &&
-        isSafeUnsignedInteger(value.committed) &&
-        isSafeUnsignedInteger(value.active)
-      );
-    case "stale_precondition":
-      return (
-        typeof value.field === "string" &&
-        isSafeUnsignedInteger(value.requested) &&
-        isSafeUnsignedInteger(value.current)
-      );
-    case "lock_deadline":
-      return typeof value.resource === "string" && isSafeUnsignedInteger(value.deadline_ms);
-    case "diagnostics_unsupported":
-      return (
-        (value.file === null || typeof value.file === "string") &&
-        Array.isArray(value.searched) &&
-        value.searched.every(
-          (candidate) =>
-            isRecord(candidate) &&
-            typeof candidate.path === "string" &&
-            typeof candidate.present === "boolean",
-        )
-      );
-    case "diagnostics_pending":
-      return (
-        typeof value.producer === "string" &&
-        (value.generation === null || typeof value.generation === "string")
-      );
-    case "code_graph_rewarming":
-      return isSafeUnsignedInteger(value.retry_after_millis);
-    case "project_open_backoff":
-      return isSafeUnsignedInteger(value.retry_after_millis) && typeof value.cause === "string";
-    case "reset_required":
-      return (
-        typeof value.authority === "string" &&
-        (value.found_version === null || isSafeInteger(value.found_version)) &&
-        (value.required_version === null || isSafeInteger(value.required_version)) &&
-        typeof value.reason === "string" &&
-        typeof value.remedy === "string"
-      );
-    default:
-      return false;
-  }
-}
-
+__CANONICAL_PROBLEM_DETAIL_VALIDATOR__
 export function isHttpProblemEnvelope(value: unknown): value is HttpProblemEnvelope {
   if (
     !isRecord(value) ||
@@ -1595,8 +1626,8 @@ mod tests {
 
     use super::{
         Operation, OperationTransport, Schema, SchemaTable, canonical_application_registry,
-        canonical_operations, canonical_unavailable_operations, render_operations,
-        render_rust_operations, render_schema_type_at,
+        canonical_operations, canonical_problem_detail_contract, canonical_unavailable_operations,
+        render_operations, render_rust_operations, render_schema_type_at, render_types,
     };
     use tracedecay_contracts::retained_surfaces::{SdkRequestIdControlV1, SdkResultSemanticsV1};
 
@@ -1693,11 +1724,17 @@ mod tests {
             "binding.http.test.views".to_owned(),
             vec!["binding.dashboard.views.v1".to_owned()],
         )]);
+        let problem_detail = ProblemDetailContract {
+            type_declarations: String::new(),
+            detail_type: "\"test\"".to_owned(),
+            schema: json!({ "const": "test" }).to_string(),
+        };
 
         let generated =
-            super::render_dashboard_application(&[http, mcp], &dashboard).expect("rendered");
+            super::render_dashboard_application(&[http, mcp], &dashboard, &problem_detail)
+                .expect("rendered");
 
-        assert!(generated.contains(super::TYPES_SOURCE));
+        assert!(generated.contains("export type ApplicationProblemDetailV1 = \"test\";"));
         assert!(generated.contains(
             "  \"operation.test.views\": { bindingIds: [\"binding.http.test.views\",\"binding.dashboard.views.v1\"], resultSchema: { schemaId: \"schema.test.views.result\", revision: 1 }, terminalStates: [\"completed\"], cancellation: {\"mode\":\"not_cancellable\"}, receipt: \"operation\", reconciliation: \"not_required\" },"
         ));
@@ -2117,5 +2154,26 @@ mod tests {
             "{} is stale; run `pnpm --dir dashboard run contracts:generate` and commit the result",
             super::RUST_OPERATIONS_PATH,
         );
+    }
+
+    #[test]
+    fn problem_detail_contract_includes_canonical_daemon_variant() {
+        let registry = canonical_application_registry().unwrap();
+        let operations = canonical_operations(&registry).unwrap();
+        let detail = canonical_problem_detail_contract(&operations).unwrap();
+
+        assert!(detail.schema.contains("\"daemon_unreachable\""));
+        assert!(detail.schema.contains("DaemonServiceUnitObservationV1"));
+        assert!(
+            detail
+                .type_declarations
+                .contains("type DaemonServiceUnitObservationV1")
+        );
+
+        let source = render_types(&detail);
+        assert!(source.contains("daemon_unreachable"));
+        assert!(source.contains("APPLICATION_PROBLEM_DETAIL_SCHEMA"));
+        assert!(!source.contains("__CANONICAL_PROBLEM_DETAIL"));
+        assert!(!source.contains("function isSafeInteger"));
     }
 }

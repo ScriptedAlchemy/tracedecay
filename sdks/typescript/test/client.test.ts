@@ -20,6 +20,7 @@ import {
   decodeCanonicalSchema,
   decodeHttpSuccessEnvelope,
   factStoreCurateReceiptMatches,
+  isHttpProblemEnvelope,
   type HttpSuccessEnvelope,
   type PageState,
 } from "../src/types";
@@ -74,8 +75,8 @@ function detailedProblemEnvelope(detailKind: string, detail?: unknown) {
     legalActions: canonical.legal_actions,
     diagnostic: { code: canonical.code, message: canonical.message },
     detail: detail ?? canonical.detail,
-    ...(canonical.detail.kind === "code_graph_rewarming" || canonical.detail.kind === "project_open_backoff"
-      ? { retryAfterMillis: canonical.detail.retry_after_millis as number }
+    ...(canonical.retry === "after_delay"
+      ? { retryAfterMillis: (canonical.detail.retry_after_millis ?? 250) as number }
       : {}),
   });
 }
@@ -1721,6 +1722,51 @@ describe("TraceDecayClient transport envelopes", () => {
         await expect(requestThroughTransport(client)).rejects.toBeInstanceOf(
           TraceDecayMalformedResponseError,
         );
+      },
+    );
+  });
+
+  it("accepts a canonical daemon-unreachable detail and rejects a malformed unit", async () => {
+    const detail = {
+      kind: "daemon_unreachable",
+      socket: "/tmp/tracedecay-daemon.sock",
+      named_by: null,
+      service_unit: { state: "not_installed" },
+    };
+    const reachable = detailedProblemEnvelope("daemon_unreachable");
+    const malformedUnit = detailedProblemEnvelope("daemon_unreachable", {
+      ...detail,
+      service_unit: { state: "running" },
+    });
+    const malformedSocket = detailedProblemEnvelope("daemon_unreachable", {
+      ...detail,
+      socket: 42,
+    });
+
+    expect(isHttpProblemEnvelope(reachable.value)).toBe(true);
+    expect(isHttpProblemEnvelope(malformedUnit.value)).toBe(false);
+    expect(isHttpProblemEnvelope(malformedSocket.value)).toBe(false);
+
+    await withServer(
+      [
+        (_request, response) => json(response, 503, reachable),
+        (_request, response) => json(response, 503, malformedUnit),
+        (_request, response) => json(response, 503, malformedSocket),
+      ],
+      async (baseUrl) => {
+        const client = createClient({
+          baseUrl,
+          projectId: "project.sdk",
+          token: "sdk-secret",
+        });
+
+        const refusal = await requestThroughTransport(client).catch((error: unknown) => error);
+        expect(refusal, String(refusal)).toBeInstanceOf(TraceDecayUnavailableError);
+        expect((refusal as TraceDecayUnavailableError).problem.detail).toEqual(detail);
+        for (const envelope of [malformedUnit, malformedSocket]) {
+          await expect(requestThroughTransport(client), JSON.stringify(envelope))
+            .rejects.toBeInstanceOf(TraceDecayMalformedResponseError);
+        }
       },
     );
   });
