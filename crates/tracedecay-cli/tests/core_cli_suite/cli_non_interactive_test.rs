@@ -165,7 +165,7 @@ fn add_kimi_cli_shim(home: &Path) {
     provision_host_cli_fixture::install_compiled_host_cli_fixture(&home.join("bin"), "kimi");
 }
 
-fn arm_implicit_cursor_reinstall(home: &Path) {
+fn seed_cursor_profile_with_old_version_markers(home: &Path) {
     let profile = profile_root(home);
     std::fs::create_dir_all(&profile).unwrap();
     std::fs::write(
@@ -2172,7 +2172,7 @@ fn automation_config_get_does_not_repair_host_bundles_before_dispatch() {
     let project_root = canonical_temp_path(project.path());
     std::fs::create_dir_all(project_root.join("src")).unwrap();
     std::fs::write(project_root.join("src/lib.rs"), "pub fn marker() {}\n").unwrap();
-    arm_implicit_cursor_reinstall(home.path());
+    seed_cursor_profile_with_old_version_markers(home.path());
 
     let mut get = tracedecay_command_without_daemon(home.path(), &project_root);
     get.args(["automation", "config", "get", "--json"]);
@@ -3254,7 +3254,7 @@ async fn wipe_all_does_not_repair_host_bundles_before_removing_profile_store() {
     register_profile_sharded_store(&runtime, project.path(), "proj_cli").await;
     runtime.checkpoint_profile_database_for_test().await;
     drop(runtime);
-    arm_implicit_cursor_reinstall(home.path());
+    seed_cursor_profile_with_old_version_markers(home.path());
 
     let mut command = tracedecay_command_without_daemon(home.path(), project.path());
     command.args(["wipe", "--all", "--yes"]);

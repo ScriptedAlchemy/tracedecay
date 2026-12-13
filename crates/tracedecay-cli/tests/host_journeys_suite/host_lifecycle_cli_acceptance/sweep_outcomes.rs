@@ -886,6 +886,20 @@ fn chatgpt_stages_an_unverifiable_registration_and_uninstalls_its_bundle() {
 }
 
 #[test]
+fn post_update_without_reinstall_leaves_profile_config_unchanged() {
+    let cli = IsolatedCli::new();
+    fs::create_dir_all(&cli.profile).unwrap();
+    let config_path = cli.profile.join("config.toml");
+    let config = b"previous_version = \"1.0.0\"\nlast_installed_version = \"1.1.0\"\n";
+    fs::write(&config_path, config).unwrap();
+
+    let output = cli.run(&["post-update", "--no-reinstall"]);
+
+    assert_success("profile", "post-update --no-reinstall", output);
+    assert_eq!(fs::read(config_path).unwrap(), config.as_slice());
+}
+
+#[test]
 fn post_update_exits_nonzero_when_a_host_refresh_fails() {
     let cli = IsolatedCli::new();
     install_cline(&cli);

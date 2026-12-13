@@ -358,7 +358,6 @@ pub(crate) async fn handle_host_lifecycle_command(
     // files conflict must not strand the others.
     let tracked_before_pass = user_config.installed_agents.clone();
     let mut summary = HostLifecycleSummary::new(operation, options.dry_run);
-    let mut refreshed: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for agent_id in &agent_ids {
         if !explicitly_scoped {
             if let Some(component) = options.component
@@ -432,19 +431,15 @@ pub(crate) async fn handle_host_lifecycle_command(
                 && options.component.is_none()
                 && tracked_before_pass.iter().any(|id| id == agent_id),
         );
-        let applied = matches!(result, HostLifecycleResult::Applied);
-        let converged = applied
-            || matches!(
-                result,
-                HostLifecycleResult::PendingOperatorAction { .. }
-                    | HostLifecycleResult::Untracked { .. }
-            );
+        let converged = matches!(
+            result,
+            HostLifecycleResult::Applied
+                | HostLifecycleResult::PendingOperatorAction { .. }
+                | HostLifecycleResult::Untracked { .. }
+        );
         summary.record(agent_id, result);
         if !converged || options.dry_run {
             continue;
-        }
-        if applied {
-            refreshed.insert(agent_id.clone());
         }
         match operation {
             HostBundleCliOperation::Install => {
@@ -490,36 +485,9 @@ pub(crate) async fn handle_host_lifecycle_command(
         })?;
     }
     let completion = summary.finish()?;
-    if options.dry_run {
-        return Ok(completion);
-    }
-    if options.component.is_none()
-        && matches!(
-            operation,
-            HostBundleCliOperation::Install | HostBundleCliOperation::Repair
-        )
-    {
-        // A pass may disarm the startup silent reinstall (`previous_version`)
-        // only when every agent still tracked was refreshed by this very
-        // pass. Anything less advances `last_installed_version` alone: after
-        // an upgrade, the untouched agents still need the silent refresh.
-        if crate::update_cmd::install_pass_covers_tracked_agents(
-            &user_config.installed_agents,
-            &refreshed,
-        ) {
-            crate::update_cmd::record_completed_reinstall_pass(profile, &mut user_config)?;
-        } else if operation == HostBundleCliOperation::Install {
-            user_config.last_installed_version = env!("CARGO_PKG_VERSION").to_string();
-            user_config.save(profile.data_dir()).map_err(|err| {
-                tracedecay_domain::errors::TraceDecayError::Config {
-                    message: format!("failed to save user config: {err}"),
-                }
-            })?;
-        }
-    }
     // An install pass converges the managed-skill exports against the store,
     // so a host never keeps advertising a skill the store no longer holds.
-    if operation == HostBundleCliOperation::Install {
+    if !options.dry_run && operation == HostBundleCliOperation::Install {
         crate::update_cmd::deploy_managed_skills_after_lifecycle(profile);
     }
     Ok(completion)

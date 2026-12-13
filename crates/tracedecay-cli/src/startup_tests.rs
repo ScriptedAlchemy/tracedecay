@@ -12,7 +12,6 @@ use clap::{CommandFactory, Parser};
 use std::ffi::OsString;
 use std::iter;
 use std::path::PathBuf;
-use tracedecay_session_memory::user_config::UserConfig;
 
 fn parse_command(args: &[&str]) -> Commands {
     Cli::try_parse_from(iter::once("tracedecay").chain(args.iter().copied()))
@@ -657,28 +656,6 @@ fn agent_install_health_check_is_selective() {
         should_skip_agent_install_check(&storage_reset),
         "storage reset must bypass the startup preamble entirely"
     );
-}
-
-#[test]
-fn post_update_full_reinstall_advances_both_version_markers() {
-    // `post-update` ran the full tracked-agent install pass (see
-    // `update_cmd::run_post_update_tasks`) and recorded it by advancing both
-    // markers; the next ordinary command must not repeat that work via the
-    // startup silent reinstall. The markers may only be advanced *after* the
-    // full install pass, advancing them for a plugin-artifact-only refresh
-    // would silently skip config-managed agents on minor/major bumps.
-    let running = "6.1.0";
-    let mut config = UserConfig {
-        installed_agents: vec!["cursor".to_string()],
-        previous_version: "6.0.0".to_string(),
-        ..UserConfig::default()
-    };
-
-    assert!(config.mark_version_installed(running));
-    assert_eq!(config.previous_version, running);
-    assert_eq!(config.last_installed_version, running);
-    // Idempotent: a second post-update run has nothing left to record.
-    assert!(!config.mark_version_installed(running));
 }
 
 #[test]
