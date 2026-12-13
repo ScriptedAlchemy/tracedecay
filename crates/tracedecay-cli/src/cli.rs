@@ -260,8 +260,6 @@ pub enum Commands {
         #[arg(long, requires = "agent")]
         local: bool,
     },
-    /// Exact typed routes for host hook callbacks that return synchronous
-    /// provider guidance or daemon-owned pressure results.
     #[command(flatten)]
     HookResponse(HookResponseCommand),
 

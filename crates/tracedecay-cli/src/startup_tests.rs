@@ -49,6 +49,15 @@ fn command_identity_uses_the_exact_clap_subcommand_path() {
         "storage.reset-project-store"
     );
     assert_eq!(parsed_command_profile_label(&["hook-stop"]), "hook-stop");
+    let hook_command = parse_command(&["hook-stop"]);
+    assert_eq!(
+        CommandFamily::for_command(&hook_command),
+        CommandFamily::Hook(HookResponseCommand::Stop)
+    );
+    assert_eq!(
+        CommandFamily::for_command(&hook_command).as_profile_label(),
+        "hook"
+    );
 }
 
 fn validate_parsed_host_bundle_options(args: &[&str]) -> Result<(), String> {
@@ -293,7 +302,7 @@ fn representative_commands_route_to_their_dispatch_family() {
         ),
         (
             Commands::HookResponse(HookResponseCommand::Stop),
-            CommandFamily::Hook,
+            CommandFamily::Hook(HookResponseCommand::Stop),
         ),
         (
             Commands::PackageHook {
@@ -705,8 +714,6 @@ fn every_supported_hook_token_has_exact_typed_routing_and_skips_startup() {
             command.find_subcommand(hook).is_none(),
             "{hook} must not be duplicated as a Clap response route"
         );
-        // Extra argv reaches the boundary's no-argument refusal before
-        // ProfileRoot resolution, making this a deterministic routing seam.
         for argument in ["unexpected-argument", "--help"] {
             let code = hook_capture_cmd::try_run(&[
                 OsString::from("tracedecay"),
@@ -802,6 +809,11 @@ fn every_supported_hook_token_has_exact_typed_routing_and_skips_startup() {
                 Commands::HookResponse(actual) if *actual == expected
             ),
             "{hook} must parse to {expected:?}"
+        );
+        assert_eq!(
+            CommandFamily::for_command(&command),
+            CommandFamily::Hook(expected),
+            "{hook} must carry its typed hook route"
         );
         assert!(
             should_skip_startup_maintenance(&command),

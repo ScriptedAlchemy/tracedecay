@@ -71,8 +71,8 @@ pub(crate) fn try_run(args: &[OsString]) -> Option<i32> {
     let command = args.get(1)?.to_str()?;
     // Native callbacks must never enter normal CLI startup: that path owns
     // lifecycle maintenance and may open product state before the daemon has
-    // admitted the observation. The table contains exactly the nine
-    // capture-only tokens; response tokens return `None` here and are typed by
+    // admitted the observation. Capture-only tokens are owned by this table;
+    // response tokens return `None` here and are typed by
     // `HookResponseCommand` through Clap.
     let (source, hook_name) = capture_command_from_name(command)?;
     // Native capture returns before normal CLI startup installs its logger.
