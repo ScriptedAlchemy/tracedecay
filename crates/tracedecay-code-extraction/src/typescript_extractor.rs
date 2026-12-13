@@ -101,35 +101,6 @@ impl<'s> ExtractionState<'s> {
 }
 
 impl TypeScriptExtractor {
-    pub(crate) fn extract_typescript_artifact(
-        file_path: &str,
-        source: &str,
-    ) -> ExtractionArtifactV1 {
-        let ext = file_path.rsplit('.').next().unwrap_or("ts");
-        let tree = match Self::parse_source(source, ext) {
-            Ok(tree) => tree,
-            Err(msg) => {
-                let start = Instant::now();
-                let mut state = ExtractionState::new(file_path, source);
-                state.errors.push(msg);
-                return Self::build_artifact(state, start);
-            }
-        };
-        Self::extract_tree_artifact(
-            file_path,
-            source,
-            &tree,
-            crate::parsed_extraction::ParsedExtractionScope::FullDocument,
-        )
-        .with_conservative_clone_bodies(
-            &tree,
-            source,
-            Self::grammar_for_extension(ext).0,
-            file_path,
-        )
-        .artifact
-    }
-
     /// Read module references from the exact tree and source already owned by
     /// the caller. This does not construct graph, complexity, or clone facts.
     /// Conditional `require` and dynamic `import` references express possible
@@ -2035,12 +2006,6 @@ impl crate::LanguageExtractor for TypeScriptExtractor {
 
     fn language_name(&self) -> &'static str {
         "TypeScript"
-    }
-
-    fn extract_artifact(&self, file_path: &str, source: &str) -> ExtractionArtifactV1 {
-        crate::observe::measure_extract_file(|| {
-            TypeScriptExtractor::extract_typescript_artifact(file_path, source)
-        })
     }
 
     fn extract_parsed_artifact_prepared(

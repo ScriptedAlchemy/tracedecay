@@ -15,8 +15,8 @@
 
 use std::borrow::Cow;
 
+use crate::LanguageExtractor;
 use crate::typescript_extractor::TypeScriptExtractor;
-use crate::{ExtractionArtifactV1, LanguageExtractor};
 use tree_sitter::Tree;
 
 /// Extracts code graph nodes and edges from Svelte single-file components.
@@ -111,13 +111,6 @@ impl LanguageExtractor for SvelteExtractor {
 
     fn prepare_parse_source<'a>(&self, source: &'a str) -> Cow<'a, str> {
         crate::observe::measure_language(|| Cow::Owned(Self::mask_non_script(source)))
-    }
-
-    fn extract_artifact(&self, file_path: &str, source: &str) -> ExtractionArtifactV1 {
-        crate::observe::measure_extract_file(|| {
-            let masked = Self::mask_non_script(source);
-            TypeScriptExtractor::extract_typescript_artifact(file_path, &masked)
-        })
     }
 
     /// The retained document already holds this extractor's mask as its parse
