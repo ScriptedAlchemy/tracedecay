@@ -447,14 +447,16 @@ fn retained_cursor_key_rotates_then_revokes_through_live_pagination() {
     let request = request();
     let query = query_view();
     let old_key = id::<RetrievalCursorKeyId>("retrieval-key.authority.old");
-    let mut keys = RetrievalCursorKeyringV1::new(
-        request.scope.privacy_domain.clone(),
-        old_key.clone(),
-        7,
-        vec![7_u8; 32],
-        1_000_000,
-    )
-    .expect("old key");
+    let old_keys = || {
+        RetrievalCursorKeyringV1::new(
+            request.scope.privacy_domain.clone(),
+            old_key.clone(),
+            7,
+            vec![7_u8; 32],
+            1_000_000,
+        )
+        .expect("old key")
+    };
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("system time")
@@ -463,7 +465,7 @@ fn retained_cursor_key_rotates_then_revokes_through_live_pagination() {
         .paginate_at(
             &request,
             &query,
-            &keys,
+            &old_keys(),
             &paged_composition(),
             1,
             None,
@@ -473,13 +475,17 @@ fn retained_cursor_key_rotates_then_revokes_through_live_pagination() {
         .cursor
         .expect("continuation cursor");
 
-    keys.rotate(
-        id::<RetrievalCursorKeyId>("retrieval-key.authority.active"),
-        8,
-        vec![8_u8; 32],
-    )
-    .expect("rotation");
-    let authority = authority_with_keyring(keys.clone());
+    let rotated_keys = || {
+        let mut keys = old_keys();
+        keys.rotate(
+            id::<RetrievalCursorKeyId>("retrieval-key.authority.active"),
+            8,
+            vec![8_u8; 32],
+        )
+        .expect("rotation");
+        keys
+    };
+    let authority = authority_with_keyring(rotated_keys());
     authority
         .compose(
             &request,
@@ -547,6 +553,7 @@ fn retained_cursor_key_rotates_then_revokes_through_live_pagination() {
         ))
     );
 
+    let mut keys = rotated_keys();
     keys.revoke(&old_cursor.key_id, old_cursor.key_epoch)
         .expect("revocation");
     let revoked_authority = authority_with_keyring(keys);
