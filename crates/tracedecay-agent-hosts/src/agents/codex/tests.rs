@@ -248,6 +248,102 @@ fn codex_command_hook_hash_propagates_canonicalization_failure() {
 }
 
 #[test]
+fn capture_health_distinguishes_local_hashes_from_codex_trust() {
+    let home = tempfile::tempdir().unwrap();
+    let hooks = home.path().join("hooks.json");
+    fs::write(
+        &hooks,
+        codex_plugin_hooks(r#"{"hooks":{}}"#, TEST_BIN).unwrap(),
+    )
+    .unwrap();
+    let path = home.path().join("config.toml");
+    let check = |contents: &str| {
+        fs::write(&path, contents).unwrap();
+        let mut dc = DoctorCounters::quiet();
+        doctor_check_hooks(&mut dc, &hooks, &path, CODEX_DEFAULT_MARKETPLACE_NAME);
+        assert_eq!(fs::read_to_string(&path).unwrap(), contents);
+        dc
+    };
+    let entries = managed_entries(TEST_BIN);
+    let mut commands = String::from("[hooks.state]\n");
+    for entry in &entries {
+        commands.push_str(&format!(
+            "[hooks.state.\"{}\"]\ntrusted_hash = \"{}\"\n",
+            entry.trust_key, entry.hash
+        ));
+    }
+    let absent = check(&commands);
+    assert!(absent.checks.iter().any(|check| {
+        check.level == crate::agents::DoctorCheckLevelV1::Warning
+            && check.message.contains("trusted_content_hash")
+            && check.message.contains("/hooks")
+    }));
+    let recorded = check(&commands.replace(
+        "trusted_hash = ",
+        "trusted_content_hash = \"sha256:other-bundle\"\ntrusted_hash = ",
+    ));
+    assert!(recorded.checks.iter().any(|check| {
+        check.level == crate::agents::DoctorCheckLevelV1::Info
+            && check.message.contains("unverified")
+            && check.message.contains("/hooks")
+    }));
+    for report in [&absent, &recorded] {
+        assert!(report.checks.iter().all(|check| {
+            check.level != crate::agents::DoctorCheckLevelV1::Pass
+                || !check.message.contains("trust")
+        }));
+    }
+    assert_eq!(check("").pending_actions, 1);
+    assert_eq!(
+        check(&commands.replace(&entries[0].hash, "changed")).pending_actions,
+        1
+    );
+    assert_eq!(check("[malformed").issues, 1);
+}
+
+#[test]
+fn capture_health_compares_only_the_selected_codex_hooks_to_the_trust_table() {
+    let home = tempfile::tempdir().unwrap();
+    let marketplace = codex_personal_marketplace_path(home.path());
+    fs::create_dir_all(marketplace.parent().unwrap()).unwrap();
+    fs::write(marketplace, r#"{"name":"personal"}"#).unwrap();
+    let current = codex_plugin_current_cached_install_dir(home.path());
+    let old = codex_plugin_cached_root(home.path(), "personal").join("0.1.0");
+    for (dir, command) in [(&old, "/old/tracedecay"), (&current, TEST_BIN)] {
+        fs::create_dir_all(dir.join(".codex-plugin")).unwrap();
+        fs::create_dir_all(dir.join("hooks")).unwrap();
+        fs::write(
+            dir.join(".codex-plugin/plugin.json"),
+            r#"{"name":"tracedecay"}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("hooks/hooks.json"),
+            codex_plugin_hooks(r#"{"hooks":{}}"#, command).unwrap(),
+        )
+        .unwrap();
+    }
+    let mut dc = DoctorCounters::quiet();
+    doctor_check_plugin(
+        &mut dc,
+        ProfileRoot::under_home(home.path()).data_dir(),
+        home.path(),
+    );
+    assert_eq!(dc.pending_actions, 1);
+    let registered: Vec<_> = dc
+        .checks
+        .iter()
+        .filter(|check| check.message.contains("lifecycle hooks registered"))
+        .collect();
+    assert_eq!(registered.len(), 1);
+    assert!(
+        registered[0]
+            .message
+            .contains(&current.display().to_string())
+    );
+}
+
+#[test]
 fn codex_hook_trust_state_reports_missing_entries() {
     let entries = managed_entries(TEST_BIN);
     // Record trust for only the post_tool_use hook; the rest are missing.

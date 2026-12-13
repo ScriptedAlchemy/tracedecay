@@ -472,6 +472,26 @@ pub(crate) async fn dispatch(
         }
         Err(_) => return unavailable(),
     };
+    dispatch_project_event(
+        runtime,
+        decoded,
+        event_json,
+        project_root,
+        telemetry,
+        started,
+    )
+    .await
+}
+
+pub(super) async fn dispatch_project_event(
+    runtime: &HookRuntimeV1,
+    decoded: tracedecay_hooks::DecodedNativeHookEventV1,
+    event_json: &str,
+    project_root: &Path,
+    telemetry: Option<&HookTimingSpan>,
+    started: Instant,
+) -> HookDispatch {
+    let host = decoded.host;
     let prepared = match prepare_bound_hook(runtime, host, event_json, project_root, decoded) {
         Ok(prepared) => prepared,
         Err(Unprepared::Unbound) => {

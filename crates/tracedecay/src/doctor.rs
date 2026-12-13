@@ -17,6 +17,10 @@ use tracedecay_daemon_protocol::{
 };
 use tracedecay_daemon_service::reject_stalled_project_open_status;
 use tracedecay_domain::errors::{ProjectOpenFailureKind, TraceDecayError};
+use tracedecay_hooks::admission_ledger::{
+    HookAdmissionLedgerError, HookAdmissionLedgerV1, LOG_FILE, PROFILE_HOOK_ADMISSIONS_DIR,
+    PROJECT_HOOK_ADMISSIONS_DIR,
+};
 use tracedecay_tool_catalog::{ApplicationSurfaceOperation, BindingSurface};
 
 use tracedecay_agent_hosts::agents::{self, DoctorCounters, HealthcheckContext};
@@ -141,7 +145,7 @@ fn launch_independent_doctor_checks(
     let version_for_reset = build_version.to_owned();
     let version_for_watcher = build_version.to_owned();
     let project_for_files = project_path.to_path_buf();
-    let profile_root_for_files = profile.data_dir().to_path_buf();
+    let profile_for_files = profile.clone();
     let profile_for_watcher = profile.clone();
     let profile_for_hosts = profile.clone();
     let project_for_hosts = project_path.to_path_buf();
@@ -161,7 +165,7 @@ fn launch_independent_doctor_checks(
         project_files: spawn_doctor_check(move || {
             collect_quiet(|dc| {
                 check_inert_project_config(dc, &project_for_files);
-                check_persisted_state_resets(dc, &profile_root_for_files, &project_for_files);
+                check_persisted_state(dc, &profile_for_files, &project_for_files);
             })
         }),
         daemon_status: spawn_doctor_task(async move {
@@ -1152,16 +1156,64 @@ fn legacy_pr_artifacts_finding(data_root: &Path) -> Option<String> {
     crate::daemon::legacy_pr_retirement::legacy_pr_artifacts_finding(data_root)
 }
 
-/// Reports preserved legacy PR artifacts for the project's layout, when it
-/// has one.
-fn check_persisted_state_resets(dc: &mut DoctorCounters, profile_root: &Path, project_path: &Path) {
-    let Ok(Some(layout)) =
-        tracedecay_runtime_core::storage::resolve_persisted_layout(project_path, profile_root)
-    else {
-        return;
+fn check_persisted_state(
+    dc: &mut DoctorCounters,
+    profile: &tracedecay_runtime_core::config::ProfileRoot,
+    project_path: &Path,
+) {
+    check_hook_admission_logs(dc, &profile.data_dir().join(PROFILE_HOOK_ADMISSIONS_DIR));
+    let root = profile.discover_project_root(project_path);
+    let layout = match tracedecay_runtime_core::storage::resolve_persisted_layout(
+        root.as_deref().unwrap_or(project_path),
+        profile.data_dir(),
+    ) {
+        Ok(Some(layout)) => layout,
+        Ok(None) => return,
+        Err(error) => {
+            dc.warn(&format!("Could not locate the project's hook admission logs. Check the project identity and retry. {error}"));
+            return;
+        }
     };
+    check_hook_admission_logs(dc, &layout.data_root.join(PROJECT_HOOK_ADMISSIONS_DIR));
     if let Some(failure) = legacy_pr_artifacts_finding(&layout.data_root) {
         dc.fail(&failure);
+    }
+}
+
+fn check_hook_admission_logs(dc: &mut DoctorCounters, directory: &Path) {
+    match std::fs::symlink_metadata(directory) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        _ => {
+            dc.fail(&format!(
+                "Cannot inspect hook capture at {}. Check that this is a readable directory and not a symlink.",
+                directory.display()
+            ));
+            return;
+        }
+    }
+    for host in tracedecay_agent_hosts::hooks::NATIVE_HOOK_HOSTS {
+        let root = directory.join(host.hook_key());
+        let Err(error) = HookAdmissionLedgerV1::inspect_log(&root) else {
+            continue;
+        };
+        let path = root.join(LOG_FILE);
+        let message = format!(
+            "{} hook capture at {}. {error}.",
+            host.hook_key(),
+            path.display()
+        );
+        match error {
+            HookAdmissionLedgerError::IncompleteTail | HookAdmissionLedgerError::LogChanged => dc.warn(&format!(
+                "{message} An append may be in progress. Rerun `tracedecay doctor` after the host is idle."
+            )),
+            HookAdmissionLedgerError::Io | HookAdmissionLedgerError::UnsafePath => dc.fail(&format!(
+                "{message} Check file permissions and ensure the ledger is a regular file under a real directory."
+            )),
+            _ => dc.fail(&format!(
+                "{message} The daemon may refuse new events. Preserve the log and check daemon logs for `hook_v2_admission_ledger_unavailable` before considering recovery."
+            )),
+        }
     }
 }
 

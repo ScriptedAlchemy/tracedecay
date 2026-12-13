@@ -322,6 +322,44 @@ fn payload_bytes_are_length_only_and_omit_forbidden_content() {
 }
 
 #[test]
+fn capture_health_reports_store_refusals_without_persisting_their_details() {
+    let reset = TraceDecayError::reset_required("private authority", "private reason");
+    let detail = tracedecay_contracts::ApplicationProblemDetailV1::from_reset_required(
+        &reset,
+        "private remedy",
+    )
+    .unwrap();
+    let routed = TraceDecayError::project_route_with_detail(detail.code(), false, detail);
+    for (prior, error) in [
+        (HookTransportDispositionV1::Accepted, reset),
+        (HookTransportDispositionV1::CatchupRequired, routed),
+    ] {
+        let profile = tempfile::tempdir().unwrap();
+        let runtime =
+            crate::ports::hook_runtime::crate_test_runtime(ProfileRoot::new(profile.path()));
+        let span = record_hook_invoked(
+            &runtime,
+            None,
+            HostIntegrationIdV1::Codex,
+            "SessionStart",
+            "{}",
+        );
+        span.note_native_dispatch_disposition(prior);
+        span.note_daemon_result(&Err(error));
+        span.note_native_dispatch_disposition(HookTransportDispositionV1::CatchupRequired);
+        drop(span);
+        let rows = read_analytics_rows(&profile.path().join(HOOK_ANALYTICS_FILENAME));
+        let row = rows
+            .iter()
+            .find(|row| row["event"] == "hook_completed")
+            .unwrap();
+        assert_eq!(row["disposition"]["reason_code"], "store_reset_required");
+        assert_eq!(row["disposition"]["retryable"], false);
+        assert!(!row.to_string().contains("private"));
+    }
+}
+
+#[test]
 fn daemon_hook_action_records_completed_rtt_and_wire_length() {
     crate::hooks::block_on_hook_test_runtime(async {
         let project = tempfile::tempdir().unwrap();
