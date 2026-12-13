@@ -1022,8 +1022,9 @@ async fn retention_census_protects_graph_predecessor_and_draining_owner_root() {
     );
     let predecessor = generations[0].id.clone();
     schedulers
-        .set_seated_graph_generation_for_test(&project_root, predecessor.clone())
-        .await;
+        .set_seated_graph_generation_for_test(&project_root, predecessor)
+        .await
+        .expect("seat graph predecessor");
 
     let code_index_store_root =
         tracedecay_code_index_runtime::code_index_scheduler::scoped_code_index_store_root(

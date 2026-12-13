@@ -3717,15 +3717,16 @@ impl CodeIndexSchedulerRegistryV1 {
         &self,
         project_root: &Path,
         generation: CodeGenerationId,
-    ) {
-        let project_root = canonical_existing_identity(project_root).expect("canonical root");
+    ) -> Result<(), &'static str> {
         let mounted = self.mounted.lock().await;
-        let CodeGraphActivationAuthorityV1::Memory { seated, .. } =
-            &mounted[&project_root].graph_activation
-        else {
-            panic!("expected an in-memory scheduler fixture");
+        let owner = mounted
+            .get(project_root)
+            .ok_or("missing mounted scheduler fixture")?;
+        let CodeGraphActivationAuthorityV1::Memory { seated, .. } = &owner.graph_activation else {
+            return Err("expected an in-memory scheduler fixture");
         };
-        *seated.write().unwrap() = Some(generation);
+        *seated.write().map_err(|_| "poisoned graph seat")? = Some(generation);
+        Ok(())
     }
 
     fn publication_authority_reset(
