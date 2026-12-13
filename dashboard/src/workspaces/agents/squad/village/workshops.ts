@@ -2,7 +2,7 @@ import * as T from 'three';
 import { ball, beam, box, disc, group, point, v } from './models.ts';
 import { post } from './town.ts';
 import { brush } from './paint.ts';
-import type { Activity } from './activity.ts';
+import { stations, type Activity, type RecordedActivity } from './activity.ts';
 
 const wood = '#83432f',
   brass = '#fab545',
@@ -13,6 +13,7 @@ export function yard(
   activity: Activity,
   files: readonly string[],
   direction: number,
+  recorded?: readonly RecordedActivity[],
 ) {
   const r = brush(seed);
   const side = direction;
@@ -46,6 +47,27 @@ export function yard(
     box(book, ['#278181', '#ca4554', '#64425d', '#ef9d21'][i]!, 0, h / 2, 0, 0.191, h, 0.48);
     box(book, '#ffdea2', 0, h - 0.106, 0.248, 0.16, 0.047, 0.028);
   }
+  if (!recorded) {
+    workshopProp(shelf, r, activity, direction);
+    return;
+  }
+  for (const task of recorded) {
+    const { x, z } = stations[task];
+    const station = group(parent, side * x, 0, z);
+    for (const leg of [-1, 1]) box(station, wood, leg * 0.46, 0.32, 0, 0.12, 0.64, 0.54);
+    box(station, '#d58346', 0, 0.69, 0, 1.08, 0.13, 0.74);
+    if (task === 'command') {
+      box(station, dark, 0, 0.81, 0.14, 0.8, 0.12, 0.51);
+      box(station, wood, 0, 1.16, -0.15, 0.76, 0.62, 0.13).rotation.x = -0.13;
+      box(station, '#4ba99a', 0, 1.16, -0.068, 0.59, 0.44, 0.06).rotation.x = -0.13;
+      for (let i = 0; i < 3; i++) box(station, '!#fff0b3', -0.11, 1.28 - i * 0.1, -0.03, 0.3 - i * 0.07, 0.035, 0.02);
+    } else {
+      workshopProp(group(station, 0.57, 0, 0), r, task, direction);
+    }
+  }
+}
+
+function workshopProp(shelf: T.Group, r: ReturnType<typeof brush>, activity: Activity, direction: number) {
   if (activity === 'file_search') {
     const lens = group(shelf, -0.64, 1.39, 0.25);
     lens.rotation.z = -0.5;

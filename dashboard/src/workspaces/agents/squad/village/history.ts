@@ -40,12 +40,12 @@ export function fileWorkshop(path: string): HomeStyle {
   return workshop(name, 0);
 }
 
-export function observations(actor: Actor) {
+export function observations(actor: Actor, acrossCheckouts = false) {
   const seen = new Set<string>();
   return (actor.files ?? [])
     .filter((item) => {
-      if (item.checkoutId !== null && item.checkoutId !== actor.checkout?.id) return false;
-      const key = JSON.stringify([item.id, item.path]);
+      if (!acrossCheckouts && item.checkoutId !== null && item.checkoutId !== actor.checkout?.id) return false;
+      const key = JSON.stringify([acrossCheckouts ? item.checkoutId : null, item.id, item.path]);
       if (seen.has(key) || !Number.isFinite(Date.parse(item.at))) return false;
       seen.add(key);
       return true;

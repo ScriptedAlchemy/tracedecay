@@ -1,4 +1,5 @@
 import { currentHomes, homeFor, type Home } from './history.ts';
+import type { RecordedActivity } from './activity.ts';
 import type { Actor, BranchTip, Operation } from '../model.ts';
 
 export interface Resident {
@@ -6,6 +7,7 @@ export interface Resident {
   readonly home?: Home;
   readonly tip?: { value: BranchTip; observed: number; baseline: string | null } | undefined;
   readonly active: readonly Operation[];
+  readonly recorded?: readonly RecordedActivity[];
   readonly requests: number;
   readonly requestIds?: readonly string[];
   readonly place: number;

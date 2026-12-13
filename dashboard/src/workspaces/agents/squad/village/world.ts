@@ -14,7 +14,8 @@ import { ball, batch, dispose, group, v } from './models.ts';
 import { working, neighborhoods, type Resident } from './residents.ts';
 import { buildHome } from './architecture.ts';
 import { homeFor } from './history.ts';
-import { occupations, walkCycle } from './activity.ts';
+import { occupations, recordedPose, walkCycle } from './activity.ts';
+import type { Moment } from './playback.ts';
 import { yard } from './workshops.ts';
 
 type Citizen = ReturnType<typeof addressOf> & {
@@ -100,6 +101,9 @@ export function mountWorld(
   let fence: WebGLSync | null = null;
   let work = false;
   let animateUntil = 0;
+  let replayMoment: Moment | undefined;
+  let replayStart = 0;
+  let replayReduced = false;
 
   const pins = new Map<number, T.Vector3>();
   const centerAt = (i: number) => centers[pages[i]!.rows[0]!.lot ?? i]!;
@@ -184,7 +188,7 @@ export function mountWorld(
         home.style,
         home.stage,
         [...home.paths].slice(0, 4),
-        tasks[0],
+        row.recorded ?? tasks[0],
       ]);
       if (current?.key === key) continue;
       if (current) dispose(current.building);
@@ -192,7 +196,7 @@ export function mountWorld(
       const model = buildHome(building, home.style, home.seed, home.stage, false);
       weather(model, wearOf(row), 'home');
       model.rotation.y = c.angle;
-      yard(building, home.seed, tasks[0]!, [...home.paths], -Math.sign(c.angle));
+      yard(building, home.seed, tasks[0]!, [...home.paths], -Math.sign(c.angle), row.recorded);
       if (affected.has(id)) distress(building, Math.sign(c.angle) * 1.86, 2.67, 1.71, 1.19);
       batch(building);
       const rig = current?.rig ?? creature(home.seed % 4, home.seed);
@@ -200,7 +204,7 @@ export function mountWorld(
       detailed.set(id, { key, building, rig, location: c.at.clone() });
       renderer.shadowMap.needsUpdate = true;
     }
-    work = visible.some((c) => working(c.row));
+    work = visible.some((c) => working(c.row) || c.row.recorded?.length);
     canvas.dataset.detail = String(detailed.size);
     canvas.dataset.level = level;
     paths.visible = linksVisible && level === 'home';
@@ -269,29 +273,43 @@ export function mountWorld(
       const { rig, location } = d;
       const focused = c.row.actor.id === chosen;
       const task = c.tasks[0]!;
-      const state = walkCycle(task, paused || stale ? 0 : time, c.home.seed);
       const inward = -Math.sign(c.angle);
-      location.copy(c.at);
-      location.x += state.x * inward;
-      const travel = task === 'message' || task === 'subagent' || task === 'file_search';
-      if (travel && !focused) {
-        const u = (state.x + 1.84) / 3.03;
-        const green = centerAt(c.street);
-        // Leave from the gate, keeping to this side of the lane on the way to the common.
-        const cross = (1 - u) ** 2;
-        const lane = green.x - inward * 1.86;
-        location.x = lane + (c.at.x - lane) * u * u;
-        location.z = c.at.z + (green.z - c.at.z - (c.row.place < 2 ? 1.99 : -1.99)) * cross;
-        location.z += Math.sin(u * Math.PI) * 0.67;
-      } else location.z += state.z;
-      location.y = 0.105 * Math.abs(state.step);
+      const recorded = c.row.recorded?.[0];
+      const elapsed = time - replayStart;
+      let step: number;
+      if (recorded) {
+        const state = recordedPose(recorded, inward, replayReduced || (paused && elapsed === 0) ? null : elapsed);
+        location.copy(c.house);
+        location.x += state.x;
+        location.z += state.z;
+        rig.root.rotation.y = state.turn;
+        rig.pose(replayReduced ? 0 : elapsed, state.busy, focused, false, false, false);
+        step = state.step;
+      } else {
+        const state = walkCycle(task, paused || stale ? 0 : time, c.home.seed);
+        location.copy(c.at);
+        location.x += state.x * inward;
+        const travel = task === 'message' || task === 'subagent' || task === 'file_search';
+        if (travel && !focused) {
+          const u = (state.x + 1.84) / 3.03;
+          const green = centerAt(c.street);
+          // Leave from the gate, keeping to this side of the lane on the way to the common.
+          const cross = (1 - u) ** 2;
+          const lane = green.x - inward * 1.86;
+          location.x = lane + (c.at.x - lane) * u * u;
+          location.z = c.at.z + (green.z - c.at.z - (c.row.place < 2 ? 1.99 : -1.99)) * cross;
+          location.z += Math.sin(u * Math.PI) * 0.67;
+        } else location.z += state.z;
+        rig.root.rotation.y = state.turn * inward;
+        rig.pose(time, working(c.row), focused, !!c.row.requests, task === 'settled');
+        step = state.step;
+      }
+      location.y = 0.105 * Math.abs(step);
       rig.root.position.copy(location);
-      rig.root.rotation.y = state.turn * inward;
       rig.root.scale.setScalar(task === 'settled' ? 0.74 : 1);
-      rig.pose(time, working(c.row), focused, !!c.row.requests, task === 'settled');
       for (const part of rig.root.children) {
         if (part.name === 'left-foot' || part.name === 'right-foot') {
-          const phase = (part.name === 'left-foot' ? 1 : -1) * state.step;
+          const phase = (part.name === 'left-foot' ? 1 : -1) * step;
           part.position.z = 0.103 + 0.21 * phase;
           part.position.y = 0.167 + 0.16 * Math.max(0, phase);
         }
@@ -410,7 +428,11 @@ export function mountWorld(
     outdated: boolean,
     places: ReadonlyMap<string, Destination>,
     destination: string | null,
+    replay?: { moment: Moment; reducedMotion: boolean },
   ) {
+    if (replay?.moment !== replayMoment) replayStart = time;
+    replayMoment = replay?.moment;
+    replayReduced = replay?.reducedMotion ?? false;
     const initial = !scenery;
     const capacity = Math.max(1, ...streets.map((rows, i) => (rows[0]?.lot ?? i) + 1));
     if (centers.length < capacity) {

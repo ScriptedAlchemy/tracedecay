@@ -156,9 +156,9 @@ export function creature(index: number, variant: number) {
   shade.rotation.x = -Math.PI / 2;
   shade.position.set(0.065, 0.022, 0.012);
   root.add(shade);
-  function pose(t: number, active: boolean, focus: boolean, waiting: boolean, asleep = false) {
+  function pose(t: number, active: boolean, focus: boolean, waiting: boolean, asleep = false, carry = active) {
     if (asleep) t = 0;
-    task.visible = active;
+    task.visible = carry;
     signal.visible = waiting;
     glow.visible = focus;
     const beat = t * 2.67 + phase;

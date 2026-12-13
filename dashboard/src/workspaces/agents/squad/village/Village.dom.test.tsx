@@ -1,6 +1,7 @@
-import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
+import type { ToolObservation } from '../model.ts';
 import { Village } from './Village.tsx';
 
 const scene = vi.hoisted(() => ({
@@ -53,7 +54,7 @@ it('follows roster selection across streets, keeps both calls and returns to the
   };
   const { container, rerender, unmount } = render(<Village {...props} selectedId={null} />);
   await waitFor(() =>
-    expect(scene.update).toHaveBeenCalledWith(streets, null, false, true, false, new Map(), null),
+    expect(scene.update).toHaveBeenCalledWith(streets, null, false, true, false, new Map(), null, undefined),
   );
   rerender(<Village {...props} selectedId="Scout" />);
   expect(screen.getByText('Street 2 of 2')).toBeTruthy();
@@ -66,7 +67,7 @@ it('follows roster selection across streets, keeps both calls and returns to the
   await user.click(screen.getByRole('button', { name: 'Previous street' }));
   expect(screen.getByText('Street 1 of 2')).toBeTruthy();
   await user.click(screen.getByRole('button', { name: 'Delegation links' }));
-  expect(scene.update).toHaveBeenLastCalledWith(streets, null, true, true, false, new Map(), null);
+  expect(scene.update).toHaveBeenLastCalledWith(streets, null, true, true, false, new Map(), null, undefined);
   fireEvent(container.querySelector('canvas')!, new Event('webglcontextlost'));
   expect(props.onUnavailable).toHaveBeenCalledOnce();
   unmount();
@@ -150,6 +151,15 @@ function villageFixture() {
   };
 }
 
+const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+const tick = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+async function openReplay() {
+  const button = screen.getByRole('button', { name: 'Replay' });
+  await waitFor(() => expect(button.hasAttribute('disabled')).toBe(false));
+  fireEvent.click(button);
+}
+
 it('holds live shots, follows a new request once and yields the camera without changing selection', async () => {
   const props = villageFixture();
   const { container, rerender } = render(<Village {...props} />);
@@ -191,7 +201,7 @@ it('replays only observed files, groups timestamps, pins the window and invalida
   row.actor.files.push({ ...row.actor.files[0]!, path: 'also.ts', status: 'failed' });
   const { rerender } = render(<Village {...props} selectedId="Basil" />);
   await waitFor(() => expect(screen.getByText(/1 pending request/)).toBeTruthy());
-  fireEvent.click(screen.getByRole('button', { name: 'Replay' }));
+  await openReplay();
   expect(screen.queryByText(/pending request/)).toBeNull();
   expect(screen.queryByText('Basil.ts')).toBeNull();
   expect(screen.getByText('Rowan.ts')).toBeTruthy();
@@ -199,9 +209,8 @@ it('replays only observed files, groups timestamps, pins the window and invalida
   expect(id).toBe('Rowan');
   expect(freeze).toBe(true);
   expect(destinations.size).toBe(0);
-  expect(streets.flat()[1].actor.files).toEqual([]);
-  expect(streets.flat()[1].requests).toBe(0);
-  expect(streets[0][0].active).toEqual([]);
+  expect(streets.flat().map((row: { actor: { id: string } }) => row.actor.id)).toEqual(['Rowan']);
+  expect(streets[0][0]).toMatchObject({ active: [], requests: 0, recorded: ['file_change'] });
   fireEvent.click(screen.getByRole('button', { name: 'Next observation' }));
   expect(screen.getByText('Basil.ts')).toBeTruthy();
   expect(screen.getByText('also.ts')).toBeTruthy();
@@ -216,10 +225,152 @@ it('replays only observed files, groups timestamps, pins the window and invalida
     },
   };
   rerender(<Village {...props} selectedId="Basil" streets={[[first, further]]} />);
-  expect(screen.getByText('File replay · 2 of 2')).toBeTruthy();
+  expect(screen.getByText('Replay · 2 of 2')).toBeTruthy();
   expect(screen.queryByText('new.ts')).toBeNull();
   rerender(<Village {...props} selectedId="Basil" streets={[[first]]} />);
   expect(screen.queryByText('Basil.ts')).toBeNull();
   expect(screen.queryByText('Back to live')).toBeNull();
   expect(props.onSelect).not.toHaveBeenCalled();
+});
+
+function tool(kind: ToolObservation['kind'], at: string, details: Partial<ToolObservation> = {}): ToolObservation {
+  return { id: kind, at, kind, status: 'completed', checkoutId: null, ...details };
+}
+
+it('plays mixed history, pauses at the current frame, and stops after the final caption', async () => {
+  const props = villageFixture();
+  const [rowan, basil] = props.streets[0]!;
+  const failed = tool('test', basil!.actor.files[0]!.at, { status: 'failed', exitCode: 3 });
+  const stopped = tool('message', '2026-12-10T10:00:40.000Z', { status: 'cancelled' });
+  render(<Village {...props} streets={[[{ ...rowan!, actor: { ...rowan!.actor, tools: [stopped, failed] } }, basil!]]} />);
+  await openReplay();
+  const slider = screen.getByRole<HTMLInputElement>('slider', { name: 'Replay position' });
+  expect(slider.getAttribute('aria-valuetext')).toBe('1 of 3');
+  expect(screen.queryByText('Basil.ts')).toBeNull();
+  vi.useFakeTimers();
+  try {
+    click('Play');
+    expect(scene.update.mock.calls.at(-1)?.[3]).toBe(false);
+    await tick(1000);
+    click('Pause');
+    expect(scene.update.mock.calls.at(-1)?.[3]).toBe(true);
+    await tick(5000);
+    expect(slider.value).toBe('0');
+    click('Play');
+    await tick(1399);
+    expect(slider.value).toBe('0');
+    await tick(1);
+    expect(slider.value).toBe('1');
+    const captions = within(screen.getByRole('list')).getAllByRole('listitem').map((item) => item.textContent);
+    expect(captions).toEqual(expect.arrayContaining([
+      'Rowan · Test command · failed · Exit code 3',
+      expect.stringContaining('Basil.ts'),
+    ]));
+    expect(captions).toHaveLength(2);
+    await tick(4799);
+    expect(slider.value).toBe('1');
+    await tick(1);
+    expect(slider.value).toBe('2');
+    expect(screen.getByRole('listitem').textContent).toBe('Rowan · Message · cancelled');
+    await tick(2400);
+    expect(slider.value).toBe('2');
+    expect(screen.getByRole('button', { name: 'Play' })).toBeTruthy();
+    expect(vi.getTimerCount()).toBe(0);
+    click('Play');
+    expect(slider.value).toBe('0');
+    click('Back to live');
+    expect(screen.queryByRole('slider', { name: 'Replay position' })).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(props.onSelect).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('offers replay for tools alone and preserves recorded outcomes with reduced motion', async () => {
+  const props = villageFixture();
+  vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  const row = props.streets[0]![0]!;
+  const result = tool('test', '2026-12-10T10:00:00Z', { exitCode: 0 });
+  const search = tool('web_search', result.at, { status: 'interrupted' });
+  render(<Village {...props} streets={[[{ ...row, actor: { ...row.actor, files: [], tools: [result, search] } }]]} />);
+  await openReplay();
+  expect(screen.getByRole('slider', { name: 'Replay position' }).hasAttribute('disabled')).toBe(true);
+  expect(screen.getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+    'Rowan · Test command · completed · Exit code 0',
+    'Rowan · Web search · interrupted',
+  ]);
+  vi.useFakeTimers();
+  try {
+    click('Play');
+    const [streets, , , freeze, , , , frame] = scene.update.mock.calls.at(-1)!;
+    expect(freeze).toBe(true);
+    expect(frame.reducedMotion).toBe(true);
+    expect(streets[0][0]).toMatchObject({ recorded: ['test', 'web_search'], active: [], requests: 0 });
+    expect(streets[0][0].home.stage).toBe(0);
+    await tick(2400);
+    expect(screen.getByRole('button', { name: 'Play' })).toBeTruthy();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('stops on a user seek and exits replay for corrected evidence', async () => {
+  const props = villageFixture();
+  const [rowan, basil] = props.streets[0]!;
+  const result = tool('command', '2026-12-10T10:00:12Z', { exitCode: 1, status: 'failed' });
+  const rows = [[{ ...rowan!, actor: { ...rowan!.actor, tools: [result] } }, basil!]];
+  const { rerender } = render(<Village {...props} streets={rows} />);
+  await openReplay();
+  vi.useFakeTimers();
+  try {
+    click('Play');
+    const slider = screen.getByRole<HTMLInputElement>('slider', { name: 'Replay position' });
+    fireEvent.change(slider, { target: { value: '1' } });
+    expect(slider.value).toBe('1');
+    expect(screen.getByRole('button', { name: 'Play' })).toBeTruthy();
+    await tick(4800);
+    expect(slider.value).toBe('1');
+    click('Previous observation');
+    expect(slider.value).toBe('0');
+    click('Play');
+    const corrected = { ...result, exitCode: 2 };
+    rerender(<Village {...props} streets={[[{ ...rowan!, actor: { ...rowan!.actor, tools: [corrected] } }, basil!]]} />);
+    expect(screen.queryByRole('slider', { name: 'Replay position' })).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+    click('Replay');
+    click('Next observation');
+    click('Next observation');
+    expect(screen.getByRole('listitem').textContent).toBe('Rowan · Command · failed · Exit code 2');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('stops advancing in a hidden document and leaves replay when data is stale', async () => {
+  const props = villageFixture();
+  const { rerender } = render(<Village {...props} />);
+  await openReplay();
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+  vi.useFakeTimers();
+  try {
+    click('Play');
+    hidden.mockReturnValue(true);
+    fireEvent(document, new Event('visibilitychange'));
+    expect(screen.getByRole('button', { name: 'Play' })).toBeTruthy();
+    await tick(4800);
+    expect(screen.getByText('Replay · 1 of 2')).toBeTruthy();
+    expect(vi.getTimerCount()).toBe(0);
+    hidden.mockReturnValue(false);
+    fireEvent(document, new Event('visibilitychange'));
+    expect(screen.getByRole('button', { name: 'Play' })).toBeTruthy();
+    click('Play');
+    rerender(<Village {...props} stale />);
+    expect(screen.queryByRole('slider', { name: 'Replay position' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Replay' }).hasAttribute('disabled')).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    hidden.mockRestore();
+    vi.useRealTimers();
+  }
 });

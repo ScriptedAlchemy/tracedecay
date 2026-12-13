@@ -115,6 +115,10 @@
     serif;
   z-index: 1;
 }
+.td-town span.td-town-label {
+  background: #33473b;
+  pointer-events: none;
+}
 .td-town-label > span:first-child {
   display: flex;
   align-items: center;
@@ -455,7 +459,7 @@
   opacity: 0.56;
   cursor: default;
 }
-.td-town-seek button {
+.td-town-seek button:not(.td-town-play) {
   min-width: 40px;
   font-size: 22px;
 }

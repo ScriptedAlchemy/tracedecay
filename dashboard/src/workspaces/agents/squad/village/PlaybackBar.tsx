@@ -1,15 +1,20 @@
-import { actorLabel, type Actor } from '../model.ts';
+import { actorLabel, type Actor, type ToolObservation } from '../model.ts';
 import { lineCounts } from './history.ts';
-import type { Moment, Shot } from './playback.ts';
+import { signature, type Replay, type Shot } from './playback.ts';
 
-export interface Replay {
-  moments: Moment[];
-  index: number;
-}
+const toolNames: Record<ToolObservation['kind'], string> = {
+  command: 'Command',
+  test: 'Test command',
+  file_search: 'File search',
+  web_search: 'Web search',
+  message: 'Message',
+};
 
 export function PlaybackBar({
   replay,
   seek,
+  toggleReplay,
+  replayDisabled,
   watching,
   shot,
   toggle,
@@ -20,6 +25,8 @@ export function PlaybackBar({
 }: {
   replay: Replay | null;
   seek: (index: number | null) => void;
+  toggleReplay: () => void;
+  replayDisabled: boolean;
   watching: boolean;
   shot: Shot | undefined;
   toggle: () => void;
@@ -45,8 +52,8 @@ export function PlaybackBar({
             Watch
           </button>
         )}
-        {available && (
-          <button type="button" onClick={() => seek(replay ? null : 0)}>
+        {(available || replay) && (
+          <button type="button" disabled={!replay && replayDisabled} onClick={() => seek(replay ? null : 0)}>
             {replay ? 'Back to live' : 'Replay'}
           </button>
         )}
@@ -55,13 +62,16 @@ export function PlaybackBar({
         )}
         {replay && (
           <strong>
-            File replay · {replay.index + 1} of {replay.moments.length}
+            Replay · {replay.index + 1} of {replay.moments.length}
           </strong>
         )}
       </div>
       {replay && moment && (
         <>
           <div className="td-town-seek">
+            <button className="td-town-play" type="button" onClick={toggleReplay}>
+              {replay.clock.state === 'playing' ? 'Pause' : 'Play'}
+            </button>
             <button
               type="button"
               aria-label="Previous observation"
@@ -72,7 +82,8 @@ export function PlaybackBar({
             </button>
             <input
               type="range"
-              aria-label="Village file history"
+              aria-label="Replay position"
+              aria-valuetext={`${replay.index + 1} of ${replay.moments.length}`}
               min={0}
               max={replay.moments.length - 1}
               value={replay.index}
@@ -90,21 +101,29 @@ export function PlaybackBar({
           </div>
           <time dateTime={new Date(moment.time).toISOString()}>{new Date(moment.time).toLocaleString()}</time>
           <ul aria-live="polite">
-            {moment.records.map(({ actor, file }) => (
-              <li key={JSON.stringify([actor, file.id, file.path])}>
-                <strong>{name(actor)}</strong> ·{' '}
-                {file.kind === 'checkpoint' ? 'Checkpoint' : (file.action ?? 'File change')} · {file.status}
-                <code>
-                  {file.previousPath && file.previousPath + ' → '}
-                  {file.path} {lineCounts(file)}
-                </code>
-                {file.revision && <code>{file.revision}</code>}
+            {moment.records.map((record) => (
+              <li key={signature(record)}>
+                <strong>{name(record.actor)}</strong> ·{' '}
+                {record.kind === 'file' ? (
+                  <>
+                    {record.file.kind === 'checkpoint' ? 'Checkpoint' : (record.file.action ?? 'File change')} ·{' '}
+                    {record.file.status}
+                    <code>
+                      {record.file.previousPath && record.file.previousPath + ' → '}
+                      {record.file.path} {lineCounts(record.file)}
+                    </code>
+                    {record.file.revision && <code>{record.file.revision}</code>}
+                  </>
+                ) : (
+                  <>
+                    {toolNames[record.tool.kind]} · {record.tool.status}
+                    {record.tool.exitCode !== undefined && ` · Exit code ${record.tool.exitCode}`}
+                  </>
+                )}
               </li>
             ))}
           </ul>
-          <small>
-            Streets follow recorded edits. File history may have gaps. The roster and Attention stay live.
-          </small>
+          <small>Recorded activity may have gaps. The roster and Attention stay live.</small>
         </>
       )}
     </div>

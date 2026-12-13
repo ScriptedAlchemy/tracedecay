@@ -106,10 +106,20 @@ export interface FileObservation {
   readonly deletions?: number;
 }
 
+export interface ToolObservation {
+  readonly id: string;
+  readonly at: string;
+  readonly kind: 'command' | 'test' | 'file_search' | 'web_search' | 'message';
+  readonly status: 'completed' | 'failed' | 'cancelled' | 'interrupted';
+  readonly checkoutId: string | null;
+  readonly exitCode?: number;
+}
+
 export interface Actor {
   readonly settled?: boolean;
   readonly quiet?: boolean;
   readonly files?: readonly FileObservation[];
+  readonly tools?: readonly ToolObservation[];
   readonly checkout?: Checkout;
   readonly work?: readonly LinkedWork[];
   readonly id: string;

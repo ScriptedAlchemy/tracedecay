@@ -1,4 +1,5 @@
 import { working, type Resident } from './residents.ts';
+import type { ToolObservation } from '../model.ts';
 
 export const activities = {
   file_change: 'Editing at the drafting table',
@@ -15,8 +16,19 @@ export const activities = {
   settled: 'Settled in for the night',
 };
 export type Activity = keyof typeof activities;
+export type RecordedActivity = 'file_change' | ToolObservation['kind'];
+
+export const stations: Record<RecordedActivity, { x: number; z: number }> = {
+  file_change: { x: -1.48, z: 2.9 },
+  command: { x: -2.24, z: 4.55 },
+  test: { x: 1.18, z: 2.9 },
+  file_search: { x: 1.33, z: 4.7 },
+  web_search: { x: 3.15, z: 3.02 },
+  message: { x: -0.16, z: 5.26 },
+};
 
 export function occupations(row: Resident): Activity[] {
+  if (row.recorded) return row.recorded.length ? [...row.recorded] : ['unknown'];
   const tasks = new Set<Activity>();
   for (const op of row.active) {
     if (Object.hasOwn(activities, op.kind)) tasks.add(op.kind as Activity);
@@ -29,6 +41,24 @@ export function occupations(row: Resident): Activity[] {
   if (row.actor.quiet) return ['quiet'];
   if (row.actor.retained || row.actor.status == null) return ['unknown'];
   return ['quiet'];
+}
+
+export function recordedPose(activity: RecordedActivity, direction: number, elapsed: number | null) {
+  const station = stations[activity];
+  const startX = -0.94;
+  const startZ = 3.7;
+  const endZ = station.z + 1.01;
+  const u = elapsed === null ? 1 : Math.min(1, elapsed / 0.85);
+  const eased = u * u * (3 - 2 * u);
+  const dx = direction * (station.x - startX);
+  const dz = endZ - startZ;
+  return {
+    x: direction * startX + dx * eased,
+    z: startZ + dz * eased,
+    turn: u === 1 ? Math.PI : Math.atan2(dx, dz),
+    step: u === 1 ? 0 : Math.sin(u * Math.PI) * Math.sin(u * 20),
+    busy: u === 1,
+  };
 }
 
 // Work happens in the yard and on the common path. The resident's side of the lane

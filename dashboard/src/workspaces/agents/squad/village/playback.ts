@@ -1,6 +1,7 @@
 import { observations, currentHomes } from './history.ts';
 import { failedCI, workName, workStatus } from './work.ts';
-import type { FileObservation } from '../model.ts';
+import type { FileObservation, ToolObservation } from '../model.ts';
+import type { RecordedActivity } from './activity.ts';
 import { assignDistricts, streets as arrange, type Resident } from './residents.ts';
 
 export type Streets = readonly (readonly Resident[])[];
@@ -41,28 +42,59 @@ export function nextShot(current: ReadonlyMap<string, Shot>, seen: ReadonlySet<s
   return best;
 }
 
-interface Observation {
-  actor: string;
-  file: FileObservation;
-}
+type Observation = { actor: string } &
+  ({ kind: 'file'; file: FileObservation } | { kind: 'tool'; tool: ToolObservation });
 export interface Moment {
-  time: number;
-  records: Observation[];
+  readonly time: number;
+  readonly records: readonly Observation[];
 }
 
-// A checkpoint may list several paths. Preserve ties instead of inventing a
-// sequence between them, or between two actors with the same source time.
+export interface Replay {
+  readonly moments: readonly Moment[];
+  readonly index: number;
+  readonly clock:
+    | { state: 'paused'; remaining: number }
+    | { state: 'playing'; advanceAt: number }
+    | { state: 'finished' };
+}
+
+function dwell(moments: readonly Moment[], index: number) {
+  const gap = (moments[index + 1]?.time ?? moments[index]!.time) - moments[index]!.time;
+  return Math.min(4800, Math.max(2400, gap / 8));
+}
+
+export function replayFrame(moments: readonly Moment[], index: number): Replay {
+  return { moments, index, clock: { state: 'paused', remaining: dwell(moments, index) } };
+}
+
+export function playReplay(replay: Replay): Replay {
+  const { clock, moments } = replay;
+  if (clock.state === 'playing') return replay;
+  const index = clock.state === 'finished' ? 0 : replay.index;
+  const remaining = clock.state === 'paused' ? clock.remaining : dwell(moments, index);
+  return { moments, index, clock: { state: 'playing', advanceAt: performance.now() + remaining } };
+}
+
+export function pauseReplay(replay: Replay): Replay {
+  if (replay.clock.state !== 'playing') return replay;
+  const remaining = Math.max(0, replay.clock.advanceAt - performance.now());
+  return { ...replay, clock: { state: 'paused', remaining } };
+}
+
 export function timeline(people: readonly Resident[]) {
-  const moments = new Map<number, Moment>();
-  for (const { actor } of people) {
-    for (const file of observations(actor)) {
-      const time = Date.parse(file.at);
-      const moment = moments.get(time) ?? { time, records: [] };
-      moment.records.push({ actor: actor.id, file });
-      moments.set(time, moment);
-    }
+  const moments = new Map<number, Observation[]>();
+  function append(at: string, record: Observation) {
+    const time = Date.parse(at);
+    if (!Number.isFinite(time)) return;
+    const group = moments.get(time) ?? [];
+    group.push(record);
+    moments.set(time, group);
   }
-  return Array.from(moments.values()).sort((a, b) => a.time - b.time);
+  for (const { actor } of people) {
+    for (const file of observations(actor, true)) append(file.at, { actor: actor.id, kind: 'file', file });
+    for (const tool of actor.tools ?? []) append(tool.at, { actor: actor.id, kind: 'tool', tool });
+  }
+  return Array.from(moments, ([time, records]): Moment => ({ time, records })).sort((a, b) => a.time - b.time);
 }
 
 // Pin the window on entry. Appends cannot move the playhead. A removal,
@@ -73,9 +105,16 @@ export function retained(moments: readonly Moment[], current: readonly Moment[])
   return moments.every((m) => m.records.every((record) => signatures.has(signature(record))));
 }
 
-function signature({ actor, file }: Observation) {
+export function signature(record: Observation) {
+  const { actor, kind } = record;
+  if (kind === 'tool') {
+    const { checkoutId, id, at, kind: activity, status, exitCode } = record.tool;
+    return JSON.stringify([actor, kind, checkoutId, id, at, activity, status, exitCode]);
+  }
+  const { file } = record;
   return JSON.stringify([
     actor,
+    kind,
     file.checkoutId,
     file.id,
     file.path,
@@ -91,34 +130,54 @@ function signature({ actor, file }: Observation) {
 }
 
 export function reconstruct(streets: Streets, moments: readonly Moment[], index: number) {
-  const files = new Map<string, FileObservation[]>();
+  const history = new Map<string, {
+    files: FileObservation[];
+    tools: ToolObservation[];
+    checkout: { time: number; ids: Set<string> } | null;
+  }>();
+  const activities = new Map<string, Set<RecordedActivity>>();
   for (const moment of moments.slice(0, index + 1)) {
-    for (const { actor, file } of moment.records) {
-      const list = files.get(actor) ?? [];
-      list.push(file);
-      files.set(actor, list);
+    for (const record of moment.records) {
+      const evidence = history.get(record.actor) ?? { files: [], tools: [], checkout: null };
+      const item = record.kind === 'file' ? record.file : record.tool;
+      if (record.kind === 'file') evidence.files.push(record.file);
+      else evidence.tools.push(record.tool);
+      if (item.checkoutId !== null) {
+        if (evidence.checkout?.time !== moment.time) evidence.checkout = { time: moment.time, ids: new Set() };
+        evidence.checkout.ids.add(item.checkoutId);
+      }
+      history.set(record.actor, evidence);
+      if (moment !== moments[index] || item.kind === 'checkpoint') continue;
+      const tasks = activities.get(record.actor) ?? new Set<RecordedActivity>();
+      tasks.add(item.kind);
+      activities.set(record.actor, tasks);
     }
   }
-  const snapshot = streets.map((rows) =>
-    rows.map(({ actor, place, lot, district }) => ({
-      place,
-      ...(lot !== undefined && { lot }),
-      ...(district !== undefined && { district }),
+  const identities = new Map(streets.flat().map(({ actor }) => [actor.id, actor]));
+  const rows = [...history].flatMap(([actorId, evidence]) => {
+    const actor = identities.get(actorId);
+    if (!actor) return [];
+    const checkout = evidence.checkout?.ids;
+    const id = checkout?.size === 1 ? checkout.values().next().value : undefined;
+    return [{
       actor: {
-        ...actor,
-        files: files.get(actor.id) ?? [],
+        id: actor.id,
+        name: actor.name,
+        provider: actor.provider,
+        link: 'root' as const,
+        parentId: null,
+        ...(id !== undefined && { checkout: { id, name: id, branch: null } }),
+        files: evidence.files,
+        tools: evidence.tools,
         status: null,
-        settled: false,
-        quiet: false,
         startedAt: null,
         endedAt: null,
-        work: [],
       },
       active: [],
       requests: 0,
-    })),
-  );
-  const rows = snapshot.flat();
+      recorded: [...(activities.get(actor.id) ?? [])],
+    }];
+  });
   const actors = rows.map((row) => row.actor);
   const homes = currentHomes(actors);
   const planned = assignDistricts(actors, new Map(), homes);
