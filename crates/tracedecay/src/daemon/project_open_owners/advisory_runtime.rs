@@ -80,6 +80,7 @@ use tracedecay_hooks::{
     HookConfigurationFileReaderV1, HookConfigurationReadOutcomeV1, HookConfigurationSubscriberV1,
     HookFeedbackRollbackSwitchV1, hook_configuration_path,
 };
+use tracedecay_lsp::analyzer::broker::AdmittedLspProvider;
 use tracedecay_lsp::{
     DiagnosticTrigger, FeedbackCycleRequest, FeedbackCycleRuntimePort, LspRuntimeFailure,
     LspRuntimeFuture,
@@ -1013,8 +1014,11 @@ async fn refresh_feedback_cycle(
         .diagnostic_broker
         .lock()
         .await
-        .mounted_providers_for_files(&indexed_files)
-        .await;
+        .admitted_providers_for_files(&indexed_files)
+        .await
+        .iter()
+        .filter_map(AdmittedLspProvider::mounted)
+        .collect();
     let provider_seed =
         tracedecay_code_index_runtime::code_index_scheduler::feedback_document_identity_from_generation(
             indexed_generation,

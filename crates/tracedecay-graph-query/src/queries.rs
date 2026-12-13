@@ -689,10 +689,6 @@ fn fold_health_aggregates(
     aggregates
 }
 
-pub fn is_test_marker(record: &tracedecay_code_index::lineage::LineageSymbolRecordV1) -> bool {
-    tracedecay_code_index::is_test_marker(record)
-}
-
 fn unavailable(detail: &str) -> GraphQueryError {
     GraphQueryError::EvidenceUnavailable {
         reason_code: "verified-code-graph-evidence-unavailable",

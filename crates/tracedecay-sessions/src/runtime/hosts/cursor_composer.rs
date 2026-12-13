@@ -37,11 +37,10 @@
 //! Each composer source advances through its ordered bubbles using the
 //! authoritative observation cursor. The cursor is compare-and-swap bound to
 //! the snapshot generation and `SnapshotOrder`, so a sweep replays only
-//! uncovered positions. Because a composer session id equals the stem of its
-//! JSONL transcript for ~94% of sessions, the composer sweep runs *before* the
-//! JSONL [`crate::runtime::hosts::cursor::CursorSweepSource`] and hands it the set of
-//! composer-owned session ids to skip, so the richer composer rows win and no
-//! message row is ever double-ingested.
+//! uncovered positions. Because a composer session id often equals the stem of
+//! its JSONL transcript, the composer sweep runs before the JSONL Cursor sweep
+//! and hands it the set of composer-owned session ids to skip, so the richer
+//! composer rows win and no message row is ever double-ingested.
 
 mod capture;
 mod ingest;

@@ -18,7 +18,7 @@ use super::digest::{
 };
 use super::dispatch::run_source_edit;
 use super::journal::{
-    ResolvedSourceEditPreview, SourceEditDurability, SourceEditDurableRequestV1,
+    ReceiptFamily, ResolvedSourceEditPreview, SourceEditDurability, SourceEditDurableRequestV1,
     SourceEditJournalStateV1, SourceEditJournalV1, same_source_edit_authority,
 };
 use super::outcome::{SourceEditApplicationResult, SourceEditDurableOutcomeV1, SourceEditOutcome};
@@ -90,7 +90,9 @@ fn persist_pre_effect_result(
         predicted: predicted_state,
         candidate_files,
     } = state;
-    if let Some(stored) = durability.load_receipt(&request.idempotency_key)? {
+    if let Some(stored) =
+        durability.load_receipt(&ReceiptFamily::ORIGINAL, &request.idempotency_key)?
+    {
         if stored.input_digest != *input_digest {
             return Err(idempotency_conflict(
                 "source edit idempotency key conflicts with a prior input",
@@ -121,7 +123,7 @@ fn persist_pre_effect_result(
         ReconciliationState::Reconciled,
         control_observation,
     )?;
-    durability.persist_receipt(&record)?;
+    durability.persist_receipt(&ReceiptFamily::ORIGINAL, &record)?;
     Ok(record.into_live_application_result(outcome, None))
 }
 
@@ -205,7 +207,7 @@ fn persist_unknown(
     verification: Option<SourceEditVerificationV1>,
 ) -> Result<SourceEditApplicationResult> {
     let record = unknown_record(journal)?;
-    durability.persist_receipt(&record)?;
+    durability.persist_receipt(&ReceiptFamily::ORIGINAL, &record)?;
     Ok(record.into_live_application_result(live_outcome, verification))
 }
 
@@ -309,7 +311,9 @@ where
             );
         }
         Err(error) => {
-            if durability.load_receipt(&request.idempotency_key)?.is_some()
+            if durability
+                .load_receipt(&ReceiptFamily::ORIGINAL, &request.idempotency_key)?
+                .is_some()
                 || durability.load_journal()?.is_some()
             {
                 return Err(application_problem(error));
@@ -511,7 +515,7 @@ where
             "source edit timed out before the effect",
         );
         let record = interrupted_record(&journal, &live_outcome, stop)?;
-        durability.persist_receipt(&record)?;
+        durability.persist_receipt(&ReceiptFamily::ORIGINAL, &record)?;
         durability.clear_journal()?;
         return Ok(record.into_live_application_result(live_outcome, None));
     }
@@ -627,7 +631,7 @@ where
         ended_at,
         control_observation,
     )?;
-    durability.persist_receipt(&record)?;
+    durability.persist_receipt(&ReceiptFamily::ORIGINAL, &record)?;
     durability.clear_journal()?;
     Ok(record.into_live_application_result(outcome, verification))
 }

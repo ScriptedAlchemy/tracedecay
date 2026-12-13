@@ -100,7 +100,6 @@
    * 14px root), and there is no `--color-edge`, so `border-edge` falls back to
    * currentColor: hairlines are `border-edge-subtle` or `border-edge-strong`. */
   --radius-panel: var(--radius-panel);
-  --radius-standard: var(--radius-standard);
   --radius-chip: var(--radius-chip);
 }
 

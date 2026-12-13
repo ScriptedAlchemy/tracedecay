@@ -13,7 +13,8 @@ use super::JOURNAL_VERSION;
 use super::control::SourceEditEffectControlV1;
 use super::digest::source_edit_state_digest;
 use super::journal::{
-    SourceEditDurability, SourceEditJournalStateV1, SourceEditJournalV1, same_source_edit_authority,
+    ReceiptFamily, SourceEditDurability, SourceEditJournalStateV1, SourceEditJournalV1,
+    same_source_edit_authority,
 };
 use super::outcome::{SourceEditApplicationResult, SourceEditDurableOutcomeV1, SourceEditOutcome};
 use super::port::SourceEditRuntime;
@@ -140,7 +141,10 @@ fn recover_reconciliation_attempt(
     {
         publish_reconciled_receipts(durability, &journal)?;
     }
-    let Some(stored) = durability.load_reconciliation_receipt(&request.attempt_idempotency_key)?
+    let Some(stored) = durability.load_receipt(
+        &ReceiptFamily::RECONCILIATION,
+        &request.attempt_idempotency_key,
+    )?
     else {
         return Ok(None);
     };
@@ -160,7 +164,7 @@ fn recover_reconciliation_attempt(
         && stored.outcome.observed_state.is_none()
     {
         let original = durability
-            .load_receipt(&request.idempotency_key)?
+            .load_receipt(&ReceiptFamily::ORIGINAL, &request.idempotency_key)?
             .ok_or_else(|| {
                 config_error(
                     "completed reconciliation attempt is missing its original effect receipt",
@@ -280,7 +284,7 @@ fn reconcile_prepared_source_edit_controlled(
                 EffectTermination::Completed,
                 None,
             )?;
-            durability.persist_reconciliation_receipt(&record)?;
+            durability.persist_receipt(&ReceiptFamily::RECONCILIATION, &record)?;
             return Ok(record.into_live_application_result(outcome, None));
         }
         SourceEditReconciliationDispositionV1::ConfirmCommitted { committed_state } => {
@@ -386,7 +390,7 @@ fn reconcile_prepared_source_edit_controlled(
         publish_reconciled_receipts(durability, &journal)?;
         return Ok(attempt_record.into_live_application_result(attempt_outcome, None));
     } else {
-        durability.persist_receipt(&record)?;
+        durability.persist_receipt(&ReceiptFamily::ORIGINAL, &record)?;
         record.into_application_result(true)
     };
     durability.clear_journal()?;
@@ -400,8 +404,8 @@ fn publish_reconciled_receipts(
     let SourceEditJournalStateV1::Reconciled { original, attempt } = &journal.state else {
         return Ok(false);
     };
-    durability.persist_receipt(original)?;
-    durability.persist_reconciliation_receipt(attempt)?;
+    durability.persist_receipt(&ReceiptFamily::ORIGINAL, original)?;
+    durability.persist_receipt(&ReceiptFamily::RECONCILIATION, attempt)?;
     durability.clear_journal()?;
     Ok(true)
 }
@@ -423,7 +427,8 @@ pub(super) async fn recover_source_edit_transaction(
     if publish_reconciled_receipts(durability, &journal)? {
         return Ok(());
     }
-    if let Some(stored) = durability.load_receipt(&journal.request.idempotency_key)?
+    if let Some(stored) =
+        durability.load_receipt(&ReceiptFamily::ORIGINAL, &journal.request.idempotency_key)?
         && stored.effect.effect_id == journal.effect_id
         && stored.input_digest == journal.input_digest
         && stored.effect.receipt.operation == journal.request.operation
@@ -450,7 +455,7 @@ pub(super) async fn recover_source_edit_transaction(
             control_observation.clone(),
             *verification_state,
         )?;
-        durability.persist_receipt(&record)?;
+        durability.persist_receipt(&ReceiptFamily::ORIGINAL, &record)?;
         return durability.clear_journal();
     }
     let observed_state = source_edit_state_digest(graph.project_root(), &journal.candidate_files)?;
@@ -475,10 +480,10 @@ pub(super) async fn recover_source_edit_transaction(
             None,
         )?
     } else {
-        durability.persist_receipt(&unknown_record(&journal)?)?;
+        durability.persist_receipt(&ReceiptFamily::ORIGINAL, &unknown_record(&journal)?)?;
         return Ok(());
     };
-    durability.persist_receipt(&record)?;
+    durability.persist_receipt(&ReceiptFamily::ORIGINAL, &record)?;
     durability.clear_journal()
 }
 
@@ -488,7 +493,9 @@ pub(super) fn recover_or_replay(
     request: &SourceEditEffectRequestV1,
     input_digest: &ManifestDigest,
 ) -> Result<Option<SourceEditApplicationResult>> {
-    if let Some(stored) = durability.load_receipt(&request.idempotency_key)? {
+    if let Some(stored) =
+        durability.load_receipt(&ReceiptFamily::ORIGINAL, &request.idempotency_key)?
+    {
         if stored.input_digest != *input_digest {
             return Err(idempotency_conflict(
                 "source edit idempotency key conflicts with a prior input",
@@ -555,7 +562,7 @@ fn reconcile_journal(
             *verification_state,
         )?,
     };
-    durability.persist_receipt(&record)?;
+    durability.persist_receipt(&ReceiptFamily::ORIGINAL, &record)?;
     if matches!(journal.state, SourceEditJournalStateV1::Applied { .. }) {
         durability.clear_journal()?;
     }
@@ -666,7 +673,7 @@ mod tests {
         assert!(durability.load_journal().unwrap().is_none());
         assert!(
             durability
-                .load_receipt(&request.idempotency_key)
+                .load_receipt(&ReceiptFamily::ORIGINAL, &request.idempotency_key)
                 .unwrap()
                 .is_some()
         );
@@ -702,7 +709,9 @@ mod tests {
         );
         let record =
             applied_record(&journal, &outcome, digest(SHA256_B), UtcMicros(4), None).unwrap();
-        durability.persist_receipt(&record).unwrap();
+        durability
+            .persist_receipt(&ReceiptFamily::ORIGINAL, &record)
+            .unwrap();
 
         let replay = recover_or_replay(&durability, &request, &request.input_digest().unwrap())
             .unwrap()
@@ -754,7 +763,7 @@ mod tests {
         let journal = fixture_journal(&request, SourceEditJournalStateV1::Prepared);
         durability.persist_journal(&journal).unwrap();
         durability
-            .persist_receipt(&unknown_record(&journal).unwrap())
+            .persist_receipt(&ReceiptFamily::ORIGINAL, &unknown_record(&journal).unwrap())
             .unwrap();
         let reconciliation = fixture_reconciliation(
             &request,
@@ -796,7 +805,7 @@ mod tests {
         );
         assert_eq!(
             durability
-                .load_receipt(&request.idempotency_key)
+                .load_receipt(&ReceiptFamily::ORIGINAL, &request.idempotency_key)
                 .unwrap()
                 .unwrap()
                 .effect
@@ -845,7 +854,9 @@ mod tests {
             None,
         )
         .unwrap();
-        durability.persist_receipt(&original).unwrap();
+        durability
+            .persist_receipt(&ReceiptFamily::ORIGINAL, &original)
+            .unwrap();
         let attempt_input = digest(SHA256_B);
         let operation = source_edit_reconciliation_operation().unwrap();
         let reconciliation_authority =
@@ -877,7 +888,7 @@ mod tests {
         )
         .unwrap();
         durability
-            .persist_reconciliation_receipt(&completed)
+            .persist_receipt(&ReceiptFamily::RECONCILIATION, &completed)
             .unwrap();
 
         assert!(
@@ -946,7 +957,7 @@ mod tests {
         assert!(durability.load_journal().unwrap().is_none());
         assert!(
             durability
-                .load_receipt(&request.idempotency_key)
+                .load_receipt(&ReceiptFamily::ORIGINAL, &request.idempotency_key)
                 .unwrap()
                 .is_some()
         );

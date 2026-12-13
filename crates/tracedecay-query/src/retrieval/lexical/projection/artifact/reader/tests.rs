@@ -261,7 +261,7 @@ fn invalid_content_addressed_budget_is_rejected_before_path_touch() {
     ));
     let digest = ManifestDigest::new(format!("sha256:{}", "0".repeat(64))).expect("digest fixture");
 
-    let error = CodeLexicalArtifactReaderV1::open_content_addressed(
+    let error = CodeLexicalArtifactReaderV1::open_content_addressed_fully_verified(
         &missing,
         &digest,
         0,
@@ -574,7 +574,7 @@ fn content_addressed_open_refuses_non_private_artifact_file() {
         .expect("hash the publicly readable artifact");
     let size = file.metadata().expect("artifact metadata").len();
 
-    let error = CodeLexicalArtifactReaderV1::open_content_addressed(
+    let error = CodeLexicalArtifactReaderV1::open_content_addressed_fully_verified(
         &artifact_path,
         &digest,
         size,
@@ -649,7 +649,7 @@ fn content_addressed_open_refuses_a_durable_head_digest_mismatch() {
     let foreign =
         ManifestDigest::new(format!("sha256:{}", "a".repeat(64))).expect("foreign digest");
 
-    let error = CodeLexicalArtifactReaderV1::open_content_addressed(
+    let error = CodeLexicalArtifactReaderV1::open_content_addressed_fully_verified(
         &artifact_path,
         &foreign,
         size,
@@ -689,7 +689,7 @@ fn content_addressed_open_refuses_a_truncated_artifact_file() {
     truncating.set_len(size - 1).expect("truncate the artifact");
     drop(truncating);
 
-    let error = CodeLexicalArtifactReaderV1::open_content_addressed(
+    let error = CodeLexicalArtifactReaderV1::open_content_addressed_fully_verified(
         &artifact_path,
         &digest,
         size,

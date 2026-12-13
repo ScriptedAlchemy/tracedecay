@@ -104,16 +104,8 @@ fn normalize_composer_bubble_record(
                 .get("tracedecaySessionTitle")
                 .and_then(Value::as_str)
                 .map(str::to_string),
-            started_at: epoch_ms_to_secs(
-                native
-                    .get("tracedecaySessionStartedAt")
-                    .and_then(Value::as_i64),
-            ),
-            ended_at: epoch_ms_to_secs(
-                native
-                    .get("tracedecaySessionEndedAt")
-                    .and_then(Value::as_i64),
-            ),
+            started_at: composer_session_time_secs(native.get("tracedecaySessionStartedAt")),
+            ended_at: composer_session_time_secs(native.get("tracedecaySessionEndedAt")),
             source: Some("cursor_composer".to_string()),
             native_source: Some("cursor".to_string()),
             profile: None,
@@ -622,10 +614,6 @@ pub fn cursor_composer_envelope_native_record_id(
     .map_err(|error| format!("invalid Cursor composer envelope native identity: {error}"))
 }
 
-fn epoch_ms_to_secs(ms: Option<i64>) -> Option<i64> {
-    ms.filter(|value| *value > 0).map(|value| value / 1_000)
-}
-
 /// Bubble and envelope `createdAt` / `lastUpdatedAt`: epoch milliseconds in
 /// older snapshots, RFC3339 text in current ones.
 fn composer_created_at_micros(value: Option<&Value>) -> Option<i64> {
@@ -641,6 +629,15 @@ fn composer_created_at_micros(value: Option<&Value>) -> Option<i64> {
 
 fn composer_created_at_secs(value: Option<&Value>) -> Option<i64> {
     composer_created_at_micros(value).map(|micros| micros / 1_000_000)
+}
+
+/// These session fields store seconds. Converting numeric milliseconds
+/// directly keeps values that would overflow an intermediate microsecond count.
+fn composer_session_time_secs(value: Option<&Value>) -> Option<i64> {
+    match value?.as_i64() {
+        Some(millis) => (millis > 0).then_some(millis / 1_000),
+        None => composer_created_at_secs(value),
+    }
 }
 
 /// Composer tools whose completed `toolFormerData.params.relativeWorkspacePath`
@@ -668,4 +665,88 @@ fn composer_edit_tool_path(tool: &Value) -> Option<String> {
         .and_then(Value::as_str)
         .filter(|path| !path.trim().is_empty())
         .map(str::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use tracedecay_domain::{CanonicalObservationFactV1, ObservationSourceRangeV1};
+
+    use super::{
+        composer_observation_with_session, composer_session_time_secs,
+        cursor_composer_native_record_id, normalize_cursor_composer_observation_with_message_id,
+    };
+
+    #[test]
+    fn session_envelope_times_accept_both_epoch_millis_and_rfc3339() {
+        let record_id = cursor_composer_native_record_id("comp-1", "b-1").unwrap();
+        let range = ObservationSourceRangeV1::new(0, 1).unwrap();
+
+        for (created_at, updated_at, started_at, ended_at) in [
+            (
+                json!(1_700_000_000_000_i64),
+                json!(1_700_000_001_000_i64),
+                Some(1_700_000_000),
+                Some(1_700_000_001),
+            ),
+            (
+                json!("2023-11-14T22:13:20.123Z"),
+                json!("2023-11-14T22:13:21Z"),
+                Some(1_700_000_000),
+                Some(1_700_000_001),
+            ),
+        ] {
+            let envelope = json!({
+                "createdAt": created_at,
+                "lastUpdatedAt": updated_at,
+            });
+            let bubble = json!({"type": 2, "text": "hello", "createdAt": created_at});
+            let native =
+                composer_observation_with_session(&bubble, Some("/project"), Some(&envelope));
+            let observation = normalize_cursor_composer_observation_with_message_id(
+                &native,
+                "comp-1",
+                record_id.clone(),
+                record_id.clone(),
+                range,
+                0,
+            )
+            .unwrap();
+            let session = observation
+                .facts()
+                .iter()
+                .find_map(|fact| match fact {
+                    CanonicalObservationFactV1::Session {
+                        started_at,
+                        ended_at,
+                        ..
+                    } => Some((*started_at, *ended_at)),
+                    _ => None,
+                })
+                .expect("session fact");
+            assert_eq!(session, (started_at, ended_at));
+        }
+    }
+
+    #[test]
+    fn non_positive_or_malformed_session_times_are_absent() {
+        assert_eq!(composer_session_time_secs(Some(&json!(0))), None);
+        assert_eq!(composer_session_time_secs(Some(&json!(-1))), None);
+        assert_eq!(composer_session_time_secs(Some(&json!(true))), None);
+        assert_eq!(
+            composer_session_time_secs(Some(&json!(i64::MAX))),
+            Some(i64::MAX / 1_000)
+        );
+        assert_eq!(
+            composer_session_time_secs(Some(&json!("2023-11-14T22:13:20.123Z"))),
+            Some(1_700_000_000)
+        );
+        assert_eq!(
+            composer_session_time_secs(Some(&json!("1700000000000"))),
+            None,
+            "epoch milliseconds must be JSON numbers"
+        );
+        assert_eq!(composer_session_time_secs(Some(&json!("not-a-time"))), None);
+    }
 }

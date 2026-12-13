@@ -17,15 +17,11 @@ use tracedecay_lsp::{
 use super::LspFeedbackProjectionScope;
 use crate::managed_test_runs::ManagedTestRunSnapshot;
 
-/// `document_uri` is the client's spelling and is echoed on the envelope;
-/// `retained_document_uri` is the identity the managed run recorded the
-/// document's digest under (see
-/// `RegisteredProjectLspAuthority::retained_document_uri`).
+/// Projects evidence the managed-run reader has bound to this scope.
 pub(super) fn test_run_projection(
-    root: AdmittedRoot,
+    root: &AdmittedRoot,
     document_uri: Option<String>,
-    retained_document_uri: Option<&str>,
-    scope: LspFeedbackProjectionScope,
+    scope: &LspFeedbackProjectionScope,
     snapshot: ManagedTestRunSnapshot,
 ) -> ContextProjectionOutcome {
     let termination = match snapshot.termination {
@@ -33,39 +29,6 @@ pub(super) fn test_run_projection(
         None if snapshot.deadline.is_elapsed_at(now_micros()) => OperationTermination::TimedOut,
         None => return ContextProjectionOutcome::Pending,
     };
-    let Some(head_commit_id) = snapshot.head_commit_id.as_ref() else {
-        return ContextProjectionOutcome::Deferred {
-            reason: "managed-test-run-head-unbound".to_owned(),
-        };
-    };
-    let Some(code_generation_id) = snapshot.code_generation_id.as_ref() else {
-        return ContextProjectionOutcome::Deferred {
-            reason: "managed-test-run-code-generation-unbound".to_owned(),
-        };
-    };
-    if head_commit_id != &scope.head_commit_id || code_generation_id != &scope.code_generation_id {
-        return ContextProjectionOutcome::Deferred {
-            reason: "managed-test-run-source-identity-stale".to_owned(),
-        };
-    }
-    if let Some(retained_document_uri) = retained_document_uri {
-        let Some(current_digest) = scope.document_content_digest.as_ref() else {
-            return ContextProjectionOutcome::Deferred {
-                reason: "managed-test-run-document-content-unbound".to_owned(),
-            };
-        };
-        let Some(retained_digest) = snapshot.document_content_digests.get(retained_document_uri)
-        else {
-            return ContextProjectionOutcome::Deferred {
-                reason: "managed-test-run-document-content-unbound".to_owned(),
-            };
-        };
-        if retained_digest != current_digest {
-            return ContextProjectionOutcome::Deferred {
-                reason: "managed-test-run-document-content-stale".to_owned(),
-            };
-        }
-    }
     let available_results = snapshot.results.len();
     let shown_results = available_results.min(MAX_CONTEXT_PROJECTION_ITEMS);
     let missing_results = snapshot.completed.saturating_sub(available_results as u64);

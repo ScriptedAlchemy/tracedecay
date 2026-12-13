@@ -12,7 +12,6 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use tracedecay_domain::canonical_text::default_true;
 
-use tracedecay_automation::config::AutomationSettingsV1;
 use tracedecay_runtime_core::storage::{append_lock_path, retry_transient_file_op};
 
 /// User-level tracedecay configuration.
@@ -44,11 +43,6 @@ pub struct UserConfig {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub agent_catalog_profile: BTreeMap<String, String>,
 
-    /// Global defaults for self-improvement automation. Project/profile
-    /// dashboard sidecars may override these values.
-    #[serde(default, skip_serializing_if = "AutomationSettingsV1::is_default")]
-    pub automation: AutomationSettingsV1,
-
     /// Whether lifecycle hooks inject fact-store memory into agent context
     /// (session digests, prompt-gated recall, the Cursor memory rule).
     /// The `TRACEDECAY_MEMORY_INJECTION` env var overrides this at runtime.
@@ -69,7 +63,6 @@ impl Default for UserConfig {
             installed_agents: Vec::new(),
             agent_dashboard_enabled: BTreeMap::new(),
             agent_catalog_profile: BTreeMap::new(),
-            automation: AutomationSettingsV1::default(),
             memory_injection_enabled: true,
             extra: BTreeMap::new(),
         }
@@ -311,6 +304,8 @@ impl UserConfig {
 }
 
 /// Parse a human-readable duration string like "15s" or "1m" into a Duration.
+///
+/// Reject overflow before converting an operator-supplied debounce to seconds.
 pub fn parse_duration(s: &str) -> Option<std::time::Duration> {
     let s = s.trim();
     if let Some(secs) = s.strip_suffix('s') {
@@ -322,7 +317,8 @@ pub fn parse_duration(s: &str) -> Option<std::time::Duration> {
         mins.trim()
             .parse::<u64>()
             .ok()
-            .map(|m| std::time::Duration::from_secs(m * 60))
+            .and_then(|m| m.checked_mul(60))
+            .map(std::time::Duration::from_secs)
     } else {
         s.parse::<u64>().ok().map(std::time::Duration::from_secs)
     }
@@ -347,6 +343,19 @@ mod tests {
         assert_eq!(parse_duration("abc"), None);
         assert_eq!(parse_duration(""), None);
         assert_eq!(parse_duration("1h"), None);
+    }
+
+    #[test]
+    fn parse_duration_rejects_minutes_that_overflow_their_second_count() {
+        // One minute more than fits in u64 seconds; unchecked `m * 60` wraps
+        // in the shipped build and panics in an assertion-enabled one.
+        assert_eq!(parse_duration("307445734561825861m"), None);
+        assert_eq!(parse_duration("18446744073709551615m"), None);
+        // The largest minute count whose seconds fit still parses exactly.
+        assert_eq!(
+            parse_duration("307445734561825860m"),
+            Some(std::time::Duration::from_secs(u64::MAX - 15))
+        );
     }
 
     #[test]
@@ -561,6 +570,25 @@ mod tests {
             saved.extra["last_installed_version"].as_str(),
             Some("1.1.0")
         );
+        assert_eq!(saved.last_version_check_at, 3);
+    }
+
+    #[test]
+    fn save_preserves_an_automation_table_no_reader_owns() {
+        // The pinned snapshot owns automation settings. A profile save
+        // must still preserve the values of unowned tables.
+        let temp = TempDir::new().unwrap();
+        let profile = temp.path();
+        let path = config_path(profile);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "[automation]\nenabled = true\n").unwrap();
+
+        let mut config = UserConfig::load(profile).expect("the table must not block a load");
+        config.last_version_check_at = 3;
+        config.save(profile).expect("save should succeed");
+
+        let saved = UserConfig::load(profile).unwrap();
+        assert_eq!(saved.extra["automation"]["enabled"].as_bool(), Some(true));
         assert_eq!(saved.last_version_check_at, 3);
     }
 

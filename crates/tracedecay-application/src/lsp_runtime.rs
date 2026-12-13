@@ -138,7 +138,7 @@ pub use diagnostic_projection::{
 };
 pub use feedback_source::ConcreteFeedbackLspSource;
 pub use managed_test_runs::LspTestRunProjectionPort;
-pub(crate) use managed_test_runs::lsp_test_result_port;
+use managed_test_runs::ManagedTestRunProjection;
 pub use registered_authority::{LspFeedbackProjectionScopePort, RegisteredProjectLspAuthority};
 
 /// Current canonical Git/graph address for an admitted LSP root.
@@ -369,7 +369,11 @@ where
         code_index,
         workspace_index,
     )?);
-    let test_runs = lsp_test_result_port(project.clone(), test_run_store, operation_events);
+    let test_runs = Arc::new(ManagedTestRunProjection::new(
+        project.clone(),
+        test_run_store,
+        operation_events,
+    ));
     let diagnostic_projection = Arc::new(DiagnosticsStoreLspFeedbackProjection::new(
         diagnostic_records,
         project.clone(),

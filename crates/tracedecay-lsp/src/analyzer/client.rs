@@ -348,10 +348,6 @@ impl LspRefreshError {
             Self::InvalidResponse { .. } => AnalyzerEvent::InvalidResponse,
         }
     }
-
-    pub fn is_policy_retirement(&self) -> bool {
-        matches!(self, Self::NoPublication { .. })
-    }
 }
 
 impl From<LspRefreshError> for TraceDecayError {

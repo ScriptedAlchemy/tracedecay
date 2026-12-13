@@ -392,8 +392,14 @@ impl NativeGitIntelligence {
         })
     }
 
-    /// In-progress native operation state from repository metadata.
-    fn operation_state(git_dir: &Path) -> GitOperationStateV1 {
+    /// In-progress operation state from the exact per-worktree Git directory.
+    ///
+    /// Linked worktrees keep their operation markers under their own
+    /// `git_dir`, while `common_dir` owns shared object and ref storage. The
+    /// marker order is the closed precedence used by every Git index
+    /// precondition, so callers must pass the resolved worktree git directory
+    /// rather than the repository root or common directory.
+    pub fn operation_state(git_dir: &Path) -> GitOperationStateV1 {
         if git_dir.join("MERGE_HEAD").is_file() {
             GitOperationStateV1::Merge
         } else if git_dir.join("rebase-merge").is_dir() || git_dir.join("rebase-apply").is_dir() {
@@ -1786,6 +1792,7 @@ fn worktree_mode(path: &Path) -> Option<GitFileModeV1> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use std::fs;
     #[cfg(unix)]
     use std::os::unix::fs::symlink;
     use std::process::Command;
@@ -2584,6 +2591,79 @@ mod tests {
         let merge = fixture.git(&["merge", "side"]);
         assert!(!merge.status.success(), "fixture merge must conflict");
         Some(fixture)
+    }
+
+    #[test]
+    fn operation_state_uses_closed_marker_precedence_in_worktree_git_dir() {
+        let Some(fixture) = Fixture::standard() else {
+            return;
+        };
+        let git_dir = fixture.path().join(".git");
+
+        assert_eq!(
+            NativeGitIntelligence::operation_state(&git_dir),
+            GitOperationStateV1::None
+        );
+        fs::create_dir_all(git_dir.join("rebase-merge")).expect("rebase marker");
+        fs::write(
+            git_dir.join("MERGE_HEAD"),
+            "0123456789abcdef0123456789abcdef01234567\n",
+        )
+        .expect("merge marker");
+
+        assert_eq!(
+            NativeGitIntelligence::operation_state(&git_dir),
+            GitOperationStateV1::Merge,
+            "MERGE_HEAD must outrank a coexisting rebase marker"
+        );
+
+        fs::remove_file(git_dir.join("MERGE_HEAD")).expect("remove merge marker");
+        assert_eq!(
+            NativeGitIntelligence::operation_state(&git_dir),
+            GitOperationStateV1::Rebase
+        );
+
+        fs::remove_dir_all(git_dir.join("rebase-merge")).expect("remove rebase marker");
+        fs::write(
+            git_dir.join("CHERRY_PICK_HEAD"),
+            "0123456789abcdef0123456789abcdef01234567\n",
+        )
+        .expect("cherry-pick marker");
+        assert_eq!(
+            NativeGitIntelligence::operation_state(&git_dir),
+            GitOperationStateV1::CherryPick
+        );
+
+        fs::remove_file(git_dir.join("CHERRY_PICK_HEAD")).expect("remove cherry-pick marker");
+        fs::write(
+            git_dir.join("REVERT_HEAD"),
+            "0123456789abcdef0123456789abcdef01234567\n",
+        )
+        .expect("revert marker");
+        assert_eq!(
+            NativeGitIntelligence::operation_state(&git_dir),
+            GitOperationStateV1::Revert
+        );
+
+        fs::remove_file(git_dir.join("REVERT_HEAD")).expect("remove revert marker");
+        fs::write(git_dir.join("BISECT_LOG"), "git bisect start\n").expect("bisect marker");
+        assert_eq!(
+            NativeGitIntelligence::operation_state(&git_dir),
+            GitOperationStateV1::Bisect
+        );
+
+        fs::remove_file(git_dir.join("BISECT_LOG")).expect("remove bisect marker");
+        fs::create_dir_all(git_dir.join("sequencer")).expect("sequencer marker");
+        assert_eq!(
+            NativeGitIntelligence::operation_state(&git_dir),
+            GitOperationStateV1::Sequencer
+        );
+
+        fs::remove_dir_all(git_dir.join("sequencer")).expect("remove sequencer marker");
+        assert_eq!(
+            NativeGitIntelligence::operation_state(&git_dir),
+            GitOperationStateV1::None
+        );
     }
 
     #[test]

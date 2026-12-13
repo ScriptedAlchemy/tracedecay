@@ -9,6 +9,7 @@ use tracedecay_domain::ContentDigest;
 use super::admission::{AdmittedRoot, DocumentConfinement};
 use crate::capabilities::SemanticCapability;
 use crate::diagnostics::{LspPosition, LspRange};
+use crate::rpc::{call_item_value, position_value, type_item_value};
 use crate::session::LspRequestFailure;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1124,35 +1125,4 @@ fn optional_u32(value: &Value, field: &str) -> Result<Option<u32>, String> {
                 .ok_or_else(|| format!("semantic-{field}-invalid"))
         })
         .transpose()
-}
-
-fn position_value(position: LspPosition) -> Value {
-    json!({ "line": position.line, "character": position.character })
-}
-
-fn range_value(range: LspRange) -> Value {
-    json!({
-        "start": position_value(range.start),
-        "end": position_value(range.end),
-    })
-}
-
-fn call_item_value(item: &CallHierarchyItem) -> Value {
-    json!({
-        "name": item.name,
-        "kind": item.kind,
-        "uri": item.uri,
-        "range": range_value(item.range),
-        "selectionRange": range_value(item.selection_range),
-    })
-}
-
-fn type_item_value(item: &TypeHierarchyItem) -> Value {
-    json!({
-        "name": item.name,
-        "kind": item.kind,
-        "uri": item.uri,
-        "range": range_value(item.range),
-        "selectionRange": range_value(item.selection_range),
-    })
 }

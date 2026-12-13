@@ -1,5 +1,11 @@
-use super::*;
+use std::collections::BTreeSet;
+
 use serde_json::json;
+
+use super::*;
+use crate::admission::test_support::MemoryHostAdmission;
+use crate::runtime::with_transcript_source_profile;
+use tracedecay_runtime_core::config::ProfileRoot;
 
 #[test]
 fn native_record_identity_is_stable_across_json_formatting() {
@@ -272,8 +278,12 @@ fn fixture_backed_cursor_workflow_lookalike_emits_no_workflow_lifecycle() {
     }
 }
 
-#[test]
-fn user_scope_selects_one_physical_authority_for_a_mirrored_session() {
+/// A session mirrored across two unregistered projects shares one native
+/// session identity. The user sweep admits exactly one physical authority, so
+/// the profile store holds one session and one message, not a colliding pair.
+#[tokio::test]
+async fn user_sweep_admits_one_physical_authority_for_a_mirrored_session() {
+    crate::runtime::observation::jsonl_observation_admission::install_test_shared_jsonl_preparation_authority();
     let home = tempfile::tempdir().unwrap();
     let first = home
         .path()
@@ -283,22 +293,101 @@ fn user_scope_selects_one_physical_authority_for_a_mirrored_session() {
         .join(".cursor/projects/unregistered-b/agent-transcripts/session-mirrored.jsonl");
     std::fs::create_dir_all(first.parent().unwrap()).unwrap();
     std::fs::create_dir_all(second.parent().unwrap()).unwrap();
-    std::fs::write(&first, "{\"role\":\"user\",\"content\":\"first mirror\"}\n").unwrap();
     std::fs::write(
-        &second,
-        "{\"role\":\"user\",\"content\":\"second mirror\"}\n",
+        &first,
+        "{\"role\":\"user\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"first mirror\"}]}}\n",
     )
     .unwrap();
+    std::fs::write(
+        &second,
+        "{\"role\":\"user\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"second mirror\"}]}}\n",
+    )
+    .unwrap();
+    let admission = MemoryHostAdmission::default();
 
-    let source = CursorSweepSource::with_home(home.path())
-        .for_user_scope(&[PathBuf::from("/registered/project")]);
-    let paths = source.transcript_paths(Path::new(""));
+    let outcome = with_transcript_source_profile(
+        ProfileRoot::under_home(home.path()),
+        try_ingest_cursor_user_sweep_capped_with_session_ids(
+            &[PathBuf::from("/registered/project")],
+            &admission,
+            None,
+            std::collections::HashSet::new(),
+            &ObservationCancellation::default(),
+            &mut SourceSweep::new("cursor", None),
+        ),
+    )
+    .await
+    .unwrap();
 
-    assert_eq!(paths.len(), 1);
+    assert_eq!(outcome.session_ids.len(), 1);
+    assert_eq!(outcome.stats.messages_upserted, 1);
+    assert_eq!(admission.observations().len(), 1);
     assert_eq!(
-        paths[0].file_stem().and_then(|stem| stem.to_str()),
-        Some("session-mirrored")
+        admission.observations()[0].observation().scope(),
+        &ObservationScopeV1::Profile
     );
+}
+
+/// The composer sweep owns a session it ingested. The user JSONL sweep must
+/// stand down for that session instead of admitting its transcript copy too.
+#[tokio::test]
+async fn user_sweep_skips_a_session_the_composer_sweep_owns() {
+    crate::runtime::observation::jsonl_observation_admission::install_test_shared_jsonl_preparation_authority();
+    async fn sweep(
+        skip: std::collections::HashSet<String>,
+    ) -> (CursorSweepIngestOutcome, MemoryHostAdmission) {
+        let home = tempfile::tempdir().unwrap();
+        let transcripts = home
+            .path()
+            .join(".cursor/projects/unregistered/agent-transcripts");
+        std::fs::create_dir_all(&transcripts).unwrap();
+        for session in ["composer-owned", "jsonl-only"] {
+            std::fs::write(
+                transcripts.join(format!("{session}.jsonl")),
+                format!(
+                    "{{\"role\":\"user\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":\"{session}\"}}]}}}}\n"
+                ),
+            )
+            .unwrap();
+        }
+        let admission = MemoryHostAdmission::default();
+        let outcome = with_transcript_source_profile(
+            ProfileRoot::under_home(home.path()),
+            try_ingest_cursor_user_sweep_capped_with_session_ids(
+                &[],
+                &admission,
+                None,
+                skip,
+                &ObservationCancellation::default(),
+                &mut SourceSweep::new("cursor", None),
+            ),
+        )
+        .await
+        .unwrap();
+        (outcome, admission)
+    }
+
+    let (outcome, admission) = sweep(std::collections::HashSet::from([
+        "composer-owned".to_string()
+    ]))
+    .await;
+
+    assert_eq!(
+        outcome.session_ids,
+        BTreeSet::from(["jsonl-only".to_string()])
+    );
+    assert_eq!(outcome.stats.messages_upserted, 1);
+    assert_eq!(admission.observations().len(), 1);
+
+    // Control: the same corpus without the composer's skip set admits both
+    // sessions, so the skip above is what stood the owned copy down.
+    let (control, control_admission) = sweep(std::collections::HashSet::new()).await;
+    assert_eq!(
+        control.session_ids,
+        BTreeSet::from(["composer-owned".to_string(), "jsonl-only".to_string()])
+    );
+    assert_eq!(control.stats.messages_upserted, 2);
+    assert_eq!(control_admission.observations().len(), 2);
 }
 
 /// Fixture for the replayed-ingest journey: one project-scoped Cursor hook

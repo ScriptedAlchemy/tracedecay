@@ -893,9 +893,12 @@ impl<'a> ProjectProviderRun<'a> {
             sweep.report_into(&mut outcome);
             return outcome;
         }
-        let mut session_ids = composer.projected_session_ids();
-        let jsonl_skip_session_ids = composer.jsonl_skip_session_ids();
         let remaining = self.max_new_bytes.saturating_sub(composer.bytes_consumed);
+        let mut session_ids = composer
+            .projected_session_ids
+            .into_iter()
+            .collect::<BTreeSet<_>>();
+        let jsonl_skip_session_ids = composer.owned_session_ids;
         match cursor::try_ingest_cursor_project_sweep_capped_with_session_ids(
             self.project_root,
             self.project_id.clone(),
@@ -1087,11 +1090,13 @@ mod tests {
 
     #[test]
     fn cancelled_composer_run_keeps_committed_project_stats() {
-        let mut composer = CursorComposerSweepOutcome::default();
-        composer.sessions_upserted = 1;
-        composer.messages_upserted = 257;
-        composer.bytes_consumed = 42;
-        composer.deferred_by_byte_cap = true;
+        let composer = CursorComposerSweepOutcome {
+            sessions_upserted: 1,
+            messages_upserted: 257,
+            bytes_consumed: 42,
+            deferred_by_byte_cap: true,
+            ..Default::default()
+        };
         let error = TranscriptIngestError::Cancelled { provider: "cursor" };
 
         let outcome = cursor_composer_run_outcome(&composer, Some(&error));
@@ -1105,9 +1110,11 @@ mod tests {
 
     #[test]
     fn failed_composer_run_keeps_committed_project_stats_and_failure() {
-        let mut composer = CursorComposerSweepOutcome::default();
-        composer.sessions_upserted = 1;
-        composer.messages_upserted = 256;
+        let composer = CursorComposerSweepOutcome {
+            sessions_upserted: 1,
+            messages_upserted: 256,
+            ..Default::default()
+        };
         let error = TranscriptIngestError::InvalidFrameState { provider: "cursor" };
 
         let outcome = cursor_composer_run_outcome(&composer, Some(&error));

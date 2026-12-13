@@ -72,7 +72,7 @@ function RouteChunkUnavailable({
         <span aria-hidden className="h-px w-10 bg-edge-strong" />
         <StateChip kind={presentation.kind} detail={presentation.detail} />
         <button type="button" className="td-hit group" onClick={onRetry}>
-          <span className="inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-standard)] border border-edge-subtle bg-surface-2 px-2.5 text-2xs font-medium text-text-secondary group-hover:text-text-primary">
+          <span className="inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-panel)] border border-edge-subtle bg-surface-2 px-2.5 text-2xs font-medium text-text-secondary group-hover:text-text-primary">
             <RefreshCw aria-hidden size={12} />
             Retry
           </span>

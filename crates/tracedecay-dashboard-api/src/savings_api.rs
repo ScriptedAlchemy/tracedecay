@@ -41,7 +41,7 @@ use tracedecay_domain::{CoverageStateV1, ObservationScopeV1};
 use tracedecay_session_memory::provider_usage::{
     AggregatedProviderUsageCountersV1, ProviderUsageAggregateV1, ProviderUsageCoverageV1,
     ProviderUsageDeltaV1, price_provider_usage, provider_usage_aggregate,
-    provider_usage_range_start,
+    provider_usage_range_start, sum_optional_counters,
 };
 
 use super::read_model::{DashboardCoverageV1, DashboardEnvelopeV1, scope_from_state};
@@ -390,9 +390,7 @@ fn actual_for_deltas<'a>(
         return (0, None);
     }
     let sum = |field: fn(&AggregatedProviderUsageCountersV1) -> Option<u64>| {
-        deltas.iter().try_fold(0_u64, |total, delta| {
-            total.checked_add(field(&delta.counters)?)
-        })
+        sum_optional_counters(deltas.iter().map(|delta| field(&delta.counters)))
     };
     (
         deltas.len(),

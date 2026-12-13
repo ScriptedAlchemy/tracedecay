@@ -19,7 +19,7 @@ use tracedecay_global_db::{GlobalDbGitCorrelationStore, RegisteredGlobalDb};
 use tracedecay_runtime_core::db::engine::params;
 use tracedecay_session_memory::provider_usage::{
     AggregatedProviderUsageCountersV1, ProviderUsageCoverageV1, ProviderUsageSessionTotalsV1,
-    provider_usage_aggregate, provider_usage_by_session,
+    provider_usage_aggregate, provider_usage_by_session, sum_optional_counters,
 };
 use tracedecay_sessions::runtime::git_correlation::{
     CommitRelationFilter, GitCorrelationError, GitRefFilter, MAX_SESSIONS_FOR_LIMIT,
@@ -290,12 +290,7 @@ fn agent_usage(
             let reported: Vec<&ProviderUsageSessionTotalsV1> =
                 members.iter().filter_map(|(_, usage)| *usage).collect();
             let sum = |field: fn(&AggregatedProviderUsageCountersV1) -> Option<u64>| {
-                reported
-                    .iter()
-                    .try_fold(0u64, |total, usage| {
-                        total.checked_add(field(&usage.counters)?)
-                    })
-                    .filter(|_| !reported.is_empty())
+                sum_optional_counters(reported.iter().map(|usage| field(&usage.counters)))
             };
             DeliveryAgentUsageRowV1 {
                 agent,

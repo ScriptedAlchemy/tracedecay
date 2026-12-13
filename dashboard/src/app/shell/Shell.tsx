@@ -60,7 +60,7 @@ export function Shell() {
         <span aria-hidden className="td-corners pointer-events-none absolute inset-[5px] z-10" />
         <a
           href="#td-main"
-          className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:rounded-[var(--radius-standard)] focus:bg-surface-3 focus:px-3 focus:py-2"
+          className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:rounded-[var(--radius-panel)] focus:bg-surface-3 focus:px-3 focus:py-2"
         >
           Skip to content
         </a>

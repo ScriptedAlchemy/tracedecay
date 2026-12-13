@@ -1,8 +1,8 @@
-//! Independent temporal, task/session, and diagnostic retrieval adapters.
+//! Independent temporal and diagnostic retrieval adapters.
 //!
 //! Owning authorities emit compact candidates and typed evidence through the
 //! ports in this module. The adapters enforce one frozen authorization and
-//! owner epoch, bounded work, live cancellation, and deadline checkpoints.
+//! owner epoch, candidate budgets, live cancellation, and deadline checkpoints.
 //! Payload hydration remains with the source authority and is deliberately
 //! absent from these pre-ranking contracts.
 
@@ -12,12 +12,9 @@ use serde::{Deserialize, Serialize};
 use tracedecay_contracts::CancellationSignal;
 use tracedecay_domain::{
     AuthorizationRevision, CodeGenerationId, EphemeralSanitizedQueryViewV1, FileOccurrenceId,
-    ManifestDigest, ProviderId, RetrievalAnchorId, RetrievalBudgetUsage, RetrievalFailure,
-    RetrievalRequest, RetrieverBatch, RetrieverKind, RetrieverOutcome, SourceOccurrenceId,
-    TemporalLaneEvidenceV1,
+    ManifestDigest, ProviderId, RetrievalAnchorId, RetrievalBudgetUsage, RetrievalRequest,
+    RetrieverBatch, RetrieverKind, RetrieverOutcome, SourceOccurrenceId, TemporalLaneEvidenceV1,
 };
-use tracedecay_temporal_query::execution::ExecutionControl;
-use tracedecay_temporal_query::execution::TemporalPortError;
 
 use super::ports::{RetrievalPortError, contract_error};
 
@@ -26,8 +23,7 @@ use super::ports::{RetrievalPortError, contract_error};
 pub struct EvidenceLaneExecutionControlV1 {
     started_at: Instant,
     deadline: Option<Instant>,
-    cancellation: Option<CancellationSignal>,
-    temporal: Option<ExecutionControl>,
+    cancellation: CancellationSignal,
 }
 
 impl EvidenceLaneExecutionControlV1 {
@@ -35,43 +31,13 @@ impl EvidenceLaneExecutionControlV1 {
         Self {
             started_at: Instant::now(),
             deadline,
-            cancellation: Some(cancellation),
-            temporal: None,
-        }
-    }
-
-    pub fn from_temporal(control: ExecutionControl) -> Self {
-        Self {
-            started_at: Instant::now(),
-            deadline: None,
-            cancellation: None,
-            temporal: Some(control),
+            cancellation,
         }
     }
 
     fn terminal<E>(&self) -> Option<RetrieverOutcome<RetrieverBatch<E>>> {
-        if self
-            .cancellation
-            .as_ref()
-            .is_some_and(CancellationSignal::is_cancelled)
-        {
+        if self.cancellation.is_cancelled() {
             return Some(RetrieverOutcome::Cancelled);
-        }
-        if let Some(error) = self
-            .temporal
-            .as_ref()
-            .and_then(|control| control.checkpoint().err())
-        {
-            return Some(match error {
-                TemporalPortError::Cancelled => RetrieverOutcome::Cancelled,
-                TemporalPortError::DeadlineExceeded => RetrieverOutcome::TimedOut(self.usage()),
-                TemporalPortError::BudgetExceeded { .. } => {
-                    RetrieverOutcome::BudgetExceeded(self.usage())
-                }
-                _ => RetrieverOutcome::Unavailable(RetrievalFailure::AuthorityUnavailable {
-                    detail: "temporal execution control rejected task/session lane work".to_owned(),
-                }),
-            });
         }
         let now = Instant::now();
         if self.deadline.is_some_and(|deadline| now >= deadline) {
@@ -81,13 +47,6 @@ impl EvidenceLaneExecutionControlV1 {
             }));
         }
         None
-    }
-
-    fn usage(&self) -> RetrievalBudgetUsage {
-        RetrievalBudgetUsage {
-            elapsed_micros: elapsed_micros(self.started_at, Instant::now()),
-            ..RetrievalBudgetUsage::default()
-        }
     }
 }
 

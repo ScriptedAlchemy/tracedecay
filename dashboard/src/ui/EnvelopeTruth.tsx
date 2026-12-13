@@ -58,7 +58,7 @@ export function EnvelopeTruth({
           title={refresh}
           data-operation={refresh}
         >
-          <span className="inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-standard)] border border-edge-subtle bg-surface-2 px-2.5 text-sm font-medium text-text-secondary group-hover:text-text-primary">
+          <span className="inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-panel)] border border-edge-subtle bg-surface-2 px-2.5 text-sm font-medium text-text-secondary group-hover:text-text-primary">
             <RefreshCw aria-hidden size={12} className={refreshing ? 'animate-spin' : undefined} />
             {refreshing ? 'Refreshing' : 'Refresh'}
           </span>

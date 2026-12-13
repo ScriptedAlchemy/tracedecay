@@ -490,18 +490,6 @@ impl DiagnosticBroker {
         providers
     }
 
-    /// Returns only analyzer-backed providers that are executable now.
-    pub async fn mounted_providers_for_files(
-        &mut self,
-        files: &[String],
-    ) -> Vec<MountedLspProvider> {
-        self.admitted_providers_for_files(files)
-            .await
-            .iter()
-            .filter_map(AdmittedLspProvider::mounted)
-            .collect()
-    }
-
     pub fn set_language_enabled(&mut self, language: &str, enabled: bool) {
         self.settings.set_language_enabled(language, enabled);
         if enabled {

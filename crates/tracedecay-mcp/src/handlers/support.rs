@@ -5,14 +5,12 @@ use std::collections::HashSet;
 
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tracedecay_api::HttpJsonEnvelope;
 use tracedecay_domain::errors::{Result, TraceDecayError};
 use tracedecay_domain::{
     CursorBindingMismatchV1, CursorBindingV1, decode_bound_cursor, encode_bound_cursor,
 };
 
 use crate::ToolResult;
-use crate::application_output::tool_result::problem_tool_result;
 use crate::tool_errors::cursor_refusal;
 use crate::tools::render;
 
@@ -73,19 +71,6 @@ pub fn rendered_tool_result<F: FnOnce() -> String>(
 ) -> ToolResult {
     let text = render::finalize(response_handles, args, value, md);
     text_tool_result(&text, touched_files).with_structured_result(value.clone())
-}
-
-/// An owner's `{kind, value}` HTTP envelope as the tool result: an answer
-/// as its JSON body, a problem as the one refusing tool result with the
-/// typed record at `structuredContent.problem`.
-pub fn owner_envelope_result(envelope: &HttpJsonEnvelope<Value>) -> Result<ToolResult> {
-    let payload = serde_json::to_value(envelope)?;
-    match envelope {
-        HttpJsonEnvelope::Success(_) => Ok(json_result(&payload)),
-        HttpJsonEnvelope::Problem(problem) => {
-            problem_tool_result(&payload.to_string(), &problem.application.problem)
-        }
-    }
 }
 
 /// A compact JSON payload rendered as the tool's text content.

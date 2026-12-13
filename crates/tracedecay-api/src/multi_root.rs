@@ -10,32 +10,16 @@ use axum::routing::post;
 use axum::{Json, Router};
 use serde_json::Value;
 use tracedecay_contracts::RequestId;
+use tracedecay_contracts::multi_root::MultiRootApplicationOperation;
 
 use crate::http::{
     HttpApplicationControls, MAX_HTTP_APPLICATION_BODY_BYTES, constant_operation_handlers,
     dispatch_json_operation,
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum MultiRootHttpOperation {
-    ScopeSetRead,
-    ScopeSetCompareAndSwap,
-    Execute,
-}
-
-impl MultiRootHttpOperation {
-    pub const fn operation_id(self) -> &'static str {
-        match self {
-            Self::ScopeSetRead => "operation.multi_root.scope_set_read",
-            Self::ScopeSetCompareAndSwap => "operation.multi_root.scope_set_compare_and_swap",
-            Self::Execute => "operation.multi_root.execute",
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct MultiRootHttpRequest {
-    pub operation: MultiRootHttpOperation,
+    pub operation: MultiRootApplicationOperation,
     pub request_id: RequestId,
     pub controls: HttpApplicationControls,
     pub body: Value,
@@ -62,12 +46,18 @@ where
     O: MultiRootApplicationOwner,
 {
     Router::new()
-        .route("/multi-root/scope-set/read", post(scope_set_read::<O>))
         .route(
-            "/multi-root/scope-set/compare-and-swap",
+            MultiRootApplicationOperation::ScopeSetRead.route_path(),
+            post(scope_set_read::<O>),
+        )
+        .route(
+            MultiRootApplicationOperation::ScopeSetCompareAndSwap.route_path(),
             post(scope_set_compare_and_swap::<O>),
         )
-        .route("/multi-root/execute", post(execute::<O>))
+        .route(
+            MultiRootApplicationOperation::Execute.route_path(),
+            post(execute::<O>),
+        )
         .layer(DefaultBodyLimit::max(MAX_HTTP_APPLICATION_BODY_BYTES))
         .with_state(owner)
 }
@@ -81,13 +71,13 @@ constant_operation_handlers! {
         controls: Extension<HttpApplicationControls>,
         body: Result<Json<Value>, JsonRejection>,
     },
-    scope_set_read => MultiRootHttpOperation::ScopeSetRead;
-    scope_set_compare_and_swap => MultiRootHttpOperation::ScopeSetCompareAndSwap;
-    execute => MultiRootHttpOperation::Execute;
+    scope_set_read => MultiRootApplicationOperation::ScopeSetRead;
+    scope_set_compare_and_swap => MultiRootApplicationOperation::ScopeSetCompareAndSwap;
+    execute => MultiRootApplicationOperation::Execute;
 }
 
 async fn dispatch<O>(
-    operation: MultiRootHttpOperation,
+    operation: MultiRootApplicationOperation,
     State(owner): State<O>,
     Extension(request_id): Extension<RequestId>,
     Extension(controls): Extension<HttpApplicationControls>,

@@ -9,9 +9,8 @@ use tracing::Instrument;
 use tracedecay_contracts::clock::now_micros;
 use tracedecay_domain::ProjectId;
 use tracedecay_domain::configuration::{
-    CodeIndexWorkerSelectionV1, ConfigurationLayerIdV1, ConfigurationRevisionId,
-    ConfigurationValueV1, ProtectedChange, SOURCE_BINDINGS_SETTING_KEY, ScopeSourceBinding,
-    SettingKey, UserProfileId,
+    ConfigurationLayerIdV1, ConfigurationRevisionId, ConfigurationValueV1, ProtectedChange,
+    SOURCE_BINDINGS_SETTING_KEY, ScopeSourceBinding, SettingKey, UserProfileId,
 };
 
 use tracedecay_application::advisory::github_runtime::{
@@ -19,10 +18,8 @@ use tracedecay_application::advisory::github_runtime::{
 };
 
 use tracedecay_configuration::config::{PinnedRuntimeConfiguration, RuntimeTraceDecayConfig};
-use tracedecay_configuration::{SyncConfig, TelemetryConfig};
-use tracedecay_domain::errors::{
-    RETIRED_PR_TRACKING_CONFIGURATION_AUTHORITY, Result, TraceDecayError,
-};
+use tracedecay_configuration::{SyncConfig, TelemetryConfig, map_configuration_error};
+use tracedecay_domain::errors::{Result, TraceDecayError};
 use tracedecay_global_db::configuration::contracts::ports::{
     ConfigurationControlStore, ConfigurationCurrentStateV1,
 };
@@ -131,28 +128,9 @@ impl RuntimeConfigurationCache {
     }
 }
 
-impl tracedecay_dashboard_api::config::DashboardConfigurationReadPort
-    for RuntimeConfigurationCache
-{
-    fn cached_runtime_configuration(
-        &self,
-        profile_root: &Path,
-        project_root: &Path,
-    ) -> Result<tracedecay_dashboard_api::config::PinnedRuntimeConfiguration> {
-        self.for_root(profile_root, project_root)
-    }
-}
-
 fn runtime_configuration_cache() -> &'static Arc<RuntimeConfigurationCache> {
     static CACHE: OnceLock<Arc<RuntimeConfigurationCache>> = OnceLock::new();
     CACHE.get_or_init(|| Arc::new(RuntimeConfigurationCache::default()))
-}
-
-/// Installs the root-owned configuration cache as the dashboard's read port.
-pub fn install_dashboard_configuration_read_port() -> Result<()> {
-    tracedecay_dashboard_api::config::install_dashboard_configuration_read_port(
-        runtime_configuration_cache().clone(),
-    )
 }
 
 /// Publishes one daemon-resolved snapshot for runtime and hook consumers.
@@ -308,18 +286,25 @@ impl tracedecay_configuration::config::PinnedRuntimeConfigurationCachePort
     ) -> Result<PinnedRuntimeConfiguration> {
         runtime_configuration_cache().for_project(profile_root, project_id)
     }
+
+    fn cached_for_root(
+        &self,
+        profile_root: &Path,
+        project_root: &Path,
+    ) -> Result<PinnedRuntimeConfiguration> {
+        runtime_configuration_cache().for_root(profile_root, project_root)
+    }
 }
 
-/// Installs the root-owned configuration read ports the lower crates reach
-/// through their process-global slots: the pin cache and the dashboard
-/// configuration reader. Idempotent.
+/// Installs the root-owned pin cache the lower crates (hooks, dashboard,
+/// daemon invocation) reach through the configuration crate's process-global
+/// slot. Idempotent.
 pub fn install_usecase_runtime_configuration_authority() -> Result<()> {
     static INSTALLATION: LazyLock<std::result::Result<(), String>> = LazyLock::new(|| {
         tracedecay_configuration::config::install_pinned_runtime_configuration_cache(Arc::new(
             RootPinnedRuntimeConfigurationCache,
         ))
-        .map_err(|error| error.to_string())?;
-        install_dashboard_configuration_read_port().map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())
     });
     INSTALLATION
         .as_ref()
@@ -349,18 +334,9 @@ pub async fn open_runtime_configuration_for_registered_database(
     })
 }
 
-/// Resolve the daemon-wide worker selection from the exact registered
+/// Resolve the daemon-wide worker configuration from the exact registered
 /// `ProfileSessions` authority, initializing only a genuinely fresh profile
 /// store from the canonical registry default.
-pub async fn read_or_initialize_profile_code_index_worker_selection(
-    database: RegisteredGlobalDbLeaseV1,
-    profile_id: &UserProfileId,
-) -> Result<CodeIndexWorkerSelectionV1> {
-    read_or_initialize_profile_code_index_worker_configuration(database, profile_id)
-        .await
-        .map(|configuration| configuration.selection)
-}
-
 pub async fn read_or_initialize_profile_code_index_worker_configuration(
     database: RegisteredGlobalDbLeaseV1,
     profile_id: &UserProfileId,
@@ -539,23 +515,6 @@ async fn provision_github_origin_source_binding(
     ))
 }
 
-/// Test-only convenience wrapper over
-/// [`open_runtime_configuration_for_registered_database`] that returns just the
-/// pinned snapshot. Production open paths keep the full
-/// [`OpenedRuntimeConfiguration`] bundle (snapshot + registered database).
-#[cfg(any(test, feature = "test-helpers"))]
-pub async fn ensure_runtime_configuration_for_registered_database(
-    project_root: &Path,
-    layout: &tracedecay_runtime_core::storage::StoreLayout,
-    database: RegisteredGlobalDbLeaseV1,
-) -> Result<PinnedRuntimeConfiguration> {
-    Ok(
-        open_runtime_configuration_for_registered_database(project_root, layout, database)
-            .await?
-            .configuration,
-    )
-}
-
 /// Loads an already-persisted current configuration without creating a store
 /// or publishing a fallback revision.
 #[tracing::instrument(name = "daemon.config.open.read_only", level = "trace", skip_all)]
@@ -655,19 +614,6 @@ async fn current_after_conflict(
             store.current().await.map_err(map_configuration_error)
         }
         error => Err(map_configuration_error(error)),
-    }
-}
-
-fn map_configuration_error(error: ConfigurationError) -> TraceDecayError {
-    match error {
-        ConfigurationError::RetiredPrTrackingResetRequired => TraceDecayError::reset_required(
-            RETIRED_PR_TRACKING_CONFIGURATION_AUTHORITY,
-            error.to_string(),
-        ),
-        ConfigurationError::ResetRequired { reason } => {
-            TraceDecayError::reset_required("configuration", reason)
-        }
-        error => config_error(format!("configuration authority unavailable: {error}")),
     }
 }
 

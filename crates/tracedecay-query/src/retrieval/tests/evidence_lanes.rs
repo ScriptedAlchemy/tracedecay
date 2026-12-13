@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+use std::time::Duration;
 use std::time::Instant;
 
 use tracedecay_contracts::CancellationSignal;
@@ -22,6 +24,15 @@ use crate::retrieval::request::RawRetrievalRequestV1;
 use super::{candidate, freshness, id, request};
 
 struct CountingEvidencePort {
+    calls: Arc<AtomicUsize>,
+}
+
+struct CancelDuringReadPort {
+    calls: Arc<AtomicUsize>,
+    signal: CancellationSignal,
+}
+
+struct ExpireDuringReadPort {
     calls: Arc<AtomicUsize>,
 }
 
@@ -51,6 +62,29 @@ impl DiagnosticCandidateReadPortV1 for CountingEvidencePort {
     ) -> Result<RetrieverOutcome<RetrieverBatch<DiagnosticLaneEvidenceV1>>, RetrievalPortError>
     {
         self.calls.fetch_add(1, Ordering::AcqRel);
+        empty()
+    }
+}
+
+impl TemporalCandidateExportPortV1 for CancelDuringReadPort {
+    fn export_temporal_candidates(
+        &self,
+        _request: &TemporalLaneRequestV1<'_>,
+    ) -> Result<RetrieverOutcome<RetrieverBatch<TemporalLaneEvidenceV1>>, RetrievalPortError> {
+        self.calls.fetch_add(1, Ordering::AcqRel);
+        self.signal.cancel(UtcMicros(9));
+        empty()
+    }
+}
+
+impl DiagnosticCandidateReadPortV1 for ExpireDuringReadPort {
+    fn read_diagnostic_candidates(
+        &self,
+        _request: &DiagnosticLaneRequestV1<'_>,
+    ) -> Result<RetrieverOutcome<RetrieverBatch<DiagnosticLaneEvidenceV1>>, RetrievalPortError>
+    {
+        self.calls.fetch_add(1, Ordering::AcqRel);
+        thread::sleep(Duration::from_millis(500));
         empty()
     }
 }
@@ -124,6 +158,62 @@ fn deadline_and_cancellation_stop_mounted_evidence_lanes_before_source_reads() {
         RetrieverOutcome::TimedOut(_)
     ));
     assert_eq!(calls.load(Ordering::Acquire), 0);
+}
+
+#[test]
+fn cancellation_during_source_read_terminates_before_accepting_batch() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let cancellation = CancellationSignal::active("cancel.evidence-during-read").expect("signal");
+    let control = EvidenceLaneExecutionControlV1::new(None, cancellation.clone());
+    let port = CancelDuringReadPort {
+        calls: Arc::clone(&calls),
+        signal: cancellation,
+    };
+    let raw = RawRetrievalRequestV1::new("needle".to_owned(), request())
+        .sanitize(id("sanitizer.fixture.v1"), id("normalization.fixture.v1"))
+        .expect("sanitized request");
+
+    let outcome = TemporalLaneRetrieverV1::new(&port)
+        .execute(&TemporalLaneRequestV1::new(
+            raw.request(),
+            raw.query_view(),
+            id("sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+            &control,
+        ))
+        .expect("typed temporal outcome");
+
+    assert!(matches!(outcome, RetrieverOutcome::Cancelled));
+    assert_eq!(calls.load(Ordering::Acquire), 1);
+}
+
+#[test]
+fn deadline_expiring_during_source_read_terminates_after_read() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let raw = RawRetrievalRequestV1::new("needle".to_owned(), request())
+        .sanitize(id("sanitizer.fixture.v1"), id("normalization.fixture.v1"))
+        .expect("sanitized request");
+    let control = EvidenceLaneExecutionControlV1::new(
+        Some(Instant::now() + Duration::from_millis(250)),
+        CancellationSignal::active("cancel.evidence-during-deadline").expect("signal"),
+    );
+    let port = ExpireDuringReadPort {
+        calls: Arc::clone(&calls),
+    };
+
+    let outcome = DiagnosticLaneRetrieverV1::new(&port)
+        .execute(&DiagnosticLaneRequestV1::new(
+            raw.request(),
+            raw.query_view(),
+            id("generation.fixture"),
+            &control,
+        ))
+        .expect("typed diagnostic outcome");
+
+    let RetrieverOutcome::TimedOut(usage) = outcome else {
+        panic!("expected timeout after source read");
+    };
+    assert!(usage.elapsed_micros >= 250_000);
+    assert_eq!(calls.load(Ordering::Acquire), 1);
 }
 
 #[test]

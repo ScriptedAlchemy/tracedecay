@@ -238,7 +238,7 @@ async fn lsp_runtime_fixture() -> RuntimeFixture {
         command
             .env(
                 "RUST_LOG",
-                "info,tracedecay_daemon_service::invocation=trace",
+                "info,tracedecay_daemon_service::invocation=trace,tracedecay_application::lsp_runtime::semantic=debug",
             )
             .env("TRACEDECAY_SPAN_TIMINGS", "1")
             .stderr(daemon_log);

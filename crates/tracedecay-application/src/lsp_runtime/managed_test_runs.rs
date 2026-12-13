@@ -56,7 +56,7 @@ pub trait LspTestRunProjectionPort: Send + Sync {
 }
 
 #[derive(Clone)]
-pub(crate) struct ManagedTestRunProjection {
+pub(super) struct ManagedTestRunProjection {
     reader: CanonicalManagedTestRunReader,
     project: Arc<RegisteredProjectLspAuthority>,
     current_scopes: Arc<StdMutex<BTreeMap<String, CachedTestRunScope>>>,
@@ -68,7 +68,7 @@ pub(crate) struct ManagedTestRunProjection {
 }
 
 #[derive(Clone)]
-pub(super) struct CachedTestRunScope {
+struct CachedTestRunScope {
     /// The client's spelling of the document, echoed on every projection and
     /// change it receives. `current` carries the retained document identity.
     document_uri: Option<String>,
@@ -77,7 +77,7 @@ pub(super) struct CachedTestRunScope {
 }
 
 #[derive(Clone)]
-pub(super) struct LspTestRunExpansionContext {
+struct LspTestRunExpansionContext {
     operation_id: String,
     operation_completed: u64,
     operation_total: Option<u64>,
@@ -88,12 +88,14 @@ pub(super) struct LspTestRunExpansionContext {
 }
 
 impl ManagedTestRunProjection {
-    pub(crate) fn new(
-        reader: CanonicalManagedTestRunReader,
+    /// `store` is the project sessions store managed runs are recorded in.
+    pub(super) fn new(
         project: Arc<RegisteredProjectLspAuthority>,
+        store: RegisteredGlobalDbLeaseV1,
+        events: OperationEventAuthority,
     ) -> Self {
         Self {
-            reader,
+            reader: CanonicalManagedTestRunReader::new(store, events),
             project,
             current_scopes: Arc::new(StdMutex::new(BTreeMap::new())),
             observed_revisions: Arc::new(StdMutex::new(BTreeMap::new())),
@@ -103,12 +105,26 @@ impl ManagedTestRunProjection {
         }
     }
 
+    fn current_scope(
+        &self,
+        root: &AdmittedRoot,
+        scope: &LspFeedbackProjectionScope,
+    ) -> Result<ManagedTestRunCurrentScope, LspRuntimeFailure> {
+        Ok(ManagedTestRunCurrentScope {
+            root_uri: root.uri().to_owned(),
+            head_commit_id: Some(scope.head_commit_id.clone()),
+            code_generation_id: Some(scope.code_generation_id.clone()),
+            document_uri: self.project.retained_document_uri(scope)?,
+            document_content_digest: scope.document_content_digest.clone(),
+        })
+    }
+
     #[tracing::instrument(
         name = "usecases.lsp.test_run.store_expansion",
         level = "trace",
         skip_all
     )]
-    pub(super) async fn store_expansion(
+    async fn store_expansion(
         &self,
         root: &AdmittedRoot,
         document_uri: Option<&str>,
@@ -167,18 +183,6 @@ impl ManagedTestRunProjection {
     }
 }
 
-/// `store` is the project sessions store managed runs are recorded in.
-pub(crate) fn lsp_test_result_port(
-    project: Arc<RegisteredProjectLspAuthority>,
-    store: RegisteredGlobalDbLeaseV1,
-    operation_events: OperationEventAuthority,
-) -> Arc<dyn LspTestRunProjectionPort> {
-    Arc::new(ManagedTestRunProjection::new(
-        CanonicalManagedTestRunReader::new(store, operation_events),
-        project,
-    ))
-}
-
 impl LspTestRunProjectionPort for ManagedTestRunProjection {
     fn snapshot(
         &self,
@@ -189,7 +193,7 @@ impl LspTestRunProjectionPort for ManagedTestRunProjection {
         let projection = self.clone();
         Box::pin(tracing::Instrument::instrument(
             async move {
-                let mut scope = match projection
+                let scope = match projection
                     .project
                     .resolve(root.clone(), document_uri.clone())
                     .await
@@ -202,26 +206,19 @@ impl LspTestRunProjectionPort for ManagedTestRunProjection {
                     }
                 };
                 if let Err(reason) =
-                    bind_test_run_document_content(&mut scope, document_content_digest)
+                    validate_test_run_document_content(&scope, document_content_digest.as_ref())
                 {
                     return ContextProjectionOutcome::Deferred {
                         reason: reason.to_owned(),
                     };
                 }
-                let retained_document_uri = match projection.project.retained_document_uri(&scope) {
-                    Ok(uri) => uri,
+                let current = match projection.current_scope(&root, &scope) {
+                    Ok(current) => current,
                     Err(error) => {
                         return ContextProjectionOutcome::Deferred {
                             reason: error.class().to_owned(),
                         };
                     }
-                };
-                let current = ManagedTestRunCurrentScope {
-                    root_uri: root.uri().to_owned(),
-                    head_commit_id: Some(scope.head_commit_id.clone()),
-                    code_generation_id: Some(scope.code_generation_id.clone()),
-                    document_uri: retained_document_uri,
-                    document_content_digest: scope.document_content_digest.clone(),
                 };
                 let scope_key = current_scope_key(root.uri(), document_uri.as_deref());
                 projection
@@ -252,13 +249,8 @@ impl LspTestRunProjectionPort for ManagedTestRunProjection {
                             result_offset: 0,
                             page_size: 1,
                         };
-                        let mut outcome = test_run_projection(
-                            root.clone(),
-                            document_uri.clone(),
-                            current.document_uri.as_deref(),
-                            scope.clone(),
-                            snapshot,
-                        );
+                        let mut outcome =
+                            test_run_projection(&root, document_uri.clone(), &scope, snapshot);
                         if let ContextProjectionOutcome::Ready(envelope) = &mut outcome {
                             for (index, item) in envelope.items.iter_mut().enumerate() {
                                 item.retrieval_handle = match projection
@@ -393,15 +385,15 @@ impl LspTestRunProjectionPort for ManagedTestRunProjection {
     }
 }
 
-pub(super) fn current_scope_key(root_uri: &str, document_uri: Option<&str>) -> String {
+fn current_scope_key(root_uri: &str, document_uri: Option<&str>) -> String {
     format!("{root_uri}\u{0}{}", document_uri.unwrap_or_default())
 }
 
 /// A retained managed test run is evidence about saved source. An LSP overlay
 /// may reuse it only while its exact bytes still match that saved document.
-pub(super) fn bind_test_run_document_content(
-    scope: &mut LspFeedbackProjectionScope,
-    overlay_digest: Option<ContentDigest>,
+pub(super) fn validate_test_run_document_content(
+    scope: &LspFeedbackProjectionScope,
+    overlay_digest: Option<&ContentDigest>,
 ) -> Result<(), &'static str> {
     let Some(overlay_digest) = overlay_digest else {
         return Ok(());
@@ -409,10 +401,9 @@ pub(super) fn bind_test_run_document_content(
     let Some(saved_digest) = scope.document_content_digest.as_ref() else {
         return Err("managed-test-run-document-content-unbound");
     };
-    if saved_digest != &overlay_digest {
+    if saved_digest != overlay_digest {
         return Err("managed-test-run-document-content-stale");
     }
-    scope.document_content_digest = Some(overlay_digest);
     Ok(())
 }
 
@@ -490,13 +481,9 @@ impl ManagedTestRunProjection {
             if previous.as_ref() == Some(&revision) {
                 continue;
             }
-            let ContextProjectionOutcome::Ready(envelope) = test_run_projection(
-                root.clone(),
-                cached.document_uri,
-                current.document_uri.as_deref(),
-                cached.projection,
-                snapshot,
-            ) else {
+            let ContextProjectionOutcome::Ready(envelope) =
+                test_run_projection(root, cached.document_uri, &cached.projection, snapshot)
+            else {
                 continue;
             };
             self.changes.offer(
@@ -517,7 +504,7 @@ impl ManagedTestRunProjection {
         }
     }
 
-    pub(super) fn expand_stored(
+    fn expand_stored(
         &self,
         root: AdmittedRoot,
         stored_record: String,
@@ -567,16 +554,8 @@ impl ManagedTestRunProjection {
                         ),
                     );
                 }
-                let Ok(retained_document_uri) = projection.project.retained_document_uri(&scope)
-                else {
+                let Ok(current) = projection.current_scope(&root, &scope) else {
                     return ContextExpansionOutcome::Denied;
-                };
-                let current = ManagedTestRunCurrentScope {
-                    root_uri: root.uri().to_owned(),
-                    head_commit_id: Some(scope.head_commit_id.clone()),
-                    code_generation_id: Some(scope.code_generation_id.clone()),
-                    document_uri: retained_document_uri,
-                    document_content_digest: scope.document_content_digest.clone(),
                 };
                 let ManagedTestRunReadOutcome::Current(snapshot) =
                     projection.reader.latest_current(&current).await

@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use tracedecay_domain::{CopyProofV1, ObservationId, UserProfileId};
+use tracedecay_graph_db::NeverCancelled;
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Metadata, Subscriber};
 
@@ -109,18 +110,19 @@ fn store_with(
 ) -> SessionRelationGraphStore {
     let store = crate::relations::memory_relation_store();
     for (session_id, generation, summaries, logical_copies) in projections {
+        let projection = SessionRelationProjection {
+            scope: scope(),
+            session_id: SessionId::new(session_id).expect("session"),
+            generation,
+            summaries,
+            logical_copies,
+            thread_hierarchy: Vec::new(),
+            agent_hierarchy: Vec::new(),
+            parent_session_id: None,
+            workflow_agents: Vec::new(),
+        };
         store
-            .replace(&SessionRelationProjection {
-                scope: scope(),
-                session_id: SessionId::new(session_id).expect("session"),
-                generation,
-                summaries,
-                logical_copies,
-                thread_hierarchy: Vec::new(),
-                agent_hierarchy: Vec::new(),
-                parent_session_id: None,
-                workflow_agents: Vec::new(),
-            })
+            .replace_with_cancellation(&projection, Arc::new(NeverCancelled))
             .expect("relation projection");
     }
     store

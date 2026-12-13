@@ -1,5 +1,4 @@
 use std::future::Future;
-use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 
@@ -49,11 +48,7 @@ pub use parent_dispatch_index::{
 };
 pub(in crate::runtime) use projection::CursorSweepIngestOutcome;
 pub(super) use projection::drain_cursor_observation_projections;
-pub use projection::{
-    CursorTranscriptIngestStats, try_ingest_cursor_project_sweep_capped,
-    try_ingest_cursor_project_sweep_capped_with_admission,
-    try_ingest_cursor_user_sweep_capped_with_admission,
-};
+pub use projection::{CursorTranscriptIngestStats, try_ingest_cursor_project_sweep_capped};
 pub(in crate::runtime) use sweep_page::CursorSweepCoverage;
 use sweep_page::{CURSOR_SWEEP_FRONTIER_KEY, CursorSweepPage, list_cursor_sweep_corpus};
 
@@ -555,22 +550,15 @@ pub async fn try_ingest_cursor_user_transcript_event_capped_with_admission(
     ))
 }
 
-pub(in crate::runtime) fn try_ingest_cursor_project_sweep_capped_with_session_ids<
-    'a,
-    S: BuildHasher,
->(
+pub(in crate::runtime) fn try_ingest_cursor_project_sweep_capped_with_session_ids<'a>(
     project_root: &'a Path,
     project_id: ProjectId,
     admission: &'a dyn HostAdmission,
     max_new_bytes: Option<u64>,
-    skip_session_ids: std::collections::HashSet<String, S>,
+    skip_session_ids: std::collections::HashSet<String>,
     cancellation: &'a ObservationCancellation,
     sweep: &'a mut SourceSweep,
 ) -> Pin<Box<dyn Future<Output = TranscriptIngestResult<CursorSweepIngestOutcome>> + Send + 'a>> {
-    // Rehash into the default (Send) hasher before boxing so the returned
-    // future never captures the caller's `S` hasher and stays `Send`.
-    let skip_session_ids: std::collections::HashSet<String> =
-        skip_session_ids.into_iter().collect();
     Box::pin(async move {
         let Some(source) = CursorSweepSource::new() else {
             return Ok(CursorSweepIngestOutcome::default());
@@ -588,13 +576,11 @@ pub(in crate::runtime) fn try_ingest_cursor_project_sweep_capped_with_session_id
     })
 }
 
-pub(in crate::runtime) async fn try_ingest_cursor_user_sweep_capped_with_session_ids<
-    S: BuildHasher,
->(
+pub(in crate::runtime) async fn try_ingest_cursor_user_sweep_capped_with_session_ids(
     registered_roots: &[PathBuf],
     admission: &dyn HostAdmission,
     max_new_bytes: Option<u64>,
-    skip_session_ids: std::collections::HashSet<String, S>,
+    skip_session_ids: std::collections::HashSet<String>,
     cancellation: &ObservationCancellation,
     sweep: &mut SourceSweep,
 ) -> TranscriptIngestResult<CursorSweepIngestOutcome> {
@@ -603,7 +589,7 @@ pub(in crate::runtime) async fn try_ingest_cursor_user_sweep_capped_with_session
     };
     admit_cursor_sweep_observations_with_session_ids(
         &source
-            .with_skip_session_ids(skip_session_ids.into_iter().collect())
+            .with_skip_session_ids(skip_session_ids)
             .for_user_scope(registered_roots),
         Path::new(""),
         admission,
@@ -827,7 +813,7 @@ const SLUG_DECODE_PROBE_BUDGET: u32 = 4096;
 /// the hook path, files either path has already ingested are byte-offset
 /// no-ops for the other, so sweep and hooks never double-ingest.
 #[derive(Clone)]
-pub struct CursorSweepSource {
+struct CursorSweepSource {
     cursor_projects_dir: PathBuf,
     /// Session ids already owned by the richer composer store
     /// ([`crate::runtime::hosts::cursor_composer`]). Transcript files whose stem is
@@ -839,13 +825,13 @@ pub struct CursorSweepSource {
 impl CursorSweepSource {
     /// Source rooted at the real `~/.cursor/projects`. Returns `None` when the
     /// home directory cannot be resolved.
-    pub fn new() -> Option<Self> {
+    fn new() -> Option<Self> {
         let home = crate::runtime::home_dir()?;
         Some(Self::with_home(&home))
     }
 
     /// Source rooted at `<home>/.cursor/projects` (used by tests).
-    pub fn with_home(home: &Path) -> Self {
+    fn with_home(home: &Path) -> Self {
         Self {
             cursor_projects_dir: home.join(".cursor").join("projects"),
             skip_session_ids: std::collections::HashSet::new(),
@@ -856,13 +842,13 @@ impl CursorSweepSource {
     /// Skip transcript files whose stem (the Cursor session id) is owned by the
     /// composer store, so the composer rows win without duplication.
     #[must_use]
-    pub fn with_skip_session_ids(mut self, ids: std::collections::HashSet<String>) -> Self {
+    fn with_skip_session_ids(mut self, ids: std::collections::HashSet<String>) -> Self {
         self.skip_session_ids = ids;
         self
     }
 
     #[must_use]
-    pub fn for_user_scope(mut self, registered_roots: &[PathBuf]) -> Self {
+    fn for_user_scope(mut self, registered_roots: &[PathBuf]) -> Self {
         self.user_registered_slugs = Some(
             registered_roots
                 .iter()
@@ -887,8 +873,7 @@ impl CursorSweepSource {
             |path| {
                 // Composer-owned sessions are ingested (richer) by the composer
                 // sweep; skip the JSONL copy so neither path double-ingests.
-                user_scope
-                    || self.skip_session_ids.is_empty()
+                self.skip_session_ids.is_empty()
                     || path
                         .file_stem()
                         .and_then(std::ffi::OsStr::to_str)
@@ -954,18 +939,6 @@ impl CursorSweepSource {
                 Vec::new()
             }
         }
-    }
-}
-
-impl TranscriptSource for CursorSweepSource {
-    fn provider(&self) -> &'static str {
-        "cursor"
-    }
-
-    /// The first sweep page; production passes resume from their durable
-    /// frontier through [`CursorSweepSource::sweep_page`].
-    fn transcript_paths(&self, project_root: &Path) -> Vec<PathBuf> {
-        self.sweep_page(project_root, 0).into_paths()
     }
 }
 
