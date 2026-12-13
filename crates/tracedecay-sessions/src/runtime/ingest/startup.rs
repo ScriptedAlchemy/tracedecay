@@ -188,7 +188,7 @@ pub async fn ingest_user_global_sources_for_startup_with_db_and_codex_state<
             vec![TranscriptCatchUpFailure::pass_cancelled()],
         );
     }
-    let registry_shard = &registry_db.shard_id();
+    let registry_shard = registry_db.shard_id();
     if registry_shard.brain_id != *brain_id
         || registry_shard.profile_id != *profile_id
         || registry_shard.scope != StoreShardScopeV1::Profile

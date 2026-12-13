@@ -410,20 +410,18 @@ async fn cancelled_startup_user_ingest_stops_before_registry_reads() {
 async fn startup_user_ingest_refuses_a_foreign_registry_before_claiming_the_cooldown() {
     let temp = tempfile::tempdir().unwrap();
     let source_profile = ProfileRoot::under_home(temp.path());
-    let runtime = HostAdmissionTestRuntimeV1::profile(temp.path().join("profile"))
+    let runtime = HostAdmissionTestRuntimeV1::profile(source_profile.data_dir())
         .await
         .unwrap();
     let registry = GlobalDbSessionIngestAuthority::new(runtime.profile_database_lease().clone())
         .with_background_cpu(runtime.background_cpu());
-    let sessions = GlobalDbSessionIngestAuthority::new(
-        runtime
-            .registered_database_lease(HostAdmissionScope::Profile)
-            .unwrap()
-            .clone(),
-    )
-    .with_background_cpu(runtime.background_cpu());
-    let registry_shard = &registry.shard_id();
-    let sessions_shard = &sessions.shard_id();
+    let database = runtime
+        .registered_database_lease(HostAdmissionScope::Profile)
+        .unwrap();
+    let sessions = GlobalDbSessionIngestAuthority::new(database.clone())
+        .with_background_cpu(runtime.background_cpu());
+    let registry_shard = registry.shard_id();
+    let sessions_shard = sessions.shard_id();
     assert_eq!(
         registry_shard.scope,
         tracedecay_store::StoreShardScopeV1::Profile
@@ -435,24 +433,23 @@ async fn startup_user_ingest_refuses_a_foreign_registry_before_claiming_the_cool
     let codex_discovery = tracedecay_sessions::runtime::hosts::codex::CodexDiscoveryHub::default();
     codex_discovery.register("session-ingest-registry-authority", source_profile.home());
     let profile_root = runtime.profile_root_for_test();
-    let run = |registry: &GlobalDbSessionIngestAuthority<RegisteredGlobalDbLeaseV1>| {
-        ingest_user_global_sources_for_startup_with_db_and_codex_state(
-            &sessions_shard.brain_id,
-            &sessions_shard.profile_id,
-            &sessions,
-            registry,
-            profile_root,
-            &ObservationCancellation::default(),
-            (&codex_discovery, "session-ingest-registry-authority"),
+    let run = async |registry: &GlobalDbSessionIngestAuthority<RegisteredGlobalDbLeaseV1>| {
+        with_transcript_source_profile(
+            source_profile.clone(),
+            ingest_user_global_sources_for_startup_with_db_and_codex_state(
+                &sessions_shard.brain_id,
+                &sessions_shard.profile_id,
+                &sessions,
+                registry,
+                profile_root,
+                &ObservationCancellation::default(),
+                (&codex_discovery, "session-ingest-registry-authority"),
+            ),
         )
+        .await
     };
 
-    let refused = with_transcript_source_profile(
-        source_profile.clone(),
-        // The session store in the registry slot is the wrong shard.
-        run(&sessions),
-    )
-    .await;
+    let refused = run(&sessions).await;
     assert_eq!(
         refused.failures,
         vec![TranscriptCatchUpFailure {
@@ -467,7 +464,7 @@ async fn startup_user_ingest_refuses_a_foreign_registry_before_claiming_the_cool
     assert!(!refused.scheduling_state_written);
     assert!(refused.provider_units.is_empty());
     assert_eq!(
-        sessions
+        database
             .get_parse_offset(USER_INGEST_PROVIDER_FRONTIER_KEY)
             .await
             .unwrap(),
@@ -475,7 +472,7 @@ async fn startup_user_ingest_refuses_a_foreign_registry_before_claiming_the_cool
         "a refused registry must not advance the user-ingest frontier"
     );
 
-    let accepted = with_transcript_source_profile(source_profile.clone(), run(&registry)).await;
+    let accepted = run(&registry).await;
     assert!(
         accepted.failures.is_empty(),
         "a refusal must not arm the cooldown, so the profile's own registry still runs: {:?}",
@@ -488,21 +485,14 @@ async fn startup_user_ingest_refuses_a_foreign_registry_before_claiming_the_cool
         accepted.provider_units
     );
 
-    let cooled = with_transcript_source_profile(source_profile.clone(), run(&sessions)).await;
+    let cooled = run(&sessions).await;
     assert_eq!(
-        cooled.failures,
-        vec![TranscriptCatchUpFailure {
-            provider: "all",
-            source: "project_registry",
-            reason_code: "project_registry_authority_mismatch",
-            retryable: false,
-            source_locator: None,
-        }],
+        cooled.failures, refused.failures,
         "a completed pass arms the cooldown, but it must not mask a wrong registry"
     );
     assert!(cooled.provider_units.is_empty());
 
-    let repeated = with_transcript_source_profile(source_profile, run(&registry)).await;
+    let repeated = run(&registry).await;
     assert_eq!(repeated.coverage, IngestPassCoverage::Complete);
     assert!(repeated.failures.is_empty(), "{:?}", repeated.failures);
     assert!(
