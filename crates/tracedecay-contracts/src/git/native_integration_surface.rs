@@ -25,19 +25,15 @@ use tracedecay_domain::{
     WorktreeInventoryEpoch,
 };
 use tracedecay_tool_catalog::{
-    ApplicationSurfaceOperation, AvailabilityContract, BindingId, BindingSurface,
-    CancellationContract, CapabilityId, CapabilityManifestV1, CatalogContributionInputV1,
-    CatalogContributionV1, ContributionId, DeadlineContract, DeniedDisclosurePolicy, EffectClass,
-    ExecutableSchemaAuthority, LifecycleClass, PrivacyClass, ProfileId, RevalidationContract,
-    RevalidationPoint, RoutingContractV1, SchemaId, SchemaRef, ScopeDimension, ScopeRequirement,
-    StreamingContract, TerminalStateContract, UseCaseId,
+    ApplicationSurfaceOperation, BindingSurface, CapabilityId, CatalogContributionInputV1,
+    CatalogContributionV1, ContributionId, EffectClass, ExecutableSchemaAuthority,
 };
 
-use super::effect_surface::{cancellation_points, deadline_behavior, terminal_states};
-use crate::CancellationSignal;
-use crate::capability_manifest::{
-    ApplicationCapabilityManifestInput, application_capability_manifest,
+use super::surface_catalog::{
+    SurfaceSpec, surface_capability, surface_executable_schema, surface_handler_descriptor,
+    surface_operation,
 };
+use crate::CancellationSignal;
 use crate::current_application_bindings;
 use crate::error::ApplicationContractError;
 use crate::git::native_integration::{
@@ -50,11 +46,7 @@ use crate::git::worktree::{
     WorktreeCleanupInspectRequestV1, WorktreeCleanupReconcileRequestV1, WorktreeCleanupRemovalV1,
     WorktreeCleanupRemoveRequestV1, WorktreeInventoryRequestV1,
 };
-use crate::handlers::{
-    ApplicationHandlerDescriptor, ApplicationOperation, capability_executable_schema,
-};
-use crate::result::ResultContractRef;
-use crate::retrieval::catalog::APPLICATION_DEFAULT_PROFILE_ID;
+use crate::handlers::{ApplicationHandlerDescriptor, ApplicationOperation};
 use crate::schema_bodies::{SchemaBodyMaterialization, attach_schema_bodies};
 mod stack_snapshot;
 
@@ -525,19 +517,6 @@ impl NativeIntegrationSurfaceResultV1 {
     }
 }
 
-struct NativeIntegrationSurfaceSpec {
-    operation: &'static str,
-    capability: &'static str,
-    use_case: &'static str,
-    request_schema: &'static str,
-    result_schema: &'static str,
-    effect: EffectClass,
-    summary: &'static str,
-    description: &'static str,
-    example: &'static str,
-    surfaces: &'static [BindingSurface],
-}
-
 /// Native-integration mutations are exposed through CLI and MCP only. HTTP is
 /// deliberately excluded for the same reason `git_preview`/`git_apply` are:
 /// apply is an authoritative native mutation and there is no transport
@@ -557,8 +536,8 @@ const NATIVE_WORKTREE_SURFACES: [BindingSurface; 3] = [
     BindingSurface::Http,
 ];
 
-const NATIVE_INTEGRATION_SPECS: [NativeIntegrationSurfaceSpec; 11] = [
-    NativeIntegrationSurfaceSpec {
+const NATIVE_INTEGRATION_SPECS: [SurfaceSpec; 11] = [
+    SurfaceSpec {
         operation: NATIVE_INTEGRATION_STACK_SNAPSHOT_OPERATION,
         capability: "capability.application.native-integration.stack-snapshot",
         use_case: "use-case.application.native-integration.stack-snapshot",
@@ -571,7 +550,7 @@ const NATIVE_INTEGRATION_SPECS: [NativeIntegrationSurfaceSpec; 11] = [
         example: "Freeze this authorized branch-stack edge for preflight",
         surfaces: &NATIVE_INTEGRATION_SURFACES,
     },
-    NativeIntegrationSurfaceSpec {
+    SurfaceSpec {
         operation: NATIVE_INTEGRATION_PREFLIGHT_OPERATION,
         capability: "capability.application.native-integration.preflight",
         use_case: "use-case.application.native-integration.preflight",
@@ -584,7 +563,7 @@ const NATIVE_INTEGRATION_SPECS: [NativeIntegrationSurfaceSpec; 11] = [
         example: "Preflight the frozen branch-stack edge",
         surfaces: &NATIVE_INTEGRATION_SURFACES,
     },
-    NativeIntegrationSurfaceSpec {
+    SurfaceSpec {
         operation: NATIVE_INTEGRATION_APPROVE_OPERATION,
         capability: "capability.application.native-integration.approve",
         use_case: "use-case.application.native-integration.approve",
@@ -598,7 +577,7 @@ const NATIVE_INTEGRATION_SPECS: [NativeIntegrationSurfaceSpec; 11] = [
         example: "Approve this native-integration preview for apply",
         surfaces: &NATIVE_INTEGRATION_SURFACES,
     },
-    NativeIntegrationSurfaceSpec {
+    SurfaceSpec {
         operation: NATIVE_INTEGRATION_APPLY_OPERATION,
         capability: "capability.application.native-integration.apply",
         use_case: "use-case.application.native-integration.apply",
@@ -611,7 +590,7 @@ const NATIVE_INTEGRATION_SPECS: [NativeIntegrationSurfaceSpec; 11] = [
         example: "Apply the approved native-integration preview",
         surfaces: &NATIVE_INTEGRATION_SURFACES,
     },
-    NativeIntegrationSurfaceSpec {
+    SurfaceSpec {
         operation: NATIVE_INTEGRATION_STATUS_OPERATION,
         capability: "capability.application.native-integration.status",
         use_case: "use-case.application.native-integration.status",
@@ -624,7 +603,7 @@ const NATIVE_INTEGRATION_SPECS: [NativeIntegrationSurfaceSpec; 11] = [
         example: "Show the status of this native-integration transaction",
         surfaces: &NATIVE_INTEGRATION_STATUS_SURFACES,
     },
-    NativeIntegrationSurfaceSpec {
+    SurfaceSpec {
         operation: NATIVE_INTEGRATION_CANCEL_OPERATION,
         capability: "capability.application.native-integration.cancel",
         use_case: "use-case.application.native-integration.cancel",
@@ -637,7 +616,7 @@ const NATIVE_INTEGRATION_SPECS: [NativeIntegrationSurfaceSpec; 11] = [
         example: "Cancel this native-integration transaction",
         surfaces: &NATIVE_INTEGRATION_SURFACES,
     },
-    NativeIntegrationSurfaceSpec {
+    SurfaceSpec {
         operation: NATIVE_INTEGRATION_WORKTREE_INVENTORY_OPERATION,
         capability: "capability.application.native-integration.worktree-inventory",
         use_case: "use-case.application.native-integration.worktree-inventory",
@@ -649,7 +628,7 @@ const NATIVE_INTEGRATION_SPECS: [NativeIntegrationSurfaceSpec; 11] = [
         example: "Inventory the explicitly authorized repository worktrees",
         surfaces: &NATIVE_WORKTREE_SURFACES,
     },
-    NativeIntegrationSurfaceSpec {
+    SurfaceSpec {
         operation: NATIVE_INTEGRATION_WORKTREE_INSPECT_OPERATION,
         capability: "capability.application.native-integration.worktree-cleanup-inspect",
         use_case: "use-case.application.native-integration.worktree-cleanup-inspect",
@@ -661,7 +640,7 @@ const NATIVE_INTEGRATION_SPECS: [NativeIntegrationSurfaceSpec; 11] = [
         example: "Inspect this exact linked worktree before cleanup",
         surfaces: &NATIVE_WORKTREE_SURFACES,
     },
-    NativeIntegrationSurfaceSpec {
+    SurfaceSpec {
         operation: NATIVE_INTEGRATION_WORKTREE_CONFIRM_OPERATION,
         capability: "capability.application.native-integration.worktree-cleanup-confirm",
         use_case: "use-case.application.native-integration.worktree-cleanup-confirm",
@@ -673,7 +652,7 @@ const NATIVE_INTEGRATION_SPECS: [NativeIntegrationSurfaceSpec; 11] = [
         example: "Confirm this inspected worktree for removal",
         surfaces: &NATIVE_WORKTREE_SURFACES,
     },
-    NativeIntegrationSurfaceSpec {
+    SurfaceSpec {
         operation: NATIVE_INTEGRATION_WORKTREE_REMOVE_OPERATION,
         capability: "capability.application.native-integration.worktree-cleanup-remove",
         use_case: "use-case.application.native-integration.worktree-cleanup-remove",
@@ -685,7 +664,7 @@ const NATIVE_INTEGRATION_SPECS: [NativeIntegrationSurfaceSpec; 11] = [
         example: "Remove the confirmed linked worktree",
         surfaces: &NATIVE_WORKTREE_SURFACES,
     },
-    NativeIntegrationSurfaceSpec {
+    SurfaceSpec {
         operation: NATIVE_INTEGRATION_WORKTREE_RECONCILE_OPERATION,
         capability: "capability.application.native-integration.worktree-cleanup-reconcile",
         use_case: "use-case.application.native-integration.worktree-cleanup-reconcile",
@@ -722,7 +701,7 @@ pub(crate) fn native_integration_surface_catalog_contribution_with(
         let (spec_bindings, binding_ids) =
             current_application_bindings(&capability_id, operation, spec.surfaces.iter().copied())?;
         bindings.extend(spec_bindings);
-        capabilities.push(capability(spec, capability_id, binding_ids)?);
+        capabilities.push(surface_capability(spec, capability_id, binding_ids)?);
     }
 
     let contribution = CatalogContributionV1::new(CatalogContributionInputV1::new(
@@ -744,26 +723,14 @@ pub(crate) fn native_integration_surface_catalog_contribution_with(
 pub fn native_integration_surface_operation(
     name: &str,
 ) -> Result<Option<ApplicationOperation>, ApplicationContractError> {
-    NATIVE_INTEGRATION_SPECS
-        .iter()
-        .find(|spec| spec.operation == name)
-        .map(|spec| {
-            let result_schema = schema(spec.result_schema)?;
-            Ok(ApplicationOperation::new(
-                CapabilityId::new(spec.capability)?,
-                UseCaseId::new(spec.use_case)?,
-                ResultContractRef::from_schema(&result_schema),
-                true,
-            ))
-        })
-        .transpose()
+    surface_operation(&NATIVE_INTEGRATION_SPECS, name)
 }
 
 pub fn native_integration_surface_handler_descriptors()
 -> Result<Vec<ApplicationHandlerDescriptor>, ApplicationContractError> {
     NATIVE_INTEGRATION_SPECS
         .iter()
-        .map(handler_descriptor)
+        .map(|spec| surface_handler_descriptor(spec, "service.application.native-integration"))
         .collect()
 }
 
@@ -773,12 +740,15 @@ fn native_integration_executable_schemas(
     let mut schemas = Vec::with_capacity(NATIVE_INTEGRATION_SPECS.len());
     macro_rules! add {
         ($operation:expr, $request:ty) => {
-            schemas.push(executable_schema::<
+            schemas.push(surface_executable_schema::<
                 $request,
                 NativeIntegrationSurfaceResultV1,
             >(
+                &NATIVE_INTEGRATION_SPECS,
                 contribution,
                 $operation,
+                "native integration schema operation",
+                "native integration schema capability",
                 concat!("tracedecay_contracts::git::", stringify!($request)),
                 "tracedecay_contracts::git::NativeIntegrationSurfaceResultV1",
             )?)
@@ -829,108 +799,6 @@ fn native_integration_executable_schemas(
         WorktreeCleanupReconcileRequestV1
     );
     Ok(schemas)
-}
-
-fn executable_schema<Request, Response>(
-    contribution: &CatalogContributionV1,
-    operation: &str,
-    request_rust_type_path: &'static str,
-    result_rust_type_path: &'static str,
-) -> Result<ExecutableSchemaAuthority, ApplicationContractError>
-where
-    Request: JsonSchema,
-    Response: JsonSchema,
-{
-    let spec = spec_for(operation)?;
-    capability_executable_schema::<Request, Response>(
-        contribution,
-        &CapabilityId::new(spec.capability)?,
-        "native integration schema capability",
-        request_rust_type_path,
-        result_rust_type_path,
-    )
-}
-
-fn spec_for(
-    operation: &str,
-) -> Result<&'static NativeIntegrationSurfaceSpec, ApplicationContractError> {
-    NATIVE_INTEGRATION_SPECS
-        .iter()
-        .find(|spec| spec.operation == operation)
-        .ok_or(ApplicationContractError::Inconsistent {
-            field: "native integration schema operation",
-        })
-}
-
-fn capability(
-    spec: &NativeIntegrationSurfaceSpec,
-    capability_id: CapabilityId,
-    binding_ids: Vec<BindingId>,
-) -> Result<CapabilityManifestV1, ApplicationContractError> {
-    Ok(application_capability_manifest(
-        ApplicationCapabilityManifestInput {
-            capability_id,
-            use_case_id: UseCaseId::new(spec.use_case)?,
-            routing: RoutingContractV1::new(
-                1,
-                spec.summary,
-                spec.description,
-                vec![spec.example.to_owned()],
-            )?,
-            request_schema: schema(spec.request_schema)?,
-            result_schema: schema(spec.result_schema)?,
-            effect: spec.effect,
-            scope: ScopeRequirement::new(vec![
-                ScopeDimension::Project,
-                ScopeDimension::Repository,
-                ScopeDimension::Worktree,
-            ])?,
-            // Stack resolution, preflight, and apply stay separate capabilities:
-            // preflight permission never implies apply.
-            denied_disclosure: DeniedDisclosurePolicy::Indistinguishable,
-            privacy: PrivacyClass::ScopedMetadata,
-            lifecycle: LifecycleClass::Resumable,
-            streaming: StreamingContract::Unsupported,
-            cancellation: CancellationContract::cooperative(cancellation_points(spec.effect))?,
-            deadline: DeadlineContract::new(30_000, deadline_behavior(spec.effect))?,
-            pagination: None,
-            inverse: None,
-            authority_revalidation: RevalidationContract::required(vec![
-                RevalidationPoint::Authority,
-                RevalidationPoint::Scope,
-                RevalidationPoint::Policy,
-                RevalidationPoint::Configuration,
-                RevalidationPoint::ExpectedState,
-            ])?,
-            terminal_states: TerminalStateContract::new(terminal_states(spec.effect))?,
-            availability: AvailabilityContract::Available,
-            binding_ids,
-            profile_eligibility: vec![ProfileId::new(APPLICATION_DEFAULT_PROFILE_ID)?],
-            required_features: Vec::new(),
-        },
-    )?)
-}
-
-fn handler_descriptor(
-    spec: &NativeIntegrationSurfaceSpec,
-) -> Result<ApplicationHandlerDescriptor, ApplicationContractError> {
-    let result_schema = schema(spec.result_schema)?;
-    ApplicationHandlerDescriptor::for_catalog_operation(
-        spec.operation,
-        "service.application.native-integration",
-        ApplicationOperation::new(
-            CapabilityId::new(spec.capability)?,
-            UseCaseId::new(spec.use_case)?,
-            ResultContractRef::from_schema(&result_schema),
-            true,
-        ),
-        schema(spec.request_schema)?,
-        result_schema,
-    )
-}
-
-fn schema(id: &str) -> Result<SchemaRef, ApplicationContractError> {
-    Ok(SchemaRef::new(SchemaId::new(id)?, 1)?)
 }
 
 #[cfg(test)]
@@ -1037,6 +905,36 @@ mod tests {
         let contribution = native_integration_surface_catalog_contribution().expect("contribution");
         let descriptors = native_integration_surface_handler_descriptors().expect("descriptors");
         assert_eq!(descriptors.len(), contribution.capabilities().len());
+    }
+
+    #[test]
+    fn handler_descriptors_keep_distinct_services_and_declaration_order() {
+        let contribution = native_integration_surface_catalog_contribution().expect("contribution");
+        let descriptors = native_integration_surface_handler_descriptors().expect("descriptors");
+        assert_eq!(descriptors.len(), NATIVE_INTEGRATION_SPECS.len());
+        assert_eq!(
+            contribution.capabilities().len(),
+            NATIVE_INTEGRATION_SPECS.len()
+        );
+
+        for (descriptor, spec) in descriptors.iter().zip(NATIVE_INTEGRATION_SPECS.iter()) {
+            assert_eq!(
+                descriptor.service_id().expect("service id").as_str(),
+                "service.application.native-integration"
+            );
+            assert_eq!(
+                descriptor.operation().capability_id().as_str(),
+                spec.capability
+            );
+            let capability_id = CapabilityId::new(spec.capability).expect("capability id");
+            let capability = contribution
+                .capabilities()
+                .iter()
+                .find(|capability| capability.capability_id() == &capability_id)
+                .expect("catalog capability");
+            assert_eq!(capability.effect(), spec.effect);
+            assert!(capability.availability().is_callable());
+        }
     }
 
     #[test]
