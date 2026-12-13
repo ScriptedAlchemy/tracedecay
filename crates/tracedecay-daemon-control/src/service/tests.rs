@@ -23,6 +23,7 @@ use tracedecay_daemon_protocol::SOCKET_ENV;
 use tracedecay_runtime_core::config::ProfileRoot;
 #[cfg(unix)]
 use tracedecay_runtime_core::config::USER_DATA_DIR_ENV;
+use tracedecay_runtime_core::lifecycle_lease::acquire_exclusive_for_profile;
 #[cfg(unix)]
 use tracedecay_runtime_core::test_executable::write_executable_script;
 
@@ -323,12 +324,18 @@ fn refresh_in_quiesced_window(
         runner,
         super::QUIESCED_LEASE_RELEASE_TIMEOUT,
     )?;
-    let refreshed = super::refresh_installed_service_with_state_and_runner(
+    let refreshed = super::verify_installed_service_quiesced_under_lease_with_runner(
+        &guard.profile,
         &guard.runner,
-        spec,
-        None,
-        TEST_BUILD_VERSION,
-    );
+    )
+    .and_then(|stopped_state| {
+        super::refresh_installed_service_with_state_and_runner(
+            &guard.runner,
+            spec,
+            stopped_state,
+            TEST_BUILD_VERSION,
+        )
+    });
     let restored = guard.restore();
     super::combine_operation_and_restore("daemon service refresh", refreshed, restored)
 }
@@ -424,18 +431,38 @@ impl Drop for CurrentDirGuard {
 }
 
 #[test]
-fn released_windows_replacement_lease_is_reacquired_shared_before_restore() {
+fn executable_replacement_honors_platform_lease_and_reacquires_shared_before_restore() {
     let profile = TempDir::new().expect("profile");
     let mut guard = QuiescedDaemonLifecycle {
         profile: ProfileRoot::new(profile.path()),
         previous_state: DaemonServiceState::RunningEnabled,
-        lifecycle_lease: None,
+        lifecycle_lease: Some(acquire_exclusive_for_profile(profile.path(), "update").unwrap()),
         expected_version: TEST_BUILD_VERSION.to_owned(),
         runner: ServiceRunner::WindowsTask {
             profile: ProfileRoot::new(profile.path()),
         },
-        settlement: RestoreSettlement::Owed,
+        settlement: RestoreSettlement::Complete,
     };
+
+    guard.release_lease_for_executable_replacement();
+    let post_update = acquire_exclusive_for_profile(profile.path(), "post-update");
+    #[cfg(windows)]
+    drop(post_update.expect("Windows releases the exclusive lease before replacement"));
+    #[cfg(not(windows))]
+    {
+        let Err(error) = post_update else {
+            panic!("the post-update lease stays held across the handoff");
+        };
+        assert_eq!(
+            error.to_string(),
+            "config error: cannot start post-update: update is already active; retry after it finishes"
+        );
+        drop(guard.lifecycle_lease.take());
+        drop(
+            acquire_exclusive_for_profile(profile.path(), "post-update")
+                .expect("dropping the handed-off lease releases the profile"),
+        );
+    }
 
     guard
         .downgrade_to_shared_with(|| {
@@ -452,7 +479,6 @@ fn released_windows_replacement_lease_is_reacquired_shared_before_restore() {
             .as_ref()
             .is_some_and(|lease| !lease.is_exclusive())
     );
-    guard.settlement = RestoreSettlement::Complete;
 }
 
 // The tracing capture only backs the systemd fallback-restore tests below.
@@ -1363,11 +1389,9 @@ fn install_names_foreground_daemon_when_user_manager_is_unreachable() {
     .expect("fake systemctl");
     let profile = fixture_profile(dir.path());
     let runner = ServiceRunner::systemd(&systemctl, &profile).expect("fixture systemd runner");
-    let service_path = dir.path().join("tracedecay.service");
-    let socket = dir.path().join("daemon.sock");
 
     let error = runner
-        .install(&service_path, true, &socket, TEST_BUILD_VERSION)
+        .install(TEST_BUILD_VERSION)
         .expect_err("install cannot talk to an unreachable user manager");
     let message = error.to_string();
     assert!(message.contains("Failed to connect to bus"), "{message}");
@@ -1749,7 +1773,7 @@ fn update_refresh_rewrites_an_installed_plist_with_the_current_scheduling() {
     super::refresh_installed_service_with_state_and_runner(
         &runner,
         &spec,
-        Some(DaemonServiceState::RunningEnabled),
+        DaemonServiceState::RunningEnabled,
         TEST_BUILD_VERSION,
     )
     .expect("refresh the installed daemon service");
@@ -2371,8 +2395,13 @@ fn post_update_rejects_reachable_unmanaged_daemon() {
     fake_service_program(&fake_bin, "systemctl", "#!/bin/sh\nexit 1\n");
     let _path_guard = tracedecay_runtime_core::config::HostProgramSearchPathGuard::set(&fake_bin);
 
-    let error = super::quiesce_installed_service_before_lease(&profile, TEST_BUILD_VERSION)
-        .expect_err("unmanaged daemon must block post-update mutations");
+    let runner = ServiceRunner::current_for_installed_unit(&profile).expect("deferred runner");
+    let error = super::quiesce_installed_service_before_lease_with_runner(
+        &profile,
+        &runner,
+        TEST_BUILD_VERSION,
+    )
+    .expect_err("unmanaged daemon must block post-update mutations");
 
     assert!(error.to_string().contains("unmanaged daemon"));
     assert!(error.to_string().contains("stop"));
@@ -2392,9 +2421,14 @@ fn maintenance_without_an_installed_unit_does_not_need_systemctl() {
     std::fs::create_dir_all(&empty_bin).expect("empty bin dir");
     let _path_guard = tracedecay_runtime_core::config::HostProgramSearchPathGuard::set(&empty_bin);
 
+    let runner = ServiceRunner::current_for_installed_unit(&profile).expect("deferred runner");
     assert_eq!(
-        super::quiesce_installed_service_before_lease(&profile, TEST_BUILD_VERSION)
-            .expect("quiesce without a unit"),
+        super::quiesce_installed_service_before_lease_with_runner(
+            &profile,
+            &runner,
+            TEST_BUILD_VERSION
+        )
+        .expect("quiesce without a unit"),
         DaemonServiceState::Missing
     );
     assert_eq!(
@@ -2402,8 +2436,7 @@ fn maintenance_without_an_installed_unit_does_not_need_systemctl() {
             .expect("verify without a unit"),
         DaemonServiceState::Missing
     );
-    let error = ServiceRunner::current_for_installed_unit(&profile)
-        .expect("deferred runner")
+    let error = runner
         .stop(TEST_BUILD_VERSION)
         .expect_err("driving the service manager still needs systemctl");
     assert!(
@@ -2474,7 +2507,7 @@ fn refresh_installed_service_preserves_existing_socket_path() {
     let outcome = super::refresh_installed_service_with_state_and_runner(
         &runner,
         &spec,
-        Some(DaemonServiceState::StoppedEnabled),
+        DaemonServiceState::StoppedEnabled,
         TEST_BUILD_VERSION,
     )
     .expect("refresh service");
@@ -2689,12 +2722,12 @@ fn no_start_install_then_refresh_and_restore_has_no_activation_commands() {
     };
 
     runner
-        .install(&service_path, false, &spec.socket_path, TEST_BUILD_VERSION)
+        .install(TEST_BUILD_VERSION)
         .expect("install service without starting it");
     super::refresh_installed_service_with_state_and_runner(
         &runner,
         &spec,
-        Some(DaemonServiceState::StoppedDisabled),
+        DaemonServiceState::StoppedDisabled,
         TEST_BUILD_VERSION,
     )
     .expect("refresh held service");
@@ -2753,8 +2786,9 @@ fn restore_after_update_waits_for_authenticated_daemon_identity() {
         authority.auth_token().to_owned(),
     );
 
-    super::restore_installed_service_after_update(
+    super::restore_installed_service_after_update_with_runner(
         &profile,
+        &ServiceRunner::current_for_installed_unit(&profile).expect("installed unit runner"),
         DaemonServiceState::RunningEnabled,
         TEST_BUILD_VERSION,
     )
