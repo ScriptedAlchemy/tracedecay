@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
@@ -21,7 +21,7 @@ use tracedecay_runtime_core::resident_memory::{
     ResidentMemoryReservationV1,
 };
 
-use crate::capture::{Capture, SourceFile, SourceWindow, capture};
+use crate::capture::{Capture, PreparedFile, SourceFile, SourceWindow, capture};
 use crate::selector::SelectorIndex;
 use crate::{Control, Scope, native_error, production_error};
 
@@ -76,6 +76,7 @@ pub struct Impact {
 pub(crate) struct Generation {
     sealed: CodeIndexPublishedGenerationV1,
     pub(crate) selector: SelectorIndex,
+    prepared: BTreeMap<String, PreparedFile>,
     _resident_memory: ResidentMemoryReservationV1,
     coverage: Coverage,
 }
@@ -84,6 +85,7 @@ pub(crate) fn build_generation(
     scope: &Scope,
     files: Vec<SourceFile>,
     commit: Option<CommitId>,
+    previous: Option<&Generation>,
     memory: &Arc<ProcessResidentMemoryV1>,
     control: &Control,
 ) -> Result<(Generation, Indexed)> {
@@ -92,8 +94,10 @@ pub(crate) fn build_generation(
         captured_files,
         source_windows,
         presentation,
+        prepared,
     } = capture(
         files,
+        previous.map(|generation| &generation.prepared),
         scope.repository.clone(),
         scope.worktree.clone(),
         commit,
@@ -160,7 +164,13 @@ pub(crate) fn build_generation(
     let resident_bytes = NonZeroU64::new(
         sealed
             .retained_bytes()
-            .saturating_add(selector.retained_bytes()),
+            .saturating_add(selector.retained_bytes())
+            .saturating_add(
+                prepared
+                    .values()
+                    .map(PreparedFile::retained_source_bytes)
+                    .sum(),
+            ),
     )
     .ok_or_else(|| native_error("indexed generation reported no resident bytes"))?;
     let resident_memory = memory
@@ -216,6 +226,7 @@ pub(crate) fn build_generation(
         Generation {
             sealed,
             selector,
+            prepared,
             _resident_memory: resident_memory,
             coverage,
         },

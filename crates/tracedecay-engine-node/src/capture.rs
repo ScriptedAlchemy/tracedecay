@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -11,10 +11,10 @@ use tracedecay_code_index::extract::MAX_EXTRACTION_SOURCE_BYTES;
 use tracedecay_code_index::languages::{LanguageRegistry, StaticLanguageRegistry};
 use tracedecay_code_index::production::CodeIndexCapturedFileV1;
 use tracedecay_domain::{
-    CommitId, ComponentVersion, FileOccurrenceId, RepositoryId, SanitizationReceiptId,
-    SanitizedCodeFileV1, SanitizedCodeSnapshotV1, SanitizerDispositionV1, SanitizerRevision,
-    SensitivityLevelV1, SnapshotFileDispositionV1, UtcMicros, WorktreeId, canonical_sha256,
-    validate_code_logical_path,
+    CommitId, ComponentVersion, ContentDigest, FileOccurrenceId, RepositoryId,
+    SanitizationReceiptId, SanitizedCodeFileV1, SanitizedCodeSnapshotV1, SanitizerDispositionV1,
+    SanitizerRevision, SensitivityLevelV1, SnapshotFileDispositionV1, UtcMicros, WorktreeId,
+    canonical_sha256, validate_code_logical_path,
 };
 use tracedecay_privacy::{
     CODE_SOURCE_SANITIZER_VERSION_V1, code_source_scan_batch, declared_code_source_shape,
@@ -29,13 +29,38 @@ const MAX_SOURCE_BYTES: usize = 8 * 1024 * 1024;
 
 pub(crate) struct SourceFile {
     path: String,
-    source: String,
+    input: SourceInput,
     path_rank: Option<u32>,
+}
+
+enum SourceInput {
+    Read(String),
+    Retained(ContentDigest),
+}
+
+#[derive(Clone)]
+pub(crate) struct PreparedFile {
+    file: SanitizedCodeFileV1,
+    captured: Option<CodeIndexCapturedFileV1>,
+    receipt: Option<SanitizationReceiptId>,
+    window: Option<SourceWindow>,
+    unchanged: bool,
+    digest: ContentDigest,
+    bytes: usize,
+}
+
+impl PreparedFile {
+    pub(crate) fn retained_source_bytes(&self) -> u64 {
+        self.captured
+            .as_ref()
+            .map_or(0, |file| file.sanitized_bytes.len() as u64)
+    }
 }
 
 // The sanitizer can change byte offsets without changing line numbers. Attest
 // only complete identical lines outside the first and last changed lines.
 #[napi(object, object_from_js = false)]
+#[derive(Clone)]
 pub struct SourceWindow {
     pub path: String,
     pub checkout_digest: String,
@@ -83,6 +108,7 @@ pub(crate) struct Capture {
     pub captured_files: Vec<CodeIndexCapturedFileV1>,
     pub source_windows: Vec<SourceWindow>,
     pub presentation: Vec<FilePresentation>,
+    pub prepared: BTreeMap<String, PreparedFile>,
 }
 
 pub(crate) struct FilePresentation {
@@ -105,35 +131,50 @@ pub(crate) fn validate_path(path: &str) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn source_files(files: Array<'_>) -> Result<Vec<SourceFile>> {
-    if files.len() > MAX_FILES {
+pub(crate) fn source_files(
+    files: Array<'_>,
+    retained: Option<Array<'_>>,
+) -> Result<Vec<SourceFile>> {
+    let count = files
+        .len()
+        .saturating_add(retained.as_ref().map_or(0, Array::len));
+    if count > MAX_FILES {
         return Err(invalid_input("source roster exceeds 512 files"));
     }
     let mut total = 0;
     let mut paths = BTreeSet::new();
-    let mut source = Vec::with_capacity(files.len() as usize);
-    for index in 0..files.len() {
-        let row = files
-            .get::<Object<'_>>(index)?
-            .ok_or_else(|| invalid_input("source roster contains a missing row"))?;
-        let path = owned_string(row.get_named_property("path")?, MAX_PATH_BYTES)?;
-        validate_path(&path)?;
-        if !paths.insert(path.clone()) {
-            return Err(invalid_input("source roster contains a duplicate path"));
+    let mut source = Vec::with_capacity(count as usize);
+    for (files, reuse) in [(Some(files), false), (retained, true)] {
+        let Some(files) = files else { continue };
+        for index in 0..files.len() {
+            let row = files
+                .get::<Object<'_>>(index)?
+                .ok_or_else(|| invalid_input("source roster contains a missing row"))?;
+            let path = owned_string(row.get_named_property("path")?, MAX_PATH_BYTES)?;
+            validate_path(&path)?;
+            if !paths.insert(path.clone()) {
+                return Err(invalid_input("source roster contains a duplicate path"));
+            }
+            let input = if reuse {
+                let digest = owned_string(row.get_named_property("digest")?, 71)?;
+                SourceInput::Retained(ContentDigest::new(digest).map_err(invalid_input)?)
+            } else {
+                let text = row.get_named_property::<JsString<'_>>("source")?;
+                let bytes = text.utf8_len()?;
+                if bytes > MAX_EXTRACTION_SOURCE_BYTES || total + bytes > MAX_SOURCE_BYTES {
+                    return Err(invalid_input(
+                        "source exceeds the 1 MiB file or 8 MiB roster limit",
+                    ));
+                }
+                total += bytes;
+                SourceInput::Read(text.into_utf8()?.into_owned()?)
+            };
+            source.push(SourceFile {
+                path,
+                input,
+                path_rank: row.get_named_property("pathRank")?,
+            });
         }
-        let text = row.get_named_property::<JsString<'_>>("source")?;
-        let bytes = text.utf8_len()?;
-        if bytes > MAX_EXTRACTION_SOURCE_BYTES || total + bytes > MAX_SOURCE_BYTES {
-            return Err(invalid_input(
-                "source exceeds the 1 MiB file or 8 MiB roster limit",
-            ));
-        }
-        total += bytes;
-        source.push(SourceFile {
-            path,
-            source: text.into_utf8()?.into_owned()?,
-            path_rank: row.get_named_property("pathRank")?,
-        });
     }
     source.sort_unstable_by(|a, b| a.path.cmp(&b.path));
     Ok(source)
@@ -141,6 +182,7 @@ pub(crate) fn source_files(files: Array<'_>) -> Result<Vec<SourceFile>> {
 
 pub(crate) fn capture(
     files: Vec<SourceFile>,
+    previous: Option<&BTreeMap<String, PreparedFile>>,
     repository: RepositoryId,
     worktree: WorktreeId,
     head_commit: Option<CommitId>,
@@ -164,100 +206,43 @@ pub(crate) fn capture(
     let mut source_windows = Vec::new();
     let mut presentation = Vec::with_capacity(files.len());
     let mut receipts = BTreeSet::<SanitizationReceiptId>::new();
+    let mut prepared = BTreeMap::new();
+    let mut total = 0;
     for (
         index,
         SourceFile {
             path,
-            source,
+            input,
             path_rank,
         },
     ) in files.into_iter().enumerate()
     {
         control.checkpoint()?;
-        let rank = path_rank.unwrap_or(index as u32);
-        let descriptor = Path::new(&path)
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .and_then(|ext| registry.descriptor_for_extension(&ext.to_ascii_lowercase()));
-        let sanitized = match descriptor {
-            Some(descriptor) => match sanitize_code_source_bytes(
-                source.as_bytes(),
-                declared_code_source_shape(&descriptor.language),
-            ) {
-                Ok(output) => Some((descriptor, output)),
-                Err(error) if error.is_quarantine_verdict() => None,
-                Err(error) => return Err(native_error(error)),
-            },
-            None => None,
-        };
-        if let Some((descriptor, output)) = sanitized {
-            let sensitivity_level = match output.receipt().disposition() {
-                SanitizerDispositionV1::Accepted => SensitivityLevelV1::Public,
-                SanitizerDispositionV1::Redacted => SensitivityLevelV1::Redacted,
-                _ => return Err(native_error("code sanitizer returned a withheld payload")),
-            };
-            let receipt_id = output.receipt().receipt().receipt_id().clone();
-            let (bytes, receipt) = output.into_parts();
-            let payload = Value::String(String::from_utf8(bytes).map_err(native_error)?);
-            verify_sanitized_json_payload(&payload, &receipt, &sanitizer_revision)
-                .map_err(native_error)?;
-            let Value::String(text) = payload else {
-                return Err(native_error("invalid code sanitizer payload"));
-            };
-            let digest = content_digest(text.as_bytes());
-            let unchanged = text == source;
-            if !unchanged
-                && let Some(window) = source_window(&path, &source, &text, digest.to_string())
-            {
-                source_windows.push(window);
+        let row = match input {
+            SourceInput::Read(source) => {
+                prepare(&path, &source, &repository, &registry, &sanitizer_revision)?
             }
-            let occurrence =
-                canonical_sha256(&("node.source.v1", &repository, &path, &digest, &receipt_id))
-                    .map_err(native_error)?;
-            let file_occurrence_id =
-                FileOccurrenceId::new(occurrence.as_str()).map_err(native_error)?;
-            roster.push(SanitizedCodeFileV1 {
-                file_occurrence_id: file_occurrence_id.clone(),
-                logical_path: path,
-                language: Some(descriptor.language.clone()),
-                content_digest: digest,
-                disposition: SnapshotFileDispositionV1::Present,
-            });
-            captured.push(CodeIndexCapturedFileV1 {
-                file_occurrence_id,
-                sanitized_bytes: text.into_bytes().into(),
-                sensitivity_level,
-            });
-            presentation.push(FilePresentation { rank, unchanged });
-            receipts.insert(receipt_id);
-        } else {
-            let disposition = if descriptor.is_some() {
-                SnapshotFileDispositionV1::Ignored
-            } else {
-                SnapshotFileDispositionV1::UnsupportedLanguage
-            };
-            let digest = content_digest(source.as_bytes());
-            let occurrence = canonical_sha256(&(
-                "node.omitted-source.v1",
-                &repository,
-                &path,
-                &digest,
-                disposition,
-            ))
-            .map_err(native_error)?;
-            roster.push(SanitizedCodeFileV1 {
-                file_occurrence_id: FileOccurrenceId::new(occurrence.as_str())
-                    .map_err(native_error)?,
-                logical_path: path,
-                language: None,
-                content_digest: digest,
-                disposition,
-            });
-            presentation.push(FilePresentation {
-                rank,
-                unchanged: false,
-            });
+            SourceInput::Retained(digest) => previous
+                .and_then(|files| files.get(&path))
+                .filter(|file| file.digest == digest)
+                .cloned()
+                .ok_or_else(|| {
+                    invalid_input("retained path and digest do not match the active generation")
+                })?,
+        };
+        total += row.bytes;
+        if total > MAX_SOURCE_BYTES {
+            return Err(invalid_input("source exceeds the 8 MiB roster limit"));
         }
+        roster.push(row.file.clone());
+        captured.extend(row.captured.clone());
+        receipts.extend(row.receipt.clone());
+        source_windows.extend(row.window.clone());
+        presentation.push(FilePresentation {
+            rank: path_rank.unwrap_or(index as u32),
+            unchanged: row.unchanged,
+        });
+        prepared.insert(path, row);
     }
     if captured.is_empty() {
         return Err(invalid_input("the source roster has no admissible files"));
@@ -282,5 +267,109 @@ pub(crate) fn capture(
         captured_files: captured,
         source_windows,
         presentation,
+        prepared,
     })
+}
+
+fn prepare(
+    path: &str,
+    source: &str,
+    repository: &RepositoryId,
+    registry: &StaticLanguageRegistry,
+    sanitizer_revision: &ComponentVersion,
+) -> Result<PreparedFile> {
+    let checkout_digest = content_digest(source.as_bytes());
+    let descriptor = Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .and_then(|ext| registry.descriptor_for_extension(&ext.to_ascii_lowercase()));
+    let sanitized = match descriptor {
+        Some(descriptor) => match sanitize_code_source_bytes(
+            source.as_bytes(),
+            declared_code_source_shape(&descriptor.language),
+        ) {
+            Ok(output) => Some((descriptor, output)),
+            Err(error) if error.is_quarantine_verdict() => None,
+            Err(error) => return Err(native_error(error)),
+        },
+        None => None,
+    };
+    if let Some((descriptor, output)) = sanitized {
+        let sensitivity_level = match output.receipt().disposition() {
+            SanitizerDispositionV1::Accepted => SensitivityLevelV1::Public,
+            SanitizerDispositionV1::Redacted => SensitivityLevelV1::Redacted,
+            _ => return Err(native_error("code sanitizer returned a withheld payload")),
+        };
+        let receipt_id = output.receipt().receipt().receipt_id().clone();
+        let (bytes, receipt) = output.into_parts();
+        let payload = Value::String(String::from_utf8(bytes).map_err(native_error)?);
+        verify_sanitized_json_payload(&payload, &receipt, sanitizer_revision)
+            .map_err(native_error)?;
+        let Value::String(text) = payload else {
+            return Err(native_error("invalid code sanitizer payload"));
+        };
+        let digest = content_digest(text.as_bytes());
+        let unchanged = text == source;
+        let window = if unchanged {
+            None
+        } else {
+            source_window(path, source, &text, digest.to_string())
+        };
+        let occurrence =
+            canonical_sha256(&("node.source.v1", repository, path, &digest, &receipt_id))
+                .map_err(native_error)?;
+        let file_occurrence_id =
+            FileOccurrenceId::new(occurrence.as_str()).map_err(native_error)?;
+        let file = SanitizedCodeFileV1 {
+            file_occurrence_id: file_occurrence_id.clone(),
+            logical_path: path.to_owned(),
+            language: Some(descriptor.language.clone()),
+            content_digest: digest,
+            disposition: SnapshotFileDispositionV1::Present,
+        };
+        let captured = CodeIndexCapturedFileV1 {
+            file_occurrence_id,
+            sanitized_bytes: text.into_bytes().into(),
+            sensitivity_level,
+        };
+        Ok(PreparedFile {
+            file,
+            captured: Some(captured),
+            receipt: Some(receipt_id),
+            window,
+            unchanged,
+            digest: checkout_digest,
+            bytes: source.len(),
+        })
+    } else {
+        let disposition = if descriptor.is_some() {
+            SnapshotFileDispositionV1::Ignored
+        } else {
+            SnapshotFileDispositionV1::UnsupportedLanguage
+        };
+        let occurrence = canonical_sha256(&(
+            "node.omitted-source.v1",
+            repository,
+            path,
+            &checkout_digest,
+            disposition,
+        ))
+        .map_err(native_error)?;
+        let file = SanitizedCodeFileV1 {
+            file_occurrence_id: FileOccurrenceId::new(occurrence.as_str()).map_err(native_error)?,
+            logical_path: path.to_owned(),
+            language: None,
+            content_digest: checkout_digest.clone(),
+            disposition,
+        };
+        Ok(PreparedFile {
+            file,
+            captured: None,
+            receipt: None,
+            window: None,
+            unchanged: false,
+            digest: checkout_digest,
+            bytes: source.len(),
+        })
+    }
 }

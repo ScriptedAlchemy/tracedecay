@@ -149,7 +149,14 @@ impl EngineState {
             .as_ref()
             .ok_or_else(|| native_error("code index worker runtime unavailable"))?;
         let _entered = runtime.enter();
-        let (next, indexed) = build_generation(scope, files, commit, memory, control)?;
+        let (next, indexed) = build_generation(
+            scope,
+            files,
+            commit,
+            self.generation.as_ref(),
+            memory,
+            control,
+        )?;
         control.finish()?;
         self.generation = Some(next);
         Ok(indexed)
@@ -211,16 +218,19 @@ impl CodeEngine {
         files: Array<'_>,
         head_commit: Option<JsString<'_>>,
     ) -> Result<AsyncTask<IndexJob>> {
-        let job = self.start()?;
-        let commit = head_commit
-            .map(|id| CommitId::new(owned_string(id, MAX_PATH_BYTES)?).map_err(invalid_input))
-            .transpose()?;
-        Ok(AsyncTask::new(IndexJob {
-            job,
-            scope: Arc::clone(&self.scope),
-            files: source_files(files)?,
-            commit,
-        }))
+        self.start_index(files, None, head_commit)
+    }
+
+    #[napi(
+        ts_args_type = "files: Array<{ path: string; source: string; pathRank?: number }>, retained: Array<{ path: string; digest: string; pathRank?: number }>, headCommit?: string"
+    )]
+    pub fn index_retained(
+        &self,
+        files: Array<'_>,
+        retained: Array<'_>,
+        head_commit: Option<JsString<'_>>,
+    ) -> Result<AsyncTask<IndexJob>> {
+        self.start_index(files, Some(retained), head_commit)
     }
 
     #[napi]
@@ -239,8 +249,11 @@ impl CodeEngine {
     }
 
     #[napi]
-    pub fn facts(&self) -> Result<AsyncTask<FactsJob>> {
-        Ok(AsyncTask::new(FactsJob(self.start()?)))
+    pub fn facts(&self, resolve_imports: Option<bool>) -> Result<AsyncTask<FactsJob>> {
+        Ok(AsyncTask::new(FactsJob(
+            self.start()?,
+            resolve_imports.unwrap_or(false),
+        )))
     }
 
     #[napi(js_name = "selectProjectCodeV1")]
@@ -306,6 +319,24 @@ impl CodeEngine {
 }
 
 impl CodeEngine {
+    fn start_index(
+        &self,
+        files: Array<'_>,
+        retained: Option<Array<'_>>,
+        head_commit: Option<JsString<'_>>,
+    ) -> Result<AsyncTask<IndexJob>> {
+        let job = self.start()?;
+        let commit = head_commit
+            .map(|id| CommitId::new(owned_string(id, MAX_PATH_BYTES)?).map_err(invalid_input))
+            .transpose()?;
+        Ok(AsyncTask::new(IndexJob {
+            job,
+            scope: Arc::clone(&self.scope),
+            files: source_files(files, retained)?,
+            commit,
+        }))
+    }
+
     fn start(&self) -> Result<Job> {
         let mut lifecycle = self.lifecycle.lock().map_err(native_error)?;
         let engine = lifecycle
@@ -383,7 +414,7 @@ impl Task for ImpactJob {
     }
 }
 
-pub struct FactsJob(Job);
+pub struct FactsJob(Job, bool);
 
 impl Task for FactsJob {
     type Output = Facts;
@@ -396,7 +427,7 @@ impl Task for FactsJob {
             .generation
             .as_ref()
             .ok_or_else(|| native_error("code engine has no indexed generation"))?;
-        let result = facts::read(generation.sealed(), &self.0.control)?;
+        let result = facts::read(generation.sealed(), &self.0.control, self.1)?;
         self.0.control.finish()?;
         Ok(result)
     }

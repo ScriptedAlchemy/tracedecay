@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createRequire } from "node:module";
 import { lstat, mkdir, readFile, readlink, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
@@ -77,7 +78,10 @@ async function stageEngine() {
   if (!native) return [];
   if (!["darwin", "linux"].includes(process.platform) || !["x64", "arm64"].includes(process.arch))
     throw new Error("The isolated addon is supported on macOS and Linux x64/arm64 only.");
-  const binary = await readFile(path.resolve(packageRoot, "../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node"));
+  const addon = path.resolve(packageRoot, "../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node");
+  const { verifyEngineAddon } = await import("./engine.mjs");
+  verifyEngineAddon(createRequire(import.meta.url)(addon));
+  const binary = await readFile(addon);
   if (binary.length > 192 * 1024 * 1024) throw new Error("The addon exceeds the extraction budget.");
   const resources = [];
   await mkdir(directory, { recursive: true });

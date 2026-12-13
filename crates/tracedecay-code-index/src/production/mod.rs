@@ -1414,6 +1414,11 @@ impl ChunkPolicyRevisionSummaryV1 {
     }
 }
 
+pub struct ResolvedTypeScriptImport<'a> {
+    pub path: Option<&'a str>,
+    pub symbol: Option<SymbolOccurrenceId>,
+}
+
 impl CodeIndexPublishedGenerationV1 {
     /// Stage a validated decoded or restored generation through the canonical
     /// writer. The caller retains its decoded input; the returned publication
@@ -1479,6 +1484,61 @@ impl CodeIndexPublishedGenerationV1 {
 
     pub fn imports(&self) -> &[CodeIndexImportEvidenceV1] {
         &self.imports
+    }
+
+    /// Resolve TypeScript-family import evidence using the same module authority
+    /// as call resolution. Match order is the order of the sealed import rows.
+    pub fn typescript_import_targets<'a>(
+        &'a self,
+        control: &'a dyn CodeIndexExecutionControlV1,
+    ) -> Result<
+        impl Iterator<Item = Result<Option<ResolvedTypeScriptImport<'a>>, CodeIndexProductionErrorV1>>,
+        CodeIndexProductionErrorV1,
+    > {
+        use resolution_view::ResolutionFileV1;
+        use typescript_resolution::{
+            ImportBindingOutcomeV1, ModuleTargetV1, TypeScriptModuleIndexV1,
+        };
+
+        lexical_page_source::checkpoint(control)?;
+        let modules = TypeScriptModuleIndexV1::new(&self.files)?;
+        let names = resolution_view::FileSymbolsByNameV1::new(&self.files)?;
+        let files = self
+            .files
+            .iter()
+            .map(|file| (file.logical_path(), file.language()))
+            .collect::<HashMap<_, _>>();
+        Ok(self.imports.iter().map(move |binding| {
+            lexical_page_source::checkpoint(control)?;
+            if !files
+                .get(binding.logical_path.as_str())
+                .is_some_and(|language| crate::chunks::is_typescript_family(language))
+            {
+                return Ok(None);
+            }
+            let ModuleTargetV1::File(index) =
+                modules.resolve_specifier(&binding.logical_path, &binding.module_specifier)
+            else {
+                return Ok(Some(ResolvedTypeScriptImport {
+                    path: None,
+                    symbol: None,
+                }));
+            };
+            let path = self.files[index].authority.logical_path.as_str();
+            let symbol = match modules.resolve_import_binding(
+                &self.files,
+                &names,
+                binding,
+                RelationEdgeKindV1::Uses,
+            )? {
+                ImportBindingOutcomeV1::Bound(_, row) => Some(row.occurrence.clone()),
+                _ => None,
+            };
+            Ok(Some(ResolvedTypeScriptImport {
+                path: Some(path),
+                symbol,
+            }))
+        }))
     }
 
     pub fn schema_evidence(&self) -> impl Iterator<Item = &ExtractedSchemaEvidenceV1> {

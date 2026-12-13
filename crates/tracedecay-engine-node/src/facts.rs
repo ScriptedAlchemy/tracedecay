@@ -15,7 +15,7 @@ use tracedecay_domain::{
     SourceSpan, SymbolOccurrenceId,
 };
 
-use crate::{Control, native_error};
+use crate::{Control, native_error, production_error};
 
 #[napi(object, object_from_js = false)]
 pub struct Language {
@@ -83,6 +83,11 @@ pub struct Relation {
 pub struct Import {
     pub path: String,
     pub specifier: String,
+    pub module_checked: bool,
+    pub target_path: Option<String>,
+    pub target_symbol: Option<String>,
+    pub imported_name: Option<String>,
+    pub start_byte: u32,
 }
 
 #[napi(object, object_from_js = false)]
@@ -186,7 +191,11 @@ pub(crate) fn is_bound(
 
 // Refuse an oversized intermediate read as a unit. Truncating the census
 // before selector resolution would silently turn ambiguous names into hits.
-pub(crate) fn read(sealed: &CodeIndexPublishedGenerationV1, control: &Control) -> Result<Facts> {
+pub(crate) fn read(
+    sealed: &CodeIndexPublishedGenerationV1,
+    control: &Control,
+    resolve_imports: bool,
+) -> Result<Facts> {
     let mut bytes = 8_usize * 1024 * 1024;
     let mut charge = |size: usize| -> Result<()> {
         control.checkpoint()?;
@@ -261,11 +270,40 @@ pub(crate) fn read(sealed: &CodeIndexPublishedGenerationV1, control: &Control) -
         unresolved.push(reference(row));
     }
     let mut imports = Vec::new();
+    let mut targets = if resolve_imports && !sealed.imports().is_empty() {
+        Some(
+            sealed
+                .typescript_import_targets(control)
+                .map_err(production_error)?,
+        )
+    } else {
+        None
+    };
     for row in sealed.imports() {
-        charge(64 + row.logical_path.len() + row.module_specifier.len())?;
+        let target = targets
+            .as_mut()
+            .and_then(Iterator::next)
+            .transpose()
+            .map_err(production_error)?
+            .flatten();
+        let module_checked = target.is_some();
+        let target_path = target.as_ref().and_then(|row| row.path);
+        let target_symbol = target.and_then(|row| row.symbol);
+        charge(
+            160 + row.logical_path.len()
+                + row.module_specifier.len()
+                + target_path.map_or(0, str::len)
+                + target_symbol.as_ref().map_or(0, |id| id.as_str().len())
+                + row.imported_name.as_ref().map_or(0, String::len),
+        )?;
         imports.push(Import {
             path: row.logical_path.clone(),
             specifier: row.module_specifier.clone(),
+            module_checked,
+            target_path: target_path.map(str::to_owned),
+            target_symbol: target_symbol.map(|id| id.to_string()),
+            imported_name: row.imported_name.clone(),
+            start_byte: row.span.start_byte as u32,
         });
     }
     Ok(Facts {

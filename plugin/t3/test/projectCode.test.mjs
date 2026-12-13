@@ -71,7 +71,10 @@ test('project queries preserve native symbol and call evidence, UTF-16 locations
   assert.equal(callers.edges[0].kind, 'calls');
   assert.equal(callers.edges[0].evidenceGrade, 'static-candidate');
   assert.deepEqual([callers.edges[0].line, callers.edges[0].column], [2, caller.indexOf('greet()')]);
-  assert.deepEqual(names(await run({ operation: 'references', symbol })), ['greet', 'caller']);
+  const references = await run({ operation: 'references', symbol });
+  assert.deepEqual(names(references), ['greet', 'caller', 'use.ts']);
+  assert.deepEqual(references.edges.map(({ kind }) => kind), ['calls', 'imports']);
+  assert.deepEqual([references.edges[1].line, references.edges[1].column], [1, 9]);
   assert.deepEqual(names(await run({ operation: 'callees', symbol: { name: 'caller' } })), ['caller', 'greet']);
   assert.deepEqual(names(await run({ operation: 'impact', symbol })), ['greet', 'caller', 'reaches']);
   const route = { operation: 'path', from: { name: 'reaches' }, to: symbol };
@@ -84,6 +87,22 @@ test('project queries preserve native symbol and call evidence, UTF-16 locations
   const legacy = await reader.query(null, { path: 'lib.rs', symbol: 'target' });
   assert.equal(legacy.reused, true);
   assert.deepEqual(legacy.tests.map(item => item.name), ['checks']);
+});
+
+test('a TypeScript import by emitted .js name is evidence without a reaching call', async t => {
+  const { root, run } = await fixture(t);
+  const source = 'import { greet as alias } from "./defs.js";\nexport function caller() {}\n';
+  await writeFile(join(root, 'src/use.ts'), source);
+  const refs = await run({ operation: 'references', symbol });
+  assert.deepEqual(refs.edges.map(({ kind, referenceName, line, column }) => [kind, referenceName, line, column]),
+    [['imports', 'greet', 1, 9]]);
+  const dependency = await run({ operation: 'dependencies', filePath: 'src/use.ts', direction: 'imports' });
+  const importer = await run({ operation: 'dependencies', filePath: symbol.filePath, direction: 'imported-by' });
+  for (const answer of [dependency, importer]) {
+    assert.deepEqual(answer.files.map(row => row.path).sort(), [symbol.filePath, 'src/use.ts']);
+  }
+  assert.deepEqual((await run({ operation: 'callers', symbol })).edges, []);
+  assert.deepEqual(groupNames(await run({ operation: 'tests', symbol }), 'tests'), []);
 });
 
 test('affected ranges, reaching tests and file dependencies stay tied to extracted occurrences', async t => {

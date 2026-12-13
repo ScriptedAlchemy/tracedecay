@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
-import { open, realpath } from 'node:fs/promises';
+import { lstat, open, realpath } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, extname, isAbsolute, join, posix, resolve, basename } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -71,25 +71,34 @@ function sameCheckout(a, b) {
   return b !== null && a.root === b.root && a.rootIdentity === b.rootIdentity && sameCommonDirectory(a, b);
 }
 
+function sourceStamp(stat) {
+  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+}
+
 // A file larger than `budget` is declined after fstat, before its bytes are read.
-async function readSource(root, path, budget = maxFile) {
+async function readSource(root, path, budget = maxFile, cached) {
   const file = join(root, path);
   if (await realpath(file) !== file) throw new Error('Noncanonical source');
   const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
-    const stat = await handle.stat();
+    const stat = await handle.stat({ bigint: true });
     if (!stat.isFile() || stat.size > maxFile) throw new Error('Unsupported source');
     if (stat.size > budget) return null;
-    const bytes = Buffer.alloc(stat.size + 1);
+    const size = Number(stat.size);
+    const stamp = sourceStamp(stat);
+    // The stamp only skips the first read. Publication still checks the bytes.
+    if (cached?.stamp === stamp) return cached;
+    const bytes = Buffer.alloc(size + 1);
     let read = 0;
     while (read < bytes.length) {
       const { bytesRead } = await handle.read(bytes, read, bytes.length - read);
       if (!bytesRead) break;
       read += bytesRead;
     }
-    if (read !== stat.size || await realpath(file) !== file) throw new Error('Source changed');
+    if (read !== size || await realpath(file) !== file ||
+        sourceStamp(await lstat(file, { bigint: true })) !== stamp) throw new Error('Source changed');
     const content = bytes.subarray(0, read);
-    return { path, source: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(content), sha: digest(content), size: read };
+    return { path, source: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(content), sha: digest(content), size, stamp };
   } finally {
     await handle.close();
   }
@@ -139,15 +148,18 @@ async function verified(root, snapshot, signal) {
   const names = await git(root, ['--literal-pathspecs', 'ls-files', '--cached', '--others',
     '--exclude-standard', '-z', '--', ...paths], signal);
   const listed = new Set(names.split('\0'));
+  const files = [];
   for (const file of snapshot.files) {
     signal.throwIfAborted();
-    if (!listed.has(file.path) || (await readSource(root, file.path).catch(() => null))?.sha !== file.sha)
-      return false;
+    if (!listed.has(file.path)) return null;
+    const current = await readSource(root, file.path).catch(() => null);
+    if (current?.sha !== file.sha) return null;
+    files.push(current);
   }
-  return snapshot.head === await headOf(root, signal);
+  return snapshot.head === await headOf(root, signal) ? { ...snapshot, files } : null;
 }
 
-async function capture(root, path, signal, other, compare = false, terms, knownHints) {
+async function capture(root, path, signal, other, compare = false, terms, retained) {
   const names = await git(root, ['ls-files', '--cached', '-z', ...(path ? [] : ['--others', '--exclude-standard'])], signal);
   const listed = new Set(names.split('\0').filter(Boolean));
   let prefix = '';
@@ -169,7 +181,8 @@ async function capture(root, path, signal, other, compare = false, terms, knownH
   const paths = new Set([...listed].filter(name => logicalPath(name) && source(name)));
   if (!compare && ((path && !paths.has(path)) || (other && !paths.has(other)))) return null;
   const head = await headOf(root, signal);
-  const hints = knownHints ?? (paths.size > sample.context.files ? await captureHints(root, signal, prefix, terms) : {});
+  const hints = (compare ? retained?.hints : undefined) ??
+    (paths.size > sample.context.files ? await captureHints(root, signal, prefix, terms) : {});
   const directory = path ? dirname(path).split('/') : [];
   const language = path && extname(path);
   const rank = name => {
@@ -203,7 +216,8 @@ async function capture(root, path, signal, other, compare = false, terms, knownH
     opens++;
     let file;
     try {
-      file = await readSource(root, name, files.length ? limit.bytes - size : maxFile);
+      file = await readSource(root, name, files.length ? limit.bytes - size : maxFile,
+        compare ? undefined : retained?.sourceStamps?.get(name));
     } catch {
       failed++;
     }
@@ -545,11 +559,17 @@ async function survey(root, rawRoot, { directory, offset, branches, environmentI
   return Buffer.byteLength(JSON.stringify(result)) <= resultBytes ? result : unavailable;
 }
 
-export function createReader({ workspaceRoot, projectId }, addon) {
-  const { CodeEngine, catalog, rankBatch } = addon ? require(addon) : loadStagedEngine();
-  if (typeof CodeEngine?.prototype.selectProjectCodeV1 !== 'function') {
-    throw new Error('The code engine addon does not implement the worker selector contract');
+export function verifyEngineAddon({ CodeEngine }) {
+  if (typeof CodeEngine?.prototype.selectProjectCodeV1 !== 'function' ||
+      typeof CodeEngine.prototype.indexRetained !== 'function') {
+    throw new Error('The code engine addon does not implement the worker indexing and selector contract');
   }
+}
+
+export function createReader({ workspaceRoot, projectId }, addon) {
+  const api = addon ? require(addon) : loadStagedEngine();
+  verifyEngineAddon(api);
+  const { CodeEngine, catalog, rankBatch } = api;
   let languages;
   let generation = 0;
   const stop = new AbortController();
@@ -630,7 +650,7 @@ export function createReader({ workspaceRoot, projectId }, addon) {
     }
     const code = input.projectCode;
     const worktree = digest(checkout.root);
-    const retained = current?.worktree === worktree ? current : undefined;
+    const retained = current && sameCheckout(current.checkout, checkout) ? current : undefined;
     if (code && !languages) {
       const { revision, languages: descriptors } = catalog();
       languages = { catalogRevision: revision, languages: descriptors
@@ -655,24 +675,39 @@ export function createReader({ workspaceRoot, projectId }, addon) {
         .filter(name => name && /^[A-Za-z_$][\w$]*$/.test(name)),
       ignoreCase: code?.operation === 'search',
     };
-    const snapshot = await capture(checkout.root, path, signal, other, compare, terms, compare ? retained?.hints : undefined);
+    const snapshot = await capture(checkout.root, path, signal, other, compare, terms, retained);
     signal.throwIfAborted();
     if (compare) return projectReport(checkoutPath, code.operation, languages, snapshot, retained);
     if (!snapshot || !snapshot.files.length || (other && !snapshot.files.some(file => file.path === other))) return code ? unavailable : { state: 'missing' };
     if (!retained) {
       current?.engine.close();
-      current = { worktree, engine: new CodeEngine(projectId, worktree) };
+      current = { checkout, engine: new CodeEngine(projectId, worktree) };
     }
     const reused = current.fingerprint === snapshot.fingerprint;
     if (!reused) {
-      const indexed = await current.engine.index(rankedSources(snapshot.files), snapshot.head);
+      const changed = [], unchanged = [];
+      for (const { path, source, sha, pathRank } of rankedSources(snapshot.files)) {
+        if (retained?.roster?.get(path) === sha) unchanged.push({ path, digest: 'sha256:' + sha, pathRank });
+        else changed.push({ path, source, pathRank });
+      }
+      const indexed = unchanged.length
+        ? await current.engine.indexRetained(changed, unchanged, snapshot.head)
+        : await current.engine.index(changed, snapshot.head);
       signal.throwIfAborted();
-      current = { worktree, engine: current.engine, path, other, indexed, indexedAt: Date.now(),
+      current = { checkout, engine: current.engine, indexed, indexedAt: Date.now(),
         generation: ++generation, fingerprint: snapshot.fingerprint, roster: roster(snapshot) };
     }
     // Identical samples can have distinct selectors. Refresh follows the most recent one.
     Object.assign(current, { path, other, terms, hints: snapshot.hints,
       listed: snapshot.listed, failed: snapshot.failed, relevant: snapshot.relevant });
+    async function verifySnapshot() {
+      const checked = await verified(checkout.root, snapshot, signal);
+      signal.throwIfAborted();
+      // The retained hint contains no raw source. Render only from checked bytes.
+      current.sourceStamps = checked && new Map(checked.files.map(({ path, sha, size, stamp }) =>
+        [path, { path, sha, size, stamp }]));
+      return checked;
+    }
     if (code) {
       if (code.operation === 'symbols' || code.operation === 'callers') {
         const selector = code.operation === 'symbols' ? code : code.symbol;
@@ -688,29 +723,28 @@ export function createReader({ workspaceRoot, projectId }, addon) {
         const { nodes, edges, files, indexedLanguages, pending, unverified } = selection.summary;
         const census = { stats: { nodes, edges, files, lastUpdated: current.indexedAt }, indexedLanguages, pending, unverified };
         const report = projectReport(checkoutPath, code.operation, languages, snapshot, { ...current, ...census });
-        let result = unavailable;
         while (limit > 0) {
-          const rendered = renderSelection(selection, report, snapshot, current.indexed.sourceWindows);
+          const checked = await verifySnapshot();
+          if (!checked) return unavailable;
+          const rendered = renderSelection(selection, report, checked, current.indexed.sourceWindows);
           const size = Buffer.byteLength(JSON.stringify(rendered));
           if (size <= resultBytes) {
-            result = rendered;
-            break;
+            Object.assign(current, census);
+            return rendered;
           }
           limit = Math.floor(limit * resultBytes / size);
           if (limit) selection = await select(limit);
         }
-        if (!await verified(checkout.root, snapshot, signal)) return unavailable;
-        signal.throwIfAborted();
-        Object.assign(current, census);
-        return result;
+        return unavailable;
       }
       if (code.operation === 'tests' && current.indexed.coverage.testAttributionLimited) return unavailable;
       // The native facts include every edge and symbol. A status refresh only
       // needs the small counters for this generation, even on large projects.
-      const facts = code.operation === 'status' && current.stats ? null : await current.engine.facts();
+      const facts = code.operation === 'status' && current.stats ? null :
+        await current.engine.facts(code.operation === 'dependencies' || code.operation === 'references');
       signal.throwIfAborted();
-      if (!await verified(checkout.root, snapshot, signal)) return unavailable;
-      signal.throwIfAborted();
+      const checked = await verifySnapshot();
+      if (!checked) return unavailable;
       if (facts) {
         current.stats = { nodes: facts.symbols.length, edges: facts.relations.length,
           files: facts.files.length, lastUpdated: current.indexedAt };
@@ -721,12 +755,12 @@ export function createReader({ workspaceRoot, projectId }, addon) {
       }
       const report = projectReport(checkoutPath, code.operation, languages, snapshot, current);
       if (code.operation === 'status') return report;
-      return projectQuery(code, report, facts, snapshot, current.indexed.sourceWindows);
+      return projectQuery(code, report, facts, checked, current.indexed.sourceWindows);
     }
     const impact = await current.engine.impact(input.path, input.symbol);
     signal.throwIfAborted();
     if (!impact.sourceDigest) return { state: 'unindexed' };
-    if (!await verified(checkout.root, snapshot, signal)) return { state: 'changed' };
+    if (!await verifySnapshot()) return { state: 'changed' };
     signal.throwIfAborted();
     return bounded({ state: 'ready', ...impact, worktree, digest: snapshot.files[0].sha,
       head: snapshot.head ?? null, omitted: snapshot.omitted, reused });
@@ -879,7 +913,7 @@ function coordinates(file, window) {
     if (!(startByte < endByte) || start.line !== row.startLine || end.line !== row.endLine) return null;
     return { startColumn: start.column, endColumn: end.column };
   }
-  return { contains, declaration, position: offset => position(checkoutByte(offset)) };
+  return { contains, declaration, end: position(bytes.length), position: offset => position(checkoutByte(offset)) };
 }
 
 // Breadth-first traversal over the sealed edges. A predecessor is retained
@@ -1074,6 +1108,24 @@ function projectQuery(query, report, facts, snapshot, sourceWindows) {
       edges.add(edge);
       return true;
     }
+    function namedImports(id) {
+      for (const row of facts.imports) {
+        const file = indexed.get(row.path);
+        if (row.targetSymbol !== id || !file || windows.has(row.path) ||
+            !row.importedName || row.importedName.length > 512) continue;
+        const fileId = 'file:' + row.path;
+        if (result.edges.length >= limit || (!ids.has(fileId) && ids.size >= limit)) { limited(); break; }
+        if (!ids.has(fileId)) {
+          ids.add(fileId);
+          paths.add(row.path);
+          result.nodes.push({ id: fileId, name: basename(row.path), qualifiedName: row.path,
+            kind: 'file', language: file.language, path: row.path, startLine: 1, startColumn: 0,
+            endLine: file.end.line, endColumn: file.end.column, signature: null, isExported: false });
+        }
+        result.edges.push(displayRelation({ source: fileId, target: id, kind: 'imports',
+          authority: 'name_resolved', name: row.importedName }, file.position(row.startByte)));
+      }
+    }
     function select(selector) {
       const rows = candidates(selector);
       if (rows.length > limit) limited();
@@ -1133,8 +1185,14 @@ function projectQuery(query, report, facts, snapshot, sourceWindows) {
         if (query.direction === 'imports' && from === query.filePath) related.add(to);
         if (query.direction === 'imported-by' && to === query.filePath) related.add(from);
       }
-      for (const { path, specifier } of facts.imports) {
-        if (!indexed.has(path) || windows.has(path) || !/^\.\.?\//.test(specifier)) continue;
+      for (const { path, specifier, targetPath, moduleChecked } of facts.imports) {
+        const file = indexed.get(path);
+        if (!file || windows.has(path)) continue;
+        if (targetPath) {
+          if (indexed.has(targetPath)) dependency(path, targetPath);
+          continue;
+        }
+        if (moduleChecked || !/^\.\.?\//.test(specifier)) continue;
         const target = posix.join(posix.dirname(path), specifier);
         const matches = [...indexed.keys()].filter(file => file === target ||
           file.slice(0, -extname(file).length) === target || file.slice(0, -extname(file).length) === target + '/index');
@@ -1203,6 +1261,7 @@ function projectQuery(query, report, facts, snapshot, sourceWindows) {
           const node = symbol(row.source);
           result.unresolvedReferences.push(displayReference(row, node, position, possible.has(row) ? [id] : []));
         }
+        if (operation === 'references' && ids.has(id)) namedImports(id);
       }
     }
     for (const path of paths) {
@@ -1214,7 +1273,7 @@ function projectQuery(query, report, facts, snapshot, sourceWindows) {
     return result;
   }
 
-  if (operation === 'dependencies') limitations.push('Dependencies include unique relative imports and cross-file call or use candidates.');
+  if (operation === 'dependencies') limitations.push('Dependencies include resolved imports and cross-file call or use candidates.');
   if (operation === 'search') limitations.push('Search ranks exact names, prefixes, substrings and qualified names in that order.');
   let limit = query.limit ?? 50;
   while (limit > 0) {

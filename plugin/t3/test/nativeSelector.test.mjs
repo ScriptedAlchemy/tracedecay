@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, realpath, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -27,7 +27,7 @@ async function fixture(t, sources) {
   await Promise.all(Object.entries(sources).map(([path, source]) => write(path, source)));
   const reader = createReader({ projectId: 'selector-fixture', workspaceRoot: root }, addon);
   t.after(() => reader.close());
-  return { write, run: projectCode => reader.query(null, { projectCode }) };
+  return { root, write, run: projectCode => reader.query(null, { projectCode }) };
 }
 
 test('warm selectors return bounded native rows and rebuild after an equal-length caller edit', async t => {
@@ -38,7 +38,10 @@ test('warm selectors return bounded native rows and rebuild after an equal-lengt
   }
   const calls = { operation: 'callers', symbol, limit: 2 };
   const outline = { operation: 'symbols', filePath: symbol.filePath };
-  const { run, write } = await fixture(t, files);
+  const { root, run, write } = await fixture(t, files);
+  const sourcePath = join(root, 'use.ts');
+  await utimes(sourcePath, 1_700_000_000, 1_700_000_000);
+  const { mtime } = await stat(sourcePath);
   const { selectProjectCodeV1 } = CodeEngine.prototype;
   const transfers = [];
   const select = t.mock.method(CodeEngine.prototype, 'selectProjectCodeV1', async function (...args) {
@@ -48,6 +51,7 @@ test('warm selectors return bounded native rows and rebuild after an equal-lengt
     return value;
   });
   const index = t.mock.method(CodeEngine.prototype, 'index');
+  const update = t.mock.method(CodeEngine.prototype, 'indexRetained');
   const census = t.mock.method(CodeEngine.prototype, 'facts');
   const cold = await run(calls);
   assert.deepEqual(names(cold), ['greet', 'caller']);
@@ -76,6 +80,8 @@ test('warm selectors return bounded native rows and rebuild after an equal-lengt
   const edit = caller.replace('greet();', '    42 ;');
   assert.equal(Buffer.byteLength(edit), Buffer.byteLength(caller));
   await write('use.ts', edit);
+  await utimes(sourcePath, mtime, mtime);
+  assert.equal((await stat(sourcePath)).mtimeMs, mtime.getTime());
   const stale = await run({ operation: 'freshness' });
   assert.equal(stale.index.state, 'stale');
   assert.deepEqual(stale.index.changedPaths, ['use.ts']);
@@ -84,9 +90,35 @@ test('warm selectors return bounded native rows and rebuild after an equal-lengt
   assert.deepEqual(names(changed), ['greet']);
   assert.equal(changed.edges.length, 0);
   assert.equal(changed.index.generation, cold.index.generation + 1);
-  assert.equal(index.mock.callCount(), 2);
+  assert.equal(index.mock.callCount(), 1);
+  assert.equal(update.mock.callCount(), 1);
+  const [changedFiles, retainedFiles] = update.mock.calls[0].arguments;
+  assert.deepEqual(changedFiles.map(({ path, source }) => [path, source]), [['use.ts', edit]]);
+  assert.equal(retainedFiles.length, 63);
+  assert.ok(retainedFiles.every(row => !('source' in row)));
   assert.deepEqual(transfers.at(-1), [1, 1, 0, 0]);
   assert.equal(census.mock.callCount(), 0);
+});
+
+test('a saved edit to an unselected file invalidates a warm response before publication', async t => {
+  const { root, run, write } = await fixture(t, {
+    'defs.ts': definition, 'use.ts': caller, 'quiet.ts': 'export function idle() {}',
+  });
+  const quiet = join(root, 'quiet.ts');
+  await utimes(quiet, 1_700_000_000, 1_700_000_000);
+  const query = { operation: 'callers', symbol };
+  const baseline = await run(query);
+  const { selectProjectCodeV1 } = CodeEngine.prototype;
+  t.mock.method(CodeEngine.prototype, 'selectProjectCodeV1', async function (...args) {
+    const result = await selectProjectCodeV1.apply(this, args);
+    await write('quiet.ts', 'export function live() {}');
+    await utimes(quiet, 1_700_000_000, 1_700_000_000);
+    return result;
+  }, { times: 1 });
+  assert.deepEqual(await run(query), { state: 'unavailable' });
+  const next = await run(query);
+  assert.deepEqual(next.edges, baseline.edges);
+  assert.equal(next.index.generation, baseline.index.generation + 1);
 });
 
 test('native callers preserve ambiguity, depth, repeated edges and result caps', async t => {

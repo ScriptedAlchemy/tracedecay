@@ -20,7 +20,7 @@ let helper;
 let scratchRoot;
 
 before(async () => {
-  const entry = await realpath(join(staged, 'engine.node.gz'));
+  const entry = await realpath(process.env.TD_PORTABLE_ADDON_GZ ?? join(staged, 'engine.node.gz'));
   scratchRoot = await realpath(await mkdtemp('/tmp/td-reader-identity-'));
   // The worker loads the emitted addon from beside its entry point.
   helper = join(scratchRoot, 'helper');

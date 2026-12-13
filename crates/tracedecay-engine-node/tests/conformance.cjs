@@ -169,6 +169,37 @@ test('sealed facts keep occurrence identities, byte spans and evidence tied to o
   assert.throws(() => engine.facts(), { code: 'Closing' });
 });
 
+test('retained indexing matches a full rebuild and rejects an invalid or cancelled replacement', async t => {
+  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
+  const other = new CodeEngine('fixture.project', 'other.worktree');
+  t.after(() => { engine.close(); other.close(); });
+  const path = 'defs.ts';
+  const source = 'export function greet() {}\n';
+  const use = 'use.ts';
+  const caller = 'import { greet } from "./defs";\nexport function invoke() { greet(); }\n';
+  const edit = caller.replace('greet();', '    42 ;');
+  const initial = await engine.index([{ path, source }, { path: use, source: caller },
+    { path: 'omit.ts', source: 'export function omit() {}' }]);
+  const keep = { path, digest: digest(source) };
+  const changed = [{ path: use, source: edit }];
+  await assert.rejects(other.indexRetained(changed, [keep]), /do not match the active generation/);
+  await assert.rejects(engine.indexRetained(changed, [{ ...keep, digest: digest(edit) }]), /do not match the active generation/);
+  assert.throws(() => engine.indexRetained(changed, [{ path: use, digest: digest(caller) }]), /duplicate path/);
+  const cancelled = engine.indexRetained(changed, [keep]);
+  assert.throws(() => engine.facts(), /in-flight/);
+  assert.equal(engine.cancel(), true);
+  await assert.rejects(cancelled, { code: 'Cancelled' });
+  assert.equal((await engine.impact(path, 'greet')).generation, initial.generation);
+  assert.equal((await engine.impact(path, 'greet')).callers[0].name, 'invoke');
+
+  const updated = await engine.indexRetained(changed, [keep]);
+  assert.equal(updated.coverage.filesListed, 2);
+  assert.deepEqual((await engine.impact(path, 'greet')).callers, []);
+  const next = await engine.facts(true);
+  await engine.index([{ path, source }, ...changed]);
+  assert.deepEqual(await engine.facts(true), next);
+});
+
 const fact = {
   content: 'sqlite', entities: ['sqlite'], trust: 1, updatedAt: 1, retrievalCount: 0,
   fts: 1, jaccard: 1,
