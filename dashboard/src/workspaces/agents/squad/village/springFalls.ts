@@ -117,6 +117,21 @@ function cascade(parent: T.Group, seed: number) {
     transparent: true, depthWrite: false, side: T.DoubleSide, vertexColors: true, forceSinglePass: true,
   });
   shape(parent, geo, water, 0, 0, 0).name = 'falling-water';
+  // Flow follows the parabolic fall. Keep the lip and the pool fixed while
+  // the streaks accelerate toward the surface and fade into the spray.
+  const tint = geo.getAttribute('color');
+  const flow = new Float32Array(positions.length / 3);
+  for (let i = 0; i < flow.length; i++) {
+    const t = Math.sqrt(Math.max(0, 1 - positions[i * 3 + 1]! / lip));
+    flow[i] = t * 27 + 1.8 * Math.sin(positions[i * 3]! * 24);
+  }
+  return (time: number) => {
+    for (let i = 0; i < flow.length; i++) {
+      const shade = colors[i * 4]! * (1 + 0.18 * Math.sin(flow[i]! - 7 * time));
+      tint.setXYZ(i, shade, shade, shade);
+    }
+    tint.needsUpdate = true;
+  };
 }
 
 function whitewater(parent: T.Group, r: () => number) {
@@ -153,7 +168,20 @@ export function springFalls(parent: T.Group, seed: number) {
     const rock = shape(cliff, slab, granite, x, -0.36, z, w, h + 0.36, d);
     rock.userData.tint = tint;
     rock.rotation.y = r() * 0.8 - 0.4;
-    if (h < 1) return;
+    // Keep the irregular, rotated waterline rocks outside the entire curtain,
+    // including the thin streams which land downstream of the main sheet.
+    if (h < 1) {
+      rock.updateMatrix();
+      const points = slab.getAttribute('position');
+      const point = new T.Vector3();
+      let inset = -Infinity;
+      for (let i = 0; i < points.count; i++) {
+        point.fromBufferAttribute(points, i).applyMatrix4(rock.matrix);
+        inset = Math.max(inset, -Math.sign(x) * point.x);
+      }
+      rock.position.x += Math.sign(x) * Math.max(0, inset + 0.94);
+      return;
+    }
     shape(cliff, tuft, leaves, x, h, z, w, 0.2, d).userData.tint = moss[2];
     const bloom = r() > 0.7;
     for (let i = 0; i < 8; i++) {
@@ -198,6 +226,7 @@ export function springFalls(parent: T.Group, seed: number) {
       ledge(side * (1.23 + 0.41 * i), size * (0.45 + r()), 0.23 + 0.41 * r(), size, 0.48);
     }
   }
-  cascade(parent, seed);
+  const flow = cascade(parent, seed);
   whitewater(parent, r);
+  return flow;
 }

@@ -4,7 +4,7 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 import { ball, box, disc, group, point, shape } from './models.ts';
 import { brush, paper } from './paint.ts';
 import { archBridge } from './springBridge.ts';
-import { bank, deck, quay, river, stairs, terrace, upper, summit, plaza } from './springRoutes.ts';
+import { bank, deck, quay, river, plunge, stairs, terrace, upper, summit, plaza } from './springRoutes.ts';
 import { finishSurface } from './surfaces.ts';
 
 const dressed = new RoundedBoxGeometry(1, 1, 1, 1, 0.083);
@@ -313,7 +313,10 @@ export function canal() {
     textureWidth: 640, textureHeight: 384, multisample: 0,
     shader: {
       name: 'Canal',
-      uniforms: { color: { value: null }, tDiffuse: { value: null }, textureMatrix: { value: null } },
+      uniforms: {
+        color: { value: null }, tDiffuse: { value: null }, textureMatrix: { value: null },
+        plunge: { value: new T.Vector2(plunge.x, plunge.z) }, flow: { value: 0 },
+      },
       vertexShader: `
         uniform mat4 textureMatrix;
         varying vec4 projection;
@@ -327,6 +330,8 @@ export function canal() {
         }`,
       fragmentShader: `
         uniform sampler2D tDiffuse;
+        uniform vec2 plunge;
+        uniform float flow;
         varying vec4 projection;
         varying vec3 world;
         varying vec2 plane;
@@ -360,6 +365,16 @@ export function canal() {
           float glint=pow(max(dot(n,normalize(v+sun)),0.),260.)*2.;
           float sparkle=smoothstep(.88,1.,crest)*pow(max(dot(reflect(-v,n),normalize(vec3(sun.x,4.,sun.z))),0.),12.);
           rgb+=vec3(1.,.87,.6)*(glint+sparkle*1.4)*clamp(1.8-blur*9.,0.,1.);
+          // The whitewater fans out downstream on the same surface as the canal.
+          vec2 pool=world.xz-plunge;
+          if (abs(pool.x)<1.1 && pool.y>=0. && pool.y<5.) {
+            float radius=length(vec2(pool.x*2.,pool.y));
+            float eddy=sin(11.*radius-4.*flow+1.8*sin(7.*pool.x+flow)+crest);
+            float fade=(1.-smoothstep(.63,1.08,abs(pool.x)))*(1.-smoothstep(.2,4.9,pool.y));
+            float foam=smoothstep(.66,1.2,eddy+.43*crest);
+            rgb=mix(rgb,vec3(.048,.47,.62),.55*fade);
+            rgb=mix(rgb,vec3(.85,.99,1.),fade*(.74*foam+.21*max(0.,1.-radius)));
+          }
           gl_FragColor=vec4(min(rgb,vec3(1.)),1.);
           #include <colorspace_fragment>
         }`,

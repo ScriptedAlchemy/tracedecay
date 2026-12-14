@@ -8,9 +8,10 @@ import { addresses, coastalRoute } from './coastalRoutes.ts';
 import { currentHomes } from './history.ts';
 import { batch, dispose, group, v } from './models.ts';
 import type { Resident } from './residents.ts';
+import { springFalls } from './springFalls.ts';
 import { springPier } from './springPier.ts';
-import { hallStairs, quayWalls, springBridge, upperSteps } from './springRiver.ts';
-import { bank, river, stairs, terrace, summit } from './springRoutes.ts';
+import { canal, hallStairs, quayWalls, springBridge, upperSteps } from './springRiver.ts';
+import { bank, plunge, river, stairs, terrace, summit } from './springRoutes.ts';
 import { advance, type WalkPose } from './walkRoad.ts';
 
 it('walks from the shared square to every doorstep and back without crossing open water', () => {
@@ -62,6 +63,48 @@ it('keeps feet on the actual masonry arch, hall steps and timber wharf', () => {
     expect(surfaces.size).toBeGreaterThan(3);
   }
   dispose(town);
+});
+
+it('lands every waterfall stream in open canal water and leaves the east quay walkable', () => {
+  const water = canal();
+  water.updateMatrixWorld();
+  const ray = new Raycaster();
+  const point = v();
+  for (const seed of [1, 56, 31337, squadHash('Bramblewick')]) {
+    const town = new Group();
+    const falls = group(town, plunge.x, river.water, plunge.z);
+    springFalls(falls, seed);
+    const cliff = falls.getObjectByName('spring-cliff')!;
+    const banks = group(town);
+    quayWalls(banks, () => '#eadac4');
+    batch(cliff);
+    batch(banks);
+    town.updateMatrixWorld();
+    const sheet = falls.getObjectByName('falling-water') as Mesh;
+    const positions = sheet.geometry.getAttribute('position');
+    let ends = 0;
+    for (let i = 0; i < positions.count; i++) {
+      if (positions.getY(i) !== 0) continue;
+      point.fromBufferAttribute(positions, i).applyMatrix4(sheet.matrixWorld);
+      ray.set(v(point.x, 1, point.z), v(0, -1, 0));
+      const first = ray.intersectObjects([water, cliff, banks])[0]!;
+      expect(first.object === water, 'seed ' + seed + ', outlet ' + i).toBe(true);
+      expect(first.point.y).toBeCloseTo(point.y);
+      ends++;
+    }
+    expect(ends).toBe(49);
+    dispose(town);
+  }
+  water.geometry.dispose();
+  water.dispose();
+  const path = 'falls';
+  const road = coastalRoute(path);
+  for (const side of [-0.02, 0.02]) {
+    const { at } = road.position({ path, distance: road.length, facing: 1, side });
+    expect(at.x).toBeGreaterThan(river.right + 0.45);
+    expect(at.z).toBeGreaterThan(plunge.z);
+    expect(at.z - plunge.z).toBeLessThan(4);
+  }
 });
 
 function resident(id: string, path: string, branch = 'main'): Resident {

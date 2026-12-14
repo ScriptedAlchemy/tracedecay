@@ -12,7 +12,7 @@ import { springGlasshouse, springObservatory } from './springLandmarks.ts';
 import { canal, promenade, springBridge, upperSteps } from './springRiver.ts';
 import { springPier } from './springPier.ts';
 import { springFalls } from './springFalls.ts';
-import { bank, river, terrace, summit, type Look } from './springRoutes.ts';
+import { bank, river, plunge, terrace, summit, type Look } from './springRoutes.ts';
 import { springWorkshop } from './springWorkshop.ts';
 import type { WalkPose } from './walkRoad.ts';
 
@@ -21,7 +21,7 @@ const visitors: Partial<Record<Address, [number, number, number, number]>> = {
   glasshouse: [3.81, 0, -14.2, 0.95],
   cottage: [12.67, 0, -9.27, -1.12],
   hall: [-1.34, terrace, -17.66, 0.95],
-  observatory: [13.45, 0, -10.25, -0.98],
+  observatory: [14.93, 0, -10.25, -0.98],
   library: [-3.14, 0, -9.36, 0.6],
   forge: [-7.8, summit, -24.85, 0.94],
   mill: [-12.26, summit, -24.45, 0.94],
@@ -42,13 +42,13 @@ function district(scene: T.Scene, front: Frontage, seed: number) {
   springBridge(town, seed);
   springGarden(town, seed);
   ridges(town, seed);
-  springFalls(group(town, 9.1, river.water, -23.3), seed);
+  const flow = springFalls(group(town, plunge.x, river.water, plunge.z), seed);
   springPier(group(town, bank(-5.7), 0, -5.7), seed);
   const shop = group(town, -2.97, 0, -1.73);
   shop.rotation.y = 0.31;
   springWorkshop(shop, front.workshop, seed);
   springHall(group(town, 0, terrace, -18.9), front.hall, seed);
-  springObservatory(group(town, 12.15, 0, -13.6));
+  springObservatory(group(town, 13.84, 0, -13.6));
   springGlasshouse(group(town, 5.7, 0, -15.95));
   for (const [x, z, kind] of [
     [21.7, -10.45, 'mill'], [20, -2, 'cottage'], [-12, -7.2, 'forge'], [-9.25, 1.2, 'mill'],
@@ -71,7 +71,7 @@ function district(scene: T.Scene, front: Frontage, seed: number) {
   buildHome(cottage, 'cottage', seed, 0, false);
   lamplight(town, shop, 1);
   batch(town);
-  return shop;
+  return { shop, flow };
 }
 
 export function coastalScene(renderer: T.WebGLRenderer, seed: number, front: Frontage) {
@@ -90,7 +90,8 @@ export function coastalScene(renderer: T.WebGLRenderer, seed: number, front: Fro
   scene.fog = new T.Fog(0xd1dfef, 19, 67);
   const sky = springSky();
   scene.background = sky;
-  const shop = district(scene, front, seed);
+  const { shop, flow } = district(scene, front, seed);
+  let nearSpring = false;
   const town = group(scene);
   const water = canal();
   scene.add(water);
@@ -117,6 +118,7 @@ export function coastalScene(renderer: T.WebGLRenderer, seed: number, front: Fro
     position(pose: WalkPose, phase: number, look?: Look) {
       const road = roads.find((r) => r.path === pose.path)!;
       const { at, yaw, facing } = road.position(pose);
+      nearSpring = !look?.view && pose.path === 'falls' && at.z < -14;
       const player = actors.traveller;
       if (player) {
         player.actor.position.copy(at);
@@ -147,9 +149,14 @@ export function coastalScene(renderer: T.WebGLRenderer, seed: number, front: Fro
       const canvas = renderer.domElement;
       return camera.aspect !== canvas.clientWidth / Math.max(1, canvas.clientHeight);
     },
+    get flowing() { return nearSpring && !reduced.matches; },
     render() {
       const canvas = renderer.domElement;
-      if (port.advance(performance.now(), reduced.matches)) renderer.shadowMap.needsUpdate = true;
+      const now = performance.now();
+      if (port.advance(now, reduced.matches)) renderer.shadowMap.needsUpdate = true;
+      const time = reduced.matches ? 0 : (now / 1000) % (Math.PI * 2);
+      flow(time);
+      (water.material as T.ShaderMaterial).uniforms.flow!.value = time;
       renderer.render(scene, camera);
       actors.labels(canvas, camera);
       return port.sailing;

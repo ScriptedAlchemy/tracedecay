@@ -20,6 +20,9 @@ export function bank(z: number) {
   return river.left - quay.slope * Math.max(0, z + 6.5) + 5.7 * MathUtils.smoothstep(-z, 9, 16);
 }
 
+const springZ = -23.3;
+export const plunge = { x: (bank(springZ) + river.right) / 2, z: springZ };
+
 // Sixteen risers from either bank, with a level landing over the navigation channel.
 export const bridgeSteps = { count: 36, rise: 0.17, flight: 16, depth: (river.right - river.left) / 36 };
 

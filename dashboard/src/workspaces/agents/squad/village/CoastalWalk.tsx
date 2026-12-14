@@ -14,7 +14,7 @@ import type { mountWorld } from './world.ts';
 const signs: Record<Address, string> = {
   hall: 'Guild hall · High steps', workshop: 'Workshop · Market square',
   observatory: 'Observatory · Stone bridge', glasshouse: 'Glasshouse · Canal bank',
-  forge: 'Forge · Upper steps', mill: 'Mill · Upper steps',
+  falls: 'Waterfall · East quay', forge: 'Forge · Upper steps', mill: 'Mill · Upper steps',
   pier: 'Wharf · Harbor steps', library: 'Library · West lane', cottage: 'Cottage · Stone bridge',
 };
 const stops = addresses.map(key => ({ key, label: signs[key], level: 0 as const }));
@@ -24,6 +24,7 @@ type World = ReturnType<typeof mountWorld>;
 function streetGraphics(world: World, front: Frontage) {
   let scene: ReturnType<typeof coastalScene> | undefined;
   let surface: ReturnType<World['streets']> | undefined;
+  let ripple: ReturnType<typeof setTimeout> | undefined;
   let dock: (() => void) | undefined;
   let last: [WalkPose, number, Look | undefined] | undefined;
   function position() {
@@ -36,11 +37,14 @@ function streetGraphics(world: World, front: Frontage) {
       surface = world.streets(() => {
         if (!scene || !last) return;
         if (scene.resized()) scene.position(...last);
+        clearTimeout(ripple);
         if (scene.render()) surface?.wake();
         else if (dock) {
           dock();
           dock = undefined;
         }
+        // Only request idle frames at the pool. The world owns visibility and GPU pacing.
+        if (scene.flowing) ripple = setTimeout(() => surface?.wake(), 60);
       });
       scene = coastalScene(surface.renderer, surface.seed, front);
       return scene.roads;
@@ -60,6 +64,7 @@ function streetGraphics(world: World, front: Frontage) {
       if (scene?.cast(people) || changed) position();
     },
     overview() {
+      clearTimeout(ripple);
       scene?.close();
       scene = undefined;
       surface?.release();

@@ -310,8 +310,8 @@ export function springGarden(parent: T.Group, seed: number, planting?: SpringPla
     [-3.69, 0, 1.48, 1.25, 1],
     [-3.38, 0, -5.42, 1.29, 0], [-4.7, 0, -11.6, 1.76, 1], [-6.8, 0, -9.8, 1.47, 0],
     [-8.12, terrace, -19.6, 0.87, 0], [5.7, 0, -22.1, 0.94, 0],
-    [6.52, 0, -20.1, 0.7, 1], [15.09, 0, -12, 1.45, 1],
-    [13.6, 0, -19, 1.15, 0], [16.3, 0, -4.8, 1.23, 0], [14.5, 0, -2.34, 0.84, 0],
+    [6.52, 0, -20.1, 0.7, 1], [17.38, 0, -12, 1.45, 1],
+    [15.76, 0, -19, 1.15, 0], [16.3, 0, -4.8, 1.23, 0], [14.5, 0, -2.34, 0.84, 0],
   ] as const) tree(x, y, z, scale, !!pink);
 
   for (const [x, z, width, depth] of [
@@ -332,11 +332,11 @@ export function springGarden(parent: T.Group, seed: number, planting?: SpringPla
     tree(j % 2 ? 25.8 + r() * 2 : -16.5, 0, 2.2 - Math.floor(j / 2) * 3.8, 1.2 + r() * 0.8, j % 5 === 2);
   }
   for (const [x, z] of [[-3.89, -6.85], [-4.05, -9.47], [13.76, -6.58],
-    [13.76, -8.83], [13.31, -11.52], [11.05, -11.52], [4.6, -13.98]] as const) tub(x, z, 0.87, 2);
+    [15.65, -9.42], [12.45, -11.52], [15.55, -11.52], [4.6, -13.98]] as const) tub(x, z, 0.87, 2);
   for (let j = 0; j < 22; j++) {
     const a = j * 0.77;
     if (Math.abs(a - 7.7) > 1.47)
-      flowers(10.77 + r() * 0.1, 0, -a, 0.85 + 0.4 * r(), j);
+      flowers(a > 9 ? river.right + 0.05 * r() : 10.77 + r() * 0.1, a > 9 ? 0.434 : 0, -a, 0.72 + 0.32 * r(), j);
   }
 
   for (let i = 0; i < 125; i++) {
@@ -396,5 +396,5 @@ export function springGarden(parent: T.Group, seed: number, planting?: SpringPla
 
 export function ridges(parent: T.Group, seed: number) {
   springHills(parent, seed);
-  springLighthouse(group(parent, 12.68, 0, -20.48));
+  springLighthouse(group(parent, 13.1, 0, -20.48));
 }
