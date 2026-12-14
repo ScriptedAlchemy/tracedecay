@@ -412,6 +412,72 @@ describe('repository village geometry', () => {
     expect(canvas.dataset.rendered).toBeUndefined();
   });
 
+  it('keeps held movement responsive without drawing stationary collision or opposing input', () => {
+    canvasEnvironment();
+    let now = 0, frame = 0;
+    const frames = new Map<number, FrameRequestCallback>();
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { frames.set(++frame, callback); return frame; });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id));
+    function tick() {
+      now += 50;
+      const scheduled = [...frames.values()];
+      frames.clear();
+      for (const callback of scheduled) callback(now);
+    }
+    const canvas = document.createElement('canvas');
+    Object.defineProperties(canvas, { clientWidth: { value: 920 }, clientHeight: { value: 600 } });
+    const graphics = estate(canvas, 42);
+    const renderer: T.WebGLRenderer = vi.mocked(T.WebGLRenderer).mock.results[0]!.value;
+    const entry: RepositoryEntry = { path: 'src/estate.ts', extension: '.ts', files: 1, changed: 0, folder: false };
+    const plots: Plot[] = [{ key: entry.path, label: entry.path, entry, level: 0 }];
+    paintWorld(graphics, plots, true, 'project-a/root');
+    expect(graphics.roam(true)).toBe(true);
+    // Walk from the real gate straight toward its facade, without a diagonal slide.
+    paintWorld(graphics, plots, true, 'project-a/root', { ...graphics.save()!, bearing: 0, tilt: 0 });
+    const gate = graphics.save()!;
+    const initialDraws = vi.mocked(renderer.render).mock.calls.length;
+    graphics.control('forward', true);
+    graphics.control('back', true);
+    tick();
+    expect(graphics.save()).toEqual(gate);
+    expect(renderer.render).toHaveBeenCalledTimes(initialDraws);
+    expect(frames.size).toBe(1);
+    graphics.control('back', false);
+
+    let collided = false;
+    for (let i = 0; i < 120; i++) {
+      const before = graphics.save()!;
+      const draws = vi.mocked(renderer.render).mock.calls.length;
+      tick();
+      const after = graphics.save()!;
+      if (after.x === before.x && after.y === before.y && after.z === before.z) {
+        expect(renderer.render).toHaveBeenCalledTimes(draws);
+        collided = true;
+        break;
+      }
+    }
+    expect(collided).toBe(true);
+    const stopped = graphics.save()!;
+    expect(stopped.z).toBeLessThan(gate.z);
+    const draws = vi.mocked(renderer.render).mock.calls.length;
+    for (let i = 0; i < 4; i++) tick();
+    expect(graphics.save()).toEqual(stopped);
+    expect(renderer.render).toHaveBeenCalledTimes(draws);
+    expect(frames.size).toBe(1);
+
+    graphics.control('turn-right', true);
+    tick();
+    expect(graphics.save()!.bearing).toBeGreaterThan(stopped.bearing);
+    expect(renderer.render).toHaveBeenCalledTimes(draws + 1);
+    graphics.control('turn-right', false);
+    graphics.control('forward', false);
+    expect(frames.size).toBe(0);
+    tick();
+    expect(renderer.render).toHaveBeenCalledTimes(draws + 1);
+    graphics.close();
+  });
+
   it.each([920, 460])('shows the nearby gate without projecting distant names through its facade at width %s', (width) => {
     canvasEnvironment();
     const map = document.createElement('div'), canvas = map.appendChild(document.createElement('canvas'));

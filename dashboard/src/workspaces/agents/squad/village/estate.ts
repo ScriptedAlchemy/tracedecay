@@ -294,9 +294,11 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
     function step(now: number) {
       frame = 0;
       if (!roaming || !pose || document.hidden || !visible || !controls.size) return;
+      const before = pose;
       pose = walkStep(pose, controls, (now - last) / 1000, surface);
       last = now;
-      render();
+      if (pose.x !== before.x || pose.y !== before.y || pose.z !== before.z ||
+        pose.bearing !== before.bearing || pose.tilt !== before.tilt) render();
       frame = requestAnimationFrame(step);
     }
     frame = requestAnimationFrame(step);
