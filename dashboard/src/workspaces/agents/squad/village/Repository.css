@@ -381,3 +381,19 @@
   text-overflow: ellipsis;
 }
 .td-town .td-town-tools button[aria-label='Walk the repository'] { width: auto; padding: 0 12px; }
+
+.td-squad[data-display='repository'] .td-squad-header,
+.td-squad[data-display='repository'] .td-squad-status {
+  position: relative;
+  inset: auto;
+  max-inline-size: none;
+  padding: .4rem .75rem;
+}
+.td-squad[data-display='repository'] .td-squad-header { justify-content: space-between; }
+.td-squad[data-display='repository'] .td-squad-status { order: 1; }
+.td-squad[data-display='repository'] .td-squad-board > .td-estate { padding-top: 0; }
+.td-squad-board .td-estate-map:has(.td-walk) { height: clamp(360px, 100% - 11rem, 690px); }
+@container estate (max-width: 545px) {
+  .td-squad-board .td-estate-map:has(.td-walk) { height: clamp(340px, 100% - 14rem, 580px); }
+  .td-estate:has(.td-walk) :is(nav, form, header) { padding-block: 6px; gap: 5px; }
+}
