@@ -25,7 +25,7 @@ fi
 partial=()
 while IFS= read -r -d '' file; do
     partial+=("$file")
-done < <(git diff --name-only -z -- "${staged[@]}")
+done < <(git --literal-pathspecs diff --name-only -z -- "${staged[@]}")
 if [[ ${#partial[@]} -gt 0 ]]; then
     unformatted=()
     for file in "${partial[@]}"; do
@@ -45,11 +45,16 @@ fi
 
 fully_staged=()
 for file in "${staged[@]}"; do
-    if [[ ! " ${partial[*]:-} " == *" $file "* ]]; then
-        fully_staged+=("$file")
+    if [[ ${#partial[@]} -gt 0 ]]; then
+        for partial_file in "${partial[@]}"; do
+            if [[ "$file" == "$partial_file" ]]; then
+                continue 2
+            fi
+        done
     fi
+    fully_staged+=("$file")
 done
 if [[ ${#fully_staged[@]} -gt 0 ]]; then
     rustfmt --edition 2024 -- "${fully_staged[@]}"
-    git add -- "${fully_staged[@]}"
+    git --literal-pathspecs add -- "${fully_staged[@]}"
 fi
