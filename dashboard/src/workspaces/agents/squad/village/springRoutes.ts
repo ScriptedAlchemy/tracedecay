@@ -24,7 +24,8 @@ export function stairHeight(z: number) {
   return MathUtils.clamp(Math.ceil((-z - stairs.first) / stairs.depth), 0, stairs.count) * stairs.height;
 }
 
-export type Look = { yaw: number; pitch: number };
+export type Look = { yaw: number; pitch: number; view?: 'harbor' | 'overlook' };
+export type Viewpoint = { readonly target: Vector3; readonly distance: number; readonly elevation: number; readonly yaw: number };
 
 type Surface = ReturnType<typeof walkSurface>;
 export type GroundedRoute = { readonly points: readonly Vector3[]; readonly near: number; readonly far: number };
@@ -96,14 +97,14 @@ export function springRoads(origin: string | undefined, routes: readonly Reposit
 
 /** A follow camera is clipped by actual geometry, independent of world origin. */
 export function streetCamera(at: Vector3, yaw: number, aspect: number, look: Look | undefined,
-  surface: Pick<Surface, 'unit' | 'height'>, obstacles: readonly WalkObstacle[]) {
+  surface: Pick<Surface, 'unit' | 'height'>, obstacles: readonly WalkObstacle[], viewpoint?: Viewpoint) {
   const unit = surface.unit;
   const portrait = MathUtils.smoothstep(1.52 - aspect, 0, 1.1);
-  const angle = yaw + (look?.yaw ?? 0);
-  const back = (3.65 + portrait * 0.35) * unit;
-  const anchor = at.clone().add(new Vector3(0, 1.04 * unit, 0));
-  const destination = at.clone().add(new Vector3(-Math.sin(angle) * back,
-    (1.8 + 0.3 * portrait) * unit, Math.cos(angle) * back));
+  const angle = (viewpoint?.yaw ?? yaw) + (look?.yaw ?? 0);
+  const back = viewpoint ? viewpoint.distance * (1 + portrait * 0.25) : (3.65 + portrait * 0.35) * unit;
+  const anchor = viewpoint?.target.clone() ?? at.clone().add(new Vector3(0, 1.04 * unit, 0));
+  const destination = (viewpoint?.target ?? at).clone().add(new Vector3(-Math.sin(angle) * back,
+    viewpoint ? viewpoint.elevation * (1 + portrait * 0.15) : (1.8 + 0.3 * portrait) * unit, Math.cos(angle) * back));
   const direction = destination.clone().sub(anchor), distance = direction.length();
   const ray = new Ray(anchor, direction.normalize());
   const bounds = new Box3(), shape = new OBB(), hit = new Vector3();
@@ -131,8 +132,10 @@ export function streetCamera(at: Vector3, yaw: number, aspect: number, look: Loo
     break;
   }
   ray.at(clear, destination);
-  const horizontal = Math.max(1.2 * unit, Math.hypot(destination.x - at.x, destination.z - at.z));
-  const targetHeight = at.y + (1.08 + (look?.pitch ?? 0) * 3) * unit;
+  const target = viewpoint?.target ?? at;
+  const horizontal = Math.max(1.2 * unit, Math.hypot(destination.x - target.x, destination.z - target.z));
+  const targetHeight = target.y + ((viewpoint ? 0 : 1.08) + (look?.pitch ?? 0) * 3) * unit;
   return { x: destination.x, y: destination.y, z: destination.z, angle,
-    pitch: Math.atan2(targetHeight - destination.y, horizontal), fov: 58 + 20 * portrait };
+    pitch: Math.atan2(targetHeight - destination.y, horizontal),
+    fov: (look?.view === 'overlook' ? 45 : look?.view === 'harbor' ? 49 : 58) + 20 * portrait };
 }

@@ -23,6 +23,7 @@ const linkedWork = Schema.Union([
       review: Schema.NullOr(PullRequestReviewDecision), syncedAt: Schema.String,
       headBranch: Schema.optionalKey(GitRefName), baseBranch: Schema.optionalKey(GitRefName),
       updatedAt: Schema.optionalKey(Schema.String), rebaseRequired: Schema.optionalKey(Schema.Boolean),
+      linesChanged: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
     })) }),
   Schema.Struct({ kind: Schema.Literal('issue'), ...workIdentity }),
 ]);

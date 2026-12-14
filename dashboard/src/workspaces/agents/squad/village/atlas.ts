@@ -32,8 +32,10 @@ export function sea(root: T.Group, seed: number, size: number, islands: Island[]
     dab('#c5f1d642', x, z, length, size * 0.00066, -0.08);
     if (i % 3 === 0) dab('#a2decf38', x + length, z + size * 0.0027, length * 0.55, size * 0.00055, -0.08);
   }
-  panel(root, new T.MeshPhongMaterial({ map: finish(5), specular: '#c6e6ef', shininess: 85 }),
-    0, -0.001, 0, size, size).rotation.x = -Math.PI / 2;
+  const water = panel(root, new T.MeshPhongMaterial({ map: finish(5), specular: '#c6e6ef', shininess: 85 }),
+    0, -0.001, 0, size, size);
+  water.rotation.x = -Math.PI / 2;
+  return water;
 }
 
 export interface AtlasEvidence {
@@ -129,7 +131,7 @@ export function atlas(count: number, seed: number, middle: T.Vector3, width: num
     sites.set(slot, site);
     at.y += site.height * step;
   }
-  sea(surface, seed, 2.65 * Math.max(width, depth) / step, islands, land);
+  const waterMesh = sea(surface, seed, 2.65 * Math.max(width, depth) / step, islands, land);
   if (islands.length) surface.add(terrain(islands, land, seed));
   const connections = bridges(props, sites, land, evidence);
   const roads = connections.roads.map(([a, b]) => [slots.get(a)!, slots.get(b)!] as const);
@@ -148,7 +150,9 @@ export function atlas(count: number, seed: number, middle: T.Vector3, width: num
   const obstacles = walkingObstacles(props);
   batch(props);
   const world = (p: { x: number; y: number; z: number }) => v(p.x, p.y, p.z).multiplyScalar(step).add(middle);
-  return { surface, positions, roads, scale: step / 14.4, obstacles,
+  surface.updateMatrixWorld(true);
+  const water = { height: waterMesh.getWorldPosition(v()).y, bounds: new T.Box3().setFromObject(waterMesh) };
+  return { surface, positions, roads, scale: step / 14.4, obstacles, water,
     caps: new Map([...sites].map(([slot, site]) => [slot, {
       center: world(v(site.center.x, site.height, site.center.z)),
       outline: site.outline.map(p => world(v(site.center.x + p.x, site.height, site.center.z + p.z))),

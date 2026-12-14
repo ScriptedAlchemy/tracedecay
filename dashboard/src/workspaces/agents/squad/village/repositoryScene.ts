@@ -122,5 +122,5 @@ export function repositoryScene(plots: readonly Plot[], seed: number, slots: Rea
     const y = surface.grounded(site.gate.x, site.gate.z);
     if (y !== undefined) site.gate.y = y;
   }
-  return { root, buildings, sites, roads, routes, scale: chart.scale, ground: chart.ground, obstacles, surface };
+  return { root, buildings, sites, roads, routes, scale: chart.scale, ground: chart.ground, obstacles, surface, water: chart.water, caps: chart.caps };
 }

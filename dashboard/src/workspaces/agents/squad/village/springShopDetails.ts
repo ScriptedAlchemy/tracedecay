@@ -78,65 +78,160 @@ export function petals(p: T.Object3D, r: Random) {
 }
 
 export function hangingSign(p: T.Object3D, label: string, seed: number, x: number, y: number, z: number) {
-  const g = group(p, x, 0, 0);
+  const g = group(p, x + 0.135, 0, 0);
   g.name = 'sign';
-  const barY = 2.15;
-  beam(g, iron, v(-0.72, barY, z), v(0.72, barY, z), 0.014);
+  const reach = z + 0.65, yaw = 0.14, barY = y + 0.33;
+  const rail = group(g, 0, barY, reach);
+  rail.rotation.y = yaw;
+  beam(rail, iron, v(-0.74), v(0.74), 0.023);
+  const ring = new T.TorusGeometry(1, 0.22, 5, 12);
+  const metal = new T.MeshLambertMaterial({ color: iron });
   for (const s of [-1, 1]) {
-    const bx = s * 0.62;
-    beam(g, iron, v(bx, barY, 0.02), v(bx, barY, z + 0.015), 0.016);
-    beam(g, iron, v(bx, barY - 0.22, 0.02), v(bx, barY, z - 0.07), 0.011);
-    for (let i = 0; i < 8; i++) {
-      const a = i * 0.8;
-      ball(g, iron, bx, barY - 0.09 + 0.045 * Math.sin(a) * (1 - i / 10), z * 0.45 + 0.045 * Math.cos(a) * (1 - i / 10), 0.014);
+    const bx = s * 0.65 * Math.cos(yaw), end = reach - s * 0.65 * Math.sin(yaw);
+    const arm = group(g, bx, barY, 0);
+    box(arm, iron, 0, -0.19, 0.052, 0.068, 0.43, 0.034);
+    beam(arm, iron, v(0, 0, 0.05), v(0, 0, end), 0.019);
+    beam(arm, iron, v(0, -0.32, 0.06), v(0, 0, end - 0.09), 0.016);
+    facing(disc(arm, '#cd9148', 0, -0.36, 0.07, 0.017, 0.012));
+    const scroll = new T.Mesh(ring, metal);
+    scroll.rotation.y = Math.PI / 2;
+    scroll.position.set(0, -0.1, 0.16);
+    scroll.scale.setScalar(0.08);
+    arm.add(scroll);
+    disc(rail, '#bc7836', s * 0.687, 0, 0, 0.033, 0.032).rotation.z = Math.PI / 2;
+    ball(rail, iron, s * 0.74, 0, 0, 0.045);
+    ball(rail, '#eda84a', s * 0.78, 0, 0, 0.015);
+    const hook = s * 0.45;
+    for (let i = 0; i < 3; i++) {
+      const link = new T.Mesh(ring, metal);
+      link.position.set(hook, -0.018 - i * 0.047, 0);
+      link.rotation.y = i % 2 ? 0 : Math.PI / 2;
+      link.scale.set(0.027, 0.037, 0.027);
+      rail.add(link);
     }
-    facing(disc(g, iron, bx, barY - 0.22, 0.025, 0.03, 0.02));
-    ball(g, iron, s * 0.74, barY, z, 0.024);
-    for (let i = 0; i < 2; i++) box(g, iron, s * 0.44, barY - 0.03 - i * 0.032, z, 0.01, 0.04, 0.026).rotation.y = i * 1.57;
+    box(rail, iron, hook, -0.119, 0, 0.043, 0.062, 0.11);
+    facing(disc(rail, '#e7ab55', hook, -0.135, 0.056, 0.013, 0.01));
   }
-  const board = group(g, 0, y, z);
-  box(board, '#3a2014', 0, 0, -0.014, 1.2, 0.38, 0.035);
-  for (const s of [-1, 1]) facing(disc(board, '#3a2014', s * 0.6, 0, -0.014, 0.19, 0.035));
-  box(board, '#5d3520', 0, 0, 0.006, 1.16, 0.34, 0.03);
-  for (const s of [-1, 1]) facing(disc(board, '#5d3520', s * 0.58, 0, 0.006, 0.17, 0.03));
-  for (const s of [-1, 1]) box(board, '#c79652', s * 0.44, 0.17, 0.01, 0.025, 0.04, 0.05);
-  panel(board, new T.MeshLambertMaterial({ map: signLabel(label, seed) }), 0, 0, 0.0215, 1.16, 0.34);
-  const mark = group(board, -0.44, -0.02, 0.06);
-  mark.rotation.set(0.45, 0.78, 0);
-  for (const [bx, by, bz, c] of [
-    [0, 0, 0.05, '#e9c98d'],
-    [0.1, 0, 0.05, '#f4dfb0'],
-    [0, 0, -0.05, '#d9b273'],
-    [0.05, 0.1, 0.0, '#f7e6c0'],
-  ] as const)
-    box(mark, c, bx - 0.05, by - 0.04, bz, 0.088, 0.088, 0.088);
+  const board = group(rail, 0, y - barY, 0);
+  const outline = new T.Shape();
+  outline.moveTo(-0.66, 0.208);
+  outline.lineTo(0.66, 0.208);
+  outline.lineTo(0.768, 0.1);
+  outline.lineTo(0.768, -0.1);
+  outline.lineTo(0.66, -0.208);
+  outline.lineTo(-0.66, -0.208);
+  outline.lineTo(-0.768, -0.1);
+  outline.lineTo(-0.768, 0.1);
+  outline.closePath();
+  const oakBlank = new T.ExtrudeGeometry(outline, { depth: 0.064, bevelSize: 0.022, bevelThickness: 0.018, bevelSegments: 2 });
+  board.add(new T.Mesh(oakBlank.translate(0, 0, -0.032), new T.MeshLambertMaterial({ color: '#9f6036' })));
+  panel(board, new T.MeshLambertMaterial({ map: signLabel(label, seed), alphaTest: 0.5 }), 0, 0, 0.051, 1.536, 0.416);
   return g;
 }
 
 function signLabel(label: string, seed: number) {
-  const { c, finish, random } = paper(512, 150, seed);
-  c.fillStyle = '#5d3520';
-  c.fillRect(0, 0, 512, 150);
-  for (let i = 0; i < 26; i++) {
-    c.fillStyle = random() < 0.5 ? '#6a3d25' : '#4e2c1a';
-    c.fillRect(0, random() * 150, 512, 1 + random() * 3);
+  const { c, dab, wash, finish, random } = paper(768, 208, seed);
+  const rim = (d: number) => {
+    const corner = 54 + 0.42 * d;
+    c.beginPath();
+    c.moveTo(corner, d);
+    c.lineTo(768 - corner, d);
+    c.lineTo(768 - d, corner);
+    c.lineTo(768 - d, 208 - corner);
+    c.lineTo(768 - corner, 208 - d);
+    c.lineTo(corner, 208 - d);
+    c.lineTo(d, 208 - corner);
+    c.lineTo(d, corner);
+    c.closePath();
+  };
+  rim(0);
+  c.clip();
+  c.fillStyle = wash(['#d79852', '#86502c', '#ad6b38', '#62361f']);
+  c.fillRect(0, 0, 768, 208);
+  rim(14);
+  c.strokeStyle = wash(['#572a16', '#7e4523', '#d78e48']);
+  c.lineWidth = 10;
+  c.stroke();
+  c.fillStyle = wash(['#29140f', '#432316', '#512e1d', '#341910']);
+  c.fill();
+  for (let i = 0; i < 110; i++) {
+    const x = random() * 900 - 200, y = random() * 208;
+    c.beginPath();
+    c.moveTo(x, y);
+    c.bezierCurveTo(x + 86, y - random() * 9, x + 165, y + random() * 8, x + 280, y - 2);
+    c.strokeStyle = random() < 0.5 ? '#f8b36a1c' : '#1c0b0838';
+    c.lineWidth = 0.6 + random() * 2.8;
+    c.stroke();
   }
-  c.fillStyle = '#7f5130';
-  for (const [x, y, w, h] of [
-    [8, 8, 496, 4],
-    [8, 138, 496, 4],
-    [8, 8, 4, 134],
-    [500, 8, 4, 134],
-  ] as const)
-    c.fillRect(x, y, w, h);
+  rim(23);
+  c.lineWidth = 2;
+  c.strokeStyle = '#de9a4e99';
+  c.stroke();
+  for (const [x, y] of [[106, 73], [74, 132], [138, 132]] as const) {
+    c.save();
+    c.translate(x, y);
+    c.lineJoin = 'round';
+    c.strokeStyle = '#ffcb6b';
+    c.lineWidth = 5;
+    c.beginPath();
+    c.moveTo(0, -31);
+    c.lineTo(27, -16);
+    c.lineTo(27, 15);
+    c.lineTo(0, 31);
+    c.lineTo(-27, 15);
+    c.lineTo(-27, -16);
+    c.closePath();
+    c.stroke();
+    c.beginPath();
+    c.moveTo(-27, -16);
+    c.lineTo(0, 0);
+    c.lineTo(27, -16);
+    c.lineTo(27, 15);
+    c.lineTo(0, 31);
+    c.lineTo(-27, 15);
+    c.lineTo(-27, -16);
+    c.fillStyle = '#efa43e';
+    c.fill();
+    c.beginPath();
+    c.moveTo(-27, -16);
+    c.lineTo(0, 0);
+    c.lineTo(0, 31);
+    c.lineTo(-27, 15);
+    c.fillStyle = '#ffe497';
+    c.fill();
+    c.restore();
+  }
+  for (const y of [31, 177]) {
+    dab('#ffcc74', 448, y, 5, 3);
+    for (const side of [-1, 1]) dab('#d49651', 448 + side * 38, y, 28, 1);
+  }
   c.textAlign = 'center';
   c.textBaseline = 'middle';
-  c.font = 'bold 66px Georgia, "Times New Roman", serif';
-  c.fillStyle = '#2a160d';
-  c.fillText(label, 318, 80, 340);
-  c.fillStyle = '#f8e7c2';
-  c.fillText(label, 315, 77, 340);
-  return finish(8);
+  const type = (size: number) => `bold ${size}px Georgia, "Times New Roman", serif`;
+  c.font = type(100);
+  const width = c.measureText(label).width;
+  let lines = [label];
+  if (width > 740) {
+    const letters = Array.from(label);
+    const mid = letters.length / 2;
+    const cuts = letters.flatMap((letter, i) => /[-_./ ]/.test(letter) ? [i + 1] : []);
+    const nearest = cuts.sort((a, b) => Math.abs(a - mid) - Math.abs(b - mid))[0];
+    const cut = nearest && Math.abs(nearest - mid) < mid * 0.35 ? nearest : Math.ceil(mid);
+    lines = [letters.slice(0, cut).join(''), letters.slice(cut).join('')];
+  }
+  c.font = type(lines.length === 2 ? 68 : Math.min(116, Math.max(88, 57000 / width)));
+  for (const [i, line] of lines.entries()) {
+    const y = lines.length === 2 ? 74 + i * 66 : 106;
+    c.fillStyle = '#1f0d06';
+    c.fillText(line, 452, y + 5, 532);
+    c.fillStyle = '#bb6929';
+    c.fillText(line, 450, y + 2, 532);
+    c.fillStyle = wash(['#ffdb86', '#fff5cf', '#ffe498'], y - 42, 84);
+    c.fillText(line, 449, y, 532);
+  }
+  const texture = finish(10);
+  texture.anisotropy = 4;
+  return texture;
 }
 
 export function wallLantern(p: T.Object3D, x: number, y: number, z: number, bracket: boolean) {
@@ -168,34 +263,135 @@ export function craftCounter(p: T.Object3D, r: Random, x: number, z: number) {
   const g = group(p, x, 0, z);
   g.name = 'counter';
   const w = 1.32,
-    d = 0.36;
-  box(g, oak, 0, 0.54, 0, w, 0.06, d);
-  box(g, oakDark, 0, 0.495, d / 2 - 0.015, w, 0.05, 0.03);
-  for (let i = 1; i < 4; i++) box(g, '#7d4a2b', -w / 2 + (i * w) / 4, 0.571, 0, 0.006, 0.003, d);
+    d = 0.36,
+    top = 0.57,
+    lip = d / 2 + 0.03,
+    brass = '#d9a441',
+    steel = '#aeb6ba';
+  box(g, oak, 0, 0.54, 0.02, w + 0.06, 0.06, d + 0.04);
+  beam(g, oakDark, v(-w / 2 - 0.03, 0.54, lip), v(w / 2 + 0.03, 0.54, lip), 0.032);
+  for (const s of [-1, 1]) box(g, oakDark, s * (w / 2 + 0.03), 0.54, 0.02, 0.014, 0.064, d + 0.045);
+  for (let i = 1; i < 4; i++) box(g, '#7d4a2b', -w / 2 + (i * w) / 4, top + 0.001, 0.02, 0.006, 0.003, d + 0.04);
   for (const lx of [-0.6, 0.6])
-    for (const lz of [-0.14, 0.14]) box(g, oakDark, lx, 0.255, lz, 0.08, 0.51, 0.08);
-  box(g, oakDark, 0, 0.12, 0, w - 0.08, 0.04, d - 0.06);
-  for (const s of [-1, 1]) box(g, oak, s * 0.6, 0.38, 0, 0.04, 0.14, d - 0.08);
-  for (let i = 0; i < 3; i++) {
-    const roll = disc(g, ['#f3e4bf', '#e9d3a2', '#a9c6dc'][i]!, -0.38 + i * 0.07, 0.18, 0.02, 0.03, 0.3);
-    roll.rotation.x = Math.PI / 2;
+    for (const lz of [-0.14, 0.14]) {
+      disc(g, oakDark, lx, 0.27, lz, 0.04, 0.5);
+      for (const y of [0.08, 0.36]) disc(g, oak, lx, y, lz, 0.052, 0.035);
+      disc(g, '#4a2a1b', lx, 0.015, lz, 0.05, 0.03);
+    }
+  box(g, oakDark, 0, 0.455, 0.15, w - 0.1, 0.11, 0.03);
+  for (const dx of [-0.37, 0, 0.37]) {
+    box(g, oak, dx, 0.455, 0.17, 0.33, 0.08, 0.014);
+    box(g, brass, dx, 0.455, 0.181, 0.075, 0.014, 0.01);
+    for (const s of [-1, 1]) ball(g, brass, dx + s * 0.04, 0.455, 0.181, 0.011);
   }
-  box(g, '#9c5d34', 0.32, 0.2, 0, 0.3, 0.12, 0.2);
-  box(g, '#3c3634', 0.32, 0.27, 0, 0.22, 0.02, 0.03);
-
-  const top = 0.57;
-  const sheet = box(g, '#f1e1b9', -0.12, top + 0.003, 0.03, 0.5, 0.006, 0.3);
-  sheet.rotation.y = 0.06;
-  for (let i = 0; i < 4; i++) box(g, '#6e88a8', -0.3 + i * 0.03, top + 0.007, 0.08 - i * 0.04, 0.12, 0.002, 0.008);
-  const book = group(g, -0.06, top + 0.01, 0.02);
-  book.rotation.y = -0.12;
-  box(book, '#7b2f30', 0, 0, 0, 0.42, 0.012, 0.27);
   for (const s of [-1, 1]) {
-    const page = group(book, s * 0.1, 0.016, 0);
-    page.rotation.z = s * 0.1;
-    box(page, '#fbf1d6', 0, 0, 0, 0.19, 0.018, 0.25);
-    for (let i = 0; i < 6; i++) box(page, '#7a6655', -0.005, 0.0095, -0.09 + i * 0.035, 0.14 - (i % 3) * 0.03, 0.002, 0.008);
+    box(g, oak, s * 0.6, 0.36, 0, 0.035, 0.1, d - 0.08);
+    box(g, oak, s * 0.6, 0.1, 0, 0.035, 0.05, d - 0.08);
   }
+  box(g, oakDark, 0, 0.1, 0.04, w - 0.1, 0.035, 0.22);
+  const shelf = 0.1175;
+  for (const [rx, ry, c] of [
+    [-0.45, 0, '#f3e4bf'],
+    [-0.39, 0, '#a9c6dc'],
+    [-0.42, 0.052, '#e9d3a2'],
+  ] as const) {
+    disc(g, c, rx, shelf + 0.028 + ry, 0.04, 0.028, 0.22).rotation.x = Math.PI / 2;
+    disc(g, '#b0473f', rx, shelf + 0.028 + ry, 0.06, 0.03, 0.012).rotation.x = Math.PI / 2;
+  }
+  box(g, '#e8be82', -0.14, shelf + 0.04, 0.08, 0.08, 0.08, 0.08);
+  box(g, '#d7a265', -0.04, shelf + 0.04, 0.06, 0.08, 0.08, 0.08).rotation.y = 0.3;
+  box(g, '#f2d29b', -0.1, shelf + 0.12, 0.07, 0.08, 0.08, 0.08).rotation.y = -0.2;
+  box(g, '#9c5d34', 0.32, shelf + 0.06, 0.03, 0.3, 0.12, 0.2);
+  box(g, '#7d4a2b', 0.32, shelf + 0.1, 0.131, 0.3, 0.012, 0.004);
+  for (const s of [-1, 1]) box(g, '#3c3634', 0.32 + s * 0.1, shelf + 0.14, 0.03, 0.014, 0.06, 0.014);
+  box(g, '#3c3634', 0.32, shelf + 0.17, 0.03, 0.22, 0.02, 0.02);
+  disc(g, '#c59158', 0.22, shelf + 0.15, 0.03, 0.012, 0.12).rotation.z = 0.5;
+
+  const vise = group(g, 0.56, 0.47, lip + 0.045);
+  box(vise, oakDark, 0, 0, 0, 0.16, 0.1, 0.035);
+  beam(vise, iron, v(0, 0.005, -0.05), v(0, 0.005, 0.06), 0.012);
+  beam(vise, '#c59158', v(-0.08, 0.005, 0.06), v(0.08, 0.005, 0.06), 0.008);
+  for (const s of [-1, 1]) ball(vise, oakDark, s * 0.085, 0.005, 0.06, 0.016);
+  const saw = group(g, -0.63, 0.4, 0.01);
+  disc(saw, iron, 0.012, 0.03, 0, 0.008, 0.03).rotation.z = Math.PI / 2;
+  box(saw, oak, 0, 0, 0, 0.018, 0.07, 0.09);
+  box(saw, steel, 0.003, -0.14, 0.005, 0.005, 0.22, 0.085);
+  box(saw, '#7f878b', 0.003, -0.25, 0.005, 0.006, 0.006, 0.06);
+
+  const { c, finish } = paper(256, 100, 23);
+  c.fillStyle = '#f3e4bf';
+  c.fillRect(0, 0, 256, 100);
+  c.strokeStyle = '#c4a271';
+  c.lineWidth = 3;
+  c.strokeRect(6, 6, 244, 88);
+  c.strokeStyle = '#3f5f86';
+  c.lineJoin = 'round';
+  const iso = (cx: number, cy: number, s: number) => {
+    const h = s * 0.87;
+    c.beginPath();
+    c.moveTo(cx, cy - s);
+    c.lineTo(cx + h, cy - s / 2);
+    c.lineTo(cx + h, cy + s / 2);
+    c.lineTo(cx, cy + s);
+    c.lineTo(cx - h, cy + s / 2);
+    c.lineTo(cx - h, cy - s / 2);
+    c.closePath();
+    c.moveTo(cx - h, cy - s / 2);
+    c.lineTo(cx, cy);
+    c.lineTo(cx + h, cy - s / 2);
+    c.moveTo(cx, cy);
+    c.lineTo(cx, cy + s);
+    c.stroke();
+  };
+  c.lineWidth = 2.5;
+  iso(66, 48, 26);
+  c.lineWidth = 2;
+  for (const [ix, iy] of [
+    [188, 34],
+    [174, 60],
+    [202, 60],
+  ] as const)
+    iso(ix, iy, 13);
+  c.lineWidth = 1.5;
+  c.beginPath();
+  for (const [ax, ay, bx, by] of [
+    [40, 86, 92, 86],
+    [40, 82, 40, 90],
+    [92, 82, 92, 90],
+    [112, 22, 112, 74],
+    [108, 22, 116, 22],
+    [108, 74, 116, 74],
+    [140, 84, 236, 84],
+    [140, 90, 210, 90],
+  ] as const) {
+    c.moveTo(ax, ay);
+    c.lineTo(bx, by);
+  }
+  c.stroke();
+  const plan = group(g, -0.02, top, 0.05);
+  plan.rotation.y = 0.05;
+  panel(plan, new T.MeshLambertMaterial({ map: finish(8) }), 0, 0.003, 0, 0.62, 0.24).rotation.x = -Math.PI / 2;
+  for (const s of [-1, 1]) disc(plan, '#e9d3a2', s * 0.32, 0.022, 0, 0.022, 0.26).rotation.x = Math.PI / 2;
+
+  const piece = group(g, 0, top + 0.006, -0.048);
+  piece.name = 'workpiece';
+  piece.rotation.y = -0.12;
+  box(piece, '#d9a46a', 0, 0.035, 0, 0.15, 0.07, 0.12);
+  box(piece, '#7a4a2c', 0, 0.0705, 0, 0.12, 0.002, 0.09);
+  for (const a of [-1, 1]) for (const b of [-1, 1]) box(piece, brass, a * 0.07, 0.035, b * 0.055, 0.016, 0.074, 0.016);
+  const lid = box(g, '#e2b47c', -0.19, top + 0.012, 0.14, 0.15, 0.012, 0.11);
+  lid.rotation.y = 0.35;
+  const chisel = group(g, 0.2, top + 0.012, 0.15);
+  chisel.rotation.y = 0.55;
+  disc(chisel, '#c59158', -0.04, 0, 0, 0.011, 0.08).rotation.z = Math.PI / 2;
+  box(chisel, steel, 0.035, -0.004, 0, 0.07, 0.005, 0.016);
+  const mallet = group(g, -0.33, top + 0.025, 0.06);
+  mallet.rotation.y = 0.5;
+  disc(mallet, '#c59158', 0, -0.01, 0, 0.014, 0.26).rotation.z = Math.PI / 2;
+  box(mallet, oakDark, -0.13, 0, 0, 0.07, 0.05, 0.11);
+  box(g, '#e8c25a', 0.04, top + 0.004, lip - 0.015, 0.36, 0.006, 0.024);
+  for (let i = 0; i < 7; i++) box(g, '#5a4632', -0.12 + i * 0.053, top + 0.0075, lip - 0.02, 0.003, 0.002, 0.012);
+
   for (const [bx, by, bz, c] of [
     [0.36, 0, 0.06, '#e8be82'],
     [0.46, 0, 0.04, '#d7a265'],
@@ -203,16 +399,22 @@ export function craftCounter(p: T.Object3D, r: Random, x: number, z: number) {
     [0.53, 0, -0.08, '#c98f54'],
   ] as const)
     box(g, c, bx, top + 0.045 + by, bz, 0.09, 0.09, 0.09).rotation.y = (r() - 0.5) * 0.5;
-  const mallet = group(g, -0.5, top + 0.02, 0.06);
-  mallet.rotation.y = 0.5;
-  disc(mallet, '#c59158', 0, 0, 0, 0.014, 0.26).rotation.z = Math.PI / 2;
-  box(mallet, oakDark, -0.13, 0.015, 0, 0.07, 0.05, 0.11);
-  disc(g, '#24303a', 0.18, top + 0.025, -0.1, 0.03, 0.05);
-  const quill = ball(g, '#fbf7ee', 0.2, top + 0.1, -0.1, 0.018, 0.1, 0.01);
+  disc(g, '#24303a', 0.3, top + 0.025, -0.09, 0.03, 0.05);
+  disc(g, '#3a4a58', 0.3, top + 0.052, -0.09, 0.014, 0.008);
+  const quill = ball(g, '#fbf7ee', 0.32, top + 0.1, -0.09, 0.018, 0.1, 0.01);
   quill.rotation.z = -0.4;
+  disc(g, '#7d9fb0', -0.56, top + 0.04, 0.07, 0.034, 0.08);
+  for (const [tx, tz, c] of [
+    [-0.57, 0.06, '#c59158'],
+    [-0.55, 0.08, '#cc4842'],
+    [-0.56, 0.07, '#3f6aa0'],
+  ] as const) {
+    const tool = disc(g, c, tx, top + 0.11, tz, 0.007, 0.13);
+    tool.rotation.z = (tx + 0.56) * 12;
+  }
   disc(g, '#f3ead8', -0.48, top + 0.04, -0.1, 0.03, 0.08);
   ball(g, hot, -0.48, top + 0.1, -0.1, 0.014, 0.026, 0.014);
-  for (let i = 0; i < 6; i++) ball(g, '#f0c88f', 0.22 + r() * 0.1, top + 0.006, 0.08 + r() * 0.06, 0.02, 0.006, 0.012);
+  for (let i = 0; i < 6; i++) ball(g, '#f0c88f', -0.15 + r() * 0.35, top + 0.008, 0.13 + r() * 0.04, 0.02, 0.006, 0.012);
   return g;
 }
 

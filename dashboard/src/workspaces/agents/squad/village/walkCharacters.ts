@@ -72,7 +72,7 @@ export function walkCharacters(
       const button = canvas.parentElement?.querySelector<HTMLElement>('[data-character="' + role + '"]');
       if (!button) continue;
       actor.localToWorld(point.set(0, height, 0)).project(camera);
-      const visible = Math.abs(point.x) < 1 && Math.abs(point.y) < 0.94 && Math.abs(point.z) < 1;
+      const visible = actor.visible && Math.abs(point.x) < 1 && Math.abs(point.y) < 0.94 && Math.abs(point.z) < 1;
       button.hidden = !visible;
       if (!visible) continue;
       button.style.left = (point.x + 1) * 50 + '%';

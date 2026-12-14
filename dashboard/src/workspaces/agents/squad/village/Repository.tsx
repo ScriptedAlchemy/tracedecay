@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { squadHash } from '../layout.ts';
 import type { BranchTip, MapQuery, ProjectWork, RepositoryEntry, RepositorySurvey, RepositoryGraph } from '../model.ts';
 import type { Resident } from './residents.ts';
+import { harborFleet } from './harbor.ts';
 import { workName } from './work.ts';
 import { usePlotZoom } from './usePlotZoom.ts';
 import { currentHomes, fileWorkshop, houseNames } from './history.ts';
@@ -681,6 +682,7 @@ export function Repository({
         <canvas ref={canvas} aria-hidden="true" />
         {onFoot && graphics.current && <Walk graphics={graphics.current} plots={plots} world={world}
           operator={operator?.state}
+          boats={harborFleet(people, { id: value.checkoutId, branch: value.branch }, operator?.destinationId)}
           traveller={people.find(({ actor }) => actor.id === (operator?.actorId ?? travellerId) &&
             actor.checkout?.id === value.checkoutId && actor.checkout.branch === value.branch)}
           bookmark={walking.bookmark} initial={spot?.key} exit={endWalk}

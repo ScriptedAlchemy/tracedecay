@@ -2,7 +2,7 @@ import { Group, MeshLambertMaterial, Vector3 } from 'three';
 import { activities, stations, type Activity, type RecordedActivity } from '../../src/workspaces/agents/squad/village/activity.ts';
 import { buildHome, type HomeStyle } from '../../src/workspaces/agents/squad/village/architecture.ts';
 import { atlas } from '../../src/workspaces/agents/squad/village/atlas.ts';
-import { gardenSpirit, riverboat } from '../../src/workspaces/agents/squad/village/crafts.ts';
+import { boatDesigns, gardenSpirit, riverboat } from '../../src/workspaces/agents/squad/village/crafts.ts';
 import { creature } from '../../src/workspaces/agents/squad/village/creatures.ts';
 import { folderLandmark } from '../../src/workspaces/agents/squad/village/estateLayout.ts';
 import { fileBuilding, fileStreet, flag, folderBuilding, treeAt } from '../../src/workspaces/agents/squad/village/fileStreet.ts';
@@ -18,6 +18,9 @@ import { region } from '../../src/workspaces/agents/squad/village/region.ts';
 import * as signals from '../../src/workspaces/agents/squad/village/signals.ts';
 import { springKeeper, springTraveller } from '../../src/workspaces/agents/squad/village/springCast.ts';
 import { ridges, springGarden } from '../../src/workspaces/agents/squad/village/springGarden.ts';
+import { springFalls } from '../../src/workspaces/agents/squad/village/springFalls.ts';
+import { springLighthouse } from '../../src/workspaces/agents/squad/village/springLighthouse.ts';
+import { springPier } from '../../src/workspaces/agents/squad/village/springPier.ts';
 import { springHall } from '../../src/workspaces/agents/squad/village/springHall.ts';
 import { springGlasshouse, springObservatory } from '../../src/workspaces/agents/squad/village/springLandmarks.ts';
 import { glowPost, promenade, springBridge } from '../../src/workspaces/agents/squad/village/springRiver.ts';
@@ -196,6 +199,19 @@ add('Landscape', 'atlas', 'Islands and landmarks', (root, { seed }) => {
 });
 
 const street = 'Spring street';
+const vessels = {
+  sloop: 'River sloop', steamer: 'Paddle steamer', junk: 'Red sail junk', schooner: 'Topsail schooner',
+  barge: 'Floating market barge', trawler: 'Fishing trawler', houseboat: 'Canal houseboat',
+  dhow: 'Lateen dhow', ferry: 'Evening passenger ferry', cog: 'Square-rigged cog',
+};
+for (const [i, design] of boatDesigns.entries()) {
+  add('Fleet', 'boat-' + design, vessels[design], (root, { seed }) => {
+    riverboat(root, 'open', seed, 'PR #' + (303 + i), design).rotation.y = -1.1;
+  });
+}
+add(street, 'spring-falls', 'Cliff waterfall', (root, { seed }) => springFalls(root, seed));
+add(street, 'spring-lighthouse', 'Cliff lighthouse', springLighthouse);
+add(street, 'spring-pier', 'Timber landing pier', (root, { seed }) => springPier(root, seed));
 add(street, 'spring-workshop', 'Open workshop and hanging sign', (root, { path, seed }) => springWorkshop(root, path, seed));
 add(street, 'spring-hall', 'Guild hall and banner', (root, { path, seed }) => springHall(root, path, seed));
 add(street, 'spring-observatory', 'Observatory with telescope', springObservatory);

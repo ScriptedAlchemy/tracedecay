@@ -5,6 +5,7 @@ import { walkCharacters } from './walkCharacters.ts';
 import { buildHome } from './architecture.ts';
 import { horizon } from './atmosphere.ts';
 import { folderLandmark } from './estateLayout.ts';
+import { harbor, harborPlaces } from './harbor.ts';
 import { batch, dispose, group } from './models.ts';
 import { paper } from './paint.ts';
 import type { Plot } from './Repository.tsx';
@@ -13,6 +14,8 @@ import { springKeeper, springTraveller } from './springCast.ts';
 import { springGarden, springSky } from './springGarden.ts';
 import { springHall } from './springHall.ts';
 import { springGlasshouse, springObservatory } from './springLandmarks.ts';
+import { springFalls } from './springFalls.ts';
+import { springPier } from './springPier.ts';
 import { springRoads, streetCamera, type Look } from './springRoutes.ts';
 import { springWorkshop } from './springWorkshop.ts';
 import type { WalkPose } from './walkRoad.ts';
@@ -79,8 +82,8 @@ function springBuilding(lot: T.Group, entry: RepositoryEntry, seed: number) {
 function shopkeeper(shop: T.Group, kind: 'fox' | 'rabbit') {
   const actor = springKeeper(shop, kind);
   if (kind === 'fox') {
-    actor.position.set(-0.65, 0, 0.2);
-    actor.scale.setScalar(1.05);
+    actor.position.set(-0.36, 0, 0.022);
+    actor.scale.setScalar(1.15);
   } else {
     actor.position.set(0.65, 0, 0.2);
     actor.scale.setScalar(0.93);
@@ -89,8 +92,7 @@ function shopkeeper(shop: T.Group, kind: 'fox' | 'rabbit') {
   return { actor, height: 1.04 };
 }
 
-function traveller(town: T.Group) {
-  const player = springTraveller(town);
+function footShadow(actor: T.Group, unit: number) {
   const { c, finish } = paper(64, 64, 3);
   const fade = c.createRadialGradient(32, 32, 1, 32, 32, 32);
   fade.addColorStop(0, '#25142798');
@@ -100,10 +102,10 @@ function traveller(town: T.Group) {
   const shadow = new T.Mesh(new T.PlaneGeometry(0.94, 0.84),
     new T.MeshBasicMaterial({ map: finish(0), transparent: true, depthWrite: false }));
   shadow.rotation.x = -Math.PI / 2;
-  shadow.scale.y = 0.7;
-  shadow.position.y = 0.009;
-  player.actor.add(shadow);
-  return { ...player, height: 1.04 };
+  const size = unit / actor.scale.x;
+  shadow.scale.set(size, 0.7 * size, 1);
+  shadow.position.y = 0.012 * size;
+  actor.add(shadow);
 }
 
 export function springScene(renderer: T.WebGLRenderer, plots: readonly Plot[], seed: number,
@@ -124,10 +126,31 @@ export function springScene(renderer: T.WebGLRenderer, plots: readonly Plot[], s
   Object.assign(light.shadow.camera, { left: -extent, right: extent, top: extent, bottom: -extent, far: extent * 4 });
   light.shadow.camera.updateProjectionMatrix();
   scene.add(light, light.target, new T.HemisphereLight(0xc2deff, 0xffc2c7, 1.54));
-  scene.fog = new T.Fog(0xafd4f6, extent * 0.9, extent * 3);
+  scene.fog = new T.Fog(0xd1dfef, extent * 0.9, extent * 3);
   const sky = springSky();
   scene.background = sky;
   horizon(chart.root, seed, extent * 1.3, [...world.land.values()]);
+
+  const places = harborPlaces([...chart.caps.values()].map(cap => cap.outline), chart.ground, chart.water, unit);
+  const waterfront = group(chart.root), shore = places.shores[0];
+  if (shore && shore.y > chart.water.height) {
+    const pier = group(waterfront, shore.x, 0, shore.z);
+    // The authored pier's coping and waterline are 0.13 and -0.65. Fit
+    // those two levels to this actual shore; its deck adds no walking route.
+    const rise = (shore.y - chart.water.height) / 0.78;
+    pier.position.y = shore.y - 0.13 * rise;
+    pier.scale.set(unit, rise, unit);
+    pier.rotation.y = -Math.PI / 2;
+    springPier(pier, seed);
+    const cliff = places.shores.filter(p => Math.hypot(p.x - shore.x, p.z - shore.z) > 6 * unit)
+      .sort((a, b) => b.y - a.y || b.z - a.z)[0];
+    if (cliff && cliff.y > chart.water.height) {
+      const falls = group(waterfront, cliff.x, chart.water.height, cliff.z);
+      falls.scale.set(unit, (cliff.y - chart.water.height) / 5.4, unit);
+      springFalls(falls, seed);
+    }
+  }
+  batch(waterfront);
 
   const garden = group(chart.root), planted: { x: number; z: number; radius: number }[] = [];
   const segmentDistance = (x: number, z: number, a: T.Vector3, b: T.Vector3) => {
@@ -173,29 +196,54 @@ export function springScene(renderer: T.WebGLRenderer, plots: readonly Plot[], s
   // selected from this origin. Reversing a road also reverses its bridge limits.
   const roads = springRoads(origin, chart.routes, surface);
   const town = group(scene);
+  const moor = harbor(town, places.berths);
   const actors = walkCharacters(scene, () => {
-    const player = traveller(town);
+    const player = springTraveller(town);
     player.actor.scale.setScalar(unit);
-    return player;
+    return { ...player, height: 1.04 };
   }, 0.55 * unit, shop ? kind => shopkeeper(shop, kind) : undefined);
+  const landBounds = new T.Box3();
+  for (const face of chart.ground) for (const point of face) landBounds.expandByPoint(new T.Vector3(point.x, point.y, point.z));
+  const overview = landBounds.getCenter(new T.Vector3());
+  overview.y = Math.max(0, ...chart.obstacles.map(obstacle => obstacle.bounds.max.y)) + unit;
+  const harborTarget = places.berths.length
+    ? places.berths.reduce((sum, berth) => sum.add(berth.position), new T.Vector3()).divideScalar(places.berths.length)
+    : shore?.clone();
+  if (harborTarget) harborTarget.y += 1.3 * unit;
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
   renderer.shadowMap.needsUpdate = true;
   return {
     roads,
-    cast: actors.update,
+    moor(boats: Parameters<typeof moor>[0]) {
+      const changed = moor(boats);
+      if (changed) renderer.shadowMap.needsUpdate = true;
+      return changed;
+    },
+    cast(people: Parameters<typeof actors.update>[0]) {
+      const previous = actors.traveller;
+      const changed = actors.update(people);
+      if (actors.traveller && actors.traveller !== previous) footShadow(actors.traveller.actor, unit);
+      return changed;
+    },
     draw(pose: WalkPose, phase: number, look?: Look) {
       const road = roads.find((r) => r.path === pose.path);
       const position = road?.position(pose);
-      if (!road || !position) return;
-      const { at, yaw, facing } = position;
+      const viewpoint = look?.view === 'overlook'
+        ? { target: overview, distance: extent * 1.2, elevation: extent * 0.7, yaw: -0.07 }
+        : look?.view === 'harbor' && harborTarget
+          ? { target: harborTarget, distance: 11 * unit, elevation: 4 * unit, yaw: 0.46 }
+          : undefined;
+      if (!position && !viewpoint) return;
       const player = actors.traveller;
-      if (player) {
-        player.actor.position.copy(at);
-        player.actor.rotation.y = facing + (pose.facing < 0 ? Math.PI : 0);
+      if (player) player.actor.visible = !!position;
+      if (player && position) {
+        player.actor.position.copy(position.at);
+        player.actor.rotation.y = position.facing + (pose.facing < 0 ? Math.PI : 0);
         player.step?.(reduced.matches ? 0 : phase);
       }
       const resident = actors.gate;
-      if (resident) {
+      if (resident) resident.visible = !!position;
+      if (resident && road) {
         const gate = road.position({ ...pose, distance: road.length, side: -0.046 });
         if (gate) {
           resident.position.copy(gate.at);
@@ -204,7 +252,8 @@ export function springScene(renderer: T.WebGLRenderer, plots: readonly Plot[], s
       }
       const canvas = renderer.domElement;
       camera.aspect = canvas.clientWidth / Math.max(1, canvas.clientHeight);
-      const { x, y, z, angle, pitch, fov } = streetCamera(at, yaw, camera.aspect, look, surface, obstacles);
+      const { x, y, z, angle, pitch, fov } = streetCamera(position?.at ?? viewpoint!.target,
+        position?.yaw ?? 0, camera.aspect, look, surface, obstacles, viewpoint);
       camera.position.set(x, y, z);
       camera.rotation.set(pitch, -angle, 0, 'YXZ');
       camera.fov = fov;

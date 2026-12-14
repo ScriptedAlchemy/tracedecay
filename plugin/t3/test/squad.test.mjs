@@ -542,7 +542,7 @@ test('saved thread links and checkout identity reach the owning actor through st
   };
   const childPath = '/fixtures/secret-worktree-parent/trace';
   const thread = [
-    appThread('lead', { branch: 'main', pullRequests: [prLink(123, { snapshot })], issues: [issueLink()] }),
+    appThread('lead', { branch: 'main', pullRequests: [prLink(123, { snapshot: { ...snapshot, additions: 931, deletions: 80 } })], issues: [issueLink()] }),
     appThread('child', {
       branch: 'child-branch', worktreePath: childPath,
       lineage: { parentThreadId: 'lead', relationshipToParent: 'subagent', rootThreadId: 'lead' },
@@ -578,7 +578,7 @@ test('saved thread links and checkout identity reach the owning actor through st
         assert.equal(actor('title-only').work, undefined);
         assert.deepEqual(lead.work.map(({ id, ...work }) => work), [
           { kind: 'pr', scope: 'Team/Repo', key: '#123', linkKey: { host: 'github.com', repository: 'Team/Repo', number: 123 }, title: 'Project search update',
-            snapshot: { state: 'open', draft: true, review: 'changes-requested', checks: 'pending', syncedAt: timestamp, updatedAt: timestamp,
+            snapshot: { state: 'open', draft: true, review: 'changes-requested', checks: 'pending', linesChanged: 1011, syncedAt: timestamp, updatedAt: timestamp,
               headBranch: 'search', baseBranch: 'main' } },
           { kind: 'issue', scope: 'ENG', key: 'ENG-123', title: 'Improve discovery' },
         ]);
