@@ -126,6 +126,12 @@ memory and does not write project LCM data into an arbitrary working directory.
 
 ## Memory
 
+When TraceDecay is the active Hermes memory provider, fact actions go through
+`fact_store(action=...)`. With another provider or none, `fact_store` is not
+registered; call the direct tool for the same action instead, such as
+`tracedecay_fact_store_search` or `tracedecay_fact_store_add`, with the same
+arguments minus `action`.
+
 - **Recall before external search.** Run `fact_store(action="search")` (and `lcm_grep` for past
   conversations) before reaching for web or external search. Prior sessions
   often already answered the question.

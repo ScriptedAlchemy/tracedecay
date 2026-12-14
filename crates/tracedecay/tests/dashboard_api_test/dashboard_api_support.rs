@@ -2,8 +2,13 @@ pub(crate) use std::fs;
 pub(crate) use std::path::{Path, PathBuf};
 pub(crate) use std::process::Command;
 pub(crate) use std::sync::Arc;
+use std::sync::Once;
 pub(crate) use std::thread;
 pub(crate) use std::time::{Duration, Instant};
+
+use tracing_subscriber::filter::Targets;
+use tracing_subscriber::fmt::format::FmtSpan;
+use tracing_subscriber::layer::SubscriberExt;
 
 pub(crate) use crate::common::{
     MessageRecordBuilder, create_runtime, fake_codex_bin, get_json, http_agent,
@@ -24,6 +29,198 @@ pub(crate) use tracedecay_runtime_core::config::ProfileRoot;
 pub(crate) use tracedecay_runtime_core::path_safety::canonical_existing_identity;
 pub(crate) use tracedecay_sessions::admission::HostAdmissionScope;
 pub(crate) use tracedecay_sessions::runtime::{SessionMessageRecord, SessionRecord};
+
+pub(crate) fn trace_dashboard_requests() {
+    static INITIALIZED: Once = Once::new();
+    INITIALIZED.call_once(|| {
+        let mut targets = Targets::new()
+            .with_target(
+                "tracedecay_dashboard_api::automation_skills_api",
+                tracing::Level::TRACE,
+            )
+            .with_target(
+                "tracedecay_dashboard_api::automation_run_service",
+                tracing::Level::TRACE,
+            )
+            .with_target(
+                "tracedecay::daemon::dashboard_automation",
+                tracing::Level::TRACE,
+            )
+            .with_target(
+                "tracedecay_automation_runtime::automation::managed_skills",
+                tracing::Level::TRACE,
+            )
+            .with_target(
+                "tracedecay_automation_runtime::automation::skill_usage",
+                tracing::Level::TRACE,
+            )
+            .with_target("dashboard_test_configuration", tracing::Level::TRACE)
+            .with_target(
+                "tracedecay_daemon_service::invocation::configuration",
+                tracing::Level::TRACE,
+            );
+        if std::env::var_os("TRACEDECAY_SPAN_TIMINGS").is_some_and(|value| value == "1") {
+            targets = targets
+                .with_target(
+                    "tracedecay_dashboard_api::http_admission",
+                    tracing::Level::TRACE,
+                )
+                .with_target("tracedecay_api::http", tracing::Level::TRACE);
+        }
+        // Dashboard requests cross the test, server, and blocking-worker threads.
+        let timings = tracing_subscriber::fmt::layer()
+            .with_ansi(false)
+            .with_writer(std::io::stderr)
+            .with_thread_ids(true)
+            .with_span_events(FmtSpan::NEW | FmtSpan::CLOSE);
+        tracing::subscriber::set_global_default(
+            tracing_subscriber::registry()
+                .with(targets)
+                .with(timings)
+                .with(ConfigurationPhaseLayer(Arc::clone(configuration_phases()))),
+        )
+        .expect("install dashboard request timings");
+    });
+}
+
+/// Each dashboard runs on a separate runtime. Its HTTP handlers can move
+/// between worker threads while the other dashboards serve concurrent tests.
+struct ConfigurationPhase {
+    runtime: tokio::runtime::Id,
+    name: &'static str,
+    opened: Instant,
+    closed: Option<Instant>,
+    span: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct ConfigurationPhases {
+    log: std::sync::Mutex<Vec<ConfigurationPhase>>,
+}
+
+impl ConfigurationPhases {
+    pub(crate) fn diagnose(
+        &self,
+        runtime: tokio::runtime::Id,
+        sent: Instant,
+        failed: Instant,
+    ) -> String {
+        let phases = self.log.lock().expect("configuration phases");
+        let observed = phases
+            .iter()
+            .filter(|phase| {
+                phase.runtime == runtime && phase.opened >= sent && phase.opened <= failed
+            })
+            .map(|phase| {
+                let name = phase.name;
+                match phase.closed.filter(|at| *at <= failed) {
+                    Some(end) => format!("{name} took {:?}", end - phase.opened),
+                    None => format!("{name} open for {:?}", failed - phase.opened),
+                }
+            })
+            .collect::<Vec<_>>();
+        if observed.is_empty() {
+            "no configuration phase observed on this dashboard during the request, check HTTP admission and dispatch".to_owned()
+        } else {
+            format!("dashboard configuration phases [{}]", observed.join(", "))
+        }
+    }
+}
+
+pub(crate) struct ConfigurationPhaseLayer(pub(crate) Arc<ConfigurationPhases>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ConfigurationPhaseLayer {
+    fn on_new_span(
+        &self,
+        attributes: &tracing::span::Attributes<'_>,
+        span: &tracing::span::Id,
+        _: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        let Some(name) = attributes
+            .metadata()
+            .name()
+            .strip_prefix("daemon.service.configuration.")
+        else {
+            return;
+        };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let mut phases = self.0.log.lock().expect("configuration phases");
+        if phases.len() >= 64
+            && let Some(index) = phases.iter().position(|phase| phase.closed.is_some())
+        {
+            phases.remove(index);
+        }
+        phases.push(ConfigurationPhase {
+            runtime: runtime.id(),
+            name,
+            opened: Instant::now(),
+            closed: None,
+            span: span.into_u64(),
+        });
+    }
+
+    fn on_close(&self, span: tracing::span::Id, _: tracing_subscriber::layer::Context<'_, S>) {
+        let mut phases = self.0.log.lock().expect("configuration phases");
+        if let Some(phase) = phases
+            .iter_mut()
+            .rev()
+            .find(|phase| phase.span == span.into_u64() && phase.closed.is_none())
+        {
+            phase.closed = Some(Instant::now());
+        }
+    }
+}
+
+fn configuration_phases() -> &'static Arc<ConfigurationPhases> {
+    static PHASES: std::sync::OnceLock<Arc<ConfigurationPhases>> = std::sync::OnceLock::new();
+    PHASES.get_or_init(Arc::default)
+}
+
+/// CPU count and, where the platform reports it, the load average when a
+/// request stalled.
+fn host_load() -> String {
+    let cpus = thread::available_parallelism().map_or(0, std::num::NonZeroUsize::get);
+    let load = fs::read_to_string("/proc/loadavg").ok().map(|load| {
+        load.split_whitespace()
+            .take(3)
+            .collect::<Vec<_>>()
+            .join(" ")
+    });
+    format!(
+        "cpus={cpus}, loadavg={}",
+        load.as_deref().unwrap_or("unavailable")
+    )
+}
+
+/// A dashboard application-configuration POST. A client timeout names the
+/// daemon configuration phase the request stalled in and the host load at
+/// that moment; the timeout itself is the agent's, unchanged.
+pub(crate) fn post_configuration_json(
+    agent: &ureq::Agent,
+    url: &str,
+    body: &Value,
+    runtime: tokio::runtime::Id,
+) -> (u16, Value) {
+    let endpoint = url.rsplit_once('@').map_or(url, |(_, address)| address);
+    let label = format!("POST {endpoint} (with body)");
+    let response = crate::common::http_call_with_retry(&label, || {
+        let sent = Instant::now();
+        agent.post(url).send_json(body).inspect_err(|error| {
+            if matches!(error, ureq::Error::Timeout(_)) {
+                let failed = Instant::now();
+                panic!(
+                    "{label} failed: {error} after {:?}; {}; {}",
+                    failed - sent,
+                    configuration_phases().diagnose(runtime, sent, failed),
+                    host_load(),
+                );
+            }
+        })
+    });
+    response_to_json(response)
+}
 
 pub(crate) fn test_fact_write_control() -> tracedecay_store::FactWriteControl {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -92,6 +289,7 @@ impl Drop for DashboardFixture {
 }
 
 pub(crate) struct DashboardServer {
+    runtime_id: tokio::runtime::Id,
     pub(crate) shutdown: Option<tokio::sync::oneshot::Sender<()>>,
     pub(crate) thread: Option<thread::JoinHandle<()>>,
 }
@@ -226,8 +424,9 @@ fn spawn_dashboard_server_with_runner(
     endpoint: tracedecay_dashboard_api::DashboardTestEndpointV1,
 ) -> DashboardServer {
     let (shutdown, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let runtime = create_runtime();
+    let runtime_id = runtime.handle().id();
     let thread = thread::spawn(move || {
-        let runtime = create_runtime();
         runtime.block_on(async move {
             let cg = Arc::new(cg);
             let (host_runtime, project_graphs) = match host_authority {
@@ -294,6 +493,7 @@ fn spawn_dashboard_server_with_runner(
         });
     });
     DashboardServer {
+        runtime_id,
         shutdown: Some(shutdown),
         thread: Some(thread),
     }
@@ -935,27 +1135,41 @@ pub(crate) fn post_explorer_stream(
 /// the dashboard's application configuration routes: the automation backend
 /// spawns only the executable `lcm.summarizer_executables.v1` names.
 pub(crate) fn configure_codex_summarizer(
+    server: &DashboardServer,
     agent: &ureq::Agent,
     base_url: &str,
     project_id: &str,
     codex_bin: &Path,
 ) {
+    trace_dashboard_requests();
     let key = tracedecay_domain::configuration::LCM_SUMMARIZER_EXECUTABLES_SETTING_KEY;
     let configuration_url = format!("{base_url}/api/application/configuration");
-    let (status, current) = post_json_body(
-        agent,
-        &format!("{configuration_url}/configuration_get"),
-        &serde_json::json!({ "key": key }),
-    );
+    let endpoint = base_url.rsplit('@').next().expect("dashboard address");
+    let request = |operation, body: &Value| {
+        tracing::trace_span!(
+            target: "dashboard_test_configuration",
+            "dashboard.test.summarizer_configuration",
+            operation,
+            endpoint,
+        )
+        .in_scope(|| {
+            post_configuration_json(
+                agent,
+                &format!("{configuration_url}/{operation}"),
+                body,
+                server.runtime_id,
+            )
+        })
+    };
+    let (status, current) = request("configuration_get", &serde_json::json!({ "key": key }));
     assert_eq!(status, 200, "configuration read failed: {current}");
     let expected_revision = current
         .pointer("/value/outcome/value/payload/revision_id")
         .and_then(Value::as_str)
         .unwrap_or_else(|| panic!("configuration revision: {current}"))
         .to_owned();
-    let (status, receipt) = post_json_body(
-        agent,
-        &format!("{configuration_url}/configuration_set"),
+    let (status, receipt) = request(
+        "configuration_set",
         &serde_json::json!({
             "layer": {"kind": "project", "project_id": project_id},
             "key": key,

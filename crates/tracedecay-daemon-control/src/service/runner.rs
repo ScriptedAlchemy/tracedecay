@@ -232,6 +232,13 @@ impl ServiceRunner {
     pub(super) fn observe_service_state(
         &self,
     ) -> std::result::Result<DaemonServiceState, ServiceStateError> {
+        self.observe_service(false).map(|(state, _)| state)
+    }
+
+    pub(super) fn observe_service(
+        &self,
+        include_pid: bool,
+    ) -> std::result::Result<(DaemonServiceState, Option<u32>), ServiceStateError> {
         match self {
             Self::Systemd { systemctl, unit } => {
                 // A mask resolves the unit to `/dev/null` whoever placed it;
@@ -239,34 +246,45 @@ impl ServiceRunner {
                 // refuses it.
                 let loaded = loaded_systemd_unit_file(systemctl.as_deref(), unit)?;
                 if loaded.as_deref() == Some(Path::new("/dev/null")) {
-                    return Ok(DaemonServiceState::Masked);
+                    return Ok((DaemonServiceState::Masked, None));
                 }
                 unit.require_owned(loaded)?;
-                let activity = systemctl_unit_query(systemctl.as_deref(), unit, "is-active")?;
+                let activity = systemctl_unit_query(systemctl.as_deref(), unit, &["is-active"])?;
                 let running = match activity.as_str() {
                     "active" | "reloading" | "refreshing" => true,
                     "inactive" | "failed" | "activating" | "deactivating" | "maintenance" => false,
                     _ => return Err(systemctl_unknown_state(unit, "is-active", &activity).into()),
                 };
-                let enablement = systemctl_unit_query(systemctl.as_deref(), unit, "is-enabled")?;
-                if enablement.starts_with("masked") {
-                    Ok(DaemonServiceState::Masked)
+                let enablement = systemctl_unit_query(systemctl.as_deref(), unit, &["is-enabled"])?;
+                let state = if enablement.starts_with("masked") {
+                    DaemonServiceState::Masked
                 } else if running && enablement.starts_with("enabled") {
-                    Ok(DaemonServiceState::RunningEnabled)
+                    DaemonServiceState::RunningEnabled
                 } else if running {
-                    Ok(DaemonServiceState::RunningDisabled)
+                    DaemonServiceState::RunningDisabled
                 } else if enablement.starts_with("enabled") {
-                    Ok(DaemonServiceState::StoppedEnabled)
+                    DaemonServiceState::StoppedEnabled
                 } else {
-                    Ok(DaemonServiceState::StoppedDisabled)
-                }
+                    DaemonServiceState::StoppedDisabled
+                };
+                let pid = if include_pid && state.is_running() {
+                    let output = systemctl_unit_query(
+                        systemctl.as_deref(),
+                        unit,
+                        &["show", "--property=MainPID", "--value"],
+                    )?;
+                    service_pid(&output)
+                } else {
+                    None
+                };
+                Ok((state, pid))
             }
             Self::Launchd {
                 launchctl,
                 id,
                 profile,
             } => Ok(launchd_service_state(launchctl, id, profile)?),
-            Self::WindowsTask { profile } => Ok(windows_task::service_state(profile)?),
+            Self::WindowsTask { profile } => Ok((windows_task::service_state(profile)?, None)),
         }
     }
 
@@ -660,10 +678,12 @@ impl From<ServiceStateError> for TraceDecayError {
 fn systemctl_unit_query(
     systemctl: Option<&Path>,
     unit: &SystemdUnit,
-    verb: &str,
+    args: &[&str],
 ) -> std::result::Result<String, ServiceStateError> {
     let output = Command::new(require_systemctl(systemctl)?)
-        .args(["--user", verb, &unit.name])
+        .arg("--user")
+        .args(args)
+        .arg(&unit.name)
         .output()
         .map_err(|error| {
             service_program_spawn_error("systemctl", "systemd service state", &error)
@@ -673,7 +693,8 @@ fn systemctl_unit_query(
         return Err(ServiceStateError::ManagerUnreachable(
             ServiceManagerUnreachable {
                 query: format!(
-                    "systemctl --user {verb} {} reported no unit state ({}): {}",
+                    "systemctl --user {} {} reported no unit state ({}): {}",
+                    args.join(" "),
                     unit.name,
                     output.status,
                     String::from_utf8_lossy(&output.stderr).trim()
@@ -921,7 +942,7 @@ fn launchd_service_target(id: &Path, profile: &ProfileRoot) -> Result<String> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LaunchdJobActivity {
-    Running,
+    Running(Option<u32>),
     Stopped,
     Stopping,
     /// launchd is bringing the job up but the daemon has not exec'd yet:
@@ -975,7 +996,12 @@ fn launchd_owned_service_activity(
         let state = states.next();
         if states.next().is_none() {
             match state {
-                Some("running") => return Ok(Some(LaunchdJobActivity::Running)),
+                Some("running") => {
+                    let mut pids = job_fields().filter_map(|line| line.strip_prefix("pid = "));
+                    let pid = pids.next().and_then(service_pid);
+                    let pid = pid.filter(|_| pids.next().is_none());
+                    return Ok(Some(LaunchdJobActivity::Running(pid)));
+                }
                 Some("waiting" | "not running") => return Ok(Some(LaunchdJobActivity::Stopped)),
                 Some("SIGTERMed") => return Ok(Some(LaunchdJobActivity::Stopping)),
                 Some("xpcproxy" | "spawn scheduled") => {
@@ -999,29 +1025,37 @@ fn launchd_owned_service_activity(
 
 /// Service ownership and activity come from launchd; a foreground daemon can
 /// serve the same socket without a registered agent.
-pub(super) fn launchd_service_state(
+fn launchd_service_state(
     launchctl: &Path,
     id: &Path,
     profile: &ProfileRoot,
-) -> Result<DaemonServiceState> {
+) -> Result<(DaemonServiceState, Option<u32>)> {
     let target = launchd_service_target(id, profile)?;
     let loaded = launchd_owned_service_activity(launchctl, &target, profile)?;
     if loaded.is_none() && !launchd_user_service_path(profile)?.try_exists()? {
-        return Ok(DaemonServiceState::Missing);
+        return Ok((DaemonServiceState::Missing, None));
     }
     let enabled = !launchd_service_is_disabled(launchctl, id, profile)?;
     Ok(match (loaded, enabled) {
-        (Some(LaunchdJobActivity::Running | LaunchdJobActivity::Starting), true) => {
-            DaemonServiceState::RunningEnabled
+        (Some(LaunchdJobActivity::Running(pid)), true) => (DaemonServiceState::RunningEnabled, pid),
+        (Some(LaunchdJobActivity::Running(pid)), false) => {
+            (DaemonServiceState::RunningDisabled, pid)
         }
-        (Some(LaunchdJobActivity::Running | LaunchdJobActivity::Starting), false) => {
-            DaemonServiceState::RunningDisabled
+        (Some(LaunchdJobActivity::Starting), true) => (DaemonServiceState::RunningEnabled, None),
+        (Some(LaunchdJobActivity::Starting), false) => (DaemonServiceState::RunningDisabled, None),
+        (Some(LaunchdJobActivity::Stopping), true) => (DaemonServiceState::StoppingEnabled, None),
+        (Some(LaunchdJobActivity::Stopping), false) => (DaemonServiceState::StoppingDisabled, None),
+        (Some(LaunchdJobActivity::Stopped) | None, true) => {
+            (DaemonServiceState::StoppedEnabled, None)
         }
-        (Some(LaunchdJobActivity::Stopping), true) => DaemonServiceState::StoppingEnabled,
-        (Some(LaunchdJobActivity::Stopping), false) => DaemonServiceState::StoppingDisabled,
-        (Some(LaunchdJobActivity::Stopped) | None, true) => DaemonServiceState::StoppedEnabled,
-        (Some(LaunchdJobActivity::Stopped) | None, false) => DaemonServiceState::StoppedDisabled,
+        (Some(LaunchdJobActivity::Stopped) | None, false) => {
+            (DaemonServiceState::StoppedDisabled, None)
+        }
     })
+}
+
+fn service_pid(value: &str) -> Option<u32> {
+    value.trim().parse::<u32>().ok().filter(|&pid| pid != 0)
 }
 
 fn launchd_service_is_disabled(launchctl: &Path, id: &Path, profile: &ProfileRoot) -> Result<bool> {
