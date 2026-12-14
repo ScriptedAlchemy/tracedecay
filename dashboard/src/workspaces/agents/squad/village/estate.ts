@@ -1,5 +1,6 @@
 import * as T from 'three';
 import { squadHash } from '../layout.ts';
+import type { Vessel } from './harbor.ts';
 import type { Look } from './springRoutes.ts';
 import { springScene } from './springScene.ts';
 import type { WalkCharacter } from './walkPeople.ts';
@@ -229,8 +230,10 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
       stride = phase;
       return walking?.draw(pose, phase, look);
     },
-    cast(people: readonly WalkCharacter[]) {
-      if (walking && position && walking.cast(people)) walking.draw(position, stride, look);
+    cast(people: readonly WalkCharacter[], boats: readonly Vessel[] = []) {
+      if (!walking || !position) return;
+      const changed = 'moor' in walking && walking.moor(boats);
+      if (walking.cast(people) || changed) walking.draw(position, stride, look);
     },
     overview() {
       if (closed) return;

@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { walkCharacters } from './walkCharacters.ts';
 import { buildHome } from './architecture.ts';
-import { riverboat } from './crafts.ts';
+import { harbor } from './harbor.ts';
 import { batch, dispose, group } from './models.ts';
 import { paper } from './paint.ts';
 import type { Plot } from './Repository.tsx';
@@ -10,7 +10,9 @@ import { ridges, springGarden, springSky } from './springGarden.ts';
 import { springHall } from './springHall.ts';
 import { springGlasshouse, springObservatory } from './springLandmarks.ts';
 import { canal, promenade, springBridge } from './springRiver.ts';
-import { river, springRoute, streetCamera, terrace, type Look } from './springRoutes.ts';
+import { springPier } from './springPier.ts';
+import { springFalls } from './springFalls.ts';
+import { bank, river, springRoute, streetCamera, terrace, type Look } from './springRoutes.ts';
 import { springWorkshop } from './springWorkshop.ts';
 import type { WalkPose } from './walkRoad.ts';
 
@@ -47,6 +49,8 @@ function district(scene: T.Scene, plots: readonly Plot[], slots: ReadonlyMap<str
   springBridge(town, seed);
   springGarden(town, seed);
   ridges(town, seed);
+  springFalls(group(town, 9.1, river.water, -23.3), seed);
+  springPier(group(town, bank(-5.7), 0, -5.7), seed);
   const shop = group(town, -2.97, 0, -1.73);
   shop.rotation.y = 0.31;
   springWorkshop(shop, address(1)?.label ?? 'Workshop', seed);
@@ -72,10 +76,6 @@ function district(scene: T.Scene, plots: readonly Plot[], slots: ReadonlyMap<str
   const cottage = group(town, 15, 0, -7.7);
   cottage.rotation.y = -Math.PI / 2;
   buildHome(cottage, 'cottage', seed, 0, false);
-  const boat = riverboat(town, 'unknown', seed);
-  boat.position.set(9.05, river.water, -16.6);
-  boat.rotation.y = -1.2;
-  boat.scale.setScalar(0.95);
   lamplight(town, shop);
   batch(town);
   return shop;
@@ -84,7 +84,7 @@ function district(scene: T.Scene, plots: readonly Plot[], slots: ReadonlyMap<str
 function shopkeeper(shop: T.Group, kind: 'fox' | 'rabbit') {
   const actor = springKeeper(shop, kind);
   if (kind === 'fox') {
-    actor.position.set(-0.36, 0, 0.17);
+    actor.position.set(-0.36, 0, 0.022);
     actor.scale.setScalar(1.15);
   } else {
     actor.position.set(1.26, 0.14, 0.42);
@@ -94,8 +94,7 @@ function shopkeeper(shop: T.Group, kind: 'fox' | 'rabbit') {
   return { actor, height: 1.04 };
 }
 
-function traveller(town: T.Group) {
-  const player = springTraveller(town);
+function footShadow(actor: T.Group) {
   const { c, finish } = paper(64, 64, 3);
   const fade = c.createRadialGradient(32, 32, 1, 32, 32, 32);
   fade.addColorStop(0, '#25142798');
@@ -105,10 +104,10 @@ function traveller(town: T.Group) {
   const shadow = new T.Mesh(new T.PlaneGeometry(0.94, 0.84),
     new T.MeshBasicMaterial({ map: finish(0), transparent: true, depthWrite: false }));
   shadow.rotation.x = -Math.PI / 2;
-  shadow.scale.y = 0.7;
-  shadow.position.y = 0.009;
-  player.actor.add(shadow);
-  return { ...player, height: 1.04 };
+  const size = 1 / actor.scale.x;
+  shadow.scale.set(size, 0.7 * size, 1);
+  shadow.position.y = 0.012 * size;
+  actor.add(shadow);
 }
 
 export function springScene(renderer: T.WebGLRenderer, plots: readonly Plot[], seed: number,
@@ -125,7 +124,7 @@ export function springScene(renderer: T.WebGLRenderer, plots: readonly Plot[], s
   Object.assign(light.shadow.camera, { left: -15, right: 15, top: 15, bottom: -15, far: 40 });
   light.shadow.camera.updateProjectionMatrix();
   scene.add(light, light.target, new T.HemisphereLight(0xc2deff, 0xffc2c7, 1.54));
-  scene.fog = new T.Fog(0xafd4f6, 13, 50);
+  scene.fog = new T.Fog(0xd1dfef, 19, 67);
   const sky = springSky();
   scene.background = sky;
   const shop = district(scene, plots, slots, seed);
@@ -133,12 +132,24 @@ export function springScene(renderer: T.WebGLRenderer, plots: readonly Plot[], s
   const water = canal();
   scene.add(water);
   const roads = plots.map(({ key }) => springRoute(key, slots.get(key)!));
-  const actors = walkCharacters(scene, () => traveller(town), 0.55, kind => shopkeeper(shop, kind));
+  const moor = harbor(town, seed);
+  const actors = walkCharacters(scene, () => ({ ...springTraveller(town), height: 1.04 }),
+    0.55, kind => shopkeeper(shop, kind));
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
   renderer.shadowMap.needsUpdate = true;
   return {
     roads,
-    cast: actors.update,
+    moor(boats: Parameters<typeof moor>[0]) {
+      const changed = moor(boats);
+      if (changed) renderer.shadowMap.needsUpdate = true;
+      return changed;
+    },
+    cast(people: Parameters<typeof actors.update>[0]) {
+      const previous = actors.traveller;
+      const changed = actors.update(people);
+      if (actors.traveller && actors.traveller !== previous) footShadow(actors.traveller.actor);
+      return changed;
+    },
     draw(pose: WalkPose, phase: number, look?: Look) {
       const road = roads.find((r) => r.path === pose.path)!;
       const { at, yaw, facing } = road.position(pose);

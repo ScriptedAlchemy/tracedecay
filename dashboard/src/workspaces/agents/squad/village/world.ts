@@ -440,7 +440,7 @@ export function mountWorld(
         pier.root.localToWorld(feet);
       }
       visitor.root.rotation.y = garden ? -0.62 : pier.root.rotation.y - 0.28;
-      visitor.root.scale.setScalar(garden ? 0.86 : 0.47);
+      visitor.root.scale.setScalar(garden ? 0.86 : 0.47 * pier.root.scale.x);
     }
     const elapsed = paused ? 0 : Math.max(0, (now - actionStart) / 1000);
     const acting = visitor.root.visible && !paused && here?.state === 'composing';

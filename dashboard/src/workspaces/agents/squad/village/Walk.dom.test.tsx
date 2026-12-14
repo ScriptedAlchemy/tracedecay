@@ -71,6 +71,30 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it('switches between the harbor and overlook without moving and returns to the street on arrow input', () => {
+  const { region, bookmark, graphics, props } = mount();
+  const start = bookmark.pose;
+  const harbor = screen.getByRole('button', { name: 'Harbor' });
+  const overlook = screen.getByRole('button', { name: 'Overlook' });
+  fireEvent.click(harbor);
+  expect(harbor.getAttribute('aria-pressed')).toBe('true');
+  expect(graphics.step).toHaveBeenLastCalledWith(start, 0, { view: 'harbor', yaw: 0, pitch: 0 });
+  fireEvent.click(overlook);
+  expect(bookmark.look?.view).toBe('overlook');
+  expect(bookmark.pose).toBe(start);
+  fireEvent.click(overlook);
+  expect(bookmark.look).toBeUndefined();
+  fireEvent.click(harbor);
+  fireEvent.keyDown(region, { key: 'ArrowUp' });
+  fireEvent.keyUp(region, { key: 'ArrowUp' });
+  expect(harbor.getAttribute('aria-pressed')).toBe('false');
+  expect(bookmark.pose!.distance).toBeGreaterThan(0);
+  fireEvent.click(screen.getByRole('button', { name: 'Islands' }));
+  expect(screen.queryByRole('group', { name: 'Viewpoints' })).toBeNull();
+  fireEvent.keyDown(region, { key: 'Escape' });
+  expect(props.exit).toHaveBeenCalledWith(start!.path);
+});
+
 it('leaves letter keys and shortcuts alone and stops immediately when the walker loses focus', () => {
   const { region, frames, bookmark, step } = mount();
   for (const key of 'wasdWASD') expect(fireEvent.keyDown(region, { key })).toBe(true);
@@ -171,7 +195,7 @@ it('orbits only with a captured drag and recentres at a new destination', () => 
   rerender(<Walk {...props} plots={[...plots].reverse()} />);
   expect(bookmark.pose).toEqual(pose);
   expect(bookmark.look).toEqual(look);
-  fireEvent.keyDown(screen.getByRole('group'), { key: 'ArrowLeft' });
+  fireEvent.keyDown(screen.getByRole('group', { name: 'Walk the repository' }), { key: 'ArrowLeft' });
   expect(bookmark.look).toBeUndefined();
 });
 
@@ -197,5 +221,5 @@ it('opens the character’s own agent details and retires the label when the thr
   expect(screen.queryByRole('button', { name: /rabbit/ })).toBeNull();
   rerender(<Walk {...props} />);
   expect(screen.queryByRole('button', { name: /Visit Scout/ })).toBeNull();
-  expect(graphics.cast).toHaveBeenLastCalledWith([]);
+  expect(graphics.cast).toHaveBeenLastCalledWith([], undefined);
 });

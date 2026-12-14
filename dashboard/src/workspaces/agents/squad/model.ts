@@ -32,6 +32,7 @@ export interface PullRequest extends WorkIdentity {
     readonly baseBranch?: string;
     readonly updatedAt?: string;
     readonly rebaseRequired?: boolean;
+    readonly linesChanged?: number;
   } | null;
 }
 

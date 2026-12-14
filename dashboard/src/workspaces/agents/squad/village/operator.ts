@@ -5,7 +5,7 @@ import { operatorProps } from './operatorProps.ts';
 export type OperatorAction = 'focused' | 'composing' | 'sent' | 'subagent' | 'pr' | 'issue' | 'file' | 'diff'
   | 'terminal' | 'preview' | 'history' | 'request' | 'approved' | 'repository' | 'plan' | 'device';
 
-const blue = '#2756ab', midnight = '#202e62', sky = '#407ccc', teal = '#178a9b';
+const blue = '#2756ab', midnight = '#202e62', navy = '#2f3a86', sky = '#407ccc', teal = '#178a9b';
 const gold = '#f8bd55', brass = '#ae602d', ivory = '#fff0c4', leather = '#9e4d29';
 const skin = '#eaa16e', hair = '#502831', ink = '#321d31';
 const sides = [-1, 1];
@@ -35,22 +35,24 @@ function cap(head: Group) {
   const hat = group(head, 0, 0.15, -0.04);
   hat.name = 'cap';
   hat.rotation.set(-0.23, 0, -0.13);
-  lathe(hat, midnight, [[0, 0], [0.33, 0], [0.46, 0.021], [0.47, 0.04], [0.455, 0.052], [0, 0.04]]);
-  lathe(hat, gold, [[0.459, 0.021], [0.471, 0.029], [0.471, 0.04], [0.46, 0.045]]);
-  lathe(hat, blue, [[0.29, 0.029], [0.33, 0.05], [0.345, 0.13], [0.4, 0.18],
-    [0.39, 0.23], [0.34, 0.28], [0.23, 0.321], [0.09, 0.341], [0, 0.345]]);
-  lathe(hat, leather, [[0.352, 0.047], [0.357, 0.135]]);
-  for (const y of [0.052, 0.129]) lathe(hat, gold, [[0.36, y], [0.36, y + 0.014]]);
-  ball(hat, gold, 0, 0.346, 0, 0.043, 0.025, 0.043);
+  lathe(hat, midnight, [[0, 0], [0.33, 0], [0.405, 0.022], [0.437, 0.058], [0.441, 0.088], [0.418, 0.078], [0, 0.04]]);
+  lathe(hat, gold, [[0.432, 0.06], [0.447, 0.072], [0.446, 0.091], [0.432, 0.096], [0.418, 0.084]]);
+  lathe(hat, navy, [[0.3, 0.029], [0.345, 0.06], [0.36, 0.13], [0.412, 0.19],
+    [0.408, 0.25], [0.352, 0.305], [0.245, 0.347], [0.1, 0.367], [0, 0.37]]);
+  lathe(hat, midnight, [[0.357, 0.06], [0.366, 0.142]]);
+  for (const y of [0.064, 0.137]) lathe(hat, gold, [[0.369, y], [0.369, y + 0.012]]);
+  ball(hat, gold, 0, 0.37, 0, 0.045, 0.026, 0.045);
   for (let i = 0; i < 10; i++) {
     const panel = group(hat);
     panel.rotation.y = i * tau / 10;
-    if (i % 2) {
-      beam(panel, sky, v(0, 0.345, 0.02), v(0, 0.323, 0.23), 0.007);
-      beam(panel, sky, v(0, 0.323, 0.23), v(0, 0.281, 0.34), 0.007);
-    }
-    spark(panel, 0, 0.206, 0.397, 0.032);
-    ball(panel, gold, 0, 0.097, 0.356, 0.014);
+    beam(panel, midnight, v(0, 0.369, 0.02), v(0, 0.347, 0.245), 0.006);
+    beam(panel, midnight, v(0, 0.347, 0.245), v(0, 0.305, 0.352), 0.006);
+    const seed = group(hat);
+    seed.rotation.y = (i + 0.5) * tau / 10;
+    spark(seed, 0, 0.212, 0.414, 0.03);
+    ball(seed, gold, 0.03 * (i % 3 - 1), 0.275, 0.388, 0.013);
+    ball(seed, gold, -0.02 * (i % 2), 0.33, 0.292, 0.012);
+    ball(panel, gold, 0, 0.1, 0.368, 0.013);
   }
   const pin = group(hat, -0.308, 0.096, 0.214);
   pin.rotation.y = -0.6;
@@ -149,18 +151,47 @@ function outfit(body: Group) {
   lathe(coat, leather, [[0.325, 0.738], [0.305, 0.826]]);
   box(coat, gold, 0, 0.782, 0.32, 0.115, 0.087, 0.031);
   box(coat, '#5d2d30', 0, 0.782, 0.339, 0.08, 0.054, 0.017);
-  const bag = group(body, -0.185, 0.679, -0.258);
-  bag.name = 'dispatch-bag';
-  bag.rotation.set(0.12, 0.46, -0.13);
-  box(bag, '#6a3028', 0, 0, 0, 0.401, 0.296, 0.14);
-  box(bag, leather, 0, 0, -0.032, 0.388, 0.274, 0.114);
-  box(bag, '#cc7037', 0, 0.062, -0.094, 0.402, 0.161, 0.025);
-  for (const s of sides) {
-    box(bag, '#71342b', s * 0.134, 0, -0.109, 0.039, 0.268, 0.02);
-    ball(bag, gold, s * 0.134, 0.009, -0.124, 0.021);
+  const sprig = group(coat);
+  sprig.rotation.y = Math.PI + 0.42;
+  beam(sprig, gold, v(-0.04, 0.55, 0.352), v(0.05, 0.69, 0.328), 0.008);
+  for (const [x, y, z, size] of [[0.05, 0.69, 0.33, 0.042], [-0.02, 0.6, 0.348, 0.03], [0.04, 0.6, 0.344, 0.026], [0.005, 0.66, 0.338, 0.022]] as const)
+    spark(sprig, x, y, z, size);
+  const mantle = group(coat, 0, 1.165, -0.03);
+  mantle.name = 'mantle';
+  mantle.rotation.x = -0.22;
+  mantle.scale.z = 0.92;
+  lathe(mantle, navy, [[0.215, 0.035], [0.315, 0.004], [0.39, -0.05], [0.435, -0.125], [0.455, -0.205],
+    [0.466, -0.29], [0.44, -0.294], [0.41, -0.2]]);
+  lathe(mantle, gold, [[0.464, -0.272], [0.474, -0.288], [0.468, -0.303], [0.44, -0.299]]);
+  for (let i = 0; i < 14; i++) {
+    const dot = group(mantle);
+    dot.rotation.y = (i + 0.5) * tau / 14;
+    spark(dot, 0, -0.235, 0.464, 0.028);
+    ball(dot, gold, 0.075, -0.15 - 0.035 * (i % 2), 0.448, 0.011);
+    if (i % 2) beam(dot, midnight, v(-0.09, -0.07, 0.418), v(-0.1, -0.268, 0.464), 0.009);
   }
-  disc(bag, ivory, 0, 0.202, -0.032, 0.057, 0.449).rotation.z = Math.PI / 2;
-  for (const s of sides) disc(bag, leather, s * 0.136, 0.202, -0.032, 0.061, 0.042).rotation.z = Math.PI / 2;
+  const bag = group(body, 0.215, 0.665, -0.246);
+  bag.name = 'dispatch-bag';
+  bag.rotation.set(0.1, -0.5, 0.1);
+  box(bag, '#6a3028', 0, 0, 0, 0.372, 0.29, 0.14);
+  box(bag, '#7c3a26', 0, -0.01, -0.04, 0.36, 0.268, 0.1);
+  box(bag, leather, 0, 0.048, -0.082, 0.392, 0.21, 0.028);
+  for (const s of sides) ball(bag, leather, s * 0.15, -0.054, -0.082, 0.046, 0.046, 0.014);
+  box(bag, leather, 0, -0.054, -0.082, 0.3, 0.092, 0.014);
+  box(bag, '#d58a45', 0, 0.148, -0.087, 0.394, 0.014, 0.02);
+  box(bag, '#5b2a22', 0, -0.065, -0.098, 0.05, 0.12, 0.012);
+  box(bag, gold, 0, -0.07, -0.108, 0.07, 0.058, 0.014);
+  box(bag, '#5b2a22', 0, -0.07, -0.116, 0.03, 0.024, 0.006);
+  disc(bag, ivory, 0, 0.192, -0.012, 0.052, 0.4).rotation.z = Math.PI / 2;
+  for (const s of sides) disc(bag, leather, s * 0.12, 0.192, -0.012, 0.056, 0.04).rotation.z = Math.PI / 2;
+  const strap = [v(0.36, 0.76, -0.11), v(0.2, 0.83, -0.355), v(-0.02, 0.97, -0.345),
+    v(-0.19, 1.08, -0.27), v(-0.255, 1.19, -0.08), v(-0.25, 1.19, 0.12), v(-0.15, 1.08, 0.345),
+    v(0, 0.985, 0.375), v(0.16, 0.88, 0.25), v(0.33, 0.76, 0.14), v(0.36, 0.76, -0.11)];
+  for (let i = 1; i < strap.length; i++) {
+    beam(body, '#6e3324', strap[i - 1]!, strap[i]!, 0.019);
+    ball(body, '#6e3324', strap[i]!.x, strap[i]!.y, strap[i]!.z, 0.019);
+  }
+  box(body, gold, -0.1, 1.02, -0.31, 0.06, 0.05, 0.02).rotation.z = -0.6;
   const collar = group(body, 0, 1.103);
   collar.name = 'scarf';
   ball(collar, teal, 0, -0.018, 0, 0.372, 0.085, 0.301);

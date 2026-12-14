@@ -218,35 +218,59 @@ function apron(root: T.Group, fox: boolean) {
 }
 
 function foxApprentice(root: T.Group) {
-  const head = group(root, 0, 0.751, 0.058);
+  const head = group(root, 0, 0.764, 0.063);
   head.name = 'head';
-  head.rotation.x = 0.27;
-  ball(head, rust, 0, 0, 0, 0.196, 0.161, 0.173);
+  head.rotation.x = 0.225;
+  ball(head, rust, 0, 0.006, 0, 0.192, 0.153, 0.174);
+  ball(head, cream, 0, -0.077, 0.126, 0.101, 0.049, 0.15).rotation.x = 0.09;
+  ball(head, rust, 0, -0.048, 0.163, 0.075, 0.046, 0.107).rotation.x = 0.31;
+  ball(head, ink, 0, -0.071, 0.264, 0.026, 0.018, 0.02);
+  ball(head, '!#ffe2bf', -0.007, -0.062, 0.279, 0.008, 0.004, 0.004);
+  ball(root, rust, 0, 0.602, 0.04, 0.071, 0.06, 0.073);
   for (const s of sides) {
-    const ear = group(head, s * 0.112, 0.1036, -0.035);
+    const ear = group(head, s * 0.112, 0.08903, -0.035);
     ear.name = 'ear';
-    ear.rotation.z = -s * 0.36;
-    point(ear, paw, 0, 0.032, 0, 0.088, 0.246).scale.z = 0.058;
-    point(ear, rust, 0, 0.011, 0.012, 0.094, 0.222).scale.z = 0.058;
-    point(ear, '#ffad8b', 0, 0.03, 0.046, 0.056, 0.146).scale.z = 0.032;
-    ball(head, cream, s * 0.091, -0.075, 0.08, 0.113, 0.061, 0.082).rotation.z = s * 0.32;
-    for (let i = 0; i < 2; i++)
-      point(head, i ? cream : rust, s * 0.178, -0.016 - i * 0.038, 0.065, 0.04, 0.106)
-        .rotation.z = -s * 1.18;
-    ball(head, cream, s * 0.093, 0.052, 0.142, 0.024, 0.008, 0.009).rotation.z = -s * 0.23;
-    ball(head, '#ef9161', s * 0.122, -0.044, 0.155, 0.021, 0.009, 0.008);
-    const arm = group(root, s * 0.148, 0.551, 0.072);
+    ear.rotation.set(0, s * 0.38, -s * 0.36, 'ZXY');
+    point(ear, '#4f2620', 0, 0.032, 0, 0.107, 0.246).scale.z = 0.071;
+    point(ear, '#cd4d1d', 0, 0.009, 0, 0.122, 0.209).scale.z = 0.085;
+    const lining = group(ear, 0, 0.055, 0.032);
+    lining.rotation.x = -0.29;
+    point(lining, '#ffddbf', 0, 0, 0, 0.054, 0.14).scale.z = 0.018;
+    point(lining, '#f29b86', 0, -0.018, 0.009, 0.037, 0.104).scale.z = 0.014;
+
+    const cheek = group(head, s * 0.094, -0.065, 0.048);
+    cheek.rotation.set(0, s * 0.66, s * 0.32, 'YXZ');
+    ball(cheek, cream, 0, 0, 0, 0.15, 0.056, 0.09);
+    for (let i = 0; i < 3; i++)
+      point(cheek, i === 2 ? cream : rust, s * (0.116 - i * 0.004), 0.048 - i * 0.022, 0.017, 0.036, 0.123)
+        .rotation.z = -s * 1.58;
+    ball(cheek, '#ee9060', s * 0.014, 0.031, 0.075, 0.019, 0.006, 0.005);
+    beam(head, paw, v(s * 0.069, -0.085, 0.232), v(s * 0.091, -0.071, 0.195), 0.003);
+    const eye = group(head, s * 0.075, 0.001, 0.158);
+    eye.rotation.y = s * 0.4;
+    ball(eye, white, 0, 0, 0, 0.029, 0.035, 0.014);
+    ball(eye, ink, -s * 0.004, -0.005, 0.009, 0.022, 0.027, 0.012);
+    ball(eye, '#aa5736', -s * 0.004, -0.023, 0.016, 0.011, 0.005, 0.003);
+    ball(eye, '!#fff9df', -0.007, 0.006, 0.018, 0.006);
+    ball(eye, '#a34121', 0, 0.057, -0.008, 0.019, 0.005, 0.005).rotation.z = -s * 0.19;
+
+    box(root, cream, s * 0.031, 0.574, 0.105, 0.052, 0.043, 0.015).rotation.z = s * 0.59;
+    ball(root, '#406059', s * 0.091, 0.571, 0, 0.025, 0.052, 0.104).rotation.z = -s * 0.36;
+    const arm = group(root, s * 0.135, 0.581, 0.051);
     arm.name = 'arm';
-    ball(arm, cream, 0, 0, 0, 0.063, 0.065, 0.104).rotation.x = 0.29;
-    disc(arm, '#e0b576', 0, -0.014, 0.071, 0.061, 0.025).rotation.x = 1.83;
-    beam(arm, rust, v(0, -0.01, 0.076), v(-s * 0.028, -0.009, 0.197), 0.042);
-    ball(arm, paw, -s * 0.034, -0.01, 0.209, 0.044, 0.039, 0.054);
+    ball(arm, cream, s * 0.012, 0, 0.011, 0.062, 0.064, 0.099).rotation.x = 0.25;
+    beam(arm, '#d99f60', v(s * 0.018, -0.009, 0.062), v(s * 0.018, -0.014, 0.079), 0.057);
+    beam(arm, cream, v(s * 0.018, -0.012, 0.073), v(s * 0.018, -0.017, 0.089), 0.056);
+    const hand = v(-0.024 - s * 0.013, s < 0 ? -0.02 : -0.014, s < 0 ? 0.206 : 0.18);
+    const elbow = v(s * 0.018, -0.015, 0.081);
+    const wrist = elbow.clone().lerp(hand, 0.79);
+    beam(arm, rust, elbow, wrist, 0.039);
+    beam(arm, paw, wrist, hand, 0.038);
+    const palm = group(arm, hand.x, hand.y, hand.z);
+    palm.rotation.y = -s * 0.37;
+    ball(palm, paw, 0, 0, 0, 0.043, 0.035, 0.052);
+    ball(palm, '#a74b26', -s * 0.033, 0.004, 0.014, 0.017, 0.02, 0.027);
   }
-  eyes(head, 0.074, 0.003, 0.163, 0.024);
-  ball(head, cream, 0, -0.073, 0.159, 0.085, 0.049, 0.087);
-  ball(head, rust, 0, -0.039, 0.169, 0.067, 0.045, 0.076).rotation.x = 0.37;
-  ball(head, ink, 0, -0.056, 0.24, 0.027, 0.021, 0.02);
-  ball(head, '!#fff1cb', -0.008, -0.047, 0.257, 0.006);
   const tail = group(root, -0.12, 0.319, -0.161);
   tail.name = 'tail';
   tail.rotation.set(-0.52, 0, 0.94);
@@ -256,41 +280,87 @@ function foxApprentice(root: T.Group) {
 }
 
 function rabbitClerk(root: T.Group) {
-  const head = group(root, 0, 0.58386, 0.018);
+  const fur = '#f9c0ca', blush = '#f2808e', coat = '#f7ead2', trim = '#5f8a4f';
+  const head = group(root, 0, 0.6, 0.012);
   head.name = 'head';
-  ball(head, white, 0, 0, 0, 0.189, 0.163, 0.165);
-  ball(root, white, 0, 0.243, -0.147, 0.075);
+  head.rotation.set(0.07, 0.12, -0.06);
+  ball(head, fur, 0, 0, 0, 0.207, 0.18, 0.183);
+  ball(head, fur, 0, -0.085, 0.01, 0.15, 0.075, 0.14);
   for (const s of sides) {
-    const ear = group(head, s * 0.089, 0.12, -0.02);
+    const ear = group(head, s * 0.078, 0.122, -0.03);
     ear.name = 'ear';
-    ear.rotation.z = s < 0 ? 0.42 : -0.18;
-    ball(ear, white, 0, 0.13, 0, 0.063, 0.171, 0.047);
-    ball(ear, rose, 0, 0.141, 0.032, 0.041, 0.134, 0.027);
-    ball(head, rose, s * 0.113, -0.05, 0.13, 0.026, 0.014, 0.01).rotation.y = s * 0.58;
-    ball(head, white, s * 0.023, -0.048, 0.156, 0.038, 0.029, 0.026);
-    beam(head, paw, v(0, -0.054, 0.181), v(s * 0.019, -0.063, 0.18), 0.003);
-    beam(head, paw, v(s * 0.019, -0.063, 0.18), v(s * 0.03, -0.056, 0.181), 0.003);
-    ball(root, cream, s * 0.149, 0.343, 0.067, 0.057, 0.059, 0.095).rotation.x = 0.3;
-    beam(root, white, v(s * 0.154, 0.327, 0.12), v(s * 0.121, 0.327, 0.226), 0.036);
-    ball(root, white, s * 0.12, 0.331, 0.239, 0.039, 0.039, 0.048);
+    ear.rotation.set(-0.1, s * 0.22, s < 0 ? 0.5 : -0.14);
+    ball(ear, fur, 0, 0.02, 0, 0.04, 0.05, 0.036);
+    ball(ear, fur, 0, 0.13, 0, 0.074, 0.15, 0.044);
+    ball(ear, rose, 0, 0.136, 0.027, 0.05, 0.118, 0.024);
+    ball(head, blush, s * 0.122, -0.06, 0.133, 0.038, 0.022, 0.014).rotation.y = s * 0.72;
+    ball(head, white, s * 0.019, -0.062, 0.163, 0.031, 0.025, 0.022);
+    ball(head, '#e0505e', s * 0.007, -0.036, 0.179, 0.009, 0.007, 0.007).rotation.z = s * 0.6;
+    beam(head, paw, v(0, -0.052, 0.183), v(s * 0.013, -0.067, 0.184), 0.0025);
+    beam(head, paw, v(s * 0.013, -0.067, 0.184), v(s * 0.025, -0.062, 0.182), 0.0025);
   }
-  eyes(head, 0.074, 0, 0.155, 0.023);
-  ball(head, '#d7696b', 0, -0.037, 0.181, 0.017, 0.012, 0.011);
-  const board = group(root, 0, 0.366, 0.231);
+  ball(head, '#e0505e', 0, -0.042, 0.18, 0.006, 0.006, 0.005);
+  eyes(head, 0.087, -0.012, 0.162, 0.028);
+  const tail = group(root, 0, 0.25, -0.16);
+  ball(tail, white, 0, 0, 0, 0.068);
+  ball(tail, white, 0.014, 0.02, -0.03, 0.046);
+
+  const robe = group(root, 0, 0, -0.032);
+  robe.scale.z = 0.72;
+  lathe(robe, coat, [
+    [0, 0.172], [0.194, 0.172], [0.199, 0.186], [0.176, 0.24], [0.157, 0.32],
+    [0.156, 0.39], [0.132, 0.44], [0.07, 0.468], [0, 0.468],
+  ]);
+  for (let i = 0; i < 8; i++) {
+    const a = (i * tau) / 8;
+    ball(root, trim, 0.098 * Math.sin(a), 0.455, 0.078 * Math.cos(a), 0.045, 0.026, 0.04).rotation.y = a;
+  }
+  for (const s of sides) {
+    ball(root, trim, s * 0.048, 0.395, 0.113, 0.034, 0.068, 0.014).rotation.set(-0.28, s * 0.2, -s * 0.45);
+    beam(root, trim, v(s * 0.008, 0.36, 0.129), v(s * 0.012, 0.18, 0.157), 0.009);
+    ball(root, gold, -0.016, 0.33 - s * 0.05, 0.135 + s * 0.005, 0.009);
+  }
+
+  const bag = group(root, -0.172, 0.25, 0.05);
+  bag.name = 'satchel';
+  bag.rotation.set(0.05, -1.05, 0.08);
+  box(bag, boot, 0, 0, 0, 0.13, 0.095, 0.045);
+  box(bag, leather, 0, 0.018, 0.025, 0.134, 0.064, 0.008).rotation.x = -0.12;
+  box(bag, gold, 0, -0.008, 0.031, 0.018, 0.016, 0.006);
+  beam(root, boot, v(0.118, 0.445, 0.04), v(-0.03, 0.34, 0.137), 0.009);
+  beam(root, boot, v(-0.03, 0.34, 0.137), v(-0.155, 0.285, 0.085), 0.009);
+  beam(root, boot, v(0.118, 0.445, 0.04), v(0.02, 0.43, -0.12), 0.009);
+
+  const board = group(root, 0.075, 0.318, 0.215);
   board.name = 'clipboard';
-  board.rotation.x = 0.32;
-  box(board, boot, 0, 0, 0, 0.228, 0.275, 0.021);
-  box(board, '#f5da9f', 0, -0.002, -0.012, 0.203, 0.247, 0.006);
-  star(board, 0, 0, 0.012, 0.029);
-  box(board, brass, 0, 0.129, 0, 0.093, 0.037, 0.039);
-  box(board, gold, 0, 0.145, 0, 0.052, 0.022, 0.024);
-  for (const s of sides) ball(board, gold, s * 0.031, 0.125, 0.02, 0.006);
-  const pencil = group(board, -0.128, 0.034, 0);
+  board.rotation.set(-0.62, -0.32, -0.38);
+  box(board, '#9a5a2c', 0, 0, 0, 0.19, 0.25, 0.014);
+  box(board, '#fbf2dc', 0, -0.012, 0.009, 0.162, 0.205, 0.004);
+  for (let i = 0; i < 5; i++)
+    box(board, '#b49a86', -0.012 + (i % 2) * 0.012, 0.045 - i * 0.034, 0.012, i % 2 ? 0.1 : 0.122, 0.006, 0.002);
+  box(board, '#c9c2b4', 0, 0.112, 0.012, 0.074, 0.03, 0.02);
+  box(board, brass, 0, 0.128, 0.014, 0.034, 0.018, 0.016);
+  for (const s of sides) ball(board, '#e8e2d6', s * 0.024, 0.112, 0.024, 0.006);
+  const pencil = group(board, 0.108, 0.03, 0.01);
   pencil.name = 'pencil';
-  pencil.rotation.z = 0.24;
-  disc(pencil, '#cc4842', 0, 0, 0, 0.011, 0.147);
-  point(pencil, '#efbf79', 0, 0.089, 0, 0.011, 0.031);
-  point(pencil, ink, 0, 0.103, 0, 0.005, 0.014);
+  pencil.rotation.z = -0.2;
+  disc(pencil, '#cc4842', 0, 0, 0, 0.009, 0.14);
+  point(pencil, '#efbf79', 0, 0.082, 0, 0.009, 0.026);
+  point(pencil, ink, 0, 0.094, 0, 0.004, 0.012);
+
+  const grips = [v(-0.02, 0.255, 0.24), v(0.165, 0.33, 0.205)];
+  for (const [i, s] of sides.entries()) {
+    const shoulder = v(s * 0.138, 0.41, 0.02);
+    const wrist = grips[i]!;
+    const elbow = v(s * 0.17, 0.3, 0.09 + (s < 0 ? 0.03 : 0));
+    ball(root, coat, shoulder.x, shoulder.y, shoulder.z, 0.06, 0.07, 0.066);
+    beam(root, coat, shoulder, elbow, 0.044);
+    ball(root, coat, elbow.x, elbow.y, elbow.z, 0.044);
+    const cuff = elbow.clone().lerp(wrist, 0.72);
+    beam(root, coat, elbow, cuff, 0.042);
+    beam(root, trim, cuff, elbow.clone().lerp(wrist, 0.8), 0.046);
+    ball(root, fur, wrist.x, wrist.y, wrist.z, 0.038, 0.034, 0.04);
+  }
 }
 
 export function springKeeper(parent: T.Group, kind: 'fox' | 'rabbit') {

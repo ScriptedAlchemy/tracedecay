@@ -477,6 +477,24 @@
   color: #281c25;
   text-shadow: none;
 }
+.td-walk-views { display: flex; gap: 2px; }
+.td-estate-map .td-walk-views button[aria-pressed='true'] {
+  background: #ffdc93;
+  color: #36211d;
+  text-shadow: none;
+}
+@container estate (max-width: 875px) {
+  .td-walk-hint, .td-walk-look { display: none; }
+}
+@container estate (max-width: 545px) {
+  .td-walk-views {
+    position: absolute;
+    bottom: calc(100% + 5px);
+    left: 0;
+    background: #171329ad;
+    border-radius: 12px;
+  }
+}
 .td-walk-dock button:hover kbd { background: transparent; }
 @media (pointer: coarse) {
   .td-estate-map .td-walk-controls button { min-width: 44px; min-height: 44px; }

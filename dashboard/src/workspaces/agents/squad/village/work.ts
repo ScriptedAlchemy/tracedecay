@@ -44,6 +44,24 @@ export function destinations(streets: readonly (readonly Resident[])[], issues: 
 export const failedCI = (item: LinkedWork) =>
   item.kind === 'pr' && item.snapshot?.state === 'open' && item.snapshot.checks === 'failing';
 
+export function boatScales(links: Iterable<Destination>) {
+  const counts = new Map<string, number>();
+  let largest = 0, smallest = Infinity;
+  for (const { item } of links) {
+    if (item.kind !== 'pr' || item.snapshot?.state !== 'open') continue;
+    const lines = item.snapshot.linesChanged;
+    if (lines === undefined || !Number.isSafeInteger(lines) || lines < 0) continue;
+    counts.set(item.id, lines);
+    largest = Math.max(largest, lines);
+    smallest = Math.min(smallest, lines);
+  }
+  return (id: string) => {
+    const lines = counts.get(id);
+    if (lines === undefined || largest <= smallest) return 1;
+    return 0.7 + 0.44 * (lines - smallest) / (largest - smallest);
+  };
+}
+
 export function boatState({ snapshot }: PullRequest) {
   if (!snapshot) return 'unknown';
   if (snapshot.state !== 'open') return snapshot.state;
