@@ -5,10 +5,13 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { SquadView } from './SquadView.tsx';
 import { mountWorld } from './village/world.ts';
-import type { Actor, AttentionRequest, Operation, Squad, SquadViewProps } from './model.ts';
+import type { Actor, AttentionRequest, Operation, RepositorySurvey, Squad, SquadViewProps } from './model.ts';
 
 vi.mock('./village/world.ts', () => ({
   mountWorld: vi.fn(() => ({ update: vi.fn(), reset: vi.fn(), close: vi.fn() })),
+}));
+vi.mock('./village/estate.ts', () => ({
+  estate: () => { throw new Error('WebGL unavailable'); },
 }));
 
 function actor(id: string, overrides: Partial<Actor> = {}): Actor {
@@ -55,7 +58,7 @@ function squad(overrides: Partial<Squad> = {}): Squad {
   };
 }
 
-function ControlledSquad({ initial = null, ...props }: Pick<SquadViewProps, 'model' | 'onOpenRequest'> & {
+function ControlledSquad({ initial = null, ...props }: Pick<SquadViewProps, 'model' | 'onOpenRequest' | 'projectWork'> & {
   initial?: string | null;
 }) {
   const [selectedId, setSelectedId] = useState(initial);
@@ -99,6 +102,40 @@ function messageDeliveries() {
 }
 
 describe('SquadView', () => {
+  it.each([
+    { initial: null, closed: false },
+    { initial: 'Basil', closed: false },
+    { initial: 'Basil', closed: true },
+  ])('focuses the visited resident after leaving Repository with selection $initial and closed drawer $closed', async ({ initial, closed }) => {
+    const user = userEvent.setup();
+    const resident = actor('Basil', {
+      checkout: { id: 'checkout', name: 'Town', branch: 'main' },
+      files: [{
+        id: 'edit', kind: 'file_change', path: 'Basil.ts', status: 'completed',
+        checkoutId: 'checkout', at: '2026-12-10T10:00:00Z',
+      }],
+    });
+    const survey: RepositorySurvey = {
+      checkoutId: 'checkout', branch: 'main', head: 'revision', baseline: null, shallow: false,
+      count: 1, total: 1, partial: false, observedAt: Date.parse('2026-12-10T10:00:01Z'),
+      tips: [], largest: [], changes: [],
+      entries: [{ path: 'Basil.ts', folder: false, files: 1, changed: 0, extension: 'ts' }],
+    };
+    render(<ControlledSquad initial={initial} model={squad({ actors: [resident] })}
+      projectWork={{ readMap: vi.fn(async () => survey), readIssues: vi.fn() }} />);
+    if (closed) await user.click(screen.getByRole('button', { name: 'Close details' }));
+    await user.click(screen.getByRole('button', { name: 'Repository' }));
+    await user.click(await screen.findByTitle('Basil.ts'));
+    screen.getByRole('button', { name: 'Visit Basil' }).focus();
+    await user.keyboard('{Enter}');
+
+    expect(screen.queryByRole('region', { name: 'Repository village' })).toBeNull();
+    expect(document.activeElement).toBe(selected().getByRole('heading', { name: 'Basil' }));
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('region', { name: 'Selected agent' })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Agent details' }));
+  });
+
   it('starts with the world and opens details only through the HUD or an agent selection', async () => {
     const user = userEvent.setup();
     render(<SquadView model={squad({ actors: [actor('agent-50')], requests: [approval] })}

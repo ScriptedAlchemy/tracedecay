@@ -480,17 +480,17 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   useLayoutEffect(() => {
     if (returnToRequest && drawer === 'requests') (returnButton.current ?? attentionHeading.current)?.focus();
   }, [returnToRequest, drawer]);
-  useLayoutEffect(() => {
-    if (deliveryFocus.current === null) return;
-    if (selectedId === deliveryFocus.current) selectedHeading.current?.focus();
-    deliveryFocus.current = null;
-  }, [selectedId]);
   const [drilldown, setDrilldown] = useState<{ sector: number; page: number } | null>(null);
   const [villageAvailable, setVillageAvailable] = useState(() =>
     typeof WebGL2RenderingContext === 'function' && typeof IntersectionObserver === 'function'
       && typeof ResizeObserver === 'function',
   );
   const [mode, setMode] = useState<'village' | 'map' | 'repository'>(villageAvailable ? 'village' : 'map');
+  useLayoutEffect(() => {
+    if (deliveryFocus.current === null) return;
+    if (selectedId === deliveryFocus.current) selectedHeading.current?.focus();
+    deliveryFocus.current = null;
+  }, [selectedId, drawer, mode]);
   const { coverage } = model;
   const omissions = actorOmissions(coverage);
   const requestsBlocked = coverage.stale || coverage.requests === 'unavailable';
@@ -633,6 +633,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
           <section className="td-squad-board" aria-label="Squad map">
             {mode === 'repository' && projectWork?.readMap ? (
               <Repository survey={survey} inspect={projectWork.inspectPath} scope={model.scope} people={agents} stale={coverage.stale} visit={id=>{
+                deliveryFocus.current = id;
                 survey.reset();
                 setMode(villageAvailable ? 'village' : 'map');
                 if(selectedId!==id) selectActor(id);
