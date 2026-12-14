@@ -4,10 +4,14 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { SquadView } from './SquadView.tsx';
-import type { Actor, AttentionRequest, Operation, Squad, SquadViewProps } from './model.ts';
+import { mountWorld } from './village/world.ts';
+import type { Actor, AttentionRequest, Operation, RepositorySurvey, Squad, SquadViewProps } from './model.ts';
 
 vi.mock('./village/world.ts', () => ({
-  mountWorld: () => ({ update: vi.fn(), reset: vi.fn(), close: vi.fn() }),
+  mountWorld: vi.fn(() => ({ update: vi.fn(), reset: vi.fn(), close: vi.fn() })),
+}));
+vi.mock('./village/estate.ts', () => ({
+  estate: () => { throw new Error('WebGL unavailable'); },
 }));
 
 function actor(id: string, overrides: Partial<Actor> = {}): Actor {
@@ -54,7 +58,7 @@ function squad(overrides: Partial<Squad> = {}): Squad {
   };
 }
 
-function ControlledSquad({ initial = null, ...props }: Pick<SquadViewProps, 'model' | 'onOpenRequest'> & {
+function ControlledSquad({ initial = null, ...props }: Pick<SquadViewProps, 'model' | 'onOpenRequest' | 'projectWork'> & {
   initial?: string | null;
 }) {
   const [selectedId, setSelectedId] = useState(initial);
@@ -70,7 +74,17 @@ function selected() {
 }
 
 function attention() {
+  if (!screen.queryByRole('region', { name: 'Attention' })) {
+    fireEvent.click(screen.getByRole('button', { name: 'Requests' }));
+  }
   return within(screen.getByRole('region', { name: 'Attention' }));
+}
+
+function openRoster() {
+  if (!screen.queryByRole('region', { name: 'Agent roster' })) {
+    fireEvent.click(screen.getByRole('button', { name: /^(Agents|Residents)$/ }));
+  }
+  return within(screen.getByRole('region', { name: 'Agent roster' }));
 }
 
 function threadActor(threadId: string, name: string, parentId: string | null = null) {
@@ -88,6 +102,103 @@ function messageDeliveries() {
 }
 
 describe('SquadView', () => {
+  it.each([
+    { initial: null, closed: false },
+    { initial: 'Basil', closed: false },
+    { initial: 'Basil', closed: true },
+  ])('focuses the visited resident after leaving Repository with selection $initial and closed drawer $closed', async ({ initial, closed }) => {
+    const user = userEvent.setup();
+    const resident = actor('Basil', {
+      checkout: { id: 'checkout', name: 'Town', branch: 'main' },
+      files: [{
+        id: 'edit', kind: 'file_change', path: 'Basil.ts', status: 'completed',
+        checkoutId: 'checkout', at: '2026-12-10T10:00:00Z',
+      }],
+    });
+    const survey: RepositorySurvey = {
+      checkoutId: 'checkout', branch: 'main', head: 'revision', baseline: null, shallow: false,
+      count: 1, total: 1, partial: false, observedAt: Date.parse('2026-12-10T10:00:01Z'),
+      tips: [], largest: [], changes: [],
+      entries: [{ path: 'Basil.ts', folder: false, files: 1, changed: 0, extension: 'ts' }],
+    };
+    render(<ControlledSquad initial={initial} model={squad({ actors: [resident] })}
+      projectWork={{ readMap: vi.fn(async () => survey), readIssues: vi.fn() }} />);
+    if (closed) await user.click(screen.getByRole('button', { name: 'Close details' }));
+    await user.click(screen.getByRole('button', { name: 'Repository' }));
+    await user.click(await screen.findByTitle('Basil.ts'));
+    screen.getByRole('button', { name: 'Visit Basil' }).focus();
+    await user.keyboard('{Enter}');
+
+    expect(screen.queryByRole('region', { name: 'Repository village' })).toBeNull();
+    expect(document.activeElement).toBe(selected().getByRole('heading', { name: 'Basil' }));
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('region', { name: 'Selected agent' })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Agent details' }));
+  });
+
+  it('starts with the world and opens details only through the HUD or an agent selection', async () => {
+    const user = userEvent.setup();
+    render(<SquadView model={squad({ actors: [actor('agent-50')], requests: [approval] })}
+      selectedId={null} onSelect={vi.fn()} utilityControls={<button>Tools</button>} />);
+    expect(screen.queryByRole('region', { name: 'Attention' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Agent roster' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Selected agent' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Tools' })).toBeTruthy();
+    const requests = screen.getByRole('button', { name: 'Requests' });
+    await user.click(requests);
+    expect(requests.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('region', { name: 'Attention' })).toBeTruthy();
+    expect(document.activeElement).toBe(requests);
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('region', { name: 'Attention' })).toBeNull();
+    expect(document.activeElement).toBe(requests);
+    await user.click(requests);
+    await user.click(screen.getByRole('button', { name: 'Close details' }));
+    expect(document.activeElement).toBe(requests);
+    expect(screen.queryByRole('region', { name: 'Attention' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: /^(Agents|Residents)$/ }));
+    const roster = screen.getByRole('region', { name: 'Agent roster' });
+    within(roster).getByRole('button', { name: 'agent-50, codex, idle' }).focus();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('region', { name: 'Agent roster' })).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /^(Agents|Residents)$/ }));
+  });
+  it.each(['missing browser support', 'context creation failure'])(
+    'keeps the map, selection, and requests usable after %s', async (failure) => {
+      vi.stubGlobal('IntersectionObserver', failure === 'missing browser support' ? undefined : class {});
+      vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }));
+      if (failure === 'context creation failure') {
+        vi.mocked(mountWorld).mockImplementationOnce(() => { throw new Error('WebGL unavailable'); });
+      }
+      const user = userEvent.setup();
+      const open = vi.fn().mockResolvedValue(undefined);
+      try {
+        render(<ControlledSquad
+          initial="agent-50"
+          model={squad({ actors: [actor('agent-50')], requests: [approval] })}
+          onOpenRequest={open}
+        />);
+        const display = within(screen.getByRole('group', { name: 'Squad display' }));
+        await waitFor(() => expect(display.getByRole('button', { name: 'Map' }).getAttribute('aria-pressed')).toBe('true'));
+        const village = display.getByRole<HTMLButtonElement>('button', { name: 'Village' });
+        expect(village.disabled).toBe(false);
+        expect(document.getElementById(village.getAttribute('aria-describedby')!)?.textContent)
+          .toContain('3D is unavailable. Showing the map. Choose Village to retry.');
+        expect(board().getByRole('button', { name: 'agent-50, idle' })).toBeTruthy();
+        expect(selected().getByRole('heading', { name: 'agent-50' })).toBeTruthy();
+        await user.click(attention().getByRole('button', { name: 'Open request' }));
+        expect(open).toHaveBeenCalledExactlyOnceWith(owner);
+        if (failure === 'context creation failure') {
+          await user.click(village);
+          await waitFor(() => expect(display.getByRole('button', { name: 'Village' }).getAttribute('aria-pressed')).toBe('true'));
+          expect(screen.queryByText('3D is unavailable. Showing the map. Choose Village to retry.')).toBeNull();
+        }
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
   it('tells apart agents recorded under one name on every surface that names them', async () => {
     const user = userEvent.setup();
     const session = (id: string) => JSON.stringify(['project-a', 'codex', id]);
@@ -99,7 +210,7 @@ describe('SquadView', () => {
     const crowd = Array.from({ length: 9 }, (_, index) => actor(`agent-${index}`));
     render(<ControlledSquad model={squad({ actors: [...twins, ...crowd] })} />);
 
-    const roster = within(screen.getByRole('region', { name: 'Agent roster' }));
+    const roster = openRoster();
     expect(roster.getByRole('button', { name: 'worker · ingest-01, codex, idle' })).toBeTruthy();
     expect(roster.getByRole('button', { name: 'worker · ingest-02, codex, idle' })).toBeTruthy();
     expect(roster.getByText('codex · ingest-01')).toBeTruthy();
@@ -108,9 +219,10 @@ describe('SquadView', () => {
     await user.click(roster.getByRole('button', { name: 'worker · ingest-02, codex, idle' }));
     expect(selected().getByRole('heading', { name: 'worker · ingest-02' })).toBeTruthy();
 
-    await user.type(roster.getByRole('searchbox'), 'ingest-01');
-    expect(roster.getAllByRole('listitem')).toHaveLength(1);
-    expect(roster.getByRole('button', { name: 'worker · ingest-01, codex, idle' })).toBeTruthy();
+    const filtered = openRoster();
+    await user.type(filtered.getByRole('searchbox'), 'ingest-01');
+    expect(filtered.getAllByRole('listitem')).toHaveLength(1);
+    expect(filtered.getByRole('button', { name: 'worker · ingest-01, codex, idle' })).toBeTruthy();
   });
 
   it('returns focus to the exact request or to Attention after settlement', () => {
@@ -148,19 +260,22 @@ describe('SquadView', () => {
     expect(board().getByText('Check types')).toBeTruthy();
     expect(board().getByText('Read session')).toBeTruthy();
 
-    const roster = within(screen.getByRole('region', { name: 'Agent roster' }));
+    const roster = openRoster();
     const worker = roster.getByRole('button', { name: 'Worker, codex, running' });
     worker.focus();
     await user.keyboard('{Enter}');
-    expect(worker.getAttribute('aria-pressed')).toBe('true');
     expect(selected().getByRole('heading', { name: 'Worker' })).toBeTruthy();
+    expect(document.activeElement).toBe(selected().getByRole('heading', { name: 'Worker' }));
     expect(selected().getByRole('button', { name: 'Lead' })).toBeTruthy();
     expect(selected().getByText('Check types')).toBeTruthy();
     expect(selected().getByText('Read session')).toBeTruthy();
 
+    const marker = board().getByRole('button', { name: 'Worker, running, 2 active operations' });
+    expect(marker.getAttribute('aria-pressed')).toBe('true');
+    marker.focus();
     await user.keyboard('{Enter}');
     expect(screen.queryByRole('region', { name: 'Selected agent' })).toBeNull();
-    expect(worker.getAttribute('aria-pressed')).toBe('false');
+    expect(marker.getAttribute('aria-pressed')).toBe('false');
   });
 
   it('shows the selected agent’s recorded message directions and times and can select the other actor', async () => {
@@ -319,6 +434,7 @@ describe('SquadView', () => {
     await user.click(screen.getByRole('button', { name: 'Clear selection' }));
     expect(screen.queryByRole('heading', { name: 'Selected agent unavailable' })).toBeNull();
     expect(screen.queryByRole('region', { name: 'Selected agent' })).toBeNull();
+    expect(screen.queryByRole('complementary', { name: 'Agent details' })).toBeNull();
   });
 
   it.each([50, 200])('folds %i agents into bounded sectors and keeps selected details and Attention in reach', async (size) => {
@@ -355,7 +471,7 @@ describe('SquadView', () => {
     await user.click(attention().getByRole('button', { name: 'Open request' }));
     expect(open).toHaveBeenCalledExactlyOnceWith(owner);
 
-    const roster = within(screen.getByRole('region', { name: 'Agent roster' }));
+    const roster = openRoster();
     const exceptions = roster.getByRole('button', { name: 'Exceptions' });
     await user.click(exceptions);
     expect(roster.getByRole('button', { name: 'agent-50, codex, idle' })).toBeTruthy();
@@ -367,7 +483,7 @@ describe('SquadView', () => {
   });
 
   describe('roster counts', () => {
-    const roster = () => within(screen.getByRole('region', { name: 'Agent roster' }));
+    const roster = openRoster;
     const crowd = (size: number) => Array.from({ length: size }, (_, index) => actor(`agent-${index + 1}`));
     const summary = () => roster().getByText(/^Showing /).textContent;
     const coverage = (actors: Squad['coverage']['actors']): Squad['coverage'] => ({
@@ -447,6 +563,7 @@ describe('SquadView', () => {
       },
     })} initial="Artifact" />);
 
+    fireEvent.click(screen.getByText('Partial observations', { selector: 'summary' }));
     const observed = within(screen.getByLabelText('Squad observations'));
     expect(observed.getByText('Partial')).toBeTruthy();
     expect(observed.getAllByText('Unavailable')).toHaveLength(2);

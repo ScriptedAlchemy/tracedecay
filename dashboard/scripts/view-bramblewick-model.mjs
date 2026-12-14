@@ -20,7 +20,8 @@ const usage = `node dashboard/scripts/view-bramblewick-model.mjs <model|./fixtur
   --seed N        reproducible variation (default 42)
   --part NAME|ID  isolate a node from --parts
   --size N        square pixels (256..2048, default 960, gallery 480)
-  --out DIR       new directory (default unique temporary directory)`;
+  --out DIR       new directory (default unique temporary directory)
+  PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH may select an installed Chromium binary.`;
 
 function number(input, name, low, high) {
   const n = Number(input);
@@ -86,8 +87,8 @@ button:hover,button:focus-visible{background:#496774}
 ${shared ? '<script src="../viewer.js"></script>' : '<script>' + js.replaceAll(/<\/script/gi, '<\\/script') + '</script>'}</html>`;
 }
 
-async function capture(browser, html) {
-  const page = await browser.newPage();
+async function capture(context, html) {
+  const page = await context.newPage();
   const errors = [];
   try {
     page.on('pageerror', e => errors.push(e.message));
@@ -95,61 +96,65 @@ async function capture(browser, html) {
     await page.route('**/*', route => route.abort());
     await page.setContent(html);
     const result = await page.evaluate(async () => {
-      const { info, frame } = await window.viewer;
+      const { info, frame, close } = await window.viewer;
       if (!frame) return { info };
-      const source = document.querySelector('canvas');
-      const size = source.width;
-      function image() {
-        const canvas = document.createElement('canvas');
-        canvas.width = canvas.height = size;
-        const ctx = canvas.getContext('2d');
-        const fill = ctx.createLinearGradient(0, 0, 0, size);
-        fill.addColorStop(0, '#263f48');
-        fill.addColorStop(1, '#14242e');
-        ctx.fillStyle = fill;
-        ctx.fillRect(0, 0, size, size);
-        return ctx;
-      }
-      const check = document.createElement('canvas');
-      check.width = check.height = size;
-      const pixels = check.getContext('2d', { willReadFrequently: true });
-      const blankViews = [];
-      let previewView;
-      const hero = image();
-      function captureView(name) {
-        frame(name);
-        pixels.clearRect(0, 0, size, size);
-        pixels.drawImage(source, 0, 0);
-        const { data } = pixels.getImageData(0, 0, size, size);
-        for (let i = 3; i < data.length; i += 4) {
-          if (data[i] === 0) continue;
-          if (!previewView) {
-            previewView = name;
-            hero.drawImage(source, 0, 0);
-          }
-          return;
+      try {
+        const source = document.querySelector('canvas');
+        const size = source.width;
+        function image() {
+          const canvas = document.createElement('canvas');
+          canvas.width = canvas.height = size;
+          const ctx = canvas.getContext('2d');
+          const fill = ctx.createLinearGradient(0, 0, 0, size);
+          fill.addColorStop(0, '#263f48');
+          fill.addColorStop(1, '#14242e');
+          ctx.fillStyle = fill;
+          ctx.fillRect(0, 0, size, size);
+          return ctx;
         }
-        blankViews.push(name);
+        const check = document.createElement('canvas');
+        check.width = check.height = size;
+        const pixels = check.getContext('2d', { willReadFrequently: true });
+        const blankViews = [];
+        let previewView;
+        const hero = image();
+        function captureView(name) {
+          frame(name);
+          pixels.clearRect(0, 0, size, size);
+          pixels.drawImage(source, 0, 0);
+          const { data } = pixels.getImageData(0, 0, size, size);
+          for (let i = 3; i < data.length; i += 4) {
+            if (data[i] === 0) continue;
+            if (!previewView) {
+              previewView = name;
+              hero.drawImage(source, 0, 0);
+            }
+            return;
+          }
+          blankViews.push(name);
+        }
+        captureView('Angled');
+        const sheet = image();
+        const tile = size / 2;
+        for (const [index, name] of ['Front', 'Side', 'Back', 'Top'].entries()) {
+          captureView(name);
+          const x = (index % 2) * tile, y = Math.floor(index / 2) * tile;
+          sheet.drawImage(source, x, y, tile, tile);
+          sheet.fillStyle = '#f6e6c5';
+          sheet.font = 'bold ' + Math.max(11, size / 60) + 'px system-ui';
+          sheet.fillText(name, x + tile * 0.05, y + tile * 0.08);
+        }
+        if (!previewView) captureView('Left');
+        if (!previewView) captureView('Bottom');
+        if (!previewView) throw new Error('No visible pixels in any view. Check geometry, opacity and face orientation.');
+        return {
+          info: { ...info, previewView, blankViews },
+          preview: hero.canvas.toDataURL(),
+          views: sheet.canvas.toDataURL(),
+        };
+      } finally {
+        close();
       }
-      captureView('Angled');
-      const sheet = image();
-      const tile = size / 2;
-      for (const [index, name] of ['Front', 'Side', 'Back', 'Top'].entries()) {
-        captureView(name);
-        const x = (index % 2) * tile, y = Math.floor(index / 2) * tile;
-        sheet.drawImage(source, x, y, tile, tile);
-        sheet.fillStyle = '#f6e6c5';
-        sheet.font = 'bold ' + Math.max(11, size / 60) + 'px system-ui';
-        sheet.fillText(name, x + tile * 0.05, y + tile * 0.08);
-      }
-      if (!previewView) captureView('Left');
-      if (!previewView) captureView('Bottom');
-      if (!previewView) throw new Error('No visible pixels in any view. Check geometry, opacity and face orientation.');
-      return {
-        info: { ...info, previewView, blankViews },
-        preview: hero.canvas.toDataURL(),
-        views: sheet.canvas.toDataURL(),
-      };
     });
     if (errors.length) throw new Error(errors.join('\n'));
     return result;
@@ -294,14 +299,24 @@ async function main() {
   const js = await bundle(fixture);
   const dir = values.all ? await outputDir(values.out) : undefined;
   const results = [];
-  const browser = await chromium.launch({ args: process.platform === 'darwin' ? ['--use-angle=metal'] : [] });
+  let browser, context;
   try {
-    for (const item of models) {
+    for (const [index, item] of models.entries()) {
+      // Drivers can retain shader and renderer caches after a page releases
+      // its WebGL context. Bound that memory during large gallery exports.
+      if (index % 8 === 0) {
+        await browser?.close();
+        browser = await chromium.launch({
+          executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
+          args: process.platform === 'darwin' ? ['--use-angle=metal'] : [],
+        });
+        context = await browser.newContext();
+      }
       const { id } = item;
       const path = id.startsWith('folder-') ? id.slice(7) : values.path ?? (id === 'folder' ? 'src' : 'src/index.ts');
       const config = { ...options, model: id, path };
       const html = viewer(js, config);
-      const result = await capture(browser, html);
+      const result = await capture(context, html);
       if (inspect) {
         const parts = result.info.parts.filter(p => matches(p.id, p.label, p.type, p.geometry, p.tint));
         return list(parts, values.json, p => p.id.padEnd(16) + p.label + (p.visible ? '' : ' (hidden)'));
@@ -312,7 +327,7 @@ async function main() {
       results.push({ ...item, ...summary });
     }
   } finally {
-    await browser.close();
+    await browser?.close();
   }
   const index = join(dir, 'index.html'), manifest = join(dir, 'catalog.json');
   await writeFile(join(dir, 'viewer.js'), js);

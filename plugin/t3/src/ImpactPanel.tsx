@@ -2,7 +2,8 @@ import type { LinkedWork } from '../../../dashboard/src/workspaces/agents/squad/
 import { useFeatureClient } from '@t3tools/plugin-api/feature-client';
 import type { WorkspacePanelProps } from '@t3tools/plugin-api/ui';
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
-import { navigationResult, type SourceActions } from './sourceNavigation.ts';
+import { type SourceActions } from './sourceNavigation.ts';
+import { openImpactSource } from './impactSource.ts';
 import { Review } from './curation/Review.tsx';
 import { Retraction } from './Retraction.tsx';
 import { decisionDomain, readImpact, remember } from './impact.ts';
@@ -85,34 +86,17 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
   async function open(path: string, line?: number, sha256?: string, current = false) {
     if (analysis?.state !== 'ready') return;
     const jump = ++latestJump.current;
-    const { openSource } = actions as SourceActions;
-    const digest = sha256 ?? (path === analysis.path ? analysis.digest : undefined);
-    try {
-      if (openSource) {
-        const result = await openSource({
-          kind: 'workspace', ...scope, checkoutDigest: analysis.worktree, path,
-          ...(!current && digest && { sha256: digest, ...(line !== undefined && { line }) }),
-        });
-        if (jump !== latestJump.current) return;
-        if (result.status === 'completed') return;
-        if (result.status === 'failed') {
-          setMessage('T3 could not open this file.');
-          return;
-        }
-        if (result.reason === 'source-changed') {
-          setChanged({ analysis, path });
-          return;
-        }
-        setMessage(`T3 could not open this file (${result.reason}).`);
-        return;
-      }
-      // A legacy viewer cannot attest to the line in the inspected snapshot.
-      const result = await navigationResult(actions.openResource({
-        kind: 'file', environmentId: scope.environmentId, threadId: scope.threadId, path,
-      }));
-      if (result.status === 'completed') return;
-    } catch {
-      // Leave the report visible so the operator can retry.
+    const result = await openImpactSource(actions, scope, analysis, { path, ...(line !== undefined && { line }),
+      ...(sha256 !== undefined && { sha256 }), ...(current && { current }) });
+    if (jump !== latestJump.current) return;
+    if (result.status === 'completed') return;
+    if (result.status === 'refused' && result.reason === 'source-changed') {
+      setChanged({ analysis, path });
+      return;
+    }
+    if (result.status === 'refused') {
+      setMessage('T3 could not open this file (' + result.reason + ').');
+      return;
     }
     if (jump === latestJump.current) setMessage('This file is unavailable in the current conversation.');
   }
@@ -242,6 +226,10 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
         Open current file without a line
       </button>
     </p>}
+    {analysis?.state === 'ready' && !stale && <>
+      <button type="button" onClick={() => void open(analysis.path)}>Open inspected file</button>
+      {!(actions as SourceActions).openSource && <p>This version of T3 opens current files without checking the snapshot.</p>}
+    </>}
     {analysis && (analysis.state === 'ready'
       ? !stale && <Candidates analysis={analysis} open={open} />
       : <p>{status[analysis.state]}</p>)}

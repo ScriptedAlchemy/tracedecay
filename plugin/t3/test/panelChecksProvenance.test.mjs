@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { openPanel } from './openPanel.mjs';
+import { openPanel, openTools } from './openPanel.mjs';
 
 const head = 'a'.repeat(40);
 const earlier = 'c'.repeat(40);
@@ -65,6 +65,34 @@ test('impact panel shows the checks commit and base only as the checks reply nam
         actions: { openResource() { return { status: 'completed' }; } },
       });
     }, { head, earlier, base });
+    // T3 can give the plugin a side panel narrower than the browser viewport.
+    // Keep that viewport intact so a viewport-relative drawer width fails here.
+    await page.locator('#root').evaluate(element => { element.style.width = '320px'; });
+    const requests = page.getByRole('button', { name: 'Requests', exact: true });
+    const requestDrawer = page.getByRole('complementary', { name: 'Requests', exact: true });
+    await requests.click();
+    await requestDrawer.waitFor();
+    const drawer = await openTools(page);
+    const host = await page.locator('#root').boundingBox();
+    const tools = await page.locator('.td-world-tools-content').boundingBox();
+    assert.ok(host && tools);
+    assert.equal(host.width, 320);
+    assert.ok(page.viewportSize().width > host.width);
+    assert.ok(tools.x >= host.x - 1 && tools.x + tools.width <= host.x + host.width + 1,
+      'Tools fits the actual T3 panel without clipping either horizontal edge');
+    const toolsTrigger = drawer.locator(':scope > summary');
+    await toolsTrigger.focus();
+    await page.keyboard.press('Escape');
+    assert.equal(await drawer.evaluate(element => element.open), false, 'Escape closes the topmost Tools drawer');
+    assert.equal(await requests.getAttribute('aria-expanded'), 'true', 'the underlying Requests drawer stays open');
+    assert.equal(await requestDrawer.isVisible(), true);
+    assert.equal(await toolsTrigger.evaluate(element => element === document.activeElement), true);
+    await page.keyboard.press('Escape');
+    await requestDrawer.waitFor({ state: 'detached' });
+    assert.equal(await requests.getAttribute('aria-expanded'), 'false');
+    assert.equal(await requests.evaluate(element => element === document.activeElement), true,
+      'closing Requests restores its own trigger');
+    await openTools(page);
     await page.getByText('Code impact and decisions').click();
     await page.getByLabel('Repository path').fill('src/lib.rs');
     await page.getByLabel('Compare checks').selectOption({ label: 'demo/mill #1' });

@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
-import { stableDecisionKey } from '../src/backgroundConsumerSearch.ts';
+import { decisionResultKey } from '../src/backgroundConsumerSearch.ts';
 import { identity as expectedIdentity } from '../src/schema.ts';
 import { serverImports } from './fixtureHost.mjs';
 import { installedHostCode, symbol } from './hostCodeFixture.mjs';
@@ -171,8 +171,8 @@ test('the installed world preserves the selected child across approval, source a
 
       const inspect = button('Inspect current file');
       if (await attention.isVisible()) {
-        const requestDrawer = page.getByRole('region', { name: 'Requests', exact: true });
-        if (await requestDrawer.isVisible()) await requestDrawer.getByRole('button', { name: 'Close', exact: true }).click();
+        const requestDrawer = page.getByRole('complementary', { name: 'Requests', exact: true });
+        await requestDrawer.getByRole('button', { name: 'Close details', exact: true }).click();
       }
       await inspect.click();
       await inspect.waitFor();
@@ -193,10 +193,11 @@ test('the installed world preserves the selected child across approval, source a
         input: { path, note, digest: analysis.digest, worktree: analysis.worktree, projectRevision },
       }, host.principal));
       const { decisionRevision } = saved.value;
-      await page.evaluate(key => window.showSavedDecision(key), stableDecisionKey(path, decisionRevision));
+      await page.evaluate(key => window.showSavedDecision(key), decisionResultKey(path, decisionRevision));
       const decision = page.getByRole('region', { name: 'Saved decision' });
       await decision.getByText(note, { exact: true }).waitFor();
       await page.evaluate(() => window.showWorld());
+      await button('Agent details').click();
       await selected.getByText('World Child', { exact: true }).waitFor();
       assert.deepEqual(errors, []);
     });

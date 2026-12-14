@@ -30,7 +30,7 @@ export function turnItemType(prefix: string): string | undefined {
   return undefined;
 }
 
-function workspacePath(cwd: string, path: string) {
+export function workspacePath(cwd: string, path: string) {
   if (!isAbsolute(cwd) || !path.trim() || /[\p{Cc}\p{Cf}]/u.test(path)) return null;
   const nonWorkspacePrefix = /^(?:[a-z][a-z0-9+.-]*:|~\/)/i;
   if (

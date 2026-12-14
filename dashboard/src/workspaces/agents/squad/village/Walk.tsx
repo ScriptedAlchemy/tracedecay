@@ -1,0 +1,375 @@
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { worldSlots, type WorldMap } from './worldmap.ts';
+import type { estate } from './estate.ts';
+import { working, type Resident } from './residents.ts';
+import type { Plot } from './Repository.tsx';
+import type { Vessel } from './harbor.ts';
+import type { Look } from './springRoutes.ts';
+import type { OperatorAction } from './operator.ts';
+import { operatorLabels } from './operatorVisit.ts';
+import { walkPeople } from './walkPeople.ts';
+import { advance, type WalkPose } from './walkRoad.ts';
+
+export type WalkBookmark = {
+  pose?: WalkPose;
+  look?: Look;
+  islands?: boolean;
+  slots?: ReadonlyMap<string, number>;
+};
+
+type Props = {
+  plots: readonly Plot[];
+  world: WorldMap;
+  graphics: Pick<ReturnType<typeof estate>, 'walk' | 'step' | 'cast' | 'overview'>;
+  bookmark: WalkBookmark;
+  initial?: string | undefined;
+  exit: (path: string) => void;
+  visit: (plot: Plot) => void;
+  traveller?: Resident | undefined;
+  operator?: OperatorAction | undefined;
+  boats?: readonly Vessel[];
+  residents: (plot: Plot) => readonly Resident[];
+  visitResident: (id: string) => void;
+  inspectable: boolean;
+  back?: (() => void) | undefined;
+};
+
+const arrows = [
+  ['ArrowLeft', '←', 'Previous road or step left'],
+  ['ArrowUp', '↑', 'Walk forward'],
+  ['ArrowDown', '↓', 'Walk back'],
+  ['ArrowRight', '→', 'Next road or step right'],
+] as const;
+
+export function Walk({
+  plots,
+  world,
+  graphics,
+  bookmark,
+  initial,
+  exit,
+  visit,
+  inspectable,
+  back,
+  traveller,
+  operator,
+  boats,
+  residents,
+  visitResident,
+}: Props) {
+  const root = useRef<HTMLDivElement>(null);
+  const move = useRef<(key: string, down: boolean) => void>(() => {});
+  const switchView = useRef<(view: Look['view']) => void>(() => {});
+  const keys = useRef(new Set<string>());
+  const islands = !!bookmark.islands;
+  const compass = useRef<HTMLDivElement>(null);
+  const [paused, pause] = useState(false);
+  const [view, update] = useState({ path: '', zone: '', camera: bookmark.look?.view });
+  const [routeCount, countRoutes] = useState(0);
+  const origin = world.order.find(key => (world.land.get(key)?.degree ?? 0) > 0);
+  const selected = plots.find((p) => p.key === view.path);
+  const slots = useMemo(() => worldSlots(world, 6, bookmark.slots), [world, bookmark]);
+  const shop = !islands && plots.find(p => p.key === origin);
+  const linked = selected ? residents(selected).filter(row => row.actor.threadId) : [];
+  const characters = walkPeople(traveller, shop ? residents(shop) : [], linked, operator);
+  const present = linked.find((r) => r.requests) ?? linked.find(working) ?? linked[0];
+  const canVisit =
+    !view.camera && view.zone === 'Gate' &&
+    selected &&
+    (selected.entry?.folder || (inspectable && selected.key.trim() === selected.key));
+  const leave = () => exit(bookmark.pose?.path ?? plots[0]!.key);
+  useLayoutEffect(() => {
+    const target = root.current!;
+    if (
+      document.activeElement === document.body ||
+      target.closest('.td-estate')?.contains(document.activeElement)
+    )
+      target.focus({ preventScroll: true });
+  }, [bookmark]);
+  useLayoutEffect(() => {
+    const target = root.current!;
+    const doc = target.ownerDocument;
+    const win = doc.defaultView!;
+    bookmark.slots = slots;
+    const roads = graphics.walk(plots, slots, islands, world).sort((a, b) => slots.get(a.path)! - slots.get(b.path)!);
+    countRoutes(roads.length);
+    if (!roads.length) {
+      keys.current.clear();
+      delete bookmark.pose;
+      move.current = () => {};
+      switchView.current = () => {};
+      delete bookmark.look;
+      update({ path: '', zone: 'No walkable graph routes', camera: undefined });
+      return;
+    }
+    const start = bookmark.pose?.path ?? initial;
+    let road = roads.find((r) => r.path === start) ?? roads[0]!;
+    let pose: WalkPose =
+      bookmark.pose?.path === road.path ? { ...bookmark.pose, distance: Math.min(road.length, Math.max(0, bookmark.pose.distance)) } : { path: road.path, distance: 0, side: 0, facing: 1 };
+    const pressed = keys.current;
+    if (bookmark.pose?.path !== road.path || !target.contains(doc.activeElement) || doc.hidden) pressed.clear();
+    let last = 0,
+      frame = 0,
+      phase = 0,
+      shown = '';
+    function paint() {
+      bookmark.pose = pose;
+      const angle = graphics.step(pose, phase, bookmark.look);
+      if (compass.current && typeof angle === 'number')
+        compass.current.style.transform = 'translateX(' + (-angle * 200 / Math.PI) + '%)';
+      const zone =
+        pose.distance === 0
+          ? 'Graph junction'
+          : pose.distance >= road.length - 0.014
+            ? 'Gate'
+            : pose.distance < road.near
+              ? 'Approach'
+              : pose.distance <= road.far
+                ? 'Bridge'
+                : 'Courtyard';
+      const camera = bookmark.look?.view;
+      const key = (camera ?? 'street') + ':' + zone + ':' + pose.path;
+      if (shown !== key) {
+        update({ path: pose.path, zone, camera });
+        shown = key;
+      }
+    }
+    let pointer: number | undefined;
+    let x = 0, y = 0;
+    function grab(event: PointerEvent) {
+      if (islands || event.target !== target || event.button !== 0 || pointer !== undefined) return;
+      target.setPointerCapture(event.pointerId);
+      pointer = event.pointerId;
+      x = event.clientX;
+      y = event.clientY;
+    }
+    function turn(event: PointerEvent) {
+      if (pointer === undefined || event.pointerId !== pointer) return;
+      const prior = bookmark.look ?? { yaw: 0, pitch: 0 };
+      const yaw = prior.yaw - (event.clientX - x) * 0.004;
+      const pitch = prior.pitch + (event.clientY - y) * 0.002;
+      x = event.clientX;
+      y = event.clientY;
+      bookmark.look = {
+        ...prior,
+        yaw: Math.max(-0.63, Math.min(0.63, yaw)),
+        pitch: Math.max(-0.25, Math.min(0.25, pitch)),
+      };
+      paint();
+    }
+    function release(event: PointerEvent) {
+      if (event.pointerId === pointer) pointer = undefined;
+    }
+    function stop() {
+      win.cancelAnimationFrame(frame);
+      frame = 0;
+      pressed.clear();
+      phase = 0;
+      if (target.isConnected) paint();
+    }
+    function suspend() {
+      pointer = undefined;
+      stop();
+      pause(true);
+    }
+    function tick(now: number) {
+      frame = 0;
+      if (doc.hidden || !target.contains(doc.activeElement)) return suspend();
+      if (now <= last) {
+        frame = win.requestAnimationFrame(tick);
+        return;
+      }
+      const forward = Number(pressed.has('ArrowUp')) - Number(pressed.has('ArrowDown'));
+      const right = Number(pressed.has('ArrowRight')) - Number(pressed.has('ArrowLeft'));
+      const next = advance(road, pose, forward, right, (now - last) / 1000);
+      last = now;
+      if (next === pose) return;
+      phase += Math.hypot(next.distance - pose.distance, next.side - pose.side) * 135;
+      pose = next;
+      paint();
+      frame = win.requestAnimationFrame(tick);
+    }
+    switchView.current = (view) => {
+      target.focus({ preventScroll: true });
+      if (view && view !== bookmark.look?.view) bookmark.look = { view, yaw: 0, pitch: 0 };
+      else delete bookmark.look;
+      stop();
+    };
+    move.current = (key, down) => {
+      if (!down) {
+        pressed.delete(key);
+        if (!pressed.size) stop();
+        else if (!frame) {
+          last = win.performance.now();
+          frame = win.requestAnimationFrame(tick);
+        }
+        return;
+      }
+      if (doc.hidden || pressed.has(key)) return;
+      pause(false);
+      if (bookmark.look?.view) {
+        delete bookmark.look;
+        paint();
+      }
+      if (!pose.distance && (key === 'ArrowRight' || key === 'ArrowLeft')) {
+        const index = roads.indexOf(road) + (key === 'ArrowRight' ? 1 : -1);
+        road = roads[(index + roads.length) % roads.length]!;
+        delete bookmark.look;
+        pose = { path: road.path, distance: 0, side: 0, facing: 1 };
+        paint();
+        return;
+      }
+      pressed.add(key);
+      if (!frame) {
+        last = win.performance.now() - 16;
+        tick(last + 16);
+      }
+    };
+    paint();
+    if (pressed.size) {
+      last = win.performance.now();
+      frame = win.requestAnimationFrame(tick);
+    }
+    target.addEventListener('pointerdown', grab);
+    target.addEventListener('pointermove', turn);
+    target.addEventListener('lostpointercapture', release);
+    win.addEventListener('blur', suspend);
+    doc.addEventListener('visibilitychange', suspend);
+    target.addEventListener('focusout', suspend);
+    const observer =
+      typeof IntersectionObserver === 'function'
+        ? new IntersectionObserver(([entry]) => {
+            if (!entry?.isIntersecting) suspend();
+          })
+        : null;
+    observer?.observe(target);
+    return () => {
+      win.cancelAnimationFrame(frame);
+      target.removeEventListener('pointerdown', grab);
+      target.removeEventListener('pointermove', turn);
+      target.removeEventListener('lostpointercapture', release);
+      win.removeEventListener('blur', suspend);
+      doc.removeEventListener('visibilitychange', suspend);
+      target.removeEventListener('focusout', suspend);
+      observer?.disconnect();
+    };
+  }, [plots, graphics, bookmark, initial, islands, slots, world]);
+  useLayoutEffect(() => () => graphics.overview(), [graphics]);
+  const requests = present?.requests ?? 0;
+  useLayoutEffect(() => {
+    graphics.cast(characters, boats);
+  }, [graphics, characters, boats]);
+  return (
+    <div
+      ref={root}
+      className="td-walk"
+      role="group"
+      aria-label="Walk the repository"
+      tabIndex={0}
+      data-zone={view.zone}
+      data-islands={islands}
+      onFocus={() => pause(false)}
+      onKeyDown={(event) => {
+        if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return;
+        if (arrows.some(([key]) => key === event.key)) {
+          event.preventDefault();
+          if (!event.repeat) move.current(event.key, true);
+        } else if (event.key === 'Escape' || event.key === 'm' || event.key === 'M') {
+          event.preventDefault();
+          leave();
+        } else if (event.key === 'Enter' && event.target === event.currentTarget && canVisit) {
+          event.preventDefault();
+          visit(selected);
+        }
+      }}
+      onKeyUp={(event) => {
+        if (arrows.some(([key]) => key === event.key)) move.current(event.key, false);
+      }}
+      onPointerDown={(e) => {
+        if (e.target === e.currentTarget) {
+          e.currentTarget.focus();
+          pause(false);
+        }
+      }}
+    >
+      <div className="td-walk-sign" role="status">
+        Bramblewick
+        <strong title={selected?.key}>{selected?.label}</strong>
+        <small>{paused ? 'Walk paused' : view.zone} · {routeCount} {routeCount === 1 ? 'road' : 'roads'}</small>
+        {origin && <small title={origin}>From {plots.find(plot => plot.key === origin)?.label ?? origin}</small>}
+      </div>
+      {!islands && <div className="td-walk-compass" aria-hidden="true">
+        <div ref={compass}>{['S', 'W', 'N', 'E', 'S'].map((name, i) =>
+          <b key={i} style={{ left: (i - 2) * 100 + '%' }}>{name}</b>)}</div>
+      </div>}
+      {characters.map(({ role, actorId, name, threadId, requests, action }) => (
+        <button key={actorId} type="button" data-character={role}
+          title={(action ? operatorLabels[action] + ' · ' : '') + name + ' · ' + threadId}
+          aria-label={'Visit ' + name + ' · ' + role + ' · ' + threadId}
+          onClick={() => visitResident(actorId)}>
+          {action ? 'You · ' : requests > 0 && '⚑ '}{name}
+        </button>
+      ))}
+      <div className="td-walk-actions">
+        {present && (
+          <button type="button" title={'Visit ' + present.actor.name} onClick={() => visitResident(present.actor.id)}>
+            {requests ? <>Requests <b>{requests}</b></> : 'Visit ' + present.actor.name}
+            {linked.length > 1 ? ' · +' + (linked.length - 1) : ''}
+          </button>
+        )}
+        {back && <button type="button" onClick={back}>Return</button>}
+      </div>
+      <div className="td-walk-dock">
+        <div className="td-walk-controls">
+          {arrows.map(([key, text, label]) => (
+            <button
+              key={key}
+              type="button"
+              aria-label={label}
+              onPointerDown={(event) => {
+                event.preventDefault();
+                root.current?.focus({ preventScroll: true });
+                event.currentTarget.setPointerCapture(event.pointerId);
+                move.current(key, true);
+              }}
+              onLostPointerCapture={() => move.current(key, false)}
+              onClick={(event) => {
+                if (event.detail !== 0) return;
+                move.current(key, true);
+                move.current(key, false);
+              }}
+            >
+              {text}
+            </button>
+          ))}
+        </div>
+        <div className="td-walk-hint">
+          {view.zone === 'Graph junction' && routeCount > 1 ? 'Choose road · ↑ Walk' : '↑ Forward · ↓ Back to junction'}
+        </div>
+        {!islands && <div className="td-walk-views" role="group" aria-label="Viewpoints">
+          {(['harbor', 'overlook'] as const).map((camera) => (
+            <button type="button" key={camera} aria-pressed={view.camera === camera}
+              onClick={() => switchView.current(camera)}>
+              {camera === 'harbor' ? 'Harbor' : 'Overlook'}
+            </button>
+          ))}
+        </div>}
+        {!islands && <div className="td-walk-look"><i /> Drag to look</div>}
+        <button type="button" onClick={leave} aria-label="Map overview" title="Map (M or Escape)"><kbd>M</kbd> Map</button>
+        <button type="button" onClick={() => {
+          root.current?.focus({ preventScroll: true });
+          bookmark.islands = !islands;
+          delete bookmark.look;
+          if (bookmark.pose) bookmark.pose = { ...bookmark.pose, distance: 0, side: 0, facing: 1 };
+          keys.current.clear();
+          update({ path: view.path, zone: 'Graph junction', camera: undefined });
+        }}>{islands ? 'Street' : 'Islands'}</button>
+      </div>
+      {canVisit && (
+        <button className="td-walk-enter" type="button" onClick={() => visit(selected)}>
+          {selected.entry?.folder ? 'Enter folder' : 'Inspect file'}
+        </button>
+      )}
+    </div>
+  );
+}

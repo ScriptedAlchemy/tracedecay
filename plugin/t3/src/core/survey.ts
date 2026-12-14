@@ -1,5 +1,5 @@
 import * as Schema from 'effect/Schema';
-import { relativePath } from './path.ts';
+import { codePath, relativePath } from './path.ts';
 
 const nullable = Schema.NullOr(Schema.String);
 const nonnegative = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
@@ -25,3 +25,31 @@ export const Survey = Schema.Struct({
     from: relativePath, to: Schema.NullOr(relativePath), before: Schema.optionalKey(Schema.NullOr(Schema.Int)),
   })),
 });
+
+const checkoutId = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
+const head = Schema.NullOr(Schema.String.check(Schema.isPattern(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)));
+export const graphInput = Schema.Struct({
+  paths: Schema.Array(codePath).check(Schema.isMinLength(1), Schema.isMaxLength(12)), checkoutId, head,
+});
+const identifier = Schema.NonEmptyString.check(Schema.isMaxLength(2048));
+export const RepositoryGraph = Schema.Struct({
+  checkoutId, head, generation: Schema.NullOr(checkoutId), observedAt: nonnegative,
+  state: Schema.Literals(['partial', 'unavailable', 'stale']),
+  nodes: Schema.Array(Schema.Struct({
+    id: identifier, path: codePath, kind: Schema.NonEmptyString.check(Schema.isMaxLength(128)),
+  })).check(Schema.isMaxLength(200)),
+  edges: Schema.Array(Schema.Struct({
+    id: identifier, source: identifier, target: identifier,
+    kind: Schema.NonEmptyString.check(Schema.isMaxLength(128)),
+    authority: Schema.Literals(['syntax_exact', 'name_resolved', 'compiler_or_lsp_resolved', 'module_resolved']),
+  })).check(Schema.isMaxLength(200)),
+  coverage: Schema.Struct({
+    filesListed: nonnegative, filesIndexed: nonnegative, unresolved: nonnegative, truncated: Schema.Boolean,
+    limitations: Schema.Array(Schema.String.check(Schema.isMaxLength(256))).check(Schema.isMaxLength(16)),
+  }),
+}).check(Schema.makeFilter(graph => {
+  const nodes = new Set(graph.nodes.map(node => node.id));
+  return nodes.size === graph.nodes.length && new Set(graph.edges.map(edge => edge.id)).size === graph.edges.length &&
+    graph.edges.every(edge => nodes.has(edge.source) && nodes.has(edge.target)) &&
+    (graph.state === 'partial' ? graph.generation !== null : graph.nodes.length === 0 && graph.edges.length === 0);
+}));

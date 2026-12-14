@@ -1,5 +1,10 @@
 import * as T from 'three';
-import { ball, box, disc, group, lathe, point, tau } from './models.ts';
+import { archedFrame, archedPanel } from './architecturalProfiles.ts';
+import { roundHouseDetails, roundRoofProfile } from './townConstruction.ts';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { cagedLantern } from './craftedProps.ts';
+import { finishSurface } from './surfaces.ts';
+import { ball, box, disc, group, lathe, point, shape, tau } from './models.ts';
 
 const oak = '#6b3934',
   cedar = '#9f5136',
@@ -22,8 +27,8 @@ function windowPane(p: T.Object3D, x: number, y: number, z: number, s: number) {
   const frame = group(p, x, y, z);
   frame.name = 'window';
   frame.scale.setScalar(s);
-  ball(frame, chocolate, 0, 0, 0, 0.35, 0.43, 0.105);
-  ball(frame, light, 0, 0, 0.066, 0.27, 0.35, 0.063);
+  archedFrame(frame, chocolate, 0, -0.43, 0, 0.7, 0.86, 0.12);
+  archedPanel(frame, light, 0, -0.35, 0.071, 0.54, 0.7, 0.014);
   box(frame, oak, 0, 0, 0.138, 0.048, 0.73, 0.045);
   box(frame, oak, 0, 0.058, 0.138, 0.56, 0.06, 0.051);
   box(frame, cedar, 0, -0.386, 0.08, 0.792, 0.094, 0.244);
@@ -56,10 +61,11 @@ export function house(
   }
   const door = group(h, 0, 0, 1.32);
   door.name = 'door';
-  box(door, oak, 0, 0.535, 0, 0.822, 1.12, 0.14);
-  ball(door, oak, 0, 1.071, 0, 0.41, 0.465, 0.106);
-  box(door, '#276963', 0, 0.551, 0.091, 0.665, 1.1, 0.054);
-  ball(door, '#276963', 0, 1.063, 0.093, 0.332, 0.381, 0.047);
+  archedFrame(door, oak, 0, -0.025, -0.045, 0.822, 1.56, 0.16);
+  archedPanel(door, '#276963', 0, 0.005, 0.05, 0.665, 1.44, 0.035);
+  for (const x of [-0.22, -0.11, 0, 0.11, 0.22])
+    box(door, cedar, x, 0.56, 0.088, 0.008, 1.03, 0.012);
+  for (const y of [0.38, 0.78]) box(door, oak, -0.23, y, 0.102, 0.18, 0.043, 0.024);
   ball(door, light, 0, 1.116, 0.14, 0.162, 0.168, 0.036);
   ball(door, gold, 0.221, 0.606, 0.146, 0.061);
   for (let j = 0; j < 3; j++)
@@ -70,17 +76,7 @@ export function house(
     point(door, oak, s * 0.606, 1.738, -0.09, 0.19, 0.14);
   }
   disc(h, chocolate, 0, 2.18, 0, 1.64, 0.108);
-  lathe(h, roof, [
-    [1.74, 2.18],
-    [1.55, 2.33],
-    [1.284, 2.62],
-    [0.938, 3.02],
-    [0.624, 3.52],
-    [0.405, 3.92],
-    [0.21, 4.37],
-    [0.041, 4.93],
-    [0, 4.95],
-  ]);
+  lathe(h, roof, roundRoofProfile);
   ball(h, gold, 0, 4.92, 0, 0.115);
   disc(h, oak, 0, 5.19, 0, 0.024, 0.56);
   box(h, '#dd4630', 0.28, 5.32, 0, 0.553, 0.219, 0.04).rotation.z = 0.091;
@@ -91,12 +87,44 @@ export function house(
   box(dormer, cream, 0, 0, 0, 0.66, 0.585, 0.395);
   windowPane(dormer, 0, 0, 0.21, 0.663);
   for (const s of [-1, 1]) box(dormer, oak, s * 0.234, 0.331, 0, 0.68, 0.116, 0.72).rotation.z = -s * 0.72;
+  roundHouseDetails(h, roof);
+  finishSurface(h, 'timber', mesh => [oak, cedar, chocolate, '#276963'].includes(mesh.userData.tint));
+  finishSurface(h, 'stone', mesh => mesh.userData.tint === '#816055');
+  finishSurface(h, 'metal', mesh => mesh.userData.tint === gold);
   return h;
 }
+// The cage is shared as one bronze assembly and one luminous assembly. Distant
+// bridge posts keep their detailed silhouette without adding a draw per fitting.
+const postFixture = (() => {
+  const source = new T.Group(), lantern = cagedLantern(source, 1);
+  lantern.scale.set(0.8, 0.49, 0.8);
+  source.updateMatrixWorld(true);
+  const metal: T.BufferGeometry[] = [], glow: T.BufferGeometry[] = [];
+  source.traverse(part => {
+    if (!(part instanceof T.Mesh)) return;
+    const geometry = part.geometry.index ? part.geometry.toNonIndexed() : part.geometry.clone();
+    geometry.applyMatrix4(part.matrixWorld);
+    (part.material instanceof T.MeshBasicMaterial ? glow : metal).push(geometry);
+  });
+  const join = (parts: T.BufferGeometry[]) => {
+    const geometry = mergeGeometries(parts);
+    geometry.userData.shared = true;
+    for (const part of parts) part.dispose();
+    return geometry;
+  };
+  return { metal: join(metal), glow: join(glow) };
+})();
+
 export function post(p: T.Object3D, x: number, z: number, h: number) {
-  disc(p, oak, x, h * 0.5, z, 0.055, h);
-  disc(p, chocolate, x, h, z, 0.18, 0.077);
-  disc(p, light, x, h + 0.198, z, 0.134, 0.344);
-  point(p, cedar, x, h + 0.46, z, 0.274, 0.22);
-  ball(p, gold, x, h + 0.566, z, 0.047);
+  const root = group(p, x, 0, z);
+  root.name = 'lantern-post';
+  const stem = group(root);
+  disc(stem, oak, 0, h * 0.5, 0, 0.043, h);
+  for (const y of [0.035, h * 0.12, h - 0.035]) disc(stem, cedar, 0, y, 0, 0.055, 0.035);
+  for (const side of [-1, 1])
+    disc(stem, '#ac7850', side * 0.038, h * 0.48, 0, 0.004, h * 0.81);
+  finishSurface(stem, 'timber');
+  const cage = shape(root, postFixture.metal, '#795338', 0, h - 0.016, 0);
+  finishSurface(cage, 'metal');
+  shape(root, postFixture.glow, light, 0, h - 0.016, 0).name = 'amber-panes';
 }

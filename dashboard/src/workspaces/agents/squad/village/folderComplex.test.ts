@@ -98,35 +98,24 @@ function fingerprint(root: T.Object3D) {
 }
 
 describe('folder architecture', () => {
-  it('keeps every lot inside the buildable circle and within the reported vertical bounds', () => {
-    for (const [path, extension] of kinds) {
-      for (const files of populations) {
-        const { lot, reach, top, bottom } = survey(folder(path, extension, files));
-        expect(reach, path + ' ' + files).toBeLessThanOrEqual(3.45);
-        expect(top, path + ' ' + files).toBeLessThanOrEqual(10.7);
-        expect(bottom, path + ' ' + files).toBeGreaterThanOrEqual(-0.11);
-        dispose(lot);
+  it.each(kinds)('keeps %s (%s) bounded while its footprint, skyline and structures grow with tracked files', (path, extension) => {
+    let prior: ReturnType<typeof survey> | undefined;
+    for (const files of populations) {
+      const next = survey(folder(path, extension, files));
+      const label = path + ' ' + files;
+      expect(next.reach, label).toBeLessThanOrEqual(3.45);
+      expect(next.top, label).toBeLessThanOrEqual(6.2);
+      expect(next.bottom, label).toBeGreaterThanOrEqual(-0.11);
+      if (prior) {
+        expect(next.reach, label).toBeGreaterThanOrEqual(prior.reach - 1e-9);
+        expect(next.top, label).toBeGreaterThanOrEqual(prior.top - 1e-9);
+        for (const name of structures)
+          expect(next.counts[name], label + ' ' + name).toBeGreaterThanOrEqual(prior.counts[name]);
+        dispose(prior.lot);
       }
+      prior = next;
     }
-  });
-
-  it('grows the footprint, skyline and structures monotonically with the tracked file count', () => {
-    for (const [path, extension] of kinds) {
-      let prior: ReturnType<typeof survey> | undefined;
-      for (const files of populations) {
-        const next = survey(folder(path, extension, files));
-        if (prior) {
-          const label = path + ' ' + files;
-          expect(next.reach, label).toBeGreaterThanOrEqual(prior.reach - 1e-9);
-          expect(next.top, label).toBeGreaterThanOrEqual(prior.top - 1e-9);
-          for (const name of structures)
-            expect(next.counts[name], label + ' ' + name).toBeGreaterThanOrEqual(prior.counts[name]);
-          dispose(prior.lot);
-        }
-        prior = next;
-      }
-      dispose(prior!.lot);
-    }
+    dispose(prior!.lot);
   });
 
   it('separates a workshop, a terraced complex, a quarter and a metropolis', () => {
@@ -135,10 +124,10 @@ describe('folder architecture', () => {
     expect(lots.map(({ landmark }) => landmark.plan.tier)).toEqual(['shed', 'complex', 'quarter', 'metropolis']);
     expect(lots.map(({ counts }) => [counts.tower, counts.wing, counts.podium]))
       .toEqual([[0, 0, 0], [1, 0, 0], [2, 1, 1], [4, 2, 2]]);
-    expect(complex!.top - shed!.top).toBeGreaterThan(1.5);
-    expect(quarter!.top - complex!.top).toBeGreaterThan(2);
-    expect(metropolis!.top - quarter!.top).toBeGreaterThan(2.5);
-    expect(metropolis!.top).toBeGreaterThan(10);
+    expect(complex!.top - shed!.top).toBeGreaterThan(0.5);
+    expect(quarter!.top - complex!.top).toBeGreaterThan(0.5);
+    expect(metropolis!.top - quarter!.top).toBeGreaterThan(0.5);
+    expect(metropolis!.top).toBeLessThan(6.2);
     for (const { lot } of lots) dispose(lot);
   });
 
@@ -209,6 +198,59 @@ describe('folder architecture', () => {
     }
   });
 
+  it('keeps the central garden gate open through eye and head height', () => {
+    for (const [path, extension] of kinds) {
+      for (const files of [3, 60, 190, 730, 4146]) {
+        const landmark = folderLandmark(folder(path, extension, files));
+        const lot = new T.Group();
+        lot.scale.setScalar(landmark.scale);
+        folderBuilding(lot, landmark, 42);
+        const blocked: string[] = [];
+        points(lot, ({ x, y, z }) => {
+          const along = z / landmark.scale;
+          if (Math.abs(x) < 0.22 && y > 0.16 && y < 1.46 * landmark.scale && along > 1.95 && along < 2.75)
+            blocked.push([x, y, along].map((n) => n.toFixed(2)).join());
+        });
+        expect(blocked, path + ' ' + files).toEqual([]);
+        dispose(lot);
+      }
+    }
+  });
+
+  it('fronts a podium roof with a balustrade and corner pedestals clear of the centre building', () => {
+    const boxes = (root: T.Object3D, keep: (box: T.Box3) => boolean) => {
+      const found: T.Box3[] = [];
+      root.traverse((part) => {
+        if (!(part instanceof T.Mesh)) return;
+        const bounds = new T.Box3().setFromObject(part).expandByScalar(-0.004);
+        if (keep(bounds)) found.push(bounds);
+      });
+      return found;
+    };
+    for (const [path, extension] of kinds) {
+      for (const files of [730, 4146]) {
+        const landmark = folderLandmark(folder(path, extension, files));
+        const lot = new T.Group();
+        folderBuilding(lot, landmark, 42);
+        lot.updateWorldMatrix(true, true);
+        const roof = 0.1 + 0.22 * landmark.plan.terraces + FLOOR * landmark.plan.podium;
+        const deck = new T.Box3();
+        const parapet: T.Box3[] = [];
+        for (const storey of lot.children.filter((part) => part.name === 'podium')) {
+          deck.union(new T.Box3().setFromObject(storey));
+          parapet.push(...boxes(storey, (b) => b.min.y > roof - 0.01));
+        }
+        const label = path + ' ' + files;
+        const front = parapet.filter((b) => b.max.y > roof + 0.14 && b.max.z > deck.max.z - 0.3);
+        expect(front.some((b) => b.max.x < -0.5), label).toBe(true);
+        expect(front.some((b) => b.min.x > 0.5), label).toBe(true);
+        const centre = boxes(lot.getObjectByName('centre')!, () => true);
+        for (const part of parapet) expect(centre.some((b) => b.intersectsBox(part)), label).toBe(false);
+        dispose(lot);
+      }
+    }
+  });
+
   it('clears street trees from a large complex but keeps every garden tree around a file', () => {
     vi.stubGlobal('Path2D', class { moveTo() {} bezierCurveTo() {} quadraticCurveTo() {} });
     const workshop: RepositoryEntry = {
@@ -223,7 +265,9 @@ describe('folder architecture', () => {
       const inverse = lot.matrixWorld.clone().invert();
       const found: T.Vector3[] = [];
       lot.traverse((part) => {
-        if (part.userData.tint === '#664130') found.push(part.getWorldPosition(new T.Vector3()).applyMatrix4(inverse));
+        // Count each planted tree once, independently of its bark-coloured
+        // roots and branches. The semantic group shares the tree's ground anchor.
+        if (part.name === 'trunk-and-branches') found.push(part.getWorldPosition(new T.Vector3()).applyMatrix4(inverse));
       });
       return found;
     };

@@ -38,7 +38,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 180
     env:
-      T3_PIN_SHA: ba73c1d95ecae62f43a75dcbc1d44ed007b0c6f2
+      T3_PIN_SHA: d2aeb595d6242be5305fb27cc1a84cdec3c7fb7e
       T3_ROOT: ${{ github.workspace }}/t3code
       TRACEDECAY_ENGINE_ADDON: ${{ github.workspace }}/bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node
     steps:
@@ -80,6 +80,8 @@ jobs:
           test -s "$TRACEDECAY_ENGINE_ADDON"
           node --test crates/tracedecay-engine-node/tests/*.cjs
           bazel test --config=ci --test_output=errors //crates/tracedecay-memory-ranking:unit_test
+          bazel test --config=ci --test_output=errors \
+            --test_filter=production::memory_store::tests //crates/tracedecay-code-index:unit_test
 
       - uses: ./.github/actions/setup-pnpm
 
@@ -142,21 +144,30 @@ jobs:
         run: node_modules/.bin/playwright install --only-shell chromium
 
       - name: Exercise the emitted web panels, selection and decision results in a browser
-        run: bash .github/tools/remote-canary/node-test.sh plugin/t3/test/panel*.test.mjs
+        run: |
+          pnpm --filter @tracedecay/dashboard exec vitest run \
+            src/workspaces/agents/squad/SquadView.dom.test.tsx \
+            src/workspaces/agents/squad/village/Village.dom.test.tsx
+          bash .github/tools/remote-canary/node-test.sh plugin/t3/test/panel*.test.mjs \
+            plugin/t3/test/adoptedConsumerPanel.test.mjs
 
       - name: Test replay, consent, domain reads and adoption against the T3 host
         run: |
           bash .github/tools/remote-canary/node-test.sh \
-            plugin/t3/test/*[Rr]eplay*.test.mjs \
+            plugin/t3/test/*[Rr]eplay*.test.mjs plugin/t3/test/canonicalFeedCoverage.test.mjs \
             plugin/t3/test/generationModel.test.mjs plugin/t3/test/backgroundConsumerSchedule.test.mjs \
             plugin/t3/test/modelReviewHost.test.mjs plugin/t3/test/decisionSearch.test.mjs \
-            plugin/t3/test/curationAssist.test.mjs plugin/t3/test/summaryHosted.test.mjs \
-            plugin/t3/test/summaryHostedConcurrency*.test.mjs plugin/t3/test/summaryWork*.test.mjs \
+            plugin/t3/test/curationAssist.test.mjs \
+            plugin/t3/test/readerRetention.test.mjs plugin/t3/test/curation.test.mjs \
+            plugin/t3/test/finalization.test.mjs plugin/t3/test/context.test.mjs \
+            plugin/t3/test/contextPolicy.test.mjs plugin/t3/test/deliveryRecovery.test.mjs \
+            plugin/t3/test/hostDeliveryScope.test.mjs plugin/t3/test/retraction.test.mjs \
+            plugin/t3/test/summary*.test.mjs \
             plugin/t3/test/residentEvidence*.test.mjs plugin/t3/test/checkoutRetention.test.mjs \
             plugin/t3/test/backgroundConsumerSearch.test.mjs \
-            plugin/t3/test/summaryHistory.test.mjs plugin/t3/test/summaryTransition.test.mjs \
             plugin/t3/test/codeLineage.test.mjs plugin/t3/test/codeQuery.test.mjs \
-            plugin/t3/test/adopt*.test.mjs plugin/t3/test/cleanAdoption.test.mjs
+            plugin/t3/test/adoption*.test.mjs plugin/t3/test/adopted{Consumer,Context}.test.mjs \
+            plugin/t3/test/cleanAdoption.test.mjs plugin/t3/test/worldGraph.test.mjs
 
       - name: Install the canary archive offline and query it through T3
         run: |

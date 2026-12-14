@@ -1,3 +1,4 @@
+import type { Ref } from 'react';
 import { actorLabel, type Actor, type FileObservation } from '../model.ts';
 import { activities, occupations } from './activity.ts';
 import { homeFor, houseNames, neighbors, lineCounts } from './history.ts';
@@ -24,7 +25,7 @@ export function Doorstep({
   seek: (n: number) => void;
   follow: (id: string) => void;
   visitFile?: ((path: string) => void) | undefined;
-  returnButton?: { path: string; ref: import('react').Ref<HTMLButtonElement> } | undefined;
+  returnButton?: { path: string; ref: Ref<HTMLButtonElement> } | undefined;
   inspect?: ((actor: Actor, path: string) => void) | undefined;
   stale: boolean;
 }) {

@@ -1,9 +1,19 @@
+import assert from 'node:assert/strict';
 import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { featureClientShareKeys } from '@t3tools/plugin-api/feature-sharing';
+
+export async function openTools(page) {
+  const drawer = page.locator('.td-squad details.td-world-tools');
+  await drawer.waitFor({ state: 'visible' });
+  assert.equal(await drawer.evaluate(element => element.open), false, 'Tools starts collapsed');
+  await drawer.locator(':scope > summary').click();
+  assert.equal(await drawer.evaluate(element => element.open), true, 'Tools opens its panels');
+  return drawer;
+}
 
 export async function openPanel(t, remote = process.env.TRACEDECAY_WEB_DIST ?? resolve(import.meta.dirname, '../dist/web'), options = {}) {
   const web = resolve(process.env.T3_ROOT, 'apps/web');
@@ -54,6 +64,9 @@ export async function openPanel(t, remote = process.env.TRACEDECAY_WEB_DIST ?? r
     import { createRoot } from 'react-dom/client';
     ${presenceImports}
     ${featureClientShareKeys.map((key, i) => `import * as m${i} from "${key}";`).join('\n')}
+    const bounds = document.createElement('style');
+    bounds.textContent = 'html, body, #root { height: 100%; margin: 0; } #root:not([hidden]) { display: flex; min-width: 0; min-height: 0; }';
+    document.head.append(bounds);
     createInstance({ name: 't3_web_host', remotes: [], shareStrategy: 'loaded-first',
       shared: makeFeatureHostShares({${featureClientShareKeys.map((key, i) => `"${key}":m${i}`).join(',')}}) });
     const root = createRoot(document.getElementById('root'));

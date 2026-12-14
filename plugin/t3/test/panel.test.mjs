@@ -9,6 +9,7 @@ import { featureClientShareKeys } from '@t3tools/plugin-api/feature-sharing';
 import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
 import { fixtureHost } from './fixtureHost.mjs';
+import { openTools } from './openPanel.mjs';
 
 async function browserHost(t, web, require) {
   const { createRsbuild } = await import(pathToFileURL(require.resolve('@rsbuild/core')));
@@ -24,6 +25,9 @@ async function browserHost(t, web, require) {
     import { createElement } from 'react';
     import { createRoot } from 'react-dom/client';
     ${featureClientShareKeys.map((key, index) => `import * as m${index} from "${key}";`).join('\n')}
+    const bounds = document.createElement('style');
+    bounds.textContent = 'html, body, #root { height: 100%; margin: 0; } #root { display: flex; min-width: 0; min-height: 0; }';
+    document.head.append(bounds);
     createInstance({ name: 't3_web_host', remotes: [], shareStrategy: 'loaded-first',
       shared: makeFeatureHostShares({${featureClientShareKeys.map((key, index) => `"${key}":m${index}`).join(',')}}) });
     window.mount = async (client, props) => {
@@ -108,6 +112,8 @@ test('emitted workspace panel retries an uncertain decision with its original co
         async invoke(identity, operation, input, options) {
           window.reads.push({ operation: operation.localId, scope: options.scope, input });
           if (window.state === 'denied') return { ok: false, code: 'forbidden', retryable: false };
+          if (operation.localId === 'checkout-graph')
+            return { ok: false, code: 'unavailable', retryable: true };
           if (operation.localId === 'checkout-map') {
             const observedAt = Date.parse('2026-12-12T00:00:00Z');
             const entries = input.directory || input.filesOnly || input.search ? [{ path:'src/lib.rs', files:1, folder:false, changed:1, extension:'.rs' }] :
@@ -154,6 +160,7 @@ test('emitted workspace panel retries an uncertain decision with its original co
                   {id:'issue-3',kind:'issue',scope:'demo/mill',key:'#3',title:'Greenhouse'}] }],
             }],
           } };
+          if (operation.localId !== 'impact') throw new Error('Unexpected read: ' + operation.localId);
           const entry = { path: 'src/lib.rs', name: 'caller', line: 2 };
           const history = window.decisionHistory;
           const changedCheckout = history === 'other-worktree';
@@ -181,14 +188,29 @@ test('emitted workspace panel retries an uncertain decision with its original co
         },
       });
     });
-    await page.locator('.td-town[data-ready=true]').waitFor();
+    const button = name => page.getByRole('button', { name, exact: true });
+    await button('Requests').waitFor();
+    const tools = page.locator('details.td-world-tools');
+    await tools.waitFor({ state: 'visible' });
+    assert.equal(await tools.evaluate(element => element.open), false, 'the game opens with Tools collapsed');
+    assert.equal(await button('Residents').getAttribute('aria-expanded'), 'false');
+    assert.equal(await button('Requests').getAttribute('aria-expanded'), 'false');
+    await button('Requests').click();
     const compaction = page.getByText(/Provider compaction interrupted/);
+    assert.equal(await compaction.isVisible(), false, 'provider details stay inside Tools');
     assert.equal(await compaction.locator('time').getAttribute('datetime'), '2026-12-12T00:02:00.000Z');
     const visit = page.getByLabel('Visit issue or pull request');
-    const button = name => page.getByRole('button', { name, exact: true });
-    await button('Explore').click();
-    await visit.waitFor();
-    assert.deepEqual(await page.evaluate(() => window.reads.filter(r=>r.operation!=='checkout-map').map(r=>r.operation)), ['squad']);
+    const explore = button('Explore');
+    await explore.waitFor();
+    assert.equal(await visit.isVisible(), false, 'exploration controls stay in their closed world menu');
+    // A slow first render can span a background refresh. Exploration stays idle
+    // until requested, and every subsequent roster read must reuse its revision.
+    const initial = await page.evaluate(() => window.reads.filter(r => r.operation !== 'checkout-map'));
+    assert.equal(initial[0].operation, 'squad');
+    for (const read of initial.slice(1)) {
+      assert.equal(read.operation, 'squad');
+      assert.equal(read.input.knownRevision, 1);
+    }
     assert.equal(await button('Watch').isDisabled(), true);
     await button('Replay').click();
     await page.locator('.td-town-playback').getByText('src/lib.rs').waitFor();
@@ -203,17 +225,17 @@ test('emitted workspace panel retries an uncertain decision with its original co
     await page.keyboard.press('Tab');
     assert.equal(await button('Watch').getAttribute('aria-pressed'), 'false');
     await button('Pause animation').click();
-    await button('Explore').click();
+    await explore.click();
     await button('Explore open issues').click();
     await page.locator('.td-town-caption').getByText(/No link in this squad/).waitFor();
-    await button('Explore').click();
+    await explore.click();
     await page.getByText(/Partial list · 2 open · 1 linked here/).waitFor();
     await visit.selectOption('issue-2');
     await page.locator('.td-town-caption').getByText(/No link in this squad/).waitFor();
-    await button('Explore').click();
+    await explore.click();
     await visit.selectOption('issue-3');
     await page.getByText('Open · In progress').waitFor();
-    await button('Explore').click();
+    await explore.click();
     await button('✕ CI failed · #1').click();
     await page.getByText(/In disrepair · 102 days since update at sync/).waitFor();
     await button('Inspect checks').click();
@@ -229,6 +251,7 @@ test('emitted workspace panel retries an uncertain decision with its original co
     assert.deepEqual(providerReads[1].input,{host:'github.com',repository:'demo/mill',number:1});
     await page.locator('.td-town-caption').getByRole('button',{name:'Scout'}).click();
     await button('Inspect current file').click();
+    assert.equal(await tools.evaluate(element => element.open), true, 'the explicit file inspection opens Tools');
     await page.getByText('src/lib.rs:2').waitFor();
     await page.getByLabel('Repository path').fill('src/lib.rs');
     await page.getByLabel('Symbol (optional)').fill('target');
@@ -268,13 +291,19 @@ test('emitted workspace panel retries an uncertain decision with its original co
     assert.deepEqual(impactReads.at(-1), impactReads.at(-2));
     assert.deepEqual(impactReads.at(-1).scope, saves[0].scope);
     assert.equal(await page.getByRole('button', { name: 'Open cited file' }).count(), 1);
+    await tools.locator(':scope > summary').focus();
+    await page.keyboard.press('Escape');
+    assert.equal(await tools.evaluate(element => element.open), false, 'Escape returns from Tools to the world');
     if (await hasEngine(remote)) {
       const estate=page.locator('.td-estate');
       await button('Visit workshop').click();
       await estate.locator('button[data-building="forge"][aria-pressed="true"]').waitFor();
       assert.equal(await estate.getByLabel('File path').inputValue(), 'src/lib.rs');
+      await page.waitForFunction(() => window.reads.some(r => r.operation === 'checkout-graph'));
+      assert.deepEqual(await page.evaluate(() => window.reads.find(r => r.operation === 'checkout-graph').scope),
+        { environmentId: 'env', projectId: 'project', threadId: 'thread' });
       await button('Visit Scout').click();
-      await button('Explore').click();
+      await button('Close details').click();
       await button('Repository').click();
       await estate.getByRole('button',{name:/src.*124/}).waitFor();
       assert.equal(await page.evaluate(()=>window.reads.find(r=>r.operation==='checkout-map').scope.threadId),'thread');
@@ -299,6 +328,8 @@ test('emitted workspace panel retries an uncertain decision with its original co
       const fileRead = await page.evaluate(()=>window.reads.filter(r=>r.operation==='impact').at(-1));
       assert.equal(fileRead.input.path,'src/lib.rs');
       assert.equal(fileRead.scope.threadId,'thread');
+      await tools.locator(':scope > summary').click();
+      await page.waitForFunction(() => document.activeElement?.textContent.trim() === 'Inspect file');
       await estate.getByRole('button',{name:'Visit Scout'}).waitFor();
       await button('Branches').click();
       await estate.getByRole('button',{name:/old-work/}).click();
@@ -310,6 +341,7 @@ test('emitted workspace panel retries an uncertain decision with its original co
       assert.equal(await button('Repository').count(), 0);
       assert.equal(reads.some(read => read.operation === 'checkout-map'), false);
     }
+    await openTools(page);
     await page.getByLabel('Repository path').fill('src/lib.rs');
     await button('Inspect').click();
     const decision = page.getByLabel('Decision for this file');
@@ -532,7 +564,7 @@ test('the emitted summary panel requests consent, retries one change and hides w
           window.saves.push({ domain, command: command.localId, commandId, input, scope });
           if (window.saves.length === 1) return { ok: false, uncertain: true, code: 'deadline', commandId };
           window.summary = input.enabled ? { state: 'empty', modelSelection: input.modelSelection,
-            multiStep: input.multiStep, includeTools: input.includeTools } : { state: 'disabled' };
+            includeTools: input.includeTools ?? false, multiStep: input.multiStep ?? false } : { state: 'disabled' };
           return { ok: true, commandId, value: input };
         },
         async invoke(identity, operation, input, options) {
@@ -550,6 +582,7 @@ test('the emitted summary panel requests consent, retries one change and hides w
         },
       }, { scope, actions: {}, activity: { subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); } } });
     });
+    await openTools(page);
     const button = name => page.getByRole('button', { name, exact: true });
     const toggle = page.getByText('Thread summary', { exact: true });
     await toggle.click();
@@ -578,7 +611,7 @@ test('the emitted summary panel requests consent, retries one change and hides w
       { enabled: true, multiStep: true, modelSelection: { instanceId: 'fixture', model: 'simulated', source: 'provider' } });
     await page.getByText(/Larger runs may use up to fifteen sequential model requests/).waitFor();
     await page.evaluate(() => {
-      window.summary = { state: 'ready', summary: {
+      window.summary = { state: 'ready', includeTools: false, multiStep: true, summary: {
         revision: 'a'.repeat(64), modelSelection: window.saves[0].input.modelSelection,
         statements: [{ text: 'Persist the decision.', sourceKeys: ['b'.repeat(64)] }],
         sources: [{ key: 'b'.repeat(64), role: 'user', ordinal: 2 }],

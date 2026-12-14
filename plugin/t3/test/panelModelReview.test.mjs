@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { openPanel } from './openPanel.mjs';
+import { openPanel, openTools } from './openPanel.mjs';
 
 test('emitted assisted review is explicit, recovers a lost receipt, and hides on scope changes',
   { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
@@ -77,6 +77,7 @@ test('emitted assisted review is explicit, recovers a lost receipt, and hides on
       }, { scope, activity: { subscribe: () => () => {} }, actions: {} });
     }, { scope, binding });
 
+    await openTools(page);
     const state = () => page.evaluate(() => window.s);
     const assistCount = () => page.evaluate(() =>
       [...document.querySelectorAll('summary')].filter(e => e.textContent === 'Assisted review (optional)').length);
@@ -233,7 +234,8 @@ test('emitted summaries disclose interrupted attempts and keep Refresh and Disab
           if (operation.localId === 'thread-summary') {
             s.reads++;
             return { ok: true, value: s.enabled
-              ? { state: 'empty', generationIssue: 'interrupted', modelSelection: { instanceId: 'fixture', model: 'model-a' } }
+              ? { state: 'empty', generationIssue: 'interrupted', includeTools: false, multiStep: false,
+                modelSelection: { instanceId: 'fixture', model: 'model-a' } }
               : { state: 'disabled' } };
           }
           if (operation.localId === 'generation-models') return { ok: true, value: [] };
@@ -246,10 +248,14 @@ test('emitted summaries disclose interrupted attempts and keep Refresh and Disab
         },
       }, { scope, activity: { subscribe: () => () => {} }, actions: {} });
     }, scope);
+    await openTools(page);
     await page.getByText('Thread summary', { exact: true }).click();
     const disclosure = page.getByText(/T3 has no confirmed outcome for the latest summary attempt/);
     await disclosure.waitFor();
     assert.match(await disclosure.innerText(), /may have processed it and charged for it/);
+    assert.match(await disclosure.innerText(), /each summary step at most once/);
+    await page.getByText(/Summary evidence includes messages only/).waitFor();
+    await page.getByText(/This opt-in allows one model request per run/).waitFor();
     await page.getByRole('button', { name: 'Refresh summary' }).click();
     await disclosure.waitFor();
     assert.deepEqual(await page.evaluate(() => window.summaryState), { enabled: true, reads: 2, commands: [] });
@@ -259,6 +265,70 @@ test('emitted summaries disclose interrupted attempts and keep Refresh and Disab
     assert.deepEqual(await page.evaluate(() => window.summaryState.commands), [
       { domain: 'summary', command: 'configure', input: { enabled: false }, scope },
     ]);
+  });
+
+test('summary opt-in discloses the request bound and keeps public tool evidence optional',
+  { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
+    const page = await openPanel(t);
+    const scope = { environmentId: 'env', projectId: 'project', threadId: 'thread' };
+    await page.evaluate(async scope => {
+      const s = window.summaryConsent = { enabled: false, commands: [] };
+      await window.mount({
+        availability: () => ({ available: true }),
+        commandAvailability: () => ({ available: true }),
+        async invoke(_identity, operation) {
+          if (operation.localId === 'squad') return { ok: true, value: {
+            revision: 1, state: 'ready', threads: [], next: null,
+          } };
+          if (operation.localId === 'generation-models') return { ok: true, value: [
+            { instanceId: 'fixture', model: 'model-a', revision: 'account' },
+          ] };
+          if (operation.localId === 'thread-summary') return { ok: true, value: s.enabled
+            ? { state: 'empty', ...s.configuration, includeTools: s.configuration.includeTools ?? false }
+            : { state: 'disabled' } };
+          return { ok: false, code: 'unavailable', retryable: false };
+        },
+        async command(_identity, domain, command, input, { commandId, scope }) {
+          s.commands.push({ domain, command: command.localId, input, scope });
+          s.enabled = input.enabled;
+          s.configuration = input;
+          return { ok: true, commandId, replayed: false, value: input };
+        },
+      }, { scope, activity: { subscribe: () => () => {} }, actions: {} });
+    }, scope);
+    await openTools(page);
+    await page.getByText('Thread summary', { exact: true }).click();
+    await page.getByText(/Larger runs can use up to fifteen sequential requests/).waitFor();
+    await page.getByText(/provider may charge for each request/).waitFor();
+    const publicTools = page.getByLabel('Include public tool results and code changes');
+    assert.equal(await publicTools.isChecked(), false);
+    assert.deepEqual(await page.evaluate(() => window.summaryConsent.commands), []);
+
+    async function enable() {
+      await page.getByLabel('Provider instance').selectOption('fixture');
+      const models = page.getByLabel('Model', { exact: true });
+      await models.locator('option[value="model-a"]').waitFor({ state: 'attached' });
+      await models.selectOption('model-a');
+      await page.getByRole('button', { name: 'Enable summaries', exact: true }).click();
+    }
+    await enable();
+    await page.getByText(/Summary evidence includes messages only/).waitFor();
+    await page.getByText(/Larger runs may use up to fifteen sequential model requests/).waitFor();
+    const first = await page.evaluate(() => window.summaryConsent.commands[0]);
+    assert.deepEqual(first, { domain: 'summary', command: 'configure', scope, input: {
+      enabled: true, multiStep: true,
+      modelSelection: { source: 'provider', instanceId: 'fixture', model: 'model-a', revision: 'account' },
+    } });
+
+    await page.getByRole('button', { name: 'Disable summaries' }).click();
+    await publicTools.waitFor();
+    await publicTools.check();
+    await enable();
+    await page.getByText(/Summary evidence includes public tool results and code changes/).waitFor();
+    const commands = await page.evaluate(() => window.summaryConsent.commands);
+    assert.equal(commands.length, 3);
+    assert.deepEqual(commands[1].input, { enabled: false });
+    assert.deepEqual(commands[2].input, { ...first.input, includeTools: true });
   });
 
 test('saved summary lookup checks the run on demand and hides withdrawn excerpts without generating',
@@ -278,7 +348,7 @@ test('saved summary lookup checks the run on demand and hides withdrawn excerpts
             revision: 1, state: 'ready', threads: [], next: null,
           } };
           if (operation.localId === 'thread-summary') return { ok: true, value: {
-            state: 'empty', modelSelection, generationIssue: 'interrupted',
+            state: 'empty', modelSelection, generationIssue: 'interrupted', includeTools: false, multiStep: false,
           } };
           if (operation.localId !== 'thread-summary-history') return { ok: false, code: 'unavailable' };
           window.lookups.push({ id: operation.localId, input, scope: options.scope });
@@ -290,6 +360,7 @@ test('saved summary lookup checks the run on demand and hides withdrawn excerpts
         },
       }, { scope, activity: { subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); } }, actions: {} });
     }, scope);
+    await openTools(page);
     await page.getByText('Thread summary', { exact: true }).click();
     await page.getByText('Open a saved summary').click();
     const input = page.getByLabel('Saved run ID');

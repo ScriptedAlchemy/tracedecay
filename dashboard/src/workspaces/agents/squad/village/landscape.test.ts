@@ -142,6 +142,23 @@ describe('landmark', () => {
 });
 
 describe('landscape', () => {
+  it('renders the agent hub without painted inter-building paths or preset bridges', () => {
+    const curves = vi.fn();
+    vi.stubGlobal('Path2D', class {
+      moveTo() {}
+      lineTo() {}
+      bezierCurveTo = curves;
+      quadraticCurveTo = curves;
+    });
+    const centers = lots(2), before = centers.map(center => center.toArray());
+    const scenery = landscape(centers, 9);
+    expect(scenery.name).toBe('agent-hub-garden');
+    expect(scenery.getObjectByName('bridge')).toBeUndefined();
+    expect(curves).not.toHaveBeenCalled();
+    expect(centers.map(center => center.toArray())).toEqual(before);
+    dispose(scenery);
+  });
+
   it('builds the valley once, in a few batched draws, and schedules nothing', () => {
     const timers = {
       requestAnimationFrame: vi.fn(),
@@ -156,7 +173,7 @@ describe('landscape', () => {
       quadraticCurveTo() {}
     });
     const centers = lots(13);
-    const scenery = landscape(centers, 9);
+    const scenery = landscape(centers, 9, 'preview');
     for (const spy of Object.values(timers)) expect(spy).not.toHaveBeenCalled();
 
     const draws = scenery.children.filter((child) => child instanceof T.InstancedMesh);
@@ -215,7 +232,7 @@ describe('landscape', () => {
     });
     // Seeds chosen to cover oak, fir and willow valleys.
     for (const seed of [1, 2, 3, 4, 5, 6, 7, 8]) {
-      const scenery = landscape(lots(4), seed);
+      const scenery = landscape(lots(4), seed, 'preview');
       const draws = scenery.children.filter((child) => child instanceof T.InstancedMesh);
       expect(draws.length).toBeGreaterThan(6);
       expect(draws.length).toBeLessThanOrEqual(18);

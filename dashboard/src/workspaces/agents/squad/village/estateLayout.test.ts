@@ -64,7 +64,7 @@ describe('repository estate layout', () => {
       'shed', 'shed', 'shed', 'workshop', 'workshop', 'hall', 'hall', 'complex', 'complex', 'quarter', 'quarter',
       'metropolis',
     ]);
-    expect([190, 730, 4146].map((files) => folderPlan(files).floors)).toEqual([[10], [16, 10], [22, 16, 13, 10]]);
+    expect([190, 730, 4146].map((files) => folderPlan(files).floors)).toEqual([[4], [6, 4], [8, 6, 5, 4]]);
     expect(folderLandmark(folder('crates', '.rs', 4146, 95)).plan).toEqual(folderPlan(4146));
     expect(folderLandmark(folder('crates', '.rs', 4146)).plan).toEqual(folderPlan(4146));
   });
@@ -83,7 +83,7 @@ describe('repository estate layout', () => {
       prior = next;
     }
     expect(folderPlan(1e7)).toEqual(folderPlan(1e12));
-    expect(folderPlan(1e12).floors[0]).toBe(22);
+    expect(folderPlan(1e12).floors[0]).toBe(8);
   });
 
   it('requires literal dots in tool directories and file extensions', () => {

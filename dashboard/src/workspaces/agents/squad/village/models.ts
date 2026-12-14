@@ -1,4 +1,7 @@
 import * as T from 'three';
+import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+import { sharedSurface, surface } from './surfaces.ts';
+import { indexedRaycast } from './raycast.ts';
 export const v = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z);
 export const tau = Math.PI * 2;
 export function group(parent: T.Object3D, x = 0, y = 0, z = 0) {
@@ -9,12 +12,52 @@ export function group(parent: T.Object3D, x = 0, y = 0, z = 0) {
 }
 
 const cube = new T.BoxGeometry();
+// A single shared 44-triangle chamfer catches light on crafted edges. The outer
+// bounds remain the unit cube, so existing placement and collision stay exact.
+function chamferedCube() {
+  const geometry = new T.BufferGeometry(), positions: number[] = [], uv: number[] = [];
+  const inset = 0.465;
+  function face(points: T.Vector3[]) {
+    const normal = points[1]!.clone().sub(points[0]!).cross(points[2]!.clone().sub(points[0]!));
+    const center = points.reduce((sum, point) => sum.add(point), v()).divideScalar(points.length);
+    if (normal.dot(center) < 0) points.reverse();
+    const axes = [Math.abs(normal.x), Math.abs(normal.y), Math.abs(normal.z)];
+    const axis = axes.indexOf(Math.max(...axes));
+    for (let i = 1; i < points.length - 1; i++) for (const p of [points[0]!, points[i]!, points[i + 1]!]) {
+      positions.push(p.x, p.y, p.z);
+      uv.push((axis === 0 ? p.z : p.x) + 0.5, (axis === 1 ? p.z : p.y) + 0.5);
+    }
+  }
+  for (let axis = 0; axis < 3; axis++) for (const sign of [-1, 1]) {
+    face([[-inset, -inset], [inset, -inset], [inset, inset], [-inset, inset]].map(([a, b]) =>
+      v().setComponent(axis, sign * 0.5).setComponent((axis + 1) % 3, a!).setComponent((axis + 2) % 3, b!)));
+  }
+  for (let axis = 0; axis < 3; axis++) for (const a of [-1, 1]) for (const b of [-1, 1]) {
+    const point = (x: number, y: number, z: number) => v().setComponent(axis, x)
+      .setComponent((axis + 1) % 3, y).setComponent((axis + 2) % 3, z);
+    face([point(-inset, a * 0.5, b * inset), point(inset, a * 0.5, b * inset),
+      point(inset, a * inset, b * 0.5), point(-inset, a * inset, b * 0.5)]);
+  }
+  for (const x of [-1, 1]) for (const y of [-1, 1]) for (const z of [-1, 1]) {
+    face([v(x * 0.5, y * inset, z * inset), v(x * inset, y * 0.5, z * inset), v(x * inset, y * inset, z * 0.5)]);
+  }
+  geometry.setAttribute('position', new T.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('uv', new T.Float32BufferAttribute(uv, 2));
+  geometry.computeVertexNormals();
+  geometry.computeBoundingBox();
+  return mergeVertices(geometry);
+}
+const carvedCube = chamferedCube();
 const globe = new T.SphereGeometry(1, 16, 12);
 const stone = new T.SphereGeometry(1, 7, 5);
 const cylinder = new T.CylinderGeometry(1, 1, 1, 12);
 const cone = new T.ConeGeometry(1, 1, 16);
 const plane = new T.PlaneGeometry();
-const white = new T.MeshLambertMaterial();
+for (const geometry of [cube, carvedCube, globe, stone, cylinder, cone, plane]) geometry.userData.shared = true;
+const white = surface('plaster');
+const untextured = new T.MeshStandardMaterial({ roughness: 0.93 });
+const painted = new T.MeshStandardMaterial({ roughness: 0.93, vertexColors: true });
+const paintedSurface = surface('plaster', true);
 const flat = new T.MeshBasicMaterial();
 const beamAxis = v(0, 1, 0);
 
@@ -30,10 +73,13 @@ export function shape(
   h = w,
   d = w,
 ) {
-  const m = new T.Mesh(geo, typeof paint === 'string' ? (paint.startsWith('!') ? flat : white) : paint);
+  const lit = geo.hasAttribute('color') ? (geo.hasAttribute('uv') ? paintedSurface : painted) :
+    geo.hasAttribute('uv') ? white : untextured;
+  const m = new T.Mesh(geo, typeof paint === 'string' ? (paint.startsWith('!') ? flat : lit) : paint);
   if (typeof paint === 'string') m.userData.tint = paint.replace('!', '');
   m.scale.set(w, h, d);
   m.position.set(x, y, z);
+  m.castShadow = m.receiveShadow = !(m.material instanceof T.MeshBasicMaterial) && !m.material.transparent;
   p.add(m);
   return m;
 }
@@ -47,7 +93,11 @@ export function box(
   h: number,
   d: number,
 ) {
-  return shape(p, cube, c, x, y, z, w, h, d);
+  const crafted = Math.max(w, h, d) >= 0.13 && Math.min(w, h, d) >= 0.018;
+  return shape(p, crafted ? carvedCube : cube, c, x, y, z, w, h, d);
+}
+export function bevelBox(p: T.Object3D, c: Paint, x: number, y: number, z: number, w: number, h: number, d: number) {
+  return shape(p, carvedCube, c, x, y, z, w, h, d);
 }
 export function ball(p: T.Object3D, c: Paint, x: number, y: number, z: number, w: number, h = w, d = w) {
   return shape(p, Math.max(w, h, d) < 0.15 ? stone : globe, c, x, y, z, w, h, d);
@@ -92,12 +142,13 @@ export function batch(root: T.Object3D) {
   for (const chunks of sets.values()) {
     const { geometry, material } = chunks[0]!;
     const draw = new T.InstancedMesh(geometry, material, chunks.length);
-    draw.castShadow = draw.receiveShadow = material instanceof T.MeshLambertMaterial;
+    draw.castShadow = draw.receiveShadow = !(material instanceof T.MeshBasicMaterial);
     chunks.forEach((o, i) => {
       draw.setMatrixAt(i, matrix.multiplyMatrices(inverse, o.matrixWorld));
       draw.setColorAt(i, color.set(o.userData.tint ?? '#ffffff'));
       o.removeFromParent();
     });
+    indexedRaycast(draw);
     root.add(draw);
   }
 }
@@ -119,9 +170,13 @@ export function dispose(root: T.Object3D) {
     }
   });
   for (const m of materials) {
-    if ('map' in m && m.map instanceof T.Texture) m.map.dispose();
-    if (m !== white && m !== flat) m.dispose();
+    if (sharedSurface(m) || m.userData.shared === true) continue;
+    const textures = new Set(Object.values(m).filter((value): value is T.Texture => value instanceof T.Texture));
+    for (const texture of textures) texture.dispose();
+    if (m !== white && m !== flat && m !== untextured && m !== painted) m.dispose();
   }
-  for (const g of geometry) g.dispose();
+  // Shared source profiles can still belong to other live actors and districts.
+  // Instance buffers are released above; only explicitly shared geometry stays.
+  for (const g of geometry) if (g.userData.shared !== true) g.dispose();
   root.removeFromParent();
 }

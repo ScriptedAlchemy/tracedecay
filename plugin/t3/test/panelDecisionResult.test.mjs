@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { stableDecisionKey } from '../src/backgroundConsumerSearch.ts';
+import { decisionResultKey } from '../src/backgroundConsumerSearch.ts';
 import { openPanel } from './openPanel.mjs';
 
 test('the project page reopens a decision only in the selected thread and revision',
   { skip: !process.env.T3_ROOT, timeout: 90000 }, async t => {
     const page = await openPanel(t);
-    const key = stableDecisionKey('src/account.ts', 9);
+    const key = decisionResultKey('src/account.ts', 9);
     await page.evaluate(async resultKey => {
       const client = {
         invoke: async (_, operation, input, options) => {
@@ -34,6 +34,6 @@ test('the project page reopens a decision only in the selected thread and revisi
     await page.evaluate(() => window.selectHit());
     await page.getByText(/Open this decision from a thread/).waitFor();
     assert.deepEqual(await page.evaluate(() => window.requests), ['first', 'other', 'denied'].map(threadId => ({
-      threadId, operation: 'decision-search', input: { revision: 9, limit: 1 },
+      threadId, operation: 'decision-search', input: { path: 'src/account.ts', revision: 9, limit: 1 },
     })));
   });

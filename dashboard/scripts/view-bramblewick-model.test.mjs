@@ -52,7 +52,8 @@ test('render the real mill, inspect the sheet, orbit offline and isolate its lam
   await checkPixels(mill.preview, 1);
   await checkPixels(mill.views, 2);
 
-  const browser = await chromium.launch({ args: process.platform === 'darwin' ? ['--use-angle=metal'] : [] });
+  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
+    args: process.platform === 'darwin' ? ['--use-angle=metal'] : [] });
   t.after(() => browser.close());
   const page = await browser.newPage({ offline: true });
   await page.goto(pathToFileURL(mill.viewer).href);
@@ -72,6 +73,9 @@ test('render the real mill, inspect the sheet, orbit offline and isolate its lam
   assert.ok(back !== rotated);
   await page.mouse.wheel(0, -100);
   await page.waitForFunction(old => document.querySelector('canvas').toDataURL() !== old, rotated);
+  await page.evaluate(async () => { (await window.viewer).close(); });
+  await page.waitForFunction(() => document.querySelector('canvas').getContext('webgl2').isContextLost());
+  await browser.close();
 
   const lamp = await render(...args, '--part', 'proof-lamp', '--out', join(dir, 'lamp'));
   assert.ok(lamp.triangles > 0 && lamp.triangles < mill.triangles);
@@ -94,7 +98,7 @@ test('isolate a nested mesh by ID and recompile local fixture edits', async (t) 
   await assert.rejects(render(fixture, '--part', 'pier'), /matched 2 objects/);
   const first = await render(fixture, '--part', '0/0', '--out', join(dir, 'first'));
   assert.deepEqual(first.dimensions, [4, 2, 2]);
-  assert.equal(first.triangles, 12);
+  assert.equal(first.triangles, 44);
   await writeFile(fixture, source.replace('setScalar(2)', 'setScalar(3)'));
   const next = await render(fixture, '--part', '0/0', '--out', join(dir, 'next'));
   assert.deepEqual(next.dimensions, [6, 3, 3]);
@@ -120,7 +124,7 @@ test('discover models by category and inspect unbatched, hidden and repeated par
   const dir = await scratch(t);
   const models = await render('--list', '--json');
   assert.equal(new Set(models.map(m => m.id)).size, models.length);
-  for (const id of ['mill', 'landmark-library', 'bridge', 'rabbit', 'boat-repair', 'stations', 'parcel']) {
+  for (const id of ['mill', 'landmark-library', 'bridge', 'rabbit', 'boat-repair', 'stations', 'parcel', 'spring-workshop', 'spring-traveller', 'spring-bridge']) {
     assert.ok(models.some(m => m.id === id && m.category && m.title), id);
   }
   const harbor = await render('--list', '--search', 'harbor', '--json');
@@ -143,7 +147,8 @@ test('browse a local gallery, filter by part, pick a mesh and return to the full
   const entries = JSON.parse(await readFile(result.manifest, 'utf8'));
   assert.equal(entries.length, result.count);
   assert.ok(entries.length >= 2);
-  const browser = await chromium.launch({ args: process.platform === 'darwin' ? ['--use-angle=metal'] : [] });
+  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
+    args: process.platform === 'darwin' ? ['--use-angle=metal'] : [] });
   t.after(() => browser.close());
   const page = await browser.newPage({ offline: true });
   page.setDefaultTimeout(6000);

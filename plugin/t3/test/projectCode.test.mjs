@@ -10,6 +10,7 @@ import { PluginOperationJson } from '@t3tools/contracts';
 import * as Schema from 'effect/Schema';
 import { createReader } from '../engine.mjs';
 import { ProjectCodeQuery, ProjectCodeQueryResult } from '../src/core/projectCode.ts';
+import { RepositoryGraph } from '../src/core/survey.ts';
 
 const addon = resolve(import.meta.dirname, '../../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node');
 const definition = 'export function greet() {\n  return "hello";\n}\nexport function separate() {}\n';
@@ -53,6 +54,39 @@ async function fixture(t) {
 
 const names = result => result.nodes.map(node => node.name);
 const groupNames = (result, key) => result.symbolGroups[0][key].map(id => result.nodes.find(node => node.id === id).name);
+
+test('repository world graph retains real native call and import evidence across a dirty checkout update', async t => {
+  const { root, reader, run, git } = await fixture(t);
+  git('-C', root, 'add', '.');
+  git('-C', root, 'commit', '-qm', 'graph fixture');
+  const environmentId = 'world-native-fixture';
+  const input = { paths: ['src', 'lib.rs'], environmentId,
+    checkoutId: createHash('sha256').update(JSON.stringify([environmentId, root])).digest('hex'),
+    head: git('-C', root, 'rev-parse', 'HEAD').toString().trim() };
+  const decode = Schema.decodeUnknownSync(RepositoryGraph);
+  const outline = await run({ operation: 'symbols', filePath: symbol.filePath });
+  const greet = outline.nodes.find(node => node.name === 'greet');
+  const first = decode(await reader.query(null, { worldGraph: input }));
+  assert.equal(first.state, 'partial');
+  assert.ok(first.nodes.some(node => node.id === greet.id && node.path === symbol.filePath));
+  const byId = new Map(first.nodes.map(node => [node.id, node]));
+  assert.ok(first.edges.some(edge => edge.kind === 'calls' && edge.target === greet.id &&
+    byId.get(edge.source)?.path === 'src/use.ts'));
+  assert.ok(first.edges.some(edge => edge.kind === 'imports' && edge.authority === 'module_resolved' &&
+    byId.get(edge.source)?.path === 'src/use.ts' && byId.get(edge.target)?.path === symbol.filePath));
+  assert.ok(first.edges.every(edge => ['syntax_exact', 'name_resolved', 'compiler_or_lsp_resolved', 'module_resolved'].includes(edge.authority)));
+  assert.equal(first.coverage.filesIndexed, 4);
+  assert.equal((await reader.query(null, { worldGraph: input })).generation, first.generation);
+  await writeFile(join(root, symbol.filePath), 'export function renamed() {}\n');
+  const changed = decode(await reader.query(null, { worldGraph: input }));
+  assert.equal(changed.state, 'partial');
+  assert.notEqual(changed.generation, first.generation);
+  assert.ok(!changed.nodes.some(node => node.id === greet.id));
+  assert.ok(!changed.edges.some(edge => edge.source === greet.id || edge.target === greet.id));
+  const stale = decode(await reader.query(null, { worldGraph: { ...input, head: '0'.repeat(40) } }));
+  assert.equal(stale.state, 'stale');
+  assert.deepEqual(stale.edges, []);
+});
 
 test('project queries preserve native symbol and call evidence, UTF-16 locations and shortest routes', async t => {
   const { run, reader } = await fixture(t);
@@ -281,6 +315,7 @@ test('a linked checkout never borrows the main generation or its source evidence
   const result = await run({ operation: 'callees', symbol: { name: 'linked' } }, alias);
   const direct = await run({ operation: 'status' }, linked);
   assert.equal(direct.index.generation, result.index.generation);
+  assert.notEqual(result.index.generation, main.index.generation);
   assert.deepEqual(names(result), ['linked']);
   assert.notEqual(result.sourceDigests[0].digest, main.sourceDigests[0].digest);
   assert.equal(result.unresolvedReferences[0].name, 'missing');
@@ -474,20 +509,22 @@ test('memory-only ranking works without a Git checkout', async t => {
   assert.equal(score.scoreMillionths, 1_000_000);
 });
 
-test('status revalidates the generation without copying its native graph on every read', async t => {
+test('status revalidates the generation with one native census and no graph copies', async t => {
   const { root, run } = await fixture(t);
   const { CodeEngine } = createRequire(import.meta.url)(addon);
-  const read = t.mock.method(CodeEngine.prototype, 'facts');
+  const census = t.mock.method(CodeEngine.prototype, 'selectProjectCodeV1');
+  const facts = t.mock.method(CodeEngine.prototype, 'facts');
   const first = await run({ operation: 'status' });
-  assert.equal(read.mock.callCount(), 1);
+  assert.equal(census.mock.callCount(), 1);
   assert.deepEqual(await run({ operation: 'status' }), first);
-  assert.equal(read.mock.callCount(), 1);
+  assert.equal(census.mock.callCount(), 1);
   await writeFile(join(root, symbol.filePath), 'export function edited() {}');
   const next = await run({ operation: 'status' });
   assert.equal(next.index.generation, first.index.generation + 1);
-  assert.equal(read.mock.callCount(), 2);
+  assert.equal(census.mock.callCount(), 2);
   assert.deepEqual(await run({ operation: 'status' }), next);
-  assert.equal(read.mock.callCount(), 2);
+  assert.equal(census.mock.callCount(), 2);
+  assert.equal(facts.mock.callCount(), 0);
 });
 
 test('name-only Rust receiver evidence stays heuristic, direct and separate from test reachability', async t => {

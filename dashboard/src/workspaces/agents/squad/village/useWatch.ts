@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useMemo, useState, type RefObject } from 'react';
 import { nextShot, shots, type Shot } from './playback.ts';
 import type { Resident } from './residents.ts';
 
@@ -18,7 +18,7 @@ export function useWatch(
   const enabled = !!watch;
   const current = useMemo(() => (enabled ? shots(people) : new Map<string, Shot>()), [people, enabled]);
   const shot = watch?.key && !disabled ? current.get(watch.key) : undefined;
-  const stop = () => set(null);
+  const stop = useCallback(() => set(null), []);
 
   useEffect(() => stop(), [disabled, selection]);
   useEffect(() => {

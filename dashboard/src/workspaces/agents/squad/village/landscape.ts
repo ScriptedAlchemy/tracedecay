@@ -1,16 +1,19 @@
 import * as T from 'three';
 import { region } from './region.ts';
-import { ball, batch, box, disc, group, panel, point, shape, tau } from './models.ts';
+import { batch, bevelBox as box, disc, group, panel, point, shape, tau, type Paint } from './models.ts';
 import { brush, leaves, paper } from './paint.ts';
 import { foliage, post } from './town.ts';
 import { stream } from './geography.ts';
-import { bridges, planting, valley, type Plant, type Planting, type Valley } from './valley.ts';
+import { planting, valley, type LandscapeUse, type Plant, type Planting, type Valley } from './valley.ts';
 import type { HomeStyle } from './architecture.ts';
+import { canopyMass, canopyTree, meadowClump } from './vegetation.ts';
+import { finishSurface, surface } from './surfaces.ts';
+import { archedFrame, archedPanel } from './architecturalProfiles.ts';
 
 // Faceted stone and soft crowns read as carved shapes from across the valley.
 const boulder = new T.DodecahedronGeometry(1, 0);
 const menhir = new T.OctahedronGeometry(1, 0);
-const blob = new T.IcosahedronGeometry(1, 1);
+const blob = canopyMass;
 const prism = new T.ExtrudeGeometry(
   new T.Shape([new T.Vector2(-0.5, 0), new T.Vector2(0.5, 0), new T.Vector2(0, 1)]),
   { depth: 1, bevelEnabled: false },
@@ -21,6 +24,13 @@ const blooms = ['#fff2a8', '#ffc9dc', '#ffae52', '#e2d0ff'];
 // A dome that ends at its rim, and half a hoop standing over it as one rib.
 const dome = new T.SphereGeometry(1, 20, 8, 0, tau, 0, Math.PI / 2);
 const arch = new T.TorusGeometry(1, 0.03, 4, 20, Math.PI);
+const roundFitting = new T.SphereGeometry(1, 12, 8);
+for (const geometry of [boulder, menhir, prism, dome, arch, roundFitting]) geometry.userData.shared = true;
+// Distant fittings deliberately use one contour at every size. This keeps a
+// street of landmarks within its draw budget while the doors gain real arches.
+function ball(parent: T.Object3D, paint: Paint, x: number, y: number, z: number, w: number, h = w, d = w) {
+  return shape(parent, roundFitting, paint, x, y, z, w, h, d);
+}
 
 function ground(centers: T.Vector3[], seed: number, vale: Valley, plan: Planting) {
   const size = vale.size;
@@ -94,7 +104,7 @@ function ground(centers: T.Vector3[], seed: number, vale: Valley, plan: Planting
     lanes.bezierCurveTo(bx, bz, cx, cz, dx, dz);
   }
   for (const { x, z } of centers) {
-    for (const side of [-1, 1]) {
+    for (const side of vale.use === 'preview' ? [-1, 1] : []) {
       lanes.moveTo(x, z);
       lanes.quadraticCurveTo(x + side * 1.8, z - 4, x + side * 4.25, z - 6.9);
       lanes.moveTo(x, z);
@@ -159,14 +169,15 @@ function ground(centers: T.Vector3[], seed: number, vale: Valley, plan: Planting
   return finish(21);
 }
 
-export function landscape(centers: T.Vector3[], seed: number) {
+export function landscape(centers: T.Vector3[], seed: number, use: LandscapeUse = 'agent-hub') {
   const scenery = new T.Group();
-  const vale = valley(centers, seed);
+  scenery.name = use === 'agent-hub' ? 'agent-hub-garden' : 'landscape-preview';
+  const vale = valley(centers, seed, use);
   const plan = planting(vale, centers, seed);
   shape(
     scenery,
     vale.surface,
-    new T.MeshLambertMaterial({ map: ground(centers, seed, vale, plan), vertexColors: true }),
+    new T.MeshStandardMaterial({ map: ground(centers, seed, vale, plan), vertexColors: true, roughness: 0.96 }),
     0,
     0,
     0,
@@ -176,6 +187,10 @@ export function landscape(centers: T.Vector3[], seed: number) {
     .map((i) => foliage[i]!)
     .map((colors) => new T.MeshBasicMaterial({ map: leaves(colors), side: T.DoubleSide, alphaTest: 0.48 }));
   const r = brush(seed);
+  const distance = (plant: Plant) => Math.min(...centers.map(center =>
+    (plant.x - center.x) ** 2 + (plant.z - center.z) ** 2));
+  const closeTrees = new Set(plan.plants.filter(plant => plant.form !== 'shrub')
+    .sort((a, b) => distance(a) - distance(b)).slice(0, 18));
   function tree({ x, y, z, scale, tone, form }: Plant) {
     const colors = foliage[land.crowns[tone]!]!;
     // Sink each trunk a little so it meets the slope on every side.
@@ -259,12 +274,27 @@ export function landscape(centers: T.Vector3[], seed: number) {
         tuft.rotation.z = r() * 0.42 - 0.21;
       }
   }
-  for (const plant of plan.plants) tree(plant);
+  for (const plant of plan.plants) {
+    if (!closeTrees.has(plant)) {
+      tree(plant);
+      continue;
+    }
+    const canopy = canopyTree(scenery, seed ^ Math.floor(plant.x * 971 + plant.z * 577),
+      plant.tone % 3 === 1 ? 'blossom' : 'green');
+    canopy.position.set(plant.x, plant.y - 0.1 * plant.scale, plant.z);
+    canopy.scale.setScalar(plant.scale * 3);
+  }
   for (const k of plan.rocks) {
     const stone = shape(scenery, k.standing ? menhir : boulder, stones[k.shade]!, k.x, k.y, k.z, k.w, k.h, k.d);
+    stone.material = surface('stone');
     stone.rotation.set(k.lean, k.turn, k.lean * 0.6);
     if (k.moss && !k.standing)
       shape(scenery, blob, '#6f8a3e', k.x, k.y + k.h * 0.62, k.z, k.w * 0.62, k.h * 0.22, k.d * 0.62);
+  }
+  for (const [i, drift] of plan.drifts.filter(drift => drift.tone < 4).slice(0, 40).entries()) {
+    const flowers = meadowClump(scenery, seed ^ (i + 1) * 1597);
+    flowers.position.set(drift.x, vale.height(drift.x, drift.z), drift.z);
+    flowers.scale.setScalar(drift.scale * 0.8);
   }
   for (const { x, z, scale, tone } of plan.reeds)
     for (let k = 0; k < 4; k++) {
@@ -287,17 +317,27 @@ export function landscape(centers: T.Vector3[], seed: number) {
       );
     if (!tone) ball(scenery, '!#ffd9ea', x + 0.3, 0.1, z, 0.11);
   }
-  for (const z of bridges(centers)) {
+  for (const z of vale.crossings) {
     const bridge = group(scenery, stream(z), 0, z);
     bridge.rotation.y = 0.095;
+    bridge.name = 'bridge';
     for (let j = -9; j <= 9; j++)
-      box(bridge, j % 2 ? '#aa5538' : '#de9149', j * 0.335, 0.32 - j * j * 0.0034, 0, 0.326, 0.123, 1.96);
+      box(bridge, j % 2 ? '#aa5538' : '#de9149', j * 0.335, 0.32 - j * j * 0.0034, 0, 0.326, 0.123, 1.96).name = 'plank';
     for (const s of [-1, 1]) {
       for (const x of [-2.8, 0, 2.8]) disc(bridge, '#854538', x, 0.46, s * 0.88, 0.1, 0.94);
-      box(bridge, '#90472e', 0, 0.76, s * 0.88, 5.85, 0.114, 0.12);
+      box(bridge, '#90472e', 0, 0.76, s * 0.88, 5.85, 0.114, 0.12).name = 'rail';
+      for (let section = -2; section <= 2; section++) {
+        const brace = box(bridge, '#854538', section * 1.12, 0.47, s * 0.88, 1.18, 0.065, 0.075);
+        brace.rotation.z = (section % 2 ? 1 : -1) * 0.34;
+        disc(bridge, '#493a32', section * 1.12, 0.77, s * 0.88, 0.025, 0.018);
+      }
       post(bridge, 2.8 * s, s * 0.88, 1.24);
     }
+    // Wooden joinery and dowels share the existing timber draw; the lantern
+    // cages keep their metal finish and the panes retain their unlit paint.
+    finishSurface(bridge, 'timber', mesh => mesh.material === surface('plaster'));
   }
+  finishSurface(scenery, 'foliage', mesh => mesh.geometry === blob);
   batch(scenery);
   return scenery;
 }
@@ -343,9 +383,11 @@ function pitched(
 }
 
 function doorway(p: T.Object3D, color: string, x: number, z: number) {
-  box(p, wood, x, 0.86, z, 0.92, 1.42, 0.14);
-  ball(p, wood, x, 1.56, z, 0.46, 0.44, 0.07);
-  box(p, color, x, 0.83, z + 0.06, 0.7, 1.28, 0.07);
+  archedPanel(p, color, x, 0.15, z - 0.04, 0.82, 1.8, 0.1);
+  archedFrame(p, wood, x, 0.15, z + 0.015, 0.94, 1.86, 0.11);
+  for (const seam of [-0.22, 0, 0.22]) box(p, wood, x + seam, 0.81, z + 0.069, 0.014, 1.22, 0.008);
+  for (const y of [0.43, 0.89]) box(p, wood, x, y, z + 0.085, 0.68, 0.036, 0.022);
+  ball(p, gold, x + 0.23, 0.82, z + 0.108, 0.033);
   ball(p, lit, x, 1.28, z + 0.1, 0.17, 0.17, 0.04);
 }
 
@@ -468,7 +510,7 @@ const builders: Record<HomeStyle, (g: T.Group, tile: string, accent: string) => 
       lamp(wing, 0.1 * s, 1.02, 0.91, 0.3);
     }
     box(g, '#d8c3a0', 0, 0.1, 1.42, 1.7, 0.2, 0.84);
-    box(g, '#546a83', 0, 0.9, 1.02, 0.8, 1.5, 0.1);
+    doorway(g, '#546a83', 0, 1.02);
     for (const s of [-1, 1]) disc(g, '#fff0c8', s * 0.62, 1.05, 1.5, 0.13, 1.8);
     box(g, '#fff0c8', 0, 2.02, 1.42, 1.6, 0.2, 0.5);
     shape(g, prism, tile, 0, 2.12, 1.42, 1.7, 0.5, 0.5);

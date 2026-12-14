@@ -27,10 +27,14 @@ async function mountSquad(t) {
     window.requests = [request('lead', 'root-approval', 'grandchild', 'Nested approval')];
     window.mode = 'ready';
     window.opened = [];
+    window.readScopes = [];
+    window.readSignals = [];
     window.client = {
       commandAvailability: () => ({ available: false }),
-      async invoke(_identity, operation) {
+      async invoke(_identity, operation, _input, options) {
         if (operation.localId !== 'squad') return { ok: false, code: 'forbidden', retryable: false };
+        window.readScopes.push(options.scope);
+        window.readSignals.push(options.signal);
         if (window.mode === 'denied') return { ok: false, code: 'forbidden', retryable: false };
         return { ok: true, value: { revision: 1, state: 'ready', next: null, threads: [{
           type: 'thread', threadId: 'lead', revision: '1', watermark: 1, gaps: [],
@@ -44,6 +48,15 @@ async function mountSquad(t) {
       actions: { openResource(resource) { window.opened.push(resource); return { status: 'completed' }; } },
     });
     window.show = (next = scope) => window.mount(window.client, window.props(next));
+    window.showProject = (next = { environmentId: scope.environmentId, projectId: scope.projectId }) => window.mount(window.client, {
+      scope: next,
+      actions: { async openRuntimeRequest(resource) {
+        if (window.refuseRequest) return { status: 'refused', reason: 'unavailable' };
+        window.opened.push(resource);
+        return { status: 'completed' };
+      } },
+      openPluginView: async () => false,
+    }, 'navigation.page');
   }, scope);
   await install();
   return { page, errors, install };
@@ -51,28 +64,77 @@ async function mountSquad(t) {
 
 const selectedHeading = page => page.getByRole('region', { name: 'Selected agent' }).locator('h3');
 const attention = page => page.getByRole('region', { name: 'Attention' });
+async function openAttention(page) {
+  const requests = page.getByRole('button', { name: 'Requests', exact: true });
+  await requests.waitFor();
+  if (!await attention(page).isVisible()) await requests.click();
+  await attention(page).waitFor();
+}
 const focusedRequest = page => page.evaluate(() => {
   const active = document.activeElement;
   return active?.textContent === 'Open request' ? active.closest('li')?.textContent ?? '' : (active?.tagName ?? '');
 });
-async function showRequests(page) {
-  const requests = page.getByRole('button', { name: 'Requests', exact: true });
-  await requests.or(attention(page)).first().waitFor();
-  if (!await attention(page).isVisible()) await requests.click();
-  await attention(page).waitFor();
-}
 async function remount(page, next) {
   await page.evaluate(() => window.unmount());
   await page.getByRole('region', { name: 'Attention' }).waitFor({ state: 'detached' });
   await page.evaluate(next => window.show(next), next ?? scope);
-  await showRequests(page);
+  await openAttention(page);
 }
+
+async function changeScope(page, next) {
+  await page.evaluate(async next => {
+    window.previousScopeRead = window.readSignals.at(-1);
+    await window.show(next);
+  }, next);
+  // root.render schedules a commit. The old read's cancellation and a new
+  // live read establish that the new scope, rather than the old DOM, is ready.
+  await page.waitForFunction(() => window.previousScopeRead.aborted &&
+    window.readSignals.some(signal => signal !== window.previousScopeRead && !signal.aborted));
+  await openAttention(page);
+}
+
+test('the project page opens the exact owning request and restores only its own project selection',
+  { skip: !process.env.T3_ROOT, timeout: 90000 }, async t => {
+    const { page, errors } = await mountSquad(t);
+    await page.evaluate(() => {
+      window.requests[0].owner.threadId = 'grandchild';
+      window.requests[0].owner.requestId = 'deep-request';
+      window.showProject();
+    });
+    await openAttention(page);
+    await attention(page).getByRole('button', { name: 'Grandchild', exact: true }).click();
+    await attention(page).getByRole('button', { name: 'Open request' }).click();
+    assert.deepEqual(await page.evaluate(() => window.opened), [
+      { kind: 'runtime-request', environmentId: 'env', threadId: 'grandchild', requestId: 'deep-request' },
+    ]);
+    assert.ok((await page.evaluate(() => window.readScopes)).every(value =>
+      value.type === 'project' && value.environmentId === 'env' && value.projectId === 'project' && !('threadId' in value)));
+
+    await page.evaluate(() => window.unmount());
+    await attention(page).waitFor({ state: 'detached' });
+    await page.evaluate(() => window.showProject({ environmentId: 'env', projectId: 'other-project' }));
+    await openAttention(page);
+    assert.equal(await selectedHeading(page).count(), 0);
+    await page.evaluate(() => window.unmount());
+    await attention(page).waitFor({ state: 'detached' });
+    await page.evaluate(() => window.showProject());
+    await openAttention(page);
+    assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
+    assert.match(await focusedRequest(page), /deep-request/);
+
+    await page.evaluate(() => { window.refuseRequest = true; });
+    await attention(page).getByRole('button', { name: 'Open request' }).click();
+    await attention(page).getByRole('alert').waitFor();
+    assert.equal((await page.evaluate(() => window.opened)).length, 1);
+    assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
+    assert.deepEqual(errors, []);
+  });
 
 test('the emitted panel keeps its scoped selection across ordinary remounts and returns focus to a request once',
   { skip: !process.env.T3_ROOT, timeout: 90000 }, async t => {
     const { page, errors } = await mountSquad(t);
     await page.evaluate(() => window.show());
-    await showRequests(page);
+    await openAttention(page);
     await attention(page).getByRole('button', { name: 'Grandchild', exact: true }).click();
     assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
     assert.deepEqual(await page.evaluate(() => window.opened), []);
@@ -101,7 +163,7 @@ test('the emitted panel keeps its scoped selection across ordinary remounts and 
     assert.doesNotMatch(await focusedRequest(page), /root-approval/);
     assert.equal((await page.evaluate(() => window.opened)).length, 2);
 
-    await showRequests(page);
+    await openAttention(page);
     await attention(page).getByRole('button', { name: 'Grandchild', exact: true }).click();
     assert.equal(await selectedHeading(page).count(), 0);
     await remount(page);
@@ -114,7 +176,7 @@ test('a remembered selection never leaks into a foreign scope and returns with i
 }, async t => {
   const { page, errors } = await mountSquad(t);
   await page.evaluate(() => window.show());
-  await showRequests(page);
+  await openAttention(page);
   await attention(page).getByRole('button', { name: 'Grandchild', exact: true }).click();
   assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
   for (const foreign of [
@@ -124,9 +186,40 @@ test('a remembered selection never leaks into a foreign scope and returns with i
   ]) {
     await remount(page, foreign);
     assert.equal(await selectedHeading(page).count(), 0, JSON.stringify(foreign));
+    await page.getByRole('button', { name: 'Residents', exact: true }).click();
+    await page.getByRole('region', { name: 'Agent roster' })
+      .getByRole('button', { name: 'Delegate, codex, running', exact: true }).click();
+    assert.equal(await selectedHeading(page).textContent(), 'Delegate');
   }
   await remount(page);
   assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
+  await remount(page, { ...scope, threadId: 'other-thread' });
+  assert.equal(await selectedHeading(page).textContent(), 'Delegate');
+  assert.deepEqual(await page.evaluate(() => window.opened), []);
+  assert.deepEqual(errors, []);
+});
+
+test('an in-place thread scope change clears selection and restores only that thread’s remembered choice', {
+  skip: !process.env.T3_ROOT, timeout: 90000,
+}, async t => {
+  const { page, errors } = await mountSquad(t);
+  await page.evaluate(() => window.show());
+  await openAttention(page);
+  await attention(page).getByRole('button', { name: 'Grandchild', exact: true }).click();
+  assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
+
+  const foreign = { ...scope, threadId: 'other-thread' };
+  await changeScope(page, foreign);
+  assert.equal(await selectedHeading(page).count(), 0);
+  await page.getByRole('button', { name: 'Residents', exact: true }).click();
+  await page.getByRole('region', { name: 'Agent roster' })
+    .getByRole('button', { name: 'Delegate, codex, running', exact: true }).click();
+  assert.equal(await selectedHeading(page).textContent(), 'Delegate');
+  await changeScope(page, scope);
+  assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
+  await changeScope(page, foreign);
+  assert.equal(await selectedHeading(page).textContent(), 'Delegate');
+  assert.deepEqual(await page.evaluate(() => window.opened), []);
   assert.deepEqual(errors, []);
 });
 
@@ -135,7 +228,7 @@ test('a browser reload restores the scoped selection without replaying request n
 }, async t => {
   const { page, errors, install } = await mountSquad(t);
   await page.evaluate(() => window.show());
-  await showRequests(page);
+  await openAttention(page);
   await attention(page).getByRole('button', { name: 'Grandchild', exact: true }).click();
   await attention(page).getByRole('button', { name: 'Open request' }).click();
 
@@ -143,7 +236,7 @@ test('a browser reload restores the scoped selection without replaying request n
   await page.waitForFunction(() => typeof window.mount === 'function');
   await install();
   await page.evaluate(next => window.show(next), { ...scope, environmentId: 'other-env' });
-  await showRequests(page);
+  await openAttention(page);
   assert.equal(await selectedHeading(page).count(), 0);
   await remount(page);
   assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
@@ -156,7 +249,7 @@ test('a remembered selection is released when project access is revoked and neve
   { skip: !process.env.T3_ROOT, timeout: 90000 }, async t => {
     const { page, errors } = await mountSquad(t);
     await page.evaluate(() => window.show());
-    await showRequests(page);
+    await openAttention(page);
     await attention(page).getByRole('button', { name: 'Grandchild', exact: true }).click();
     assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
     await remount(page);
@@ -168,10 +261,10 @@ test('a remembered selection is released when project access is revoked and neve
     await page.evaluate(() => { window.mode = 'ready'; });
     await page.evaluate(() => window.unmount());
     await page.evaluate(() => window.show());
-    await showRequests(page);
+    await openAttention(page);
     assert.equal(await selectedHeading(page).count(), 0, 'the revoked selection came back');
 
-    await showRequests(page);
+    await openAttention(page);
     await attention(page).getByRole('button', { name: 'Grandchild', exact: true }).click();
     await page.evaluate(() => {
       window.roster = window.roster.filter(actor => actor.name !== 'Grandchild');
@@ -194,7 +287,7 @@ test('the project page opens the exact owner and restores the selected agent and
       }, 'navigation.page');
       return window.show();
     });
-    await showRequests(page);
+    await openAttention(page);
     const open = attention(page).getByRole('button', { name: 'Open request' });
     assert.equal(await open.count(), 0, 'hosts without request navigation remain read-only');
     await page.evaluate(() => {
@@ -205,7 +298,7 @@ test('the project page opens the exact owner and restores the selected agent and
       window.refuse = true;
       return window.show();
     });
-    await showRequests(page);
+    await openAttention(page);
     await attention(page).getByRole('button', { name: 'Grandchild', exact: true }).click();
     await open.click();
     await attention(page).getByRole('alert').waitFor();
@@ -244,10 +337,10 @@ test('the town keeps a blocked grandchild reachable among fifty residents and re
     const button = name => page.getByRole('button', { name, exact: true });
     for (const width of [320, 460, 1080]) {
       await page.setViewportSize({ width, height: 780 });
-      const layout = await page.locator('.td-village').evaluate(town => {
+      const layout = await page.locator('.td-town').evaluate(town => {
         const { width, height } = town.getBoundingClientRect();
         const canvas = town.querySelector('canvas').getBoundingClientRect();
-        const dock = town.querySelector('.td-village-dock').getBoundingClientRect();
+        const dock = town.closest('.td-squad').querySelector('.td-squad-header').getBoundingClientRect();
         return { full: canvas.width === width && canvas.height === height,
           fits: dock.width <= width && dock.bottom <= canvas.bottom && dock.left >= canvas.left };
       });
@@ -256,7 +349,7 @@ test('the town keeps a blocked grandchild reachable among fifty residents and re
     await button('Residents').click();
     await page.getByRole('searchbox', { name: 'Find an agent' }).fill('Grandchild');
     await page.getByRole('region', { name: 'Agent roster' }).getByRole('button', { name: /^Grandchild,/ }).click();
-    await page.getByText('1 pending request · View').click();
+    await openAttention(page);
     await button('Open request').click();
     assert.deepEqual(await page.evaluate(() => window.opened),
       [{ kind: 'runtime-request', environmentId: 'env', threadId: 'lead', requestId: 'root-approval' }]);
@@ -280,9 +373,10 @@ test('a lost WebGL context shows an active map and keeps request navigation avai
     await page.locator('.td-town[data-ready=true] canvas').dispatchEvent('webglcontextlost');
     await page.getByText(/3D is unavailable/).waitFor();
     assert.equal(await page.getByRole('button', { name: 'Map', exact: true }).getAttribute('aria-pressed'), 'true');
+    await openAttention(page);
     await attention(page).getByRole('button', { name: 'Open request' }).click();
     assert.equal(await page.evaluate(() => window.opened[0].requestId), 'root-approval');
-    await page.getByRole('button', { name: 'Village' }).click();
+    await page.getByRole('button', { name: 'Village', exact: true }).click();
     await page.locator('.td-town[data-ready=true]').waitFor();
     assert.deepEqual(errors, []);
   });
@@ -307,7 +401,7 @@ test('a grandchild’s recorded edit leads to its verified symbol and cited run 
       trace: lineage('grandchild', [['patch', ['sym-load']], ['other-edit', ['sym-run']]]),
       summary: history('grandchild'),
     });
-    await showRequests(page);
+    await openAttention(page);
     await attention(page).getByRole('button', { name: 'Grandchild', exact: true }).click();
     await page.getByText('Edit evidence', { exact: true }).click();
     assert.deepEqual(await page.evaluate(() => window.evidenceReads), []);
@@ -338,7 +432,7 @@ test('a delayed workspace request only restores focus after the host confirms na
       });
       return window.show();
     });
-    await showRequests(page);
+    await openAttention(page);
     const open = attention(page).getByRole('button', { name: 'Open request' });
     await open.click();
     assert.equal(await attention(page).getByRole('alert').count(), 0);
@@ -377,8 +471,8 @@ test('a threadless project page opens the selected resident’s current file in 
       }, 'navigation.page');
       return window.show();
     });
-    await page.getByRole('button', { name: 'Residents', exact: true }).click();
-    await page.getByRole('region', { name: 'Agent roster' }).getByRole('button', { name: /^Grandchild,/ }).click();
+    await page.locator('.td-town[data-ready=true]').waitFor();
+    await page.locator('.td-town-label').getByText('Grandchild', { exact: true }).click();
     await page.getByRole('button', { name: 'Inspect current file' }).click();
     await page.getByText(/could not open this file .*scope-mismatch/).waitFor();
     assert.deepEqual(await page.evaluate(() => window.opened), [{
@@ -410,12 +504,36 @@ test('a threadless project page opens the selected resident’s current file in 
     await page.waitForFunction(() => document.activeElement?.textContent === 'Inspect current file');
     await label.waitFor();
     assert.ok(Math.abs(await center() - initial) > 5, 'kept the custom zoom on return');
-    assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
+    assert.match(await label.innerText(), /Grandchild/);
     await back();
     assert.equal(await inspect.evaluate(button => button === document.activeElement), false);
     await inspect.click();
     await page.evaluate(() => { window.roster[2].checkout.digest = 'b'.repeat(64); });
     await back();
     assert.equal(await inspect.evaluate(button => button === document.activeElement), false);
+    assert.deepEqual(errors, []);
+  });
+
+test('the emitted village follows the local operator without replaying an agent action',
+  { skip: !process.env.T3_ROOT, timeout: 90000 }, async t => {
+    const { page, errors } = await mountSquad(t);
+    const signal = kind => page.evaluate(({ scope, kind }) => window.mount(window.client, {
+      ...window.props(scope), ...(kind && { operatorActivity: { kind } }),
+    }), { scope, kind });
+    await signal('composing');
+    const operator = page.locator('.td-town-operator');
+    await operator.waitFor();
+    assert.match(await operator.textContent(), /composing · Lead/);
+    for (const [kind, label] of [
+      ['sent', /sent a message/], ['pr', /reviewing a pull request/],
+      ['terminal', /at the terminal/], ['approved', /approved a request/], ['focused', /here/],
+    ]) {
+      await signal(kind);
+      await operator.filter({ hasText: label }).waitFor();
+      assert.match(await operator.textContent(), /· Lead/);
+    }
+    await signal(null);
+    await operator.waitFor({ state: 'detached' });
+    assert.deepEqual(await page.evaluate(() => window.opened), []);
     assert.deepEqual(errors, []);
   });

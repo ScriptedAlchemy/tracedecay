@@ -1,7 +1,7 @@
 import { useFeatureClient, type FeatureScope } from '@t3tools/plugin-api/feature-client';
 import { useEffect, useState } from 'react';
 import { readAdoptedDecisions } from './adoption/readDefinition.ts';
-import { adoptedDecisionKey, stableDecisionKey } from './backgroundConsumerSearch.ts';
+import { adoptedDecisionKey, readDecisionResultKey } from './backgroundConsumerSearch.ts';
 import { readDecisions } from './decisionSearch.ts';
 import { identity } from './schema.ts';
 
@@ -24,9 +24,11 @@ function AdoptedResult({ hit }: { hit: Recalled }) {
 
 export function DecisionSearchResult({ scope, resultKey }: { scope: FeatureScope; resultKey: string }) {
   const client = useFeatureClient();
-  const [hit, setHit] = useState<Hit | Recalled | null>();
+  const [selected, setSelected] = useState<{ client: typeof client; owner: string; hit: Hit | Recalled | null }>();
   const { environmentId, projectId, threadId } = scope;
   const [refresh, setRefresh] = useState(0);
+  const owner = JSON.stringify([environmentId, projectId, threadId, resultKey, refresh]);
+  const hit = selected?.client === client && selected.owner === owner ? selected.hit : undefined;
   useEffect(() => {
     if (!resultKey.startsWith('decision:adopted:')) return;
     const recheck = () => setRefresh(n => n + 1);
@@ -34,7 +36,7 @@ export function DecisionSearchResult({ scope, resultKey }: { scope: FeatureScope
     return () => window.removeEventListener('focus', recheck);
   }, [resultKey]);
   useEffect(() => {
-    setHit(undefined);
+    const setHit = (hit: Hit | Recalled | null) => setSelected({ client, owner, hit });
     const controller = new AbortController();
     const { signal } = controller;
     const options = { scope: { environmentId, projectId, threadId }, signal, deadlineMs: 20000 };
@@ -51,11 +53,11 @@ export function DecisionSearchResult({ scope, resultKey }: { scope: FeatureScope
           hit.sources.every(ref => ref.threadId === threadId) &&
           adoptedDecisionKey(hit.adoption.digest, hit.index) === resultKey ? hit : null;
       }
-      const revision = Number(/^decision:([1-9]\d*):[0-9a-f]{8}$/.exec(resultKey)?.[1]);
-      if (!Number.isSafeInteger(revision)) return null;
-      const result = await client.invoke(identity, readDecisions, { revision, limit: 1 }, options);
+      const target = readDecisionResultKey(resultKey);
+      if (!target) return null;
+      const result = await client.invoke(identity, readDecisions, { ...target, limit: 1 }, options);
       const row = result.ok && result.value.state === 'ready' ? result.value.decisions[0] : undefined;
-      return row && stableDecisionKey(row.path, row.revision) === resultKey ? row : null;
+      return row && row.path === target.path && row.revision === target.revision ? row : null;
     }
     void read().then(row => {
       if (!signal.aborted) setHit(row);
@@ -63,7 +65,7 @@ export function DecisionSearchResult({ scope, resultKey }: { scope: FeatureScope
       if (!signal.aborted) setHit(null);
     });
     return () => controller.abort();
-  }, [client, environmentId, projectId, threadId, resultKey, refresh]);
+  }, [client, environmentId, projectId, threadId, resultKey, owner]);
 
   if (!hit) return <p role="status">{hit === null
     ? 'This decision is unavailable. Search again to see current results.'

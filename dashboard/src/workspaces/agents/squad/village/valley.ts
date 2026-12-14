@@ -125,15 +125,19 @@ function toSegment(x: number, z: number, ax: number, az: number, bx: number, bz:
 }
 
 export type Valley = ReturnType<typeof valley>;
+export type LandscapeUse = 'agent-hub' | 'preview';
 
 // A river valley fitted around the town. The floor is the existing plane; the
 // slopes begin beyond it and climb highest behind the village, away from the camera.
-export function valley(centers: readonly T.Vector3[], seed: number) {
+export function valley(centers: readonly T.Vector3[], seed: number, use: LandscapeUse = 'agent-hub') {
   const extent = Math.max(...centers.map((p) => Math.max(Math.abs(p.x), Math.abs(p.z))));
   const size = extent * 3 + 62,
     half = size / 2;
   const grove = orchardCenter(centers);
-  const lanes = roads(centers);
+  // A roster is not a code graph. Decorative connections belong only to an
+  // explicitly requested model preview; live hubs preserve independent plots.
+  const lanes = use === 'preview' ? roads(centers) : [];
+  const crossings = use === 'preview' ? bridges(centers) : [];
   const west = Math.min(...centers.map((p) => p.x)),
     east = Math.max(...centers.map((p) => p.x)),
     north = Math.min(...centers.map((p) => p.z)),
@@ -331,7 +335,7 @@ export function valley(centers: readonly T.Vector3[], seed: number) {
   surface.setAttribute('color', new T.BufferAttribute(color, 3));
   const steep = (x: number, z: number) =>
     Math.hypot(height(x + 0.8, z) - height(x - 0.8, z), height(x, z + 0.8) - height(x, z - 0.8)) / 1.6;
-  return { size, extent, lanes, grove, frame, surface, height, path, clearance, steep };
+  return { size, extent, lanes, crossings, use, grove, frame, surface, height, path, clearance, steep };
 }
 
 export type Planting = ReturnType<typeof planting>;
@@ -565,7 +569,7 @@ export function planting(vale: Valley, centers: readonly T.Vector3[], seed: numb
     }
 
   // Boulders, reed beds and lily pads break the bank between bridges and leave the channel to the boats.
-  const crossings = bridges(centers);
+  const crossings = vale.crossings;
   for (let z = -limit, steps = 0; z < limit && steps < 240; z += 2.2 + r() * 1.6, steps++)
     for (const s of [-1, 1]) {
       const pick = r(),

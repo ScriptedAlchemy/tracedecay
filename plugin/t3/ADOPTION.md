@@ -303,19 +303,27 @@ its source revision, collection revision, and digest. A missing, moved,
 changed, or redacted canonical source refuses verification as
 `evidence-unavailable` without hiding the record.
 
-### Recall one decision in a message
+### Explicitly recall one adopted decision
 
-In the thread that owns all the cited messages, send
-`tracedecay recall-adopted <factId>` directly from the web or mobile client.
-The panel shows the command for saved decisions with citations in this
-thread and no successor. Search and automatic recall do not send these facts.
+In the thread that owns every cited message, send
+`tracedecay recall-adopted <factId>` as a direct web or mobile user message.
+The adopted-history panel shows this command for saved, current records with
+message references in the selected thread. The command uses the ordinary T3
+context delivery and receipt path; it does not write another copy of the fact.
 
-T3 checks the original user request, reviewed handoff and each canonical
-message again before delivery. A missing or changed citation, retraction,
-supersession or incomplete provenance keeps the fact out of the prompt.
-The complete decision and citations must fit the context budget. Imported
-facts are historical data and can be incorrect even when their sources verify.
-The ordinary T3 receipt records delivery and prevents duplicate sends.
+Delivery requires the reviewed handoff, a saved fact without a successor, and
+current canonical message digests. The reader checks run state and source
+redaction, then rechecks the adoption collection and thread revision. T3 repeats
+that validation before sending and fences accepted or uncertain prior deliveries.
+Retractions, tombstones, changed sources, other-thread sources, and commands
+authored by agents or automation contribute no context. Facts without message
+evidence and facts too large to fit with their complete provenance remain
+available in the inspection panel. The context labels the fact as imported
+historical data; verification establishes its citations, not its correctness.
+
+Existing path-based recall, search ranking and automatic context do not consume
+adopted facts. Their exports do not contain the file citations, timestamps and
+ranking metadata those callers require.
 
 ## Record a retraction
 

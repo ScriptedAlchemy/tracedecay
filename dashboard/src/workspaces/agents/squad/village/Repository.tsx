@@ -1,13 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { squadHash } from '../layout.ts';
-import type { BranchTip, MapQuery, ProjectWork, RepositoryEntry, RepositorySurvey } from '../model.ts';
+import type { BranchTip, MapQuery, ProjectWork, RepositoryEntry, RepositorySurvey, RepositoryGraph } from '../model.ts';
 import type { Resident } from './residents.ts';
+import { harborFleet } from './harbor.ts';
 import { workName } from './work.ts';
 import { usePlotZoom } from './usePlotZoom.ts';
 import { currentHomes, fileWorkshop, houseNames } from './history.ts';
 import { region } from './region.ts';
 import { folderLandmark } from './estateLayout.ts';
 import { branchWear, tipLabel, wearGuide, wearNames, type Wear } from './wear.ts';
+import { Walk, type WalkBookmark } from './Walk.tsx';
+import type { WalkControl, WalkPose as FreeRoamPose } from './walking.ts';
+import { observedTravel } from './travel.ts';
+import { worldMap, roadNames } from './worldmap.ts';
 import './Repository.css';
 
 export interface Plot {
@@ -16,6 +21,14 @@ export interface Plot {
   level: Wear;
   entry?: RepositoryEntry;
   tip?: BranchTip;
+}
+function walkKey(key: string): WalkControl | undefined {
+  switch (key) {
+    case 'ArrowUp': return 'forward';
+    case 'ArrowDown': return 'back';
+    case 'ArrowLeft': return 'turn-left';
+    case 'ArrowRight': return 'turn-right';
+  }
 }
 // Keep the native picker small in generated or asset-heavy directories.
 export function streetOptions(offset: number, total: number) {
@@ -95,16 +108,24 @@ export function useSurvey(read: ProjectWork['readMap'], stale: boolean, files: s
 }
 export function Repository({
   survey,
+  departure,
+  travellerId,
+  operator,
   snapshot,
   inspect,
+  readGraph,
   scope,
   people,
   visit,
   stale,
 }: {
   survey: ReturnType<typeof useSurvey>;
+  departure?: string | undefined;
+  travellerId?: string | undefined;
+  operator?: ProjectWork['operator'];
   snapshot?: 'saved' | 'historical';
   inspect?: ProjectWork['inspectPath'];
+  readGraph?: ProjectWork['readGraph'];
   scope: string;
   people: readonly Resident[];
   visit: (actor: string) => void;
@@ -114,17 +135,52 @@ export function Repository({
   const [first, start] = useState(0);
   const [selected, choose] = useState<string | null>(query.search ?? null);
   const [roads, setRoads] = useState<readonly (readonly [string, string])[]>([]);
+  const [ready, setReady] = useState(false);
+  const [walking, walk] = useState<{ checkout: string; bookmark: WalkBookmark } | null>(() =>
+    departure ? { checkout: departure, bookmark: {} } : null);
   const bridgeTarget = useRef<string | null>(null);
   const [fallback, flat] = useState(false);
   const [draft, setDraft] = useState(query.search ?? '');
   const [streets, list] = useState(false);
+  const [roaming, setRoaming] = useState(false);
   const hasAtlas =
     !query.filesOnly && !query.branches && !query.search && !query.offset && (value?.largest.length ?? 0) > 4;
   const overview = hasAtlas && !streets;
   const offset = query.offset + first;
-  const trail = useRef<{ query: MapQuery; first: number; streets: boolean }[]>([]);
+  const trail = useRef<{ query: MapQuery; first: number; streets: boolean; walk: typeof walking; pose: FreeRoamPose | null }[]>([]);
+  const pendingPose = useRef<FreeRoamPose | null>(null);
+  const drag = useRef<{ id: number; x: number; y: number } | null>(null);
+  const currentScope = useRef(scope);
+  const checkout = useRef<string | null>(null);
   const pendingFocus = useRef<{ kind: 'first' } | { kind: 'path'; path: string } | null>(null);
+  useEffect(() => {
+    if (currentScope.current === scope) return;
+    currentScope.current = scope;
+    trail.current = [];
+    pendingPose.current = null;
+    pendingFocus.current = null;
+    bridgeTarget.current = null;
+    choose(null);
+    checkout.current = null;
+    setRoaming(false);
+    walk(null);
+  }, [scope]);
+  useEffect(() => {
+    if (!value) return;
+    if (checkout.current !== null && checkout.current !== value.checkoutId) {
+      trail.current = [];
+      pendingPose.current = null;
+      pendingFocus.current = null;
+      bridgeTarget.current = null;
+      choose(null);
+      setRoaming(false);
+      walk(null);
+    }
+    checkout.current = value.checkoutId;
+  }, [value]);
   function travel(directory: string, branches = false, at = 0, search = '', filesOnly = false) {
+    walk(null);
+    pendingPose.current = null;
     if (directory !== query.directory || branches !== query.branches || search !== (query.search ?? ''))
       trail.current = [];
     setDraft(search);
@@ -149,6 +205,10 @@ export function Repository({
     )
       go({ directory, branches, offset, ...(search && { search }), ...(filesOnly && { filesOnly }) });
   }
+  function street(at: number) {
+    travel(query.directory, query.branches, at, query.search, query.filesOnly);
+    if (onFoot) walk({ checkout: walking.checkout, bookmark: {} });
+  }
   const plots = useMemo<Plot[]>(
     () =>
       !value
@@ -168,21 +228,78 @@ export function Repository({
             })),
     [value, query.branches, first, overview],
   );
+  const entries = useMemo(() => plots.flatMap(plot => plot.entry ? [plot.entry] : []), [plots]);
+  const graphQuery = useMemo(() => value && entries.length && !query.branches ? {
+    paths: entries.map(entry => entry.path), checkoutId: value.checkoutId, head: value.head,
+  } : undefined, [value, entries, query.branches]);
+  const graphRequest = useMemo(() => readGraph && graphQuery && !stale && !snapshot
+    ? { query: graphQuery, read: readGraph, scope } : undefined,
+  [readGraph, graphQuery, scope, stale, snapshot]);
+  const [graphReading, setGraphReading] = useState<{ request: typeof graphRequest; graph: RepositoryGraph }>();
+  const [readingGraph, setReadingGraph] = useState(false);
+  const [finishedGraph, setFinishedGraph] = useState<typeof graphRequest>();
+  useEffect(() => {
+    setGraphReading(undefined);
+    setReadingGraph(false);
+    setFinishedGraph(undefined);
+    if (!graphRequest) return;
+    const controller = new AbortController();
+    setReadingGraph(true);
+    void graphRequest.read(graphRequest.query, controller.signal).then(graph => {
+      if (!controller.signal.aborted) setGraphReading({ request: graphRequest, graph });
+    }, () => { /* The Git land remains usable while the graph is unavailable. */ }).finally(() => {
+      if (!controller.signal.aborted) { setReadingGraph(false); setFinishedGraph(graphRequest); }
+    });
+    return () => controller.abort();
+  }, [graphRequest]);
+  const graph = graphRequest && graphReading?.request === graphRequest ? graphReading.graph : undefined;
+  const traffic = useMemo(() => observedTravel(people, entries, {
+    scope, checkoutId: value?.checkoutId ?? null,
+  }), [people, entries, scope, value?.checkoutId]);
+  const world = useMemo(() => worldMap(entries, value, graph, traffic, scope), [entries, value, graph, traffic, scope]);
+  const graphPending = !!graphRequest && finishedGraph !== graphRequest;
   const map = useRef<HTMLDivElement>(null);
+  const roamToggle = useRef<HTMLButtonElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const graphics = useRef<ReturnType<typeof import('./estate.ts').estate> | null>(null);
   const seed = squadHash(scope);
   const habitat = region(seed);
   const spot = plots.find((p) => p.key === selected);
+  const canWalk = !fallback && ready && !snapshot && !stale && !query.branches && !!value && plots.length > 0 && plots.length <= 6 && world.routes.length > 0;
+  const onFoot = canWalk && walking?.checkout === value.checkoutId;
+  useEffect(() => {
+    if (walking && (fallback || error || snapshot || (!stale && ready && value && !onFoot && !graphPending))) walk(null);
+  }, [walking, stale, fallback, error, snapshot, value, onFoot, ready, graphPending]);
   const landmark = spot?.entry?.folder ? folderLandmark(spot.entry) : undefined;
   const neighbors = spot && roads.flatMap(([a, b]) =>
     a === spot.key ? [b] : b === spot.key ? [a] : []);
-  const latest = useRef({ plots, overview, focus: spot?.key ?? null });
+  const canRoam = ready && !!value && !!plots.length && !stale && !fallback && snapshot !== 'historical';
+  const freeRoam = roaming && canRoam && !onFoot;
+  const address = JSON.stringify([scope, value?.checkoutId, query.directory, query.branches, query.filesOnly, query.search, offset, overview]);
+  const latest = useRef({ plots, overview, address, world, focus: spot?.key ?? null, roaming: freeRoam });
   useEffect(() => {
     latest.current.plots = plots;
     latest.current.overview = overview;
-    graphics.current?.paint(plots, overview);
-  }, [plots, overview]);
+    latest.current.address = address;
+    latest.current.world = world;
+    graphics.current?.paint(plots, overview, address, value ? pendingPose.current : null, world);
+    if (value && graphics.current) pendingPose.current = null;
+  }, [plots, overview, address, value, world]);
+  useEffect(() => {
+    latest.current.roaming = freeRoam;
+    const started = graphics.current?.roam(freeRoam);
+    if (freeRoam && started === false) setRoaming(false);
+    if (!freeRoam) drag.current = null;
+  }, [freeRoam]);
+  useEffect(() => {
+    const release = () => { drag.current = null; };
+    window.addEventListener('blur', release);
+    document.addEventListener('visibilitychange', release);
+    return () => {
+      window.removeEventListener('blur', release);
+      document.removeEventListener('visibilitychange', release);
+    };
+  }, []);
   useEffect(() => {
     latest.current.focus = spot?.key ?? null;
     graphics.current?.focus(latest.current.focus);
@@ -199,16 +316,21 @@ export function Repository({
   useEffect(() => {
     const intent = pendingFocus.current;
     if (!intent || !value) return;
+    if (onFoot) {
+      pendingFocus.current = null;
+      return;
+    }
     pendingFocus.current = null;
     const active = document.activeElement;
     if (active && active !== document.body && !map.current?.contains(active)) return;
     const at = intent.kind === 'first' ? 0 : Math.max(0, plots.findIndex((plot) => plot.key === intent.path));
     map.current?.querySelector<HTMLElement>('button[data-plot="' + at + '"]')?.focus({ preventScroll: true });
-  }, [value, plots]);
+  }, [value, plots, onFoot]);
   useEffect(() => {
     const lost = () => {
       graphics.current?.close();
       graphics.current = null;
+      setRoaming(false);
       flat(true);
     };
     const surface = canvas.current;
@@ -221,8 +343,11 @@ export function Repository({
       .then(({ estate }) => {
         if (closed || !canvas.current) return;
         graphics.current = estate(canvas.current, seed, setRoads);
-        graphics.current.paint(latest.current.plots, latest.current.overview);
+        graphics.current.paint(latest.current.plots, latest.current.overview, latest.current.address, pendingPose.current, latest.current.world);
+        pendingPose.current = null;
         graphics.current.focus(latest.current.focus);
+        setReady(true);
+        if (!graphics.current.roam(latest.current.roaming) && latest.current.roaming) setRoaming(false);
       })
       .catch(() => {
         if (!closed) flat(true);
@@ -238,7 +363,8 @@ export function Repository({
       choose(plot.key);
       return;
     }
-    trail.current.push({ query, first, streets });
+    trail.current.push({ query, first, streets, walk: walking, pose: graphics.current?.save() ?? null });
+    if (walking) walk({ checkout: walking.checkout, bookmark: {} });
     pendingFocus.current = { kind: 'first' };
     setDraft('');
     choose(null);
@@ -255,8 +381,11 @@ export function Repository({
     const last = trail.current.pop();
     if (!last) travel(query.directory.split('/').slice(0, -1).join('/'));
     else {
+      pendingPose.current = last.pose;
+      setRoaming(last.pose !== null);
       setDraft(last.query.search ?? '');
       choose(null);
+      walk(last.walk);
       list(last.streets);
       start(last.first);
       go(last.query);
@@ -291,7 +420,12 @@ export function Repository({
     else return false;
     return true;
   }
-  usePlotZoom(map, zoomIn, zoomOut);
+  function endWalk(path: string) {
+    walk(null);
+    choose(path);
+    pendingFocus.current = { kind: 'path', path };
+  }
+  usePlotZoom(map, zoomIn, zoomOut, !onFoot && !freeRoam);
   // A filtered survey can recover moves beyond the initial change window.
   const searched = useMemo(
     () =>
@@ -303,8 +437,8 @@ export function Repository({
         : undefined,
     [value, query.search, query.branches, people],
   );
-  const visitors =
-    value && spot
+  function visitorsAt(spot: Plot | undefined) {
+    return value && spot
       ? people.filter(({ actor, home }) => {
           if (!actor.checkout) return false;
           if (spot.tip)
@@ -323,6 +457,8 @@ export function Repository({
           );
         })
       : [];
+  }
+  const visitors = visitorsAt(spot);
   const location = query.search
     ? 'Results for “' + query.search + '”'
     : query.branches
@@ -354,6 +490,7 @@ export function Repository({
           <button
             type="button"
             onClick={() => {
+              if (onFoot) walk({ checkout: walking.checkout, bookmark: {} });
               list(overview);
               start(0);
               choose(null);
@@ -438,14 +575,29 @@ export function Repository({
           </ol>
         </nav>
       )}
-      <div className="td-estate-zoom">
+      {!onFoot && <div className="td-estate-zoom">
+        {canWalk && <button className="td-walk-start" type="button" onClick={() => {
+          setRoaming(false);
+          walk({ checkout: value.checkoutId, bookmark: {} });
+        }}>Walk</button>}
         <span>
-          {spot
+          {freeRoam ? 'Up/Down move · Left/Right turn · Drag to look · Esc overview' : spot
             ? spot.entry?.folder
               ? 'Zoom in again to enter'
               : 'Close view'
             : fallback ? 'Choose a place' : 'Tap a building to visit · Choose its sign to enter'}
         </span>
+        {snapshot !== 'historical' && !fallback && (
+          <button ref={roamToggle} type="button" className="td-estate-roam-toggle" disabled={!canRoam}
+            aria-pressed={freeRoam}
+            onClick={() => {
+              walk(null);
+              setRoaming(!freeRoam);
+              if (!freeRoam) map.current?.focus({ preventScroll: true });
+            }}>
+            {freeRoam ? 'Overview' : 'Free roam'}
+          </button>
+        )}
         <button
           type="button"
           aria-label="Zoom out"
@@ -462,14 +614,31 @@ export function Repository({
         >
           +
         </button>
-      </div>
+      </div>}
       <div
         ref={map}
         className="td-estate-map"
-        data-close={!!spot && !fallback}
+        tabIndex={freeRoam ? 0 : -1}
+        aria-label={freeRoam ? 'Free roam through the repository. Up and Down move, Left and Right turn, Escape for overview.' : undefined}
+        data-roaming={freeRoam}
+        data-close={!!spot && !fallback && !onFoot && !freeRoam}
+        onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget)) {
+            graphics.current?.stop();
+            drag.current = null;
+          }
+        }}
         onKeyDown={(event) => {
-          if (event.ctrlKey || event.metaKey || event.altKey) return;
-          if (spot && !fallback && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+          if (onFoot || event.nativeEvent.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+          const movement = walkKey(event.key);
+          if (freeRoam && event.key === 'Escape') {
+            event.preventDefault();
+            setRoaming(false);
+            roamToggle.current?.focus({ preventScroll: true });
+          } else if (freeRoam && movement) {
+            event.preventDefault();
+            graphics.current?.control(movement, true);
+          } else if (spot && !fallback && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
             event.preventDefault();
             graphics.current?.turn(event.key === 'ArrowLeft' ? -1 : 1);
           } else if (event.key === 'Escape' || event.key === 'Backspace' || event.key === '-') {
@@ -479,6 +648,25 @@ export function Repository({
             if (zoomIn(index)) event.preventDefault();
           }
         }}
+        onKeyUp={(event) => {
+          const movement = walkKey(event.key);
+          if (freeRoam && movement) graphics.current?.control(movement, false);
+        }}
+        onPointerDown={(event) => {
+          if (!freeRoam || event.button !== 0 || (event.target as HTMLElement).closest('button')) return;
+          event.currentTarget.focus({ preventScroll: true });
+          event.currentTarget.setPointerCapture(event.pointerId);
+          drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
+        }}
+        onPointerMove={(event) => {
+          const before = drag.current;
+          if (!freeRoam || !before || before.id !== event.pointerId) return;
+          graphics.current?.look(event.clientX - before.x, event.clientY - before.y);
+          drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
+        }}
+        onPointerUp={(event) => { if (drag.current?.id === event.pointerId) drag.current = null; }}
+        onPointerCancel={(event) => { if (drag.current?.id === event.pointerId) drag.current = null; }}
+        onLostPointerCapture={(event) => { if (drag.current?.id === event.pointerId) drag.current = null; }}
         data-overview={overview}
         data-street={!overview ? plots.length : undefined}
         data-flat={fallback}
@@ -492,20 +680,31 @@ export function Repository({
         }}
       >
         <canvas ref={canvas} aria-hidden="true" />
-        {plots.map((plot, index) => (
+        {onFoot && graphics.current && <Walk graphics={graphics.current} plots={plots} world={world}
+          operator={operator?.state}
+          boats={harborFleet(people, { id: value.checkoutId, branch: value.branch }, operator?.destinationId)}
+          traveller={people.find(({ actor }) => actor.id === (operator?.actorId ?? travellerId) &&
+            actor.checkout?.id === value.checkoutId && actor.checkout.branch === value.branch)}
+          bookmark={walking.bookmark} initial={spot?.key} exit={endWalk}
+          back={query.directory ? up : undefined} inspectable={!!inspect} residents={visitorsAt} visitResident={visit}
+          visit={(plot) => {
+            if (plot.entry?.folder) enter(plot);
+            else if (plot.key.trim() === plot.key) inspect?.(plot.key);
+          }} />}
+        {!onFoot && plots.map((plot, index) => (
           <button
             key={plot.key}
             data-plot={index}
             data-building={plot.entry && !plot.entry.folder ? fileWorkshop(plot.key) : undefined}
-            inert={!fallback && !!spot && spot !== plot}
-            aria-hidden={!fallback && !!spot && spot !== plot}
+            inert={!fallback && !freeRoam && !!spot && spot !== plot}
+            aria-hidden={!fallback && !freeRoam && !!spot && spot !== plot}
             type="button"
             aria-pressed={spot === plot}
             title={plot.entry?.path ?? plot.label}
             onClick={(event) => {
               // The label and Enter are shortcuts to the directory. The building
               // itself brings the visitor down to the gate first.
-              if (!spot && !fallback && event.target === event.currentTarget &&
+              if (!freeRoam && !spot && !fallback && event.target === event.currentTarget &&
                 event.detail > 0 && event.currentTarget.clientHeight) choose(plot.key);
               else enter(plot);
             }}
@@ -544,21 +743,59 @@ export function Repository({
             </span>
           </button>
         ))}
-        {spot && !fallback && (
+        {!onFoot && !freeRoam && spot && !fallback && (
           <div className="td-estate-orbit" role="group" aria-label="Look around the building">
             <button type="button" aria-label="Rotate left" onClick={() => graphics.current?.turn(-1)}>↶</button>
             <button type="button" aria-label="Rotate right" onClick={() => graphics.current?.turn(1)}>↷</button>
           </div>
         )}
-        {spot && !fallback && !!neighbors?.length && (
-          <div className="td-estate-roads" role="group" aria-label="Cross a bridge">
+        {!onFoot && !freeRoam && spot && !fallback && !!neighbors?.length && (
+          <div className="td-estate-roads" role="group" aria-label="Follow a graph connection">
             {plots.filter((p) => neighbors.includes(p.key)).map((next) => (
               <button type="button" key={next.key} title={next.key}
-                aria-label={'Cross bridge to ' + next.label} onClick={() => crossBridge(next.key)}>
+                aria-label={'Follow connection to ' + next.label} onClick={() => crossBridge(next.key)}>
                 ↗ {next.label}
               </button>
             ))}
           </div>
+        )}
+        {walking && stale && <span>Walk paused until the project reconnects</span>}
+        {freeRoam && (
+          <>
+            <div className="td-estate-roam-tools">
+              <button type="button" onClick={() => graphics.current?.reset()}>Return to gate</button>
+            </div>
+            <div className="td-estate-roam-pad" role="group" aria-label="Free roam controls">
+              {([
+                ['turn-left', 'Turn left', '↶'], ['forward', 'Walk forward', '↑'], ['turn-right', 'Turn right', '↷'],
+                ['left', 'Step left', '←'], ['back', 'Walk backward', '↓'], ['right', 'Step right', '→'],
+              ] as const).map(([control, label, glyph]) => (
+                <button key={control} type="button" aria-label={label}
+                  onPointerDown={(event) => {
+                    event.preventDefault();
+                    event.currentTarget.setPointerCapture(event.pointerId);
+                    graphics.current?.control(control, true);
+                  }}
+                  onPointerUp={() => graphics.current?.control(control, false)}
+                  onPointerCancel={() => graphics.current?.control(control, false)}
+                  onLostPointerCapture={() => graphics.current?.control(control, false)}
+                  onClick={(event) => { if (event.detail === 0) graphics.current?.nudge(control); }}
+                  onKeyDown={(event) => {
+                    if (event.key === ' ' || event.key === 'Enter') {
+                      event.preventDefault();
+                      graphics.current?.control(control, true);
+                    }
+                  }}
+                  onKeyUp={(event) => {
+                    if (event.key === ' ' || event.key === 'Enter') {
+                      event.preventDefault();
+                      graphics.current?.control(control, false);
+                    }
+                  }}
+                  onBlur={() => graphics.current?.control(control, false)}>{glyph}</button>
+              ))}
+            </div>
+          </>
         )}
         {value && !plots.length && <span>No entries at this address</span>}
       </div>
@@ -569,24 +806,14 @@ export function Repository({
               <button
                 type="button"
                 disabled={!offset}
-                onClick={() =>
-                  travel(query.directory, query.branches, offset - 4, query.search, query.filesOnly)
-                }
+                onClick={() => street(offset - 4)}
               >
                 ‹ Previous
               </button>
               <select
                 aria-label="Repository street"
                 value={offset}
-                onChange={(e) =>
-                  travel(
-                    query.directory,
-                    query.branches,
-                    Number(e.target.value),
-                    query.search,
-                    query.filesOnly,
-                  )
-                }
+                onChange={(e) => street(Number(e.target.value))}
               >
                 {streetOptions(offset, value.total).map((i) => (
                   <option key={i} value={i * 4}>
@@ -597,22 +824,65 @@ export function Repository({
               <button
                 type="button"
                 disabled={offset + 4 >= value.total}
-                onClick={() =>
-                  travel(query.directory, query.branches, offset + 4, query.search, query.filesOnly)
-                }
+                onClick={() => street(offset + 4)}
               >
                 Next ›
               </button>
             </nav>
           )}
-          {overview && (
+          {!onFoot && overview && (
             <div className="td-estate-note">
               {habitat.title} · {plots.length} largest folders by file count.{' '}
-              {!fallback && 'More files raise the island and grow the workshop. Bridges show walking routes. '}
+              {!fallback && 'File count grows the land and buildings. Directory depth raises the terrain. Roads follow TraceDecay relationships. '}
               Choose File street for individual buildings or All streets for the full directory.
             </div>
           )}
-          {spot && (
+          {!query.branches && (
+            <details className="td-estate-evidence">
+              <summary>World key · {readingGraph ? 'Reading TraceDecay graph…' : world.state === 'partial'
+                ? world.routes.length + ' graph connections' : world.state === 'stale' ? 'Graph changed' : 'Graph unavailable'}</summary>
+              <p>District area and building size follow file count. Higher ground represents deeper directories.
+                Folder names and extensions suggest the architecture. Connections come from the TraceDecay graph.</p>
+              <p>{world.state === 'partial' && graph ? `Bounded graph: ${graph.coverage.filesIndexed} indexed files of ${graph.coverage.filesListed} listed. ` :
+                'No current graph connections are available for this view. '}
+                Only visible, verified relationships become roads. Empty space does not prove that no relationship exists.
+                {world.omissions > 0 && ` ${world.omissions} graph records were withheld.`}</p>
+              {ready && !fallback && world.routes.length > roads.length && <p>
+                {world.routes.length - roads.length} connections are listed below but have no traversable road in this layout.
+              </p>}
+              <p>{traffic.observations} file observations in retained activity · {traffic.actions.search} searches · {traffic.actions.read} reads · {traffic.actions.edit} edits.
+                {traffic.coverage === 'unknown' ? ' Journey history is unknown.' : ' Journey history is partial; these counts are lower bounds.'}
+                {' '}Refreshing the view or walking through it does not add traffic.
+                {people.some(person => person.actor.historyIncomplete) && ' Journeys are withheld for agents with gaps in the retained timeline.'}
+                {traffic.unplaced > 0 && ` ${traffic.unplaced} targets are outside this view.`}
+                {traffic.ambiguous > 0 && ` ${traffic.ambiguous} observations have no unambiguous target order.`}</p>
+              <ul className="td-estate-road-key">
+                <li data-grade="rural">Rural path · 0–2 routed journeys</li>
+                <li data-grade="track">Worn track · 3–7</li>
+                <li data-grade="cobbled">Cobbled road · 8–23</li>
+                <li data-grade="avenue">Busy avenue · 24+</li>
+              </ul>
+              <p>Journeys between adjacent places count directly. A unique shortest graph route can carry an inferred journey;
+                equally short alternatives and disconnected places receive no inferred traffic.
+                {world.unassigned > 0 && ` ${world.unassigned} journeys could not be assigned to one route.`}</p>
+              {world.routes.length > 0 && <ul className="td-estate-connections">
+                {world.routes.map(route => <li key={route.id} data-grade={route.grade}>
+                  <details>
+                    <summary>{route.from} ↔ {route.to} · {roadNames[route.grade]}</summary>
+                    <p>{route.direct} direct journeys · {route.inferred} inferred crossings · {route.edges.length} graph relations</p>
+                    <button type="button" onClick={() => choose(route.from)}>View {route.from}</button>
+                    <button type="button" onClick={() => choose(route.to)}>View {route.to}</button>
+                    <ul>{route.edges.map(edge => <li key={edge.id}>
+                      <strong>{edge.kind}</strong> · {edge.authority}
+                      <code>{edge.source} → {edge.target}</code>
+                    </li>)}</ul>
+                  </details>
+                </li>)}
+              </ul>}
+              {!!graph?.coverage.limitations.length && <ul>{graph.coverage.limitations.map(reason => <li key={reason}>{reason}</li>)}</ul>}
+            </details>
+          )}
+          {!onFoot && spot && (
             <div className="td-estate-note">
               <strong>
                 {spot.entry?.path ??

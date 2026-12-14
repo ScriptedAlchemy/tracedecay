@@ -1,3 +1,6 @@
+import type { ReactNode } from 'react';
+import type { OperatorAction } from './village/operator.ts';
+
 export interface Checkout {
   readonly digest?: string;
   readonly id: string;
@@ -30,6 +33,7 @@ export interface PullRequest extends WorkIdentity {
     readonly baseBranch?: string;
     readonly updatedAt?: string;
     readonly rebaseRequired?: boolean;
+    readonly linesChanged?: number;
   } | null;
 }
 
@@ -100,6 +104,40 @@ export interface MapQuery {
   offset: number;
   branches: boolean;
 }
+/** A bounded view of TraceDecay's native graph, bound to the surveyed checkout. */
+export interface RepositoryGraph {
+  readonly checkoutId: string;
+  readonly head: string | null;
+  readonly generation: string | null;
+  readonly observedAt: number;
+  readonly state: 'partial' | 'unavailable' | 'stale';
+  readonly nodes: readonly { readonly id: string; readonly path: string; readonly kind: string }[];
+  readonly edges: readonly {
+    readonly id: string;
+    readonly source: string;
+    readonly target: string;
+    readonly kind: string;
+    readonly authority: string;
+  }[];
+  readonly coverage: {
+    readonly filesListed: number;
+    readonly filesIndexed: number;
+    readonly unresolved: number;
+    readonly truncated: boolean;
+    readonly limitations: readonly string[];
+  };
+}
+export interface GraphQuery {
+  readonly paths: readonly string[];
+  readonly checkoutId: string;
+  readonly head: string | null;
+}
+export interface OperatorVisit {
+  readonly actorId: string;
+  readonly state: OperatorAction;
+  readonly targetActorId?: string;
+  readonly destinationId?: string;
+}
 export interface VillageViewpoint {
   readonly x: number;
   readonly y: number;
@@ -114,9 +152,11 @@ export interface ProjectWork {
     readonly path: string;
     readonly camera?: VillageViewpoint;
   };
-  readonly operator?: { readonly actorId: string; readonly state: 'focused' | 'composing' };
+  readonly currentActorId?: string;
+  readonly operator?: OperatorVisit;
   inspectPath?: (path: string) => void;
   readMap?: (query: MapQuery, signal: AbortSignal) => Promise<RepositorySurvey>;
+  readGraph?: (query: GraphQuery, signal: AbortSignal) => Promise<RepositoryGraph>;
   readIssues(signal: AbortSignal): Promise<OpenIssues>;
   readChecks?: (item: PullRequest, signal: AbortSignal) => Promise<BoatReport>;
   linkedHere?: readonly string[];
@@ -144,11 +184,18 @@ export interface ToolObservation {
   readonly status: 'completed' | 'failed' | 'cancelled' | 'interrupted';
   readonly checkoutId: string | null;
   readonly exitCode?: number;
+  readonly fileAccess?: {
+    readonly kind: 'read' | 'search';
+    readonly paths: readonly string[];
+  };
 }
 
 export interface Actor {
+  readonly threadId?: string;
   readonly settled?: boolean;
   readonly quiet?: boolean;
+  /** Known missing ordering evidence inside the retained observation window. */
+  readonly historyIncomplete?: true;
   readonly files?: readonly FileObservation[];
   readonly tools?: readonly ToolObservation[];
   readonly checkout?: Checkout;
@@ -224,9 +271,10 @@ export interface SquadViewProps {
   readonly onSelect: (id: string) => void;
   readonly returnToRequest?: RequestOwner;
   readonly projectWork?: ProjectWork;
-  readonly renderEvidence?: (actor: Actor) => import('react').ReactNode;
+  readonly renderEvidence?: (actor: Actor) => ReactNode;
   readonly onInspectFile?: (actor: Actor, path: string, camera?: VillageViewpoint) => void;
   readonly onOpenRequest?: (owner: RequestOwner) => Promise<void>;
+  readonly utilityControls?: ReactNode;
 }
 
 export function actorStatus(actor: Actor): string {

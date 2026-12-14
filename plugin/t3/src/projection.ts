@@ -3,8 +3,8 @@ import type { ThreadSummary } from './schema.ts';
 
 export const threadKey = (id: string) => JSON.stringify(['thread', id]);
 export function sourceOwner(actor: Actor) {
-  const checkoutDigest = actor.checkout?.digest;
-  if (!checkoutDigest) return undefined;
+  const checkoutDigest = actor.checkout && 'digest' in actor.checkout && actor.checkout.digest;
+  if (typeof checkoutDigest !== 'string' || !checkoutDigest) return undefined;
   try {
     const key: unknown = JSON.parse(actor.id);
     if (Array.isArray(key) && key.length === 2 && key[0] === 'thread' && typeof key[1] === 'string' && key[1])
@@ -45,6 +45,7 @@ export function squadForProject(scope: string, threads: readonly ThreadSummary[]
   const threadOwners = new Map<string, Observation>();
   const filesByActor = new Map<string, Map<string, { file: FileObservation; source: Observation }>>();
   const toolsByActor = new Map<string, Map<string, { tool: ToolObservation; source: Observation }>>();
+  const incompleteHistory = new Set<string>();
   const operations = new Map<string, Operation>();
   const requests: AttentionRequest[] = [];
   const reasons = new Set<string>();
@@ -52,6 +53,7 @@ export function squadForProject(scope: string, threads: readonly ThreadSummary[]
   for (const thread of threads) {
     for (const reason of thread.gaps) reasons.add(reason);
     for (const actor of thread.actors) {
+      if (actor.historyIncomplete) incompleteHistory.add(actor.id);
       const row = { actor, watermark: thread.watermark ?? -1, thread: thread.threadId,
         delegate: actor.id !== threadKey(thread.threadId) };
       const owner = threadOwners.get(actor.id);
@@ -86,21 +88,24 @@ export function squadForProject(scope: string, threads: readonly ThreadSummary[]
   const actors: Actor[] = [];
   for (const [id, { actor }] of profiles) {
     const current = statuses.get(id)?.actor ?? actor;
-    const { checkout: _checkout, work: _work, files: _files, tools: _tools, ...profile } = actor;
-    const { checkout, work, settled, quiet } = threadOwners.get(id)?.actor ?? {};
+    const { threadId: _threadId, checkout: _checkout, work: _work, files: _files, tools: _tools, ...profile } = actor;
+    const owner = threadOwners.get(id);
+    const { checkout, work, settled, quiet } = owner?.actor ?? {};
     const observations = filesByActor.get(id);
     const files = observations && Array.from(observations.values(), ({ file }) => file).sort(fileOrder);
     const outcomes = toolsByActor.get(id);
     const tools = outcomes && Array.from(outcomes.values(), ({ tool }) => tool).sort(toolOrder);
     // A task can outlive its execution node. Preserve the canonical thread
     // relationship when the task's display ancestry is no longer available.
-    const owner = threadOwners.get(id)?.actor;
-    const lineage = actor.link === 'missing_parent' && owner?.link === 'linked' ? owner : actor;
+    const lineage = actor.link === 'missing_parent' && owner?.actor.link === 'linked' ? owner.actor : actor;
     const missing = lineage.parentId !== null && !profiles.has(lineage.parentId);
     if (missing) reasons.add('A parent is outside the loaded project.');
     actors.push({
-      ...profile, ...(quiet && !current.status && { quiet }), ...(settled && { settled }), ...(checkout && { checkout }), ...(work && { work }), ...(files && { files }),
+      ...profile,
+      ...(owner && { threadId: owner.thread }),
+      ...(quiet && !current.status && { quiet }), ...(settled && { settled }), ...(checkout && { checkout }), ...(work && { work }), ...(files && { files }),
       ...(tools && { tools }),
+      ...(incompleteHistory.has(id) && { historyIncomplete: true }),
       parentId: lineage.parentId, link: missing ? 'missing_parent' : lineage.link,
       status: current.status, startedAt: current.startedAt, endedAt: current.endedAt,
     });

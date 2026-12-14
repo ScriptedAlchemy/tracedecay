@@ -115,7 +115,7 @@ test('the 32-resident consumer renders scoped presence through remount and rapid
   await page.evaluate(() => window.presenceEvidence('stale'));
   await marker.waitFor({ state: 'detached' });
   await page.evaluate(() => window.presenceEvidence('missing'));
-  await page.getByText('31 homes', { exact: false }).waitFor();
+  await page.getByRole('button', { name: 'Residents', exact: true }).getByText('31', { exact: true }).waitFor();
   assert.equal(await marker.count(), 0);
   await page.evaluate(() => window.presenceEvidence('complete'));
   await composer.click();

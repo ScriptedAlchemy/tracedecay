@@ -54,9 +54,9 @@ test('warm selectors return bounded native rows and rebuild after an equal-lengt
   const update = t.mock.method(CodeEngine.prototype, 'indexRetained');
   const census = t.mock.method(CodeEngine.prototype, 'facts');
   const cold = await run(calls);
+  assert.equal(cold?.coverage?.state, 'partial', `Cold caller query result: ${JSON.stringify(cold)}`);
   assert.deepEqual(names(cold), ['greet', 'caller']);
   assert.equal(cold.coverage.filesIndexed, 64);
-  assert.equal(cold.coverage.state, 'partial');
   assert.equal(cold.edges.length, 1);
   assert.equal(cold.edges[0].column, 'export function caller() { return '.length);
   assert.equal(cold.stats.nodes, 498);
@@ -119,6 +119,45 @@ test('a saved edit to an unselected file invalidates a warm response before publ
   const next = await run(query);
   assert.deepEqual(next.edges, baseline.edges);
   assert.equal(next.index.generation, baseline.index.generation + 1);
+});
+
+test('cold and edited status reads transfer only the native census and still verify their sources', async t => {
+  const { run, write } = await fixture(t, { 'defs.ts': definition, 'use.ts': caller });
+  const { selectProjectCodeV1 } = CodeEngine.prototype;
+  const transfers = [];
+  let editDuringRead = false;
+  t.mock.method(CodeEngine.prototype, 'selectProjectCodeV1', async function (...args) {
+    const value = await selectProjectCodeV1.apply(this, args);
+    transfers.push([args[0], value.files.length, value.symbols.length, value.relations.length, value.unresolved.length]);
+    if (editDuringRead) {
+      editDuringRead = false;
+      await write('defs.ts', definition.replace('return 1', 'return 2'));
+    }
+    return value;
+  });
+  const facts = t.mock.method(CodeEngine.prototype, 'facts', () => {
+    throw new Error('Status cannot transfer the full graph');
+  });
+  const query = { operation: 'status' };
+  const initial = await run(query);
+  assert.equal(initial.stats.nodes, 2);
+  assert.equal(initial.stats.edges, 1);
+  assert.equal(initial.stats.files, 2);
+  assert.deepEqual(await run(query), initial);
+  assert.deepEqual(transfers, [['status', 0, 0, 0, 0]]);
+  await write('use.ts', caller.replace('greet();', '    42 ;'));
+  const edited = await run(query);
+  assert.equal(edited.index.generation, initial.index.generation + 1);
+  assert.equal(edited.stats.edges, 0);
+  assert.deepEqual(transfers.at(-1), ['status', 0, 0, 0, 0]);
+  await write('use.ts', caller);
+  editDuringRead = true;
+  assert.deepEqual(await run(query), { state: 'unavailable' });
+  const verified = await run(query);
+  assert.equal(verified.stats.edges, 1);
+  assert.equal(verified.index.generation, edited.index.generation + 2);
+  assert.ok(transfers.every(([, ...sizes]) => sizes.every(size => size === 0)));
+  assert.equal(facts.mock.callCount(), 0);
 });
 
 test('a changed selector admits a distant file with unchanged HEAD and reuses the shared sample', async t => {

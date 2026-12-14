@@ -4,9 +4,9 @@ import { FeatureProjectStorageCursor, FeatureProjectStorageError } from '@t3tool
 import * as Schema from 'effect/Schema';
 import * as SchemaGetter from 'effect/SchemaGetter';
 import { ProviderChoice } from './generationModel.ts';
-import { Survey, surveyInput } from './core/survey.ts';
+import { RepositoryGraph, Survey, graphInput, surveyInput } from './core/survey.ts';
 
-export { Survey };
+export { RepositoryGraph, Survey };
 
 const nullable = Schema.NullOr(Schema.String);
 const checkout = Schema.Struct({
@@ -26,6 +26,7 @@ const linkedWork = Schema.Union([
       review: Schema.NullOr(PullRequestReviewDecision), syncedAt: Schema.String,
       headBranch: Schema.optionalKey(GitRefName), baseBranch: Schema.optionalKey(GitRefName),
       updatedAt: Schema.optionalKey(Schema.String), rebaseRequired: Schema.optionalKey(Schema.Boolean),
+      linesChanged: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
     })) }),
   Schema.Struct({ kind: Schema.Literal('issue'), ...workIdentity }),
 ]);
@@ -47,6 +48,7 @@ const visibleWork = Schema.Array(linkedWork).pipe(Schema.decode({
 const actor = Schema.Struct({
   childThreadId: Schema.optionalKey(Schema.String),
   settled: Schema.optionalKey(Schema.Boolean), quiet: Schema.optionalKey(Schema.Boolean),
+  historyIncomplete: Schema.optionalKey(Schema.Literal(true)),
   files: Schema.optionalKey(Schema.Array(Schema.Struct({
     id: Schema.String, kind: Schema.Literals(['file_change', 'checkpoint']), path: Schema.String,
     status: Schema.String, at: Schema.String, checkoutId: nullable,
@@ -59,6 +61,9 @@ const actor = Schema.Struct({
     kind: Schema.Literals(['command', 'test', 'file_search', 'web_search', 'message']),
     status: Schema.Literals(['completed', 'failed', 'cancelled', 'interrupted']),
     checkoutId: nullable, exitCode: Schema.optionalKey(Schema.Int),
+    fileAccess: Schema.optionalKey(Schema.Struct({
+      kind: Schema.Literals(['read', 'search']), paths: Schema.Array(Schema.String),
+    })),
   }))),
   checkout: Schema.optionalKey(checkout), work: Schema.optionalKey(visibleWork),
   id: Schema.String, name: Schema.String, provider: Schema.String, parentId: nullable,
@@ -150,3 +155,9 @@ const survey = {
 } as const;
 export const projectSurvey = defineFeatureOperation({ ...survey, localId: 'project-map', scope: 'project' });
 export const threadSurvey = defineFeatureOperation({ ...survey, localId: 'checkout-map', scope: 'thread' });
+
+const graph = {
+  version: '1', access: 'read', input: graphInput, output: RepositoryGraph, error: FeatureProjectStorageError,
+} as const;
+export const projectGraph = defineFeatureOperation({ ...graph, localId: 'project-graph', scope: 'project' });
+export const threadGraph = defineFeatureOperation({ ...graph, localId: 'checkout-graph', scope: 'thread' });

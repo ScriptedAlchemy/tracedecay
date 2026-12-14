@@ -1,4 +1,6 @@
 import * as T from 'three';
+import { daylight } from './lighting.ts';
+import type { OperatorVisit, VillageViewpoint } from '../model.ts';
 import { weather } from './overgrowth.ts';
 import { branchWear } from './wear.ts';
 import { region } from './region.ts';
@@ -46,27 +48,27 @@ export function mountWorld(
 ) {
   const doc = canvas.ownerDocument;
   const renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: 'low-power' });
+  renderer.toneMapping = T.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.12;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = T.PCFSoftShadowMap;
   renderer.shadowMap.autoUpdate = false;
   const gl = renderer.getContext() as WebGL2RenderingContext;
   const scene = new T.Scene();
   const visitor = traveller(scene);
-  batch(visitor.writing);
-  batch(visitor.root);
-  let here: string | undefined;
+  let here: OperatorVisit | undefined;
+  let actionStart = 0;
   const port = group(scene);
   const harbor = journeys(port);
   const post = parcels(scene);
   let visiting: string | null = null;
   scene.background = new T.Color(region(seed).grass[0]!);
   const camera = new T.OrthographicCamera(-20, 20, 15, -15, 0.1, 2000);
-  const sun = new T.DirectionalLight(0xffe3ae, 2.13);
+  const sun = daylight(scene);
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
   sun.shadow.normalBias = 0.04;
   sun.shadow.bias = -0.00024;
-  scene.add(sun, sun.target, new T.HemisphereLight(0xfff4e1, 0xffcad7, 1.78));
   let scenery: T.Group | undefined;
   let centers: T.Vector3[] = [];
   let citizens: Citizen[] = [];
@@ -77,7 +79,7 @@ export function mountWorld(
   let level: WorldView['level'] = 'home';
   const detailed = new Map<
     string,
-    { rig: ReturnType<typeof creature>; building: T.Group; key: string; location: T.Vector3 }
+    { rig: ReturnType<typeof creature> | undefined; building: T.Group; key: string; location: T.Vector3 }
   >();
   let lastTags = '';
   let markerKey = '';
@@ -145,7 +147,8 @@ export function mountWorld(
       const inset = Math.min(0.24, 135 / h);
       const origin = middle.clone();
       origin.z += depth * inset * 0.42;
-      chart = atlas(districtCount, seed, origin, fit, depth * (1 - inset));
+      chart = atlas(districtCount, seed, origin, fit, depth * (1 - inset), undefined,
+        { land: new Map(), routes: [] });
       scene.add(chart.surface);
       chartKey = dimensions;
       markerKey = '';
@@ -196,7 +199,7 @@ export function mountWorld(
     const ids = new Set(visible.map((c) => c.row.actor.id));
     for (const [id, d] of detailed)
       if (!ids.has(id)) {
-        dispose(d.rig.root);
+        if (d.rig) dispose(d.rig.root);
         dispose(d.building);
         detailed.delete(id);
       }
@@ -206,6 +209,7 @@ export function mountWorld(
       const current = detailed.get(id);
       const outcomes = replayOutcomes.get(id) ?? {};
       const key = JSON.stringify([
+        row.actor.threadId,
         house.x,
         house.z,
         row.place,
@@ -234,15 +238,21 @@ export function mountWorld(
       );
       if (affected.has(id)) distress(building, Math.sign(c.angle) * 1.86, 2.67, 1.71, 1.19);
       batch(building);
-      const rig = current?.rig ?? creature(home.seed % 4, home.seed);
-      crowd.add(rig.root);
+      const rig = row.actor.threadId ? current?.rig ?? creature(home.seed % 4, home.seed) : undefined;
+      if (rig) {
+        rig.root.userData = { actorId: id, threadId: row.actor.threadId };
+        crowd.add(rig.root);
+      } else if (current?.rig) dispose(current.rig.root);
       const location = replayMoment && current ? current.location : c.at.clone();
       detailed.set(id, { key, building, rig, location });
       renderer.shadowMap.needsUpdate = true;
     }
-    const operator = here && !stale && !replayMoment && citizens.find((c) => c.row.actor.id === here);
+    const owner = here && !stale && !replayMoment && citizens.find(c => c.row.actor.id === here?.actorId);
     visitor.root.visible = false;
-    if (operator) {
+    visitor.root.userData = {};
+    if (owner && owner.row.actor.threadId) {
+      const operator = citizens.find(c => c.row.actor.id === here?.targetActorId && c.row.actor.threadId) ?? owner;
+      visitor.root.userData = { actorId: owner.row.actor.id, threadId: owner.row.actor.threadId };
       const index = level === 'district' ? pages[operator.street]!.area.first : operator.street;
       const at = level === 'home' ? operator.at : pins.get(index);
       if (at && (level !== 'home' || detailed.has(operator.row.actor.id))) {
@@ -250,6 +260,7 @@ export function mountWorld(
         visitor.root.position.copy(at);
         visitor.root.position.x += (level === 'home' ? Math.sign(operator.angle) * 1.63 : 1.49) * ratio;
         visitor.root.position.z += (level === 'home' ? 0.16 : 1.19) * ratio;
+        visitor.root.rotation.y = -0.24 * Math.sign(operator.angle);
         visitor.root.scale.setScalar(ratio);
         visitor.root.visible = true;
       }
@@ -321,7 +332,7 @@ export function mountWorld(
   function pose() {
     for (const c of citizens) {
       const d = detailed.get(c.row.actor.id);
-      if (!d) continue;
+      if (!d?.rig) continue;
       const { rig, location } = d;
       const focused = c.row.actor.id === chosen;
       const task = c.tasks[0]!;
@@ -413,17 +424,36 @@ export function mountWorld(
     aim.lerp(target, smooth);
     span += (width - span) * smooth;
     if (changed || moving) view();
-    const animate =
-      (replayWalking || work || time < animateUntil) && !paused && !stale;
+    const animate = (replayWalking || work || time < animateUntil) && !paused && !stale;
     if (animate) time += dt;
     if (animate || changed || moving) {
       pose();
       harbor.tick(time);
       post.tick(time);
     }
+    const pier = here?.destinationId && harbor.places.get(here.destinationId);
+    if (pier && !stale && !replayMoment && visitor.root.userData.actorId === here?.actorId) {
+      visitor.root.visible = true;
+      const garden = pier.state === 'garden';
+      if (garden) {
+        visitor.root.position.copy(pier.base);
+        visitor.root.position.x += 1.18;
+        visitor.root.position.z += 0.55;
+      } else {
+        const feet = visitor.root.position;
+        if (pier.state === 'draft') feet.set(-0.18, 0.36, 0.41);
+        else feet.set(0.22, 0.405, 0.74);
+        pier.root.localToWorld(feet);
+      }
+      visitor.root.rotation.y = garden ? -0.62 : pier.root.rotation.y - 0.28;
+      visitor.root.scale.setScalar(garden ? 0.86 : 0.47 * pier.root.scale.x);
+    }
+    const elapsed = paused ? 0 : Math.max(0, (now - actionStart) / 1000);
+    const acting = visitor.root.visible && !paused && here?.state === 'composing';
+    if (visitor.root.visible && here) visitor.action(here.state, elapsed);
     renderer.render(scene, camera);
     changed = false;
-    if (animate || moving) {
+    if (animate || moving || acting) {
       fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
       schedule();
     }
@@ -502,7 +532,7 @@ export function mountWorld(
     if (centers.length < capacity) {
       if (scenery) dispose(scenery);
       centers = lots(capacity);
-      scenery = landscape(centers, seed);
+      scenery = landscape(centers, seed, 'agent-hub');
       scene.add(scenery);
     }
     canvas.dataset.lots = String(centers.length);
@@ -561,7 +591,7 @@ export function mountWorld(
       )
     )
       animateUntil = Math.max(animateUntil, time + 2.5);
-    const sites = harbor.update(places, destination, id, positions, centers, time, paused || stale);
+    const sites = harbor.update(places, destination, id, positions, centers, time, paused || stale, here?.destinationId);
     resizeFit();
     if (visiting !== destination || chosen !== id) animateUntil = Math.max(animateUntil, time + 1.4);
     for (const site of sites.values()) animateUntil = Math.max(animateUntil, site.launch + 3);
@@ -570,7 +600,7 @@ export function mountWorld(
       focus(site.base, 8.6, true);
     } else if (visiting && !destination && !id) reset();
     visiting = destination;
-    if (id && (id !== chosen || closeUp)) {
+    if (!site && id && (id !== chosen || closeUp)) {
       const c = citizens.find((x) => x.row.actor.id === id);
       if (c) {
         const center = c.house.clone().lerp(c.at, 0.41);
@@ -730,16 +760,17 @@ export function mountWorld(
   doc.addEventListener('visibilitychange', wake);
   return {
     update,
-    presence(actorId?: string, composing = false) {
-      if (here === actorId && visitor.writing.visible === composing) return;
-      here = actorId;
-      visitor.writing.visible = composing;
+    presence(visit?: OperatorVisit) {
+      if (here?.actorId === visit?.actorId && here?.state === visit?.state &&
+          here?.targetActorId === visit?.targetActorId && here?.destinationId === visit?.destinationId) return;
+      here = visit;
+      actionStart = performance.now();
       wake();
     },
     viewpoint() {
       return { x: target.x, y: target.y, z: target.z, width };
     },
-    restore(view: import('../model.ts').VillageViewpoint) {
+    restore(view: VillageViewpoint) {
       whole = false;
       closeUp = null;
       target.set(view.x, view.y, view.z);

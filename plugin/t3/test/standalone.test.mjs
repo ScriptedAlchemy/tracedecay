@@ -182,6 +182,17 @@ test('the native reader switches only between worktrees of the same repository',
   assert.equal(returned.generation, main.generation);
   assert.equal(returned.digest, main.digest);
   assert.deepEqual(returned.callers.map(row => row.name), ['caller']);
+  await writeFile(join(root, input.path), 'pub fn target() {}\npub fn new_caller() { target(); }');
+  const edited = await reader.query(null, input);
+  assert.equal(edited.reused, false);
+  assert.notEqual(edited.generation, main.generation);
+  assert.deepEqual(edited.callers.map(row => row.name), ['new_caller']);
+  const warmOther = await reader.query(checkout, input);
+  assert.equal(warmOther.reused, true);
+  assert.equal(warmOther.generation, other.generation);
+  assert.equal(warmOther.digest, other.digest);
+  assert.deepEqual(warmOther.callers, []);
+  assert.equal((await reader.query(null, input)).reused, true);
 });
 
 test('linked worktrees share decisions without claiming each other’s files, even after removal', options, async t => {

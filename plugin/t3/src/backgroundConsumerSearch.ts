@@ -1,9 +1,34 @@
 import type { PluginSearch, PluginSearchRequest } from '@t3tools/plugin-api/ui';
 import { adoptedRecallLimit, readAdoptedDecisions } from './adoption/readDefinition.ts';
+import { FeatureProjectStorageCursor } from '@t3tools/plugin-api/feature-project-storage';
+import * as Schema from 'effect/Schema';
 import { readDecisions } from './decisionSearch.ts';
+import { Decision } from './impact.ts';
 
 const maxResults = 10;
 const maxTitleLength = 200;
+const encoder = new TextEncoder();
+const decoder = new TextDecoder('utf-8', { fatal: true });
+const decodeCursor = Schema.decodeUnknownSync(FeatureProjectStorageCursor, { onExcessProperty: 'error' });
+const isPath = Schema.is(Decision.fields.path);
+
+export function decisionResultKey(path: string, revision: number) {
+  const encoded = btoa(String.fromCharCode(...encoder.encode(path)))
+    .replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
+  return `decision:${revision}:p:${encoded}`;
+}
+
+export function readDecisionResultKey(key: string) {
+  const match = /^decision:([1-9]\d*):p:([A-Za-z0-9_-]+)$/.exec(key);
+  if (!match || key.length > 2048) return;
+  const revision = Number(match[1]);
+  if (!Number.isSafeInteger(revision)) return;
+  try {
+    const raw = atob(match[2]!.replaceAll('-', '+').replaceAll('_', '/'));
+    const path = decoder.decode(Uint8Array.from(raw, char => char.charCodeAt(0)));
+    if (isPath(path) && decisionResultKey(path, revision) === key) return { path, revision };
+  } catch { /* Malformed route data is not a decision lookup. */ }
+}
 
 export function stableDecisionKey(path: string, revision: number) {
   let hash = 0x811c9dc5;
@@ -47,17 +72,21 @@ export const searchBackgroundConsumers: PluginSearch = async (request: PluginSea
   // Only an explicit request can search the reviewed archive.
   if (/^adopted:/i.test(query)) return searchAdopted(request, query.slice('adopted:'.length).trim());
   const limit = Math.min(request.limit, maxResults);
-  const response = await request.invoke(readDecisions, { query, limit });
+  let cursor;
+  if (request.cursor !== undefined) {
+    if (request.cursor.length > 4096) return { results: [] };
+    try { cursor = decodeCursor(JSON.parse(request.cursor)); } catch { return { results: [] }; }
+  }
+  const response = await request.invoke(readDecisions, { query, limit, page: true, ...(cursor && { cursor }) });
   if (request.signal.aborted || !response.ok || response.value.state !== 'ready') return { results: [] };
   const results = response.value.decisions.slice(0, limit).map(decision => {
-    const resultKey = stableDecisionKey(decision.path, decision.revision);
     return {
-      id: resultKey,
+      id: stableDecisionKey(decision.path, decision.revision),
       title: boundedDecisionTitle(decision.path, decision.revision),
-      destination: { pageId: 'tracedecay/workspace/squad', resultKey },
+      destination: { pageId: 'tracedecay/workspace/squad', resultKey: decisionResultKey(decision.path, decision.revision) },
     };
   });
-  return { results };
+  return { results, ...(response.value.next && { nextCursor: JSON.stringify(response.value.next) }) };
 };
 
 export const backgroundConsumerSearchSource = {

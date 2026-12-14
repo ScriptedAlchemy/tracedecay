@@ -118,7 +118,6 @@ fn source_window(
 pub(crate) struct Capture {
     pub snapshot: SanitizedCodeSnapshotV1,
     pub captured_files: Vec<CodeIndexCapturedFileV1>,
-    pub retained_files: BTreeSet<FileOccurrenceId>,
     pub source_windows: Vec<SourceWindow>,
     pub presentation: Vec<FilePresentation>,
     pub prepared: BTreeMap<String, PreparedFile>,
@@ -216,7 +215,6 @@ pub(crate) fn capture(
     let _scan = code_source_scan_batch();
     let mut roster = Vec::with_capacity(files.len());
     let mut captured = Vec::with_capacity(files.len());
-    let mut retained_files = BTreeSet::new();
     let mut source_windows = Vec::new();
     let mut presentation = Vec::with_capacity(files.len());
     let mut receipts = BTreeSet::<SanitizationReceiptId>::new();
@@ -236,18 +234,13 @@ pub(crate) fn capture(
             SourceInput::Read(source) => {
                 prepare(&path, &source, &repository, &registry, &sanitizer_revision)?
             }
-            SourceInput::Retained(digest) => {
-                let file = previous
-                    .and_then(|files| files.get(&path))
-                    .filter(|file| file.digest == digest)
-                    .ok_or_else(|| {
-                        invalid_input("retained path and digest do not match the active generation")
-                    })?;
-                if let Some(captured) = &file.captured {
-                    retained_files.insert(captured.file_occurrence_id.clone());
-                }
-                file.clone()
-            }
+            SourceInput::Retained(digest) => previous
+                .and_then(|files| files.get(&path))
+                .filter(|file| file.digest == digest)
+                .cloned()
+                .ok_or_else(|| {
+                    invalid_input("retained path and digest do not match the active generation")
+                })?,
         };
         total += row.bytes;
         if total > MAX_SOURCE_BYTES {
@@ -284,7 +277,6 @@ pub(crate) fn capture(
             omitted_sources: Vec::new(),
         },
         captured_files: captured,
-        retained_files,
         source_windows,
         presentation,
         prepared,

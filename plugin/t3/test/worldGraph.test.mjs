@@ -1,0 +1,278 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { test } from 'node:test';
+import { FeatureInvocation } from '@t3tools/plugin-api/feature-server';
+import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
+import * as Effect from 'effect/Effect';
+import * as Schema from 'effect/Schema';
+import { createReader } from '../engine.mjs';
+import { graphInput, RepositoryGraph } from '../src/core/survey.ts';
+import { traceDecayRelease } from '../src/release.ts';
+import { featurePlugin } from '../src/server.ts';
+
+const require = createRequire(import.meta.url);
+const hash = value => createHash('sha256').update(value).digest('hex');
+const environmentId = 'world-graph-fixture';
+const checkoutId = path => hash(JSON.stringify([environmentId, resolve(path)]));
+const decode = Schema.decodeUnknownSync(RepositoryGraph);
+const files = {
+  'src/a.ts': 'import { beta } from "./b";\nexport function alpha() { beta(); }\n',
+  'src/b.ts': 'export function beta() {}\n',
+};
+
+function symbol(file, name, line = 1, id = 'native:' + name) {
+  const lines = file.source.split('\n');
+  const startByte = Buffer.byteLength(lines.slice(0, line - 1).join('\n')) + (line > 1 ? 1 : 0);
+  return { id, name, qualifiedName: name, path: file.path, kind: 'function', startLine: line, endLine: line,
+    startByte, endByte: startByte + Buffer.byteLength(lines[line - 1]), signature: null, visibility: 'public' };
+}
+function canonicalFacts(rows) {
+  const byPath = new Map(rows.map(file => [file.path, file]));
+  const alpha = symbol(byPath.get('src/a.ts'), 'alpha', 2);
+  const beta = symbol(byPath.get('src/b.ts'), 'beta');
+  return {
+    files: rows.map(file => ({ path: file.path, language: 'typescript', digest: 'sha256:' + hash(file.source) })),
+    symbols: [alpha, beta],
+    relations: ['syntax_exact', 'name_resolved', 'compiler_or_lsp_resolved', 'dynamic_observed',
+      'heuristic_candidate', 'unknown_unsupported', 'future_authority'].map(authority => ({
+      source: alpha.id, target: beta.id, kind: 'calls', authority, startByte: alpha.startByte + 26,
+      endByte: alpha.startByte + 30,
+    })),
+    imports: [{ path: 'src/a.ts', specifier: './b', moduleChecked: true, targetPath: 'src/b.ts',
+      targetSymbol: beta.id, importedName: 'beta', statementStart: 0, statementEnd: 26, startByte: 9 },
+    { path: 'src/a.ts', specifier: 'unresolved-package', moduleChecked: false, startByte: 0 }],
+    unresolved: [{ source: alpha.id, name: 'unknown', kind: 'calls', startByte: 0, endByte: 1 }],
+  };
+}
+
+// Exercise real Git identity, bounded source capture, retained generations and
+// digest verification through the existing addon boundary. The supplied facts
+// qualify this adapter, not extraction by the unavailable native binary.
+async function fixture(t, contents = files) {
+  const directory = await mkdtemp(join(tmpdir(), 'tracedecay-world-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const root = join(directory, 'main');
+  const git = (...args) => execFileSync('git', args, { cwd: directory,
+    env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } }).toString().trim();
+  git('init', '-q', root);
+  for (const [path, source] of Object.entries(contents)) {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), source);
+  }
+  git('-C', root, 'add', '.');
+  git('-C', root, '-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture');
+  const adapter = join(directory, 'addon.cjs');
+  await writeFile(adapter, `
+    exports.owners = [];
+    exports.indexes = 0;
+    exports.CodeEngine = class {
+      constructor() { this.rows = new Map(); exports.owners.push(this); }
+      selectProjectCodeV1() { throw new Error('Graph reads use canonical facts'); }
+      async index(changed) { this.rows = new Map(changed.map(row => [row.path, row]));
+        exports.indexes++; return { sourceWindows: exports.windows ?? [] }; }
+      async indexRetained(changed, unchanged) {
+        const rows = [...changed, ...unchanged.map(row => this.rows.get(row.path))];
+        return this.index(rows);
+      }
+      async facts(imports) {
+        exports.imports = imports;
+        await exports.beforeFacts?.();
+        return exports.readFacts([...this.rows.values()]);
+      }
+      cancel() {}
+      close() {}
+    };
+  `);
+  const api = require(adapter);
+  api.readFacts = canonicalFacts;
+  const reader = createReader({ workspaceRoot: root, projectId: 'fixture-project' }, adapter);
+  t.after(() => reader.close());
+  await reader.ready;
+  const input = { paths: ['src'], checkoutId: checkoutId(root), head: git('-C', root, 'rev-parse', 'HEAD') };
+  const query = (change = {}, path = null) => reader.query(path, { worldGraph: { ...input, ...change, environmentId } });
+  return { root, directory, api, reader, git, input, query };
+}
+
+test('world graph preserves native IDs and verified static/import authority with a stable snapshot', async t => {
+  const { api, query } = await fixture(t);
+  const graph = decode(await query());
+  assert.equal(graph.state, 'partial');
+  assert.equal(api.imports, true);
+  assert.deepEqual(new Set(graph.nodes.map(node => node.id)), new Set(['native:alpha', 'native:beta', 'file:src/a.ts', 'file:src/b.ts']));
+  assert.equal(graph.edges.length, 5);
+  assert.deepEqual(new Set(graph.edges.map(edge => edge.authority)), new Set([
+    'syntax_exact', 'name_resolved', 'compiler_or_lsp_resolved', 'module_resolved',
+  ]));
+  assert.equal(graph.coverage.filesIndexed, 2);
+  assert.equal(graph.coverage.unresolved, 1);
+  assert.ok(graph.coverage.limitations.some(value => value.includes('heuristic')));
+  assert.ok(graph.coverage.limitations.some(value => value.includes('Unresolved imports')));
+  assert.equal((await query({ paths: ['src/b.ts', 'src/a.ts'] })).generation, graph.generation);
+  assert.deepEqual((await query()).edges, graph.edges);
+  assert.equal(api.indexes, 1);
+  assert.ok(!JSON.stringify(graph).includes('export function'));
+});
+
+test('unverified endpoint digests cannot produce world roads', async t => {
+  const { api, query } = await fixture(t);
+  api.readFacts = rows => {
+    const facts = canonicalFacts(rows);
+    facts.files[1].digest = 'sha256:' + '0'.repeat(64);
+    return facts;
+  };
+  const graph = decode(await query());
+  assert.equal(graph.coverage.filesIndexed, 1);
+  assert.deepEqual(graph.nodes.map(node => node.id), ['native:alpha']);
+  assert.deepEqual(graph.edges, []);
+  assert.ok(graph.coverage.limitations.some(value => value.includes('matching native source digest')));
+});
+
+test('conflicting native identities cannot redirect a relation or replace canonical file nodes', async t => {
+  const { api, query } = await fixture(t);
+  api.readFacts = rows => {
+    const facts = canonicalFacts(rows);
+    facts.symbols.push({ ...facts.symbols[0], path: 'outside/unverified.ts' });
+    facts.symbols.push({ ...facts.symbols[1], id: 'file:src/a.ts' });
+    return facts;
+  };
+  const graph = decode(await query());
+  assert.deepEqual(graph.edges, []);
+  assert.ok(!graph.nodes.some(node => node.id === 'native:alpha' || node.id === 'file:src/a.ts'));
+  assert.ok(graph.coverage.limitations.some(value => value.includes('Conflicting native node identities')));
+});
+
+test('source windows require both digests and withhold symbols in sanitized gaps', async t => {
+  const { api, query } = await fixture(t);
+  const sanitizedDigest = 'sha256:' + 'd'.repeat(64);
+  api.windows = [{ path: 'src/b.ts', checkoutDigest: 'sha256:' + hash(files['src/b.ts']), sanitizedDigest,
+    sanitizedBytes: Buffer.byteLength(files['src/b.ts']), prefixBytes: 0, suffixBytes: 0 }];
+  api.readFacts = rows => {
+    const facts = canonicalFacts(rows);
+    facts.files[1].digest = sanitizedDigest;
+    return facts;
+  };
+  const graph = decode(await query());
+  assert.equal(graph.coverage.filesIndexed, 2);
+  assert.deepEqual(graph.edges, []);
+  assert.deepEqual(graph.nodes.map(node => node.id), ['native:alpha']);
+  assert.ok(graph.coverage.limitations.some(value => value.includes('Sanitized source windows')));
+  api.windows[0].checkoutDigest = 'sha256:' + '0'.repeat(64);
+  assert.equal(decode(await query()).coverage.filesIndexed, 1);
+});
+
+test('closing a reader interrupts a pending graph and native failures return unavailable evidence', async t => {
+  const { api, reader, query } = await fixture(t);
+  api.readFacts = () => { throw new Error('Native graph is unavailable'); };
+  assert.equal(decode(await query()).state, 'unavailable');
+  api.readFacts = canonicalFacts;
+  let release;
+  const started = new Promise(resolve => { api.beforeFacts = () => {
+    resolve(); return new Promise(done => { release = done; });
+  }; });
+  const pending = query();
+  await started;
+  reader.close();
+  release();
+  await assert.rejects(pending, { name: 'AbortError' });
+});
+
+test('graph publication refuses stale heads, changed bytes, and another checkout identity', async t => {
+  const { api, query, input, root, directory, git } = await fixture(t);
+  assert.equal(decode(await query({ head: '0'.repeat(40) })).state, 'stale');
+  assert.equal(decode(await query({ checkoutId: '0'.repeat(64) })).state, 'unavailable');
+  assert.equal(api.indexes, 0);
+  const initial = decode(await query());
+  api.beforeFacts = () => writeFile(join(root, 'src/b.ts'), files['src/b.ts'] + '// newer source\n');
+  const stale = decode(await query());
+  assert.equal(stale.state, 'stale');
+  assert.equal(stale.generation, null);
+  assert.deepEqual(stale.edges, []);
+  delete api.beforeFacts;
+  const changed = decode(await query());
+  assert.notEqual(changed.generation, initial.generation);
+  const linked = join(directory, 'linked');
+  git('-C', root, 'worktree', 'add', '-q', '--detach', linked);
+  assert.equal(decode(await query({}, linked)).state, 'unavailable');
+  assert.equal(decode(await query({ checkoutId: checkoutId(linked) }, linked)).state, 'partial');
+  const foreign = join(directory, 'foreign');
+  git('init', '-q', foreign);
+  const denied = decode(await query({ checkoutId: checkoutId(foreign), head: null }, foreign));
+  assert.equal(denied.state, 'unavailable');
+  assert.deepEqual(denied.nodes, []);
+  assert.equal(input.checkoutId, checkoutId(root));
+});
+
+test('visible folders share the source budget and graph rows stay inside the worker frame', async t => {
+  const contents = {};
+  for (const folder of ['a', 'b', 'c', 'd']) {
+    for (let index = 0; index < 20; index++) contents[`${folder}/${index}.ts`] =
+      Array.from({ length: 4 }, (_, row) => `export function n${row}() {}`).join('\n') + '\n';
+  }
+  contents['a/00-large.ts'] = '// ' + 'x'.repeat(512 * 1024);
+  const { api, query } = await fixture(t, contents);
+  api.readFacts = rows => {
+    const symbols = rows.flatMap(file => Array.from({ length: 4 }, (_, index) =>
+      symbol(file, 'n' + index, index + 1, file.path + ':' + index + ':' + 's'.repeat(600))));
+    return {
+      files: rows.map(file => ({ path: file.path, language: 'typescript', digest: 'sha256:' + hash(file.source) })),
+      symbols, relations: symbols.map((row, index) => ({ source: row.id,
+        target: symbols[(index + 5) % symbols.length].id, kind: 'calls', authority: 'syntax_exact',
+        startByte: row.startByte, endByte: row.endByte })), imports: [], unresolved: [],
+    };
+  };
+  const graph = decode(await query({ paths: ['a', 'b', 'c', 'd'] }));
+  const captured = [...api.owners[0].rows.values()];
+  assert.equal(captured.length, 64);
+  assert.ok(!captured.some(file => file.path === 'a/00-large.ts'));
+  assert.ok(captured.reduce((size, row) => size + Buffer.byteLength(row.source), 0) <= 512 * 1024);
+  const counts = ['a', 'b', 'c', 'd'].map(folder => captured.filter(row => row.path.startsWith(folder + '/')).length);
+  assert.ok(Math.max(...counts) - Math.min(...counts) <= 1);
+  assert.ok(graph.nodes.length <= 200 && graph.edges.length <= 200);
+  assert.equal(graph.coverage.truncated, true);
+  assert.ok(Buffer.byteLength(JSON.stringify(graph)) <= 65_472);
+});
+
+test('graph schemas reject path escapes, unbounded requests and edges without admitted endpoints', async () => {
+  const request = { paths: ['src'], checkoutId: 'a'.repeat(64), head: null };
+  for (const paths of [[], Array(13).fill('src'), ['../escape'], ['/absolute'], ['src\\file.ts']]) {
+    assert.throws(() => Schema.decodeUnknownSync(graphInput)({ ...request, paths }));
+  }
+  const graph = { ...request, generation: 'b'.repeat(64), observedAt: 1, state: 'partial', nodes: [], edges: [],
+    coverage: { filesListed: 0, filesIndexed: 0, unresolved: 0, truncated: false, limitations: [] } };
+  assert.throws(() => decode({ ...graph, edges: [{ id: 'edge', source: 'foreign', target: 'missing', kind: 'calls', authority: 'syntax_exact' }] }));
+  assert.throws(() => decode({ ...graph, state: 'unavailable', nodes: [{ id: 'node', path: 'src/a.ts', kind: 'function' }] }));
+});
+
+test('project and checkout graph handlers route scoped requests and refuse malformed or foreign replies', async () => {
+  const handlers = await Effect.runPromise(featurePlugin.activate);
+  const input = { paths: ['src'], checkoutId: 'a'.repeat(64), head: null };
+  const value = { ...input, generation: 'b'.repeat(64), observedAt: 1, state: 'partial', nodes: [], edges: [],
+    coverage: { filesListed: 0, filesIndexed: 0, unresolved: 0, truncated: false, limitations: [] } };
+  const release = traceDecayRelease('node.js', 'web.js');
+  for (const [id, type, service, key] of [
+    ['project-graph', 'project', FeatureServiceInvocation, 'queryProjectRoot'],
+    ['checkout-graph', 'thread', FeatureInvocation, 'queryProjectWorker'],
+  ]) {
+    const handler = handlers.find(row => row.definition.localId === id);
+    assert.ok(release.operations.some(row => row.localId === id && row.scope === type));
+    const call = (reply, scopeType = type) => Effect.runPromise(handler.handle(input).pipe(Effect.provideService(service, {
+      scope: { type: scopeType, environmentId, projectId: 'project', ...(type === 'thread' && { threadId: 'thread' }) },
+      [key]: (worker, resource, request) => {
+        assert.equal(worker, 'project'); assert.equal(resource, 'engine');
+        assert.deepEqual(request, { worldGraph: { ...input, environmentId } });
+        return Effect.succeed(reply);
+      },
+    })));
+    assert.deepEqual(await call(value), decode(value));
+    for (const invalid of [{ state: 'unavailable' }, { ...value, checkoutId: 'c'.repeat(64) }, { ...value, head: 'd'.repeat(40) }]) {
+      const result = decode(await call(invalid));
+      assert.equal(result.state, 'unavailable'); assert.deepEqual(result.edges, []);
+    }
+    if (type === 'project') assert.equal((await call(value, 'thread')).state, 'unavailable');
+  }
+});

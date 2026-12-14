@@ -112,6 +112,8 @@ function pullRequest(link: ThreadPullRequestLink | ThreadLinkedPullRequest) {
     snapshot: snapshot && {
       state: snapshot.state, draft: snapshot.isDraft, checks: snapshot.checksState ?? null,
       review: snapshot.reviewDecision ?? null, syncedAt: snapshot.syncedAt,
+      ...(snapshot.additions !== undefined && snapshot.deletions !== undefined &&
+        { linesChanged: snapshot.additions + snapshot.deletions }),
       ...(snapshot.updatedAt && { updatedAt: snapshot.updatedAt }),
       ...(snapshot.rebaseRequired && { rebaseRequired: true }),
     },

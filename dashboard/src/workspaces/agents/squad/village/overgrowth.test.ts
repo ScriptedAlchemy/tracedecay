@@ -120,7 +120,7 @@ describe('overgrowth', () => {
       for (const side of [-1, 1]) {
         const flag = new T.Group();
         distress(flag, side * pennant.x, pennant.y, pennant.z, pennant.scale);
-        const cloth = bounds(meshes(flag).filter((m) => m.geometry.type === 'BoxGeometry'));
+        const cloth = bounds(meshes(flag.getObjectByName('distress-cloth')!));
         for (const part of growth)
           expect(new T.Box3().expandByObject(part, true).intersectsBox(cloth), where(part)).toBe(false);
       }

@@ -9,7 +9,7 @@ const seeds = [9, 4242];
 
 function build(count: number, seed: number) {
   const centers = lots(count);
-  const vale = valley(centers, seed);
+  const vale = valley(centers, seed, 'preview');
   return { centers, vale, plan: planting(vale, centers, seed) };
 }
 
@@ -40,6 +40,22 @@ const inPlot = (centers: readonly T.Vector3[], x: number, z: number, slack = 0) 
   );
 
 describe('valley', () => {
+  it('keeps the live agent hub free of guessed connections and reserves roads for explicit previews', () => {
+    const centers = lots(2);
+    expect(roads(centers).length).toBeGreaterThan(0);
+    expect(bridges(centers).length).toBeGreaterThan(0);
+    const hub = valley(centers, 9);
+    expect(hub.use).toBe('agent-hub');
+    expect(hub.lanes).toEqual([]);
+    expect(hub.crossings).toEqual([]);
+    for (const center of centers) expect(hub.height(center.x, center.z)).toBe(0);
+    const preview = valley(centers, 9, 'preview');
+    expect(preview.lanes).toEqual(roads(centers));
+    expect(preview.crossings).toEqual(bridges(centers));
+    hub.surface.dispose();
+    preview.surface.dispose();
+  });
+
   it.each(towns)('leaves the plots, walks, orchard and river of %i streets on their plane', (count) => {
     const { centers, vale } = build(count, 9);
     const grove = orchardCenter(centers);

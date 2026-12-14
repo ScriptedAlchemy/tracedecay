@@ -5,47 +5,59 @@ import { buildHome, type HomeStyle } from './architecture.ts';
 import { estateSlots, folderLandmark } from './estateLayout.ts';
 import { enamel, folderComplex } from './folderComplex.ts';
 import { fileWorkshop } from './history.ts';
-import { ball, box, disc, group, panel, point } from './models.ts';
+import { streetTree } from './streetTrees.ts';
+import { ball, bevelBox, box, disc, group, panel, point } from './models.ts';
 import { brush, paper } from './paint.ts';
 import { region } from './region.ts';
 import { foliage } from './town.ts';
+import { finishSurface } from './surfaces.ts';
+import { clothFlag, ironRing, turned } from './craftedProps.ts';
 
 type Land = ReturnType<typeof region>;
 
 export function treeAt(parent: T.Group, land: Land, x: number, z: number, seed: number, size: number) {
-  const tree = group(parent, x, 0, z);
-  tree.scale.setScalar(size);
-  disc(tree, '#664130', 0, 0.72, 0, 0.14, 1.42);
   const leaves = foliage[land.crowns[(seed >>> 8) % 4]!]!;
-  if (land.tree === 1) {
-    for (let j = 0; j < 3; j++) point(tree, leaves[j + 1]!, 0, 1.4 + j * 0.53, 0, 1 - j * 0.18, 1.68);
-  } else {
-    for (let j = 0; j < 8; j++) {
-      const dx = Math.cos(j * 2.4) * 0.57,
-        dz = Math.sin(j * 2.4) * 0.57;
-      ball(
-        tree,
-        leaves[1 + Math.floor(j / 2)]!,
-        dx,
-        1.31 + j * 0.19,
-        dz,
-        0.72,
-        land.tree === 2 ? 1.08 : 0.81,
-        0.74,
-      );
-    }
-  }
+  const tree = streetTree(parent, land.tree, seed, leaves);
+  tree.position.set(x, 0, z);
+  tree.scale.setScalar(size);
 }
 
 export function flag(parent: T.Group, changed = 1) {
   const width = 0.97 + Math.min(0.45, 0.13 * Math.log2(Math.max(1, changed)));
-  box(parent, '#714331', 2.61, 1.74, 1.26, 0.09, 3.48, 0.09);
+  const pole = turned(parent, '#714331', [[0, 0], [0.045, 0], [0.045, 0.05],
+    [0.032, 0.07], [0.032, 0.91], [0.045, 0.94], [0.045, 1], [0, 1]], 12);
+  pole.position.set(2.61, 0, 1.26);
+  pole.scale.y = 3.48;
+  finishSurface(pole, 'timber');
   ball(parent, '#fbab35', 2.61, 3.57, 1.26, 0.13);
-  box(parent, '!#ffcd47', 2.605 + width / 2, 3.06, 1.26, width, 0.65, 0.08);
+  const banner = group(parent, 2.61, 3.06, 1.26);
+  banner.name = 'changed-file-flag';
+  const fittings = group(banner);
+  for (const side of [-1, 1]) {
+    ironRing(fittings, '#d49138', 0.018, side * 0.28, 0, 0.048, 0.06);
+    disc(fittings, '#d49138', 0, side * 0.31, 0, 0.047, 0.037);
+  }
+  finishSurface(fittings, 'metal');
+  // Turning the shared notched cloth onto its side gives one continuous,
+  // bowed swallowtail while preserving the change-count-dependent width.
+  const hem = clothFlag(banner, '#c87620', width / 2, 0, 0, 0.64, width);
+  hem.rotation.z = Math.PI / 2;
+  finishSurface(hem, 'fabric');
+  for (const side of [-1, 1]) {
+    const cloth = clothFlag(banner, '!#ffce4c', width / 2, 0, side * 0.02, 0.57, width - 0.04);
+    cloth.rotation.z = Math.PI / 2;
+  }
+  for (const side of [-1, 1]) for (let i = 1; i < 12; i++) {
+    const u = i / 12, across = side * 0.46;
+    const fold = Math.sin((across + 0.5) * 5.4) * 0.09 * u + 0.92 ** 5 * 0.035;
+    box(banner, '!#ffe396', width * u, across * 0.57, 0.027 + fold * 0.57, 0.025, 0.008, 0.006);
+  }
+  box(banner, '#a64830', width * 0.31, 0.036, 0.14, 0.245, 0.245, 0.04).rotation.z = Math.PI / 4;
+  box(banner, '!#ffcd47', width * 0.31, 0.036, 0.165, 0.13, 0.13, 0.022).rotation.z = Math.PI / 4;
 }
 
-// A small painted tile faces the camera at the gate. It belongs to the
-// model, so it stays with the right building throughout a zoom.
+// A small wooden trade sign hangs beside the gate. The exact path remains on
+// the accessible world label; this sign only repeats the building's role.
 function plaque(
   lot: T.Group,
   style: HomeStyle,
@@ -53,24 +65,38 @@ function plaque(
   stamp: number,
   at = { x: (style === 'mill' ? 1 : -1) * 1.97, z: 2.66, scale: 1 },
 ) {
-  const sign = group(lot, at.x, 1.07 * at.scale, at.z);
+  const sign = group(lot, at.x, 1.16 * at.scale, at.z);
   sign.name = 'plaque';
   sign.scale.setScalar(at.scale);
-  for (const x of [-0.54, 0.54]) box(sign, '#653524', x, -0.6, 0, 0.12, 1.2, 0.12);
-  const tile = group(sign);
-  tile.rotation.x = -0.61;
-  box(tile, '#723723', 0, 0, 0, 1.81, 1.09, 0.14);
+  box(sign, '#674b34', -0.5, -0.5, 0, 0.095, 1.4, 0.1);
+  box(sign, '#674b34', 0.01, 0.27, 0, 1.17, 0.09, 0.1);
+  bevelBox(sign, '#9d7048', -0.5, 0.2, 0, 0.13, 0.13, 0.12);
+  bevelBox(sign, '#674b34', -0.32, 0.08, 0, 0.05, 0.43, 0.075).rotation.z = -0.76;
+  for (const x of [-0.3, 0.3]) box(sign, '#c4a569', x, 0.13, 0, 0.025, 0.22, 0.028);
+  const tile = group(sign, 0, -0.15, 0);
+  tile.name = 'hanging-role-sign';
+  tile.rotation.z = 0.025;
+  bevelBox(tile, '#62432f', 0, 0, 0, 1.02, 0.52, 0.1);
+  for (const side of [-1, 1]) {
+    bevelBox(tile, '#c4a478', side * 0.497, 0, 0.047, 0.022, 0.49, 0.016);
+    bevelBox(tile, '#c4a478', 0, side * 0.247, 0.047, 0.99, 0.022, 0.016);
+    for (const end of [-1, 1]) ball(tile, '#d9b976', side * 0.478, end * 0.222, 0.048, 0.008);
+  }
   const { c, finish } = paper(192, 112, stamp);
-  c.fillStyle = '#ffebb8';
+  c.fillStyle = '#c4a478';
   c.fillRect(0, 0, 192, 112);
-  c.fillStyle = enamel[style];
+  c.fillStyle = '#674b34';
   c.fillRect(5, 5, 182, 102);
-  c.fillStyle = '#fff4cd';
+  c.fillStyle = '#77583a';
+  for (const y of [24, 55, 86]) c.fillRect(6, y, 180, 2);
+  c.fillStyle = '#f6e8c8';
   c.textAlign = 'center';
   c.textBaseline = 'middle';
-  c.font = 'bold 65px monospace';
-  c.fillText(label, 96, 61, 158);
-  panel(tile, new T.MeshBasicMaterial({ map: finish() }), 0, 0, 0.081, 1.71, 0.99);
+  c.font = 'bold 53px Georgia, serif';
+  c.fillText(label, 96, 60, 156);
+  panel(tile, new T.MeshBasicMaterial({ map: finish() }), 0, 0, 0.056, 0.96, 0.46);
+  ball(sign, enamel[style], -0.5, 0.36, 0, 0.06);
+  finishSurface(sign, 'timber', mesh => ['BufferGeometry', 'BoxGeometry'].includes(mesh.geometry.type));
 }
 
 // A folder's lot grows from a single workshop into a terraced complex and then a skyline,
@@ -84,8 +110,7 @@ export function folderBuilding(lot: T.Group, landmark: ReturnType<typeof folderL
 export function fileBuilding(lot: T.Group, entry: RepositoryEntry, stamp: number) {
   const style = fileWorkshop(entry.path);
   box(lot, '#997252', 0, 0.02, -0.08, 3.54, 0.16, 3);
-  for (let i = 0; i < 4; i++)
-    box(lot, i % 2 ? '#dfb98b' : '#edcf9e', 0, 0.02, 1.55 + i * 0.3, 1.12, 0.13, 0.28);
+
   // Vary the silhouette without implying extra edits, ownership or test results.
   const house = buildHome(
     lot,
@@ -98,6 +123,13 @@ export function fileBuilding(lot: T.Group, entry: RepositoryEntry, stamp: number
   house.position.y = 0.1;
   house.rotation.y = (((stamp >>> 10) % 9) - 4) * 0.057;
   house.scale.y = 0.9 + ((stamp >>> 16) % 6) * 0.032;
+  const doorstep = house.getObjectByName('threshold')!;
+  const door = lot.worldToLocal(doorstep.getWorldPosition(new T.Vector3()));
+  for (let i = 0; i < 5; i++) {
+    const t = i / 4;
+    box(lot, i % 2 ? '#dfb98b' : '#edcf9e', door.x * (1 - t), 0.02,
+      door.z + (2.63 - door.z) * t, 1.12, 0.13, (2.63 - door.z) / 4 - 0.014);
+  }
   const extension = entry.extension.slice(1).toUpperCase();
   plaque(lot, style, extension.length > 0 && extension.length <= 5 ? extension : 'FILE', stamp);
   if (style === 'mill') {
@@ -155,7 +187,7 @@ export function fileStreet(
   const random = brush(seed);
   const columns = 2;
   const rows = Math.max(2, Math.ceil(entries.length / columns));
-  // Reserve enough room for a 22-storey building and its street sign.
+  // Keep room for the largest quarter and its street sign.
   // A new neighbor must not rescale the rest of the street.
   const size = Math.min(width / columns / 9.4, depth / rows / 21);
   const slots = estateSlots(entries.map((entry) => entry.path), rows * columns, previous);

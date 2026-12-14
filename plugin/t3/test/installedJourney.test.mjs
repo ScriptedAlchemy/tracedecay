@@ -5,10 +5,10 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
-import { stableDecisionKey } from '../src/backgroundConsumerSearch.ts';
+import { decisionResultKey } from '../src/backgroundConsumerSearch.ts';
 import { serverImports } from './fixtureHost.mjs';
 import { installedHostCode, symbol } from './hostCodeFixture.mjs';
-import { openPanel } from './openPanel.mjs';
+import { openPanel, openTools } from './openPanel.mjs';
 
 test('the installed panel inspects a changed file, saves a citation and reopens that decision', {
   timeout: 90_000,
@@ -115,6 +115,7 @@ test('the installed panel inspects a changed file, saves a citation and reopens 
 
       const button = name => page.getByRole('button', { name, exact: true });
       const inspect = async () => {
+        await openTools(page);
         await page.getByText('Code impact and decisions', { exact: true }).click();
         await page.getByLabel('Repository path').fill(path);
         await page.getByLabel('Symbol (optional)').fill(symbol.name);
@@ -143,7 +144,7 @@ test('the installed panel inspects a changed file, saves a citation and reopens 
       const [{ revision, digest: savedDigest, threadId }] = decision.value.decisions;
       assert.equal(savedDigest, digest);
       assert.equal(threadId, scope.threadId);
-      await page.evaluate(resultKey => window.showDecision(resultKey), stableDecisionKey(path, revision));
+      await page.evaluate(resultKey => window.showDecision(resultKey), decisionResultKey(path, revision));
       const saved = page.getByRole('region', { name: 'Saved decision' });
       await saved.getByText(note, { exact: true }).waitFor();
       await saved.getByText(/Source unverified/).waitFor();

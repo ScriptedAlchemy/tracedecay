@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { openPanel } from './openPanel.mjs';
+import { openPanel, openTools } from './openPanel.mjs';
 
 test('emitted decision review recovers a lost feedback receipt and withholds stale results',
   { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
@@ -61,6 +61,7 @@ test('emitted decision review recovers a lost feedback receipt and withholds sta
       }, { scope, activity: { subscribe: () => () => {} }, actions: {} });
     }, { scope, binding });
 
+    await openTools(page);
     const disclosure = page.getByText('Code impact and decisions', { exact: true });
     const queue = page.getByRole('region', { name: 'Decisions to review' });
     const feedback = page.getByRole('group', { name: 'Feedback for decision 5' });

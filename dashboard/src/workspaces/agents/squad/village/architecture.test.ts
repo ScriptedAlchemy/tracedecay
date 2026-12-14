@@ -1,13 +1,12 @@
 import * as T from 'three';
 import { describe, expect, it, vi } from 'vitest';
 import { buildHome, type HomeStyle } from './architecture.ts';
-import { batch, v } from './models.ts';
+import { batch, dispose, v } from './models.ts';
 import * as paint from './paint.ts';
 
 vi.mock('./paint.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof paint>()),
   leaves: vi.fn(() => new T.Texture()),
-  shingles: vi.fn(() => new T.Texture()),
 }));
 
 const styles: HomeStyle[] = ['glasshouse', 'mill', 'observatory', 'library', 'forge', 'cottage'];
@@ -75,6 +74,58 @@ function frontProfile(meshes: Part[]) {
 }
 
 describe('village home artwork', () => {
+  it('keeps foliage resources alive when a neighboring glasshouse is removed', () => {
+    const departing = buildHome(new T.Group(), 'glasshouse', 42, 0, false);
+    const remaining = buildHome(new T.Group(), 'glasshouse', 43, 0, false);
+    const leaf = (home: T.Group) => parts(home).find(part =>
+      part.material instanceof T.MeshBasicMaterial && part.material.map)!;
+    const first = leaf(departing), second = leaf(remaining);
+    const material = first.material as T.MeshBasicMaterial, map = material.map!;
+    expect(second.material).toBe(material);
+    expect(second.geometry).toBe(first.geometry);
+    const releasedMaterial = vi.fn(), releasedMap = vi.fn(), releasedGeometry = vi.fn();
+    material.addEventListener('dispose', releasedMaterial);
+    map.addEventListener('dispose', releasedMap);
+    first.geometry.addEventListener('dispose', releasedGeometry);
+    batch(departing);
+    dispose(departing);
+    expect(releasedMaterial).not.toHaveBeenCalled();
+    expect(releasedMap).not.toHaveBeenCalled();
+    expect(releasedGeometry).not.toHaveBeenCalled();
+    expect(second.parent).not.toBeNull();
+    material.removeEventListener('dispose', releasedMaterial);
+    map.removeEventListener('dispose', releasedMap);
+    first.geometry.removeEventListener('dispose', releasedGeometry);
+    dispose(remaining);
+  });
+
+  it.each(styles)('keeps the %s bounds identical when district detail removes tiny joinery', (style) => {
+    const street = buildHome(new T.Group(), style, 42, 3, false);
+    const district = buildHome(new T.Group(), style, 42, 3, false, 0, 'district');
+    const near = measure(parts(street)), far = measure(parts(district));
+    expect(far.bounds.min.distanceTo(near.bounds.min)).toBeLessThan(0.00001);
+    expect(far.bounds.max.distanceTo(near.bounds.max)).toBeLessThan(0.00001);
+    expect(far.count).toBeLessThan(near.count);
+  });
+
+  it('opens the cottage façade onto recessed furnishings and exposes its dressed foundation', () => {
+    const home = buildHome(new T.Group(), 'cottage', 42, 0, false);
+    home.updateWorldMatrix(true, true);
+    const facade = home.getObjectByName('recessed-facade')!;
+    const ray = new T.Raycaster(v(-1.07, 1.26, 3), v(0, 0, -1));
+    expect(ray.intersectObject(facade)).toEqual([]);
+    const furnishing = ray.intersectObject(home)[0]!;
+    expect(furnishing).toBeDefined();
+    expect(furnishing.object.parent?.name).toBe('window-interior');
+    expect(furnishing.point.z).toBeGreaterThan(0.9);
+    expect(furnishing.point.z).toBeLessThan(1.18);
+    ray.ray.origin.set(0.5, 1.26, 3);
+    expect(ray.intersectObject(facade)[0]!.point.z).toBeCloseTo(1.18);
+    ray.ray.origin.set(0.7, 0.15, 3);
+    const foundation = ray.intersectObject(home)[0]!.object;
+    expect(foundation.parent?.parent?.name).toBe('dressed-stone');
+  });
+
   it.each(styles)('keeps every %s upgrade within the lot and preserves the earlier structure', (style) => {
     const parent = new T.Group();
     let earlier: number[][] = [];

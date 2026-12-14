@@ -20,6 +20,7 @@ const VISIT_LIMIT: usize = 2000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Operation {
+    Status,
     Symbols,
     Callers,
 }
@@ -287,6 +288,12 @@ impl SelectorIndex {
             has_guesses: false,
             truncated: false,
         };
+        if query.operation == Operation::Status {
+            return Ok(Selection {
+                state: "not-required".to_owned(),
+                ..result
+            });
+        }
         let files = &sealed.snapshot().files;
         let focus = query
             .path

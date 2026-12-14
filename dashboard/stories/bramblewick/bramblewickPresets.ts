@@ -2,7 +2,7 @@ import { Group, MeshLambertMaterial, Vector3 } from 'three';
 import { activities, stations, type Activity, type RecordedActivity } from '../../src/workspaces/agents/squad/village/activity.ts';
 import { buildHome, type HomeStyle } from '../../src/workspaces/agents/squad/village/architecture.ts';
 import { atlas } from '../../src/workspaces/agents/squad/village/atlas.ts';
-import { gardenSpirit, riverboat } from '../../src/workspaces/agents/squad/village/crafts.ts';
+import { boatDesigns, gardenSpirit, riverboat } from '../../src/workspaces/agents/squad/village/crafts.ts';
 import { creature } from '../../src/workspaces/agents/squad/village/creatures.ts';
 import { folderLandmark } from '../../src/workspaces/agents/squad/village/estateLayout.ts';
 import { fileBuilding, fileStreet, flag, folderBuilding, treeAt } from '../../src/workspaces/agents/squad/village/fileStreet.ts';
@@ -10,11 +10,21 @@ import { lots } from '../../src/workspaces/agents/squad/village/geography.ts';
 import { houseNames } from '../../src/workspaces/agents/squad/village/history.ts';
 import { courier, journeys } from '../../src/workspaces/agents/squad/village/journeys.ts';
 import { landmark, landscape } from '../../src/workspaces/agents/squad/village/landscape.ts';
+import type { OperatorAction } from '../../src/workspaces/agents/squad/village/operator.ts';
 import { weather } from '../../src/workspaces/agents/squad/village/overgrowth.ts';
 import { shingles } from '../../src/workspaces/agents/squad/village/paint.ts';
 import { parcel } from '../../src/workspaces/agents/squad/village/parcels.ts';
 import { region } from '../../src/workspaces/agents/squad/village/region.ts';
 import * as signals from '../../src/workspaces/agents/squad/village/signals.ts';
+import { springKeeper, springTraveller } from '../../src/workspaces/agents/squad/village/springCast.ts';
+import { ridges, springGarden } from '../../src/workspaces/agents/squad/village/springGarden.ts';
+import { springFalls } from '../../src/workspaces/agents/squad/village/springFalls.ts';
+import { springLighthouse } from '../../src/workspaces/agents/squad/village/springLighthouse.ts';
+import { springPier } from '../../src/workspaces/agents/squad/village/springPier.ts';
+import { springHall } from '../../src/workspaces/agents/squad/village/springHall.ts';
+import { springGlasshouse, springObservatory } from '../../src/workspaces/agents/squad/village/springLandmarks.ts';
+import { glowPost, promenade, springBridge } from '../../src/workspaces/agents/squad/village/springRiver.ts';
+import { springWorkshop } from '../../src/workspaces/agents/squad/village/springWorkshop.ts';
 import { house, post, roofs } from '../../src/workspaces/agents/squad/village/town.ts';
 import { yard } from '../../src/workspaces/agents/squad/village/workshops.ts';
 
@@ -95,20 +105,44 @@ for (const pose of ['waiting', 'selected', 'asleep']) {
 }
 
 // Walking branches add these builders to the same signals module.
-const { traveller, requestLantern, districtHouses }: typeof signals & {
-  traveller?: (parent: Group) => { writing: Group };
+const { requestLantern, districtHouses }: typeof signals & {
   requestLantern?: (parent: Group) => void;
   districtHouses?: (parent: Group, population: number, seed: number) => void;
 } = { ...signals };
-if (traveller) {
-  for (const writing of [false, true]) {
-    add('Residents', writing ? 'traveller-writing' : 'traveller', writing ? 'Operator with slate' : 'Operator', root => {
-      const slate = traveller(root).writing;
-      slate.name = 'slate';
-      slate.visible = writing;
-    });
-  }
+for (const writing of [false, true]) {
+  add('Residents', writing ? 'traveller-writing' : 'traveller', writing ? 'Operator with slate' : 'Operator', root => {
+    signals.traveller(root).pose(writing);
+  });
 }
+
+const operatorActions = {
+  focused: 'Operator at rest',
+  composing: 'Operator writing with quill and slate',
+  sent: 'Operator with a sealed letter',
+  subagent: 'Operator with dispatch pennants',
+  pr: 'Operator inspecting a branch diagram',
+  issue: 'Operator holding an issue flower',
+  file: 'Operator inspecting a file with a magnifier',
+  diff: 'Operator comparing documents',
+  terminal: 'Operator with a brass terminal',
+  preview: 'Operator with a spyglass',
+  history: 'Operator consulting a chronicle and hourglass',
+  request: 'Operator raising a request lantern',
+  approved: 'Operator holding an approval stamp',
+  repository: 'Operator reading a foldout map',
+  plan: 'Operator holding a blueprint',
+  device: 'Operator viewing a field device',
+} satisfies Record<OperatorAction, string>;
+for (const [action, title] of Object.entries(operatorActions)) {
+  add('Operator actions', 'operator-' + action, title, root => {
+    signals.traveller(root).action(action as OperatorAction);
+  });
+}
+add('Operator actions', 'operator-walking', 'Operator walking with a map', root => {
+  const operator = signals.traveller(root);
+  operator.action('repository');
+  operator.step(1);
+});
 
 const files = ['src/index.ts', 'lib.rs', 'styles.css', 'README.md'];
 for (const task of Object.keys(activities) as Activity[]) {
@@ -146,11 +180,11 @@ add('Landscape', 'orchard', 'Orchard grove and path', root => {
   journeys(root).update(new Map(), null, null, new Map(), lots(2), 0, true);
 });
 add('Landscape', 'bridge', 'Timber river crossing', (root, { seed }) => {
-  const bridge = landscape(lots(2), seed).getObjectByName('bridge');
+  const bridge = landscape(lots(2), seed, 'preview').getObjectByName('bridge');
   if (!bridge) throw new Error('Landscape has no bridge');
   root.add(bridge);
 });
-add('Landscape', 'landscape', 'River valley and bridges', (root, { seed }) => root.add(landscape(lots(6), seed)));
+add('Landscape', 'landscape', 'River valley and bridges', (root, { seed }) => root.add(landscape(lots(6), seed, 'preview')));
 add('Landscape', 'atlas', 'Islands and landmarks', (root, { seed }) => {
   const chart = atlas(styles.length, seed, new Vector3(), 36, 28);
   root.add(chart.surface);
@@ -163,6 +197,33 @@ add('Landscape', 'atlas', 'Islands and landmarks', (root, { seed }) => {
     root.add(lot);
   });
 });
+
+const street = 'Spring street';
+const vessels = {
+  sloop: 'River sloop', steamer: 'Paddle steamer', junk: 'Red sail junk', schooner: 'Topsail schooner',
+  barge: 'Floating market barge', trawler: 'Fishing trawler', houseboat: 'Canal houseboat',
+  dhow: 'Lateen dhow', ferry: 'Evening passenger ferry', cog: 'Square-rigged cog',
+};
+for (const [i, design] of boatDesigns.entries()) {
+  add('Fleet', 'boat-' + design, vessels[design], (root, { seed }) => {
+    riverboat(root, 'open', seed, 'PR #' + (303 + i), design).rotation.y = -1.1;
+  });
+}
+add(street, 'spring-falls', 'Cliff waterfall', (root, { seed }) => springFalls(root, seed));
+add(street, 'spring-lighthouse', 'Cliff lighthouse', springLighthouse);
+add(street, 'spring-pier', 'Timber landing pier', (root, { seed }) => springPier(root, seed));
+add(street, 'spring-workshop', 'Open workshop and hanging sign', (root, { path, seed }) => springWorkshop(root, path, seed));
+add(street, 'spring-hall', 'Guild hall and banner', (root, { path, seed }) => springHall(root, path, seed));
+add(street, 'spring-observatory', 'Observatory with telescope', springObservatory);
+add(street, 'spring-glasshouse', 'Glasshouse and plant beds', springGlasshouse);
+add(street, 'spring-traveller', 'Traveller with satchel', root => springTraveller(root));
+add(street, 'spring-fox', 'Fox apprentice', root => springKeeper(root, 'fox'));
+add(street, 'spring-rabbit', 'Rabbit clerk', root => springKeeper(root, 'rabbit'));
+add(street, 'spring-bridge', 'Arched stone bridge', (root, { seed }) => springBridge(root, seed));
+add(street, 'spring-lantern', 'Quayside lantern post', root => glowPost(root, 0, 0, 0));
+add(street, 'spring-promenade', 'Cobbles, banks and stairs', (root, { seed }) => promenade(root, seed));
+add(street, 'spring-garden', 'Cherry trees, flowers and riverbank', (root, { seed }) => springGarden(root, seed));
+add(street, 'spring-ridges', 'Hills and lighthouses', (root, { seed }) => ridges(root, seed));
 
 export default function build(root: Group, options: Options) {
   const preset = catalog.find(item => item.id === options.model);

@@ -1,5 +1,5 @@
 import type { Group } from 'three';
-import { ball, box, disc, group, point } from './models.ts';
+import { ball, box, group, point } from './models.ts';
 import type { folderPlan } from './estateLayout.ts';
 
 type Plan = ReturnType<typeof folderPlan>;
@@ -9,7 +9,7 @@ type Plan = ReturnType<typeof folderPlan>;
 export function estateGrounds(lot: Group, plan: Plan, roof: string, trim: string, stamp: number) {
   const yard = group(lot);
   const manor = plan.podium > 0;
-  const stone = '#a47458', coping = '#f4d5a1';
+  const stone = '#998d79', coping = '#d8c7a6';
   const depth = plan.terraces ? 3.46 : 2.8;
   box(yard, stone, 0, 0.02, -0.06, plan.terraces ? 3.78 : 3.14, 0.16, depth);
   box(yard, coping, 0, 0.083, -0.06, plan.terraces ? 3.82 : 3.18, 0.035, depth + 0.05);
@@ -40,8 +40,11 @@ export function estateGrounds(lot: Group, plan: Plan, roof: string, trim: string
     for (const y of [0.14, 0.86]) box(pier, coping, 0, y, 0, 0.55, 0.13, 0.56);
     box(pier, trim, 0, 0.51, 0.25, 0.23, 0.39, 0.05);
     box(pier, '!#ffdd82', 0, 0.51, 0.28, 0.14, 0.28, 0.02);
-    point(pier, roof, 0, 1.16, 0, 0.42, 0.54);
-    ball(pier, '#eaa936', 0, 1.46, 0, 0.07);
+    box(pier, coping, 0, 1.01, 0, 0.57, 0.13, 0.58);
+    box(pier, trim, 0, 1.16, 0, 0.18, 0.22, 0.18);
+    box(pier, '!#ffe4a1', 0, 1.16, 0, 0.13, 0.17, 0.19);
+    point(pier, roof, 0, 1.33, 0, 0.19, 0.13);
+    ball(pier, '#cda258', 0, 1.41, 0, 0.035);
     const wall = group(yard, side * 1.55, 0, gateZ - 0.29);
     wall.rotation.y = side * 0.46;
     box(wall, stone, 0, 0.18, 0, 1.37, 0.42, 0.18);
@@ -49,9 +52,6 @@ export function estateGrounds(lot: Group, plan: Plan, roof: string, trim: string
     for (let j = -2; j <= 2; j++)
       box(wall, trim, j * 0.25, 0.56, 0, 0.081, 0.22, 0.085);
   }
-  if (plan.tier === 'metropolis') {
-    box(yard, trim, 0, 0.97, gateZ, 1.55, 0.2, 0.26);
-    box(yard, roof, 0, 1.1, gateZ, 1.56, 0.11, 0.45);
-    disc(yard, '#ffe29b', 0, 1.04, gateZ + 0.17, 0.17, 0.13).rotation.x = Math.PI / 2;
-  }
+  // Keep the centre open to the sky. The paired lantern piers mark arrival
+  // without a low lintel intersecting an eye-height camera or hiding the lane.
 }

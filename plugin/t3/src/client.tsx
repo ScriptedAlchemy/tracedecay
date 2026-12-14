@@ -1,8 +1,9 @@
 import { useFeatureClient } from '@t3tools/plugin-api/feature-client';
 import type { PluginPageProps, UiPlugin, WorkspaceActionResult, WorkspacePanelProps } from '@t3tools/plugin-api/ui';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { RequestOwner, Squad, MapQuery, ProjectWork, VillageViewpoint } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
+import type { Actor, RequestOwner, Squad, MapQuery, GraphQuery } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { navigationResult, type SourceActions } from './sourceNavigation.ts';
+import { operatorVisit } from '../../../dashboard/src/workspaces/agents/squad/village/operatorVisit.ts';
 import { ResidentEvidence } from './ResidentEvidence.tsx';
 import { SquadView } from '../../../dashboard/src/workspaces/agents/squad/SquadView.tsx';
 import { AdoptedPanel } from './AdoptedPanel.tsx';
@@ -12,16 +13,17 @@ import { SummaryPanel } from './SummaryPanel.tsx';
 import { sourceOwner, squadForProject, threadKey } from './projection.ts';
 import { readPages } from './readPages.ts';
 import { boatChecks } from './impact.ts';
-import { identity, openIssues, readSquad, projectSurvey, threadSurvey, type ThreadSummary } from './schema.ts';
+import { identity, openIssues, readSquad, projectSurvey, threadSurvey, projectGraph, threadGraph, type ThreadSummary } from './schema.ts';
 import { backgroundComposerCodec } from './backgroundConsumerComposer.ts';
 import { DecisionSearchResult } from './backgroundConsumerResult.tsx';
 import { backgroundConsumerSearchSource } from './backgroundConsumerSearch.ts';
+import './client.css';
 
 declare const __TRACEDECAY_HAS_ENGINE__: boolean;
 
 // Older hosts supply only the base page props. Some hosts group these actions.
 type PageActions = SourceActions & {
-  readonly openRuntimeRequest?: (owner: RequestOwner & { kind: 'runtime-request' }) => Promise<WorkspaceActionResult>;
+  readonly openRuntimeRequest?: (owner: Omit<RequestOwner, 'projectId'> & { kind: 'runtime-request' }) => Promise<WorkspaceActionResult>;
 };
 type SquadPageProps = PluginPageProps & {
   readonly actions?: PageActions;
@@ -29,7 +31,9 @@ type SquadPageProps = PluginPageProps & {
   readonly openRuntimeRequest?: (owner: RequestOwner) => Promise<WorkspaceActionResult>;
 };
 
-type PanelState = { selectedId: string | null; focus?: RequestOwner; source?: ProjectWork['sourceReturn'] };
+type VillageViewpoint = { readonly x: number; readonly y: number; readonly z: number; readonly width: number };
+type SourceReturn = { actorId: string; checkoutDigest: string; path: string; camera?: VillageViewpoint };
+type PanelState = { selectedId: string | null; focus?: RequestOwner; source?: SourceReturn };
 const panelStateKey = 'tracedecay.workspace.selection';
 const panelLimit = 64;
 
@@ -77,10 +81,15 @@ function ProjectPanel({ environmentId, projectId, workspace, openRuntimeRequest,
   const client = useFeatureClient();
   const activity = workspace?.activity;
   const inspect = useRef<((path: string) => void) | null>(null);
+  const tools = useRef<HTMLDetailsElement | null>(null);
+  const inspectionOrigin = useRef<HTMLElement | null>(null);
   const [compaction, setCompaction] = useState<ThreadSummary['compaction']>();
   const [model, setModel] = useState<Squad | null>(null);
   const [notice, setNotice] = useState<string | null>('Reading project evidence…');
   const current = workspace && model?.actors.find(actor => actor.id === threadKey(workspace.scope.threadId));
+  const operator = workspace && current && model && !notice && !model.coverage.stale
+    ? operatorVisit(current, model.actors, workspace)
+    : undefined;
   const threadId = workspace?.scope.threadId;
   const readMap = useCallback(async (query: MapQuery, signal: AbortSignal) => {
     const result = threadId
@@ -91,6 +100,17 @@ function ProjectPanel({ environmentId, projectId, workspace, openRuntimeRequest,
         scope: { type: 'project', environmentId, projectId }, signal, deadlineMs: 20000,
       });
     if (!result.ok) throw new Error('Local Git map unavailable');
+    return result.value;
+  }, [client, environmentId, projectId, threadId]);
+  const readGraph = useCallback(async (query: GraphQuery, signal: AbortSignal) => {
+    const result = threadId
+      ? await client.invoke(identity, threadGraph, query, {
+        scope: { environmentId, projectId, threadId }, signal, deadlineMs: 20000,
+      })
+      : await client.invoke(identity, projectGraph, query, {
+        scope: { type: 'project', environmentId, projectId }, signal, deadlineMs: 20000,
+      });
+    if (!result.ok) throw new Error('TraceDecay graph unavailable');
     return result.value;
   }, [client, environmentId, projectId, threadId]);
   const [sourceError, setSourceError] = useState<string | null>(null);
@@ -201,7 +221,7 @@ function ProjectPanel({ environmentId, projectId, workspace, openRuntimeRequest,
   const selected = model?.actors.find(actor => actor.id === selectedId);
   const owner = selected && sourceOwner(selected);
   const inspectSelected = selected && selected === current && canInspect
-    ? (path: string) => inspect.current?.(path)
+    ? inspectPath
     : sourceAction && owner && selected ? async (path: string, camera?: VillageViewpoint) => {
       setSourceError(null);
       try {
@@ -234,21 +254,62 @@ function ProjectPanel({ environmentId, projectId, workspace, openRuntimeRequest,
     savePanelState(panel, { selectedId: panelStates.get(panel)?.selectedId ?? null, focus: owner });
   }
 
-  return <div style={{ minHeight: 0, minWidth: 0, height: '100%', overflow: 'auto', flex: 1 }}>
-    {notice && <p role="status">{notice}</p>}
-    {sourceError && <p role="status">{sourceError}</p>}
+  function inspectPath(path: string) {
+    const drawer = tools.current;
+    if (!drawer || !inspect.current) return;
+    const origin = drawer.ownerDocument.activeElement;
+    inspectionOrigin.current = origin instanceof HTMLElement && !drawer.contains(origin) &&
+      drawer.closest('.td-project-world')?.contains(origin) ? origin : null;
+    drawer.open = true;
+    inspect.current(path);
+  }
+
+  const utilities = workspace && <details className="td-world-tools" ref={tools}
+    onToggle={event => {
+      const drawer = event.currentTarget;
+      if (event.target !== drawer || drawer.open) return;
+      const origin = inspectionOrigin.current;
+      inspectionOrigin.current = null;
+      const { activeElement, body } = drawer.ownerDocument;
+      if (origin?.isConnected && (drawer.contains(activeElement) || activeElement === body))
+        origin.focus({ preventScroll: true });
+    }}>
+    <summary>Tools</summary>
+    <div className="td-world-tools-content">
+      {canInspect && <ImpactPanel scope={workspace.scope} actions={workspace.actions} inspectFile={inspect} work={current?.work ?? []} />}
+      {canInspect && <SummaryPanel scope={workspace.scope} activity={workspace.activity} />}
+      <AdoptedPanel scope={workspace.scope} activity={workspace.activity} />
+      {canInspect && !notice && compaction && <p role="status" className="td-world-compaction">
+        Provider compaction {compaction.status} · <time dateTime={compaction.updatedAt}>
+          {new Date(compaction.updatedAt).toLocaleString()}
+        </time>
+      </p>}
+    </div>
+  </details>;
+
+  return <div className={`td-project-world${model ? '' : ' td-project-world-loading'}`}
+    onKeyDownCapture={event => {
+      if (event.key !== 'Escape' || !tools.current?.open) return;
+      event.preventDefault();
+      event.stopPropagation();
+      tools.current.open = false;
+      tools.current.querySelector<HTMLElement>(':scope > summary')?.focus();
+    }}>
+    {!model && utilities}
+    {(notice || sourceError) && <p className="td-project-world-notice" role="status">{notice || sourceError}</p>}
     {model && <SquadView
       model={notice ? { ...model, coverage: { ...model.coverage, stale: true } } : model}
       selectedId={selectedId}
+      utilityControls={utilities}
       {...(workspace && canInspect && {
-        renderEvidence: actor => <ResidentEvidence key={actor.id} scope={workspace.scope}
+        renderEvidence: (actor: Actor) => <ResidentEvidence key={actor.id} scope={workspace.scope}
           actor={actor} stale={!!notice || model.coverage.stale} />,
       })}
       projectWork={{
         ...(sourceReturn && sourceAction && { sourceReturn }),
-        ...(__TRACEDECAY_HAS_ENGINE__ && { readMap }),
+        ...(__TRACEDECAY_HAS_ENGINE__ && { readMap, readGraph }),
         ...(workspace && canInspect && !notice && !model.coverage.stale && {
-          inspectPath: (path: string) => inspect.current?.(path),
+          inspectPath,
         }),
         async readIssues(signal) {
           const result = await client.invoke(identity, openIssues, {}, {
@@ -258,11 +319,8 @@ function ProjectPanel({ environmentId, projectId, workspace, openRuntimeRequest,
           return result.value;
         },
         ...(workspace && current && {
-          ...('operatorPresence' in workspace &&
-            (workspace.operatorPresence === 'focused' || workspace.operatorPresence === 'composing') &&
-            !notice && !model.coverage.stale && {
-            operator: { actorId: current.id, state: workspace.operatorPresence },
-          }),
+          currentActorId: current.id,
+          ...(operator && { operator }),
           linkedHere: (current.work ?? []).filter(w => w.kind === 'pr' && w.linkKey).map(w => w.id),
           async readChecks(item, signal) {
             const link = current.work?.find(w => w.id === item.id);
@@ -275,7 +333,7 @@ function ProjectPanel({ environmentId, projectId, workspace, openRuntimeRequest,
         }),
       }}
       {...(inspectSelected && !notice && !model.coverage.stale && {
-        onInspectFile: (actor, path, camera) => { if (actor.id === selectedId) void inspectSelected(path, camera); },
+        onInspectFile: (actor: Actor, path: string, camera?: VillageViewpoint) => { if (actor.id === selectedId) void inspectSelected(path, camera); },
       })}
       {...(returning && { returnToRequest: returning })}
       onSelect={id => {
@@ -287,14 +345,6 @@ function ProjectPanel({ environmentId, projectId, workspace, openRuntimeRequest,
       }}
       {...((workspace || openRuntimeRequest) && !notice && !model.coverage.stale && { onOpenRequest: openRequest })}
     />}
-    {workspace && canInspect && <ImpactPanel scope={workspace.scope} actions={workspace.actions} inspectFile={inspect} work={current?.work ?? []} />}
-    {workspace && canInspect && <SummaryPanel scope={workspace.scope} activity={workspace.activity} />}
-    {workspace && <AdoptedPanel scope={workspace.scope} activity={workspace.activity} />}
-    {workspace && canInspect && !notice && compaction && <p role="status">
-      Provider compaction {compaction.status} · <time dateTime={compaction.updatedAt}>
-        {new Date(compaction.updatedAt).toLocaleString()}
-      </time>
-    </p>}
   </div>;
 }
 
@@ -314,7 +364,7 @@ function ProjectPage({ scope: { environmentId, projectId, threadId }, resultKey,
   return <ProjectPanel key={JSON.stringify([environmentId, projectId])}
     environmentId={environmentId} projectId={projectId} openSource={openSource ?? actions?.openSource}
     openRuntimeRequest={openRuntimeRequest ?? (actions?.openRuntimeRequest &&
-      (owner => actions.openRuntimeRequest!({ ...owner, kind: 'runtime-request' })))} />;
+      (({ environmentId, threadId, requestId }) => actions.openRuntimeRequest!({ kind: 'runtime-request', environmentId, threadId, requestId })))} />;
 }
 export const uiPlugin = {
   ...identity, target: 'web',
