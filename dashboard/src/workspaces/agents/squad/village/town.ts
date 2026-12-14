@@ -20,6 +20,7 @@ export const foliage = [
 ];
 function windowPane(p: T.Object3D, x: number, y: number, z: number, s: number) {
   const frame = group(p, x, y, z);
+  frame.name = 'window';
   frame.scale.setScalar(s);
   ball(frame, chocolate, 0, 0, 0, 0.35, 0.43, 0.105);
   ball(frame, light, 0, 0, 0.066, 0.27, 0.35, 0.063);
@@ -54,6 +55,7 @@ export function house(
     }
   }
   const door = group(h, 0, 0, 1.32);
+  door.name = 'door';
   box(door, oak, 0, 0.535, 0, 0.822, 1.12, 0.14);
   ball(door, oak, 0, 1.071, 0, 0.41, 0.465, 0.106);
   box(door, '#276963', 0, 0.551, 0.091, 0.665, 1.1, 0.054);
@@ -85,6 +87,7 @@ export function house(
   box(h, '#edc286', -0.998, 3.167, -0.152, 0.341, 1.345, 0.348);
   for (const y of [3.57, 3.761]) box(h, cedar, -0.998, y, -0.152, 0.421, 0.106, 0.415);
   const dormer = group(h, 0, 2.73, 1.178);
+  dormer.name = 'dormer';
   box(dormer, cream, 0, 0, 0, 0.66, 0.585, 0.395);
   windowPane(dormer, 0, 0, 0.21, 0.663);
   for (const s of [-1, 1]) box(dormer, oak, s * 0.234, 0.331, 0, 0.68, 0.116, 0.72).rotation.z = -s * 0.72;
