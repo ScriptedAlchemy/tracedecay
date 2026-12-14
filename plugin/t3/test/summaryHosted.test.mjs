@@ -9,13 +9,18 @@ import { FeatureEvidence, FeatureEvidenceError } from '@t3tools/plugin-api/featu
 import { FeatureGeneration } from '@t3tools/plugin-api/feature-generation';
 import { FeatureProjectStorage, FeatureProjectStorageError, FeatureProjectStorageWriter } from '@t3tools/plugin-api/feature-project-storage';
 import { FeatureInvocation } from '@t3tools/plugin-api/feature-server';
+import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
 import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
+import * as Layer from 'effect/Layer';
+import { MinimumLogLevel } from 'effect/References';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
-import { hostedSummary, hostedSummaryReader, hostedSummarySource } from '../src/lcm/hosted.ts';
+import * as SecureRandom from 'effect/crypto/SecureRandom';
+import { hostedSummary, hostedSummaryReader, hostedSummarySource, hostedSummaryStorage } from '../src/lcm/hosted.ts';
 import { hostedSummaryDomain, hostedSummaryFinalization, hostedSummaryCollection, maxSummarySources, SummaryOutput } from '../src/lcm/hostedDefinition.ts';
+import { serverImports } from './fixtureHost.mjs';
 
 const scope = { environmentId: 'env', projectId: 'project', threadId: 'thread' };
 const enabledAt = '2026-12-12T00:00:00.000Z';
@@ -141,15 +146,17 @@ function fixture(t, generate) {
     generate: request => Effect.suspend(() => {
       calls++;
       const sources = JSON.parse(request.prompt.slice(request.prompt.indexOf('[')));
-      assert.deepEqual(sources.map(row => row.role), ['user', 'assistant']);
-      assert.equal(sources[0].text, userText);
-      assert.equal(sources[1].text, assistantText);
+      const messages = sources.filter(row => row.role !== 'tool');
+      assert.deepEqual(messages.map(row => row.role), ['user', 'assistant']);
+      assert.equal(messages[0].text, userText);
+      assert.equal(messages[1].text, assistantText);
+      if (!state.configuration.includeTools) assert.equal(sources.length, messages.length);
       assert.ok(!request.prompt.includes(payload.resultText) && !request.prompt.includes(secretTool.text));
       assert.deepEqual(request.policy, { tools: 'none', history: 'isolated', workspace: 'none', userInstructions: 'none' });
       assert.equal(request.workspaceFiles, undefined);
       assert.ok(request.timeoutMs < task.timeoutMs);
       const output = { statements: [{ text: 'The decision was to use a persistent store.', sourceKeys: [sources[0].key] }] };
-      return generate ? generate(output) : Effect.succeed(output);
+      return generate ? generate(output, sources) : Effect.succeed(output);
     }),
   };
   const provide = effect => effect.pipe(
@@ -171,8 +178,8 @@ function fixture(t, generate) {
   const invoke = (definition, input, invocationScope = scope) => Effect.runPromise(provide(definition.handle(input)).pipe(
     Effect.provideService(FeatureInvocation, { scope: invocationScope, readDomainSnapshot: () => Effect.sync(snapshot) }),
   )).then(Schema.decodeUnknownSync(definition.definition.output));
-  const configure = (enabled, logicalTime = enabledAt, model = modelSelection) => {
-    const input = enabled ? { enabled, modelSelection: model } : { enabled };
+  const configure = (enabled, logicalTime = enabledAt, model = modelSelection, includeTools = false) => {
+    const input = enabled ? { enabled, modelSelection: model, ...(includeTools && { includeTools }) } : { enabled };
     const plan = Result.getOrThrow(command.decide({ command: input, snapshot: snapshot(), logicalTime, allocatedIds: [] }));
     assert.deepEqual(plan.result, input);
     state = decodePlan(plan).state;
@@ -213,6 +220,13 @@ function fixture(t, generate) {
       state = legacy;
     },
     records: () => db.prepare("SELECT value FROM records WHERE key LIKE 'run/%'").all().map(row => JSON.parse(row.value)),
+    alterRecords: change => {
+      for (const { key, value } of db.prepare("SELECT key, value FROM records WHERE key LIKE 'run/%'").all()) {
+        const record = JSON.parse(value);
+        change(record);
+        db.prepare('UPDATE records SET value = ? WHERE key = ?').run(JSON.stringify(record), key);
+      }
+    },
     requests: () => ({ calls, capabilities }),
   };
 }
@@ -381,3 +395,163 @@ test('an older host cannot mistake a provider opt-in for a same-ID text generato
   app.configure(true);
   assert.deepEqual(app.configuration(), { enabled: true, modelSelection });
 });
+
+test('explicit tool opt-in cites current public output without sending private reasoning', async t => {
+  const app = fixture(t, (_output, sources) => {
+    assert.deepEqual(sources.map(({ role }) => role), ['user', 'tool', 'assistant']);
+    assert.match(sources[1].text, /13 tests passed/);
+    return Effect.succeed({ statements: [{ text: 'The command passed 13 tests.', sourceKeys: sources.map(({ key }) => key) }] });
+  });
+  app.configure(true, enabledAt, modelSelection, true);
+  app.changeEvidence((_messages, currentItems) => {
+    currentItems[1] = { ...items[0], id: 'private-reasoning', ordinal: 16, type: 'reasoning', text: secretTool.text };
+    currentItems.push({ ...items[0], id: 'command', ordinal: 15, type: 'command_execution',
+      input: 'pnpm test', output: '13 tests passed', exitCode: 0 });
+  });
+  await Effect.runPromise(app.execute());
+  const { state, summary } = await app.read();
+  assert.equal(state, 'ready');
+  const source = summary.sources.find(source => source.role === 'tool');
+  assert.equal(source.messageId, undefined);
+  assert.equal(source.itemType, 'command_execution');
+  assert.match((await app.expand(summary.revision, source.key)).text, /13 tests passed/);
+  app.alterRecords(record => { record.sources.find(source => source.role === 'tool').itemType = 'file_search'; });
+  assert.equal((await app.read()).state, 'stale');
+  app.alterRecords(record => { record.sources.find(source => source.role === 'tool').itemType = 'command_execution'; });
+  app.changeEvidence((_messages, items) => { items.find(item => item.id === 'command').output = 'Test failed'; });
+  assert.equal((await app.read()).state, 'stale');
+});
+
+test('the real host preserves v1 summaries and refuses old readers after a v2 workflow write',
+  { skip: !process.env.T3_ROOT, timeout: 60_000 }, async t => {
+    const app = fixture(t);
+    app.configure(true);
+    await Effect.runPromise(app.execute());
+    const { coverage: _coverage, workflow: _workflow, ...current } = app.records()[0];
+    // The old storage shape predates coverage and workflow fields. The migration
+    // must preserve its opaque payload without rewriting old policy records.
+    const published = { ...current, policyVersion: 1 };
+    const { revision: _revision, statements: _statements, ...lineage } = published;
+    const retained = [
+      { key: 'retained-publication', value: published },
+      { key: 'spent-reservation', value: { ...lineage, status: 'reserved' } },
+      { key: 'latest-attempt', value: { status: 'latest-attempt', runId: published.runId } },
+    ];
+    const legacy = {
+      declaration: { localId: hostedSummaryCollection.localId, schemaVersion: 1, minimumReaderVersion: 1, migrations: [] },
+      schema: hostedSummaryStorage.schema.check(Schema.makeFilter(value =>
+        value.status === 'summary-step' || (value.status !== 'latest-attempt' &&
+          (value.policyVersion !== 1 || value.coverage !== undefined || value.workflow !== undefined ||
+            value.sources.some(source => source.role === 'tool')))
+          ? 'The v1 reader only accepts message summaries.' : undefined)),
+      migrations: [],
+    };
+    const directory = mkdtempSync(join(tmpdir(), 'summary-reader-floor-'));
+    const file = join(directory, 'host.sqlite');
+    t.after(() => rmSync(directory, { recursive: true, force: true }));
+    const { load, require } = serverImports();
+    const [Sqlite, Projects, Projection, Storage, NodeServices, NodeCrypto] = await Promise.all([
+      load('persistence/Sqlite'), load('orchestration-v2/ProjectStore'), load('orchestration-v2/ProjectionStore'),
+      load('plugins/FeatureProjectStorageStore'), import(require.resolve('@effect/platform-node/NodeServices')),
+      import(require.resolve('@effect/platform-node/NodeCrypto')),
+    ]);
+    const stores = Layer.merge(Projects.layer, Projection.layer).pipe(
+      Layer.provideMerge(Sqlite.layerFromPath(file)),
+    );
+    const services = Storage.layer.pipe(Layer.provideMerge(stores));
+    const runHost = program => Effect.runPromise(program.pipe(
+      Effect.provideService(FeatureServiceInvocation, {
+        pluginId, consumerPluginId: pluginId,
+        scope: { type: 'project', environmentId: scope.environmentId, projectId: scope.projectId },
+        principal: { taskId: 'summary-storage-test', commandId: 'summary-storage-test' },
+      }),
+      Effect.provideService(Storage.ProjectStorageTask, {
+        taskId: 'summary-storage-test', commandId: 'summary-storage-test', projectId: scope.projectId,
+        isCurrent: Effect.succeed(true),
+      }),
+      Effect.provide(Layer.fresh(services)),
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layerDigest, SecureRandom.layerWebCrypto)),
+      Effect.provideService(MinimumLogLevel, 'None'),
+      Effect.scoped,
+    ));
+    const bind = (store, collection) => store.bind({
+      pluginId, environmentId: scope.environmentId, isCurrent: () => true, collections: [collection],
+    });
+    const readRetained = binding => Effect.gen(function* () {
+      for (const { key, value } of retained) {
+        const row = yield* binding.reader.read(hostedSummaryCollection.localId, key);
+        assert.deepEqual(row.record, { key, schemaVersion: hostedSummaryCollection.schemaVersion, value });
+      }
+    });
+    const rawRetained = () => {
+      const db = new DatabaseSync(file, { readOnly: true });
+      try {
+        return db.prepare('SELECT record_key, schema_version, value_json FROM plugin_project_records ORDER BY record_key')
+          .all().filter(row => retained.some(record => record.key === row.record_key));
+      } finally { db.close(); }
+    };
+    await runHost(Effect.gen(function* () {
+      yield* (yield* Projects.ProjectStoreV2).apply({
+        sequence: 1, eventId: 'summary-project-created', aggregateKind: 'project', aggregateId: scope.projectId,
+        occurredAt: enabledAt, commandId: null, causationEventId: null, correlationId: null, metadata: {},
+        type: 'project.created', payload: { projectId: scope.projectId, title: 'Summary fixture', workspaceRoot: directory,
+          defaultModelSelection: null, scripts: [], createdAt: enabledAt, updatedAt: enabledAt },
+      });
+      const old = bind(yield* Storage.FeatureProjectStorageStore, legacy);
+      yield* old.writer.commit(hostedSummaryCollection.localId, {
+        mutationId: 'seed-v1', expectedRevision: 0,
+        changes: retained.map(record => ({ type: 'put', ...record })),
+      });
+    }));
+    const original = rawRetained();
+    assert.equal(original.length, retained.length);
+    assert.ok(original.every(row => row.schema_version === 1));
+    const tools = fixture(t);
+    tools.configure(true, enabledAt, modelSelection, true);
+    tools.changeEvidence((_messages, currentItems) => {
+      currentItems.push({ ...items[0], id: 'public-command', ordinal: 15, type: 'command_execution',
+        input: 'pnpm test', output: '13 tests passed', exitCode: 0 });
+    });
+    await Effect.runPromise(tools.execute());
+    const toolPublication = tools.records()[0];
+    assert.ok(toolPublication.sources.some(source => source.role === 'tool'));
+    const step = { status: 'summary-step', interval: toolPublication.interval, index: 0,
+      outcome: 'completed', output: { statements: toolPublication.statements } };
+    await runHost(Effect.gen(function* () {
+      const store = yield* Storage.FeatureProjectStorageStore;
+      const upgraded = bind(store, hostedSummaryStorage);
+      yield* readRetained(upgraded);
+      // The identity migration is lazy. A read does not mutate the old record
+      // bytes or advance the persisted floor until the current writer commits.
+      assert.equal((yield* bind(store, legacy).reader.read(hostedSummaryCollection.localId, retained[0].key)).record.schemaVersion, 1);
+      yield* upgraded.writer.commit(hostedSummaryCollection.localId, {
+        mutationId: 'public-evidence-workflow', expectedRevision: 1,
+        changes: [{ type: 'put', key: 'public-tool-summary', value: toolPublication },
+          { type: 'put', key: 'step/' + step.interval + '/0', value: step }],
+      });
+    }));
+    assert.deepEqual(rawRetained(), original);
+    await runHost(Effect.gen(function* () {
+      const store = yield* Storage.FeatureProjectStorageStore;
+      const current = bind(store, hostedSummaryStorage);
+      yield* readRetained(current);
+      assert.deepEqual((yield* current.reader.read(hostedSummaryCollection.localId, 'public-tool-summary')).record.value, toolPublication);
+      assert.deepEqual((yield* current.reader.read(hostedSummaryCollection.localId, 'step/' + step.interval + '/0')).record.value, step);
+      const old = bind(store, legacy);
+      for (const effect of [
+        old.reader.read(hostedSummaryCollection.localId, retained[0].key),
+        old.reader.list(hostedSummaryCollection.localId, {}),
+        old.writer.commit(hostedSummaryCollection.localId, {
+          mutationId: 'old-writer', expectedRevision: 2,
+          changes: [{ type: 'delete', key: 'public-tool-summary' }],
+        }),
+      ]) {
+        const result = yield* effect.pipe(Effect.result);
+        assert.equal(Result.isFailure(result), true);
+        assert.ok(result.failure instanceof FeatureProjectStorageError);
+        assert.equal(result.failure.reason, 'incompatible');
+      }
+      assert.equal((yield* current.reader.list(hostedSummaryCollection.localId, {})).revision, 2);
+    }));
+    assert.deepEqual(rawRetained(), original);
+  });

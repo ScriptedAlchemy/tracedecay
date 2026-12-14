@@ -1,24 +1,26 @@
-import * as SqlClient from 'effect/sql/SqlClient';
-import * as SecureRandom from 'effect/crypto/SecureRandom';
-import { MinimumLogLevel } from 'effect/References';
-import * as Layer from 'effect/Layer';
-import * as DateTime from 'effect/DateTime';
-import { pathToFileURL } from 'node:url';
-import { tmpdir } from 'node:os';
-import { createRequire } from 'node:module';
-import { mkdtemp, rm } from 'node:fs/promises';
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { PluginOperationJson } from '@t3tools/contracts';
 import { FeatureEvidence, FeatureEvidenceError } from '@t3tools/plugin-api/feature-evidence';
-import { FeatureProjectStorage, FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
+import {
+  FeatureProjectStorage, FeatureProjectStorageError, FeatureProjectStorageWriter,
+} from '@t3tools/plugin-api/feature-project-storage';
 import { FeatureDomainReadError, FeatureInvocation } from '@t3tools/plugin-api/feature-server';
 import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
+import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
 import * as Fiber from 'effect/Fiber';
+import * as Layer from 'effect/Layer';
+import { MinimumLogLevel } from 'effect/References';
 import * as Schema from 'effect/Schema';
+import * as SecureRandom from 'effect/crypto/SecureRandom';
+import * as SqlClient from 'effect/sql/SqlClient';
 import * as TestClock from 'effect/testing/TestClock';
 import { createReader } from '../engine.mjs';
 import { decisionSearch, readDecisions } from '../src/decisionSearch.ts';
@@ -69,37 +71,43 @@ function saved(revision, overrides = {}, at = now) {
   return { key, value, schemaVersion: 1 };
 }
 
+// Pages the stored order like the host: a cursor names one collection revision and a later one conflicts.
 function search(input, {
-  records = [saved(1)], complete = true, revision = records.length, serviceScope = { type: 'thread', ...scope },
-  readWorkspace = Effect.succeed(workspace), queryProjectWorker, storageError, storage,
+  records = [saved(1)], revision = records.length, serviceScope = { type: 'thread', ...scope },
+  readWorkspace = Effect.succeed(workspace), queryProjectWorker, storageError, store = { records, revision },
 } = {}) {
   return decisionSearch.handle(decodeInput(input)).pipe(
     Effect.provideService(FeatureInvocation, { scope, queryProjectWorker }),
     Effect.provideService(FeatureServiceInvocation, { scope: serviceScope }),
     Effect.provideService(FeatureEvidence, { readWorkspace }),
-    Effect.provideService(FeatureProjectStorage, storage ?? {
+    Effect.provideService(FeatureProjectStorage, {
       read: (collection, key) => Effect.gen(function* () {
         assert.equal(collection, 'decisions');
         if (storageError) return yield* storageError;
-        return { revision, record: records.find(record => record.key === key) ?? null };
+        store.reads?.push(key);
+        return { revision: store.revision, record: store.records.find(record => record.key === key) ?? null };
       }),
       list: (collection, query) => Effect.gen(function* () {
         assert.equal(collection, 'decisions');
         assert.deepEqual((yield* FeatureServiceInvocation).scope, { type: 'thread', ...scope });
-        assert.equal(query.prefix ?? '', input.path ? input.path.length + '/' + input.path + '/' : '');
+        const prefix = input.path ? input.path.length + '/' + input.path + '/' : '';
+        assert.equal(query.prefix ?? '', prefix);
         assert.ok(query.limit > 0 && query.limit <= 64);
         if (storageError) return yield* storageError;
-        if (query.cursor && query.cursor.revision !== revision)
+        store.lists?.push(query);
+        yield* store.beforeList?.(query) ?? Effect.void;
+        if (query.cursor && query.cursor.revision !== store.revision)
           return yield* new FeatureProjectStorageError({ reason: 'conflict' });
-        const remaining = [...records].sort((a, b) => Buffer.compare(Buffer.from(a.key), Buffer.from(b.key)))
+        const remaining = [...store.records].sort((a, b) => Buffer.compare(Buffer.from(a.key), Buffer.from(b.key)))
           .filter(record => !query.cursor || Buffer.compare(Buffer.from(record.key), Buffer.from(query.cursor.afterKey)) > 0);
-        const selected = remaining.slice(0, query.limit);
-        const done = complete && selected.length === remaining.length;
-        return { revision, records: selected, complete: done, ...(!done && { nextCursor: {
-          pluginId: identity.pluginId, collectionId: collection,
-          environmentId: scope.environmentId, projectId: scope.projectId,
-          revision, afterKey: selected.at(-1)?.key, prefix: query.prefix ?? '',
-        } }) };
+        const page = remaining.slice(0, query.limit);
+        const complete = page.length === remaining.length;
+        const nextCursor = {
+          pluginId: identity.pluginId, collectionId: collection, environmentId: scope.environmentId,
+          projectId: scope.projectId, revision: store.revision, afterKey: page.at(-1)?.key, prefix,
+        };
+        return { revision: store.revision, records: page, complete,
+          ...(!complete && { nextCursor: store.mapCursor?.(nextCursor) ?? nextCursor }) };
       }),
     }),
     Effect.map(result => {
@@ -134,97 +142,106 @@ test('paired reads list project decisions in revision order without a worker or 
   const newer = saved(2, { path: 'src/new.ts', note: 'New note' });
   const first = await run({ limit: 1, page: true }, { records: [older, newer], queryProjectWorker: noWorker });
   assert.deepEqual(first.decisions, [{ ...newer.value, source: 'unavailable' }]);
-  assert.equal(first.scanned, 1);
-  assert.equal(first.coverage, 'partial');
-  assert.equal(first.more, true);
+  assert.deepEqual([first.scanned, first.coverage, first.more], [1, 'partial', true]);
   const second = await run({ limit: 1, cursor: first.next }, { records: [older, newer], queryProjectWorker: noWorker });
   assert.deepEqual(second.decisions, [{ ...older.value, source: 'unavailable' }]);
   assert.equal(second.next, null);
-  assert.equal(second.more, false);
   assert.deepEqual(await run({ path }, { records: [older], revision: 2 }), {
     state: 'ready', mode: 'list', projectRevision: 2, coverage: 'complete', scanned: 1, more: false, next: null,
     decisions: [{ ...older.value, source: 'unavailable' }],
   });
-  const partial = await run({ path, page: true }, { complete: false, revision: 12 });
-  assert.equal(partial.coverage, 'partial');
-  assert.equal(partial.more, true);
 });
 
-test('an exact path and revision reopens directly beyond the first 64 records', async () => {
-  const records = Array.from({ length: 130 }, (_, i) => saved(i + 1));
-  const result = await run({ path, revision: 1, limit: 1 }, { records, queryProjectWorker: noWorker });
-  assert.deepEqual(result.decisions, [{ ...records[0].value, source: 'unavailable' }]);
-  assert.equal(result.scanned, 1);
-  assert.equal(result.next, null);
-  const removed = await run({ path, revision: 1, limit: 1 }, { records: records.slice(1), revision: 131 });
-  assert.deepEqual(removed.decisions, []);
-  for (const revision of [0, -1, 1.1, '1']) assert.throws(() => decodeInput({ revision }));
+const byKey = (a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+
+test('exact reads bypass scan limits and sparse searches retain a bounded continuation', async () => {
+  // Keys order revisions newest first, so revision 1 is the last stored record.
+  const records = Array.from({ length: 150 }, (_, i) =>
+    saved(i + 1, i ? { note: 'Filler ' + i } : { note: 'Late tenant rule.' })).sort(byKey);
+  assert.equal(records.at(-1).value.revision, 1);
+  const store = { records, revision: 150, lists: [], reads: [] };
+  const reopened = await run({ path, revision: 1, limit: 1 }, { store, queryProjectWorker: noWorker });
+  assert.deepEqual(reopened.decisions, [{ ...records.at(-1).value, source: 'unavailable' }]);
+  assert.deepEqual([reopened.scanned, reopened.coverage, reopened.more], [1, 'complete', false]);
+  assert.equal(store.lists.length, 0);
+  assert.deepEqual(store.reads, [records.at(-1).key, records.at(-1).key]);
+
+  const ranked = await run({ query: 'late tenant', page: true }, { store, queryProjectWorker: (_w, _r, { memoryRank }) => {
+    assert.deepEqual(memoryRank.candidates.map(candidate => candidate.content), ['Late tenant rule.']);
+    return Effect.succeed([{ rawCosine: 1, holographic: 1, decay: 1, reinforcement: 1, score: 1, scoreMillionths: 1_000_000 }]);
+  } });
+  assert.deepEqual(ranked.decisions.map(row => row.revision), [1]);
+  assert.deepEqual([ranked.scanned, ranked.coverage], [150, 'complete']);
+  const pages = store.lists.filter(query => query.limit === 64);
+  assert.equal(pages.length, 3);
+  assert.deepEqual(pages.slice(1).map(query => query.cursor.revision), [150, 150]);
+
+  const many = Array.from({ length: 1030 }, (_, i) =>
+    saved(i + 1, { note: i ? 'Filler ' + i : 'Needle.' })).sort(byKey);
+  const bounded = await run({ query: 'needle', page: true }, { records: many, queryProjectWorker: noWorker });
+  assert.deepEqual([bounded.scanned, bounded.coverage, bounded.more], [1024, 'partial', true]);
+  assert.deepEqual(bounded.decisions, []);
+  const continued = await run({ query: 'needle', cursor: bounded.next }, { records: many,
+    queryProjectWorker: () => Effect.succeed([{ rawCosine: 1, holographic: 1, decay: 1,
+      reinforcement: 1, score: 1, scoreMillionths: 1_000_000 }]),
+  });
+  assert.deepEqual(continued.decisions.map(row => row.revision), [1]);
+  assert.equal(continued.next, null);
+  const exact = await run({ path, revision: 1 }, { records: many, queryProjectWorker: noWorker });
+  assert.deepEqual([exact.scanned, exact.decisions[0].revision], [1, 1]);
 });
 
-test('revision-pinned pages retrieve every decision without duplicates or skipped rows', async () => {
-  const records = Array.from({ length: 139 }, (_, i) => saved(i + 1));
+test('a revision change between pages conflicts instead of mixing two collection versions', async () => {
+  const records = Array.from({ length: 70 }, (_, i) => saved(i + 1)).sort(byKey);
+  const store = { records, revision: 70, beforeList: query => Effect.sync(() => {
+    if (!query.cursor) return;
+    store.records = records.slice(1);
+    store.revision = 71;
+  }) };
+  for (const input of [{ query: 'absent' }, { query: 'tenant', revision: 1 }, { revision: 1 },
+    { query: 'absent', page: true }, { query: 'tenant', revision: 1, page: true }, { revision: 1, page: true }]) {
+    Object.assign(store, { records, revision: 70 });
+    await assert.rejects(run(input, { store, queryProjectWorker: noWorker }),
+      error => error instanceof FeatureProjectStorageError && error.reason === 'conflict');
+  }
+});
+
+test('recall and palette scans reject continuations that skip records or change revision', async () => {
+  const records = Array.from({ length: 70 }, (_, i) => saved(i + 1)).sort(byKey);
+  for (const mapCursor of [
+    cursor => ({ ...cursor, afterKey: records.at(-1).key }),
+    cursor => ({ ...cursor, revision: 71 }),
+  ]) {
+    for (const input of [{ query: 'absent' }, { query: 'absent', page: true }]) {
+      await assert.rejects(run(input, { store: { records, revision: 70, mapCursor }, queryProjectWorker: noWorker }),
+        error => error instanceof FeatureProjectStorageError && error.reason === 'invalid-record');
+    }
+  }
+});
+
+test('ranked pages return every matching decision once without losing lower-ranked matches', async () => {
+  const records = Array.from({ length: 200 }, (_, i) =>
+    saved(i + 1, { note: i === 7 ? 'tenant tenant tenant keys' : 'tenant ' + i })).sort(byKey);
+  let ranked = 0;
+  const contents = new Set();
+  const valid = { rawCosine: 1, holographic: 1, decay: 1, reinforcement: 1, score: 0.5, scoreMillionths: 500_000 };
+  const queryProjectWorker = (_w, _r, { memoryRank }) => {
+    assert.ok(memoryRank.candidates.length <= 16);
+    ranked += memoryRank.candidates.length;
+    for (const candidate of memoryRank.candidates) contents.add(candidate.content);
+    return Effect.succeed(memoryRank.candidates.map(() => valid));
+  };
   const seen = [];
   let cursor;
   do {
-    const page = await run({ limit: 7, page: true, ...(cursor && { cursor }) }, { records, queryProjectWorker: noWorker });
-    assert.ok(page.scanned > 0 && page.scanned <= 64);
-    assert.equal(page.projectRevision, 139);
-    assert.equal(page.more, page.next !== null);
-    seen.push(...page.decisions.map(row => row.revision));
-    cursor = page.next;
+    const result = await run({ query: 'tenant keys', limit: 16, page: true, ...(cursor && { cursor }) }, { records, queryProjectWorker });
+    assert.equal(result.more, result.next !== null);
+    seen.push(...result.decisions.map(row => row.revision));
+    cursor = result.next;
   } while (cursor);
-  assert.deepEqual(seen, records.map(row => row.value.revision).reverse());
-  const first = await run({ limit: 7, page: true }, { records });
-  await assert.rejects(run({ cursor: first.next }, { records: records.slice(1), revision: 140 }),
-    error => error instanceof FeatureProjectStorageError && error.reason === 'conflict');
-});
-
-const validScore = { rawCosine: 1, holographic: 1, decay: 1, reinforcement: 1, score: 0.5, scoreMillionths: 500_000 };
-
-test('a sparse ranked query can continue beyond an empty first 64-record page', async () => {
-  const records = Array.from({ length: 139 }, (_, i) => saved(i + 1, { note: i === 0 ? 'Needle note' : 'Other note' }));
-  const first = await run({ query: 'needle', page: true }, { records, queryProjectWorker: noWorker });
-  assert.deepEqual(first.decisions, []);
-  assert.equal(first.scanned, 64);
-  assert.equal(first.coverage, 'partial');
-  const second = await run({ query: 'needle', cursor: first.next }, { records, queryProjectWorker: noWorker });
-  assert.deepEqual(second.decisions, []);
-  assert.equal(second.scanned, 64);
-  const third = await run({ query: 'needle', cursor: second.next }, {
-    records, queryProjectWorker: () => Effect.succeed([validScore]),
-  });
-  assert.deepEqual(third.decisions.map(row => row.revision), [1]);
-  assert.equal(third.next, null);
-});
-
-test('a retraction completed while native ranking is held prevents delivery of the saved note', async () => {
-  let records = [saved(1)];
-  let revision = 1;
-  let release;
-  let entered;
-  const ranking = new Promise(resolve => { entered = resolve; });
-  const gate = new Promise(resolve => { release = resolve; });
-  const pending = run({ query: 'tenant' }, {
-    storage: {
-      list: () => Effect.sync(() => ({ revision, records, complete: true })),
-    },
-    queryProjectWorker: () => Effect.promise(async () => {
-      entered();
-      await gate;
-      return [validScore];
-    }),
-  });
-  await ranking;
-  const { projectWrites } = knowledge.commands[1].decideValidated({
-    command: { path, revision: 1, projectRevision: revision },
-  }).success;
-  const [write] = projectWrites;
-  assert.equal(write.expectedRevision, revision);
-  records = records.filter(record => !write.changes.some(change => change.type === 'delete' && change.key === record.key));
-  revision++;
-  release();
-  await assert.rejects(pending, error => error instanceof FeatureProjectStorageError && error.reason === 'conflict');
-  assert.deepEqual(records, []);
+  assert.equal(ranked, records.length);
+  assert.deepEqual(seen, records.map(row => row.value.revision));
+  assert.ok(contents.has('tenant tenant tenant keys'));
 });
 
 test('ranking covers at most 128 lexical matches and reports the rest as partial', async () => {
@@ -243,6 +260,7 @@ test('ranking covers at most 128 lexical matches and reports the rest as partial
   assert.ok(contents.has('tenant tenant tenant keys'));
   assert.equal(result.decisions.length, 16);
 });
+
 
 test('a palette result reopens only the selected revision within the current scan', async () => {
   const records = Array.from({ length: 20 }, (_, i) => saved(i + 1));
@@ -299,23 +317,23 @@ test('matching ranks the saved notes natively and preserves their citations and 
   });
 });
 
-test('escaped content respects worker and output frames without losing matches between pages', async t => {
+test('escaped content respects worker and output frames without dropping continuation matches', async t => {
   const records = Array.from({ length: 40 }, (_, index) =>
     saved(index + 1, { note: 'tenant ' + '\u0001'.repeat(761) }, index === 39 ? now : now - year));
   let seen = 0;
   const queryProjectWorker = native(t, ({ candidates }) => {
-      assert.ok(candidates.length <= 32);
-      seen += candidates.length;
+    assert.ok(candidates.length <= 32);
+    seen += candidates.length;
   });
   const result = await run({ query: 'tenant', limit: 16, page: true }, { records, queryProjectWorker });
-  const decisions = [...result.decisions];
+  const received = [...result.decisions];
   for (let cursor = result.next; cursor;) {
-    const page = await run({ query: 'tenant', limit: 16, cursor }, { records, queryProjectWorker });
-    decisions.push(...page.decisions);
-    cursor = page.next;
+    const next = await run({ query: 'tenant', limit: 16, cursor }, { records, queryProjectWorker });
+    received.push(...next.decisions);
+    cursor = next.next;
   }
   assert.equal(seen, records.length);
-  assert.deepEqual(decisions.map(row => row.revision), records.map(row => row.value.revision).reverse());
+  assert.deepEqual(received.map(row => row.revision), records.map(row => row.value.revision).reverse());
   assert.equal(result.decisions[0].revision, 40);
   assert.equal(result.decisions[0].decay, 1);
   assert.ok(result.decisions.length > 0 && result.decisions.length < 16);
@@ -372,7 +390,8 @@ test('absent, failed and malformed rank replies never disclose unranked decision
     ].map(answer => () => Effect.succeed(answer)),
   ]) assert.deepEqual(await run({ query: 'tenant' }, { queryProjectWorker }), unavailable);
 
-  const records = Array.from({ length: 33 }, (_, index) => saved(index + 1, { note: 'tenant ' + '\u0001'.repeat(761) }));
+  const records = Array.from({ length: 33 }, (_, index) =>
+    saved(index + 1, { note: 'tenant ' + '\u0001'.repeat(761) }));
   let ranked = 0;
   const result = await run({ query: 'tenant ' + 'x'.repeat(4000), limit: 16 }, { records, queryProjectWorker: (_worker, _resource, { memoryRank }) => {
     if (ranked) return Effect.fail(new FeatureDomainReadError({ reason: 'unavailable' }));
@@ -381,6 +400,47 @@ test('absent, failed and malformed rank replies never disclose unranked decision
   } });
   assert.ok(ranked > 0 && ranked <= 32);
   assert.deepEqual(result, unavailable);
+});
+
+test('a decision retracted while native ranking is paused never reaches the caller', async () => {
+  const target = saved(1);
+  const store = { records: [target], revision: 1 };
+  const valid = { rawCosine: 1, holographic: 1, decay: 1, reinforcement: 1, score: 1, scoreMillionths: 1_000_000 };
+  let resume;
+  const paused = new Promise(resolve => { resume = resolve; });
+  let ranking;
+  const started = new Promise(resolve => { ranking = resolve; });
+  const pending = run({ query: 'tenant' }, { store, queryProjectWorker: () => {
+    ranking();
+    return Effect.promise(() => paused).pipe(Effect.as([valid]));
+  } });
+  await started;
+  const { projectWrites: [write] } = knowledge.commands[1].decideValidated({
+    command: { path, revision: 1, projectRevision: store.revision },
+  }).success;
+  assert.equal(write.expectedRevision, store.revision);
+  store.records = store.records.filter(record =>
+    !write.changes.some(change => change.type === 'delete' && change.key === record.key));
+  store.revision++;
+  assert.deepEqual(store.records, []);
+  resume();
+  await assert.rejects(pending, error => error instanceof FeatureProjectStorageError && error.reason === 'conflict');
+
+  let current = workspace;
+  await assert.rejects(run({ query: 'tenant' }, { readWorkspace: Effect.sync(() => current), queryProjectWorker: () => {
+    current = { ...workspace, worktreePath: '/moved', cwd: '/moved' };
+    return Effect.succeed([valid]);
+  } }), error => error instanceof FeatureEvidenceError && error.reason === 'stale');
+});
+
+test('the final workspace observation cannot hide a concurrent collection retraction', async () => {
+  const store = { records: [saved(1)], revision: 1 };
+  let reads = 0;
+  await assert.rejects(run({}, { store, readWorkspace: Effect.sync(() => {
+    if (++reads === 2) Object.assign(store, { records: [], revision: 2 });
+    return workspace;
+  }) }), error => error instanceof FeatureProjectStorageError && error.reason === 'conflict');
+  assert.equal(reads, 2);
 });
 
 test('closing the invocation scope interrupts ranking and runs the worker finalizer', async () => {
@@ -395,7 +455,7 @@ test('closing the invocation scope interrupts ranking and runs the worker finali
   assert.equal(interrupted, true);
 });
 
-// T3 host: SQLite project storage pins each cursor to one collection revision.
+// The dirty T3 host: SQLite project storage pins each cursor to one collection revision.
 const hostOptions = { skip: !process.env.T3_ROOT && 'Set T3_ROOT to the T3 checkout.', timeout: 60_000 };
 
 async function storageHost(t) {
@@ -500,12 +560,13 @@ test('the T3 host pages a late decision, conflicts on a write between pages and 
     assert.deepEqual([ranked.projectRevision, ranked.scanned, ranked.coverage, ranked.more], [71, 71, 'complete', false]);
     assert.equal(pages.filter(query => query.cursor).length, 1);
     assert.equal(pages.find(query => query.cursor).cursor.revision, 71);
-    const reopened = await host.search({ revision: 1, limit: 1 });
+    const reopened = await host.search({ path, revision: 1, limit: 1 });
     assert.deepEqual(reopened.decisions.map(row => row.revision), [1]);
 
     // A real commit after the first page advances the collection; the host refuses the old cursor.
     let wrote = false;
-    await assert.rejects(host.search({ path }, { list: reader => (collection, query) => Effect.gen(function* () {
+    await assert.rejects(host.search({ path, query: 'late tenant boundary' }, { queryProjectWorker: noWorker,
+      list: reader => (collection, query) => Effect.gen(function* () {
       if (query.cursor && !wrote) {
         wrote = true;
         yield* Effect.promise(() => host.remember(72, { note: 'Concurrent rule.' }));

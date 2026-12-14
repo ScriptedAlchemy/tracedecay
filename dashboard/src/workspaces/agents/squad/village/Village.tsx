@@ -869,7 +869,7 @@ export function Village({
               returnButton={projectWork?.sourceReturn && { path: projectWork.sourceReturn.path, ref: sourceButton }}
               visitFile={replay ? undefined : visitFile}
             />
-            {!scrubbing && renderEvidence?.(chosen.actor)}
+            {!stale && !scrubbing && !replay && renderEvidence?.(chosen.actor)}
           </div>
         ) : streets.length === 2 ? (
           <div className="td-town-pages">

@@ -24,6 +24,7 @@ use tracedecay_domain::{HostIntegrationIdV1, NativeHostIdentityV1};
 pub(crate) const HOOK_ANALYTICS_FILENAME: &str = "hook_analytics.jsonl";
 
 const HOST_HOOK_TELEMETRY_SCHEMA_VERSION: u32 = 1;
+const STORE_RESET_REQUIRED: &str = "store_reset_required";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -344,9 +345,14 @@ fn merge_disposition(
 
 fn disposition_severity(disposition: &HookDispositionTelemetry) -> u8 {
     match disposition.class {
-        HookDispositionClass::Timeout => 5,
-        HookDispositionClass::Cancellation => 4,
-        HookDispositionClass::Transport => 3,
+        HookDispositionClass::Timeout => 6,
+        HookDispositionClass::Cancellation => 5,
+        HookDispositionClass::Transport => 4,
+        HookDispositionClass::Application
+            if disposition.reason_code.as_deref() == Some(STORE_RESET_REQUIRED) =>
+        {
+            3
+        }
         HookDispositionClass::Application
             if disposition.reason_code.is_some()
                 || matches!(
@@ -498,6 +504,21 @@ fn disposition_from_daemon_output(output: &Value) -> Option<HookDispositionTelem
 }
 
 fn disposition_from_daemon_error(error: &TraceDecayError) -> HookDispositionTelemetry {
+    if error.is_store_reset_required()
+        || matches!(
+            error.project_route_typed_detail(),
+            Some(tracedecay_contracts::ApplicationProblemDetailV1::ResetRequired { .. })
+        )
+    {
+        tracing::warn!(
+            "A store refused hook capture. Run `tracedecay doctor` to inspect the required reset."
+        );
+        return HookDispositionTelemetry::from_parts(
+            HostAdmissionStatus::Degraded,
+            Some(false),
+            Some(STORE_RESET_REQUIRED.to_owned()),
+        );
+    }
     if let Some((reason_code, retryable, _)) = error.hook_runtime_context() {
         return HookDispositionTelemetry::from_hook_runtime_error(reason_code, retryable);
     }

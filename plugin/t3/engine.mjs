@@ -15,9 +15,12 @@ const unavailable = Object.freeze({ state: 'unavailable' });
 const frameBytes = 65_536;
 const resultBytes = frameBytes - 64; // Reserve the query-v1 envelope and numeric request ID.
 const maxFile = 1024 * 1024;
+// One reader serializes native work and keeps only the two most recently used
+// physical checkouts. Their generations share the addon's process-wide resident
+// memory admission budget; thread and path aliases never create another owner.
 const retainedWorktrees = 2;
-const staticAuthorities = new Set(['syntax_exact', 'name_resolved', 'compiler_or_lsp_resolved']);
 const importEvidence = new Set(['dependencies', 'references', 'impact', 'affected', 'dead-code']);
+const staticAuthorities = new Set(['syntax_exact', 'name_resolved', 'compiler_or_lsp_resolved']);
 // Nearby context shares the roster with query matches. Only matches can
 // spend the larger budget.
 const sample = Object.freeze({
@@ -860,7 +863,7 @@ function boundReader({ workspaceRoot, projectId }, api) {
     }
     const code = input?.projectCode;
     if (input?.codeLineage !== undefined) {
-      if (!validLineage(input.codeLineage) || code || input.survey) return unavailable;
+      if (!validLineage(input.codeLineage) || code || input.survey || input.worldGraph !== undefined) return unavailable;
     } else if (input?.worldGraph !== undefined) {
       if (!validWorldGraph(input.worldGraph) || Object.keys(input).length !== 1) return unavailable;
     } else if (code !== undefined) {
@@ -937,6 +940,7 @@ function boundReader({ workspaceRoot, projectId }, api) {
       }
     }
     const retained = retainedGeneration(checkout);
+    let current = retained;
     if (code && !languages) {
       const { revision, languages: descriptors } = catalog();
       languages = { catalogRevision: revision, languages: descriptors
@@ -969,9 +973,8 @@ function boundReader({ workspaceRoot, projectId }, api) {
     if (!snapshot || !snapshot.files.length || (other && !snapshot.files.some(file => file.path === other))) {
       return graph ? unavailableGraph(graph, 'unavailable', snapshot?.listed) : code ? unavailable : { state: 'missing' };
     }
-    let current = retained;
     if (!retained) {
-      if (generations.size >= retainedWorktrees) clearGeneration(generations.keys().next().value);
+      while (generations.size >= retainedWorktrees) clearGeneration(generations.keys().next().value);
       current = { checkout, engine: new CodeEngine(projectId, worktree) };
       // Make the first index cancellable by close() before awaiting it.
       generations.set(checkout.root, current);

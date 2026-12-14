@@ -652,13 +652,13 @@ pub(crate) const WIPE_LONG_ABOUT: &str = "\
 Deletes the profile project stores (code graph, memory, sessions) registered \
 for the current folder, its parents, and its children. With --all, deletes the complete \
 profile-scoped database state, including global, user memory/session, project, \
-remote, Grafeo WAL, and host-admission stores. With --stale, deletes \
-exactly the stores the running daemon reports as requiring reset (a persisted \
-shape this binary does not open) and nothing else; the daemon recreates each \
-one empty. Resetting the profile authority (global.db) drops the project \
-registry, usage accounting, and remote-deletion records it holds, keeps every \
-project store, and prints the `tracedecay init` command that registers each \
-project again. Profile identity and agent integration config remain \
+remote, Grafeo WAL, and host-admission stores. With --stale, resets only the stores \
+the running daemon reports as requiring reset. For retired Work orchestration, \
+this removes the retired tables and preserves other data in that store. \
+Other refused stores are deleted and recreated empty. A full reset of the \
+profile authority (global.db) drops the project registry, usage accounting, \
+and remote-deletion records. It leaves project stores in place and prints \
+the `tracedecay init` command for each one. Profile identity and agent integration config remain \
 untouched. \
 Destructive and unrecoverable; re-create indexes with `tracedecay init`. \
 Prompts for a `go!` confirmation unless `--yes` is passed. When the managed \

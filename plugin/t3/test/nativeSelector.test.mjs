@@ -54,9 +54,9 @@ test('warm selectors return bounded native rows and rebuild after an equal-lengt
   const update = t.mock.method(CodeEngine.prototype, 'indexRetained');
   const census = t.mock.method(CodeEngine.prototype, 'facts');
   const cold = await run(calls);
-  assert.equal(cold?.coverage?.state, 'partial', `Cold caller query result: ${JSON.stringify(cold)}`);
   assert.deepEqual(names(cold), ['greet', 'caller']);
   assert.equal(cold.coverage.filesIndexed, 64);
+  assert.equal(cold.coverage.state, 'partial');
   assert.equal(cold.edges.length, 1);
   assert.equal(cold.edges[0].column, 'export function caller() { return '.length);
   assert.equal(cold.stats.nodes, 498);

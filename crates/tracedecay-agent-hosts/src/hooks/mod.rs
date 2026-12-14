@@ -154,6 +154,16 @@ impl NativeCaptureTelemetryV1 {
         outcome: &tracedecay_hooks::NativeHookCaptureOutcomeV1,
         receipt: Option<&HookDeliveryReceiptOutcomeV1>,
     ) {
+        self.0.note_capture_outcome(outcome, receipt);
+    }
+}
+
+impl analytics::HookTimingSpan {
+    fn note_capture_outcome(
+        &self,
+        outcome: &tracedecay_hooks::NativeHookCaptureOutcomeV1,
+        receipt: Option<&HookDeliveryReceiptOutcomeV1>,
+    ) {
         use tracedecay_hooks::NativeHookCaptureOutcomeV1 as Outcome;
         use tracedecay_sessions::admission::{
             HostAdmissionStatus as Status, HostAdmissionTelemetryDisposition as Disposition,
@@ -181,12 +191,11 @@ impl NativeCaptureTelemetryV1 {
                 "native_capture_scope_unavailable",
             ),
             Outcome::AdmissionTimedOut => {
-                self.0
-                    .note_disposition(Disposition::timeout("native_capture_admission_timed_out"));
+                self.note_disposition(Disposition::timeout("native_capture_admission_timed_out"));
                 return;
             }
         };
-        self.0.note_disposition(Disposition::from_parts(
+        self.note_disposition(Disposition::from_parts(
             status,
             Some(retryable),
             Some(reason.to_owned()),
@@ -249,7 +258,7 @@ async fn dispatch_kimi_event(
 }
 
 const PI_HOT_INGEST_MAX_BYTES: u64 = 256 * 1024;
-const PI_HOT_INGEST_BUDGET: Duration = Duration::from_millis(1_500);
+const HOT_INGEST_BUDGET: Duration = Duration::from_millis(1_500);
 
 /// Pi lifecycle events record under the Pi host with Pi's own event name, and
 /// each session boundary lands that session's transcript through the
@@ -266,9 +275,26 @@ async fn dispatch_pi_event(
     telemetry: &analytics::HookTimingSpan,
     started: Instant,
 ) -> Option<String> {
-    let guidance = dispatch::dispatch(
-        runtime,
+    let decoded = match tracedecay_hooks::decode_native_hook_event(
         NativeHostIdentityV1::Pi,
+        event_json.as_bytes(),
+    ) {
+        Ok(decoded) => decoded,
+        Err(error) => {
+            let outcome = match error {
+                tracedecay_hooks::NativeHookDecodeError::UnsupportedNativeEvent
+                | tracedecay_hooks::NativeHookDecodeError::UnsupportedNativeFamily => {
+                    tracedecay_hooks::NativeHookCaptureOutcomeV1::Unsupported
+                }
+                _ => tracedecay_hooks::NativeHookCaptureOutcomeV1::Rejected,
+            };
+            telemetry.note_capture_outcome(&outcome, None);
+            return None;
+        }
+    };
+    let guidance = dispatch::dispatch_project_event(
+        runtime,
+        decoded,
         event_json,
         project_root,
         Some(telemetry),
@@ -277,22 +303,16 @@ async fn dispatch_pi_event(
     .await
     .into_recorded_guidance(telemetry)
     .flatten();
-    let parsed = serde_json::from_str::<Value>(event_json).unwrap_or(Value::Null);
-    if matches!(
-        parsed.get("hook_event_name").and_then(Value::as_str),
-        Some("session_start" | "agent_end")
-    ) {
-        ingest_transcript_for_event(
-            runtime,
-            "pi",
-            event_json,
-            Some(project_root),
-            Some(PI_HOT_INGEST_MAX_BYTES),
-            PI_HOT_INGEST_BUDGET,
-            Some(telemetry),
-        )
-        .await;
-    }
+    ingest_transcript_for_event(
+        runtime,
+        "pi",
+        event_json,
+        Some(project_root),
+        Some(PI_HOT_INGEST_MAX_BYTES),
+        HOT_INGEST_BUDGET,
+        Some(telemetry),
+    )
+    .await;
     guidance
 }
 
@@ -566,6 +586,10 @@ async fn hook_native_event(
     let root = native_event_project_root(runtime, &event).await;
     let telemetry = record_native_hook_invoked(runtime, root.as_deref(), host, hook_name, &event);
     let Some(root) = root else {
+        telemetry.note_capture_outcome(
+            &tracedecay_hooks::NativeHookCaptureOutcomeV1::ScopeUnavailable,
+            None,
+        );
         return 0;
     };
     if let Some(guidance) = dispatch(runtime, &event, &root, &telemetry, started).await

@@ -517,6 +517,7 @@ async fn gain_query(
                 .map(|row| AdminCliGainDayV1 {
                     day: row.day,
                     saved_tokens: row.saved_tokens,
+                    response_tokens: row.response_tokens,
                     calls: row.calls,
                 })
                 .collect(),
@@ -528,6 +529,7 @@ async fn gain_query(
         .map_err(accounting_error)?;
     Ok(AdminCliResultV1::GainTotal(AdminCliGainTotalV1 {
         saved_tokens: total.saved_tokens,
+        response_tokens: total.response_tokens,
         calls: total.calls,
     }))
 }
@@ -860,6 +862,47 @@ const SESSION_SYNC_UNAVAILABLE: SessionSyncOutcomeV1 = SessionSyncOutcomeV1::Una
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tracedecay_project::test_support::host_admission::HostAdmissionTestRuntimeV1;
+
+    #[tokio::test]
+    async fn gain_dispatch_preserves_response_estimates_in_both_views() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = directory.path().join("profile");
+        let runtime = HostAdmissionTestRuntimeV1::profile(&profile).await.unwrap();
+        runtime
+            .record_savings_for_test("/project", "tracedecay_context", 1_000, 100, 86_400)
+            .await;
+        runtime
+            .record_savings_for_test("/project", "tracedecay_hook_runtime", 0, 500, 86_401)
+            .await;
+
+        for history in [false, true] {
+            let result = dispatch_admin_cli(
+                AdminCliContext::projectless(
+                    runtime.profile_database_lease(),
+                    Some(runtime.profile_database_for_test()),
+                    &profile,
+                    None,
+                    None,
+                ),
+                AdminCliSurfaceRequestV1::GainQuery {
+                    project_arg: Some(PathBuf::from("/project")),
+                    since: 0,
+                    history,
+                },
+            )
+            .await
+            .unwrap();
+            let body = serde_json::to_value(result).unwrap();
+            let totals = if history { &body["history"][0] } else { &body };
+            assert_eq!(totals["saved_tokens"], 900);
+            assert_eq!(totals["response_tokens"], 600);
+            assert_eq!(totals["calls"], 2);
+            if history {
+                assert_eq!(totals["day"], 86_400);
+            }
+        }
+    }
 
     async fn project_fixture(
         root: &Path,

@@ -124,6 +124,18 @@ jobs:
         # This only relinks source imports. It leaves the SDK-built artifacts intact.
         run: node plugin/t3/build.mjs "$T3_ROOT" --prepare
 
+      - name: Verify the shared village and repository journeys
+        working-directory: dashboard
+        run: |
+          node_modules/.bin/tsc --noEmit
+          node_modules/.bin/vitest run src/workspaces/agents/squad --maxWorkers=2
+
+      - name: Verify graph, checkout lifetime and source ownership
+        run: |
+          bash .github/tools/remote-canary/node-test.sh \
+            plugin/t3/test/worldGraph.test.mjs plugin/t3/test/readerRetention.test.mjs \
+            plugin/t3/test/squad.test.mjs plugin/t3/test/impactSource.test.mjs
+
       - name: Exercise standalone history, portable installation and CodeGraph behavior
         run: |
           test -s "$TRACEDECAY_ENGINE_ADDON"
@@ -145,10 +157,8 @@ jobs:
 
       - name: Exercise the emitted web panels, selection and decision results in a browser
         run: |
-          pnpm --filter @tracedecay/dashboard exec vitest run src/workspaces/agents/squad --maxWorkers=3
           bash .github/tools/remote-canary/node-test.sh plugin/t3/test/panel*.test.mjs \
-            plugin/t3/test/adoptedConsumerPanel.test.mjs \
-            plugin/t3/test/impactSource.test.mjs plugin/t3/test/squad.test.mjs
+            plugin/t3/test/adoptedConsumerPanel.test.mjs
 
       - name: Test replay, consent, domain reads and adoption against the T3 host
         run: |
@@ -156,8 +166,7 @@ jobs:
             plugin/t3/test/*[Rr]eplay*.test.mjs plugin/t3/test/canonicalFeedCoverage.test.mjs \
             plugin/t3/test/generationModel.test.mjs plugin/t3/test/backgroundConsumerSchedule.test.mjs \
             plugin/t3/test/modelReviewHost.test.mjs plugin/t3/test/decisionSearch.test.mjs \
-            plugin/t3/test/curationAssist.test.mjs \
-            plugin/t3/test/readerRetention.test.mjs plugin/t3/test/curation.test.mjs \
+            plugin/t3/test/curationAssist.test.mjs plugin/t3/test/curation.test.mjs \
             plugin/t3/test/finalization.test.mjs plugin/t3/test/context.test.mjs \
             plugin/t3/test/contextPolicy.test.mjs plugin/t3/test/deliveryRecovery.test.mjs \
             plugin/t3/test/hostDeliveryScope.test.mjs plugin/t3/test/retraction.test.mjs \
@@ -166,7 +175,7 @@ jobs:
             plugin/t3/test/backgroundConsumerSearch.test.mjs \
             plugin/t3/test/codeLineage.test.mjs plugin/t3/test/codeQuery.test.mjs \
             plugin/t3/test/adoption*.test.mjs plugin/t3/test/adopted{Consumer,Context}.test.mjs \
-            plugin/t3/test/cleanAdoption.test.mjs plugin/t3/test/worldGraph.test.mjs
+            plugin/t3/test/cleanAdoption.test.mjs
 
       - name: Walk the installed village and open the owning request
         env:

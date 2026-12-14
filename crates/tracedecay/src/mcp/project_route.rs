@@ -75,6 +75,7 @@ pub(crate) async fn resolve_registered_project_route(
     requested_path: &Path,
     global_db: &tracedecay_global_db::RegisteredGlobalDb,
     resolver: Option<crate::mcp::server::RetainedProjectServerResolver>,
+    deadline: tracedecay_runtime_core::cancellation::MonotonicDeadline,
 ) -> tracedecay_domain::errors::Result<ResolvedProjectRoute> {
     let Some(resolver) = resolver else {
         return Err(tracedecay_domain::errors::TraceDecayError::project_route(
@@ -84,7 +85,8 @@ pub(crate) async fn resolve_registered_project_route(
         ));
     };
     let (requested_path, scope) =
-        tracedecay_mcp::scope::resolve_query_scope(&context, requested_path)
+        tracedecay_mcp::scope::resolve_query_scope_bounded(&context, requested_path, deadline)
+            .await
             .map_err(|error| error.into_route_failure().into_error())?;
     let request = tracedecay_dashboard_api::project_graph::RetainedProjectGraphRequest::for_registered_project(
         context.clone(),

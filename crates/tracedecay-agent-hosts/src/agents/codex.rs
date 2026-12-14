@@ -23,6 +23,7 @@
 //! (`codex mcp add`/`remove`). A `Core`-bearing set must not also register a
 //! standalone server: the plugin bundle already carries `.mcp.json`.
 
+use super::host_component_registration::{display_paths, partition_receipt_owned};
 use super::serve_args::ServeArgs;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -1166,8 +1167,8 @@ struct CodexHookTrustSyncOutcome {
     skipped: Vec<String>,
 }
 
-/// Record trust for the installed plugin's lifecycle hooks in
-/// `~/.codex/config.toml` so Codex runs them without a manual `/hooks` approval.
+/// Record command trust for the installed plugin's lifecycle hooks in
+/// `~/.codex/config.toml`. Codex owns the separate plugin-content approval.
 ///
 /// Uses the marketplace identity and hook payload installed on disk,
 /// pruning stale active-marketplace entries while preserving every other
@@ -1175,7 +1176,7 @@ struct CodexHookTrustSyncOutcome {
 /// match a generated `TraceDecay` command are skipped (see
 /// [`codex_hook_command_invokes_tracedecay`]). The rewrite runs as a config
 /// transaction under the host-file write lock: an unreadable/unparseable
-/// `config.toml` surfaces as `Err` with the file untouched.
+/// `config.toml` or non-table hook record surfaces as `Err` with the file untouched.
 fn sync_codex_hook_trust(home: &Path, tracedecay_bin: &str) -> Result<CodexHookTrustSyncOutcome> {
     let (marketplace_name, entries) = codex_installed_hook_trust_entries(home)?;
     let config_path = codex_config_path(home);
@@ -1195,16 +1196,25 @@ fn sync_codex_hook_trust(home: &Path, tracedecay_bin: &str) -> Result<CodexHookT
                 || trusted_entries.iter().any(|entry| entry.trust_key == key)
         });
         for entry in &trusted_entries {
-            let recorded = state
-                .get(&entry.trust_key)
-                .and_then(|record| record.get("trusted_hash"))
-                .and_then(toml_edit::Item::as_str);
+            let record = state
+                .entry(&entry.trust_key)
+                .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()))
+                .as_table_like_mut()
+                .ok_or_else(|| TraceDecayError::Config {
+                    message: format!(
+                        "hook state record {:?} in {} is not a table; refusing to overwrite",
+                        entry.trust_key,
+                        config_path.display()
+                    ),
+                })?;
+            let recorded = record.get("trusted_hash").and_then(toml_edit::Item::as_str);
             if recorded == Some(entry.hash.as_str()) {
                 continue;
             }
-            let mut record = toml_edit::Table::new();
+            // Codex owns enabled and trusted_content_hash. Replacing the record
+            // would re-enable disabled hooks and discard the approved bundle
+            // fingerprint when this command declaration changes.
             record.insert("trusted_hash", toml_edit::value(entry.hash.clone()));
-            state.insert(&entry.trust_key, toml_edit::Item::Table(record));
         }
         let outcome = CodexHookTrustSyncOutcome {
             trusted: trusted_entries.len(),
@@ -1320,9 +1330,13 @@ fn announce_codex_hook_trust(home: &Path, tracedecay_bin: &str) -> Result<()> {
     let outcome = sync_codex_hook_trust(home, tracedecay_bin)?;
     if outcome.trusted > 0 || outcome.skipped.is_empty() {
         eprintln!(
-            "\x1b[32m✔\x1b[0m Trusted {} Codex hook(s) in {}",
+            "\x1b[32m✔\x1b[0m Recorded command trust for {} Codex hook(s) in {}",
             outcome.trusted,
             config_path.display()
+        );
+        eprintln!(
+            "  Codex also checks the plugin fingerprint itself. If hooks report `modified` after \
+             this change, review them with /hooks inside Codex."
         );
     }
     if !outcome.skipped.is_empty() {
@@ -1996,27 +2010,47 @@ fn group_has_subcommand(group: &serde_json::Value, subcommand: &str) -> bool {
 // Healthcheck helpers
 
 fn doctor_check_plugin(dc: &mut DoctorCounters, profile_root: &Path, home: &Path) {
-    match codex_foreign_bundle_entrypoints(profile_root, home) {
-        Ok(foreign) if foreign.is_empty() => {}
-        Ok(foreign) => dc.fail(&format!(
-            "{} not shipped by any TraceDecay release, but Codex loads it as part of the \
-             tracedecay plugin; move it out of {} and rerun `tracedecay install --agent codex`",
-            foreign
-                .iter()
-                .map(|path| path.display().to_string())
-                .collect::<Vec<_>>()
-                .join(", "),
-            codex_plugin_install_dir(home).display()
-        )),
+    match codex_foreign_bundle_entrypoints(profile_root, home).and_then(|unexpected| {
+        partition_receipt_owned(
+            profile_root,
+            home,
+            super::host_bundle::HostKindV1::Codex,
+            &[
+                super::host_bundle::HostComponentV1::Core,
+                super::host_bundle::HostComponentV1::ContextMcp,
+            ],
+            unexpected,
+        )
+        .map_err(|error| TraceDecayError::Config {
+            message: format!("could not read the Codex install receipt: {error}"),
+        })
+    }) {
+        Ok((retired, foreign)) => {
+            if !retired.is_empty() {
+                dc.warn(&format!(
+                    "An earlier TraceDecay release shipped {}, and Codex still loads them as part of \
+                     the plugin. Run `tracedecay update-plugin` to retire them.",
+                    display_paths(&retired)
+                ));
+            }
+            if !foreign.is_empty() {
+                dc.fail(&format!(
+                    "The current TraceDecay bundle does not account for {}, and no TraceDecay install \
+                     receipt records them. Codex loads these files as part of the plugin. Review their \
+                     ownership before moving them out of {} and retrying the update.",
+                    display_paths(&foreign),
+                    codex_plugin_install_dir(home).display()
+                ));
+            }
+        }
         Err(error) => dc.fail(&format!(
             "could not inventory the Codex plugin source: {error}"
         )),
     }
-    let global_policy = CodexBundlePolicy::for_scope(InstallScope::Global);
     let cached_dirs = codex_plugin_cached_install_dirs(home);
     if !cached_dirs.is_empty() {
         for plugin_dir in cached_dirs {
-            doctor_check_plugin_dir(dc, &plugin_dir, global_policy, home);
+            doctor_check_plugin_dir(dc, &plugin_dir);
         }
         doctor_check_native_activation(dc, home);
         return;
@@ -2032,7 +2066,7 @@ fn doctor_check_plugin(dc: &mut DoctorCounters, profile_root: &Path, home: &Path
         return;
     }
 
-    doctor_check_plugin_dir(dc, &plugin_dir, global_policy, home);
+    doctor_check_plugin_dir(dc, &plugin_dir);
     doctor_check_marketplace_entry(
         dc,
         &codex_personal_marketplace_path(home),
@@ -2049,18 +2083,33 @@ fn doctor_check_plugin(dc: &mut DoctorCounters, profile_root: &Path, home: &Path
 /// marketplace entry alone never load the plugin's MCP server, skills, or
 /// hooks, so their presence must not read as an installed integration.
 fn doctor_check_native_activation(dc: &mut DoctorCounters, home: &Path) {
+    let policy = CodexBundlePolicy::for_scope(InstallScope::Global);
+    if let Some(config_path) = policy.hook_trust_config_path(home) {
+        match codex_personal_marketplace_name(home) {
+            Ok(marketplace_name) => {
+                doctor_check_hooks(
+                    dc,
+                    &codex_runtime_hooks_path(home),
+                    &config_path,
+                    &marketplace_name,
+                );
+            }
+            Err(err) => dc.warn(&format!(
+                "Cannot verify Codex hook trust without the installed marketplace identity: {err}"
+            )),
+        }
+    }
     let marketplace_name = codex_cached_marketplace_name(home);
     let config_path = codex_config_path(home);
     match codex_plugin_enabled(home) {
         Ok(true) => dc.pass(&format!(
-            "Codex reports plugin tracedecay@{marketplace_name} installed and enabled in {}",
+            "Codex configuration enables plugin tracedecay@{marketplace_name} in {}",
             config_path.display()
         )),
         Ok(false) => dc.fail(&format!(
-            "Codex reports tracedecay@{marketplace_name} not installed. {} has no \
-             `[plugins.\"tracedecay@{marketplace_name}\"] enabled = true`, so the MCP server, \
-             skills, and hooks never load. Run `tracedecay install --agent codex` (drives \
-             `codex plugin add tracedecay@{marketplace_name}` and auto-trusts the managed hooks)",
+            "Codex configuration does not enable tracedecay@{marketplace_name} in {}. \
+             Check the personal marketplace and plugin activation with `codex plugin list`, \
+             then review hook trust with `/hooks` in Codex.",
             config_path.display()
         )),
         Err(()) => dc.fail(&format!(
@@ -2141,12 +2190,7 @@ fn doctor_check_marketplace_entry(
     }
 }
 
-fn doctor_check_plugin_dir(
-    dc: &mut DoctorCounters,
-    plugin_dir: &Path,
-    policy: CodexBundlePolicy,
-    home: &Path,
-) {
+fn doctor_check_plugin_dir(dc: &mut DoctorCounters, plugin_dir: &Path) {
     let manifest_path = plugin_dir.join(".codex-plugin/plugin.json");
     let manifest = load_json_file(&manifest_path);
     if manifest.get("name").and_then(|value| value.as_str()) == Some("tracedecay") {
@@ -2180,22 +2224,6 @@ fn doctor_check_plugin_dir(
         dc.fail(&format!(
             "Codex plugin MCP server missing or has stale timeouts in {}, run `tracedecay update-plugin`",
             mcp_path.display()
-        ));
-    }
-    let hooks_path = plugin_dir.join("hooks/hooks.json");
-    if let Some(config_path) = policy.hook_trust_config_path(home) {
-        match codex_personal_marketplace_name(home) {
-            Ok(marketplace_name) => {
-                doctor_check_hooks(dc, &hooks_path, &config_path, &marketplace_name);
-            }
-            Err(err) => dc.warn(&format!(
-                "Cannot verify Codex hook trust without the installed marketplace identity: {err}"
-            )),
-        }
-    } else if hooks_path.exists() {
-        dc.warn(&format!(
-            "repo-local Codex bundle unexpectedly ships lifecycle hooks in {}, run `tracedecay install --local --agent codex` to refresh it",
-            hooks_path.display()
         ));
     }
 }
@@ -2234,8 +2262,6 @@ fn doctor_check_hooks(
         CODEX_MANAGED_HOOKS.len(),
         hooks_path.display()
     ));
-    // Hash the on-disk hooks.json exactly as Codex would, then compare against
-    // the trust records in config.toml to distinguish trusted / missing / stale.
     let entries = match codex_hook_trust_entries_for_marketplace(&hooks, marketplace_name) {
         Ok(entries) => entries,
         Err(err) => {
@@ -2251,29 +2277,46 @@ fn doctor_check_hooks(
                 if std::fs::read_to_string(config_path)
                     .is_ok_and(|contents| codex_hook_state_table_is_explicit(&contents)) =>
             {
-                dc.pass(&format!(
-                    "Codex hook trust entries recorded and current in {}",
+                let has_content_hashes = entries.iter().all(|entry| {
+                    config
+                        .get("hooks")
+                        .and_then(|hooks| hooks.get("state"))
+                        .and_then(|state| state.get(&entry.trust_key))
+                        .and_then(|record| record.get("trusted_content_hash"))
+                        .and_then(toml::Value::as_str)
+                        .is_some_and(|hash| !hash.trim().is_empty())
+                });
+                // Calling hooks/list can itself pin the plugin fingerprint in Codex.
+                let fingerprint = if has_content_hashes {
+                    "TraceDecay cannot verify the recorded plugin fingerprints (trusted_content_hash)."
+                } else {
+                    "At least one hook lacks trusted_content_hash. Codex can pin a fingerprint separately."
+                };
+                dc.warn(&format!(
+                    "Codex hook commands match the trust entries configured in {}. Codex admission is unverified. \
+                     {fingerprint} After an update, check /hooks in Codex for skipped or modified hooks.",
                     config_path.display()
                 ));
             }
-            CodexHookTrustState::Trusted => dc.warn(&format!(
-                "Codex hook trust records in {} lack an explicit [hooks.state] table, so Codex still requests review; use `/hooks` in Codex after `codex plugin add tracedecay@{marketplace_name}`",
+            CodexHookTrustState::Trusted => dc.pending(&format!(
+                "Codex hook trust records in {} lack an explicit [hooks.state] table. Review the TraceDecay hooks with `/hooks` in Codex.",
                 config_path.display()
             )),
-            CodexHookTrustState::Missing(missing) => dc.info(&format!(
-                "Codex skips untrusted command hooks, missing trust for {} in {}; use `/hooks` in Codex to trust the tracedecay hooks",
+            CodexHookTrustState::Missing(missing) => dc.pending(&format!(
+                "Codex command hook trust is missing for {} in {}. Review the TraceDecay hooks with `/hooks` in Codex.",
                 missing.join(", "),
                 config_path.display()
             )),
-            CodexHookTrustState::Modified(modified) => dc.warn(&format!(
-                "Codex hook trust is stale for {} in {}, the hook content changed since it was trusted, so Codex now skips it; use `/hooks` in Codex to re-trust the tracedecay hooks",
+            CodexHookTrustState::Modified(modified) => dc.pending(&format!(
+                "Codex command hook hashes changed for {} in {}. Review the changes with `/hooks` in Codex before trusting them.",
                 modified.join(", "),
                 config_path.display()
             )),
         },
-        Err(_) => dc.info(
-            "Codex skips untrusted command hooks, use `/hooks` in Codex to trust the tracedecay hooks",
-        ),
+        Err(_) => dc.fail(&format!(
+            "Cannot read Codex hook trust from {}. Check permissions and TOML syntax, then review `/hooks` in Codex.",
+            config_path.display()
+        )),
     }
 }
 

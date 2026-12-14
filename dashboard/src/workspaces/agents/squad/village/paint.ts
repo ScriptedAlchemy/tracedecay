@@ -10,7 +10,10 @@ export function paper(width: number, height: number, seed: number) {
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
-  const c = canvas.getContext('2d')!;
+  // Every painted texture finishes with a pixel read for its grain. Keep that
+  // work on the CPU instead of flushing thousands of queued GPU brush strokes
+  // back to the main thread when the village first opens.
+  const c = canvas.getContext('2d', { willReadFrequently: true })!;
   const random = brush(seed);
   const dab = (color: Color, x: number, y: number, rx: number, ry = rx, angle = 0) => {
     c.fillStyle = color;

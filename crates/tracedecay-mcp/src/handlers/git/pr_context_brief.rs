@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use serde_json::Value;
 use tracedecay_application::git_intelligence::NativeGitIntelligence;
+use tracedecay_contracts::InvocationAnalyticsV1;
 use tracedecay_contracts::git::GIT_QUERY_DEFAULT_MAX_BYTES;
 use tracedecay_contracts::graph_tool::{GraphToolCompletionV1, GraphToolResultV1};
 use tracedecay_contracts::retrieval::{
@@ -161,11 +162,7 @@ where
         Ok(source) => source,
         Err(message) => return Ok(failed_git(message)),
     };
-    let touched_files = source
-        .changes
-        .iter()
-        .map(|change| change.file.clone())
-        .collect();
+    let mut source_read_receipts = source.source_read_receipts;
     let clean_at_head = source.clean_at_head;
     let mut brief = PrContextBriefV1 {
         view: PrContextViewV1::Brief,
@@ -269,10 +266,33 @@ where
     controls.checkpoint()?;
     add_quality_and_next_steps(&mut brief);
     fit_budget(&mut brief)?;
+    // Omitted change rows may still have a retained head-side entrypoint.
+    // Area totals alone do not represent an individual source file.
+    let represented = brief
+        .changes
+        .iter()
+        .map(|change| change.file.as_str())
+        .chain(
+            brief
+                .entry_points
+                .iter()
+                .filter(|entry| entry.revision == brief.head_oid)
+                .map(|entry| entry.location.file.as_str()),
+        )
+        .collect::<HashSet<_>>();
+    source_read_receipts.retain(|receipt| represented.contains(receipt.file.as_str()));
+    let touched_files = source_read_receipts
+        .iter()
+        .map(|receipt| receipt.file.clone())
+        .collect();
     let mut completion = graph_tool_completion(
         GraphToolResultV1::PrContext(PrContextResultV1::Brief(Box::new(brief))),
         touched_files,
     );
+    completion.analytics = Some(InvocationAnalyticsV1 {
+        source_read_receipts,
+        ..Default::default()
+    });
     completion.cost = graph_cost;
     Ok(completion)
 }
@@ -654,10 +674,13 @@ fn remove_last<T: serde::Serialize>(rows: &mut Vec<T>, estimate: &mut u32) -> Re
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
+    use crate::handlers::graph_tool::render_graph_tool;
     use crate::tool_context::{McpRequestAuthoritiesV1, McpToolBinding, PrContextDeliveryReader};
+    use crate::tools::response_trailers::account_tool_result;
     use serde_json::json;
     use std::sync::{Arc, Mutex};
     use tracedecay_application::delivery::ProjectDeliveryReadOutcomeV1;
+    use tracedecay_domain::{GitOidV1, IndexPathPolicyV1};
 
     use super::super::test_support::{
         branched_repository, fixture_context, fixture_project, test_git,
@@ -814,6 +837,227 @@ mod tests {
         assert_eq!(
             brief.budget.estimated_tokens,
             estimated_tokens(&brief).unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn brief_accounts_only_admitted_committed_source() {
+        let repo = branched_repository();
+        let source = std::fs::read(repo.path().join("lib.rs")).unwrap();
+        std::fs::write(repo.path().join("opaque.bin"), vec![0; 1024 * 1024]).unwrap();
+        test_git(repo.path(), &["add", "opaque.bin"]);
+        test_git(repo.path(), &["commit", "-m", "retain an opaque change"]);
+        let project = fixture_project(repo.path());
+        let ctx = fixture_context(&project);
+        let completion = compute_pr_context(
+            &ctx,
+            async { Err(graph_pending()) },
+            json!({"base_ref":"main", "budget_tokens":10000}),
+        )
+        .await
+        .unwrap();
+        let GraphToolResultV1::PrContext(PrContextResultV1::Brief(brief)) = &completion.result
+        else {
+            panic!("expected local brief")
+        };
+        assert_eq!(brief.source_analysis.state, PrContextSourceStateV1::Partial);
+        let opaque = brief
+            .changes
+            .iter()
+            .find(|change| change.file == "opaque.bin")
+            .unwrap();
+        assert_eq!((opaque.additions, opaque.deletions), (None, None));
+        assert_eq!(completion.touched_files, vec!["lib.rs"]);
+        let receipts = &completion.analytics.as_ref().unwrap().source_read_receipts;
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].file, "lib.rs");
+        assert_eq!(receipts[0].revision.as_str(), brief.head_oid);
+        assert_eq!(receipts[0].bytes, source.len() as u64);
+        let merge_base = brief.merge_base.clone();
+
+        let git = NativeGitIntelligence::new(
+            repo.path(),
+            ctx.admitted_scope().repository_id.clone(),
+            ctx.admitted_scope().worktree_id.clone(),
+        );
+        let excluded = compare_source(
+            &git,
+            &brief.merge_base,
+            &brief.head_oid,
+            &IndexPathPolicyV1::new(vec!["lib.rs".into()], vec![]).unwrap(),
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(
+            excluded.source_read_receipts,
+            [] as [tracedecay_contracts::GitSourceReadReceiptV1; 0]
+        );
+        assert_eq!(excluded.changes.len(), 2);
+        assert!(
+            excluded
+                .changes
+                .iter()
+                .all(|change| change.additions.is_none())
+        );
+
+        // The normal transport round trip must preserve the committed-source
+        // receipt. A later checkout edit cannot price this historical read.
+        let completion: GraphToolCompletionV1 =
+            serde_json::from_value(serde_json::to_value(completion).unwrap()).unwrap();
+        std::fs::write(
+            repo.path().join("lib.rs"),
+            "later checkout bytes\n".repeat(100_000),
+        )
+        .unwrap();
+        for args in [json!({}), json!({"format":"json"})] {
+            let mut rendered = render_graph_tool(None, &args, completion.clone()).unwrap();
+            let accounting = rendered.token_accounting().unwrap();
+            assert_eq!(accounting.raw_file_tokens, source.len() as u64 / 4);
+            assert!(accounting.response_tokens > 0);
+            let before = rendered.value.clone();
+            account_tool_result(Some(repo.path()), &mut rendered);
+            assert_eq!(rendered.token_accounting(), Some(accounting));
+            assert_eq!(
+                rendered.value, before,
+                "a second accounting pass must not append a footer"
+            );
+            assert_eq!(
+                rendered.internal_analytics().unwrap()["source_read_receipts"][0]["bytes"],
+                json!(source.len()),
+            );
+        }
+
+        let mut without_receipts = completion.clone();
+        without_receipts
+            .analytics
+            .as_mut()
+            .unwrap()
+            .source_read_receipts
+            .clear();
+        let mut rendered = render_graph_tool(None, &json!({}), without_receipts).unwrap();
+        account_tool_result(Some(repo.path()), &mut rendered);
+        assert_eq!(rendered.token_accounting().unwrap().raw_file_tokens, 0);
+
+        let mut foreign_revision = completion.clone();
+        foreign_revision
+            .analytics
+            .as_mut()
+            .unwrap()
+            .source_read_receipts[0]
+            .revision = GitOidV1::new(merge_base.clone()).unwrap();
+        let rendered = render_graph_tool(None, &json!({}), foreign_revision).unwrap();
+        assert_eq!(rendered.token_accounting().unwrap().raw_file_tokens, 0);
+
+        for foreign_first in [false, true] {
+            let mut mixed_revisions = completion.clone();
+            let receipts = &mut mixed_revisions
+                .analytics
+                .as_mut()
+                .unwrap()
+                .source_read_receipts;
+            let mut foreign = receipts[0].clone();
+            foreign.revision = GitOidV1::new(merge_base.clone()).unwrap();
+            if foreign_first {
+                receipts.insert(0, foreign);
+            } else {
+                receipts.push(foreign);
+            }
+            let rendered = render_graph_tool(None, &json!({}), mixed_revisions).unwrap();
+            assert_eq!(rendered.token_accounting().unwrap().raw_file_tokens, 0);
+        }
+
+        let mut contradictory = completion.clone();
+        let receipts = &mut contradictory
+            .analytics
+            .as_mut()
+            .unwrap()
+            .source_read_receipts;
+        let mut conflicting = receipts[0].clone();
+        conflicting.bytes += 400;
+        receipts.push(conflicting);
+        let rendered = render_graph_tool(None, &json!({}), contradictory).unwrap();
+        assert_eq!(rendered.token_accounting().unwrap().raw_file_tokens, 0);
+
+        let mut preview = completion;
+        let GraphToolResultV1::PrContext(PrContextResultV1::Brief(brief)) = &mut preview.result
+        else {
+            panic!("expected local brief")
+        };
+        brief.quality.push(PrContextQualityV1 {
+            signal: "retained_observation".to_owned(),
+            observation: "測".repeat(tracedecay_mcp_catalog::MAX_RESPONSE_CHARS / 2),
+        });
+        let full_text = preview.result.result_value().unwrap().to_string();
+        assert!(full_text.chars().count() < tracedecay_mcp_catalog::MAX_RESPONSE_CHARS);
+        assert!(full_text.len() > tracedecay_mcp_catalog::MAX_RESPONSE_CHARS);
+        let rendered = render_graph_tool(None, &json!({"format":"json"}), preview).unwrap();
+        let envelope: Value =
+            serde_json::from_str(rendered.value["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(envelope["truncated"], true);
+        assert_eq!(rendered.token_accounting().unwrap().raw_file_tokens, 0);
+    }
+
+    #[tokio::test]
+    async fn brief_accounting_excludes_source_omitted_by_the_response_budget() {
+        let repo = branched_repository();
+        let mut bytes = HashMap::from([(
+            "lib.rs".to_owned(),
+            std::fs::read(repo.path().join("lib.rs")).unwrap().len() as u64,
+        )]);
+        for index in 0..24 {
+            let file = format!("source_{index:02}.rs");
+            let text = format!("pub fn entry_{index:02}() -> u32 {{ {index} }}\n");
+            std::fs::write(repo.path().join(&file), &text).unwrap();
+            bytes.insert(file, text.len() as u64);
+        }
+        test_git(repo.path(), &["add", "."]);
+        test_git(repo.path(), &["commit", "-m", "add source files"]);
+        let project = fixture_project(repo.path());
+        let ctx = fixture_context(&project);
+        let completion = compute_pr_context(
+            &ctx,
+            async { Err(graph_pending()) },
+            json!({"base_ref":"main", "budget_tokens":1200}),
+        )
+        .await
+        .unwrap();
+        let GraphToolResultV1::PrContext(PrContextResultV1::Brief(brief)) = &completion.result
+        else {
+            panic!("expected local brief")
+        };
+        assert!(brief.budget.files_omitted > 0);
+        let represented = brief
+            .changes
+            .iter()
+            .map(|change| change.file.clone())
+            .chain(
+                brief
+                    .entry_points
+                    .iter()
+                    .filter(|entry| entry.revision == brief.head_oid)
+                    .map(|entry| entry.location.file.clone()),
+            )
+            .collect::<HashSet<_>>();
+        assert!(!represented.is_empty());
+        assert!(represented.len() < bytes.len());
+        assert_eq!(
+            completion
+                .touched_files
+                .iter()
+                .cloned()
+                .collect::<HashSet<_>>(),
+            represented
+        );
+        let expected: u64 = represented.iter().map(|file| bytes[file] / 4).sum();
+        let all_files: u64 = bytes.values().map(|bytes| bytes / 4).sum();
+        assert!(expected < all_files);
+        for file in bytes.keys().filter(|file| !represented.contains(*file)) {
+            std::fs::write(repo.path().join(file), "omitted source\n".repeat(20_000)).unwrap();
+        }
+        let rendered = render_graph_tool(None, &json!({"format":"json"}), completion).unwrap();
+        assert_eq!(
+            rendered.token_accounting().unwrap().raw_file_tokens,
+            expected
         );
     }
 

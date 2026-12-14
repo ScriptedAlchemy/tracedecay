@@ -56,6 +56,8 @@ test('the 32-resident consumer renders scoped presence through remount and rapid
   assert.match(await marker.textContent(), /You’re here · Orchard resident 31/);
   assert.equal(await marker.evaluate(element => element.tabIndex), -1);
   assert.equal(await marker.evaluate(element => getComputedStyle(element).pointerEvents), 'none');
+  assert.equal(await composer.evaluate(element => element === document.activeElement), true,
+    'the presence marker does not take focus from the active composer');
 
   const focused = await canvas.screenshot(canvasStyle);
   const focusChanges = await changedPixels(absent, focused);

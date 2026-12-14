@@ -1,7 +1,7 @@
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { ToolObservation } from '../model.ts';
+import type { Actor, ToolObservation } from '../model.ts';
 import { Village } from './Village.tsx';
 
 const scene = vi.hoisted(() => ({
@@ -678,7 +678,9 @@ it.each(['current', 'foreign'] as const)(
     const inspect = vi.fn();
     scene.viewpoint.mockReturnValueOnce(camera);
     scene.restore.mockClear();
-    const { container } = render(<Village {...props} streets={[[{ ...row, actor }]]} selectedId={actor.id} inspect={inspect}
+    const evidence = (resident: Actor) => <span>Evidence for {resident.name}</span>;
+    const { container, rerender } = render(<Village {...props} streets={[[{ ...row, actor }]]} selectedId={actor.id} inspect={inspect}
+      renderEvidence={evidence}
       projectWork={{
         readIssues: vi.fn(),
         sourceReturn: { actorId: actor.id, checkoutDigest: origin, path: actor.files[0]!.path, camera },
@@ -694,5 +696,10 @@ it.each(['current', 'foreign'] as const)(
     }
     fireEvent.click(action);
     expect(inspect).toHaveBeenCalledExactlyOnceWith(actor, actor.files[0]!.path, camera);
+    expect(screen.getByText(`Evidence for ${actor.name}`)).toBeTruthy();
+    rerender(<Village {...props} streets={[[{ ...row, actor }]]} selectedId={actor.id} inspect={inspect}
+      stale renderEvidence={evidence} />);
+    expect(screen.queryByText(`Evidence for ${actor.name}`)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Inspect current file' })).toBeNull();
   },
 );

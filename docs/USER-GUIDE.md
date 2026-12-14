@@ -1392,6 +1392,16 @@ call. Token savings, costs, and usage stay local: `tracedecay current-counter`,
 `tracedecay reset-counter`, `tracedecay gain`, `tracedecay cost`, and the
 dashboard.
 
+`tracedecay gain` and `tracedecay gain --history` show estimated returned
+tokens alongside estimated savings. JSON output exposes the returned estimate
+as `response_tokens`. Both values use the same settled savings-ledger rows,
+including responses with no recorded saving. Returned content does not prove
+that a host injected it or that a provider billed for it. Savings already sum
+each call's baseline minus its response estimate, floored at zero; do not
+subtract the returned total a second time. The USD column applies the bundled
+Sonnet input rate to that savings estimate. Use `tracedecay cost` for the
+separate provider-usage view.
+
 ### Version check
 
 TraceDecay checks GitHub release endpoints to show an upgrade notice. GitHub

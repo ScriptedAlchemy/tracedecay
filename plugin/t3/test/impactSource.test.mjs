@@ -12,12 +12,14 @@ const completed = { status: 'completed' };
 test('the inspected file and its symbols use the file hash in the owning checkout', async () => {
   const opened = [];
   const actions = { async openSource(source) { opened.push(source); return completed; } };
-  for (const target of [{ path }, symbol, { path: 'src/Lib.rs', line: 3 }])
+  for (const target of [{ path }, symbol, { path: 'src/Lib.rs', line: 3 },
+    { path: 'src/caller.rs', line: 5, sha256: 'c'.repeat(64) }])
     assert.deepEqual(await openImpactSource(actions, scope, analysis, target), completed);
   assert.deepEqual(opened, [
     { ...file, sha256: analysis.digest },
     { ...file, line: 17, sha256: analysis.digest },
     { ...file, path: 'src/Lib.rs' },
+    { ...file, path: 'src/caller.rs', line: 5, sha256: 'c'.repeat(64) },
   ]);
 });
 
@@ -41,6 +43,10 @@ test('only an explicit current file request drops both stale coordinates and con
   assert.deepEqual(opened, [{ ...file, line: 17, sha256: analysis.digest }]);
   assert.deepEqual(await openImpactSource(actions, scope, analysis, { path, current: true }), completed);
   assert.deepEqual(opened.at(-1), file);
+  assert.deepEqual(await openImpactSource(actions, scope, analysis, {
+    path: 'src/caller.rs', line: 8, sha256: 'c'.repeat(64), current: true,
+  }), completed);
+  assert.deepEqual(opened.at(-1), { ...file, path: 'src/caller.rs' });
 });
 
 test('a refusal or connection failure never falls back to an unbound file', async () => {

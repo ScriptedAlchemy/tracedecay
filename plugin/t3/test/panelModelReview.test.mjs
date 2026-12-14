@@ -253,8 +253,8 @@ test('emitted summaries disclose interrupted attempts and keep Refresh and Disab
     const disclosure = page.getByText(/T3 has no confirmed outcome for the latest summary attempt/);
     await disclosure.waitFor();
     assert.match(await disclosure.innerText(), /may have processed it and charged for it/);
-    assert.match(await disclosure.innerText(), /each summary step at most once/);
-    await page.getByText(/Summary evidence includes messages only/).waitFor();
+    assert.match(await disclosure.innerText(), /may still be running/);
+    await page.getByText(/Summary evidence includes messages only\./).waitFor();
     await page.getByText(/This opt-in allows one model request per run/).waitFor();
     await page.getByRole('button', { name: 'Refresh summary' }).click();
     await disclosure.waitFor();
@@ -312,8 +312,8 @@ test('summary opt-in discloses the request bound and keeps public tool evidence 
       await page.getByRole('button', { name: 'Enable summaries', exact: true }).click();
     }
     await enable();
-    await page.getByText(/Summary evidence includes messages only/).waitFor();
-    await page.getByText(/Larger runs may use up to fifteen sequential model requests/).waitFor();
+    await page.getByText(/Summary evidence includes messages only\./).waitFor();
+    await page.getByText(/Larger runs may use up to fifteen sequential model requests\./).waitFor();
     const first = await page.evaluate(() => window.summaryConsent.commands[0]);
     assert.deepEqual(first, { domain: 'summary', command: 'configure', scope, input: {
       enabled: true, multiStep: true,
@@ -324,7 +324,7 @@ test('summary opt-in discloses the request bound and keeps public tool evidence 
     await publicTools.waitFor();
     await publicTools.check();
     await enable();
-    await page.getByText(/Summary evidence includes public tool results and code changes/).waitFor();
+    await page.getByText(/Summary evidence includes public tool results and code changes\./).waitFor();
     const commands = await page.evaluate(() => window.summaryConsent.commands);
     assert.equal(commands.length, 3);
     assert.deepEqual(commands[1].input, { enabled: false });

@@ -195,6 +195,7 @@ test('the native reader switches only between worktrees of the same repository',
   assert.equal((await reader.query(null, input)).reused, true);
 });
 
+
 test('linked worktrees share decisions without claiming each other’s files, even after removal', options, async t => {
   const root = await repository(t);
   const git = (...args) => execFileSync('git', args, { cwd: root,

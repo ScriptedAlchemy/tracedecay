@@ -6,12 +6,13 @@ import { join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { featureClientShareKeys } from '@t3tools/plugin-api/feature-sharing';
 
+/** Utility panels stay closed until the user chooses Tools. */
 export async function openTools(page) {
   const drawer = page.locator('.td-squad details.td-world-tools');
   await drawer.waitFor({ state: 'visible' });
   assert.equal(await drawer.evaluate(element => element.open), false, 'Tools starts collapsed');
   await drawer.locator(':scope > summary').click();
-  assert.equal(await drawer.evaluate(element => element.open), true, 'Tools opens its panels');
+  assert.equal(await drawer.evaluate(element => element.open), true, 'the Tools disclosure opens its panels');
   return drawer;
 }
 
@@ -67,7 +68,7 @@ export async function openPanel(t, {
     ${presenceImports}
     ${featureClientShareKeys.map((key, i) => `import * as m${i} from "${key}";`).join('\n')}
     const bounds = document.createElement('style');
-    bounds.textContent = 'html, body, #root { height: 100%; margin: 0; } #root:not([hidden]) { display: flex; min-width: 0; min-height: 0; }';
+    bounds.textContent = 'html, body { height: 100%; margin: 0; } body { display: flex; flex-direction: column; } #root { display: flex; flex: 1; min-width: 0; min-height: 0; } #root[hidden] { display: none; }';
     document.head.append(bounds);
     createInstance({ name: 't3_web_host', remotes: [], shareStrategy: 'loaded-first',
       shared: makeFeatureHostShares({${featureClientShareKeys.map((key, i) => `"${key}":m${i}`).join(',')}}) });

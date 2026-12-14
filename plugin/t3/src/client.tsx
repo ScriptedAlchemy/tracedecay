@@ -1,7 +1,7 @@
 import { useFeatureClient } from '@t3tools/plugin-api/feature-client';
 import type { PluginPageProps, UiPlugin, WorkspaceActionResult, WorkspacePanelProps } from '@t3tools/plugin-api/ui';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Actor, RequestOwner, Squad, MapQuery, GraphQuery } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
+import type { Actor, RequestOwner, Squad, MapQuery, GraphQuery, ProjectWork, VillageViewpoint } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { navigationResult, type SourceActions } from './sourceNavigation.ts';
 import { operatorVisit } from '../../../dashboard/src/workspaces/agents/squad/village/operatorVisit.ts';
 import { ResidentEvidence } from './ResidentEvidence.tsx';
@@ -31,9 +31,7 @@ type SquadPageProps = PluginPageProps & {
   readonly openRuntimeRequest?: (owner: RequestOwner) => Promise<WorkspaceActionResult>;
 };
 
-type VillageViewpoint = { readonly x: number; readonly y: number; readonly z: number; readonly width: number };
-type SourceReturn = { actorId: string; checkoutDigest: string; path: string; camera?: VillageViewpoint };
-type PanelState = { selectedId: string | null; focus?: RequestOwner; source?: SourceReturn };
+type PanelState = { selectedId: string | null; focus?: RequestOwner; source?: ProjectWork['sourceReturn'] };
 const panelStateKey = 'tracedecay.workspace.selection';
 const panelLimit = 64;
 
