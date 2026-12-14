@@ -13,12 +13,19 @@ set -euo pipefail
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
 
-mapfile -d '' staged < <(git diff --cached --name-only --diff-filter=ACMR -z -- '*.rs')
+# macOS ships bash 3.2: no mapfile, and "${empty[@]}" trips set -u.
+staged=()
+while IFS= read -r -d '' file; do
+    staged+=("$file")
+done < <(git diff --cached --name-only --diff-filter=ACMR -z -- '*.rs')
 if [[ ${#staged[@]} -eq 0 ]]; then
     exit 0
 fi
 
-mapfile -d '' partial < <(git diff --name-only -z -- "${staged[@]}")
+partial=()
+while IFS= read -r -d '' file; do
+    partial+=("$file")
+done < <(git diff --name-only -z -- "${staged[@]}")
 if [[ ${#partial[@]} -gt 0 ]]; then
     unformatted=()
     for file in "${partial[@]}"; do
@@ -38,7 +45,7 @@ fi
 
 fully_staged=()
 for file in "${staged[@]}"; do
-    if [[ ! " ${partial[*]} " == *" $file "* ]]; then
+    if [[ ! " ${partial[*]:-} " == *" $file "* ]]; then
         fully_staged+=("$file")
     fi
 done
