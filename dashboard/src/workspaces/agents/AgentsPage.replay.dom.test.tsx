@@ -160,14 +160,17 @@ describe('local Codex replay in standalone Agents', () => {
     decode.mockResolvedValueOnce(recording());
     const user = userEvent.setup();
     renderAgents();
+    await user.click(await screen.findByRole('button', { name: 'Residents' }));
     const stored = await screen.findByRole('button', { name: 'Cursor, cursor, Retained session' });
     await user.click(stored);
+    await user.click(button('Explore'));
     await user.click(button('Map'));
     const address = screen.getByLabelText('Current address').textContent;
     expect(address).toContain('sessionId=session.cursor.solo');
     expect(screen.getByRole('link', { name: 'Open in Sessions' })).toBeTruthy();
 
     await user.upload(picker(), new File(['sample'], 'isolated-fixture.jsonl'));
+    await user.click(await screen.findByRole('button', { name: 'Residents' }));
     await user.click(await screen.findByRole('button', { name: 'Codex recording, codex, Retained session' }));
     expect(screen.queryByRole('link', { name: 'Open in Sessions' })).toBeNull();
     expect(screen.getByLabelText('Current address').textContent).toBe(address);
@@ -201,6 +204,7 @@ describe('local Codex replay in standalone Agents', () => {
     expect(screen.queryByText(/private-error-fixture|raw-decoder-error/)).toBeNull();
 
     await user.upload(picker(), file);
+    await user.click(await screen.findByRole('button', { name: 'Residents' }));
     expect(await screen.findByRole('button', { name: 'Codex recording, codex, Retained session' })).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
   });

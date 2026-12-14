@@ -41,12 +41,23 @@ async function browserHost(t, web, require) {
   return join(root, 'dist');
 }
 
+async function hasEngine(remote) {
+  const selection = process.env.TRACEDECAY_INSTALLED_SELECTION;
+  if (!selection) return JSON.parse(await readFile(join(remote, '../resources.json'), 'utf8')).length > 0;
+  const installed = JSON.parse(await readFile(selection, 'utf8'));
+  const [{ release }] = JSON.parse(installed.environment.T3CODE_FEATURE_PLUGINS).plugins;
+  assert.ok(join(remote, 'mf-manifest.json').endsWith(release.artifacts.web.entry));
+  const resources = release.projectWorkers.flatMap(worker => worker.resources ?? []);
+  assert.ok(resources.some(resource => resource.localId === 'addon'), 'installed canary requires the native addon');
+  return true;
+}
+
 async function openPanel(t) {
   const web = resolve(process.env.T3_ROOT, 'apps/web');
   const require = createRequire(join(web, 'package.json'));
   const { chromium } = require('playwright');
   const host = await browserHost(t, web, require);
-  const remote = resolve(import.meta.dirname, '../dist/web');
+  const remote = process.env.TRACEDECAY_WEB_DIST ?? resolve(import.meta.dirname, '../dist/web');
   const browser = await chromium.launch({
     headless: true,
     args: process.platform === 'darwin' ? ['--enable-gpu', '--use-angle=metal'] : ['--enable-unsafe-swiftshader'],
@@ -162,14 +173,20 @@ test('emitted workspace panel retries an uncertain decision with its original co
       }, {
         scope,
         activity: { subscribe(fn) { window.refresh = fn; return () => {}; } },
-        actions: { openResource(resource) { window.opened.push(resource); return { status: 'completed' }; } },
+        actions: {
+          async openSource(resource) {
+            window.opened.push(resource);
+            return resource.line ? { status: 'refused', reason: 'source-changed' } : { status: 'completed' };
+          },
+        },
       });
     });
-    await page.getByText('Scout', { exact: true }).first().waitFor();
+    await page.locator('.td-town[data-ready=true]').waitFor();
     const compaction = page.getByText(/Provider compaction interrupted/);
     assert.equal(await compaction.locator('time').getAttribute('datetime'), '2026-12-12T00:02:00.000Z');
     const visit = page.getByLabel('Visit issue or pull request');
     const button = name => page.getByRole('button', { name, exact: true });
+    await button('Explore').click();
     await visit.waitFor();
     assert.deepEqual(await page.evaluate(() => window.reads.filter(r=>r.operation!=='checkout-map').map(r=>r.operation)), ['squad']);
     assert.equal(await button('Watch').isDisabled(), true);
@@ -177,7 +194,8 @@ test('emitted workspace panel retries an uncertain decision with its original co
     await page.locator('.td-town-playback').getByText('src/lib.rs').waitFor();
     assert.equal(await visit.count(), 0);
     assert.equal(await page.locator('.td-town').getByRole('button', { name: 'Open request' }).count(), 0);
-    assert.equal(await button('Open request').count(), 1);
+    assert.equal(await button('Open request').count(), 0);
+    assert.equal(await button('Requests').count(), 0);
     await button('Back to live').click();
     await button('Resume animation').click();
     await button('Watch').click();
@@ -185,12 +203,17 @@ test('emitted workspace panel retries an uncertain decision with its original co
     await page.keyboard.press('Tab');
     assert.equal(await button('Watch').getAttribute('aria-pressed'), 'false');
     await button('Pause animation').click();
+    await button('Explore').click();
     await button('Explore open issues').click();
+    await page.locator('.td-town-caption').getByText(/No link in this squad/).waitFor();
+    await button('Explore').click();
     await page.getByText(/Partial list · 2 open · 1 linked here/).waitFor();
     await visit.selectOption('issue-2');
     await page.locator('.td-town-caption').getByText(/No link in this squad/).waitFor();
+    await button('Explore').click();
     await visit.selectOption('issue-3');
     await page.getByText('Open · In progress').waitFor();
+    await button('Explore').click();
     await button('✕ CI failed · #1').click();
     await page.getByText(/In disrepair · 102 days since update at sync/).waitFor();
     await button('Inspect checks').click();
@@ -210,11 +233,23 @@ test('emitted workspace panel retries an uncertain decision with its original co
     await page.getByLabel('Repository path').fill('src/lib.rs');
     await page.getByLabel('Symbol (optional)').fill('target');
     await page.getByRole('button', { name: 'Inspect', exact: true }).click();
-    await page.getByText('src/lib.rs:2').click();
-    assert.deepEqual(await page.evaluate(() => window.opened), [{
-      kind: 'file', environmentId: 'env', threadId: 'thread', path: 'src/lib.rs', line: 2,
-    }]);
+    const caller = page.getByRole('button', { name: 'caller src/lib.rs:2' });
     await page.getByLabel('Decision for this file').fill('Keep this public');
+    await caller.focus();
+    assert.deepEqual(await page.evaluate(() => window.opened), []);
+    await page.keyboard.press('Enter');
+    const destination = { kind: 'workspace', environmentId: 'env', projectId: 'project',
+      threadId: 'thread', checkoutDigest: 'b'.repeat(64), path: 'src/lib.rs' };
+    const exact = { ...destination, line: 2, sha256: 'a'.repeat(64) };
+    await page.getByText(/source changed since inspection/).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.opened), [exact]);
+    assert.equal(await caller.count(), 0);
+    await button('Open current file without a line').click();
+    assert.deepEqual(await page.evaluate(() => window.opened), [exact, destination]);
+    assert.equal(await caller.count(), 0);
+    await button('Inspect').click();
+    await caller.waitFor();
+    assert.equal(await page.getByLabel('Decision for this file').inputValue(), 'Keep this public');
     await page.getByRole('button', { name: 'Save decision' }).click();
     await page.getByText(/Save status unknown/).waitFor();
     assert.equal(await page.getByLabel('Repository path').isDisabled(), true);
@@ -233,13 +268,13 @@ test('emitted workspace panel retries an uncertain decision with its original co
     assert.deepEqual(impactReads.at(-1), impactReads.at(-2));
     assert.deepEqual(impactReads.at(-1).scope, saves[0].scope);
     assert.equal(await page.getByRole('button', { name: 'Open cited file' }).count(), 1);
-    const resources = JSON.parse(await readFile(join(remote, '../resources.json'), 'utf8'));
-    if (resources.length) {
+    if (await hasEngine(remote)) {
       const estate=page.locator('.td-estate');
       await button('Visit workshop').click();
       await estate.locator('button[data-building="forge"][aria-pressed="true"]').waitFor();
       assert.equal(await estate.getByLabel('File path').inputValue(), 'src/lib.rs');
       await button('Visit Scout').click();
+      await button('Explore').click();
       await button('Repository').click();
       await estate.getByRole('button',{name:/src.*124/}).waitFor();
       assert.equal(await page.evaluate(()=>window.reads.find(r=>r.operation==='checkout-map').scope.threadId),'thread');
@@ -290,6 +325,7 @@ test('emitted workspace panel retries an uncertain decision with its original co
     await page.getByText(/Inspect again to check the current history/).waitFor();
     assert.equal(await page.getByText('Decision from prior checkout', { exact: true }).count(), 0);
     assert.equal(await page.getByRole('button', { name: 'Open cited file' }).count(), 0);
+    await button('Requests').click();
     const openRequest = page.getByRole('button', { name: 'Open request' });
     const change = state => page.evaluate(state => { window.state = state; window.refresh(); }, state);
     for (const state of ['retrying', 'offline']) {
@@ -495,7 +531,8 @@ test('the emitted summary panel requests consent, retries one change and hides w
         async command(identity, domain, command, input, { commandId, scope }) {
           window.saves.push({ domain, command: command.localId, commandId, input, scope });
           if (window.saves.length === 1) return { ok: false, uncertain: true, code: 'deadline', commandId };
-          window.summary = input.enabled ? { state: 'empty', modelSelection: input.modelSelection } : { state: 'disabled' };
+          window.summary = input.enabled ? { state: 'empty', modelSelection: input.modelSelection,
+            multiStep: input.multiStep, includeTools: input.includeTools } : { state: 'disabled' };
           return { ok: true, commandId, value: input };
         },
         async invoke(identity, operation, input, options) {
@@ -516,7 +553,9 @@ test('the emitted summary panel requests consent, retries one change and hides w
     const button = name => page.getByRole('button', { name, exact: true });
     const toggle = page.getByText('Thread summary', { exact: true });
     await toggle.click();
-    await page.getByText(/provider may charge/).waitFor();
+    await page.getByText(/provider may charge for each request/).waitFor();
+    const includeTools = page.getByLabel('Include public tool results and code changes');
+    assert.equal(await includeTools.isChecked(), false);
     assert.deepEqual(await page.evaluate(() => window.saves), []);
     await page.getByText(/Subscription limits or API charges/).waitFor();
     await button('Refresh providers').waitFor();
@@ -535,7 +574,9 @@ test('the emitted summary panel requests consent, retries one change and hides w
     assert.equal(saves[0].domain, 'summary');
     assert.equal(saves[0].command, 'configure');
     assert.ok(saves[0].commandId);
-    assert.deepEqual(saves[0].input, { enabled: true, modelSelection: { instanceId: 'fixture', model: 'simulated', source: 'provider' } });
+    assert.deepEqual(saves[0].input,
+      { enabled: true, multiStep: true, modelSelection: { instanceId: 'fixture', model: 'simulated', source: 'provider' } });
+    await page.getByText(/Larger runs may use up to fifteen sequential model requests/).waitFor();
     await page.evaluate(() => {
       window.summary = { state: 'ready', summary: {
         revision: 'a'.repeat(64), modelSelection: window.saves[0].input.modelSelection,
@@ -565,10 +606,12 @@ test('the emitted summary panel requests consent, retries one change and hides w
     await page.getByLabel('Run with').selectOption('generator');
     await page.getByLabel('Generator instance ID').fill('fixture');
     await page.getByLabel('Model name').fill('simulated');
+    await includeTools.check();
     await button('Enable summaries').click();
     await page.getByText(/Automatic summaries use HTTP generator/).waitFor();
     assert.deepEqual(await page.evaluate(() => window.saves.at(-1).input),
-      { enabled: true, modelSelection: { instanceId: 'fixture', model: 'simulated' } });
+      { enabled: true, multiStep: true, includeTools: true, modelSelection: { instanceId: 'fixture', model: 'simulated' } });
+    await page.getByText(/Summary evidence includes public tool results and code changes/).waitFor();
     await toggle.click();
     await button('Enable summaries').waitFor({ state: 'detached' });
     assert.deepEqual(errors, []);

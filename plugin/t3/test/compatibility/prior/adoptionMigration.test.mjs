@@ -361,7 +361,7 @@ test('converts a genuine withAdoptionSnapshot export for independent clean revie
   const { load, run, runSql, runMigrations, Storage, summaries } =
     await forkDatabase(t, { withWorktrees: false, withTool: true });
   await runSql(runMigrations());
-  const [{ withAdoptionSnapshot }, { convertForkAdoption, convertForkRetraction }, { reviewAdoption }] =
+  const [{ withAdoptionSnapshot }, { convertForkAdoption, convertForkRetraction, resolveForkCommand }, { reviewAdoption }] =
     await Promise.all([load('project/adoption/withAdoptionSnapshot'),
       import(pathToFileURL(join(process.env.TD_ADOPTION_CURRENT, 'src/adoption/fromFork.ts'))),
       import(pathToFileURL(join(process.env.TD_ADOPTION_CURRENT, 'src/adoption/store.ts')))]);
@@ -369,6 +369,7 @@ test('converts a genuine withAdoptionSnapshot export for independent clean revie
   const target = { ...source, environmentId: 'isolated-clean-host' };
   const commandId = 'export-snapshot-command';
   const taskId = 'export-snapshot-task';
+  const beforeExport = await runSql(readForkRows(alpha.projectId));
 
   const snapshot = await run(withAdoptionSnapshot(wire => Effect.succeed(wire)).pipe(
     Effect.provideService(Storage.ProjectStorageTask, {
@@ -379,6 +380,7 @@ test('converts a genuine withAdoptionSnapshot export for independent clean revie
     }),
   ));
   const rows = await runSql(readForkRows(alpha.projectId));
+  assert.deepEqual(rows, beforeExport);
   const input = JSON.stringify(snapshot);
   const counts = Object.fromEntries(tables.map(([table]) => [table, rows[table].length]));
   const { json, review, loss, mutationReceipts } = await Effect.runPromise(convertForkAdoption(input, {
@@ -416,6 +418,23 @@ test('converts a genuine withAdoptionSnapshot export for independent clean revie
   assert.deepEqual(payload.fork.history.filter(row => row.factId === forgottenId)
     .map(row => [row.revision, row.content, row.sources]), [[1, null, []], [2, null, []]]);
   assert.doesNotMatch(json + JSON.stringify(loss), /RAW-MESSAGE|CHANGED-SOURCE|OTHER-PROJECT|DELIVERY-EXCERPT|SUMMARY-PROSE|ERASED-FACT|SYNTHETIC-TOOL-OUTPUT/);
+  // The fork's forget keeps the erased text's digest. The clean snapshot does not.
+  const erasedDigests = rows.history.filter(row => row.fact_id === forgottenId && row.content_digest !== null);
+  assert.deepEqual(erasedDigests.map(row => row.content_digest), [hash(forgottenText)]);
+  assert.equal(loss.scrubbedContentDigests, erasedDigests.length);
+  assert.deepEqual(payload.fork.history.filter(row => row.factId === forgottenId).map(row => row.contentDigest), [null, null]);
+  assert.equal((json + JSON.stringify(loss)).includes(hash(forgottenText)), false);
+
+  // Every captured command stays with the prior store, including those of the forgotten fact.
+  const attestation = { source, target, revision: 23, counts, sha256: hash(input) };
+  for (const { commandId, factId: owner, requestDigest } of mutationReceipts) {
+    const resolved = await Effect.runPromise(resolveForkCommand(input, attestation, review.digest, { commandId, requestDigest }));
+    assert.deepEqual([resolved.owner, resolved.factId, resolved.request], ['predecessor', owner, 'same']);
+  }
+  assert.equal((await Effect.runPromise(resolveForkCommand(input, attestation, review.digest,
+    { commandId: 'search-deployment', requestDigest: hash('any') }))).kind, 'search');
+  // Export, conversion and command routing leave the prior store unchanged.
+  assert.deepEqual(await runSql(readForkRows(alpha.projectId)), rows);
 
   const retraction = await Effect.runPromise(convertForkRetraction({ source, target, previousRevision: 23, revision: 24 }));
   assert.deepEqual(JSON.parse(retraction.json).payload, { type: 'retraction', previousRevision: 23 });

@@ -54,17 +54,35 @@ test('shared SQLite history isolates projects and rejects misfiled citations', o
   const db = new DatabaseSync(query.history);
   try {
     const update = db.prepare('UPDATE tracedecay_decisions SET record=? WHERE project=?');
+    const { project } = db.prepare("SELECT project FROM tracedecay_decisions WHERE json_extract(record, '$.note')=?")
+      .get('Original decision');
     const { source, ...record } = first.decisions[0];
     for (const invalid of [
       JSON.stringify({ ...record, path: 'other.rs' }), JSON.stringify({ ...record, revision: 2 }), '{',
     ]) {
-      assert.equal(update.run(invalid, record.worktree).changes, 1);
+      assert.equal(update.run(invalid, project).changes, 1);
       await assert.rejects(standalone(query), { _tag: 'FeatureProjectStorageError', reason: 'invalid-record' });
     }
     assert.deepEqual((await standalone({ ...query, root: other })).decisions, second.decisions);
   } finally {
     db.close();
   }
+});
+
+test('path-only main history requires explicit adoption and keeps the original revision', options, async t => {
+  const root = await repository(t);
+  const query = { root, path: 'lib.rs', history: join(root, 'decisions.sqlite') };
+  const saved = await standalone({ ...query, note: 'Keep this decision' });
+  const db = new DatabaseSync(query.history);
+  try {
+    db.prepare('UPDATE tracedecay_decisions SET project=?').run(saved.analysis.worktree);
+  } finally {
+    db.close();
+  }
+  await assert.rejects(standalone(query), { _tag: 'FeatureProjectStorageError', reason: 'incompatible' });
+  assert.deepEqual(await adoptHistory(query), { moved: 1, projectRevision: 1 });
+  assert.deepEqual(await adoptHistory(query), { moved: 0, projectRevision: 1 });
+  assert.deepEqual((await standalone(query)).decisions, saved.decisions);
 });
 
 test('a path retains its four newest notes and the current project revision across reopen', options, async t => {
@@ -118,6 +136,26 @@ test('standalone cancellation leaves no decision or open history handle', option
   assert.equal(report.projectRevision, 0);
 });
 
+test('standalone impact and history adoption refuse an unavailable checkout before opening history', async t => {
+  const scratch = await mkdtemp(join(tmpdir(), 'tracedecay-unavailable-'));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const history = join(scratch, 'decisions.sqlite');
+  const unavailable = { _tag: 'FeatureProjectStorageError', reason: 'unavailable' };
+  for (const root of [join(scratch, 'removed-checkout'), scratch]) {
+    await assert.rejects(standalone({ root, path: 'lib.rs', history, note: 'Do not write' }), unavailable);
+    await assert.rejects(adoptHistory({ root, history }), unavailable);
+    assert.equal(existsSync(history), false);
+  }
+});
+
+test('standalone impact reports unavailable when it cannot open history', async t => {
+  const root = await repository(t);
+  const history = join(root, 'missing-directory', 'decisions.sqlite');
+  await assert.rejects(standalone({ root, path: 'lib.rs', history }),
+    { _tag: 'FeatureProjectStorageError', reason: 'unavailable' });
+  assert.equal(existsSync(history), false);
+});
+
 test('the native reader switches only between worktrees of the same repository', options, async t => {
   const root = await repository(t);
   const git = (...args) => execFileSync('git', args, {
@@ -140,7 +178,8 @@ test('the native reader switches only between worktrees of the same repository',
   assert.notEqual(main.digest, other.digest);
   assert.deepEqual(other.callers, []);
   const returned = await reader.query(null, input);
-  assert.equal(returned.reused, false);
+  assert.equal(returned.reused, true);
+  assert.equal(returned.generation, main.generation);
   assert.equal(returned.digest, main.digest);
   assert.deepEqual(returned.callers.map(row => row.name), ['caller']);
 });
@@ -156,6 +195,9 @@ test('linked worktrees share decisions without claiming each other’s files, ev
   const linked = join(directory, 'linked checkout');
   git('worktree', 'add', '-q', '-b', 'topic', linked);
   const query = { root, path: 'lib.rs', history: join(directory, 'decisions.sqlite') };
+  await assert.rejects(adoptHistory({ root: linked, history: query.history }),
+    { _tag: 'FeatureProjectStorageError', reason: 'unavailable' });
+  assert.equal(existsSync(query.history), false);
   const first = await standalone({ ...query, note: 'Main decision' });
   const second = await standalone({ ...query, root: linked, note: 'Topic decision' });
   assert.equal(second.projectRevision, 2);

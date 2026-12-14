@@ -67,6 +67,9 @@ pub struct Symbol {
     pub signature: Option<String>,
     pub visibility: String,
     pub test: bool,
+    // Only available when the transitive join was too expensive. This is
+    // an exclusion for negative evidence, never proof of test reachability.
+    pub potential_test: Option<bool>,
 }
 
 #[napi(object, object_from_js = false)]
@@ -142,6 +145,7 @@ pub(crate) fn symbol(
         signature: row.signature.clone(),
         visibility: row.visibility.clone(),
         test,
+        potential_test: None,
     }
 }
 
@@ -199,6 +203,7 @@ pub(crate) fn read(
     prepared: &BTreeMap<String, PreparedFile>,
     control: &Control,
     resolve_imports: bool,
+    test_attribution_limited: bool,
 ) -> Result<Facts> {
     let mut bytes = 8_usize * 1024 * 1024;
     let mut charge = |size: usize| -> Result<()> {
@@ -244,6 +249,9 @@ pub(crate) fn read(
             }
         }
     }
+    let roots = test_attribution_limited
+        .then(|| crate::generation::potential_test_roots(sealed, control))
+        .transpose()?;
     let mut symbols = Vec::new();
     for row in &sealed.symbols().symbols {
         let &(path, span) = spans
@@ -255,7 +263,9 @@ pub(crate) fn read(
                 + row.qualified_name.len()
                 + row.signature.as_ref().map_or(0, String::len),
         )?;
-        symbols.push(symbol(row, path, span, tests.contains(&row.occurrence)));
+        let mut entry = symbol(row, path, span, tests.contains(&row.occurrence));
+        entry.potential_test = roots.as_ref().map(|ids| ids.contains(&row.occurrence));
+        symbols.push(entry);
     }
     let mut relations = Vec::new();
     let mut bound = HashSet::new();
@@ -275,11 +285,7 @@ pub(crate) fn read(
     }
     let mut imports = Vec::new();
     let mut targets = if resolve_imports && !sealed.imports().is_empty() {
-        Some(
-            sealed
-                .typescript_import_targets(control)
-                .map_err(production_error)?,
-        )
+        Some(sealed.import_targets(control).map_err(production_error)?)
     } else {
         None
     };

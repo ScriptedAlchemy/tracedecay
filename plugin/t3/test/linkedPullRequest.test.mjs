@@ -74,7 +74,7 @@ const fullParts = () => ({
 });
 const fail = reason => Effect.fail(new FeatureEvidenceError({ reason }));
 
-function runImpact(readLinkedPullRequest, requested = linkKey) {
+function runImpact(readLinkedPullRequest, requested = linkKey, readWorkspace = Effect.succeed(workspace)) {
   const invocation = {
     scope: { ...scope, type: 'thread' }, principal: { sessionId: 'test' },
     queryProjectWorker: () => Effect.succeed(analysis),
@@ -82,7 +82,7 @@ function runImpact(readLinkedPullRequest, requested = linkKey) {
   return Effect.runPromise(impact.handle({ path: 'src/lib.rs', linkedPullRequest: requested }).pipe(
     Effect.provideService(FeatureInvocation, invocation),
     Effect.provideService(FeatureEvidence, {
-      readWorkspace: Effect.succeed(workspace), readLinkedPullRequest,
+      readWorkspace, readLinkedPullRequest,
     }),
     Effect.provideService(FeatureProjectStorage, {
       list: () => Effect.succeed({ records: [], revision: 0, complete: true }),
@@ -383,3 +383,25 @@ test('a fork pull request whose head is not the local checkout compares differen
   assert.equal(linked.checksMatchHead, 'same');
   assert.equal(linked.checksCommit, otherHead);
 });
+
+for (const operation of ['boat', 'impact']) {
+  test(operation + ' checks the final link snapshot independently of message traffic', async () => {
+    const read = (after) => {
+      let first = true;
+      const readWorkspace = Effect.sync(() => {
+        if (!first) return after;
+        first = false;
+        return workspace;
+      });
+      const readLinkedPullRequest = serve(fullParts());
+      return operation === 'impact'
+        ? runImpact(readLinkedPullRequest, linkKey, readWorkspace).then(value => value.linkedChecks)
+        : Effect.runPromise(inspectBoat.handle(linkKey).pipe(
+          Effect.provideService(FeatureEvidence, { readWorkspace, readLinkedPullRequest })));
+    };
+    const message = { ...workspace, revision: 'core:2:9' };
+    assert.equal((await read({ ...message, linkedPullRequestRevision: 'core:2:7' })).state, 'observed');
+    await assert.rejects(read({ ...message, linkedPullRequestRevision: 'core:2:8' }), { reason: 'stale' });
+    await assert.rejects(read(message), { reason: 'stale' });
+  });
+}

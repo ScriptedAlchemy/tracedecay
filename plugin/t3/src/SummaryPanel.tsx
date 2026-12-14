@@ -5,6 +5,7 @@ import * as Schema from 'effect/Schema';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   configureHostedSummary, hostedSummaryDomain, hostedSummaryHistoryDefinition, hostedSummarySourceDefinition, readHostedSummary,
+  type SummaryCitation, type SummaryCoverage,
 } from './lcm/hostedDefinition.ts';
 import { identity } from './schema.ts';
 import './ImpactPanel.css';
@@ -18,6 +19,35 @@ const valid = Schema.is(configureHostedSummary.input);
 
 const validHistory = Schema.is(hostedSummaryHistoryDefinition.input);
 type History = Extract<typeof hostedSummaryHistoryDefinition.output.Type, { state: 'ready' }>;
+type LatestRun = NonNullable<Extract<Report, { state: 'ready' }>['latestRun']>;
+
+function sourceLabel(role: typeof SummaryCitation.Type['role'] | undefined) {
+  if (role === 'agent') return 'Delegating agent';
+  if (role === 'user') return 'User';
+  return role === 'assistant' ? 'Assistant' : 'Message';
+}
+
+function Coverage({ coverage }: { coverage: typeof SummaryCoverage.Type | undefined }) {
+  if (!coverage) return null;
+  const details = [
+    coverage.omittedMessages && `${coverage.omittedMessages} eligible messages omitted`,
+    coverage.clippedMessages && `${coverage.clippedMessages} messages excerpted`,
+    coverage.excludedMessages && `${coverage.excludedMessages} messages outside the summary policy`,
+    coverage.otherItems && `${coverage.otherItems} other timeline items excluded`,
+  ].filter(Boolean);
+  return details.length > 0 ? <p>Summary coverage is partial. {details.join(', ')}.</p> : null;
+}
+
+function LatestRunStatus({ run }: { run: LatestRun }) {
+  const message = run.status === 'skipped' ? {
+    'no-verified-exchange': 'No verified exchange was available for this run.',
+    'evidence-limit': 'This run exceeded the evidence read limit.',
+    'prompt-limit': 'The initiating message and final answer could not fit the model input limit.',
+    'sources-changed': 'The sources changed before the summary could be saved.',
+  }[run.reason] : run.status === 'generation-failed' ? '' :
+    `The run ended as ${run.status}.`;
+  return <p>Run <code>{run.runId}</code> has no summary. {message}</p>;
+}
 
 function SavedSummary({ scope }: Pick<Props, 'scope'>) {
   const client = useFeatureClient();
@@ -33,9 +63,8 @@ function SavedSummary({ scope }: Pick<Props, 'scope'>) {
     setNotice('');
   }
 
-  async function expand(form: HTMLFormElement) {
+  async function expand(input: unknown) {
     clear();
-    const input = { runId: new FormData(form).get('runId') };
     if (!validHistory(input)) return setNotice('Enter a valid run ID.');
     const controller = new AbortController();
     active.current = controller;
@@ -57,15 +86,28 @@ function SavedSummary({ scope }: Pick<Props, 'scope'>) {
   return <details onToggle={event => { if (!event.currentTarget.open) clear(); }}>
     <summary>Open a saved summary</summary>
     <p>Use a run ID from this thread’s current opt-in. This checks the cited messages without calling a model.</p>
-    <form onSubmit={event => { event.preventDefault(); void expand(event.currentTarget); }}>
+    <form onSubmit={event => {
+      event.preventDefault();
+      void expand({ runId: new FormData(event.currentTarget).get('runId') });
+    }}>
       <label>Saved run ID<input name="runId" required maxLength={512} onChange={clear} /></label>
       <button type="submit">Open summary</button>
     </form>
     <p role="status">{notice}</p>
     {saved && <section aria-label="Saved summary">
-      <ol>{saved.summary.statements.map(({ text }, index) => <li key={index}>{text}</li>)}</ol>
+      <Coverage coverage={saved.summary.coverage} />
+      {saved.summary.workflow && saved.summary.workflow.nodes.length > 1 && <>
+        <button type="button" disabled={!saved.step}
+          onClick={() => void expand({ runId: saved.summary.runId, revision: saved.summary.revision })}>Full summary</button>
+        {saved.summary.workflow.nodes.map(({ kind, start, end }, index) => <button key={index} type="button"
+          disabled={saved.step?.index === index}
+          onClick={() => void expand({ runId: saved.summary.runId, revision: saved.summary.revision, step: index })}>
+          {kind === 'leaf' ? 'Section' : 'Combined sections'} {start + 1}–{end}
+        </button>)}
+      </>}
+      <ol>{(saved.step ?? saved.summary).statements.map(({ text }, index) => <li key={index}>{text}</li>)}</ol>
       {saved.excerpts.map(({ key, text }) => <blockquote key={key} style={{ whiteSpace: 'pre-wrap' }}>
-        <strong>{saved.summary.sources.find(source => source.key === key)?.role}</strong>{' '}{text}
+        <strong>{sourceLabel(saved.summary.sources.find(source => source.key === key)?.role)}</strong>{' '}{text}
       </blockquote>)}
       {saved.truncated && <p>Some cited text was shortened or omitted.</p>}
     </section>}
@@ -164,20 +206,30 @@ function SummaryDetails({ scope: { environmentId, projectId, threadId }, activit
       {busy ? 'Saving settings…' : !report ? 'Checking this thread…' :
         report.state === 'disabled' ? 'Automatic summaries are off for this thread.' :
         report.state === 'unavailable' ? 'Summary unavailable. Refresh to check the latest evidence. After a downgrade, reopen this store with the version that saved the summary or a compatible release to manage consent.' :
-        report.state === 'empty' ? (report.generationIssue ? '' : 'No summary yet. Check again after a run completes.') :
+        report.state === 'empty' ? (report.generationIssue || report.latestRun ? '' : 'No summary yet. Check again after a run completes.') :
         report.state === 'stale' ? 'The sources changed. The previous summary is hidden.' : ''}
+      {report && 'latestRun' in report && report.latestRun && <LatestRunStatus run={report.latestRun} />}
       {report && 'generationIssue' in report && report.generationIssue && <p>
         {report.generationIssue === 'generator-unavailable'
           ? 'T3 could not use the selected model. To choose again, disable summaries and then enable them with a current selection.'
           : report.generationIssue === 'interrupted'
-            ? 'T3 has no confirmed outcome for the latest summary attempt. The provider may have processed it and charged for it. T3 will send each eligible run at most once. Check the original messages for this run. Automatic summaries can continue on later runs.'
-            : 'The latest attempt produced no usable summary. The provider may have charged for it. T3 will send each eligible run at most once.'}
+            ? 'T3 has no confirmed outcome for the latest summary attempt. The provider may have processed it and charged for it. T3 will send each summary step at most once. Automatic summaries can continue on later runs.'
+            : 'The latest attempt produced no usable summary. The provider may have charged for it. T3 will send each summary step at most once.'}
       </p>}
       {model && <p>Automatic summaries use {model.source === 'provider' ? 'T3 provider' : 'HTTP generator'} {model.instanceId} / {model.model}.</p>}
+      {model && <p>{report && 'multiStep' in report && report.multiStep
+        ? 'Larger runs may use up to fifteen sequential model requests.'
+        : 'This opt-in allows one model request per run.'}
+        {' '}{report && 'includeTools' in report && report.includeTools
+          ? 'Summary evidence includes public tool results and code changes.'
+          : 'Summary evidence includes messages only.'}</p>}
       {notice && <p>{notice}</p>}
     </div>
     {model && !busy && !pending && <>
-      {report?.state === 'ready' && <p>Run ID <code>{report.summary.runId}</code></p>}
+      {report?.state === 'ready' && <>
+        <p>{report.latestRun ? 'Last verified summary for run' : 'Summary for run'} <code>{report.summary.runId}</code></p>
+        <Coverage coverage={report.summary.coverage} />
+      </>}
       <SavedSummary scope={scope} />
     </>}
     {report?.state === 'ready' && !busy && !pending && <ol key={report.summary.revision}>
@@ -186,21 +238,27 @@ function SummaryDetails({ scope: { environmentId, projectId, threadId }, activit
         <ul>{sourceKeys.map(key => {
           const source = report.summary.sources.find(s => s.key === key);
           return source && <Citation key={key} scope={scope} revision={report.summary.revision}
-            sourceKey={key} label={`${source.role === 'user' ? 'User' : 'Assistant'} message · item ${source.ordinal}`}
+            sourceKey={key} label={`${source.role === 'tool' ? source.itemType.replaceAll('_', ' ') :
+              sourceLabel(source.role) + ' message'} · item ${source.ordinal}`}
             onStale={hideSummary} />;
         })}</ul>
       </li>)}
     </ol>}
     {canChange && !pending && report?.state === 'disabled' && <form onSubmit={event => {
       event.preventDefault();
-      const input = { enabled: true, modelSelection: selectedModel(event.currentTarget) };
+      const input = { enabled: true, multiStep: true, modelSelection: selectedModel(event.currentTarget),
+        ...(new FormData(event.currentTarget).has('includeTools') && { includeTools: true }),
+      };
       if (!valid(input)) return setNotice('Choose a provider and model or enter a configured generator.');
       void configure({ id: crypto.randomUUID(), input });
     }}>
-      <p>After each eligible run, T3 will send messages from this thread to the model you select.
-        Your provider may charge for this.</p>
+      <p>After an eligible run, T3 will send selected messages from this thread to your chosen model.
+        In a delegated thread, these can include the parent agent’s instruction.
+        Larger runs can use up to fifteen sequential requests. Your provider may charge for each request.</p>
       <fieldset disabled={busy}>
         <GenerationChoice scope={scope} />
+        <label><input type="checkbox" name="includeTools" />Include public tool results and code changes</label>
+        <p>This can include command output, searches and plans. Private reasoning stays excluded.</p>
         <button type="submit">Enable summaries</button>
       </fieldset>
     </form>}

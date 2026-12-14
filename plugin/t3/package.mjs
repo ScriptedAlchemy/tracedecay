@@ -2,7 +2,8 @@ import { cp, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { pathToFileURL } from 'node:url';
+import { featureSdk } from './sdk.mjs';
+import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
 import { decodeFeaturePluginSelection } from '@t3tools/plugin-api/feature-release';
 import { featureResourceDirectory } from '@t3tools/plugin-api/feature-resources';
 import { identity } from './src/schema.ts';
@@ -10,7 +11,7 @@ import { distributionTarget, publish, stageSelection, targetKey, writeCompanion 
 
 // Produce a separate distribution. Never replace the operator's installed selection.
 export async function packageRelease(t3, output, { dist = join(import.meta.dirname, 'dist'), expectedTarget } = {}) {
-  const stage = await import(pathToFileURL(resolve(t3, 'scripts/lib/plugin-artifact-staging.ts')));
+  const stage = await import((await featureSdk(t3)).staging);
   const targets = { node: 'node/mf-manifest.json', web: 'web/mf-manifest.json',
     resources: 'resources/' + featureResourceDirectory(identity.pluginId, identity.releaseId) };
   const scratch = await mkdtemp(join(tmpdir(), 'tracedecay-artifacts-'));
@@ -31,6 +32,8 @@ export async function packageRelease(t3, output, { dist = join(import.meta.dirna
       throw new Error(`Expected ${expectedTarget}, but the build targets ${targetKey(target)}.`);
     const { platform, architecture } = target;
     const { plugins } = decodeFeaturePluginSelection({ format: 1, plugins: [{ enabled: true, release }] });
+    if (canonicalArtifactJson(plugins[0].release) !== canonicalArtifactJson(release))
+      throw new Error('The T3 packaging API does not preserve the release descriptor. Use a compatible T3 checkout.');
     for (const name of ['LICENSE', 'NOTICE', 'LICENSE-APACHE-2.0']) {
       const root = name === 'LICENSE-APACHE-2.0' ? import.meta.dirname : resolve(import.meta.dirname, '../..');
       await cp(join(root, name), join(files, 'web', name));

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
-import { adoptionCitationKey, forkHistoryEvent, forkRowCounts, forkVerdict, parseAdoptionJson, sameProject, summaryPosition,
+import { adoptionCitationKey, completeHistoryBoundary, forkHistoryEvent, forkRowCounts, forkVerdict, parseAdoptionJson, sameProject, summaryPosition,
   type AdoptionExport, type ForkReconciliation } from './schema.ts';
 import { reviewAdoption } from './store.ts';
 
@@ -211,15 +211,18 @@ const verifyHistory = Effect.fn('TraceDecay.verifyForkHistory')(function* (snaps
       (fact.status === 'forgotten' && (row.content !== null || sources.length !== 0 || row.reason !== null)) ||
       (row.reason !== null && reviewed.some(id => facts.get(id)?.status === 'forgotten')))
       return yield* invalid(path, 'unscrubbed');
+    if (!completeHistoryBoundary(row.event, row.revision, previous === undefined, fact.status === 'forgotten', fact.revision))
+      return yield* invalid(path, 'incomplete');
     if (hasConflictingReferences(sources.filter(source => source.kind === 'message'))) return yield* invalid(path);
     if (row.content !== null) {
       if ((row.content_digest !== null && row.content_digest !== sha256(row.content)) ||
         written.get(row.fact_id)?.revision === row.revision) return yield* invalid(path, 'competing-revision');
       written.set(row.fact_id, { revision: row.revision, content: row.content, sources: JSON.stringify(sources) });
     }
+    // The prior host's forget keeps each row's content digest, a fingerprint of the erased text.
     history.push({
       sequence: row.sequence, factId: row.fact_id, revision: row.revision, event: row.event, actorKind: actor.kind,
-      contentDigest: row.content_digest, content: row.content, createdAt: row.created_at,
+      contentDigest: fact.status === 'forgotten' ? null : row.content_digest, content: row.content, createdAt: row.created_at,
       sources: sources.map(ref => ref.kind === 'user' ? ref : cleanMessage(ref, snapshot.projectId)),
       trustBefore: row.trust_before, trustAfter: row.trust_after,
       helpful: row.helpful === null ? null : row.helpful === 1,
@@ -456,14 +459,42 @@ export const convertForkAdoption = Effect.fn('TraceDecay.convertForkAdoption')(f
     counts: { facts: facts.length, summaries: summaries.length }, facts, summaries,
     fork: { sourceSha256: expectedHash, counts, facts: factMetadata, history } });
   const review = yield* reviewAdoption(json);
+  const forgotten = new Set(facts.flatMap(fact => fact.status === 'forgotten' ? [fact.id] : []));
   return { json, review, mutationReceipts: mutations, loss: {
     sourceSha256: expectedHash,
     priorRows: counts,
     omittedRows: { mutationAndOtherCommands: mutations.length, searchReceipts, deliveries: counts.deliveries, views: counts.views },
+    scrubbedContentDigests: snapshot.history.filter(row =>
+      forgotten.has(row.fact_id) && row.content_digest !== null).length,
     factMetadataRows: counts.facts, historyActorDetails: history.length, summaryMetadataRows: summaries.length,
     summaryIdentities: identities, summaryAliases: aliases,
     divergentReferences: divergentReferences(facts, history, summaries),
   } };
+});
+
+const ForkCommand = Schema.Struct({ commandId: Id, requestDigest: Digest });
+
+/**
+ * Route a command retried after cutover. Captured commands stay owned by the
+ * prior store, which alone can replay their original results; the clean host
+ * must never reissue them. The capture must still convert to the approved
+ * snapshot. A command absent from the capture is not proven new: it may have
+ * reached the prior store after capture.
+ */
+export const resolveForkCommand = Effect.fn('TraceDecay.resolveForkCommand')(function* (
+  input: string, attestation: typeof SnapshotBinding.Type, approvedDigest: string, command: typeof ForkCommand.Type,
+) {
+  const { commandId, requestDigest } = yield* read(ForkCommand, command, 'command', 'invalid-binding');
+  const { review } = yield* convertForkAdoption(input, attestation);
+  if (review.digest !== approvedDigest) return yield* invalid('approval', 'snapshot-changed');
+  const { commands, facts } = yield* readJson(Snapshot, input, 'snapshot');
+  const row = commands.find(entry => entry.command_id === commandId);
+  if (!row) return { owner: 'not-captured', commandId } as const;
+  if (row.search_json !== null) return { owner: 'predecessor', commandId, kind: 'search' } as const;
+  const status = facts.find(fact => fact.id === row.fact_id)?.status;
+  if (row.fact_id === null || status === undefined) return yield* invalid('commands', 'incomplete');
+  return { owner: 'predecessor', commandId, kind: 'mutation', factId: row.fact_id, factStatus: status,
+    request: row.request_digest === requestDigest ? 'same' : 'conflict' } as const;
 });
 
 export const convertForkRetraction = Effect.fn('TraceDecay.convertForkRetraction')(function* (

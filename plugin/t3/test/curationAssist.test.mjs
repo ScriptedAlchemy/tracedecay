@@ -130,8 +130,9 @@ function fixture() {
         Effect.provideService(FeatureProjectStorageWriter, {
           commit: (collection, { expectedRevision, changes }) => Effect.gen(function* () {
             assert.equal(collection, 'decision-review-receipts');
+            receiptRevision += live.competingReceiptWrite?.(changes[0].value.outcome) ? 1 : 0;
             if (original.revision !== revision || expectedRevision !== receiptRevision)
-              return yield* new FeatureProjectStorageError({ reason: 'conflict' });
+              return yield* Effect.fail(live.conflict ?? new FeatureProjectStorageError({ reason: 'conflict' }));
             for (const { key, value } of changes) receipts.set(key, value);
             live.onReceiptCommit?.();
             return { revision: ++receiptRevision, replayed: false };
@@ -200,6 +201,22 @@ test('a queued provider review cannot become an HTTP request on downgrade', () =
     assert.equal(yield* host.request({ command }).pipe(Effect.flip), 'pending');
     assert.equal((yield* host.run(accepted.jobs[0])).state.state, 'unavailable');
     assert.equal(host.calls.length, 0);
+  })));
+
+test('collection conflicts around review dispatch preserve the known outcome without resending', () =>
+  Effect.runPromise(Effect.gen(function* () {
+    const host = fixture();
+    // The host and the extracted SDK load separate copies of the error class.
+    host.live.conflict = { _tag: 'FeatureProjectStorageError', reason: 'conflict' };
+    const contend = new Set(['dispatched', 'completed']);
+    host.live.competingReceiptWrite = outcome => contend.delete(outcome);
+    const { jobs: [job] } = yield* host.request();
+    yield* host.run(job);
+    assert.deepEqual([...contend], []);
+    assert.equal(host.calls.length, 1);
+    assert.deepEqual(yield* host.read(), { state: 'ready', ...recommendation });
+    yield* host.run(job);
+    assert.equal(host.calls.length, 1);
   })));
 
 test('an explicit request generates once in isolation and returns only a recommendation', () =>

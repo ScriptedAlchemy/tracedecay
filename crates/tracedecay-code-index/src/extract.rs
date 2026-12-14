@@ -31,16 +31,19 @@ const PARSER_IMPORT_ROWS_DIGEST_SEPARATOR: &str = "tracedecay.code-index-parser-
 /// Binding spans identify individual imported names. File relationships also
 /// need the whole statement, including multiline clauses and the terminator.
 /// Keep these presentation spans separate from the sealed binding authority.
-pub fn typescript_import_statements(
-    source: &str,
-    extension: &str,
-) -> Result<Vec<SourceSpan>, String> {
-    let tree = TypeScriptExtractor::parse_source(source, extension)?;
+pub fn import_statements(source: &str, extension: &str) -> Result<Vec<SourceSpan>, String> {
+    let tree = if extension.eq_ignore_ascii_case("py") {
+        tracedecay_code_extraction::ts_provider::parse_extractor_source("python", "Python", source)?
+    } else {
+        TypeScriptExtractor::parse_source(source, extension)?
+    };
     let root = tree.root_node();
     let mut cursor = root.walk();
     Ok(root
         .named_children(&mut cursor)
-        .filter(|node| node.kind() == "import_statement" && !node.has_error())
+        .filter(|node| {
+            matches!(node.kind(), "import_statement" | "import_from_statement") && !node.has_error()
+        })
         .map(|node| SourceSpan {
             start_byte: node.start_byte() as u64,
             end_byte: node.end_byte() as u64,

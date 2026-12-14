@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import * as DateTime from 'effect/DateTime';
 import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
@@ -7,48 +13,27 @@ import * as Fiber from 'effect/Fiber';
 import * as Layer from 'effect/Layer';
 import * as Option from 'effect/Option';
 import {
-  configureHostedSummary, hostedSummaryHistoryDefinition, hostedSummarySourceDefinition, readHostedSummary,
+  configureHostedSummary, hostedSummaryDomain, hostedSummaryHistoryDefinition, hostedSummarySourceDefinition, readHostedSummary,
 } from '../src/lcm/hostedDefinition.ts';
 import { generationModels, identity } from '../src/schema.ts';
+import { traceDecayRelease } from '../src/release.ts';
 import { drainGeneration, generationWorker, providerLayer } from './generationFixture.mjs';
-import { fixtureHost, serverImports } from './fixtureHost.mjs';
+import { currentFixtureHost, fixtureHost, serverImports } from './fixtureHost.mjs';
+import { answer, exchange, modelSelection, question } from './summaryExchange.mjs';
 
-const modelSelection = { instanceId: 'fixture', model: 'simulated' };
-const question = 'How do we keep the decision?';
-const answer = 'Use a persistent store.';
-
-function exchange(threadId, ordinal, startedAt) {
-  const runId = 'run-' + ordinal;
-  const completedAt = DateTime.add(startedAt, { seconds: 1 });
-  const event = (id, type, payload) => ({
-    id: runId + '-' + id, type, threadId, runId, payload, occurredAt: type === 'run.created' ? startedAt : completedAt,
-  });
-  const run = {
-    id: runId, threadId, ordinal, providerInstanceId: 'fixture', modelSelection, providerThreadId: null,
-    userMessageId: runId + '-user', rootNodeId: null, activeAttemptId: null, status: 'running',
-    requestedAt: startedAt, startedAt, completedAt: null, checkpointId: null, contextHandoffId: null,
-  };
-  const started = event('started', 'run.created', run);
-  const messages = [
-    { role: 'user', createdBy: 'user', creationSource: 'web', text: question },
-    { role: 'assistant', createdBy: 'agent', creationSource: 'provider', text: answer },
-  ].flatMap(({ role, createdBy, creationSource, text }, index) => {
-    const id = runId + '-' + role;
-    const base = { threadId, runId, nodeId: null, text, updatedAt: completedAt };
-    return [
-      event(role, 'message.updated', { ...base, id, role, createdBy, creationSource, attachments: [],
-        streaming: false, createdAt: startedAt }),
-      event(role + '-item', 'turn-item.updated', {
-        ...base, messageId: id, id: id + '-item', providerThreadId: null, providerTurnId: null, nativeItemRef: null,
-        parentItemId: null, ordinal: index + 1, status: 'completed', title: null, startedAt, completedAt,
-        ...(index === 0 ? { type: 'user_message', createdBy, creationSource, attachments: [], inputIntent: 'turn_start' }
-          : { type: 'assistant_message', streaming: false, phase: 'final_answer' }),
-      }),
-    ];
-  });
-  const completed = event('completed', 'run.updated', { ...run, status: 'completed', completedAt });
-  const edited = event('edited', 'message.updated', { ...messages[0].payload, text: 'Changed after publication' });
-  return { started, terminal: [...messages, completed], duplicate: { ...completed, id: runId + '-repeated' }, edited };
+async function summaryFixtureHost(t, projectId, retainedRoot) {
+  if (process.env.TRACEDECAY_SUMMARY_SOURCE !== '1') return currentFixtureHost(t, projectId, retainedRoot);
+  const host = await fixtureHost(t, projectId, undefined, retainedRoot);
+  const { featurePlugin } = await import('../src/server.ts');
+  // Summary finalization has no native worker dependency. Source tests can exercise the host
+  // registration and persistence without a matching resource archive in the shared dist.
+  const { projectWorkers: _declaredWorkers, ...release } = traceDecayRelease(
+    'http://127.0.0.1/mf-manifest.json', '/federation/tracedecay/mf-manifest.json');
+  const { projectWorkers: _registeredWorkers, ...source } = featurePlugin;
+  const selected = host.Runtime.layerFromSelectionWithDomains({ format: 1, plugins: [{ enabled: true, release }] },
+    async () => ({ featurePlugin: source })).pipe(Layer.provideMerge(host.infrastructure));
+  const domains = host.Domain.layer.pipe(Layer.provideMerge(selected));
+  return { ...host, selected, run: (program, services = domains) => host.run(program, services) };
 }
 
 for (const mode of ['generator', 'concurrent', 'provider']) {
@@ -59,7 +44,7 @@ for (const mode of ['generator', 'concurrent', 'provider']) {
     'the emitted remote summarizes opted-in completions once and rechecks citations after a host restart';
   test(name, { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
     const projectId = 'summaries';
-    const host = await fixtureHost(t, projectId);
+    const host = await summaryFixtureHost(t, projectId);
     const scope = { environmentId: host.environmentId, projectId, threadId: 'conversation' };
     const calls = [];
     let duringGeneration = Effect.void;
@@ -186,7 +171,7 @@ for (const mode of ['generator', 'concurrent', 'provider']) {
 test('a missing T3 generator leaves a visible failure and never falls back to another provider',
   { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
     const projectId = 'missing-generator';
-    const host = await fixtureHost(t, projectId);
+    const host = await summaryFixtureHost(t, projectId);
     const scope = { environmentId: host.environmentId, projectId, threadId: 'conversation' };
     const drain = await generationWorker('another-instance', () => Effect.die('unexpected fallback'));
     await host.run(Effect.gen(function* () {
@@ -204,14 +189,15 @@ test('a missing T3 generator leaves a visible failure and never falls back to an
       assert.equal(yield* drain, 1);
       const { value } = yield* runtime.invoke({ ...target, requestId: 'check', operationId: readHostedSummary.localId,
         operationVersion: readHostedSummary.version, input: {} }, host.principal);
-      assert.deepEqual(value, { state: 'empty', modelSelection, generationIssue: 'generator-unavailable' });
+      assert.deepEqual(value, { state: 'empty', modelSelection, generationIssue: 'generator-unavailable',
+        latestRun: { runId: turn.started.runId, ordinal: 1, status: 'generation-failed' } });
     }));
   });
 
 test('an interrupted summary is visible after startup reconciliation and the next eligible run sends once',
   { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
     const projectId = 'interrupted-summary';
-    const host = await fixtureHost(t, projectId);
+    const host = await summaryFixtureHost(t, projectId);
     const scope = { environmentId: host.environmentId, projectId, threadId: 'conversation' };
     const entered = Deferred.makeUnsafe();
     let calls = 0;
@@ -250,11 +236,13 @@ test('an interrupted summary is visible after startup reconciliation and the nex
     const { EffectOutboxV2 } = await serverImports().load('orchestration-v2/EffectOutbox');
     await host.run(Effect.gen(function* () {
       yield* (yield* EffectOutboxV2).reconcileAfterProcessLoss;
-      const interrupted = { state: 'empty', modelSelection, generationIssue: 'interrupted' };
+      const interrupted = { state: 'empty', modelSelection, generationIssue: 'interrupted',
+        latestRun: { runId: first.started.runId, ordinal: 1, status: 'generation-failed' } };
       assert.deepEqual(yield* read, interrupted);
       const sink = yield* host.Sink.EventSinkV2;
       yield* sink.write({ events: [first.duplicate] });
-      assert.equal(yield* drain, 0);
+      yield* drain;
+      assert.equal(calls, 1, 'the requeued task may settle without another request');
       assert.deepEqual(yield* read, interrupted);
       const next = exchange(scope.threadId, 2, first.duplicate.occurredAt);
       yield* sink.write({ events: [next.started] });
@@ -268,3 +256,263 @@ test('an interrupted summary is visible after startup reconciliation and the nex
       assert.equal(calls, 2);
     }));
   });
+
+test('hosted finalization scopes delegated inputs and reports partial, skipped and failed runs',
+  { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
+    const projectId = 'summary-coverage';
+    const host = await summaryFixtureHost(t, projectId);
+    const parent = { environmentId: host.environmentId, projectId, threadId: 'parent' };
+    const child = { ...parent, threadId: 'child' };
+    const prompts = [];
+    const drain = await generationWorker(modelSelection.instanceId, ({ prompt }) => Effect.sync(() => {
+      assert.ok(Buffer.byteLength(prompt) < 24_000);
+      const sources = JSON.parse(prompt.split('\n')[1]);
+      prompts.push(sources);
+      return { statements: [{ text: 'The verified messages record a decision.', sourceKeys: sources.map(row => row.key) }] };
+    }));
+    const command = (scope, input) => Effect.gen(function* () {
+      const runtime = yield* host.Runtime.FeatureRuntime;
+      const id = `${scope.threadId}-${input.enabled}`;
+      return yield* (yield* host.Domain.DomainCommit).execute({ ...identity, generation: runtime.catalog[0].generation,
+        scope, commandId: id, requestId: id, domainId: 'summary', commandName: configureHostedSummary.localId,
+        commandVersion: configureHostedSummary.version, input }, host.principal);
+    });
+    const read = (scope, op = readHostedSummary, input = {}) => Effect.gen(function* () {
+      const runtime = yield* host.Runtime.FeatureRuntime;
+      return (yield* runtime.invoke({ ...identity, generation: runtime.catalog[0].generation, scope,
+        requestId: 'coverage-' + scope.threadId, operationId: op.localId, operationVersion: op.version, input }, host.principal)).value;
+    });
+    const settle = (scope, ordinal, options) => Effect.gen(function* () {
+      const sink = yield* host.Sink.EventSinkV2;
+      const turn = exchange(scope.threadId, ordinal, yield* DateTime.now, {
+        runId: `${scope.threadId}-run-${ordinal}`, ...options,
+      });
+      yield* sink.write({ events: [turn.started] });
+      yield* sink.write({ events: turn.terminal });
+      assert.equal(yield* drain, 1);
+      return turn.started.runId;
+    });
+    const delegated = { createdBy: 'agent', creationSource: 'mcp', senderThreadId: parent.threadId, text: 'Investigate the store.' };
+    const enabled = { enabled: true, modelSelection };
+    const long = '🌱 '.repeat(6_000);
+    const { longRun, childRun } = await host.run(Effect.gen(function* () {
+      yield* host.createProject;
+      const sink = yield* host.Sink.EventSinkV2;
+      yield* sink.write({ events: [host.threadCreated(parent), host.threadCreated(child, {
+        createdBy: 'agent', creationSource: 'mcp', forkedFrom: { type: 'node', nodeId: 'parent-task' },
+        lineage: { parentThreadId: parent.threadId, relationshipToParent: 'subagent', rootThreadId: parent.threadId },
+      })] });
+      yield* command(parent, enabled);
+      yield* settle(child, 1, { input: delegated });
+      assert.deepEqual(yield* read(child), { state: 'disabled' });
+      assert.equal(prompts.length, 0);
+
+      yield* settle(parent, 1, {
+        replies: [
+          { text: 'Private progress.', phase: 'commentary' },
+          { text: 'Private side notification.', notification: { source: { kind: 'system' }, outcome: 'updated', summary: 'wake' } },
+          { text: answer },
+        ],
+        extraItems: [
+          { type: 'command_execution', input: 'Private command', output: 'Private tool output. '.repeat(40_000) },
+          { type: 'reasoning', text: 'Private hidden reasoning.', streaming: false },
+          { type: 'notification', source: { kind: 'system' }, outcome: 'updated', summary: 'Private notice.' },
+        ],
+      });
+      assert.deepEqual(prompts[0].map(({ text }) => text), [question, answer]);
+      const ordinary = yield* read(parent);
+      assert.equal(ordinary.state, 'ready');
+      assert.deepEqual(ordinary.summary.coverage, { omittedMessages: 0, clippedMessages: 0, excludedMessages: 2, otherItems: 3 });
+
+      const longRun = yield* settle(parent, 2, { input: { text: long + 'Full initiating text.' }, replies: [
+        ...Array.from({ length: 15 }, (_, index) => ({ text: `Earlier answer ${index}` })),
+        { text: long + 'Full final answer.' },
+      ] });
+      const bounded = yield* read(parent);
+      assert.equal(bounded.summary.runId, longRun);
+      assert.equal(bounded.summary.coverage.omittedMessages, 17 - prompts[1].length);
+      assert.equal(bounded.summary.coverage.clippedMessages, 2);
+      assert.ok(prompts[1].length <= 12 && prompts[1].every(({ text }) => text.isWellFormed()));
+      const shortExpansion = yield* read(parent, hostedSummaryHistoryDefinition, { runId: longRun, maxChars: 48 });
+      assert.equal(shortExpansion.state, 'ready');
+      assert.ok(shortExpansion.truncated && shortExpansion.excerpts.every(({ text }) => text.isWellFormed()));
+      assert.equal(shortExpansion.summary.revision, bounded.summary.revision);
+
+      const skipped = yield* settle(parent, 3, { replies: [{ text: 'Commentary only.', phase: 'commentary' }] });
+      const previous = yield* read(parent);
+      assert.equal(previous.summary.runId, longRun);
+      assert.deepEqual(previous.latestRun, { runId: skipped, ordinal: 3, status: 'skipped', reason: 'no-verified-exchange' });
+      const limited = yield* settle(parent, 4, { input: { text: 'Essential evidence. '.repeat(2_000) } });
+      assert.deepEqual((yield* read(parent)).latestRun, { runId: limited, ordinal: 4, status: 'skipped', reason: 'evidence-limit' });
+      const failed = yield* settle(parent, 5, { status: 'failed', replies: [] });
+      assert.deepEqual((yield* read(parent)).latestRun, { runId: failed, ordinal: 5, status: 'failed' });
+      assert.equal(prompts.length, 2);
+
+      yield* command(child, enabled);
+      const childRun = yield* settle(child, 2, { input: delegated });
+      const report = yield* read(child);
+      assert.deepEqual(prompts[2].map(({ role, provenance, text }) => ({ role, provenance, text })), [
+        { role: 'agent', provenance: 'delegated-mcp', text: delegated.text },
+        { role: 'assistant', provenance: 'provider', text: answer },
+      ]);
+      assert.equal(report.summary.sources[0].senderThreadId, parent.threadId);
+      assert.equal(report.summary.sources[0].role, 'agent');
+      const foreignSender = yield* settle(child, 3, { input: { ...delegated, senderThreadId: 'third-thread' } });
+      assert.deepEqual((yield* read(child)).latestRun, { runId: foreignSender, ordinal: 3, status: 'skipped', reason: 'no-verified-exchange' });
+      assert.deepEqual(yield* read(parent, hostedSummaryHistoryDefinition, { runId: childRun }), { state: 'unavailable' });
+      assert.equal(prompts.length, 3);
+      return { longRun, childRun };
+    }));
+
+    await host.run(Effect.gen(function* () {
+      const older = yield* read(parent);
+      assert.equal(older.summary.runId, longRun);
+      assert.equal(older.latestRun.status, 'failed');
+      const expanded = yield* read(child, hostedSummaryHistoryDefinition, { runId: childRun });
+      assert.equal(expanded.state, 'ready');
+      assert.deepEqual(expanded.excerpts.map(({ text }) => text), [delegated.text, answer]);
+      yield* command(child, { enabled: false });
+      assert.deepEqual(yield* read(child, hostedSummaryHistoryDefinition, { runId: childRun }), { state: 'disabled' });
+      assert.equal(prompts.length, 3);
+    }));
+  });
+
+const priorStore = process.env.TRACEDECAY_TEST_PRIOR_SUMMARY_STORE;
+const recovery = priorStore ? 'the installed reader downgrade' : 'host restart';
+test('provider steps retain usage, citations and uncertainty through ' + recovery, {
+  skip: !process.env.T3_ROOT, timeout: 60000,
+}, async t => {
+  const olderRoot = process.env.TRACEDECAY_TEST_OLDER_SUMMARY_ROOT;
+  const root = olderRoot ?? await mkdtemp(join(tmpdir(), 'summary-reader-floor-'));
+  if (!olderRoot) t.after(() => rm(root, { recursive: true, force: true }));
+  const projectId = 'summary-downgrade';
+  const { load, require } = serverImports();
+  const { SqlClient } = await import(require.resolve('effect/sql/SqlClient'));
+  let requestCount = 0;
+  const invoke = (host, operation = readHostedSummary, input = {}) => Effect.gen(function* () {
+    const runtime = yield* host.Runtime.FeatureRuntime;
+    const [{ pluginId, releaseId, hostApiVersion, generation, available }] = runtime.catalog;
+    assert.equal(available, true);
+    const scope = { environmentId: host.environmentId, projectId, threadId: 'conversation' };
+    return (yield* runtime.invoke({
+      pluginId, releaseId, hostApiVersion, generation, scope, requestId: 'history-' + ++requestCount,
+      operationId: operation.localId, operationVersion: operation.version, input,
+    }, host.principal)).value;
+  });
+  const configure = (host, input) => Effect.gen(function* () {
+    const runtime = yield* host.Runtime.FeatureRuntime;
+    const [{ pluginId, releaseId, hostApiVersion, generation }] = runtime.catalog;
+    const id = 'consent-' + ++requestCount;
+    const scope = { environmentId: host.environmentId, projectId, threadId: 'conversation' };
+    return yield* (yield* host.Domain.DomainCommit).execute({
+      pluginId, releaseId, hostApiVersion, generation, scope, commandId: id, requestId: id,
+      domainId: hostedSummaryDomain.localId, commandName: configureHostedSummary.localId,
+      commandVersion: configureHostedSummary.version, input,
+    }, host.principal);
+  });
+  const dispatches = Effect.gen(function* () {
+    const sql = yield* SqlClient;
+    return yield* sql`SELECT dispatch_id, task_id, attempt_count, outcome, usage_json, route_revision
+      FROM t3_feature_provider_dispatches ORDER BY started_at, dispatch_id`;
+  });
+
+  if (olderRoot) {
+    const selection = JSON.parse(await readFile(join(priorStore, 'selection.json'), 'utf8'));
+    const [{ release: prior }] = JSON.parse(selection.environment.T3CODE_FEATURE_PLUGINS).plugins;
+    assert.equal(prior.projectStorage.find(({ localId }) => localId === 'summaries').schemaVersion, 1);
+    const older = await fixtureHost(t, projectId, prior, root);
+    await older.run(Effect.gen(function* () {
+      assert.deepEqual(yield* invoke(older), { state: 'unavailable' });
+      assert.deepEqual(yield* invoke(older, hostedSummaryHistoryDefinition, { runId: 'run-1' }), { state: 'unavailable' });
+      assert.equal((yield* dispatches).length, 4);
+    }));
+    return;
+  }
+
+  const current = await summaryFixtureHost(t, projectId, root);
+  const scope = { environmentId: current.environmentId, projectId, threadId: 'conversation' };
+  const { ReportUsage } = await import(pathToFileURL(
+    join(process.env.T3_ROOT, 'packages/provider-core/src/server/textGenerationOperations.ts')));
+  const { TextGenerationError } = await import('@t3tools/contracts');
+  const { EffectOutboxV2 } = await load('orchestration-v2/EffectOutbox');
+
+  let entered = 0;
+  let indeterminate = false;
+  const generate = ({ prompt }) => Effect.gen(function* () {
+    entered++;
+    const rows = JSON.parse(prompt.split('\n')[1]);
+    const reportUsage = yield* ReportUsage;
+    yield* reportUsage({ usageStatus: 'complete', usageScope: 'main_agent', hasSubagents: false,
+      inputTokens: 91 + entered, outputTokens: 7 });
+    if (indeterminate)
+      return yield* new TextGenerationError({ operation: 'generateFeature', detail: 'simulated reply lost' });
+    const sourceKeys = [...new Set(rows.flatMap(row => row.key ?? row.statements.flatMap(statement => statement.sourceKeys)))];
+    return { statements: [{ text: 'Keep the durable evidence.', sourceKeys }] };
+  });
+  const provider = await providerLayer(current.infrastructure, modelSelection, generate);
+  const services = current.Domain.layer.pipe(Layer.provideMerge(current.selected), Layer.provideMerge(provider));
+  const drain = await drainGeneration(Layer.empty);
+  const before = await current.run(Effect.gen(function* () {
+    yield* current.createProject;
+    const sink = yield* current.Sink.EventSinkV2;
+    yield* sink.write({ events: [current.threadCreated(scope)] });
+    const [choice] = yield* invoke(current, generationModels);
+    yield* configure(current, { enabled: true, modelSelection: { ...choice, source: 'provider' }, multiStep: true });
+    const turn = exchange(scope.threadId, 1, yield* DateTime.now, {
+      input: { text: '界'.repeat(4_500) }, replies: [{ text: '証'.repeat(4_500) }],
+    });
+    yield* sink.write({ events: [turn.started, ...turn.terminal] });
+    assert.equal(yield* drain, 3);
+    assert.equal(entered, 3);
+    const publication = yield* invoke(current);
+    assert.equal(publication.state, 'ready');
+    assert.equal(publication.summary.workflow.nodes.length, 3);
+    const cited = yield* invoke(current, hostedSummaryHistoryDefinition, { runId: 'run-1', step: 0, maxChars: 64 });
+    assert.equal(cited.state, 'ready');
+    assert.ok(cited.excerpts[0].text.startsWith('界'));
+    indeterminate = true;
+    const next = exchange(scope.threadId, 2, turn.duplicate.occurredAt);
+    yield* sink.write({ events: [next.started, ...next.terminal] });
+    assert.equal(yield* drain, 1);
+    assert.equal((yield* invoke(current)).generationIssue, 'interrupted');
+    const receipts = yield* dispatches;
+    assert.equal(receipts.length, 4);
+    assert.equal(new Set(receipts.map(row => row.task_id)).size, 4);
+    assert.equal(new Set(receipts.map(row => row.dispatch_id)).size, 4);
+    assert.equal(receipts.filter(row => row.outcome === 'returned').length, 3);
+    assert.equal(receipts.filter(row => row.outcome === 'failed').length, 1);
+    assert.deepEqual(receipts.map(row => JSON.parse(row.usage_json).inputTokens).sort(), [92, 93, 94, 95]);
+    assert.ok(receipts.every(row => row.attempt_count === 1 && row.route_revision === choice.revision));
+    return { publication, cited, receipts, duplicate: next.duplicate };
+  }), services);
+
+  if (priorStore) {
+    // Federation binds a container name to one artifact per process.
+    const { NODE_TEST_CONTEXT: _testRunner, ...childEnv } = process.env;
+    const downgraded = await promisify(execFile)(process.execPath, [
+      '--test', '--test-reporter=tap', '--test-name-pattern=installed reader downgrade', import.meta.filename,
+    ], {
+      env: {
+        ...childEnv, TRACEDECAY_TEST_OLDER_SUMMARY_ROOT: root,
+        T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE: priorStore,
+      },
+      signal: t.signal,
+    }).catch(error => assert.fail(error.stdout + error.stderr));
+    assert.match(downgraded.stdout, /^# pass 1$/m);
+  }
+
+  await current.run(Effect.gen(function* () {
+    yield* (yield* EffectOutboxV2).reconcileAfterProcessLoss;
+    yield* (yield* current.Sink.EventSinkV2).write({ events: [before.duplicate] });
+    assert.equal(yield* drain, 0);
+    const after = yield* invoke(current);
+    assert.equal(after.generationIssue, 'interrupted');
+    assert.deepEqual(after.summary, before.publication.summary);
+    const expanded = yield* invoke(current, hostedSummaryHistoryDefinition, { runId: 'run-1', step: 0, maxChars: 64 });
+    assert.deepEqual(expanded, before.cited);
+    assert.deepEqual(yield* dispatches, before.receipts);
+    yield* configure(current, { enabled: false });
+    assert.deepEqual(yield* invoke(current), { state: 'disabled' });
+    assert.equal(entered, 4);
+  }), services);
+});

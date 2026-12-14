@@ -50,6 +50,9 @@ writeFileSync(join(dist, 'resources.json'), JSON.stringify(release.projectWorker
 for (const directory of ['node', 'resources']) symlinkSync(join(installed, 'files', directory), join(dist, directory));
 JS
 
+# This rehearsal must load the verified v2 bytes even from a newer SDK build shell.
+export TRACEDECAY_TEST_DIST="$mirror/dist"
+unset T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE
 export T3_ROOT HOME="$stage/home" TD_ADOPTION_CURRENT="$remote"
 cd "$mirror"
 ../../dashboard/node_modules/.bin/tsc -p test/compatibility/prior

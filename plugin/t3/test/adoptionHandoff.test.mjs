@@ -9,6 +9,8 @@ import { adoptedDecisions, adoptedSummaries } from '../src/adoption/read.ts';
 import { readAdoptedDecisions, readAdoptedSummaries } from '../src/adoption/readDefinition.ts';
 import { preservedHandoff } from '../src/adoption/schema.ts';
 import { adoptionCollection, reviewAdoption, reviewAdoptionHandoff } from '../src/adoption/store.ts';
+import { searchBackgroundConsumers } from '../src/backgroundConsumerSearch.ts';
+import { inspectBoat } from '../src/impactHost.ts';
 import { traceDecayRelease } from '../src/release.ts';
 import { identity } from '../src/schema.ts';
 import { adoptionHost, hostOptions as options, now, other, scope, sibling, source, target } from './adoptionHost.mjs';
@@ -34,7 +36,7 @@ const fixture = { format: 'tracedecay-project-adoption-v1', source, target, revi
   type: 'snapshot', counts: { facts: 4, summaries: 2 },
   facts: [
     { status: 'saved', id: 'fact-edited', revision: 3, content: decision, sources: [reference(message)] },
-    { status: 'saved', id: 'fact-old', revision: 2, content: 'Earlier rule.', sources: [] },
+    { status: 'saved', id: 'fact-old', revision: 2, content: 'Earlier rule.', sources: [reference(message)] },
     { status: 'saved', id: 'fact-new', revision: 1, content: 'Replacement rule.', sources: [reference(siblingMessage)] },
     { status: 'forgotten', id: 'fact-erased', revision: 2 },
   ],
@@ -59,7 +61,7 @@ const fixture = { format: 'tracedecay-project-adoption-v1', source, target, revi
       history(2, 'fact-edited', 2, 'edited', { content: decision, contentDigest: sha(decision) }),
       history(3, 'fact-edited', 3, 'feedback', { helpful: true }),
       history(4, 'fact-edited', 3, 'feedback', { helpful: null }),
-      history(5, 'fact-old', 1, 'created', { content: 'Earlier rule.' }),
+      history(5, 'fact-old', 1, 'created', { content: 'Earlier rule.', sources: [reference(message)] }),
       history(6, 'fact-old', 2, 'superseded', { relatedFactId: 'fact-new' }),
       history(7, 'fact-new', 1, 'created', { content: 'Replacement rule.' }),
       history(8, 'fact-erased', 2, 'forgotten'),
@@ -85,6 +87,11 @@ const ordinary = {
 };
 const ordinaryPlugin = { ...identity, target: 'node', projectStorage: [adoptionCollection],
   activate: Effect.succeed([adoptedDecisions, adoptedSummaries]) };
+const rollbackRelease = {
+  ...ordinary, releaseId: 'fixture-without-adoption',
+  operations: [{ localId: 'boat-checks', version: '1', scope: 'thread', access: 'read' }],
+};
+const rollbackPlugin = { ...ordinaryPlugin, releaseId: rollbackRelease.releaseId, activate: Effect.succeed([inspectBoat]) };
 
 test('the ordinary release declares read-only adopted operations and no adoption writer or recall tool', () => {
   const release = traceDecayRelease('http://127.0.0.1:1/node.json', 'http://127.0.0.1:1/web.json');
@@ -101,6 +108,15 @@ test('a reviewed handoff exposes the adopted snapshot to the ordinary release un
   const db = await adoptionHost(t, [message, siblingMessage]);
   const read = (operation, input = {}, readScope = scope, principal) =>
     db.read(ordinary, ordinaryPlugin, operation, input, readScope, principal);
+  const checkRollback = async () => {
+    for (const operation of ['adopted-decisions', 'adopted-summaries']) {
+      await assert.rejects(db.read(rollbackRelease, rollbackPlugin, operation, {}), { code: 'incompatible' });
+    }
+  };
+  const search = (term, readScope = scope) => searchBackgroundConsumers({
+    query: 'adopted: ' + term, scope: readScope, signal: new AbortController().signal, limit: 10,
+    invoke: async (operation, input) => ({ ok: true, value: await read(operation.localId, input, readScope) }),
+  });
   const snapshot = await approve(fixture);
   const handoffValue = preservedHandoff({ digest: snapshot.approvalDigest, export: fixture });
   assert.deepEqual(handoffValue.mapping, {
@@ -115,6 +131,8 @@ test('a reviewed handoff exposes the adopted snapshot to the ordinary release un
   assert.deepEqual(await db.invoke(prepare(snapshot)), { status: 'applied', collectionRevision: 1, replayed: false });
   assert.deepEqual(await read('adopted-decisions'), { state: 'unavailable' });
   assert.deepEqual(await read('adopted-summaries'), { state: 'unavailable' });
+
+  assert.deepEqual(await search('decision'), { results: [] });
 
   // Unsupported identity mappings, stale bindings and changed bytes fail closed.
   const renamed = structuredClone(handoffValue);
@@ -180,6 +198,29 @@ test('a reviewed handoff exposes the adopted snapshot to the ordinary release un
   assert.deepEqual((await read('adopted-decisions', { offset: 3, digest: snapshot.approvalDigest })).facts.map(fact => fact.id),
     ['fact-erased']);
 
+  // The palette gets only the current match's identity. Opening it repeats
+  // the evidence check using the exact snapshot digest and array position.
+  const key = 'decision:adopted:' + adoption.digest + ':0';
+  assert.deepEqual(await search('PRIVATE DECISION'), { results: [{
+    id: key, title: 'Adopted · fact-edited · revision 3', destination: { pageId: 'tracedecay/workspace/squad', resultKey: key },
+  }] });
+  const selected = { recall: { digest: adoption.digest, index: 0 } };
+  const hit = await read('adopted-decisions', selected);
+  assert.equal(hit.state, 'recalled');
+  assert.deepEqual(hit.adoption, adoption);
+  assert.deepEqual([hit.id, hit.revision, hit.content, hit.sources], [edited.id, edited.revision, decision, edited.sources]);
+  assert.ok(hit.evidenceRevision);
+  assert.equal('history' in hit, false);
+  assert.deepEqual(await read('adopted-decisions', { recall: { digest: '0'.repeat(64), index: 0 } }), { state: 'stale' });
+  for (const term of ['First wording', 'Earlier rule', 'Replacement rule', 'fact-erased'])
+    assert.deepEqual(await search(term), { results: [] });
+  for (const index of [1, 2, 3, 4])
+    assert.deepEqual(await read('adopted-decisions', { recall: { digest: adoption.digest, index } }), { state: 'unavailable' });
+  assert.deepEqual(await read('adopted-decisions', selected, sibling), { state: 'unavailable' });
+  assert.deepEqual(await search('decision', other), { results: [] });
+  assert.equal((await search('Replacement rule', sibling)).results[0].title, 'Adopted · fact-new · revision 1');
+  await assert.rejects(read('adopted-decisions', selected, scope, { sessionId: 'no-read', scopes: [] }), { code: 'forbidden' });
+
   // Summaries are visible and verifiable only from the thread that owns them.
   const summaries = await read('adopted-summaries');
   assert.deepEqual(summaries.summaries, [{ id: 'summary', position: '1', scrubbed: false,
@@ -202,15 +243,35 @@ test('a reviewed handoff exposes the adopted snapshot to the ordinary release un
   assert.deepEqual(await read('adopted-summaries', { summaryId: 'summary' }), { state: 'refused', reason: 'evidence-unavailable' });
   assert.equal((await read('adopted-decisions')).facts[0].content, decision);
 
+  assert.deepEqual(await search('decision'), { results: [] });
+  assert.deepEqual(await read('adopted-decisions', selected), { state: 'unavailable' });
+  await db.update({ ...message, threadId: sibling.threadId });
+  assert.deepEqual(await read('adopted-summaries', { summaryId: 'summary' }),
+    { state: 'refused', reason: 'evidence-unavailable' });
+  assert.equal((await read('adopted-summaries')).summaries[0].id, 'summary');
+  assert.deepEqual(await read('adopted-decisions', selected), { state: 'unavailable' });
+  await db.update(message);
+  assert.equal((await read('adopted-decisions', selected)).state, 'recalled');
+
+  await checkRollback();
+  assert.deepEqual(await read('adopted-decisions'), decisions);
+  assert.equal((await read('adopted-summaries', { summaryId: 'summary' })).state, 'verified');
+  assert.equal(db.commits(), 2);
+
   // A separately reviewed retraction removes contents from ordinary reads and fences stale input.
   const retraction = await approve({ ...fixture, revision: 11, payload: { type: 'retraction', previousRevision: 10 } });
   assert.deepEqual(await db.invoke(prepare(retraction)), { status: 'applied', collectionRevision: 3, replayed: false });
   const retracted = { state: 'retracted', revision: 11, digest: retraction.approvalDigest, collectionRevision: 3 };
   assert.deepEqual(await read('adopted-decisions'), retracted);
+  assert.deepEqual(await read('adopted-decisions', selected), retracted);
+  assert.deepEqual(await search('decision'), { results: [] });
   assert.deepEqual(await read('adopted-summaries', { summaryId: 'summary' }), retracted);
   assert.deepEqual(await db.invoke(prepare(handoff)), refused('retracted'));
   assert.deepEqual(await db.invoke(prepare(snapshot)), refused('retracted'));
   assert.deepEqual(await db.invoke(prepare(retraction)), { status: 'applied', collectionRevision: 3, replayed: true });
+  await checkRollback();
+  assert.deepEqual(await read('adopted-decisions'), retracted);
+  assert.deepEqual(await read('adopted-summaries', { summaryId: 'summary' }), retracted);
   assert.equal(db.commits(), 3);
 });
 
@@ -230,6 +291,9 @@ test('a handoff refuses a snapshot without reconciliation identities it cannot m
     { status: 'handed-off', collectionRevision: 2, replayed: false });
   const reader = { sessionId: 'reader', scopes: [AuthOrchestrationReadScope] };
   const decisions = await db.read(ordinary, ordinaryPlugin, 'adopted-decisions', {}, scope, reader);
+  const noSource = await db.read(ordinary, ordinaryPlugin, 'adopted-decisions',
+    { recall: { query: 'clean', limit: 5 } }, scope, reader);
+  assert.deepEqual(noSource, { state: 'matches', adoption: decisions.adoption, matches: [] });
   assert.deepEqual(decisions.facts, [{ status: 'saved', id: 'clean-decision', revision: 1, content: 'Clean decision.',
     sources: [], userSourcePositions: [], supersedes: null, supersededBy: null, verdict: null, history: [] }]);
 });

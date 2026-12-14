@@ -270,13 +270,13 @@ describe('SquadView', () => {
       expect(messageDeliveries().textContent).toContain('Worker to Lead');
       const scrub = screen.getByRole('slider', { name: /^House history/ });
       fireEvent.change(scrub, { target: { value: '0' } });
-      expect(selected().queryByRole('region', { name: 'Message deliveries' })).toBeNull();
+      expect(screen.queryByRole('region', { name: 'Message deliveries' })).toBeNull();
       fireEvent.click(screen.getByRole('button', { name: 'Latest' }));
       expect(messageDeliveries().textContent).toContain('Worker to Lead');
 
       fireEvent.click(replay());
       expect(screen.getByRole('slider', { name: 'Replay position' })).toBeTruthy();
-      expect(selected().queryByRole('region', { name: 'Message deliveries' })).toBeNull();
+      expect(screen.queryByRole('region', { name: 'Message deliveries' })).toBeNull();
       fireEvent.click(screen.getByRole('button', { name: 'Back to live' }));
       expect(messageDeliveries().textContent).toContain('Worker to Lead');
     } finally {
@@ -339,6 +339,7 @@ describe('SquadView', () => {
     expect(attention().getByText('Review the pending workspace change.')).toBeTruthy();
     expect(attention().getByText(/Ancestor match/)).toBeTruthy();
     expect(attention().getByText('Live response')).toBeTruthy();
+    await user.click(attention().getByText('Request destination'));
     for (const value of Object.values(owner)) expect(attention().getByText(value)).toBeTruthy();
     expect(open).not.toHaveBeenCalled();
 

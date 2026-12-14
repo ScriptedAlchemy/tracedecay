@@ -12,8 +12,10 @@ import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
 import { MinimumLogLevel } from 'effect/References';
 import * as SecureRandom from 'effect/crypto/SecureRandom';
-import { convertForkAdoption, convertForkRetraction } from '../src/adoption/fromFork.ts';
-import { adoptionCollection, applyAdoption, readAdoption, reviewAdoption } from '../src/adoption/store.ts';
+import { convertForkAdoption, convertForkRetraction, resolveForkCommand } from '../src/adoption/fromFork.ts';
+import { adoptedDecisions } from '../src/adoption/read.ts';
+import { decodeAdoptionExport, preservedHandoff } from '../src/adoption/schema.ts';
+import { adoptionCollection, applyAdoption, readAdoption, reviewAdoption, reviewAdoptionHandoff } from '../src/adoption/store.ts';
 
 // Synthetic prior-fork rows shaped like the fork's ProjectKnowledge writers:
 // baseline and created/edited rows carry content, other events do not, and
@@ -124,6 +126,63 @@ test('converts a multi-revision fork history with receipts and both summary iden
   assert.deepEqual(loss.summaryAliases, [[leafCurrent, leafLegacy].sort()]);
   assert.deepEqual(loss.divergentReferences, []);
   assert.doesNotMatch(json, /erased/);
+  // The prior host's forget keeps the erased text's digest on earlier rows.
+  assert.equal(json.includes(sha256('erased')), false);
+  assert.equal(loss.scrubbedContentDigests, 1);
+});
+
+// A clean export converted before tombstone digests were scrubbed.
+async function unscrubbed() {
+  const { json } = await convert(fixture());
+  const value = JSON.parse(json);
+  value.payload.fork.history.find(row => row.factId === 'gone' && row.event === 'created').contentDigest = sha256('erased');
+  const exported = await Effect.runPromise(decodeAdoptionExport(JSON.stringify(value)));
+  return { json: JSON.stringify(value), record: { digest: sha256(JSON.stringify(exported)), export: exported } };
+}
+
+test('clean review refuses a forgotten fact digest and readers withhold one stored earlier', async () => {
+  const legacy = await unscrubbed();
+  await assert.rejects(review(legacy.json), { reason: 'invalid-export' });
+  const handoff = JSON.stringify(preservedHandoff(legacy.record));
+  const { digest } = await Effect.runPromise(reviewAdoptionHandoff(handoff));
+  const record = { ...legacy.record, handoff: { digest, handoff: JSON.parse(handoff) } };
+  const page = await Effect.runPromise(adoptedDecisions.handle({}).pipe(
+    Effect.provideService(FeatureServiceInvocation, { scope: { type: 'thread', ...target, threadId },
+      principal: { sessionId: 'session' }, pluginId, consumerPluginId: pluginId }),
+    Effect.provideService(FeatureProjectStorage, { list: () => Effect.succeed({ revision: 2, complete: true,
+      records: [{ key: 'adoption', value: record }] }) }),
+  ));
+  assert.equal(page.state, 'ready');
+  const gone = page.facts.find(row => row.id === 'gone');
+  assert.deepEqual(gone.history.map(row => [row.event, row.contentDigest]), [['created', null], ['forgotten', null]]);
+  assert.equal(JSON.stringify(page).includes(sha256('erased')), false);
+  assert.ok(page.facts.find(row => row.id === 'policy').history.some(row => row.contentDigest === sha256('Two reviews.')));
+});
+
+test('routes every captured command to the prior store and binds the answer to the approved snapshot', async () => {
+  const value = fixture();
+  const input = JSON.stringify(value);
+  const ticket = { source, target, revision: 15, sha256: sha256(input), counts: counts(value) };
+  const { review: receipt } = await convert(value);
+  const resolve = (command, approved = receipt.digest, attestation = ticket) =>
+    Effect.runPromise(resolveForkCommand(input, attestation, approved, command));
+  assert.deepEqual(await resolve({ commandId: 'edit-policy', requestDigest: sha256('edit-policy') }),
+    { owner: 'predecessor', commandId: 'edit-policy', kind: 'mutation', factId: 'policy', factStatus: 'saved', request: 'same' });
+  // Forget leaves the receipt with the prior store; the tombstone carries no content.
+  assert.deepEqual(await resolve({ commandId: 'create-gone', requestDigest: sha256('create-gone') }),
+    { owner: 'predecessor', commandId: 'create-gone', kind: 'mutation', factId: 'gone', factStatus: 'forgotten', request: 'same' });
+  assert.equal((await resolve({ commandId: 'edit-policy', requestDigest: sha256('different') })).request, 'conflict');
+  assert.deepEqual(await resolve({ commandId: 'search-1', requestDigest: sha256('search') }),
+    { owner: 'predecessor', commandId: 'search-1', kind: 'search' });
+  assert.deepEqual(await resolve({ commandId: 'clean-host-command', requestDigest: sha256('x') }),
+    { owner: 'not-captured', commandId: 'clean-host-command' });
+  await assert.rejects(resolve({ commandId: 'edit-policy', requestDigest: sha256('edit-policy') }, sha256('other approval')),
+    { reason: 'snapshot-changed', path: 'approval' });
+  await assert.rejects(resolve({ commandId: 'edit-policy', requestDigest: sha256('edit-policy') }, receipt.digest,
+    { ...ticket, revision: 16 }), { reason: 'snapshot-changed', path: 'approval' });
+  await assert.rejects(resolve({ commandId: 'edit-policy', requestDigest: 'short' }), { reason: 'invalid-binding' });
+  await assert.rejects(resolve({ commandId: 'edit-policy', requestDigest: sha256('edit-policy') }, receipt.digest,
+    { ...ticket, sha256: sha256('changed capture') }), { reason: 'snapshot-changed', path: 'snapshot' });
 });
 
 test('refuses competing revisions and keeps the existing revision controls', async () => {
@@ -261,4 +320,26 @@ test('the receipt source digest survives reopen and replay, fences a later revis
   assert.deepEqual(closed.record.export.payload, { type: 'retraction', previousRevision: 15 });
   assert.doesNotMatch(JSON.stringify(closed), /receipts|edit-policy/);
   await assert.rejects(invoke(applyAdoption(json, receipt.digest), 'after'), { reason: 'retracted' });
+});
+
+test('a record stored with a tombstone digest stays readable and retractable but cannot be reapplied', hostOptions, async t => {
+  const invoke = await host(t);
+  const legacy = await unscrubbed();
+  // Seed the record an earlier converter and reviewer would have published.
+  await invoke(Effect.gen(function* () {
+    yield* (yield* FeatureProjectStorageWriter).commit(adoptionCollection.declaration.localId, {
+      mutationId: 'adoption.' + legacy.record.digest, expectedRevision: 0,
+      changes: [{ type: 'put', key: 'adoption', value: legacy.record }] });
+  }));
+  assert.deepEqual((await invoke(readAdoption(target))).record, legacy.record);
+  await assert.rejects(invoke(applyAdoption(legacy.json, legacy.record.digest), 'replay'), { reason: 'invalid-export' });
+  assert.deepEqual((await invoke(readAdoption(target))).collectionRevision, 1);
+  const retraction = await Effect.runPromise(convertForkRetraction({ source, target, revision: 16, previousRevision: 15 }));
+  assert.deepEqual(await invoke(applyAdoption(retraction.json, retraction.review.digest)),
+    { collectionRevision: 2, replayed: false });
+  assert.deepEqual(await invoke(applyAdoption(retraction.json, retraction.review.digest), 'retry'),
+    { collectionRevision: 2, replayed: true });
+  const closed = await invoke(readAdoption(target));
+  assert.equal(JSON.stringify(closed).includes(sha256('erased')), false);
+  assert.deepEqual(closed.record.export.payload, { type: 'retraction', previousRevision: 15 });
 });

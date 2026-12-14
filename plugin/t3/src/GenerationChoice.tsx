@@ -73,7 +73,8 @@ export function GenerationChoice({ scope }: { scope: Scope }) {
       {models !== undefined && !instances.length && <button type="button"
         onClick={() => setRefresh(n => n + 1)}>Refresh providers</button>}
       <small>T3 uses this provider’s sign-in and settings. Subscription limits or API charges may apply.
-        T3 won’t switch to an HTTP generator.</small>
+        T3 won’t switch to an HTTP generator. T3 supplies no tools. The provider may load its own
+        instructions and built-in tools.</small>
     </> : <>
       <label>Generator instance ID<input name="instance" required maxLength={64} /></label>
       <label>Model name<input name="model" required maxLength={256} /></label>

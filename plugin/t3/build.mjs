@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { featureSdk } from "./sdk.mjs";
 import { createRequire } from "node:module";
 import { lstat, mkdir, mkdtemp, readFile, readlink, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
@@ -26,7 +27,7 @@ const t3Root = path.resolve(positionals[0]);
 const dist = values.dist === undefined ? path.join(packageRoot, "dist") : path.resolve(values.dist);
 const modules = path.join(packageRoot, "node_modules");
 
-const hostLinkedNodeModules = path.join(t3Root, "packages", "plugin-thread-context", "node_modules");
+const { modules: hostLinkedNodeModules } = await featureSdk(t3Root);
 const hostPackages = [
   "@t3tools/contracts",
   "@t3tools/plugin-api",
@@ -65,7 +66,7 @@ async function prepare() {
       target = await realpath(path.join(hostLinkedNodeModules, specifier));
     } catch (error) {
       if (error.code === "ENOENT" || error.code === "MODULE_NOT_FOUND")
-        throw new Error(`T3 checkout at ${t3Root} has not installed ${specifier}.`);
+        throw new Error(`T3 build root at ${t3Root} has not installed ${specifier}.`);
       throw error;
     }
     await link(specifier, target);
@@ -94,7 +95,8 @@ async function stageEngine() {
     ? path.resolve(packageRoot, "../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node")
     : path.resolve(values.addon);
   const binary = await readAddon(addon);
-  if (values.addon !== undefined && createHash("sha256").update(binary).digest("hex") !== values["addon-sha256"])
+  const binarySha256 = createHash("sha256").update(binary).digest("hex");
+  if (values.addon !== undefined && binarySha256 !== values["addon-sha256"])
     throw new Error("The prebuilt addon differs from the trusted SHA-256 pin.");
   const target = { ...nativeTarget(binary), minNapi: await addonNapiLevel() };
   if (targetKey(target) !== targetKey(host) || !(target.minNapi <= host.napi))
@@ -122,6 +124,7 @@ async function stageEngine() {
       localId, kind, path: name, size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex"),
       platforms: [target.platform], architectures: [target.architecture], maxInputBytes: 65536, maxFrameBytes: 65536,
       ...(kind === "node-worker" && { protocol: "query-v1" }),
+      ...(kind === "data" && { gzip: { size: binary.length, sha256: binarySha256 } }),
     });
   }
   return { resources, target };

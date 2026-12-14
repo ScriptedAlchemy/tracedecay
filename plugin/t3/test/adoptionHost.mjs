@@ -151,6 +151,22 @@ export async function adoptionHost(t, messages) {
       operationId, operationVersion: '1', requestId: randomUUID(), scope: readScope, input, deadlineMs: 30_000 }, principal);
     return result.value;
   }), selection(release, featurePlugin));
+  // The ordinary contributor runs through T3's real collection/evidence fences
+  // and durable context receipt coordinator on the same disposable database.
+  const context = async (release, featurePlugin, program) => {
+    const [Coordinator, Deliveries, Registry] = await Promise.all([
+      load('plugins/ContextCoordinator'), load('plugins/ContextDeliveryStore'), load('plugins/ContextRegistry'),
+    ]);
+    const base = Layer.mergeAll(Deliveries.layer, Registry.layer).pipe(Layer.provideMerge(infrastructure));
+    const selected = Runtime.layerFromSelectionWithDomains({ format: 1, plugins: [{ enabled: true, release }] },
+      async () => ({ featurePlugin })).pipe(Layer.provideMerge(base));
+    return run(Effect.gen(function* () {
+      const runtime = yield* Runtime.FeatureRuntime;
+      assert.equal(runtime.catalog[0]?.available, true, JSON.stringify(runtime.catalog[0]));
+      return yield* program({ Coordinator: Coordinator.ContextCoordinator, Deliveries: Deliveries.ContextDeliveryStore,
+        write: writeEvents });
+    }), Coordinator.layer.pipe(Layer.provideMerge(selected)));
+  };
   // Read the committed collection directly between activations.
   const commits = () => {
     const db = new DatabaseSync(join(root, 'host.sqlite'), { readOnly: true });
@@ -168,5 +184,5 @@ export async function adoptionHost(t, messages) {
       event: { eventId: randomUUID(), aggregateKind: 'project', aggregateId: payload.projectId, occurredAt: iso, commandId,
         causationEventId: null, correlationId: null, metadata: {}, type, payload } });
   }));
-  return { invoke, read, commits, project, update: row => run(updateMessage(row)), write: events => run(writeEvents(events)) };
+  return { invoke, read, context, commits, project, update: row => run(updateMessage(row)), write: events => run(writeEvents(events)) };
 }

@@ -1414,7 +1414,7 @@ impl ChunkPolicyRevisionSummaryV1 {
     }
 }
 
-pub struct ResolvedTypeScriptImport<'a> {
+pub struct ResolvedImport<'a> {
     pub path: Option<&'a str>,
     pub symbol: Option<SymbolOccurrenceId>,
 }
@@ -1486,13 +1486,13 @@ impl CodeIndexPublishedGenerationV1 {
         &self.imports
     }
 
-    /// Resolve TypeScript-family import evidence using the same module authority
+    /// Resolve TypeScript-family and Python imports using the same module authority
     /// as call resolution. Match order is the order of the sealed import rows.
-    pub fn typescript_import_targets<'a>(
+    pub fn import_targets<'a>(
         &'a self,
         control: &'a dyn CodeIndexExecutionControlV1,
     ) -> Result<
-        impl Iterator<Item = Result<Option<ResolvedTypeScriptImport<'a>>, CodeIndexProductionErrorV1>>,
+        impl Iterator<Item = Result<Option<ResolvedImport<'a>>, CodeIndexProductionErrorV1>>,
         CodeIndexProductionErrorV1,
     > {
         use resolution_view::ResolutionFileV1;
@@ -1508,8 +1508,19 @@ impl CodeIndexPublishedGenerationV1 {
             .iter()
             .map(|file| (file.logical_path(), file.language()))
             .collect::<HashMap<_, _>>();
+        let python = self
+            .imports
+            .iter()
+            .any(|row| files.get(row.logical_path.as_str()) == Some(&"python"))
+            .then(|| module_resolution::ModuleImportIndexV1::new(&self.files))
+            .transpose()?;
         Ok(self.imports.iter().map(move |binding| {
             lexical_page_source::checkpoint(control)?;
+            if let Some(index) = &python
+                && files.get(binding.logical_path.as_str()) == Some(&"python")
+            {
+                return index.python_import_target(binding).map(Some);
+            }
             if !files
                 .get(binding.logical_path.as_str())
                 .is_some_and(|language| crate::chunks::is_typescript_family(language))
@@ -1519,7 +1530,7 @@ impl CodeIndexPublishedGenerationV1 {
             let ModuleTargetV1::File(index) =
                 modules.resolve_specifier(&binding.logical_path, &binding.module_specifier)
             else {
-                return Ok(Some(ResolvedTypeScriptImport {
+                return Ok(Some(ResolvedImport {
                     path: None,
                     symbol: None,
                 }));
@@ -1534,7 +1545,7 @@ impl CodeIndexPublishedGenerationV1 {
                 ImportBindingOutcomeV1::Bound(_, row) => Some(row.occurrence.clone()),
                 _ => None,
             };
-            Ok(Some(ResolvedTypeScriptImport {
+            Ok(Some(ResolvedImport {
                 path: Some(path),
                 symbol,
             }))

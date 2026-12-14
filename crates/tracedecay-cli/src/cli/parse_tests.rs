@@ -358,6 +358,82 @@ fn remote_replay_parses_request_file_and_optional_trust_root() {
     assert!(authority.json);
 }
 
+#[test]
+fn remote_ledger_and_export_parse_without_listener_arguments() {
+    let cli = Cli::try_parse_from([
+        "tracedecay",
+        "remote",
+        "export",
+        "--output",
+        "remote.jsonl",
+        "--project-id",
+        "project.a",
+        "--project-id",
+        "project.b",
+    ])
+    .expect("remote export should parse");
+    let Some(Commands::Remote {
+        action:
+            RemoteAction::Export {
+                output,
+                project_ids,
+                json,
+            },
+    }) = cli.command
+    else {
+        panic!("unexpected remote export command");
+    };
+    assert_eq!(output, std::path::Path::new("remote.jsonl"));
+    assert_eq!(project_ids, ["project.a", "project.b"]);
+    assert!(!json);
+
+    let cli = Cli::try_parse_from([
+        "tracedecay",
+        "remote",
+        "ledger",
+        "--project-id",
+        "project.a",
+        "--after-sequence",
+        "7",
+        "--limit",
+        "20",
+    ])
+    .expect("remote ledger should parse");
+    let Some(Commands::Remote {
+        action:
+            RemoteAction::Ledger {
+                project_id,
+                observation_id,
+                after_sequence,
+                limit,
+                ..
+            },
+    }) = cli.command
+    else {
+        panic!("unexpected remote ledger command");
+    };
+    assert_eq!(
+        (project_id.as_str(), observation_id, after_sequence, limit),
+        ("project.a", None, Some(7), 20)
+    );
+
+    assert!(
+        Cli::try_parse_from([
+            "tracedecay",
+            "remote",
+            "ledger",
+            "--project-id",
+            "project.a",
+            "--observation-id",
+            "observation",
+            "--after-sequence",
+            "7",
+        ])
+        .is_err(),
+        "an exact read and a page are exclusive"
+    );
+}
+
 /// The `tracedecay …` invocations listed under an `Examples:` heading, with
 /// `\`-continued lines joined and the trailing two-space description cut.
 fn help_text_examples(text: &str) -> Vec<String> {

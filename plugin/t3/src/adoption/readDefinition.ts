@@ -4,6 +4,13 @@ import * as Schema from 'effect/Schema';
 import { forkHistoryEvent, forkVerdict, summaryPosition } from './schema.ts';
 
 const Id = Schema.String.check(Schema.isPattern(/^[^\s\p{Cc}]{1,256}$/u));
+const validId = Schema.is(Id);
+const recallPrefix = 'tracedecay recall-adopted ';
+export const adoptedRecallCommand = (factId: string) => recallPrefix + factId;
+export const adoptedRecallId = (text: string) => {
+  const id = text.startsWith(recallPrefix) ? text.slice(recallPrefix.length) : '';
+  return validId(id) ? id : undefined;
+};
 const Count = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }));
 const Revision = Count.check(Schema.isGreaterThan(0));
 const Digest = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
@@ -47,15 +54,30 @@ export const AdoptedFact = Schema.Union([
 ]);
 export type AdoptedFact = typeof AdoptedFact.Type;
 
-/**
- * Facts, tombstones, revisions and feedback history from a reviewed snapshot
- * after its explicit handoff. Read-only; never part of recall or model context.
- */
+export const adoptedRecallLimit = 10;
+const Recall = Schema.Union([
+  Schema.Struct({
+    query: Schema.String.check(Schema.isNonEmpty(), Schema.isTrimmed(), Schema.isMaxLength(256)),
+    limit: Revision.check(Schema.isLessThanOrEqualTo(adoptedRecallLimit)),
+    index: Schema.optionalKey(Schema.Never), digest: Schema.optionalKey(Schema.Never),
+  }),
+  Schema.Struct({ index: Count, digest: Digest, query: Schema.optionalKey(Schema.Never), limit: Schema.optionalKey(Schema.Never) }),
+]);
+const Match = Schema.Struct({ index: Count, id: Id, revision: Revision });
+export type AdoptedMatch = typeof Match.Type;
+
+/** History pages are archival. Explicit palette recall verifies the current
+ * citations and returns only identifiers until a match is opened. */
 export const readAdoptedDecisions = defineFeatureOperation({
   localId: 'adopted-decisions', version: '1', scope: 'thread', access: 'read',
-  input: Schema.Struct(page),
+  input: Schema.Struct({ ...page, recall: Schema.optionalKey(Recall) }).check(
+    Schema.makeFilter(input => !input.recall || (input.offset === undefined && input.digest === undefined))),
   output: Schema.Union([
     ...closed,
+    Schema.Struct({ state: Schema.Literal('matches'), adoption: Adoption,
+      matches: Schema.Array(Match).check(Schema.isMaxLength(adoptedRecallLimit)) }),
+    Schema.Struct({ state: Schema.Literal('recalled'), adoption: Adoption, evidenceRevision: Schema.String,
+      ...Match.fields, content: Schema.String.check(Schema.isNonEmpty()), sources: Schema.NonEmptyArray(MessageReference) }),
     Schema.Struct({ state: Schema.Literal('ready'), adoption: Adoption,
       facts: Schema.Array(AdoptedFact).check(Schema.isMaxLength(adoptedPageLimit)), next: Schema.NullOr(Count) }),
   ]),

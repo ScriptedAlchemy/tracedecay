@@ -69,6 +69,7 @@ test('project queries preserve native symbol and call evidence, UTF-16 locations
   assert.equal(callers.selection.state, 'matched');
   assert.deepEqual(names(callers), ['greet', 'caller']);
   assert.equal(callers.edges[0].kind, 'calls');
+  assert.equal(callers.edges[0].referenceName, 'greet');
   assert.equal(callers.edges[0].evidenceGrade, 'static-candidate');
   assert.deepEqual([callers.edges[0].line, callers.edges[0].column], [2, caller.indexOf('greet()')]);
   const references = await run({ operation: 'references', symbol });
@@ -285,7 +286,7 @@ test('a linked checkout never borrows the main generation or its source evidence
   assert.equal(result.unresolvedReferences[0].name, 'missing');
   assert.equal(result.unresolvedReferences[0].column, 'pub fn linked() { '.length);
   assert.equal(result.coverage.pendingReferences, 1);
-  assert.equal((await run({ operation: 'freshness' })).index.state, 'unindexed');
+  assert.deepEqual((await run({ operation: 'freshness' })).index, main.index);
   assert.deepEqual(names(await run({ operation: 'symbols', name: 'linked' })), []);
   assert.deepEqual(names(await run({ operation: 'symbols', filePath: 'lib.rs' }, linked)), ['linked']);
   assert.deepEqual(names(await run({ operation: 'symbols', filePath: 'lib.rs' })), names(main));
@@ -622,7 +623,8 @@ test('redacted lines cannot supply declarations or shift verified call sites on 
     digest: createHash('sha256').update(source).digest('hex') }]);
   const calls = await run({ operation: 'callers', symbol: { name: 'lookup', filePath } });
   assert.deepEqual(names(calls), ['lookup', 'invoke']);
-  assert.deepEqual(calls.edges.map(edge => [edge.line, edge.column]), [[3, call.indexOf('lookup()')]]);
+  assert.deepEqual(calls.edges.map(edge => [edge.line, edge.column, edge.referenceName]),
+    [[3, call.indexOf('lookup()'), 'lookup']]);
   const refs = await run({ operation: 'references', symbol: { name: 'lookup', filePath } });
   assert.deepEqual(refs.edges.map(edge => edge.kind), ['calls']);
   assert.deepEqual(names(refs), ['lookup', 'invoke']);

@@ -4,6 +4,55 @@
 pinned companion manifest that lets a T3 execution host install the matching addon
 from a URL.
 
+## Portable feature SDK
+
+A host maintainer can export the feature SDK from an installed T3 checkout with
+`node scripts/export-feature-sdk.ts /path/to/new-sdk`. Transfer the directory with
+relative symlinks intact. Use a trusted export from the host revision you intend
+to run. The SDK contains executable build tools. Its descriptor checks the host
+API, platform, CPU and installed React and Effect versions. It does not authenticate
+the producer. Use the same build platform and Linux libc as the exporter.
+
+For a single archive, run these commands in a T3 checkout that includes
+the feature SDK packer. Use a clean checkout of the intended host revision
+and a new output directory.
+
+```sh
+node scripts/pack-feature-sdk.ts "$OUTPUT/sdk-archive" --revision "$(git rev-parse HEAD)"
+node scripts/check-feature-sdk-archive.ts "$OUTPUT"/sdk-archive/*.tgz
+```
+
+For a trusted archive, set `ARCHIVE` to the downloaded file and `SDK_PIN` to
+its SHA-256 from the producer. Extract with tar to preserve the package links.
+An npm install discards those links.
+
+```sh
+test "$(shasum -a 256 "$ARCHIVE" | cut -d' ' -f1)" = "$SDK_PIN" || exit 1
+sdk_dir=$(mktemp -d)
+tar -xzf "$ARCHIVE" -C "$sdk_dir"
+T3_SDK="$sdk_dir/package"
+```
+
+On the consumer machine, install the TraceDecay dashboard dependencies and build
+the native addon with Bazel, or supply a prebuilt addon and its trusted digest
+with `--addon` and `--addon-sha256`. From the TraceDecay root, with Node 24.2 or
+newer, set `T3_SDK` to the exported directory and `OUT` to an empty directory.
+
+```sh
+node plugin/t3/build.mjs "$T3_SDK" --engine --dist "$OUT/build"
+node plugin/t3/package.mjs "$T3_SDK" "$OUT/release" --dist "$OUT/build"
+# Use the sha256 printed by the producer, verified through your release channel.
+node plugin/t3/distribution.mjs install "$T3_SDK" "$OUT/installed" "$PIN" "$OUT/release"
+node plugin/t3/qualification.mjs smoke "$OUT/release" "$PIN"
+```
+
+The build prepares the plugin's local dependency links. Run `build.mjs "$T3_SDK"
+--prepare` before packaging or installing in another clean TraceDecay checkout.
+The build, package and offline install steps work without an application checkout.
+The T3 host integration tests still need an installed host. To test export and
+relocation against that host, run `TD_TEST_SDK_EXPORT=1 T3_ROOT="$T3_ROOT" node
+--test plugin/t3/test/sdk.test.mjs`.
+
 ## Layout
 
 ```
@@ -22,6 +71,14 @@ the installed store so both the offline distribution and browser copy include th
 The Node remote, the worker helper and the
 compressed addon stay under `plugin-artifacts/`. The companion sits outside
 `public/`, so the browser never receives it.
+
+Native builds require a T3 host that supports gzip staging for project worker
+data. The companion requires size and SHA-256 pins for both the compressed and
+expanded addon. T3 expands the verified addon once per release registration into
+its private worker staging directory. Concurrent project workers and replacement
+children load that same read-only file. T3 removes it when the registration
+closes and reclaims abandoned staging after a host crash. A fresh host
+registration expands the addon again.
 
 ## Companion manifest
 
@@ -169,12 +226,14 @@ node plugin/t3/qualification.mjs smoke "$SOURCE" "$PIN" \
 ```
 
 The smoke selects the variant for that runtime's OS, CPU, libc and Node-API
-level. It refuses an indeterminate libc. It checks the inventory digest, both
-worker files against their declarations and the addon header against the
-target. It then starts the shipped `engine.mjs` with `PATH=/usr/bin:/bin`,
-no global Git configuration and a temporary home, and requests symbols from a
-synthetic Git repository over `query-v1`. The receipt records the inventory,
-descriptor, companion pin, runtime versions and the verified source digest.
+level. Run it from the packaging source for that release so it can check the
+declared Node-API level against the addon build. It refuses an indeterminate libc.
+It checks the inventory digest, both worker files against their declarations
+and the addon header against the target. It then starts the shipped `engine.mjs`
+with `PATH=/usr/bin:/bin`, no global Git configuration and a temporary home, and
+requests symbols from a synthetic Git repository over `query-v1`. The receipt
+records the inventory, descriptor, companion pin, runtime versions and the
+verified source digest.
 
 Before publishing, check each advertised runtime against the receipts from trusted runners.
 
@@ -210,6 +269,11 @@ public files, and restart with the same T3 profile. The profile owns project
 data and delivery receipts. T3 refuses access to a project collection if the
 selected release falls below the collection's persisted reader compatibility
 floor.
+
+V9 uses project worker version 12. Build the matching addon and helper
+together. Use a T3 host with verified gzip staging, repository-bound project
+workers, scoped descendant reads and the delegation index. Regenerate the
+selection after rebuilding. An old running host cannot verify this release.
 
 V5 through v8 use project worker version 11. Use a T3 host with the file preview action,
 validated project reads, a checkout-bound task query, provider generation,

@@ -87,6 +87,29 @@ Keep the prior store authoritative for command replay. The clean host cannot
 recognize a retried legacy command or reconstruct its original result. Do not
 reissue those commands on the clean host.
 
+To route a command retried after cutover, run
+`resolveForkCommand(input, attestation, approvedDigest, { commandId, requestDigest })`
+with the original capture, the same attestation, and the approved clean digest. It
+reconverts the capture and refuses `snapshot-changed` unless it reproduces that
+digest. A captured mutation returns `owner: 'predecessor'` with its fact ID, the
+fact's status, and `request: 'same'` or `'conflict'` for a different request under
+the same command ID. A captured search returns `owner: 'predecessor'` with
+`kind: 'search'`. Replay or refuse these on the prior store only. `not-captured`
+means only that the capture lacks the command. A command that reached the prior
+store after capture also reads this way, so check the source's currentness before
+you treat it as new. A retraction of the clean snapshot leaves these commands with
+the prior store.
+
+The prior host's forget clears a fact's history text, sources, and rationale but
+keeps each row's content digest, which fingerprints the erased text. The converter
+sets those digests to `null` and counts them in `loss.scrubbedContentDigests`.
+Review and apply refuse a clean export that carries a content digest on any
+history row of a forgotten fact. A record stored by an earlier converter still
+opens, and the adopted readers withhold those digests. Replaying that earlier
+artifact returns `invalid-export`. Releases built before this check still
+display them. The prior store and its command receipts keep them until the
+source operator erases them there.
+
 Review these fields in `loss` before approval.
 
 - `summaryIdentities` counts the ID forms. Current IDs match the prior host's
@@ -97,6 +120,8 @@ Review these fields in `loss` before approval.
   matches a derived ID. Both summaries remain separate.
 - `divergentReferences` lists messages and tool items cited with more than one
   digest. At most one digest can match the current canonical record.
+- `scrubbedContentDigests` counts the forgotten facts' history digests the
+  converter removed.
 
 The loss report counts omitted mutation, search, and delivery receipts and
 thread views. Search receipts are short-lived paging state that the prior host
@@ -172,8 +197,9 @@ project storage. Wait for the completed receipt. An applied receipt reports
 the collection revision and whether storage replayed the approved artifact.
 Task refusals return a bounded reason and a nonzero exit code. After an
 interruption, restart with a new invocation ID and the same separately
-approved input. Replaying a completed import returns its original collection
-revision.
+approved input. Replaying a completed import returns the current collection
+revision while the approved snapshot remains stored. After handoff it returns
+revision 2.
 
 For metadata inspection, start with `TD_ADOPTION_ACTION=inspect` and a fresh
 invocation ID. To verify an imported summary against that thread's canonical
@@ -199,9 +225,8 @@ serialized record each have a 65,536-byte limit. The record includes the digest
 and storage envelope, which reduce the usable JSON budget. An oversized export
 fails before publication. Apply the complete artifact in one call.
 
-The ordinary TraceDecay release keeps the collection out of recall, model
-context, tools, and worker indexing. It shows a snapshot to clients only after
-the reviewed handoff below.
+The ordinary TraceDecay release exposes the snapshot to clients through
+adoption-specific reads after the reviewed handoff below.
 
 ## Hand the snapshot to the ordinary release
 
@@ -252,7 +277,7 @@ nothing visible. Restart with a new invocation ID.
 Then restart the host with the ordinary release selected and the maintenance
 release removed. Both releases use the plugin ID `tracedecay/workspace`, so only
 one of them can be selected at a time. The ordinary release exposes two
-thread-scoped read operations. Neither is a model tool or a recall context.
+thread-scoped client read operations.
 [Adopted readers](src/adoption/read.ts)
 
 - `adopted-decisions` lists every adopted fact with its original ID and
@@ -265,12 +290,32 @@ thread-scoped read operations. Neither is a model tool or a recall context.
   verifies one of them against that thread's canonical evidence, as
   `verify-lineage` does. Another thread's summary reads as `not-found`.
 
+In the command palette, enter `adopted: <query>` from the thread that owns
+the citations. The search lists matching IDs and revisions for saved decisions
+whose canonical evidence still verifies. Opening a result repeats that
+verification against the reviewed snapshot digest.
+
 Pages hold at most 64 entries and about 48 KB. To continue, pass `offset` from
 `next` and the page's `adoption.digest`. A changed snapshot reads `stale`. Before
 a handoff, in another project, and for unauthorized principals both operations
 return `unavailable`. After a reviewed retraction they return `retracted` with
-only its revision and digest. A changed or redacted canonical source refuses
-verification as `evidence-unavailable` without hiding the record.
+its source revision, collection revision, and digest. A missing, moved,
+changed, or redacted canonical source refuses verification as
+`evidence-unavailable` without hiding the record.
+
+### Recall one decision in a message
+
+In the thread that owns all the cited messages, send
+`tracedecay recall-adopted <factId>` directly from the web or mobile client.
+The panel shows the command for saved decisions with citations in this
+thread and no successor. Search and automatic recall do not send these facts.
+
+T3 checks the original user request, reviewed handoff and each canonical
+message again before delivery. A missing or changed citation, retraction,
+supersession or incomplete provenance keeps the fact out of the prompt.
+The complete decision and citations must fit the context budget. Imported
+facts are historical data and can be incorrect even when their sources verify.
+The ordinary T3 receipt records delivery and prevents duplicate sends.
 
 ## Record a retraction
 
@@ -286,7 +331,9 @@ Keep the source quiescent through review and import. Deliver a later retraction
 as an explicit reviewed artifact. The offline adapter has no way to observe a
 source change on its own. Retraction removes the snapshot from the logical
 collection. Physical erasure from database pages, journals, and exported files
-is outside this adapter.
+is outside this adapter. In a local rehearsal, no logical table held the adopted
+text after retraction. Freed SQLite pages still held it. The host commit ledger
+keeps the approved snapshot digest as a mutation ID.
 
 ## Roll back the plugin on the same host
 
@@ -365,6 +412,9 @@ TMPDIR=/tmp sh test/compatibility/prior/run.sh "$PRIOR" "$V2_ARTIFACTS"
 The historical fixture captures fork migration behavior, including facts,
 history, command and delivery receipts, and ordered message and tool ranges. It
 uses the fork's `withAdoptionSnapshot` to export from a synthetic SQLite profile.
-It also runs the current converter against that artifact. The clean operator
-tests cover approval, task revocation, concurrent publication, restart, lineage
-verification, and retraction against separate synthetic profiles.
+It also runs the current converter against that artifact. It checks that the
+converter withholds the forgotten fact's content digest, that every captured
+command resolves to the prior store, and that export and conversion leave the
+fork rows unchanged. The clean operator tests cover approval, task revocation,
+concurrent publication, restart, lineage verification, and retraction against
+separate synthetic profiles.

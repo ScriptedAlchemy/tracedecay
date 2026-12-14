@@ -15,7 +15,7 @@ import * as Fiber from 'effect/Fiber';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import { hostedSummary, hostedSummaryReader, hostedSummarySource } from '../src/lcm/hosted.ts';
-import { hostedSummaryDomain, hostedSummaryFinalization, hostedSummaryCollection, SummaryOutput } from '../src/lcm/hostedDefinition.ts';
+import { hostedSummaryDomain, hostedSummaryFinalization, hostedSummaryCollection, maxSummarySources, SummaryOutput } from '../src/lcm/hostedDefinition.ts';
 
 const scope = { environmentId: 'env', projectId: 'project', threadId: 'thread' };
 const enabledAt = '2026-12-12T00:00:00.000Z';
@@ -29,6 +29,7 @@ const run = {
   providerThreadId: 'provider-thread', userMessageId: 'z-user', rootNodeId: 'root', activeAttemptId: null,
   status: 'completed', requestedAt: startedAt, startedAt, completedAt, checkpointId: null, contextHandoffId: null,
 };
+const generationFailed = { ordinal: run.ordinal, runId: run.id, status: 'generation-failed' };
 const messages = [
   { id: 'a-answer', role: 'assistant', createdBy: 'agent', creationSource: 'provider', text: assistantText },
   { id: 'z-user', role: 'user', createdBy: 'user', creationSource: 'web', text: userText },
@@ -157,13 +158,13 @@ function fixture(t, generate) {
       list: (collectionId, { prefix }) => Effect.sync(() => {
         assert.equal(collectionId, hostedSummaryCollection.localId);
         const records = db.prepare('SELECT * FROM records WHERE key LIKE ?').all(prefix + '%')
-          .map(({ key, value }) => ({ key, schemaVersion: 1, value: JSON.parse(value) }));
+          .map(({ key, value }) => ({ key, schemaVersion: hostedSummaryCollection.schemaVersion, value: JSON.parse(value) }));
         return { revision: storageRevision(), records, complete: true };
       }),
       read: (collectionId, key) => Effect.sync(() => {
         assert.equal(collectionId, hostedSummaryCollection.localId);
         const row = db.prepare('SELECT value FROM records WHERE key = ?').get(key);
-        return { revision: storageRevision(), record: row ? { key, schemaVersion: 1, value: JSON.parse(row.value) } : null };
+        return { revision: storageRevision(), record: row ? { key, schemaVersion: hostedSummaryCollection.schemaVersion, value: JSON.parse(row.value) } : null };
       }),
     }),
   );
@@ -290,7 +291,7 @@ test('rejects citation keys outside the dispatched source set', async t => {
   const app = fixture(t, () => Effect.succeed({ statements: [{ text: 'Fabricated source', sourceKeys: ['a'.repeat(64)] }] }));
   app.configure(true);
   assert.equal(await Effect.runPromise(app.execute()), true);
-  assert.deepEqual(await app.read(), { state: 'empty', modelSelection, generationIssue: 'no-publication' });
+  assert.deepEqual(await app.read(), { state: 'empty', modelSelection, generationIssue: 'no-publication', latestRun: generationFailed });
   assert.equal(app.records()[0].status, 'reserved');
   await Effect.runPromise(app.execute('other-task'));
   assert.equal(app.requests().calls, 1);
@@ -306,7 +307,8 @@ test('rejects changed evidence during generation and consumes the uncertain rese
   app.changeEvidence((messages, items) => { messages[0].text = items[0].text = 'Changed while running.'; }, false);
   await Effect.runPromise(Deferred.succeed(output, generated));
   await Effect.runPromise(Fiber.join(running));
-  assert.deepEqual(await app.read(), { state: 'empty', modelSelection, generationIssue: 'no-publication' });
+  assert.deepEqual(await app.read(), { state: 'empty', modelSelection, generationIssue: 'no-publication',
+    latestRun: { ordinal: run.ordinal, runId: run.id, status: 'skipped', reason: 'sources-changed' } });
   await Effect.runPromise(app.execute('other-task'));
   assert.equal(app.requests().calls, 1);
 });
@@ -336,16 +338,17 @@ test('keeps a dispatched interrupted reservation through a database restart and 
   await Effect.runPromise(Deferred.await(started));
   await Effect.runPromise(app.execute('concurrent-claim'));
   await Effect.runPromise(Fiber.interrupt(running));
-  assert.deepEqual(await app.read(), { state: 'empty', modelSelection, generationIssue: 'interrupted' });
+  const interrupted = { state: 'empty', modelSelection, generationIssue: 'interrupted', latestRun: generationFailed };
+  assert.deepEqual(await app.read(), interrupted);
   assert.equal(app.records()[0].status, 'reserved');
   app.restart();
   await Effect.runPromise(app.execute('task-one', 2));
   await Effect.runPromise(app.execute('fresh-claim'));
   assert.deepEqual(app.requests(), { calls: 1, capabilities: 1 });
-  assert.deepEqual(await app.read(), { state: 'empty', modelSelection, generationIssue: 'interrupted' });
+  assert.deepEqual(await app.read(), interrupted);
   app.restoreLegacyReservations();
   app.restart();
-  assert.deepEqual(await app.read(), { state: 'empty', modelSelection, generationIssue: 'interrupted' });
+  assert.deepEqual(await app.read(), interrupted);
   await Effect.runPromise(app.execute('legacy-claim'));
   assert.deepEqual(app.requests(), { calls: 1, capabilities: 1 });
 });
@@ -355,7 +358,7 @@ test('the model receives the same citation format and array bounds that publicat
   const { schema } = Schema.toJsonSchemaDocument(Schema.toEncoded(SummaryOutput), { onExcessProperty: 'error' });
   const statements = schema.properties.statements;
   const keys = statements.items.properties.sourceKeys;
-  assert.deepEqual([statements.minItems, statements.maxItems, keys.minItems, keys.maxItems], [1, 8, 1, 12]);
+  assert.deepEqual([statements.minItems, statements.maxItems, keys.minItems, keys.maxItems], [1, 8, 1, maxSummarySources]);
   assert.equal(keys.items.pattern, '^[a-f0-9]{64}$');
   const statement = sourceKeys => ({ statements: [{ text: 'Check the source.', sourceKeys }] });
   assert.equal(Schema.is(SummaryOutput)(statement(['a'.repeat(64)])), true);
@@ -371,7 +374,7 @@ test('an older host cannot mistake a provider opt-in for a same-ID text generato
   assert.deepEqual(app.configuration(), { enabled: true, providerSelection: selected });
   await Effect.runPromise(app.execute());
   assert.deepEqual(await app.read(), {
-    state: 'empty', modelSelection: selected, generationIssue: 'generator-unavailable',
+    state: 'empty', modelSelection: selected, generationIssue: 'generator-unavailable', latestRun: generationFailed,
   });
   assert.equal(app.requests().calls, 0);
   assert.deepEqual(app.records(), []);

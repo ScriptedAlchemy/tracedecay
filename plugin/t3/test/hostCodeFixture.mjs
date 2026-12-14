@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as Effect from 'effect/Effect';
@@ -13,9 +13,17 @@ const reaching = 'import { caller } from "./use";\nexport function reaches() { c
 export const symbol = { name: 'greet', filePath: 'src/defs.ts' };
 const gitEnv = { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
 
-export async function hostCode(t, existingRoot, alias = false) {
+export async function installedHostCode(t) {
+  const store = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE;
+  const { environment } = JSON.parse(await readFile(join(store, 'selection.json'), 'utf8'));
+  const { release } = JSON.parse(environment.T3CODE_FEATURE_PLUGINS).plugins.find(row => row.release.pluginId === identity.pluginId);
+  assert.equal(release.releaseId, identity.releaseId);
+  return hostCode(t, undefined, false, release);
+}
+
+export async function hostCode(t, existingRoot, alias = false, packaged) {
   const projectId = 'host-code';
-  const host = await fixtureHost(t, projectId);
+  const host = await fixtureHost(t, projectId, packaged);
   const scratch = await realpath(await mkdtemp(join(tmpdir(), 'tracedecay-host-code-')));
   t.after(() => rm(scratch, { recursive: true, force: true }));
   const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', env: gitEnv }).trim();

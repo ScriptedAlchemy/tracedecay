@@ -2,6 +2,7 @@ name: TraceDecay T3 remotes
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
     paths:
       - ".github/workflows/td-remote-t3-bazel.yml"
       - ".github/tools/remote-canary/**"
@@ -37,7 +38,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 180
     env:
-      T3_PIN_SHA: d8dc2ff243234107f4a7df3908cd6cb5b4c1112c
+      T3_PIN_SHA: ba73c1d95ecae62f43a75dcbc1d44ed007b0c6f2
       T3_ROOT: ${{ github.workspace }}/t3code
       TRACEDECAY_ENGINE_ADDON: ${{ github.workspace }}/bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node
     steps:
@@ -77,7 +78,7 @@ jobs:
         run: |
           bazel build --config=ci //crates/tracedecay-engine-node:addon
           test -s "$TRACEDECAY_ENGINE_ADDON"
-          node --test crates/tracedecay-engine-node/tests/conformance.cjs
+          node --test crates/tracedecay-engine-node/tests/*.cjs
           bazel test --config=ci --test_output=errors //crates/tracedecay-memory-ranking:unit_test
 
       - uses: ./.github/actions/setup-pnpm
@@ -96,14 +97,30 @@ jobs:
           pnpm install --frozen-lockfile --filter @t3tools/monorepo --filter t3... \
             --filter @t3tools/web... --filter @t3tools/scripts... --filter @t3tools/plugin-thread-context...
 
+      - name: Pack the portable feature SDK and build only from its archive
+        working-directory: t3code
+        run: |
+          node scripts/pack-feature-sdk.ts "$RUNNER_TEMP/feature-sdk-archive" --revision "$T3_PIN_SHA"
+          node scripts/check-feature-sdk-archive.ts "$RUNNER_TEMP"/feature-sdk-archive/*.tgz
+          (cd "$RUNNER_TEMP/feature-sdk-archive" && shasum -a 256 -c SHA256SUMS)
+          mkdir "$RUNNER_TEMP/feature-sdk"
+          tar -xzf "$RUNNER_TEMP"/feature-sdk-archive/*.tgz -C "$RUNNER_TEMP/feature-sdk"
+          echo "FEATURE_SDK=$RUNNER_TEMP/feature-sdk/package" >> "$GITHUB_ENV"
+          echo "Feature SDK SHA-256 $(cut -d' ' -f1 "$RUNNER_TEMP/feature-sdk-archive/SHA256SUMS")" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Build and type-check the Node and web remotes
         run: |
-          node plugin/t3/build.mjs "$T3_ROOT" --engine
+          node plugin/t3/build.mjs "$FEATURE_SDK" --engine
           dashboard/node_modules/.bin/tsc --noEmit -p plugin/t3
           node -e 'const resources = require("./plugin/t3/dist/resources.json")
             for (const id of ["engine", "addon"]) {
               if (!resources.some(r => r.localId === id && r.size > 0)) throw Error("Missing " + id)
             }'
+
+      - name: Use the host's shared modules for integration tests
+        # Tests import the running host and compare its singleton identity with the installed remote.
+        # This only relinks source imports. It leaves the SDK-built artifacts intact.
+        run: node plugin/t3/build.mjs "$T3_ROOT" --prepare
 
       - name: Exercise standalone history, portable installation and CodeGraph behavior
         run: |
@@ -118,6 +135,28 @@ jobs:
             plugin/t3/test/nativeSelector.test.mjs plugin/t3/test/projectCode.test.mjs \
             plugin/t3/test/distribution.test.mjs plugin/t3/test/package.test.mjs \
             plugin/t3/test/peerActivity.test.mjs plugin/t3/test/portableParity.test.mjs
+
+      - name: Install the browser used by the emitted panel journeys
+        working-directory: t3code/apps/web
+        # Call the binary directly: pnpm exec can resync the filtered install first.
+        run: node_modules/.bin/playwright install --only-shell chromium
+
+      - name: Exercise the emitted web panels, selection and decision results in a browser
+        run: bash .github/tools/remote-canary/node-test.sh plugin/t3/test/panel*.test.mjs
+
+      - name: Test replay, consent, domain reads and adoption against the T3 host
+        run: |
+          bash .github/tools/remote-canary/node-test.sh \
+            plugin/t3/test/*[Rr]eplay*.test.mjs \
+            plugin/t3/test/generationModel.test.mjs plugin/t3/test/backgroundConsumerSchedule.test.mjs \
+            plugin/t3/test/modelReviewHost.test.mjs plugin/t3/test/decisionSearch.test.mjs \
+            plugin/t3/test/curationAssist.test.mjs plugin/t3/test/summaryHosted.test.mjs \
+            plugin/t3/test/summaryHostedConcurrency*.test.mjs plugin/t3/test/summaryWork*.test.mjs \
+            plugin/t3/test/residentEvidence*.test.mjs plugin/t3/test/checkoutRetention.test.mjs \
+            plugin/t3/test/backgroundConsumerSearch.test.mjs \
+            plugin/t3/test/summaryHistory.test.mjs plugin/t3/test/summaryTransition.test.mjs \
+            plugin/t3/test/codeLineage.test.mjs plugin/t3/test/codeQuery.test.mjs \
+            plugin/t3/test/adopt*.test.mjs plugin/t3/test/cleanAdoption.test.mjs
 
       - name: Install the canary archive offline and query it through T3
         run: |
@@ -138,15 +177,25 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Retain the feature SDK the remotes were built from
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: t3-feature-sdk-darwin-arm64-${{ env.T3_PIN_SHA }}
+          path: ${{ runner.temp }}/feature-sdk-archive/
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Publish the tested archive through pkg.pr.new
         if: >-
           vars.TD_PKG_PR_NEW == 'true' &&
           github.event_name == 'pull_request' &&
+          !github.event.pull_request.draft &&
           github.event.pull_request.head.repo.full_name == github.repository
         run: |
           npm ci --prefix .github/tools/remote-canary --ignore-scripts --no-audit --no-fund
           .github/tools/remote-canary/node_modules/.bin/pkg-pr-new publish \
-            --no-compact --comment=off --json "$RUNNER_TEMP/preview.json" "$RUNNER_TEMP"/canary/*.tgz
+            --no-compact --comment=off --json "$RUNNER_TEMP/preview.json" \
+            "$RUNNER_TEMP"/canary/*.tgz "$RUNNER_TEMP"/feature-sdk-archive/*.tgz
           node -e 'const {packages} = require(process.argv[1]);
-            if (packages.length !== 1 || !packages[0].url) throw Error("Missing canary URL");
-            console.log("Canary archive " + packages[0].url)' "$RUNNER_TEMP/preview.json" >> "$GITHUB_STEP_SUMMARY"
+            if (packages.length !== 2 || packages.some(p => !p.url)) throw Error("Missing canary URL");
+            for (const p of packages) console.log(p.name + " " + p.url)' "$RUNNER_TEMP/preview.json" >> "$GITHUB_STEP_SUMMARY"

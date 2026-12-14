@@ -1,70 +1,39 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { once } from 'node:events';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { TextGenerationError } from '@t3tools/contracts';
-import * as Deferred from 'effect/Deferred';
-import * as Fiber from 'effect/Fiber';
-import * as Layer from 'effect/Layer';
-import { writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { promisify } from 'node:util';
+import { AuthOrchestrationOperateScope, TextGenerationError } from '@t3tools/contracts';
+import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
-import { identity } from '../src/schema.ts';
-import { remember } from '../src/impact.ts';
-import { fixtureHost, serverImports } from './fixtureHost.mjs';
+import * as Fiber from 'effect/Fiber';
+import * as Layer from 'effect/Layer';
+import { currentFixtureHost, fixtureHost, serverImports } from './fixtureHost.mjs';
 import { drainGeneration, generationWorker, providerLayer } from './generationFixture.mjs';
+import { note, path, prepareCitation, reviewFixture } from './reviewFixture.mjs';
+import { exchange } from './summaryExchange.mjs';
 
-test('the emitted review sends one selected note through T3 and honors replay, withdrawal and cancellation',
+test('assisted review sends one selected note through T3 and honors replay, withdrawal and cancellation',
   { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
     const projectId = 'model-review';
-    const host = await fixtureHost(t, projectId);
+    const host = await currentFixtureHost(t, projectId);
     const scope = { environmentId: host.environmentId, projectId, threadId: 'author' };
-    const path = 'src/cited.ts';
-    const git = (...args) => execFileSync('git', args, { cwd: host.workspaceRoot, env: {
-      PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
-    } });
-    await writeFile(join(host.workspaceRoot, path), 'export const privateValue = 42;');
-    git('init', '-qb', 'main', '--template=');
-    git('add', path);
-    git('-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture');
+    await prepareCitation(host);
     const modelSelection = { instanceId: 'review-fixture', model: 'simulated' };
-    const note = 'Use a persistent store.';
     const calls = [];
     const output = { recommendation: 'revise', explanation: 'Name the storage owner.' };
     const drain = await generationWorker(modelSelection.instanceId, request => Effect.sync(() => {
       calls.push(request);
       return output;
     }));
-    let request = 0;
-    const client = Effect.gen(function* () {
-      const runtime = yield* host.Runtime.FeatureRuntime;
-      const commits = yield* host.Domain.DomainCommit;
-      const target = { ...identity, scope, generation: runtime.catalog[0].generation };
-      return {
-        read: (operationId, input) => runtime.invoke({ ...target,
-          requestId: 'read-' + ++request, operationId, operationVersion: '1', input,
-          deadlineMs: 30000 }, host.principal).pipe(Effect.map(result => result.value)),
-        write: (commandId, domainId, commandName, input, principal = host.principal) => commits.execute({
-          ...target, commandId, requestId: 'write-' + ++request, domainId, commandName, input,
-          commandVersion: commandName === 'remember' ? remember.version : '1',
-        }, principal),
-      };
-    });
+    const { client, seed } = reviewFixture(host, scope);
     const binding = await host.run(Effect.gen(function* () {
-      yield* host.createProject;
-      yield* (yield* host.Sink.EventSinkV2).write({ events: [host.threadCreated(scope)] });
+      const binding = yield* seed;
       const { read, write } = yield* client;
-      const { analysis } = yield* read('impact', { path });
-      assert.equal(analysis.state, 'ready');
-      const citation = { path, digest: analysis.digest, worktree: analysis.worktree };
-      yield* write('save', 'knowledge', 'remember', { ...citation, projectRevision: 0, note });
-      const decision = { ...citation, decisionRevision: 1 };
-      yield* write('vote', 'decision-curation', 'decision-feedback', {
-        ...decision, feedbackRevision: 0, verdict: 'unhelpful',
-      });
-      const binding = { ...decision, feedbackRevision: 1 };
-      assert.deepEqual(yield* read('model-review', binding), { state: 'empty' });
       assert.equal(yield* drain, 0);
       const input = { ...binding, modelSelection };
       const send = principal => write('ask', 'decision-review', 'request-review', input, principal);
@@ -293,3 +262,126 @@ async function reviewEndpoint(t, output) {
   } })));
   return { requests, started: started.promise, closed: closed.promise, drain: await drainGeneration(generators) };
 }
+
+const priorStore = process.env.TRACEDECAY_TEST_PRIOR_SUMMARY_STORE;
+test('pending review can be cancelled across ' + (priorStore ? 'installed downgrade' : 'host restart'), {
+  skip: !process.env.T3_ROOT, timeout: 60000,
+}, async t => {
+  const child = JSON.parse(process.env.TRACEDECAY_TEST_PENDING_REVIEW ?? 'null');
+  const root = child?.root ?? await mkdtemp(join(tmpdir(), 'pending-review-'));
+  if (!child) t.after(() => rm(root, { recursive: true, force: true }));
+  const projectId = 'pending-review';
+  const cancelled = { state: 'cancelled', beforeDispatch: true };
+  const scope = host => ({ environmentId: host.environmentId, projectId, threadId: 'author' });
+  const { load, require } = serverImports();
+  const { SqlClient } = await import(require.resolve('effect/sql/SqlClient'));
+  const noDispatch = Effect.gen(function* () {
+    const sql = yield* SqlClient;
+    assert.deepEqual(yield* sql`SELECT dispatch_id FROM t3_feature_provider_dispatches`, []);
+  });
+  const stop = (host, binding) => host.run(Effect.gen(function* () {
+    const { read, write } = yield* reviewFixture(host, scope(host)).client;
+    assert.deepEqual(yield* read('model-review', binding), { state: 'pending' });
+    yield* write('stop', 'decision-review', 'cancel-review', binding);
+    assert.deepEqual(yield* read('model-review', binding), cancelled);
+    yield* noDispatch;
+  }));
+  if (child) {
+    const { environment } = JSON.parse(await readFile(join(priorStore, 'selection.json'), 'utf8'));
+    const { plugins } = JSON.parse(environment.T3CODE_FEATURE_PLUGINS);
+    const prior = plugins.find(entry => entry.enabled && entry.release.pluginId === 'tracedecay/workspace');
+    assert.notEqual(prior.release.releaseId, child.current);
+    return stop(await fixtureHost(t, projectId, prior.release, root), child.binding);
+  }
+  const host = await currentFixtureHost(t, projectId, root);
+  await prepareCitation(host);
+  const { client, seed } = reviewFixture(host, scope(host));
+  const providers = await providerLayer(host.infrastructure, { instanceId: 'connected', model: 'fixture' },
+    () => Effect.die('Unexpected dispatch of a cancelled review'));
+  const services = host.Domain.layer.pipe(Layer.provideMerge(host.selected), Layer.provideMerge(providers));
+  const drain = await drainGeneration(Layer.empty);
+  const { binding, input, current } = await host.run(Effect.gen(function* () {
+    const binding = yield* seed;
+    const runtime = yield* host.Runtime.FeatureRuntime;
+    const { read, write } = yield* client;
+    const [choice] = yield* read('generation-models', {});
+    const input = { ...binding, modelSelection: { ...choice, source: 'provider' } };
+    assert.deepEqual((yield* write('queue', 'decision-review', 'request-review', input)).value, { state: 'pending' });
+    yield* noDispatch;
+    return { binding, input, current: runtime.catalog[0].releaseId };
+  }), services);
+  if (priorStore) {
+    const { NODE_TEST_CONTEXT: _runner, ...env } = process.env;
+    const result = await promisify(execFile)(process.execPath, [
+      '--test', '--test-reporter=tap', '--test-name-pattern=pending review can be cancelled', import.meta.filename,
+    ], { signal: t.signal, env: {
+      ...env, T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE: priorStore,
+      TRACEDECAY_TEST_PENDING_REVIEW: JSON.stringify({ root, binding, current }),
+    } }).catch(error => assert.fail(error.stdout + error.stderr));
+    assert.match(result.stdout, /^# pass 1$/m);
+  } else await stop(host, binding);
+  const { EffectOutboxV2 } = await load('orchestration-v2/EffectOutbox');
+  await host.run(Effect.gen(function* () {
+    yield* (yield* EffectOutboxV2).reconcileAfterProcessLoss;
+    const { read, write } = yield* client;
+    assert.equal((yield* write('queue', 'decision-review', 'request-review', input)).replayed, true);
+    assert.equal(yield* drain, 0);
+    assert.deepEqual(yield* read('model-review', binding), cancelled);
+    yield* noDispatch;
+  }), services);
+});
+
+test('an agent cannot use a read tool or a claimed author to change a vote, save a note or authorize generation',
+  { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
+    const { toolName } = await serverImports().load('plugins/featureToolNames');
+    const projectId = 'review-authority';
+    const host = await currentFixtureHost(t, projectId);
+    const scope = { environmentId: host.environmentId, projectId, threadId: 'author' };
+    await prepareCitation(host);
+    const { client, seed } = reviewFixture(host, scope);
+    const drain = await generationWorker('fixture', () => Effect.die('Unexpected agent generation'));
+    await host.run(Effect.gen(function* () {
+      const binding = yield* seed;
+      const runtime = yield* host.Runtime.FeatureRuntime;
+      const { read, write } = yield* client;
+      const { path, worktree, digest } = binding;
+      const citation = { path, worktree, digest };
+      const review = { ...binding, modelSelection: { instanceId: 'fixture', model: 'fixture' } };
+      const turn = exchange(scope.threadId, 1, host.threadCreated(scope).occurredAt);
+      const sink = yield* host.Sink.EventSinkV2;
+      const impact = runtime.tools.find(tool => tool.declaration.localId === 'impact');
+      const protectedDomains = ['knowledge', 'decision-curation', 'decision-review', 'summary'];
+      assert.deepEqual(runtime.tools.filter(tool => tool.pluginId === impact.pluginId &&
+        tool.declaration.access === 'command' && protectedDomains.includes(tool.declaration.domainId)), []);
+      const agent = { sessionId: 'agent-session', scopes: [AuthOrchestrationOperateScope] };
+      const attempt = phase => Effect.gen(function* () {
+        for (const [domain, command, input] of [
+          ['knowledge', 'remember', { ...citation, projectRevision: 1, note: 'Replace the decision.' }],
+          ['knowledge', 'retract', { path, projectRevision: 1, revision: 1 }],
+          ['decision-curation', 'decision-feedback', { ...binding, verdict: 'helpful' }],
+          ['decision-review', 'request-review', review],
+        ]) {
+          const commandId = phase + '-' + command;
+          const request = { ...scope, commandId, requestId: commandId,
+            input: { ...input, threadId: scope.threadId, runId: turn.started.runId, createdBy: 'user' } };
+          assert.equal((yield* runtime.invokeCommandTool({ ...request, name: impact.name }, agent).pipe(Effect.flip)).code, 'forbidden');
+          const name = toolName(impact.pluginId, command);
+          assert.equal((yield* runtime.invokeCommandTool({ ...request, name }, agent).pipe(Effect.flip)).code, 'unavailable');
+          assert.equal((yield* write(commandId, domain, command, input, agent).pipe(Effect.flip)).code, 'forbidden');
+        }
+      });
+      yield* sink.write({ events: [turn.started] });
+      yield* attempt('running');
+      yield* sink.write({ events: turn.terminal });
+      yield* attempt('completed');
+      assert.equal(yield* drain, 1, 'only the disabled summary finalizer ran');
+      assert.deepEqual(yield* read('model-review', binding), { state: 'empty' });
+      const unchanged = yield* read('impact', { path });
+      assert.equal(unchanged.projectRevision, 1);
+      assert.equal(unchanged.decisions[0].threadId, scope.threadId);
+      assert.equal(unchanged.decisions[0].note, note);
+      assert.equal((yield* write('stale-vote', 'decision-curation', 'decision-feedback',
+        { ...binding, feedbackRevision: 0, verdict: 'helpful' }).pipe(Effect.flip)).code, 'conflict');
+      assert.deepEqual((yield* read('decision-curation', citation)).feedback, [{ decisionRevision: 1, verdict: 'unhelpful' }]);
+    }));
+  });

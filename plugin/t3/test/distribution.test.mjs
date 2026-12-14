@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { test } from 'node:test';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
 import { featureResourceDirectory } from '@t3tools/plugin-api/feature-resources';
 import { buildSnapshot, companionManifest, companionName, hostTarget, installDistribution, mergeDistributions,
-  nativeTarget, releaseSnapshot, selectVariant, targetKey } from '../distribution.mjs';
+  nativeTarget, publish, releaseSnapshot, selectVariant, stagingPrefix, targetKey } from '../distribution.mjs';
 import { packageRelease } from '../package.mjs';
 import { identity } from '../src/schema.ts';
 import { traceDecayRelease } from '../src/release.ts';
@@ -18,6 +19,21 @@ const resourceDirectory = featureResourceDirectory(identity.pluginId, identity.r
 const realResources = JSON.parse(await readFile(join(dist, 'resources.json'), 'utf8'));
 const t3 = process.env.T3_ROOT;
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+
+test('a local install promptly refuses a companion that is a named pipe', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'tracedecay-companion-pipe-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  execFileSync('mkfifo', [join(root, companionName)]);
+  const output = join(root, 'install');
+  assert.throws(() => execFileSync(process.execPath, [
+    new URL('../distribution.mjs', import.meta.url).pathname, 'install', root, output, '0'.repeat(64), root,
+  ], { timeout: 4000, stdio: 'pipe' }), error => {
+    assert.equal(error.status, 1, error.message);
+    assert.match(error.stderr.toString(), /Invalid or oversized file/);
+    return true;
+  });
+  assert.deepEqual(await readdir(root), [companionName]);
+});
 
 // A minimal 64-bit little-endian shared object: one load segment, an optional
 // interpreter and a dynamic section that names its libraries.
@@ -93,7 +109,8 @@ test('a companion holds one release with distinct, explicit targets', () => {
   const resource = (platform, architecture) => [{ localId: 'engine', kind: 'node-worker', path: 'engine.mjs',
     protocol: 'query-v1', size: 1, sha256: '1'.repeat(64), platforms: [platform], architectures: [architecture],
     maxInputBytes: 1, maxFrameBytes: 1 }, { localId: 'addon', kind: 'data', path: 'engine.node.gz', size: 1,
-    sha256: '0'.repeat(64), platforms: [platform], architectures: [architecture], maxInputBytes: 1, maxFrameBytes: 1 }];
+    sha256: '0'.repeat(64), platforms: [platform], architectures: [architecture], maxInputBytes: 1, maxFrameBytes: 1,
+    gzip: { size: 1, sha256: '2'.repeat(64) } }];
   const variant = (platform, architecture, libc, release = traceDecayRelease('n', 'w', resource(platform, architecture))) =>
     ({ platform, architecture, libc, minNapi: 8, release, inventorySha256: 'a'.repeat(64) });
   const manifest = companionManifest([variant('linux', 'x64', 'glibc'), variant('darwin', 'arm64')]);
@@ -105,9 +122,16 @@ test('a companion holds one release with distinct, explicit targets', () => {
   assert.equal(selectVariant([glibc, musl], { ...musl, napi: 8 }), musl);
   assert.throws(() => selectVariant([glibc], { ...musl, napi: 10 }), /compatible artifact/);
   assert.throws(() => selectVariant([glibc], { ...glibc, napi: 7 }), /compatible artifact/);
+  // The refusal names what the release offers and the recovery paths.
+  assert.throws(() => selectVariant([glibc, variant('darwin', 'arm64')], { platform: 'darwin', architecture: 'x64', napi: 10 }),
+    /for darwin-x64, Node-API 10\. This release provides linux-x64-glibc \(Node-API 8\+\), darwin-arm64 \(Node-API 8\+\)\. .*JS-only build/);
   assert.throws(() => companionManifest([{ ...glibc, minNapi: 0 }]), /Invalid variant/);
   assert.throws(() => companionManifest([{ ...glibc, libc: 'other' }]), /Unsupported/);
   assert.throws(() => companionManifest([{ ...glibc, architecture: 'ia32' }]), /Unsupported/);
+  const missingExpandedPin = resource('linux', 'x64');
+  delete missingExpandedPin[1].gzip;
+  assert.throws(() => companionManifest([variant('linux', 'x64', 'glibc', traceDecayRelease('n', 'w', missingExpandedPin))]),
+    /expanded addon/);
   assert.throws(() => companionManifest([variant('linux', 'x64')]), /require libc/);
   assert.throws(() => companionManifest([variant('darwin', 'arm64', 'glibc')]), /require libc/);
   assert.throws(() => companionManifest([variant('darwin', 'arm64'), variant('darwin', 'arm64')]), /Duplicate target/);
@@ -120,6 +144,29 @@ test('a companion holds one release with distinct, explicit targets', () => {
   assert.throws(() => companionManifest([variant('linux', 'x64', 'glibc'), variant('linux', 'x64', 'musl'),
     { ...variant('darwin', 'arm64'), release: { ...variant('darwin', 'arm64').release, releaseId: identity.releaseId + '-different' } }]),
   /different releases/);
+});
+
+test('publishing reclaims staging left by a killed installer and keeps a live one', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'tracedecay-publish-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const exited = spawn(process.execPath, ['-e', '']);
+  await new Promise(done => exited.once('close', done));
+  const live = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)']);
+  t.after(() => live.kill('SIGKILL'));
+  const abandoned = join(root, stagingPrefix(exited.pid) + 'abc');
+  const running = join(root, stagingPrefix(live.pid) + 'abc');
+  const foreign = join(root, '.tracedecay-package-000000000000-1-abc');
+  for (const directory of [abandoned, running, foreign]) {
+    await mkdir(join(directory, 'seed'), { recursive: true });
+    await writeFile(join(directory, 'seed/partial'), 'x');
+  }
+  await publish(join(root, 'out'), async directory => {
+    assert.ok(basename(directory).startsWith(stagingPrefix()));
+    await writeFile(join(directory, companionName), '{}');
+    return {};
+  });
+  assert.deepEqual((await readdir(root)).sort(), [basename(foreign), basename(running), 'out'].sort());
+  await assert.rejects(publish(join(root, 'out'), async () => ({})), /EEXIST/);
 });
 
 async function files(root) {
@@ -143,15 +190,17 @@ async function build(root, name, platform, architecture, addon) {
   const engine = await readFile(join(dist, 'resources', resourceDirectory, 'engine.mjs'));
   await writeFile(join(resources, 'engine.mjs'), engine);
   await writeFile(join(resources, 'engine.node.gz'), addon);
+  const unpacked = gunzipSync(addon);
   const declared = realResources.map(entry => {
     const bytes = entry.localId === 'addon' ? addon : engine;
-    return { ...entry, size: bytes.length, sha256: sha256(bytes), platforms: [platform], architectures: [architecture] };
+    return { ...entry, size: bytes.length, sha256: sha256(bytes), platforms: [platform], architectures: [architecture],
+      ...(entry.gzip && { gzip: { size: unpacked.length, sha256: sha256(unpacked) } }) };
   });
   await writeFile(join(fixture, 'resources.json'), JSON.stringify(declared));
   const snapshot = releaseSnapshot(declared);
   await writeFile(join(fixture, 'release.json'), snapshot);
   await writeFile(join(fixture, 'native-build.json'), await buildSnapshot(fixture, snapshot,
-    { ...nativeTarget(gunzipSync(addon)), minNapi: 8 }));
+    { ...nativeTarget(unpacked), minNapi: 8 }));
   return fixture;
 }
 
@@ -222,6 +271,13 @@ test('the package carries a pinned server-only companion and merges per-target b
       assert.equal(sha256(await readFile(join(freshStore, 'installed', locked.inventorySha256,
         'files/resources', resourceDirectory, realAddon.path))), realAddon.sha256);
       await assert.rejects(installDistribution(t3, fresh, source), /EEXIST/);
+      const raced = join(root, 'raced');
+      const attempts = await Promise.allSettled([
+        installDistribution(t3, raced, source), installDistribution(t3, raced, source),
+      ]);
+      assert.deepEqual(attempts.map(result => result.status).sort(), ['fulfilled', 'rejected']);
+      assert.match(attempts.find(result => result.status === 'rejected').reason.code, /^(EEXIST|ENOTEMPTY)$/);
+      assert.deepEqual(JSON.parse(await readFile(join(raced, 'plugin-artifacts', 'lock.json'))), packaged.lock);
 
       const other = join(root, 'other');
       const arch = host.architecture === 'x64' ? 'arm64' : 'x64';

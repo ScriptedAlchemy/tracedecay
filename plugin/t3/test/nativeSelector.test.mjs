@@ -121,6 +121,56 @@ test('a saved edit to an unselected file invalidates a warm response before publ
   assert.equal(next.index.generation, baseline.index.generation + 1);
 });
 
+test('a changed selector admits a distant file with unchanged HEAD and reuses the shared sample', async t => {
+  const zebra = 'export function zebra() { return 2; }\n';
+  const files = { 'aa.ts': definition, 'zz.ts': zebra };
+  for (let i = 0; i < 63; i++) files[`other${i}.ts`] = `export function idle${i}() {}\n`;
+  const { root, run } = await fixture(t, files);
+  const git = (...args) => execFileSync('git', ['-C', root, '-c', 'user.name=Fixture',
+    '-c', 'user.email=fixture@example.test', ...args], {
+    env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+    encoding: 'utf8',
+  });
+  git('add', '-A');
+  git('commit', '-qm', 'query selection');
+  const head = git('rev-parse', 'HEAD').trim();
+  const index = t.mock.method(CodeEngine.prototype, 'index');
+  const update = t.mock.method(CodeEngine.prototype, 'indexRetained');
+  const facts = t.mock.method(CodeEngine.prototype, 'facts');
+  const outline = name => run({ operation: 'symbols', name });
+
+  const first = await outline('greet');
+  assert.deepEqual(names(first), ['greet']);
+  assert.equal(first.index.headCommit, head);
+  assert.equal(first.coverage.filesIndexed, 64);
+  assert.equal(first.coverage.filesSkipped, 1);
+  assert.equal(first.coverage.state, 'partial');
+  assert.equal(first.sourceDigests[0].digest, digest(definition));
+  assert.ok(!index.mock.calls[0].arguments[0].some(row => row.path === 'zz.ts'));
+
+  const second = await outline('zebra');
+  assert.deepEqual(names(second), ['zebra']);
+  assert.equal(second.index.headCommit, head);
+  assert.equal(second.index.generation, first.index.generation + 1);
+  assert.equal(second.sourceDigests[0].digest, digest(zebra));
+  assert.deepEqual(await outline('zebra'), second);
+  const [added, shared, indexedHead] = update.mock.calls[0].arguments;
+  assert.deepEqual(added.map(({ path, source }) => [path, source]), [['zz.ts', zebra]]);
+  assert.equal(shared.length, 63);
+  assert.ok(shared.every(row => !('source' in row)));
+  assert.equal(indexedHead, head);
+
+  const again = await outline('greet');
+  assert.deepEqual(names(again), ['greet']);
+  assert.equal(again.index.headCommit, head);
+  assert.equal(again.index.generation, second.index.generation + 1);
+  assert.equal(update.mock.calls[1].arguments[0].length, 1);
+  assert.equal(update.mock.calls[1].arguments[1].length, 63);
+  assert.equal(index.mock.callCount(), 1);
+  assert.equal(update.mock.callCount(), 2);
+  assert.equal(facts.mock.callCount(), 0);
+});
+
 test('native callers preserve ambiguity, depth, repeated edges and result caps', async t => {
   const { run } = await fixture(t, {
     'defs.ts': definition,
@@ -153,4 +203,30 @@ test('native callers preserve ambiguity, depth, repeated edges and result caps',
   assert.deepEqual(names(limited), ['greet', 'caller']);
   assert.deepEqual(limited.edges, direct.edges);
   assert.equal(limited.coverage.resultLimitReached, true);
+});
+
+test('lineage proves unique complete lines against the native declaration without changing navigation', async t => {
+  const lines = ['// é\r\n', 'export function load() {\r\n', '  return 1;\r\n', '}\r\n', '// é\r\n', '// end'];
+  const content = lines.join('');
+  const { root, write } = await fixture(t, { 'sample.ts': content });
+  const reader = createReader({ projectId: 'proof', workspaceRoot: root }, addon);
+  t.after(() => reader.close());
+  const navigation = () => reader.query(null, { projectCode: { operation: 'symbols', filePath: 'sample.ts' } });
+  const before = await navigation();
+  const prove = (filePath, postimages, symbol = 'load') => reader.query(null, { codeLineage: { filePath, postimages, symbol } });
+  const line = (startLine, value, lineCount = 1) => ({ startLine, lineCount, digest: digest(value) });
+  const requests = [line(1, lines[0]), line(2, lines.slice(1, 4).join(''), 3), line(5, lines[4]),
+    line(6, lines[5]), line(7, ''), line(1, '// é\n'), line(4, lines[2])];
+  const proof = await prove('sample.ts', requests);
+  assert.equal(proof.digest, digest(content));
+  assert.equal(proof.symbolsComplete, true);
+  assert.deepEqual(proof.symbols.map(s => [s.name, s.startLine, s.endLine]), [['load', 2, 4]]);
+  assert.deepEqual(proof.postimages, ['ambiguous', 'matched', 'ambiguous', 'matched', 'historical', 'historical', 'historical']);
+  assert.deepEqual((await prove('sample.ts', [], 'missing')).symbols, []);
+  assert.deepEqual(await navigation(), before);
+  assert.equal((await prove('../sample.ts', [])).state, 'unavailable');
+  assert.equal((await prove('absent.ts', [])).state, 'missing');
+  assert.equal((await prove('sample.ts', Array(65).fill(requests[0]))).state, 'unavailable');
+  await write('sample.ts', content.replace('1', '2'));
+  assert.equal((await prove('sample.ts', requests)).postimages[1], 'historical');
 });

@@ -98,7 +98,10 @@ test('adopted panel shows a reviewed snapshot read-only and closes on unavailabl
       details.dispatchEvent(new dom.window.Event('toggle'));
     });
     await settle();
-    assert.match(text(), /Reviewed snapshot revision 3 from project source-project\.\s*Read-only\. These records are never added to recall or model context\./);
+    assert.match(text(), /Reviewed snapshot revision 3 from project source-project\.\s*Read-only\. In the command palette, type adopted:[^]*Only a direct recall command adds a decision to model context\./);
+    assert.match(text(), /tracedecay recall-adopted f1/);
+    assert.match(text(), /tracedecay recall-adopted f3/);
+    assert.doesNotMatch(text(), /tracedecay recall-adopted f2/);
     assert.match(text(), /Decisions \(3\)/);
     assert.match(text(), /Rust builds go through Bazel/);
     assert.match(text(), /standing \(by person\)/);
@@ -135,6 +138,12 @@ test('adopted panel shows a reviewed snapshot read-only and closes on unavailabl
     assert.match(text(), /No reviewed adoption is available here\./);
     assert.doesNotMatch(text(), /Bazel|retracted/);
 
+    replies['adopted-decisions'].push(
+      f.decisionsPage([f.saved('f1', 'Old decision text')], 1), f.decisionsPage([f.forgotten('f1')]));
+    await click('Refresh adopted history');
+    assert.match(text(), /could not be read, so nothing from it is shown/);
+    assert.doesNotMatch(text(), /Old decision text|recall-adopted|Summaries for this thread/);
+
     // A storage fault is shown as such, never as an empty adoption.
     replies['adopted-decisions'].push({ ok: false, code: 'plugin-error', retryable: false,
       pluginError: { _tag: 'FeatureProjectStorageError', reason: 'invalid-record' } });
@@ -151,5 +160,51 @@ test('adopted panel shows a reviewed snapshot read-only and closes on unavailabl
     await render();
     assert.equal(container.querySelector('details').open, false);
     assert.equal(invocations.length, beforeRenewal);
+    await act(() => view.unmount());
+  });
+
+test('palette selection rereads only the exact adopted match and labels its source',
+  { skip, timeout: 30000 }, async () => {
+    const { act, createElement, createRoot, FeatureClientProvider, fixture: f } = await load();
+    const { DecisionSearchResult } = await import('../src/backgroundConsumerResult.tsx');
+    const { searchBackgroundConsumers } = await import('../src/backgroundConsumerSearch.ts');
+    const scope = { environmentId: 'host', projectId: 'source-project', threadId: 'thread' };
+    const match = { id: 'fact-1', index: 7, revision: 4 };
+    const { results: [hit] } = await searchBackgroundConsumers({
+      query: 'adopted: Bazel', limit: 10, scope, signal: new AbortController().signal,
+      invoke: async () => f.ok({ state: 'matches', adoption: f.adoption(), matches: [match] }),
+    });
+    const resultKey = hit.destination.resultKey;
+    const row = { state: 'recalled', adoption: f.adoption(), ...match, content: 'Use Bazel.', evidenceRevision: 'ev-1',
+      sources: f.saved(match.id, 'Use Bazel.').sources };
+    const root = document.getElementById('root');
+    const view = createRoot(root);
+    const calls = [];
+    const render = async reply => {
+      const client = { invoke: async (_, op, input, { scope }) => {
+        calls.push([op.localId, input, scope]);
+        return typeof reply === 'function' ? reply() : reply;
+      } };
+      await act(() => view.render(createElement(FeatureClientProvider, { client },
+        createElement(DecisionSearchResult, { scope, resultKey }))));
+    };
+    let current = f.ok(row);
+    await render(() => current);
+    assert.deepEqual(calls, [['adopted-decisions', { recall: { digest: f.digest('a'), index: 7 } }, scope]]);
+    assert.match(root.textContent, /Adopted · fact-1 · revision 4/);
+    assert.match(root.textContent, /snapshot revision 3 from source-env \/ source-project/);
+    assert.match(root.textContent, /Use Bazel\.[^]*evidence revision ev-1[^]*Thread thread · message m-fact-1/);
+    current = f.retracted();
+    await act(() => window.dispatchEvent(new window.Event('focus')));
+    assert.match(root.textContent, /decision is unavailable/);
+    assert.doesNotMatch(root.textContent, /Bazel|fact-1/);
+    for (const reply of [f.closed('stale'), f.ok({ ...row, index: 8 }),
+      f.ok({ ...row, adoption: f.adoption({ digest: f.digest('d') }) }),
+      f.ok({ ...row, sources: [{ ...row.sources[0], threadId: 'sibling' }] }),
+      f.decisionsPage([f.saved('fact-1', 'Archive only.')]), { ok: false, code: 'forbidden' }]) {
+      await render(reply);
+      assert.match(root.textContent, /decision is unavailable/);
+      assert.doesNotMatch(root.textContent, /Bazel|Archive only|fact-1/);
+    }
     await act(() => view.unmount());
   });

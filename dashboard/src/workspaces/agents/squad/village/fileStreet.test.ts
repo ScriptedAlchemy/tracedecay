@@ -15,6 +15,7 @@ vi.mock('three', async (importOriginal) => ({
       scene.updateMatrixWorld();
       camera.updateMatrixWorld();
     });
+    shadowMap = { enabled: false, autoUpdate: true, needsUpdate: false };
     setPixelRatio = vi.fn();
     setSize = vi.fn();
     dispose = vi.fn();
@@ -121,6 +122,8 @@ describe('repository village geometry', () => {
     expect(markers).toEqual(['TS', 'CODE', 'CODE', 'ART']);
     const edited = new T.Group();
     fileStreet(edited, [changed], 42, 28, 42, prior);
+    expect(edited.getObjectByName(workshop.path)!.scale.toArray())
+      .toEqual(town.getObjectByName(workshop.path)!.scale.toArray());
     let flags = 0;
     edited.getObjectByName(workshop.path)!.traverse((part) => { flags += Number(part.userData.tint === '#ffcd47'); });
     expect(flags).toBe(1);
@@ -148,7 +151,9 @@ describe('repository village geometry', () => {
       const positions = new Map([...map.querySelectorAll('button')].map((button) => {
         const path = button.textContent!;
         const site = scene.getObjectByName(path)!;
-        const { x, y } = site.getWorldPosition(new T.Vector3()).project(camera);
+        const foundation = site.getWorldPosition(new T.Vector3());
+        if (overview) expect(foundation.y).toBeGreaterThan(0);
+        const { x, y } = foundation.project(camera);
         const sign = ['--plot-x', '--plot-y'].map((key) => parseFloat(button.style.getPropertyValue(key)));
         expect(sign[0]).toBeCloseTo((1 + x) * 50);
         expect(sign[1]).toBeCloseTo((1 - y) * 50);
@@ -181,11 +186,23 @@ describe('repository village geometry', () => {
     for (const { path } of retained) expect(b.positions.get(path)).toEqual(a.positions.get(path));
 
     const target = retained[0]!.path;
+    expect(renderer.shadowMap.needsUpdate).toBe(true);
+    renderer.shadowMap.needsUpdate = false;
     graphics.focus(target);
+    expect(renderer.shadowMap.autoUpdate).toBe(false);
+    expect(renderer.shadowMap.needsUpdate).toBe(false);
     const [scene, camera] = rendered.lastCall!;
     const spot = scene.getObjectByName(target)!.getWorldPosition(new T.Vector3()).project(camera);
     expect(spot.x).toBeCloseTo(0);
     expect(Math.abs(spot.y)).toBeLessThan(0.4);
+    const beforeTurn = camera.position.clone();
+    const lot = scene.getObjectByName(target)!;
+    graphics.turn(1);
+    expect(camera.position.distanceTo(beforeTurn)).toBeGreaterThan(1);
+    expect(lot.getWorldPosition(new T.Vector3()).project(camera).x).toBeCloseTo(0);
+    graphics.turn(-1);
+    expect(camera.position.distanceTo(beforeTurn)).toBeLessThan(1e-6);
+    expect(renderer.shadowMap.needsUpdate).toBe(false);
     const newDraws = onInstanceDisposal(b.scene.children.at(-1)!);
     graphics.close();
     expect(newDraws.every((release) => release.mock.calls.length === 1)).toBe(true);

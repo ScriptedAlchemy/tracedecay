@@ -8,7 +8,8 @@ import { featureResourceDirectory } from '@t3tools/plugin-api/feature-resources'
 import { identity } from '../src/schema.ts';
 
 const here = import.meta.dirname;
-const staged = resolve(here, '../dist/resources', featureResourceDirectory(identity.pluginId, identity.releaseId));
+const dist = process.env.TRACEDECAY_TEST_DIST ?? resolve(here, '../dist');
+const staged = join(dist, 'resources', featureResourceDirectory(identity.pluginId, identity.releaseId));
 const timeoutMs = 20_000;
 const unavailable = { state: 'unavailable' };
 const symbols = { projectCode: { operation: 'symbols', filePath: 'src/a.ts' } };
@@ -28,7 +29,7 @@ before(async () => {
   await copyFile(resolve(here, '../engine.mjs'), join(helper, 'engine.mjs'));
   await symlink(entry, join(helper, 'engine.node.gz'));
 });
-after(() => rm(scratchRoot, { recursive: true, force: true }));
+after(() => scratchRoot && rm(scratchRoot, { recursive: true, force: true }));
 
 async function fixture(t) {
   const scratch = await realpath(await mkdtemp(join(scratchRoot, 'case-')));

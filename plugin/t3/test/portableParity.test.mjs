@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import * as Effect from 'effect/Effect';
-import { fixtureHost } from './fixtureHost.mjs';
+import { fixtureHost, serverImports } from './fixtureHost.mjs';
 import { installStandalone, runCli } from './standalonePortable.test.mjs';
 
 const fixture = resolve(import.meta.dirname,
@@ -44,7 +44,7 @@ test('isolated standalone and selected host agree on bounded graph, changes and 
 }, async t => {
   const scratch = await realpath(await mkdtemp(join(tmpdir(), 'td-portable-parity-')));
   t.after(() => rm(scratch, { recursive: true, force: true }));
-  const standalone = await installStandalone(scratch);
+  const standalone = await installStandalone(scratch, { enginePath: process.env.TD_PORTABLE_ENGINE });
   const checkout = join(scratch, 'checkout');
   await cp(fixture, checkout, { recursive: true });
   const git = (...args) => execFileSync('git', args, { cwd: checkout, env: standalone.env, encoding: 'utf8' });
@@ -76,21 +76,58 @@ test('isolated standalone and selected host agree on bounded graph, changes and 
   const revised = original.replace('join(",")', 'join(";")');
   assert.notEqual(original, revised);
 
+  const { load } = serverImports();
+  const verifyInstalledEffect = packaged && await Promise.all([
+    load('plugins/ArtifactStore'), load('plugins/nodeArtifact'), load('plugins/featureShares'),
+  ]);
   await host.run(Effect.gen(function* () {
     const runtime = yield* host.Runtime.FeatureRuntime;
     const commits = yield* host.Domain.DomainCommit;
     const [{ pluginId, releaseId, hostApiVersion, generation, available }] = runtime.catalog;
     assert.equal(available, true);
+    if (verifyInstalledEffect) {
+      const [{ resolveNodeEntry }, { loadNodePluginArtifact }, { featureNodeShares }] = verifyInstalledEffect;
+      const installed = yield* resolveNodeEntry(packaged);
+      const { featurePlugin } = yield* Effect.promise(() => loadNodePluginArtifact({
+        pluginId, releaseId, artifact: installed.artifacts.node,
+      }, featureNodeShares));
+      assert.equal(featureNodeShares['effect/Effect'].lib(), Effect);
+      assert.equal(Object.getPrototypeOf(featurePlugin.activate), Object.getPrototypeOf(Effect.succeed(null)));
+    }
     const release = { pluginId, releaseId, hostApiVersion, generation };
     let requests = 0;
     const invoke = (operationId, input) => runtime.invoke({ ...release, operationId, input, scope,
       operationVersion: '1', requestId: `parity-${++requests}`, deadlineMs: 30_000,
     }, host.principal).pipe(Effect.map(result => result.value));
-    const graph = Effect.fn('assertGraphParity')(function* (label, bytes) {
-      const hosted = yield* invoke('code-query', affected);
-      const local = readCode(label, affected);
+    const measure = process.env.TD_PARITY_BENCH === '1';
+    const samples = [];
+    const codePair = Effect.fn('compareCodeQuery')(function* (label, input, standaloneFirst = false, savedAt) {
+      let localMs;
+      const readLocal = () => {
+        const start = performance.now();
+        const result = readCode(label, input);
+        localMs = performance.now() - start;
+        return result;
+      };
+      const first = standaloneFirst ? readLocal() : undefined;
+      const start = performance.now();
+      const hosted = yield* invoke('code-query', input);
+      const completedAt = performance.now();
+      const local = first ?? readLocal();
+      if (measure) {
+        samples.push({ label, operation: input.operation, standaloneFirst, hostedMs: completedAt - start,
+          standaloneOneShotMs: localMs, hostedGeneration: hosted.index.generation,
+          standaloneGeneration: local.index.generation, hostedState: hosted.index.state,
+          standaloneState: local.index.state, filesIndexed: hosted.coverage.filesIndexed,
+          ...(savedAt === undefined ? {} : { saveToHostedResponseMs: completedAt - savedAt }) });
+      }
+      return { hosted, local };
+    });
+    const graph = Effect.fn('assertGraphParity')(function* (label, bytes, standaloneFirst = false, savedAt) {
+      const { hosted, local } = yield* codePair(label, affected, standaloneFirst, savedAt);
       assert.deepEqual(affectedEvidence(local), affectedEvidence(hosted));
       assert.equal(hosted.index.headCommit, head);
+      assert.equal(local.index.generation, 1);
       assert.equal(hosted.coverage.state, 'partial');
       assert.deepEqual(hosted.sourceDigests.find(row => row.path === path),
         { path, digest: hash(bytes), verified: true });
@@ -100,6 +137,12 @@ test('isolated standalone and selected host agree on bounded graph, changes and 
       return hosted.index.generation;
     });
     const initialGeneration = yield* graph('graph-before', original);
+    if (measure) {
+      for (let trial = 0; trial < 5; trial++) {
+        const generation = yield* graph(`graph-repeat-${trial}`, original, trial % 2 === 1);
+        assert.equal(generation, initialGeneration);
+      }
+    }
     const currentImpact = () => invoke('impact', { path, symbol });
     let authored = yield* currentImpact();
     for (let sequence = 1; sequence <= 5; sequence++) {
@@ -133,15 +176,22 @@ test('isolated standalone and selected host agree on bounded graph, changes and 
     };
     assertHistory(inspect('history-before'), authored, 'matching');
 
-    yield* Effect.promise(() => writeFile(source, revised));
-    const hostedFreshness = yield* invoke('code-query', { operation: 'freshness' });
-    const localFreshness = readCode('cold-freshness', { operation: 'freshness' });
+    const savedAt = yield* Effect.promise(async () => {
+      await writeFile(source, revised);
+      const saved = performance.now();
+      assert.equal(git('rev-parse', 'HEAD').trim(), head);
+      return saved;
+    });
+    const { hosted: hostedFreshness, local: localFreshness } =
+      yield* codePair('first-post-edit-freshness', { operation: 'freshness' }, false, savedAt);
     assert.equal(hostedFreshness.index.state, 'stale');
+    assert.equal(hostedFreshness.index.generation, initialGeneration);
+    assert.equal(hostedFreshness.index.headCommit, head);
     assert.equal(hostedFreshness.index.changedFiles, 1);
     assert.deepEqual(hostedFreshness.index.changedPaths, [path]);
     assert.equal(localFreshness.index.state, 'unindexed');
     assert.equal(localFreshness.index.headCommit, head);
-    assert.equal(yield* graph('graph-after', revised), initialGeneration + 1);
+    assert.equal(yield* graph('first-post-edit-graph', revised, false, savedAt), initialGeneration + 1);
 
     const localMap = read('map-after', '--survey', JSON.stringify(map));
     const hostedMap = yield* invoke('checkout-map', map);
@@ -153,5 +203,6 @@ test('isolated standalone and selected host agree on bounded graph, changes and 
     assert.deepEqual(mapEvidence(localMap), mapEvidence(hostedMap));
     assert.deepEqual(localMap.entries.map(({ path, changed }) => [path, changed]), [[path, 1]]);
     assertHistory(inspect('history-after'), yield* currentImpact(), 'changed');
+    if (measure) t.diagnostic('parity timings ' + JSON.stringify({ head, samples }));
   }));
 });

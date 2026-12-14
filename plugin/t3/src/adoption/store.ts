@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { FeatureContextInvocation, type FeatureContextRequest } from '@t3tools/plugin-api/feature-context';
 import { FeatureEvidence } from '@t3tools/plugin-api/feature-evidence';
 import {
   FeatureProjectStorage,
@@ -43,8 +44,24 @@ const plan = (record: AdoptionRecord, expectedRevision: number) => decodeCommit(
   changes: [{ type: 'put', key: recordKey, value: record }],
 }).pipe(Effect.mapError(() => new AdoptionError({ reason: 'oversized' })));
 
+// Browser readers share the structural schema. Check row digests here at the Node trust boundary.
+function validHistoryDigests(value: AdoptionExport) {
+  return value.payload.type !== 'snapshot' || !value.payload.fork || value.payload.fork.history.every(row =>
+    row.content === null || row.contentDigest === null ||
+    createHash('sha256').update(row.content).digest('hex') === row.contentDigest);
+}
+
+// A content digest fingerprints erased text. New reviews refuse it; readers
+// withhold it from records stored before this check.
+function scrubbedTombstones(value: AdoptionExport) {
+  if (value.payload.type !== 'snapshot' || !value.payload.fork) return true;
+  const forgotten = new Set(value.payload.facts.flatMap(fact => fact.status === 'forgotten' ? [fact.id] : []));
+  return value.payload.fork.history.every(row => row.contentDigest === null || !forgotten.has(row.factId));
+}
+
 const prepare = Effect.fn('TraceDecay.prepareAdoption')(function* (input: string) {
   const value = yield* decodeAdoptionExport(input);
+  if (!validHistoryDigests(value) || !scrubbedTombstones(value)) return yield* new AdoptionError({ reason: 'invalid-export' });
   return { digest: digestOf(value), export: value } satisfies AdoptionRecord;
 });
 
@@ -92,7 +109,7 @@ const load = Effect.fn('TraceDecay.loadAdoption')(function* (target: AdoptionPro
   if (
     (retracted ? handoff !== undefined || revision > 3 : revision !== (handoff ? 2 : 1)) ||
     !sameProject(record.export.target, target) ||
-    !validExport(record.export) ||
+    !validExport(record.export) || !validHistoryDigests(record.export) ||
     digestOf(record.export) !== record.digest ||
     (handoff !== undefined && (digestOf(handoff.handoff) !== handoff.digest || !handoffMatches(handoff.handoff, record)))
   ) return yield* new AdoptionError({ reason: 'occupied' });
@@ -241,5 +258,18 @@ export const readHandedOffAdoption = Effect.fn('TraceDecay.readHandedOffAdoption
   const current = yield* load(scope);
   if (current === null) return null;
   if (current.record.export.payload.type === 'retraction') return current;
+  return current.record.handoff ? current : null;
+});
+
+/** The direct-user context caller separately verifies the exact persisted request. */
+export const readContextAdoption = Effect.fn('TraceDecay.readContextAdoption')(function* (request: FeatureContextRequest) {
+  const { scope, principal, pluginId, consumerPluginId } = yield* FeatureServiceInvocation;
+  const invocation = yield* FeatureContextInvocation;
+  if (scope.type !== 'thread' || !('runId' in principal) || principal.runId !== request.runId ||
+      consumerPluginId !== pluginId || !sameProject(scope, request.scope) || scope.threadId !== request.scope.threadId ||
+      !sameProject(invocation.scope, scope) || invocation.scope.threadId !== scope.threadId)
+    return yield* new AdoptionError({ reason: 'unauthorized' });
+  const current = yield* load(scope);
+  if (current === null || current.record.export.payload.type === 'retraction') return current;
   return current.record.handoff ? current : null;
 });

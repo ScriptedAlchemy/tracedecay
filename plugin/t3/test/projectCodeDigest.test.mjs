@@ -24,7 +24,7 @@ async function fixture(t) {
   });
   reader = createReader({ projectId: 'source-digest', workspaceRoot: root }, addon);
   return {
-    write: source => writeFile(join(root, filePath), source),
+    write: (source, path = filePath) => writeFile(join(root, path), source),
     query: projectCode => reader.query(null, { projectCode }),
     impact: () => reader.query(null, { path: filePath }),
   };
@@ -119,4 +119,22 @@ test('a save during extraction invalidates unchanged declarations even if the sa
   assert.deepEqual(fresh.nodes.map(node => node.name), ['lookup']);
   assert.deepEqual(fresh.sourceDigests, [{ path: filePath, verified: true, digest: digest(second) }]);
   assert.equal((await repo.impact()).sourceDigest, before.sourceDigest);
+});
+
+test('impact jumps carry the digest of each destination even when only a caller changes', async t => {
+  const repo = await fixture(t);
+  const definition = 'export function greet() {}\n';
+  const caller = 'import { greet } from "./worker";\nexport function start() { greet(); }\n';
+  await repo.write(definition);
+  await repo.write(caller, 'caller.ts');
+  const first = await repo.impact();
+  assert.equal(first.symbols.find(row => row.name === 'greet').sha256, digest(definition));
+  assert.equal(first.callers.find(row => row.path === 'caller.ts').sha256, digest(caller));
+  const edited = '\n' + caller;
+  await repo.write(edited, 'caller.ts');
+  const second = await repo.impact();
+  assert.equal(second.digest, first.digest);
+  const changed = second.callers.find(row => row.path === 'caller.ts');
+  assert.equal(changed.sha256, digest(edited));
+  assert.equal(changed.line, 3);
 });

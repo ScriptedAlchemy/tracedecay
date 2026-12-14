@@ -101,6 +101,7 @@ test('emitted assisted review is explicit, recovers a lost receipt, and hides on
     assert.deepEqual((await state()).modelReads, [{ scope, input: target }]);
     await page.getByText(/T3 leaves out the file path, contents, and chat history/).waitFor();
     await page.getByText(/provider may charge/).waitFor();
+    await page.getByText(/T3 supplies no tools.*built-in tools/).waitFor();
     await page.getByText(/Nothing changes automatically/).waitFor();
     assert.equal((await state()).commands.length, 0);
     await page.getByLabel('Provider instance').selectOption('generator');

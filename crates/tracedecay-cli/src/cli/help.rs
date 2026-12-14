@@ -705,7 +705,12 @@ one exact observation and \
 renders the honest remote shard coverage next to the caller's own pending \
 local spool. `revoke` asks the running daemon to revoke every enrollment of \
 a node it provisioned; that node's later capture, transfer and replay are \
-refused as revoked, and its unredeemed grants can no longer enroll it. Protocol actions take a typed `RemoteProtocolRequestV1` \
+refused as revoked, and its unredeemed grants can no longer enroll it. \
+`ledger` and `export` read the running daemon's own records and need no \
+listener, credential or query policy: `ledger` reads a project's replayed \
+observations with their receipts, replay provenance and writer fences, and \
+`export` writes every node-store table and replayed-observation ledger to a \
+new JSON Lines file sealed by a SHA-256 trailer. Protocol actions take a typed `RemoteProtocolRequestV1` \
 JSON body from `--request-file` (`-` reads stdin) and send credentials only \
 from files. `--json` emits one canonical JSON line.";
 
@@ -732,6 +737,8 @@ Examples:
   tracedecay remote failover --endpoint https://brain.example/remote/ \\
       --credential-file cred.bin --request-file failover.json
   tracedecay remote revoke --node-id node.lost   Revoke a lost machine's node
+  tracedecay remote ledger --project-id project.x --observation-id OBSERVATION_ID --json
+  tracedecay remote export --output remote-brain.jsonl
 
 Related: tracedecay daemon (local HTTP + optional Remote Brain TLS listener),
 tracedecay doctor (same operational identities).";

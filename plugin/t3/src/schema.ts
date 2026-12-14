@@ -1,26 +1,51 @@
-import { IsoDateTime, OrchestrationV2TurnItemStatus, PullRequestChecksState, PullRequestReviewDecision, PullRequestState } from '@t3tools/contracts';
+import { GitRefName, IsoDateTime, OrchestrationV2TurnItemStatus, PositiveInt, PullRequestChecksState, PullRequestReviewDecision, PullRequestState } from '@t3tools/contracts';
 import { defineFeatureOperation } from '@t3tools/plugin-api/feature';
 import { FeatureProjectStorageCursor, FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import * as Schema from 'effect/Schema';
+import * as SchemaGetter from 'effect/SchemaGetter';
 import { ProviderChoice } from './generationModel.ts';
 import { Survey, surveyInput } from './core/survey.ts';
 
 export { Survey };
 
 const nullable = Schema.NullOr(Schema.String);
-const checkout = Schema.Struct({ id: Schema.String, name: Schema.String, branch: nullable });
+const checkout = Schema.Struct({
+  id: Schema.String, name: Schema.String, branch: nullable,
+  digest: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))),
+});
 const workIdentity = { id: Schema.String, scope: Schema.String, key: Schema.String, title: nullable };
 const linkedWork = Schema.Union([
   Schema.Struct({ kind: Schema.Literal('pr'), ...workIdentity,
     linkKey: Schema.optionalKey(Schema.Struct({ host: Schema.String, repository: Schema.String, number: Schema.Int })),
+    stack: Schema.optionalKey(Schema.Struct({
+      base: GitRefName, partial: Schema.Boolean,
+      layers: Schema.Array(Schema.Struct({ id: Schema.String, position: PositiveInt })),
+    })),
     snapshot: Schema.NullOr(Schema.Struct({
-    state: PullRequestState, draft: Schema.Boolean, checks: Schema.NullOr(PullRequestChecksState),
-    review: Schema.NullOr(PullRequestReviewDecision), syncedAt: Schema.String,
-    updatedAt: Schema.optionalKey(Schema.String), rebaseRequired: Schema.optionalKey(Schema.Boolean),
-  })) }),
+      state: PullRequestState, draft: Schema.Boolean, checks: Schema.NullOr(PullRequestChecksState),
+      review: Schema.NullOr(PullRequestReviewDecision), syncedAt: Schema.String,
+      headBranch: Schema.optionalKey(GitRefName), baseBranch: Schema.optionalKey(GitRefName),
+      updatedAt: Schema.optionalKey(Schema.String), rebaseRequired: Schema.optionalKey(Schema.Boolean),
+    })) }),
   Schema.Struct({ kind: Schema.Literal('issue'), ...workIdentity }),
 ]);
+// The server can trim the work list to fit the thread after projection.
+const visibleWork = Schema.Array(linkedWork).pipe(Schema.decode({
+  decode: SchemaGetter.passthrough(),
+  encode: SchemaGetter.transform(work => {
+    const ids = new Set(work.filter(item => item.kind === 'pr').map(item => item.id));
+    return work.map(item => {
+      if (item.kind !== 'pr' || !item.stack) return item;
+      const layers = item.stack.layers.filter(layer => ids.has(layer.id));
+      if (layers.length === item.stack.layers.length) return item;
+      const snapshot = item.snapshot && { ...item.snapshot };
+      if (snapshot && snapshot.baseBranch !== item.stack.base) delete snapshot.baseBranch;
+      return { ...item, snapshot, stack: { ...item.stack, layers, partial: true } };
+    });
+  }),
+}));
 const actor = Schema.Struct({
+  childThreadId: Schema.optionalKey(Schema.String),
   settled: Schema.optionalKey(Schema.Boolean), quiet: Schema.optionalKey(Schema.Boolean),
   files: Schema.optionalKey(Schema.Array(Schema.Struct({
     id: Schema.String, kind: Schema.Literals(['file_change', 'checkpoint']), path: Schema.String,
@@ -35,12 +60,13 @@ const actor = Schema.Struct({
     status: Schema.Literals(['completed', 'failed', 'cancelled', 'interrupted']),
     checkoutId: nullable, exitCode: Schema.optionalKey(Schema.Int),
   }))),
-  checkout: Schema.optionalKey(checkout), work: Schema.optionalKey(Schema.Array(linkedWork)),
+  checkout: Schema.optionalKey(checkout), work: Schema.optionalKey(visibleWork),
   id: Schema.String, name: Schema.String, provider: Schema.String, parentId: nullable,
   link: Schema.Literals(['root', 'linked', 'missing_parent', 'cycle']),
   status: nullable, startedAt: nullable, endedAt: nullable,
 });
 const operation = Schema.Struct({
+  childThreadId: Schema.optionalKey(Schema.String),
   id: Schema.String, actorId: nullable, kind: Schema.String, label: Schema.String, status: Schema.String,
 });
 const request = Schema.Struct({
@@ -82,7 +108,7 @@ export const Checkpoint = Schema.Struct({
 });
 
 export const identity = {
-  pluginId: 'tracedecay/workspace', releaseId: 'tracedecay-v8', hostApiVersion: '1',
+  pluginId: 'tracedecay/workspace', releaseId: 'tracedecay-v21', hostApiVersion: '1',
 } as const;
 
 export const generationModels = defineFeatureOperation({

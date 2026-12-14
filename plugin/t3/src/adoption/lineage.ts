@@ -1,18 +1,19 @@
 import { createHash } from 'node:crypto';
 import { OrchestrationV2ConversationMessageJson, OrchestrationV2RunJson, OrchestrationV2TurnItemJson } from '@t3tools/contracts';
+import type { FeatureContextRequest } from '@t3tools/plugin-api/feature-context';
 import { FeatureEvidence, FeatureEvidenceError } from '@t3tools/plugin-api/feature-evidence';
 import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { AdoptionError, sameProject, type AdoptionExport, type AdoptionProject } from './schema.ts';
-import { readAdoption, readHandedOffAdoption } from './store.ts';
+import { readAdoption, readContextAdoption, readHandedOffAdoption } from './store.ts';
 
 type Snapshot = Extract<AdoptionExport['payload'], { type: 'snapshot' }>;
 type Summary = Snapshot['summaries'][number];
 type Source = Exclude<Summary['sources'][number], { kind: 'summary' }>;
 type Message = typeof OrchestrationV2ConversationMessageJson.Type;
 
-const maxEdges = 128;
+export const maxAdoptionEdges = 128;
 const maxFanIn = 24;
 const maxRecordCharacters = 32_768;
 const pageSize = 8_192;
@@ -33,7 +34,7 @@ function orderedSources(summaries: Snapshot['summaries'], root: Summary) {
         summary.sources.length > maxFanIn) return false;
     ancestors.add(summary.id);
     for (const source of summary.sources) {
-      if (++edges > maxEdges || (source.kind === 'summary') !== (summary.sources[0].kind === 'summary')) return false;
+      if (++edges > maxAdoptionEdges || (source.kind === 'summary') !== (summary.sources[0].kind === 'summary')) return false;
       if (source.kind !== 'summary') sources.push(source);
       else {
         const child = byId.get(source.summaryId);
@@ -108,24 +109,11 @@ function isTextBoundary(text: string, offset: number) {
   return !(previous >= 0xd800 && previous <= 0xdbff && next >= 0xdc00 && next <= 0xdfff);
 }
 
-type StoredAdoption = Effect.Success<ReturnType<typeof readAdoption>>;
-
-// The maintenance task reads its authorized target. The ordinary release reads
-// only a handed-off record. Both read it before and after the evidence pass.
-const verifyLineage = <E, R>(summaryId: string, read: Effect.Effect<StoredAdoption, E, R>) => Effect.gen(function* () {
-  const before = yield* read;
-  if (!before) return yield* missing();
-  const { payload, revision } = before.record.export;
-  if (payload.type === 'retraction') return yield* new AdoptionError({ reason: 'retracted' });
-
+// A single evidence revision and per-read caches serve both summary lineage
+// and explicit adopted fact recall. Neither reader trusts an imported digest alone.
+export const openAdoptionEvidence = Effect.gen(function* () {
   const { scope } = yield* FeatureServiceInvocation;
-  const root = payload.summaries.find(summary => summary.id === summaryId);
-  if (scope.type !== 'thread') return yield* new AdoptionError({ reason: 'unauthorized' });
-  if (!root) return yield* missing();
-  if (scope.threadId !== root.threadId) return yield* new AdoptionError({ reason: 'scope-mismatch' });
-  const sources = orderedSources(payload.summaries, root);
-  if (sources === null) return yield* incomplete();
-
+  if (scope.type !== 'thread') return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
   const evidence = yield* FeatureEvidence;
   const readWorkspace = evidence.readWorkspace.pipe(Effect.flatMap(workspace =>
     sameProject(workspace.scope, scope) && workspace.scope.threadId === scope.threadId &&
@@ -148,7 +136,8 @@ const verifyLineage = <E, R>(summaryId: string, read: Effect.Effect<StoredAdopti
     }
     return status;
   });
-  for (const source of sources) {
+  const verify = Effect.fn('TraceDecay.verifyAdoptionSource')(function* (source: Source) {
+    if (source.threadId !== scope.threadId || source.projectId !== scope.projectId) return yield* stale();
     let text: string;
     let digest: string;
     if (source.kind === 'turn_item') {
@@ -191,12 +180,39 @@ const verifyLineage = <E, R>(summaryId: string, read: Effect.Effect<StoredAdopti
     if (range === undefined ? text.length > 6_000 :
         range.total !== text.length || !isTextBoundary(text, range.start) ||
         !isTextBoundary(text, range.end)) return yield* incomplete();
-  }
+  });
+  const check = Effect.gen(function* () {
+    if ((yield* readWorkspace).revision !== evidenceRevision) return yield* stale();
+  });
+  return { verify, check, evidenceRevision, threadId: scope.threadId };
+});
+
+type StoredAdoption = Effect.Success<ReturnType<typeof readAdoption>>;
+
+// The maintenance task reads its authorized target. The ordinary release reads
+// only a handed-off record. Both read it before and after the evidence pass.
+const verifyLineage = <E, R>(summaryId: string, read: Effect.Effect<StoredAdoption, E, R>) => Effect.gen(function* () {
+  const before = yield* read;
+  if (!before) return yield* missing();
+  const { payload, revision } = before.record.export;
+  if (payload.type === 'retraction') return yield* new AdoptionError({ reason: 'retracted' });
+
+  const { scope } = yield* FeatureServiceInvocation;
+  const root = payload.summaries.find(summary => summary.id === summaryId);
+  if (scope.type !== 'thread') return yield* new AdoptionError({ reason: 'unauthorized' });
+  if (!root) return yield* missing();
+  if (scope.threadId !== root.threadId) return yield* new AdoptionError({ reason: 'scope-mismatch' });
+  const sources = orderedSources(payload.summaries, root);
+  if (sources === null) return yield* incomplete();
+
+  const { verify, check, evidenceRevision } = yield* openAdoptionEvidence;
+  for (const source of sources) yield* verify(source);
 
   const after = yield* read;
   if (after?.record.export.payload.type === 'retraction') return yield* new AdoptionError({ reason: 'retracted' });
-  if (after?.collectionRevision !== before.collectionRevision || after.record.digest !== before.record.digest ||
-      (yield* readWorkspace).revision !== evidenceRevision) return yield* stale();
+  if (after?.collectionRevision !== before.collectionRevision || after.record.digest !== before.record.digest)
+    return yield* stale();
+  yield* check;
   return {
     summaryId, revision, adoptionDigest: before.record.digest, evidenceRevision,
     sources: sources.map(source => ({
@@ -210,3 +226,26 @@ export const verifyAdoptionLineage = (target: AdoptionProject, summaryId: string
   verifyLineage(summaryId, readAdoption(target)).pipe(Effect.withSpan('TraceDecay.verifyAdoptionLineage'));
 export const verifyHandedOffLineage = (summaryId: string) =>
   verifyLineage(summaryId, readHandedOffAdoption()).pipe(Effect.withSpan('TraceDecay.verifyHandedOffLineage'));
+
+export const verifyContextFact = Effect.fn('TraceDecay.verifyContextFact')(function* (
+  request: FeatureContextRequest, factId: string,
+) {
+  const read = readContextAdoption(request);
+  const before = yield* read;
+  if (!before?.record.handoff || before.record.export.payload.type !== 'snapshot') return yield* missing();
+  const { payload, source } = before.record.export;
+  const fact = payload.facts.find(row => row.id === factId);
+  const lineage = payload.fork?.facts.find(row => row.factId === factId);
+  if (fact?.status !== 'saved' || lineage?.supersededBy != null || !fact.content.trim() ||
+      !fact.sources.length || fact.sources.length > maxAdoptionEdges) return yield* missing();
+  const evidence = yield* openAdoptionEvidence;
+  for (const citation of fact.sources) yield* evidence.verify({ ...citation, kind: 'message' });
+  const after = yield* read;
+  if (after?.collectionRevision !== before.collectionRevision || after.record.digest !== before.record.digest ||
+    after.record.handoff?.digest !== before.record.handoff.digest) return yield* stale();
+  yield* evidence.check;
+  return { fact, evidenceRevision: evidence.evidenceRevision, adoption: {
+    digest: before.record.digest, handoffDigest: before.record.handoff.digest,
+    collectionRevision: before.collectionRevision, source,
+  }, supersedes: lineage?.supersedes ?? null, verdict: lineage?.verdict ?? null };
+});

@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { chmod, cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
-import { hostTarget, pinnedVariants, targetKey } from '../distribution.mjs';
-import { checkDistribution, expectedQuery, probeRuntime, qualifyDistribution, receiptKind, requireQualified, requiredChecks }
+import { companionName, hostTarget, pinnedVariants, targetKey } from '../distribution.mjs';
+import { checkDistribution, expectedQuery, isolationCheck, probeRuntime, qualifyDistribution, receiptKind, requireQualified, requiredChecks }
   from '../qualification.mjs';
 import { traceDecayRelease } from '../src/release.ts';
 
@@ -14,7 +14,8 @@ const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const resources = (platform, architecture) => [{ localId: 'engine', kind: 'node-worker', path: 'engine.mjs',
   protocol: 'query-v1', size: 1, sha256: '1'.repeat(64), platforms: [platform], architectures: [architecture],
   maxInputBytes: 1, maxFrameBytes: 1 }, { localId: 'addon', kind: 'data', path: 'engine.node.gz', size: 1,
-  sha256: '0'.repeat(64), platforms: [platform], architectures: [architecture], maxInputBytes: 1, maxFrameBytes: 1 }];
+  sha256: '0'.repeat(64), platforms: [platform], architectures: [architecture], maxInputBytes: 1, maxFrameBytes: 1,
+  gzip: { size: 1, sha256: '2'.repeat(64) } }];
 const variant = (platform, architecture, libc, inventory) => ({ platform, architecture, libc, minNapi: 8,
   release: traceDecayRelease('n', 'w', resources(platform, architecture)), inventorySha256: inventory.repeat(64) });
 const receiptFor = (item, runtime = {}) => ({
@@ -71,6 +72,12 @@ test('the shipped worker answers a native query on this host and fails closed on
     assert.equal(receipt.target, targetKey(host));
     assert.equal(receipt.runtime.kind, 'node');
     assert.equal(receipt.query.path, 'src/checkout.ts');
+    // A second project ran at the same time from the same read-only stage.
+    assert.ok(receipt.checks.includes(isolationCheck));
+    assert.deepEqual([receipt.isolation.projects, receipt.isolation.sharedStage, receipt.isolation.peer.path],
+      [2, true, 'src/refund.ts']);
+    assert.notEqual(receipt.isolation.peer.sourceDigest, receipt.query.sourceDigest);
+    assert.equal(receipt.environment.path, '/usr/bin:/bin');
     const variants = await pinnedVariants({ directory: distribution, pin });
     const selected = variants.filter(item => targetKey(item) === targetKey(host));
     assert.deepEqual(requireQualified(selected, [receipt]), [{ target: targetKey(host), runtimes: ['node'] }]);
@@ -84,6 +91,15 @@ test('the shipped worker answers a native query on this host and fails closed on
     // Private copies only. A changed addon or helper must stop before the worker runs.
     const root = await mkdtemp(join(tmpdir(), 'tracedecay-qualify-test-'));
     try {
+      const wrongAbi = join(root, 'wrong-abi');
+      await mkdir(wrongAbi);
+      await symlink(join(distribution, 'plugin-artifacts'), join(wrongAbi, 'plugin-artifacts'));
+      const wrongManifest = JSON.parse(await readFile(join(distribution, companionName)));
+      wrongManifest.variants.find(item => targetKey(item) === receipt.target).minNapi = 1;
+      const wrongBytes = canonicalArtifactJson(wrongManifest);
+      await writeFile(join(wrongAbi, companionName), wrongBytes);
+      await assert.rejects(qualifyDistribution(wrongAbi, sha256(wrongBytes)), /Node-API level differs/);
+
       const installed = join('plugin-artifacts/installed', receipt.inventorySha256);
       const inventory = JSON.parse(await readFile(join(distribution, installed, 'inventory.json')));
       for (const [name, pattern] of [['engine.node.gz', /addon bytes differ/], ['engine.mjs', /engine bytes differ/]]) {

@@ -369,6 +369,17 @@ impl DaemonRemoteCredentialAuthorityV1 {
         self.register_storage(node_id.clone(), storage)
     }
 
+    /// Every node store this daemon provisioned or mounted, in node order.
+    pub fn registered_node_ids(
+        &self,
+    ) -> std::result::Result<Vec<BrainNodeId>, DaemonRemoteCredentialRegistryErrorV1> {
+        let state = self
+            .state
+            .read()
+            .map_err(|_| DaemonRemoteCredentialRegistryErrorV1::Unavailable)?;
+        Ok(state.nodes.keys().cloned().collect())
+    }
+
     /// The storage of a node this daemon already provisioned or mounted.
     /// `None` means the node was never registered here.
     pub fn registered_node_storage(

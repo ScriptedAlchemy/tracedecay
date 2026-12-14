@@ -6,6 +6,7 @@ import { Village } from './Village.tsx';
 
 const scene = vi.hoisted(() => ({
   visit: vi.fn(),
+  presence: vi.fn(),
   update: vi.fn(),
   reset: vi.fn(),
   zoom: vi.fn(),
@@ -376,4 +377,156 @@ it('stops advancing in a hidden document and leaves replay when data is stale', 
     hidden.mockRestore();
     vi.useRealTimers();
   }
+});
+
+it('marks the host-reported operator in a large roster without changing the selected resident or camera', async () => {
+  const props = villageFixture();
+  vi.stubGlobal('matchMedia', () => ({
+    matches: true,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
+  const streets = [
+    ...props.streets,
+    ...Array.from({ length: 24 }, (_, index) => [{
+      ...props.streets[0]![0]!,
+      district: `district-${index}`,
+      actor: {
+        ...props.streets[0]![0]!.actor,
+        id: `actor-${index}`,
+        name: `Resident ${index}`,
+        files: [],
+      },
+    }]),
+  ];
+  const readIssues = vi.fn();
+  const renderVisit = (actorId?: string, state: 'focused' | 'composing' = 'focused', stale = false) =>
+    <Village {...props} streets={streets} selectedId="Basil" stale={stale}
+      projectWork={{ readIssues, ...(actorId && { operator: { actorId, state } }) }} />;
+  const { rerender } = render(renderVisit('Rowan', 'focused'));
+  await waitFor(() => expect(scene.presence).toHaveBeenLastCalledWith('Rowan', false));
+  expect(screen.getByText('You’re here · Rowan')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /You’re here/ })).toBeNull();
+  const updates = scene.update.mock.calls.length;
+  const zoom = screen.getByRole('button', { name: 'Zoom in' });
+  zoom.focus();
+  rerender(renderVisit('actor-23', 'composing'));
+  expect(scene.presence).toHaveBeenLastCalledWith('actor-23', true);
+  expect(screen.getByText(/You’re composing · Resident 23/)).toBeTruthy();
+  expect(document.activeElement).toBe(zoom);
+  expect(scene.update).toHaveBeenCalledTimes(updates);
+  expect(props.onSelect).not.toHaveBeenCalled();
+  rerender(renderVisit());
+  expect(screen.queryByText(/You’re (here|composing)/)).toBeNull();
+  rerender(renderVisit('actor-23', 'focused', true));
+  expect(screen.queryByText(/You’re (here|composing)/)).toBeNull();
+  rerender(renderVisit('absent', 'composing'));
+  expect(screen.queryByText(/You’re (here|composing)/)).toBeNull();
+  rerender(renderVisit('Rowan', 'focused'));
+  await openReplay();
+  expect(screen.queryByText(/You’re (here|composing)/)).toBeNull();
+  expect(scene.presence.mock.lastCall?.[0]).toBeUndefined();
+});
+
+it('suppresses the operator marker while the document or village is hidden and restores only the latest host signal', async () => {
+  const props = villageFixture();
+  const readIssues = vi.fn();
+  let intersect: (visible: boolean) => void = () => {};
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(notify: IntersectionObserverCallback) {
+      intersect = (isIntersecting) => {
+        const entry = { isIntersecting } as IntersectionObserverEntry;
+        act(() => notify([entry], {} as IntersectionObserver));
+      };
+    }
+    observe() {}
+    disconnect() {}
+  });
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+  const renderVisit = (state: 'focused' | 'composing') =>
+    <Village {...props} projectWork={{ readIssues, operator: { actorId: 'Rowan', state } }} />;
+  try {
+    const { rerender } = render(renderVisit('composing'));
+    intersect(true);
+    await waitFor(() => expect(scene.presence).toHaveBeenLastCalledWith('Rowan', true));
+    hidden.mockReturnValue(true);
+    fireEvent(document, new Event('visibilitychange'));
+    expect(screen.queryByText(/You’re composing/)).toBeNull();
+    expect(scene.presence.mock.lastCall?.[0]).toBeUndefined();
+    rerender(renderVisit('focused'));
+    expect(screen.queryByText(/You’re here/)).toBeNull();
+    intersect(false);
+    hidden.mockReturnValue(false);
+    fireEvent(document, new Event('visibilitychange'));
+    expect(screen.queryByText(/You’re here/)).toBeNull();
+    intersect(true);
+    expect(screen.getByText('You’re here · Rowan')).toBeTruthy();
+    expect(scene.presence).toHaveBeenLastCalledWith('Rowan', false);
+  } finally {
+    hidden.mockRestore();
+  }
+});
+
+it('travels between observed stack layers and separately lists issues linked to the thread', async () => {
+  const props = villageFixture();
+  const stack = { base: 'main', partial: true, layers: [{ id: 'left', position: 1 }, { id: 'right', position: 3 }] };
+  const snapshot = {
+    state: 'open' as const, draft: false, checks: 'passing' as const, review: null, syncedAt: '2026-12-11T00:00:00Z',
+  };
+  const work = [
+    { id: 'left', kind: 'pr' as const, scope: 'town', key: '#3', title: 'Bridge', stack,
+      snapshot: { ...snapshot, headBranch: 'foundation', baseBranch: 'main' } },
+    { id: 'right', kind: 'pr' as const, scope: 'town', key: '#5', title: 'Railings', stack, snapshot },
+    { id: 'garden', kind: 'issue' as const, scope: 'town', key: '#8', title: 'Paving' },
+  ];
+  const first = props.streets[0]![0]!;
+  const actor = { ...first.actor, work, checkout: { id: 'town', name: 'Town', branch: 'planning' } };
+  const { container } = render(<Village {...props} streets={[[{ ...first, actor }]]} />);
+  await waitFor(() => expect(container.querySelector('.td-town')?.getAttribute('data-ready')).toBe('true'));
+  fireEvent.click(container.querySelector('.td-town-work')!);
+  const caption = () => container.querySelector('.td-town-destination')!;
+  expect(caption().textContent).toContain('foundation → main');
+  expect(caption().textContent).toContain('Thread branch · planning');
+  expect(caption().textContent).toContain('bottom to top · partial');
+  const layers = within(screen.getByRole('group', { name: 'Stack layers' }));
+  expect(layers.getAllByRole('button').length).toBe(2);
+  fireEvent.click(layers.getByText('3 · PR #5'));
+  expect(caption().textContent).toContain('Railings');
+  expect(caption().textContent).not.toContain('foundation');
+  fireEvent.click(screen.getByText(/Also linked in these threads/));
+  fireEvent.click(within(caption() as HTMLElement).getByText('Issue #8 · town'));
+  expect(caption().textContent).toContain('Paving');
+  expect(screen.queryByRole('group', { name: 'Stack layers' })).toBeNull();
+});
+
+it('updates an open issue when the missing resident arrives independently of list coverage', async () => {
+  const props = {
+    ...villageFixture(),
+    journal: {
+      views: null, residents: null, attention: null, detail: null,
+      returning: false, requests: 0, partial: false,
+    },
+  };
+  const issue = { id: 'paving', key: '#8', title: 'Paving', scope: 'town', kind: 'issue' as const };
+  const readIssues = vi.fn(async () => ({
+    issues: [issue], partial: true, observedAt: '2026-12-11T00:00:00Z',
+  }));
+  const projectWork = { readIssues };
+  const { container, rerender } = render(<Village {...props} projectWork={projectWork} partialRoster />);
+  await waitFor(() => expect(container.querySelector('.td-town')?.getAttribute('data-ready')).toBe('true'));
+  const explore = () => fireEvent.click(screen.getByRole('button', { name: 'Explore' }));
+  explore();
+  fireEvent.click(screen.getByRole('button', { name: 'Explore open issues' }));
+  const caption = () => container.querySelector('.td-town-destination')?.textContent;
+  await waitFor(() => expect(caption()).toContain('No link observed · incomplete roster'));
+  const streets = props.streets.map(rows => rows.map(row => ({
+    ...row, actor: { ...row.actor, work: row.actor.id === 'Basil' ? [issue] : [] },
+  })));
+  rerender(<Village {...props} projectWork={projectWork} streets={streets} />);
+  expect(caption()).toContain('Paving');
+  expect(caption()).toContain('Linked in this squad');
+  expect(caption()).toContain('Basil');
+  explore();
+  expect(screen.getByRole('region', { name: 'Explore' }).textContent).toContain('Partial list');
+  expect(readIssues).toHaveBeenCalledOnce();
 });

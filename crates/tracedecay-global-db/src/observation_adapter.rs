@@ -2211,6 +2211,9 @@ fn map_observation_submit_error(
             StorageRuntimeErrorV1::ObservationCursorAdvanceCollision => {
                 ObservationStoreError::CursorAdvanceCollision
             }
+            StorageRuntimeErrorV1::SanitizationReceiptCollision => {
+                ObservationStoreError::SanitizationReceiptCollision
+            }
             StorageRuntimeErrorV1::ObservationCursorAdvanceLedgerDisagreement { disagreement } => {
                 ObservationStoreError::CursorAdvanceLedgerDisagreement { disagreement }
             }

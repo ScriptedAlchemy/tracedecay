@@ -1,17 +1,16 @@
 # Retiring the Remote Brain transport without losing data
 
-T3 paired environments serve bounded hosted activity reads. This guide
-explains how an operator can stop serving standalone Remote Brain
-on a profile without stranding offline captures, replay state or exact-query
-data, and which workflows still need the transport. It changes no default.
-Nothing here deletes or exports a store.
+T3 paired environments serve bounded hosted activity reads. Before disabling
+standalone Remote Brain, check which callers still use it and which profiles
+hold data that only it can transfer, replay, or query.
 
 ## What stays where
 
-Hosted mode needs no TraceDecay daemon, listener, profile database or host
-hook. The installed CPA v2 / TraceDecay v7 pair served a hosted code read with
-a `tracedecay` shim that recorded zero invocations, and no profile or hook
-directory appeared. Standalone keeps its own profile and works without T3.
+Hosted mode runs its feature worker under T3, with T3 owning authorization and
+canonical records. A paired request must name its destination. Thread activity
+uses the destination's admission decision, and the response keeps its revision,
+lower bounds and missing coverage. Standalone keeps its own profile and works
+without T3. See [hosted evidence](../plugin/t3/HOSTED-EVIDENCE.md).
 
 The Remote Brain TLS listener binds only when the daemon runs with
 `--remote-listen`, `--remote-tls-cert` and `--remote-tls-key`. Stopping it does
@@ -22,19 +21,25 @@ not delete anything. These records stay in the profile either way:
 - writer fences, replay policy and query policy
 - encrypted spool frames with their sequence and predecessor event ids
 - replay receipts and commit sequences
-- replayed observations in the project session store
+- replayed observations and their sanitization receipts in the project session store
 - remote deletion records
 
-## Workflow disposition
+## Callers and data to preserve
 
-| Workflow | Disposition |
-| --- | --- |
-| Hosted thread-activity reads across machines | Use T3 paired environments. No Remote Brain service is involved. |
-| Offline capture on a joined node | Keep. Captures stay pending while the authority is unreachable, through a restart and a restart without the listener. Drain them before retiring the node. |
-| Ordered drain, replay and replay-pending | Keep while any profile reports pending, quarantined or gapped frames. These are the only supported paths that settle a frame. |
-| Exact observation query | Keep the listener for this workflow. A replayed observation was not returned by `tracedecay sessions search` on the authority in the rehearsal. The remote query is the only read path that has been shown to return it. |
-| Failover and revocation | Keep. A revoked node keeps capturing offline, and its refused drain leaves the frame pending. |
-| Project and profile memory, session history | Unaffected. They never used the Remote Brain transport. |
+| Caller | Configuration and data to preserve | Supported path |
+| --- | --- | --- |
+| Hosted thread activity | T3 paired environment, explicit destination and per-surface consent. Each host owns its thread activity and returns its own coverage. | Use T3 paired environments for cross-machine activity. |
+| Standalone Remote Brain CLI and SDK | The daemon service can opt in to TLS. Remote CLI and SDK callers use an authority URL, trust root and enrollment credential. The node's encrypted spool and state live under `remote/nodes/<node-hash>/remote.db` in its TraceDecay profile. Replayed observations and transaction receipts live with the registered project authority. | Keep capture, drain and replay for joined nodes until their spools are clear, and keep revocation. The operator reads replayed observations without the listener with `tracedecay remote ledger` and writes every record to a file with `tracedecay remote export`. Ordinary session search does not return replayed observations. A node that still queries its authority remotely keeps needing the listener. [Remote CLI](../crates/tracedecay-cli/src/remote_command.rs) · [Ledger and export CLI](../crates/tracedecay-cli/src/remote_export.rs) · [SDK client](../crates/tracedecay-sdk/src/remote_client.rs) · [Node schema](../crates/tracedecay-rusqlite-runtime/src/remote/schema.rs) |
+| Remote Brain status | CLI `remote status`, the dashboard and `tracedecay_remote_status` inspect the mounted local profile. | Use the local status read for readiness. A clear spool covers pending work only. [Status contract](../crates/tracedecay-contracts/src/remote/status.rs) |
+| Standalone shared memory | CLI and MCP fact and feedback tools, dashboard memory, project-memory hooks and skills, and profile-scoped recall for untethered sessions. Project enrollment supplies the project store. `memory_scope=user` selects the profile's `user-memory.db`. | Keep the standalone fact authority for local preferences and project facts across worktrees. Preserve fact IDs, revisions, assertions, original commands, evidence, feedback and tombstones. [Memory and configuration](USER-GUIDE.md#configuration-files) |
+| Standalone transcripts and session history | `tracedecay sessions` and local MCP, dashboard and summary consumers read the registered project or `user-sessions.db`. Installed Claude, Codex and Cursor hook manifests and the other host adapters deliver local events. `user.session_history_import_enabled.v1` controls automatic historical import. Live hooks and explicit imports remain available while it is off. | Keep local history, host admission spools, provider session and source identities, ingestion progress, ordered summary references, source digests, redactions and deletion records. [Host bundles](../plugin/README-host-bundles.md) · [Claude](../plugin/hooks/hooks-claude.json) · [Codex](../plugin/hooks/hooks-codex.json) · [Cursor](../plugin/hooks/hooks-cursor.json) |
+| Portable decisions and older T3 fork history | The standalone CLI opens an explicit local SQLite history. The earlier T3 fork owns facts, supersession, delivery and summaries under the original project and thread identities. | Use the [fork adoption procedure](../plugin/t3/ADOPTION.md) for its supported reviewed export and reconciliation. It preserves eligible identities and tombstones for that export. Keep all legacy caller paths whose records the export does not cover. |
+
+Remote Brain capture, drain, replay and exact query can reach the enrolled
+authority on another machine. The hosted paired read is a separate
+cross-machine workflow. Inventories of the CLI and shipped hook bundles
+describe supported callers. Review deployed hook configurations and profiles
+before deciding whether any installation can retire its listener.
 
 ## Transition procedure
 
@@ -44,13 +49,16 @@ the operator's normal profile). Request files are typed
 
 1. Check readiness. This step only reads state:
 
-       python3 scripts/remote-brain-retirement-check.py --manifest before.json
-       python3 scripts/remote-brain-retirement-check.py --data-dir <profile> ...
+       python3 scripts/remote-brain-retirement-check.py \
+           --data-dir <node-profile> --data-dir <authority-profile> \
+           --manifest before.json
 
    Exit 0 means every profile is `unused` or `clear`. Exit 2 (`blocked`)
    lists pending, quarantined, gapped, recovering or failing-over state and the
    step that clears it. Exit 3 (`unknown`) means the daemon or its status read
    was unavailable, incomplete or malformed. Keep the listener in place.
+   A saved `--status-file` can be inspected later. Read live status again
+   before deciding to disable the listener.
 2. On each joined node with pending frames, while its authority is reachable:
 
        tracedecay remote drain --endpoint https://<authority>/remote/ \
@@ -68,23 +76,82 @@ the operator's normal profile). Request files are typed
    Each frame commits once under the published writer fence. A resend returns
    the same receipts and commits nothing.
 4. Optionally confirm individual observations with `tracedecay remote query`.
-5. Check every profile again. A clear result covers pending work only.
-   If no caller needs exact queries or other listener services, the daemon
-   may run without `--remote-listen`. Restarting with the same listener flags serves
-   the same Brain, enrollment, fences and replayed observations again.
+5. Pause capture, replay and other writes on every profile. Keep the daemons
+   running and export each profile's Remote Brain records to a new file.
 
-## Known hazard: a frame replay can never settle
+       tracedecay remote export --output remote-brain-<profile>.jsonl
 
-A captured observation that reuses a sanitization receipt id with a different
-payload passes capture and drain. Replay then answers
-`remote.authority_unavailable` with `retry: after_delay` on every attempt.
-`replay-pending` fails as a whole and returns no `stopped_at`, so every later
-frame for that enrollment stays pending. No frame is lost: the authority keeps
-both frames pending, and the readiness check reports the profile as `blocked`.
-Do not discard these frames to unblock retirement. Keep the listener until a
-fix reports the refusal as terminal or quarantines the frame.
+   The CLI reads from the daemon and writes a header, each node-store table page
+   by page, each project's full observation ledger page by page, and a trailer
+   with a summary and the SHA-256 of every line before it. Node-store cells
+   are copied as stored. Spool nonces and ciphertext are hex and are never
+   decrypted. Each ledger observation carries its stored JSON with
+   content-addressed bodies inlined and verified, its sanitization receipt,
+   the replay event (event ID, frame digest, enrollment and revision, node,
+   policy revision, capture sequence, predecessor, writer fence, capture time,
+   idempotency key and command digest) and the project's writer fences. The
+   export covers projects named by a published writer, projects mounted as a
+   replay target and every `--project-id` given. An existing file is refused,
+   and a failed export removes its partial file. The summary must report
+   zero pending and zero quarantined spool frames. A pending frame can only be
+   replayed with its enrollment credential, and the export does not replace
+   it. Each page uses its own snapshot. The CLI refuses an export if a
+   project's highest sequence changes between pages. Keep writers paused
+   through the final check because node stores and projects do not share a
+   single snapshot.
+6. Check every profile again. Once the spool is clear and every caller has a
+   supported path without the listener, restart the existing profile without
+   the three Remote Brain listener flags. Keep the export, credential, trust
+   root and original listener configuration for re-enable. Restarting the same
+   profile with the original flags serves the same Brain, enrollments, fences
+   and replayed observations.
+
+## Reading replayed observations without the listener
+
+`tracedecay remote ledger` asks the running daemon for a project's replayed
+observations over its authenticated loopback application. It needs no
+listener, enrollment credential, trust root or query policy:
+
+    tracedecay remote ledger --project-id <project> --observation-id <id> --json
+    tracedecay remote ledger --project-id <project> --after-sequence 0 --limit 200 --json
+
+Each answer comes from one committed snapshot of the store replay commits
+into, and the fields match the export. An exact read that finds nothing
+returns an empty `observations` list. The daemon mounts the project's session
+store on first use. A project whose store this daemon has never opened
+answers `project_not_mounted`. Run any project command in its checkout, such
+as `tracedecay status`, then retry. The read never falls back to another store
+or machine.
+
+The `--json` output keeps the stored identity of every record: `sequence`,
+`observation_id`, `payload_digest`, `receipt_id`, `observation_json`,
+`committed_cursor_json`, `receipt_json`, `remote_event` and `writer_fences`.
+`high_sequence` is the newest commit in the snapshot. `next_after_sequence`
+is the value for the next `--after-sequence`. Stop when it is `null`. A full
+last page can be followed by an empty page.
+
+## Sanitization receipt conflicts
+
+A captured observation can reuse a receipt ID with a different payload and
+pass capture and drain. The committed receipt is immutable. Older daemons
+repeatedly return `remote.authority_unavailable` with `retry: after_delay`
+and keep the conflicting frame and its successors pending. If replay returns
+`stopped_at` with a quarantined frame, record its event ID and sequence for
+review. Later frames stay pending behind it. In both cases keep the authority
+and its spool in place until the conflicting record is reconciled.
 
 ## Evidence
+
+The production-daemon journey
+`remote_journey::replayed_observations_are_read_and_exported_without_the_remote_listener`
+captures two observations offline, one with a body large enough for the
+content-addressed body table, then drains and replays them. It restarts the
+authority without the listener and reads each observation exactly with
+`remote ledger`, including its replay event and writer fence. It exports the
+profile and checks the trailer digest. It also checks that a second export to
+the same path is refused. It then re-enables the listener. A replay resend
+commits nothing, and the ledger and the remote exact query agree with what
+the retired daemon returned.
 
 The loopback rehearsal used two disposable profiles with the installed
 binary, per-process loopback-only sandboxes and the repository test TLS

@@ -8,23 +8,31 @@ export const ModelTarget = Schema.Struct({
 });
 const { revision } = FeatureProviderSelection.fields;
 export const ProviderChoice = Schema.Struct({ ...ModelTarget.fields, revision });
-export const Model = Schema.Struct({
+const selection = Schema.Struct({
   ...ModelTarget.fields,
   source: Schema.optionalKey(Schema.Literal('provider')),
   revision: Schema.optionalKey(revision),
 });
+// Only the provider route can carry the host's account/configuration revision.
+// Dropping it on an HTTP request could charge a different, same-ID generator.
+export const Model = Schema.StructWithRest(selection, [Schema.Record(Schema.String, Schema.Unknown)]).check(
+  Schema.makeFilter(value => Object.keys(value).every(key => Object.hasOwn(selection.fields, key)) &&
+    (value.revision === undefined || value.source === 'provider'), {
+    toJsonSchema: () => ({ propertyNames: { enum: Object.keys(selection.fields) }, dependentRequired: { revision: ['source'] } }),
+  }),
+).pipe(Schema.decodeTo(selection));
 type Selection = typeof Model.Type;
 
 // V4 treats modelSelection as consent to use an HTTP generator. A decoder
 // that strips unknown fields must never turn a provider choice into that consent.
 export const providerFields = {
-  providerSelection: Schema.Struct({ ...Model.fields, source: Schema.Literal('provider') }),
+  providerSelection: Schema.Struct({ ...selection.fields, source: Schema.Literal('provider') }),
   modelSelection: Schema.optionalKey(Schema.Never),
 };
 export const generatorFields = {
   providerSelection: Schema.optionalKey(Schema.Never),
   modelSelection: Schema.Struct({
-    ...Model.fields, source: Schema.optionalKey(Schema.Never), revision: Schema.optionalKey(Schema.Never),
+    ...selection.fields, source: Schema.optionalKey(Schema.Never), revision: Schema.optionalKey(Schema.Never),
   }),
 };
 export const storeModel = ({ instanceId, model, source, revision }: Selection) =>

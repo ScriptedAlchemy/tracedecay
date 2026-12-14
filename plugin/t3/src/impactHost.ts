@@ -3,7 +3,7 @@ import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
 import {
   implementValidatedFeatureDomainCommand, type FeatureDomainImplementation, type FeatureDomainValidationInput,
 } from '@t3tools/plugin-api/feature-domain';
-import { FeatureEvidence, FeatureEvidenceError, type FeatureLinkedPullRequest } from '@t3tools/plugin-api/feature-evidence';
+import { FeatureEvidence, FeatureEvidenceError, type FeatureEvidenceWorkspace, type FeatureLinkedPullRequest } from '@t3tools/plugin-api/feature-evidence';
 import { FeatureProjectStorage, FeatureProjectStorageError, type FeatureProjectStoragePage } from '@t3tools/plugin-api/feature-project-storage';
 import { FeatureInvocation, implementFeatureOperation } from '@t3tools/plugin-api/feature-server';
 import * as Effect from 'effect/Effect';
@@ -141,6 +141,15 @@ const readChecks = Effect.fn('TraceDecay.readChecks')(function* (
   } as const;
 });
 
+// Older hosts expose only the broader workspace revision.
+function currentChecks(before: FeatureEvidenceWorkspace, after: FeatureEvidenceWorkspace,
+  checks: { state: string; revision?: string } | undefined) {
+  if (checks?.state !== 'observed') return true;
+  return after.linkedPullRequestRevision === undefined
+    ? before.revision === after.revision
+    : checks.revision === after.linkedPullRequestRevision;
+}
+
 export const inspectBoat = implementFeatureOperation(boatChecks, Effect.fn('TraceDecay.boat')(function* (key) {
   const evidence = yield* FeatureEvidence;
   const before = yield* evidence.readWorkspace;
@@ -148,7 +157,7 @@ export const inspectBoat = implementFeatureOperation(boatChecks, Effect.fn('Trac
     return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
   const result = yield* readChecks(evidence, key, null);
   const after = yield* evidence.readWorkspace;
-  if (after.threadArchived || after.projectArchived || after.threadDeleted || after.projectDeleted ||
+  if (!currentChecks(before, after, result) || after.threadArchived || after.projectArchived || after.threadDeleted || after.projectDeleted ||
     before.workspaceRoot !== after.workspaceRoot || before.worktreePath !== after.worktreePath)
     return yield* new FeatureEvidenceError({ reason: 'stale' });
   return result;
@@ -202,7 +211,7 @@ export const impact = implementFeatureOperation(readImpact, Effect.fn('TraceDeca
   const linkedChecks = linkedPullRequest && (yield* readChecks(evidence, linkedPullRequest,
     result.analysis.state === 'ready' ? result.analysis.head : null));
   const after = yield* evidence.readWorkspace;
-  if (before.workspaceRoot !== after.workspaceRoot || before.worktreePath !== after.worktreePath ||
+  if (!currentChecks(before, after, linkedChecks) || before.workspaceRoot !== after.workspaceRoot || before.worktreePath !== after.worktreePath ||
     after.threadArchived || after.projectArchived || after.threadDeleted || after.projectDeleted)
     return yield* new FeatureEvidenceError({ reason: 'stale' });
   return linkedChecks ? { ...result, linkedChecks } : result;

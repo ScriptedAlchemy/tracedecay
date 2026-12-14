@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
+import { readThread } from '../src/evidence.ts';
 import { squadForProject, threadKey } from '../src/projection.ts';
 import { identity } from '../src/schema.ts';
 import { fixtureHost } from './fixtureHost.mjs';
@@ -11,25 +14,33 @@ const runningAt = '2026-12-12T09:00:01.000Z';
 const completedAt = '2026-12-12T09:00:05.000Z';
 const itemId = 'compaction-lifecycle-item';
 
-function compactionEvent(threadId, status, time) {
+function compactionEvent(threadId, status, time, id = itemId) {
   const updatedAt = DateTime.makeUnsafe(time);
   return {
-    id: 'compaction-event-' + status, type: 'turn-item.updated', threadId, occurredAt: updatedAt,
+    id: id + '-' + status, type: 'turn-item.updated', threadId, occurredAt: updatedAt,
     payload: {
-      id: itemId, threadId, runId: 'compaction-lifecycle-run', nodeId: null, providerThreadId: null,
+      id, threadId, runId: 'compaction-lifecycle-run', nodeId: null, providerThreadId: null,
       providerTurnId: null, nativeItemRef: null, parentItemId: null, ordinal: 0, status, title: null,
-      startedAt: DateTime.makeUnsafe(runningAt), completedAt: status === 'completed' ? updatedAt : null,
+      startedAt: DateTime.makeUnsafe(runningAt), completedAt: status === 'running' ? null : updatedAt,
       updatedAt, type: 'compaction', driver: null, summary: marker,
       ...(status === 'completed' ? { afterTokenCount: 4242 } : {}),
     },
   };
 }
 
-test('the emitted roster tracks a compaction through completion without copying its native summary',
+test('the hosted roster tracks canonical compaction lifecycle without copying native summaries',
   { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
     const projectId = 'compaction-lifecycle';
     const threadId = 'compaction-thread';
-    const host = await fixtureHost(t, projectId);
+    const store = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE;
+    let packaged;
+    if (store) {
+      const { environment } = JSON.parse(await readFile(join(store, 'selection.json'), 'utf8'));
+      packaged = JSON.parse(environment.T3CODE_FEATURE_PLUGINS).plugins
+        .find(({ release }) => release.pluginId === identity.pluginId)?.release;
+      assert.ok(packaged);
+    }
+    const host = await fixtureHost(t, projectId, packaged);
     const scope = { environmentId: host.environmentId, projectId, threadId };
 
     const observe = Effect.fn('observeCompaction')(function* (status, updatedAt) {
@@ -62,7 +73,12 @@ test('the emitted roster tracks a compaction through completion without copying 
       assert.equal(active.releaseId, identity.releaseId);
       yield* host.createProject;
       const sink = yield* host.Sink.EventSinkV2;
-      yield* sink.write({ events: [host.threadCreated(scope), compactionEvent(threadId, 'running', runningAt)] });
+      yield* sink.write({ events: [host.threadCreated(scope)] });
+      const evidenceHost = yield* host.Evidence.FeatureEvidenceHost;
+      const evidence = evidenceHost.bind({ scope, version: '3', isCurrent: Effect.succeed(true) });
+      assert.equal((yield* readThread(evidence, threadId)).compaction, undefined);
+
+      yield* sink.write({ events: [compactionEvent(threadId, 'running', runningAt)] });
       const first = yield* observe('running', runningAt);
       // Update the same item and wait for the worker to publish a new roster revision.
       yield* sink.write({ events: [compactionEvent(threadId, 'completed', completedAt)] });
@@ -70,8 +86,7 @@ test('the emitted roster tracks a compaction through completion without copying 
       assert.ok(first > 0 && second > first);
       t.diagnostic('Compaction running at revision ' + first + ', completed at revision ' + second);
 
-      const evidenceHost = yield* host.Evidence.FeatureEvidenceHost;
-      const evidence = evidenceHost.bind({ scope, version: '3', isCurrent: Effect.succeed(true) });
+      yield* sink.write({ events: [{ ...compactionEvent(threadId, 'running', runningAt), id: 'late-start' }] });
       const { revision } = yield* evidence.readWorkspace;
       const page = yield* evidence.query({ kind: 'turn-item', turnItemFilter: 'compactions', revision, limit: 100 });
       assert.equal(page.completeness, 'complete');
@@ -88,5 +103,15 @@ test('the emitted roster tracks a compaction through completion without copying 
       assert.equal(DateTime.formatIso(stored.updatedAt), completedAt);
       assert.equal(stored.afterTokenCount, 4242);
       assert.equal(stored.summary, marker);
+
+      for (const [id, terminal, start, end] of [
+        ['failed-compaction', 'failed', '2026-12-12T09:00:06.000Z', '2026-12-12T09:00:07.000Z'],
+        ['interrupted-compaction', 'interrupted', '2026-12-12T09:00:08.000Z', '2026-12-12T09:00:09.000Z'],
+      ]) {
+        for (const [status, updatedAt] of [['running', start], [terminal, end]]) {
+          yield* sink.write({ events: [compactionEvent(threadId, status, updatedAt, id)] });
+          yield* observe(status, updatedAt);
+        }
+      }
     }));
   });

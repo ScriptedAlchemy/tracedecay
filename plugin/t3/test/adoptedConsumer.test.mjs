@@ -97,6 +97,29 @@ test('host refusals read as unavailable; storage and contract faults show nothin
   assert.match(viewNotice({ state: 'failed', retryable: false }), /could not be read, so nothing from it is shown/);
 });
 
+test('conflicting identities hide the whole snapshot, including an earlier saved fact', async () => {
+  for (const pages of [
+    { decisions: [decisionsPage([saved('f1', 'obsolete')], 1), decisionsPage([forgotten('f1')])],
+      summaries: [summariesPage([])] },
+    { decisions: [decisionsPage([saved('f1', 'unrelated')])],
+      summaries: [summariesPage([summary('s1'), summary('s1', { position: 'other' })])] },
+  ]) {
+    const { readers } = scriptedReaders(pages);
+    assert.deepEqual(await readAdopted(readers, signal()), { state: 'failed', retryable: false });
+  }
+});
+
+test('a fact and a summary can share an ID without shadowing each other', async () => {
+  const { readers } = scriptedReaders({
+    decisions: [decisionsPage([saved('shared', 'Use Bazel')])],
+    summaries: [summariesPage([summary('shared')])],
+  });
+  const view = await readAdopted(readers, signal());
+  assert.equal(view.state, 'ready');
+  assert.equal(view.facts[0].content, 'Use Bazel');
+  assert.equal(view.summaries[0].id, 'shared');
+});
+
 test('page budget marks the view truncated instead of reading without bound', async () => {
   const { readers, calls } = scriptedReaders({
     decisions: [decisionsPage([saved('f1', 'x')], 1), decisionsPage([saved('f2', 'y')], 2)],

@@ -5,9 +5,9 @@ import { FeatureInvocation } from '@t3tools/plugin-api/feature-server';
 import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
-import { ReviewState } from '../src/curation/assistDefinition.ts';
+import { requestReview, ReviewState } from '../src/curation/assistDefinition.ts';
 import { hostedSummary } from '../src/lcm/hosted.ts';
-import { HostedSummaryState, hostedSummaryDomain } from '../src/lcm/hostedDefinition.ts';
+import { configureHostedSummary, HostedSummaryState, hostedSummaryDomain } from '../src/lcm/hostedDefinition.ts';
 import { generationModels } from '../src/schema.ts';
 import { featurePlugin } from '../src/server.ts';
 
@@ -59,4 +59,11 @@ test('stored consent without a revision still decodes, and an HTTP choice cannot
   assert.equal(Schema.is(HostedSummaryState)({
     configuration: { enabled: true, modelSelection: { ...target, revision: 'host-revision-1' } },
   }), false);
+});
+
+test('a provider revision without its route cannot authorize a same-ID HTTP generator', () => {
+  const binding = { path: 'src/lib.rs', worktree: 'a'.repeat(64), digest: 'b'.repeat(64), decisionRevision: 2, feedbackRevision: 1 };
+  const modelSelection = { ...target, revision: 'provider-only' };
+  assert.throws(() => Schema.decodeUnknownSync(configureHostedSummary.input)({ enabled: true, modelSelection }));
+  assert.throws(() => Schema.decodeUnknownSync(requestReview.input)({ ...binding, modelSelection }));
 });

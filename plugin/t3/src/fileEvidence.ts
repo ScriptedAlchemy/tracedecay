@@ -8,7 +8,8 @@ import * as Struct from 'effect/Struct';
 import type { FileObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 
 const { cases } = Schema.Union(OrchestrationV2TurnItemJson.members).pipe(Schema.toTaggedUnion('type'));
-const itemFields = ['type', 'id', 'threadId', 'runId', 'nodeId', 'status', 'completedAt', 'updatedAt'] as const;
+const itemFields = ['type', 'id', 'threadId', 'runId', 'nodeId', 'status', 'startedAt', 'completedAt', 'updatedAt',
+  'toolNonExecutionKind'] as const;
 const fileItem = Schema.Union([
   cases.file_change.mapFields(Struct.pick([...itemFields, 'fileName', 'changes', 'nativeItemRef', 'additions', 'deletions'])),
   cases.checkpoint.mapFields(Struct.pick([...itemFields, 'files'])),
@@ -57,7 +58,13 @@ export function fileObservations(
   const id = createHash('sha256')
     .update(JSON.stringify([workspace.scope.environmentId, workspace.scope.projectId, item.threadId, item.id]))
     .digest('hex');
-  const at = DateTime.formatIso(item.completedAt ?? item.updatedAt);
+  const observedAt = item.completedAt ?? item.updatedAt;
+  if ((item.startedAt && DateTime.isLessThan(observedAt, item.startedAt)) ||
+      DateTime.isGreaterThan(observedAt, item.updatedAt)) {
+    gaps.add('Some file history records had inconsistent timestamps.');
+    return [];
+  }
+  const at = DateTime.formatIso(observedAt);
   const paths =
     item.type === 'checkpoint'
       ? item.files.map((file) => ({

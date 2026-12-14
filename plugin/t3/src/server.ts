@@ -20,7 +20,10 @@ import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import type { FileObservation, ToolObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 
-import { codeQuery } from './codeQuery.ts';
+import { codeQuery, codeRepositories } from './codeQuery.ts';
+import { codeLineage } from './lineage/host.ts';
+import { delegationDiscovery } from './delegation/discover.ts';
+import { expandDelegation } from './delegation/expand.ts';
 import { decisionContext } from './context.ts';
 import { decisionReview, decisionReviewReceiptStorage, modelReviewReader } from './curation/assist.ts';
 import { decisionCuration, decisionCurationReader, decisionFeedbackStorage } from './curation/host.ts';
@@ -47,7 +50,7 @@ const decodeThread = Schema.decodeUnknownEffect(ThreadSummary);
 const encodeThread = Schema.encodeSync(ThreadSummary);
 const byteLength = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
 const threadDisplayBudget = 48000;
-const maxSendersPerPage = 32;
+const maxMembershipReads = 64;
 const isStorageKey = Schema.is(FeatureProjectStorageRecord.fields.key);
 
 const isEvidenceError = Schema.is(FeatureEvidenceError);
@@ -278,7 +281,8 @@ const countProjectActors = Effect.fn('TraceDecay.countProjectActors')(function* 
         Effect.mapError(() => new FeatureProjectStorageError({ reason: 'invalid-record' })));
       if (entry.key !== PREFIX + thread.threadId || thread.gaps.some(gap => !gap.startsWith('Message receipts')))
         return undefined;
-      for (const actor of thread.actors) ids.add(actor.id);
+      // Each thread-backed delegate is counted by its own project row.
+      for (const actor of thread.actors) if (actor.childThreadId === undefined) ids.add(actor.id);
     }
     if (page.complete) return ids.size;
     if (!page.nextCursor || page.nextCursor.afterKey === cursor?.afterKey) return undefined;
@@ -309,19 +313,23 @@ const read = implementFeatureOperation(readSquad, Effect.fn('TraceDecay.squad')(
   if (workers.get(key) !== progress || progress.state !== 'ready' || revision !== page.revision)
     return yield* new FeatureProjectStorageError({ reason: 'conflict' });
   const threads: ThreadSummary[] = [];
-  let senders = new Set<string>();
+  let references = new Set<string>();
   let next = page.nextCursor ?? null;
   let bytes = 0;
   for (const entry of page.records) {
     bytes += byteLength(entry.value);
     const thread = yield* decodeThread(entry.value).pipe(Effect.mapError(invalid));
     if (entry.key !== PREFIX + thread.threadId) return yield* invalid();
-    const candidates = new Set(senders);
+    const candidates = new Set(references);
+    // Check live operations before historical actors if one row exceeds the read budget.
+    for (const row of [...thread.operations, ...thread.actors]) {
+      if (row.childThreadId !== undefined) candidates.add(row.childThreadId);
+    }
     for (const { senderThreadId, recipientThreadId } of thread.deliveries ?? []) {
       if (recipientThreadId === thread.threadId && senderThreadId !== thread.threadId)
         candidates.add(senderThreadId);
     }
-    if (bytes > 56000 || candidates.size > maxSendersPerPage) {
+    if (bytes > 56000 || (threads.length > 0 && candidates.size > maxMembershipReads)) {
       const last = threads.at(-1);
       if (!last) return yield* invalid();
       const afterKey = PREFIX + last.threadId;
@@ -329,29 +337,47 @@ const read = implementFeatureOperation(readSquad, Effect.fn('TraceDecay.squad')(
         projectId: scope.projectId, revision, afterKey, prefix: PREFIX };
       break;
     }
-    senders = candidates;
+    references = candidates;
     threads.push(thread);
   }
   const actorCount = input.countActors && next ? yield* countProjectActors(revision) : undefined;
   const members = new Set(threads.map(thread => thread.threadId));
-  for (const id of senders) {
+  const absent = new Set<string>();
+  let remaining = maxMembershipReads;
+  for (const id of references) {
     if (members.has(id) || !id || !isStorageKey(PREFIX + id)) continue;
-    const sender = yield* storage.read(collection.localId, PREFIX + id);
-    if (sender.revision !== revision)
+    if (remaining-- === 0) break;
+    const member = yield* storage.read(collection.localId, PREFIX + id);
+    if (member.revision !== revision)
       return yield* new FeatureProjectStorageError({ reason: 'conflict' });
-    if (!sender.record) continue;
-    const owner = yield* decodeThread(sender.record.value).pipe(Effect.mapError(invalid));
+    if (!member.record) {
+      absent.add(id);
+      continue;
+    }
+    const owner = yield* decodeThread(member.record.value).pipe(Effect.mapError(invalid));
     if (owner.threadId !== id) return yield* invalid();
     members.add(id);
   }
   if (workers.get(key) !== progress || progress.state !== 'ready')
     return yield* new FeatureProjectStorageError({ reason: 'conflict' });
   const visible = threads.map(thread => {
-    if (!thread.deliveries) return thread;
-    const deliveries = thread.deliveries.filter(row => row.recipientThreadId === thread.threadId &&
+    // Parent records can outlive a child move or deletion. Keep the pending request's actual owner.
+    const gaps = [...thread.gaps];
+    const present = (row: { childThreadId?: string }) =>
+      row.childThreadId === undefined || members.has(row.childThreadId);
+    const departed = new Set(thread.actors.filter(actor => !present(actor)).map(actor => actor.id));
+    const actors = thread.actors.filter(present);
+    const operations = thread.operations.filter(op => present(op) && (op.actorId === null || !departed.has(op.actorId)));
+    if ([...thread.actors, ...thread.operations].some(row =>
+      row.childThreadId !== undefined && !present(row) && !absent.has(row.childThreadId)))
+      gaps.push('Delegations without verified project membership were omitted.');
+    const requests = thread.requests.map(row => row.implicated && departed.has(row.implicated.actorId)
+      ? { ...row, implicated: null } : row);
+    const deliveries = thread.deliveries?.filter(row => row.recipientThreadId === thread.threadId &&
       row.senderThreadId !== thread.threadId && members.has(row.senderThreadId));
-    if (deliveries.length === thread.deliveries.length) return thread;
-    return { ...thread, deliveries, gaps: [...thread.gaps, 'Message receipts outside the project were omitted.'] };
+    if (deliveries?.length !== thread.deliveries?.length)
+      gaps.push('Message receipts outside the project were omitted.');
+    return { ...thread, actors, operations, requests, gaps, ...(deliveries && { deliveries }) };
   });
   return { revision, state: 'ready' as const, threads: visible, next, ...(actorCount !== undefined && { actorCount }) };
 }));
@@ -398,6 +424,6 @@ export const featurePlugin = {
   ],
   projectWorkers: [{ declaration: worker, run: synchronize }],
   activate: Effect.succeed([read, impact, orchard, inspectBoat, projectMap, checkoutMap,
-    codeQuery, decisionSearch, threadActivity, peerActivity, hostedSummaryReader, hostedSummarySource,
+    codeQuery, codeRepositories, codeLineage, delegationDiscovery, expandDelegation, decisionSearch, threadActivity, peerActivity, hostedSummaryReader, hostedSummarySource,
     hostedSummaryHistory, decisionCurationReader, modelReviewReader, modelChoices, adoptedDecisions, adoptedSummaries]),
 } satisfies ServerFeaturePlugin;

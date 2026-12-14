@@ -6,8 +6,8 @@ import type {
 type DecisionPage = typeof readAdoptedDecisions.output.Type;
 type SummaryPage = typeof readAdoptedSummaries.output.Type;
 type Failure = Extract<FeatureResult<unknown, unknown>, { ok: false }>;
-export type Adoption = Extract<DecisionPage, { state: 'ready' }>['adoption'];
-export type Retracted = Extract<DecisionPage, { state: 'retracted' }>;
+type Adoption = Extract<DecisionPage, { state: 'ready' }>['adoption'];
+type Retracted = Extract<DecisionPage, { state: 'retracted' }>;
 
 export interface AdoptedReaders {
   decisions: (input: typeof readAdoptedDecisions.input.Type, signal: AbortSignal) =>
@@ -31,7 +31,7 @@ type Collected<T> = { state: 'ready'; adoption: Adoption; items: T[]; truncated:
 type Paging = { offset?: number; digest?: string };
 type Page = DecisionPage | SummaryPage;
 
-export const sameAdoption = (a: Adoption, b: Adoption) =>
+const sameAdoption = (a: Adoption, b: Adoption) =>
   a.digest === b.digest && a.handoffDigest === b.handoffDigest && a.revision === b.revision &&
   a.collectionRevision === b.collectionRevision &&
   a.source.environmentId === b.source.environmentId && a.source.projectId === b.source.projectId;
@@ -46,11 +46,12 @@ function failure(result: Failure, signal: AbortSignal): Closed {
 
 // Every continuation names the first page's digest. A page from any other
 // snapshot, or one that does not advance exactly by its own length, is rejected.
-async function collect<P extends Page, T>(
+async function collect<P extends Page, T extends { readonly id: string }>(
   read: (input: Paging, signal: AbortSignal) => Promise<FeatureResult<P, unknown>>,
   pick: (page: P) => readonly T[] | undefined, signal: AbortSignal, maxPages: number,
 ): Promise<Collected<T>> {
   const items: T[] = [];
+  const seen = new Set<string>();
   let adoption: Adoption | undefined;
   let offset = 0;
   for (let pages = 0; ; pages++) {
@@ -67,7 +68,11 @@ async function collect<P extends Page, T>(
       return { state: 'failed', retryable: false };
     if (adoption && !sameAdoption(adoption, page.adoption)) return { state: 'stale' };
     adoption = page.adoption;
-    items.push(...rows);
+    for (const row of rows) {
+      if (seen.has(row.id)) return { state: 'failed', retryable: false };
+      seen.add(row.id);
+      items.push(row);
+    }
     if (page.next === null) return { state: 'ready', adoption, items, truncated: false };
     if (rows.length === 0 || page.next !== offset + rows.length) return { state: 'failed', retryable: false };
     offset = page.next;

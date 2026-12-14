@@ -2,9 +2,9 @@ import { FeatureProjectStorage, FeatureProjectStorageError } from '@t3tools/plug
 import { implementFeatureOperation } from '@t3tools/plugin-api/feature-server';
 import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
 import * as Effect from 'effect/Effect';
-import { verifyHandedOffLineage } from './lineage.ts';
+import { maxAdoptionEdges, openAdoptionEvidence, verifyHandedOffLineage } from './lineage.ts';
 import {
-  adoptedPageLimit, readAdoptedDecisions, readAdoptedSummaries, type AdoptedFact, type AdoptedSummary,
+  adoptedPageLimit, readAdoptedDecisions, readAdoptedSummaries, type AdoptedFact, type AdoptedMatch, type AdoptedSummary,
 } from './readDefinition.ts';
 import type { AdoptionExport } from './schema.ts';
 import { readHandedOffAdoption } from './store.ts';
@@ -61,9 +61,12 @@ const messageReference = ({ projectId: _projectId, ...source }: MessageSource) =
 function adoptedFacts(payload: Snapshot): AdoptedFact[] {
   const metadata = new Map(payload.fork?.facts.map(row => [row.factId, row]));
   const history = new Map<string, AdoptedFact['history'][number][]>();
+  // Earlier conversions stored the digest of a forgotten fact's erased text.
+  const forgotten = new Set(payload.facts.flatMap(fact => fact.status === 'forgotten' ? [fact.id] : []));
   for (const { factId, sources, ...row } of payload.fork?.history ?? []) {
     const rows = history.get(factId) ?? [];
-    rows.push({ ...row, sources: sources.map(source => 'kind' in source ? source : messageReference(source)) });
+    rows.push({ ...row, ...(forgotten.has(factId) && { contentDigest: null }),
+      sources: sources.map(source => 'kind' in source ? source : messageReference(source)) });
     history.set(factId, rows);
   }
   return payload.facts.map(fact => {
@@ -81,10 +84,58 @@ function adoptedFacts(payload: Snapshot): AdoptedFact[] {
   });
 }
 
+type Recall = NonNullable<typeof readAdoptedDecisions.input.Type['recall']>;
+type Recalled = Extract<typeof readAdoptedDecisions.output.Type, { state: 'recalled' }>;
+
+// The snapshot digest commits to the ordered fact array, including each ID
+// and revision. An index is meaningful only within that exact snapshot.
+const recallFacts = Effect.fn('TraceDecay.recallAdoptedFacts')(function* (
+  { adoption, payload }: Extract<Opened, { state: 'open' }>, recall: Recall,
+) {
+  if (recall.digest !== undefined && recall.digest !== adoption.digest) return { state: 'stale' } as const;
+  const evidence = yield* openAdoptionEvidence;
+  const superseded = new Set(payload.fork?.facts.filter(row => row.supersededBy !== null).map(row => row.factId));
+  const query = recall.query?.toLowerCase();
+  const matches: AdoptedMatch[] = [];
+  let recalled: Recalled | undefined;
+  let remaining = maxAdoptionEdges;
+  for (const [index, fact] of payload.facts.entries()) {
+    if (recall.index !== undefined && index !== recall.index) continue;
+    if (fact.status !== 'saved' || superseded.has(fact.id) || !fact.content.trim()) continue;
+    if (query && !fact.content.toLowerCase().includes(query) && !fact.id.toLowerCase().includes(query)) continue;
+    const [first, ...rest] = fact.sources;
+    if (!first || fact.sources.some(source => source.threadId !== evidence.threadId)) continue;
+    remaining -= fact.sources.length;
+    if (remaining < 0) return { state: 'unavailable' } as const;
+    const verified = yield* Effect.forEach(fact.sources,
+      source => evidence.verify({ kind: 'message', ...source }), { discard: true }).pipe(
+      Effect.as(true),
+      Effect.catchIf(error => ['stale', 'not-found', 'invalid-input'].includes(error.reason), () => Effect.succeed(false)),
+    );
+    if (!verified) continue;
+    const match = { index, id: fact.id, revision: fact.revision };
+    if (recall.index !== undefined) {
+      recalled = { state: 'recalled', adoption, ...match, content: fact.content,
+        sources: [messageReference(first), ...rest.map(messageReference)], evidenceRevision: evidence.evidenceRevision };
+      break;
+    }
+    matches.push(match);
+    if (matches.length === recall.limit) break;
+  }
+  const after = yield* open;
+  if (after.state !== 'open') return after;
+  if (after.adoption.digest !== adoption.digest || after.adoption.handoffDigest !== adoption.handoffDigest ||
+    after.adoption.collectionRevision !== adoption.collectionRevision) return { state: 'stale' } as const;
+  yield* evidence.check;
+  if (recall.index !== undefined) return recalled ?? { state: 'unavailable' } as const;
+  return { state: 'matches', adoption, matches } as const;
+}, Effect.catchTag('FeatureEvidenceError', () => Effect.succeed({ state: 'unavailable' } as const)));
+
 export const adoptedDecisions = implementFeatureOperation(readAdoptedDecisions,
   Effect.fn('TraceDecay.adoptedDecisions')(function* (input) {
     const current = yield* open;
     if (current.state !== 'open') return current;
+    if (input.recall) return yield* recallFacts(current, input.recall);
     if (!continuation(input, current.adoption.digest)) return { state: 'stale' } as const;
     const { page, next } = paginate(adoptedFacts(current.payload), input.offset ?? 0);
     return { state: 'ready', adoption: current.adoption, facts: page, next } as const;
@@ -118,9 +169,9 @@ export const adoptedSummaries = implementFeatureOperation(readAdoptedSummaries,
           digest: verified.adoptionDigest, evidenceRevision: verified.evidenceRevision, sources: verified.sources,
         } as const)),
         Effect.catch((error): Effect.Effect<{ readonly state: 'stale' } |
-          { readonly state: 'refused'; readonly reason: 'not-found' | 'evidence-unavailable' }, FeatureProjectStorageError> => {
+          { readonly state: 'refused'; readonly reason: 'evidence-unavailable' }, FeatureProjectStorageError> => {
           if (error._tag === 'FeatureEvidenceError')
-            return Effect.succeed({ state: 'refused', reason: error.reason === 'not-found' ? 'not-found' : 'evidence-unavailable' } as const);
+            return Effect.succeed({ state: 'refused', reason: 'evidence-unavailable' } as const);
           if (error._tag === 'AdoptionError' && error.reason !== 'occupied') return Effect.succeed({ state: 'stale' } as const);
           return Effect.fail(error._tag === 'AdoptionError' ? new FeatureProjectStorageError({ reason: 'invalid-record' }) : error);
         }),

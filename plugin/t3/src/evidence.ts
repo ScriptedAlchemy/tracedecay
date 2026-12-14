@@ -13,12 +13,12 @@ import * as Effect from 'effect/Effect';
 import * as Option from 'effect/Option';
 import * as Schema from 'effect/Schema';
 import * as Result from 'effect/Result';
-import type { Actor, DeliveryReceipt, FileObservation, Operation, ToolObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
+import type { DeliveryReceipt, FileObservation, ToolObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { decodeFileItem, fileObservations, turnItemType, type FileItem } from './fileEvidence.ts';
 import type { ThreadSummary } from './schema.ts';
 import { deliveryOrder, fileOrder, sameDelivery, threadKey, toolOrder } from './projection.ts';
 import { decodeToolItem, isToolItemType, isWorkspacePreparation, toolObservation, type ToolItem } from './toolEvidence.ts';
-import { threadCheckout, threadLinkedWork } from './threadWork.ts';
+import { checkoutHistory, threadCheckout, threadLinkedWork } from './threadWork.ts';
 
 const itemInfo = Schema.Union([Schema.Struct({
   type: Schema.Literal('approval_request'),
@@ -77,29 +77,39 @@ function receiptFor(
 // Project changes coalesce. Rebuild from the current revision, never infer
 // a lifecycle transition from the absence of a provider notification.
 const latestCompaction = Effect.fn('TraceDecay.latestCompaction')(function* (
-  source: FeatureEvidence['Service'], revision: string,
+  source: FeatureEvidence['Service'], revision: string, gaps: Set<string>,
 ) {
   const result = yield* source.query({
     kind: 'turn-item', turnItemFilter: 'compactions', revision, limit: 100,
   }).pipe(Effect.result);
   if (Result.isFailure(result)) {
-    if (result.failure.reason === 'invalid-input' || result.failure.reason === 'undeclared') return;
-    return yield* result.failure;
+    if (result.failure.reason !== 'invalid-input' && result.failure.reason !== 'undeclared') return yield* result.failure;
+    // A host without the filter cannot show that no compaction was recorded.
+    gaps.add('Compaction status is unavailable from this host.');
+    return;
   }
   const page = result.success;
   if (page.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
   // Pages are ordered by ID. A truncated page cannot establish the latest status.
-  if (page.nextCursor !== null || page.completeness !== 'complete') return;
+  const incomplete = () => { gaps.add('The latest compaction status could not be established.'); };
+  if (page.nextCursor !== null || page.completeness !== 'complete' || page.items.length > 100)
+    return incomplete();
   let latest: ThreadSummary['compaction'];
   let ambiguous = false;
-  for (const { turnItemStatus: status, turnItemUpdatedAt: updatedAt } of page.items) {
-    if (!status || !updatedAt || !Number.isFinite(Date.parse(updatedAt))) return;
+  const seen = new Map<string, FeatureEvidencePage['items'][number]>();
+  for (const row of page.items) {
+    const { id, runId, turnItemStatus: status, turnItemUpdatedAt: updatedAt } = row;
+    if (!status || !updatedAt || !Number.isFinite(Date.parse(updatedAt))) return incomplete();
+    const previous = seen.get(id);
+    if (previous && (previous.runId !== runId || previous.turnItemStatus !== status ||
+      previous.turnItemUpdatedAt !== updatedAt)) return incomplete();
+    seen.set(id, row);
     if (!latest || Date.parse(latest.updatedAt) < Date.parse(updatedAt)) {
       latest = { status, updatedAt };
       ambiguous = false;
     } else if (Date.parse(latest.updatedAt) === Date.parse(updatedAt) && latest.status !== status) ambiguous = true;
   }
-  return ambiguous ? undefined : latest;
+  return ambiguous ? incomplete() : latest;
 });
 
 const readDeliveries = Effect.fn('TraceDecay.readDeliveries')(function* (
@@ -197,7 +207,8 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
         return null;
       }
       const next: number | null = offset + limit < characters ? offset + limit : null;
-      if (chunk.nextOffset !== next)
+      if (chunk.nextOffset !== next || [...chunk.json].length !== Math.min(limit, characters - offset) ||
+          chunk.completeness !== (next === null ? 'complete' : 'more'))
         return yield* new FeatureEvidenceError({ reason: 'internal' });
       json += chunk.json;
       offset = chunk.nextOffset;
@@ -240,31 +251,48 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     selects: (type: string | undefined) => boolean,
     decode: (json: string) => Result.Result<Item, unknown>,
   ) {
-    const records: Item[] = [];
+    const records = new Map<string, Item>();
+    const seen = new Map<string, FeatureEvidencePage['items'][number]>();
+    const cursors = new Set<string>();
     let cursor: string | null = null;
     let remaining = 200;
     let characters = historyCharacters;
     do {
+      const limit = Math.min(100, remaining);
       const result: Result.Result<FeatureEvidencePage, FeatureEvidenceError> = yield* source.query({
-        kind: 'turn-item', turnItemFilter: filter, revision, limit: Math.min(100, remaining),
+        kind: 'turn-item', turnItemFilter: filter, revision, limit,
         ...(cursor === null ? {} : { cursor }),
       }).pipe(Effect.result);
       if (Result.isFailure(result)) {
         if (result.failure.reason !== 'undeclared' && result.failure.reason !== 'invalid-input')
           return yield* result.failure;
         gaps.add(`The host did not provide a filtered ${label} history.`);
-        return records;
+        return [...records.values()];
       }
       const page: FeatureEvidencePage = result.success;
       if (page.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
+      if (page.items.length > limit || (page.completeness === 'complete') !== (page.nextCursor === null) ||
+          (page.nextCursor !== null && (cursors.has(page.nextCursor) || page.items.length === 0))) {
+        gaps.add(`Some ${label} history pages were unavailable.`);
+        return [...records.values()];
+      }
       for (const row of page.items) {
+        const previous = seen.get(row.id);
+        if (previous) {
+          if (previous.runId !== row.runId || previous.characters !== row.characters) {
+            records.delete(row.id);
+            gaps.add(`Some ${label} history records did not match their source identity.`);
+          }
+          continue;
+        }
+        seen.set(row.id, row);
         if (row.characters > maxRecordCharacters) {
           gaps.add(`Some ${label} records exceeded the source record limit.`);
           continue;
         }
         if (characters < itemHeaderCharacters) {
           gaps.add(`Some ${label} history exceeded the source read limit.`);
-          return records;
+          return [...records.values()];
         }
         const body = yield* jsonFor('turn-item', row.id, chunk => {
           const header = Math.min(itemHeaderCharacters, chunk.characters);
@@ -296,24 +324,21 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
           gaps.add(`Some ${label} history records did not match their source identity.`);
           continue;
         }
-        records.push(item.success);
-      }
-      if (page.nextCursor !== null && (page.nextCursor === cursor || page.items.length === 0)) {
-        gaps.add(`Some ${label} history pages were unavailable.`);
-        return records;
+        records.set(row.id, item.success);
       }
       cursor = page.nextCursor;
+      if (cursor !== null) cursors.add(cursor);
       remaining -= page.items.length;
     } while (cursor !== null && remaining > 0 && characters > 0);
     if (cursor !== null) gaps.add(`A thread has additional ${label} history beyond the display limit.`);
-    return records;
+    return [...records.values()];
   });
 
   const [thread] = yield* read('thread', OrchestrationV2AppThreadJson, false);
   if (!thread) gaps.add('Thread metadata is unavailable.');
   if (thread && (thread.id !== threadId || thread.projectId !== scope.projectId))
     return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
-  const compaction = yield* latestCompaction(source, revision);
+  const compaction = yield* latestCompaction(source, revision, gaps);
   const pending = yield* read('runtime-request', OrchestrationV2RuntimeRequestJson, true);
   const nodes = yield* read('node', OrchestrationV2ExecutionNodeJson, true);
   const children = yield* read('subagent', OrchestrationV2SubagentJson, false);
@@ -406,19 +431,32 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   const current = nodes.filter((node) => node.kind === 'root_turn');
   // No current node alone cannot establish idleness. A queued or preparing run can
   // exist before its first node. Check only the active-run header in this case.
-  const quiet = !!thread && thread.settledOverride !== 'settled' && nodes.length === 0 &&
-    pending.length === 0 && !gaps.size &&
-    (yield* source.query({ kind: 'run', activeOnly: true, limit: 1, revision })).items.length === 0;
+  let quiet = false;
+  if (thread && thread.settledOverride !== 'settled' && nodes.length === 0 && pending.length === 0 && !gaps.size) {
+    const page = yield* source.query({ kind: 'run', activeOnly: true, limit: 1, revision });
+    if (page.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
+    quiet = page.items.length === 0 && page.completeness === 'complete' && page.nextCursor === null;
+  }
   const checkout = threadCheckout(workspace);
+  const binding = yield* Effect.cached(checkout ? checkoutHistory(source, workspace) : Effect.succeed(undefined));
+  const observationCheckout = Effect.fn('TraceDecay.observationCheckout')(function* (
+    actorId: string, item: FileItem | ToolItem,
+  ) {
+    if (actorId !== root) return null;
+    const isBound = yield* binding;
+    if (checkout && isBound?.(item)) return checkout.id;
+    gaps.add('The checkout for some observations could not be verified.');
+    return null;
+  });
   const filesByActor = new Map<string, FileObservation[]>();
   for (const item of files) {
-    if (item.type === 'checkpoint' && item.files.length === 0) continue;
+    if (item.toolNonExecutionKind !== undefined || (item.type === 'checkpoint' && item.files.length === 0)) continue;
     const actorId = owner(item.nodeId, item);
     if (actorId === null) {
       gaps.add('Some file observations had no known actor.');
       continue;
     }
-    const observations = fileObservations(item, workspace, actorId === root ? checkout?.id ?? null : null, gaps);
+    const observations = fileObservations(item, workspace, yield* observationCheckout(actorId, item), gaps);
     if (observations.length === 0) continue;
     const previous = filesByActor.get(actorId);
     if (previous) previous.push(...observations);
@@ -430,13 +468,14 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   yield* readAncestors(historyNodes(tools));
   const toolsByActor = new Map<string, ToolObservation[]>();
   for (const item of tools) {
-    if (isWorkspacePreparation(item, item.nodeId === null ? undefined : byNode.get(item.nodeId))) continue;
+    if (item.toolNonExecutionKind !== undefined ||
+        isWorkspacePreparation(item, item.nodeId === null ? undefined : byNode.get(item.nodeId))) continue;
     const actorId = owner(item.nodeId, item);
     if (actorId === null) {
       gaps.add('Some tool observations had no known actor.');
       continue;
     }
-    const observed = toolObservation(item, scope, actorId === root ? checkout?.id ?? null : null, gaps);
+    const observed = toolObservation(item, scope, yield* observationCheckout(actorId, item), gaps);
     if (!observed) continue;
     const previous = toolsByActor.get(actorId);
     if (previous) previous.push(observed);
@@ -444,10 +483,20 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   }
   for (const observations of toolsByActor.values()) observations.sort(toolOrder);
   const rootFiles = filesByActor.get(root);
+  // The display ID includes the environment and registered path. Only T3 can
+  // attest to the physical checkout, including when that path is an alias.
+  const identity = checkout && rootFiles?.some(file => file.checkoutId === checkout.id) && source.readCheckoutIdentity
+    ? yield* source.readCheckoutIdentity(revision).pipe(
+      Effect.map(Option.some),
+      Effect.catch(error => error.reason === 'unavailable' || error.reason === 'undeclared'
+        ? Effect.succeed(Option.none()) : Effect.fail(error)),
+    )
+    : Option.none();
   const rootTools = toolsByActor.get(root);
   const work = thread && threadLinkedWork(thread);
-  const actors: Actor[] = [{
-    ...(checkout && { checkout }), ...(work?.length && { work }), ...(rootFiles && { files: rootFiles }),
+  const actors: ThreadSummary['actors'][number][] = [{
+    ...(checkout && { checkout: Option.isSome(identity) ? { ...checkout, digest: identity.value.digest } : checkout }),
+    ...(work?.length && { work }), ...(rootFiles && { files: rootFiles }),
     ...(rootTools && { tools: rootTools }),
     id: root, name: threadTitle.slice(0, 120) || threadId, provider: thread?.providerInstanceId ?? 'Unknown provider',
     parentId: rootParent === null ? null : threadKey(rootParent),
@@ -456,13 +505,15 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     status: current.length === 1 ? current[0]!.status : null,
     startedAt: current.length === 1 ? stamp(current[0]!.startedAt) : null, endedAt: null,
   }];
-  const operations: Operation[] = [];
+  const operations: ThreadSummary['operations'][number][] = [];
   for (const child of children) {
     const id = aliases.get(child.id)!;
     const parentId = owner(child.parentNodeId);
     const observations = filesByActor.get(id);
     const outcomes = toolsByActor.get(id);
+    const membership = child.childThreadId === null ? {} : { childThreadId: child.childThreadId };
     actors.push({
+      ...membership,
       ...(observations && { files: observations }),
       ...(outcomes && { tools: outcomes }),
       id, parentId, name: child.title?.slice(0, 120) || child.driver,
@@ -470,7 +521,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
       status: child.status, startedAt: stamp(child.startedAt), endedAt: stamp(child.completedAt),
     });
     if (['pending', 'running', 'waiting'].includes(child.status)) {
-      operations.push({ id: JSON.stringify([threadId, 'delegate', child.id]), actorId: parentId,
+      operations.push({ ...membership, id: JSON.stringify([threadId, 'delegate', child.id]), actorId: parentId,
         kind: 'subagent', label: child.title?.slice(0, 120) || 'Delegation', status: child.status });
     }
   }
@@ -485,6 +536,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
         children.some((child) => child.childThreadId === task.childThreadId)) continue;
       const actorId = provider.ownerNodeId === null ? root : owner(provider.ownerNodeId);
       operations.push({ id: JSON.stringify(['background', provider.id, task.taskId]),
+        ...(task.kind === 'subagent' && task.childThreadId && { childThreadId: task.childThreadId }),
         actorId, kind: task.kind, label: task.description?.slice(0, 120) || task.kind, status: 'pending' });
     }
   }
@@ -511,7 +563,8 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   const latest = yield* source.readWorkspace;
   if (latest.revision !== revision || latest.threadArchived || latest.threadDeleted || latest.projectDeleted ||
     latest.scope.threadId !== threadId || latest.scope.environmentId !== scope.environmentId ||
-    latest.scope.projectId !== scope.projectId)
+    latest.scope.projectId !== scope.projectId || latest.cwd !== workspace.cwd ||
+    latest.workspaceRoot !== workspace.workspaceRoot || latest.worktreePath !== workspace.worktreePath)
     return yield* new FeatureEvidenceError({ reason: 'stale' });
   return { type: 'thread', threadId, revision, watermark, actors, operations, requests,
     ...(compaction && { compaction }), ...(deliveries.length && { deliveries }), gaps: [...gaps] } satisfies ThreadSummary;

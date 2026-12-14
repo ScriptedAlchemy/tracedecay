@@ -22,7 +22,7 @@ const binding = {
 };
 export const ReviewBinding = exact(binding);
 const confirmation = { confirmUncertainAttempt: Schema.optionalKey(FeatureDomainIdentifier) };
-const ReviewRequest = exact({ ...binding, ...confirmation, modelSelection: exact(Model.fields) });
+const ReviewRequest = exact({ ...binding, ...confirmation, modelSelection: Model });
 
 export const ReviewReceipt = Schema.Struct({
   attempt: FeatureDomainIdentifier,

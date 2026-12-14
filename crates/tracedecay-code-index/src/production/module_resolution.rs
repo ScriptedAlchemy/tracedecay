@@ -561,6 +561,30 @@ impl<'a, T: ResolutionFileV1> ModuleImportIndexV1<'a, T> {
         Ok(None)
     }
 
+    /// Keep the direct module dependency distinct from the declaration
+    /// reached through a package re-export. An ambiguous binding has no edge.
+    pub(super) fn python_import_target(
+        &self,
+        binding: &CodeIndexImportEvidenceV1,
+    ) -> Result<super::ResolvedImport<'a>, CodeIndexProductionErrorV1> {
+        let from = &binding.logical_path;
+        let module = self.python_module(from, &binding.module_specifier);
+        let path = match module {
+            TargetV1::ModuleFile(index) => Some(self.files[index].logical_path()),
+            _ => None,
+        };
+        let target = self.python_row_target(from, binding, 0)?;
+        let symbol = match &target {
+            TargetV1::Symbol((_, row)) => Some(row.occurrence.clone()),
+            _ => None,
+        };
+        let path = path.or_else(|| match target {
+            TargetV1::ModuleFile(index) => Some(self.files[index].logical_path()),
+            _ => None,
+        });
+        Ok(super::ResolvedImport { path, symbol })
+    }
+
     fn python_row_target(
         &self,
         path: &str,

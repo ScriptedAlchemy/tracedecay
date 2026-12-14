@@ -147,6 +147,9 @@ fn map_operation_error(error: StorageOperationError) -> StorageRuntimeErrorV1 {
         StorageOperationError::ObservationCursorAdvanceCollision => {
             StorageRuntimeErrorV1::ObservationCursorAdvanceCollision
         }
+        StorageOperationError::SanitizationReceiptCollision => {
+            StorageRuntimeErrorV1::SanitizationReceiptCollision
+        }
         StorageOperationError::CursorAdvanceLedgerDisagreement { disagreement } => {
             StorageRuntimeErrorV1::ObservationCursorAdvanceLedgerDisagreement { disagreement }
         }

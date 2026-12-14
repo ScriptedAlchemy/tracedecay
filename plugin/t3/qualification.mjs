@@ -1,22 +1,24 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, chmod, constants, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
-import { gunzipSync } from 'node:zlib';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
-import { boundedFile, nativeTarget, pinnedVariants, selectVariant, targetKey, workerResources } from './distribution.mjs';
+import { addonNapiLevel, boundedFile, nativeTarget, pinnedVariants, readAddon, selectVariant, targetKey, unpackAddon,
+  workerResources }
+  from './distribution.mjs';
 
 // A target may be advertised only after its exact inventory ran on a matching
 // host. The receipt binds that run to the inventory and descriptor, which a
 // merge preserves, so a combined companion can be checked against it.
 export const receiptKind = 'tracedecay-target-qualification';
 export const requiredChecks = Object.freeze(['companion-pin', 'inventory', 'addon-header', 'worker-query']);
+// Recorded by current smokes. Not required, so receipts from earlier smokes stay checkable.
+export const isolationCheck = 'project-isolation';
 const maxMetadataBytes = 8 * 1024 * 1024;
 const maxFileBytes = 64 * 1024 * 1024;
-const maxAddonBytes = 192 * 1024 * 1024;
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const run = promisify(execFile);
 
@@ -26,10 +28,16 @@ node:process.versions.node,electron:process.versions.electron};if(process.platfo
 if(p.header.glibcVersionRuntime){r.libc='glibc';r.glibc=p.header.glibcVersionRuntime}
 else if(p.sharedObjects.some(n=>/\\/(ld-musl-|libc\\.musl-)/.test(n)))r.libc='musl'}console.log(JSON.stringify(r))`;
 
+const runtimePath = '/usr/bin:/bin';
 const runtimeEnvironment = (home, electron) => ({
-  PATH: '/usr/bin:/bin', HOME: home, TMPDIR: home, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+  PATH: runtimePath, HOME: home, TMPDIR: home, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
   ...(electron && { ELECTRON_RUN_AS_NODE: '1' }),
 });
+
+// True when the restricted PATH itself offers a `node`, so the run cannot show
+// independence from a system Node.
+const systemNode = async () => (await Promise.all(runtimePath.split(':').map(directory =>
+  access(join(directory, 'node'), constants.X_OK).then(() => true, () => false)))).some(Boolean);
 
 export async function probeRuntime(runtime, { electron = false, home = tmpdir() } = {}) {
   const { stdout } = await run(runtime, ['-e', probeSource], { env: runtimeEnvironment(home, electron), timeout: 30000 });
@@ -41,17 +49,23 @@ export async function probeRuntime(runtime, { electron = false, home = tmpdir() 
 
 const fixture = 'export function checkout(cart: number[]) {\n  return total(cart);\n}\nexport function total(cart: number[]) {\n  return cart.length;\n}\n';
 export const expectedQuery = Object.freeze({ operation: 'symbols', name: 'checkout', path: 'src/checkout.ts', sourceDigest: sha256(fixture) });
+// A second project runs at the same time from the same staged files. Neither may see the other's symbols.
+const peerFixture = 'export function refund(order: number[]) {\n  return order.length;\n}\n';
+const projects = [
+  { ...expectedQuery, source: fixture },
+  { operation: 'symbols', name: 'refund', path: 'src/refund.ts', sourceDigest: sha256(peerFixture), source: peerFixture },
+];
 
-async function syntheticRepository(directory) {
+async function syntheticRepository(directory, { path, source }) {
   await mkdir(join(directory, 'src'), { recursive: true });
-  await writeFile(join(directory, 'src/checkout.ts'), fixture);
+  await writeFile(join(directory, path), source);
   const env = { ...runtimeEnvironment(directory, false), GIT_AUTHOR_NAME: 'q', GIT_AUTHOR_EMAIL: 'q@example.invalid',
     GIT_COMMITTER_NAME: 'q', GIT_COMMITTER_EMAIL: 'q@example.invalid' };
   for (const args of [['init', '-q'], ['add', '.'], ['commit', '-qm', 'fixture']]) await run('git', args, { cwd: directory, env });
 }
 
 // Drive the shipped helper over query-v1 exactly as a T3 worker host would.
-async function workerQuery(runtime, electron, resources, repository, home, timeoutMs) {
+async function workerQuery(runtime, electron, resources, repository, home, timeoutMs, name) {
   const child = spawn(runtime, [join(resources, 'engine.mjs')], {
     cwd: resources, env: runtimeEnvironment(home, electron), stdio: ['pipe', 'pipe', 'pipe'],
   });
@@ -62,7 +76,7 @@ async function workerQuery(runtime, electron, resources, repository, home, timeo
   try {
     child.stdin.write(JSON.stringify({ format: 1, project: { projectId: 'qualification', workspaceRoot: repository } }) + '\n');
     child.stdin.write(JSON.stringify({ id: 1, worktreePath: null,
-      input: { projectCode: { operation: 'symbols', name: 'checkout' } } }) + '\n');
+      input: { projectCode: { operation: 'symbols', name } } }) + '\n');
     const started = performance.now();
     for await (const line of createInterface({ input: child.stdout })) {
       const reply = JSON.parse(line);
@@ -84,6 +98,7 @@ export async function qualifyDistribution(directory, pin, { runtime = process.ex
   try {
     const host = await probeRuntime(runtime, { electron, home: work });
     const variant = selectVariant(variants, host);
+    if (variant.minNapi !== await addonNapiLevel()) throw new Error('The companion Node-API level differs from the addon build.');
     const { release, inventorySha256 } = variant;
     const installed = join(directory, 'plugin-artifacts/installed', inventorySha256);
     const inventoryBytes = await boundedFile(join(installed, 'inventory.json'), maxMetadataBytes);
@@ -101,27 +116,52 @@ export async function qualifyDistribution(directory, pin, { runtime = process.ex
       if (bytes.length !== resource.size || sha256(bytes) !== resource.sha256
         || inventory.files.find(file => file.path === path)?.sha256 !== resource.sha256)
         throw new Error(`The ${resource.localId} bytes differ from the worker declaration.`);
-      if (resource.localId === 'addon'
-        && targetKey(nativeTarget(gunzipSync(bytes, { maxOutputLength: maxAddonBytes }))) !== targetKey(variant))
+      const addon = resource.localId === 'addon' ? unpackAddon(bytes, resource) : undefined;
+      if (addon && targetKey(nativeTarget(addon)) !== targetKey(variant))
         throw new Error('The addon differs from its companion target.');
-      await writeFile(join(staged, resource.path), bytes, { flag: 'wx', mode: 0o400 });
+      await writeFile(join(staged, addon ? 'engine.node' : resource.path), addon ?? bytes,
+        { flag: 'wx', mode: 0o400 });
       declared[resource.localId] = resource.sha256;
     }
-    const repository = join(work, 'repository');
-    await syntheticRepository(repository);
-    const { value, ms } = await workerQuery(runtime, electron, staged, repository, work, timeoutMs);
-    const node = value?.nodes?.find(entry => entry.name === 'checkout' && entry.path === 'src/checkout.ts');
-    const digest = value?.sourceDigests?.find(entry => entry.path === 'src/checkout.ts');
-    if (value?.operation !== 'symbols' || !node || digest?.verified !== true || digest.digest !== expectedQuery.sourceDigest)
-      throw new Error(`The worker query failed: ${JSON.stringify(value ?? null).slice(0, 512)}`);
+    // Both workers share the staged files read-only, as two projects share a host
+    // stage. Each has its own repository and home for worker state.
+    const stagedFiles = { 'engine.mjs': declared.engine, 'engine.node': workerResources(release)[1].gzip.sha256 };
+    await chmod(staged, 0o500);
+    const replies = await Promise.all(projects.map(async (project, index) => {
+      const root = join(work, `project-${index}`);
+      await mkdir(join(root, 'home'), { recursive: true });
+      await syntheticRepository(join(root, 'repository'), project);
+      return workerQuery(runtime, electron, staged, join(root, 'repository'), join(root, 'home'), timeoutMs, project.name);
+    }));
+    const results = replies.map(({ value, ms }, index) => {
+      const project = projects[index];
+      const node = value?.nodes?.find(entry => entry.name === project.name && entry.path === project.path);
+      const digest = value?.sourceDigests?.find(entry => entry.path === project.path);
+      if (value?.operation !== 'symbols' || !node || digest?.verified !== true || digest.digest !== project.sourceDigest)
+        throw new Error(`The worker query failed: ${JSON.stringify(value ?? null).slice(0, 512)}`);
+      const foreign = projects.filter(other => other !== project);
+      if (value.nodes.some(entry => foreign.some(other => entry.name === other.name || entry.path === other.path)))
+        throw new Error('A worker returned symbols from another project.');
+      return { path: node.path, sourceDigest: digest.digest, ms };
+    });
+    const names = (await readdir(staged)).sort();
+    if (names.join() !== Object.keys(stagedFiles).sort().join())
+      throw new Error(`A worker changed the shared stage: ${names.join(', ')}`);
+    for (const [name, digest] of Object.entries(stagedFiles))
+      if (sha256(await (name === 'engine.node' ? readAddon : file => boundedFile(file, maxFileBytes))(join(staged, name))) !== digest)
+        throw new Error(`A worker changed the shared ${name}.`);
+    const [first, peer] = results;
     return {
       format: 1, kind: receiptKind, result: 'pass', pluginId: release.pluginId, releaseId: release.releaseId,
       target: targetKey(variant), minNapi: variant.minNapi, inventorySha256,
       descriptorSha256: sha256(canonicalArtifactJson(release)), companionSha256: pin, resources: declared,
-      runtime: { kind: electron ? 'electron' : 'node', ...host }, checks: [...requiredChecks],
-      query: { operation: 'symbols', name: 'checkout', path: node.path, sourceDigest: digest.digest, ms },
+      runtime: { kind: electron ? 'electron' : 'node', ...host }, checks: [...requiredChecks, isolationCheck],
+      environment: { path: runtimePath, systemNode: await systemNode() },
+      query: { operation: 'symbols', name: 'checkout', ...first },
+      isolation: { projects: projects.length, sharedStage: true, peer: { operation: 'symbols', name: projects[1].name, ...peer } },
     };
   } finally {
+    await chmod(join(work, 'resources'), 0o700).catch(() => {});
     await rm(work, { recursive: true, force: true });
   }
 }

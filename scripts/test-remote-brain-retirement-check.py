@@ -116,14 +116,28 @@ class RetirementCheckTest(unittest.TestCase):
         profile = report["profiles"][0]
         self.assertEqual(profile["verdict"], "clear")
         self.assertEqual(profile["observed"]["authority_reason"], "authority_unreachable")
+        self.assertTrue(any("if no caller still needs the listener" in step for step in profile["steps"]))
+        self.assertTrue(profile["steps"][0].startswith("export every record"), profile["steps"])
+        self.assertTrue(any("tracedecay remote export --output" in step for step in profile["steps"]))
+        self.assertTrue(any("tracedecay remote ledger --project-id" in step for step in profile["steps"]))
         self.assertIn("encrypted spool frames with sequence and predecessor event ids", report["retained_records"])
+
+    def test_quarantined_frames_are_exported_before_review(self) -> None:
+        code, report = self.run_check(
+            "--status-file", self.saved("quarantined", status(quarantined=1, readiness="partial"))
+        )
+        self.assertEqual(code, 2)
+        profile = report["profiles"][0]
+        self.assertEqual(profile["verdict"], "blocked")
+        self.assertTrue(any("tracedecay remote export --output" in step for step in profile["steps"]))
+        self.assertFalse(any("restart the daemon without" in step for step in profile["steps"]))
 
     def test_each_unsettled_condition_blocks(self) -> None:
         cases = {
-            "quarantine": (status(quarantined=1), "quarantined"),
-            "gap": (status(gap=True), "sequence gap"),
-            "recovery": (status(recovery=True), "recovery is required"),
-            "failover": (status(failover=True), "failover is in progress"),
+            "quarantine": (status(quarantined=1, readiness="partial"), "quarantined"),
+            "gap": (status(gap=True, readiness="partial"), "sequence gap"),
+            "recovery": (status(recovery=True, readiness="recovery_required"), "recovery is required"),
+            "failover": (status(failover=True, readiness="partial"), "failover is in progress"),
             "poisoned": (POISONED_AUTHORITY, "2 spool frame(s) pending"),
         }
         for name, (value, reason) in cases.items():
@@ -162,6 +176,69 @@ class RetirementCheckTest(unittest.TestCase):
         self.assertEqual([p["verdict"] for p in report["profiles"]], ["clear"] + ["unknown"] * len(invalid))
         for profile in report["profiles"][1:]:
             self.assertEqual(profile["steps"], [])
+
+    def test_spool_fields_alone_cannot_clear_a_profile(self) -> None:
+        invalid = [
+            ((), "listener", None),
+            ((), "listener", ["disabled"]),
+            (("status",), "authority", None),
+            (("status", "authority"), "state", "unrecognized"),
+            (("status", "authority"), "value", []),
+            (("status",), "observed_at", None),
+            (("status",), "readiness", None),
+        ]
+        args = []
+        for index, (path, field, value) in enumerate(invalid):
+            fixture = status()
+            section = fixture
+            for key in path:
+                section = section[key]
+            if value is None:
+                del section[field]
+            else:
+                section[field] = value
+            args.extend(["--status-file", self.saved(str(index), fixture)])
+
+        code, report = self.run_check(*args)
+        self.assertEqual(code, 3)
+        for profile in report["profiles"]:
+            self.assertEqual(profile["verdict"], "unknown")
+            self.assertEqual(profile["steps"], [])
+
+    def test_contradictory_status_and_incomplete_authorities_are_unknown(self) -> None:
+        cases = [
+            status(enrolled=False), status(readiness="recovery_required"), status(recovery=True),
+            status(readiness="partial"), status(pending=2**64), status(quarantined=2**64),
+            status(authority={"state": "available", "value": {}}),
+            status(readiness="partial", authority={"state": "partial", "value": {"missing": [], "observed_at": 0}}),
+            status(readiness="partial", authority={"state": "unavailable", "value": {"observed_at": 0}}),
+        ]
+        for stamp in (2**63, -(2**63) - 1, True):
+            invalid = status()
+            invalid["status"]["observed_at"] = stamp
+            cases.append(invalid)
+        for field, value in (("authority_epoch", 0), ("placement_revision", False), ("brain_id", " ")):
+            invalid = status()
+            invalid["status"]["authority"]["value"]["fence"] = {**FENCE, field: value}
+            cases.append(invalid)
+        for index, case in enumerate(cases):
+            with self.subTest(index=index):
+                code, report = self.run_check("--status-file", self.saved("invalid", case))
+                self.assertEqual(code, 3)
+                self.assertEqual(report["profiles"][0]["verdict"], "unknown")
+        partial = status(readiness="partial", authority={"state": "partial", "value": {
+            "missing": ["placement_unknown"], "known_fence": FENCE, "observed_at": 1}})
+        self.assertEqual(self.run_check("--status-file", self.saved("partial", partial))[0], 0)
+
+    def test_invalid_text_is_unknown_for_saved_and_live_status(self) -> None:
+        path = self.root / "invalid.json"
+        fake = self.root / "tracedecay"
+        fake.write_text('#!/bin/sh\ncat "$TRACEDECAY_DATA_DIR/invalid.json"\n', encoding="utf-8")
+        fake.chmod(0o700)
+        for raw in (b'{"extra":"\xff"}', b'{"extra":"\\ud800"}'):
+            path.write_bytes(raw)
+            self.assertEqual(self.run_check("--status-file", str(path))[0], 3)
+            self.assertEqual(self.run_check("--tracedecay", str(fake), "--data-dir", str(self.root))[0], 3)
 
     def test_reads_each_profile_through_the_installed_cli(self) -> None:
         fixtures = {"node": OFFLINE_NODE, "authority": status()}

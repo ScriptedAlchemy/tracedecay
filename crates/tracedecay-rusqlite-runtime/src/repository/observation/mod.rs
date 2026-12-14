@@ -128,7 +128,7 @@ impl ObservationExecutor {
                 |row| row.get(0),
             )?;
             if stored_receipt != receipt_json {
-                return Err(invalid("sanitization receipt identity collision").into());
+                return Err(StorageOperationError::SanitizationReceiptCollision);
             }
             verify_observation_authority(savepoint, write)?;
             return queue_accepted_source_revival(savepoint, observation, &stored_observation);

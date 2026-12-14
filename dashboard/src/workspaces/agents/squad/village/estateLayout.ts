@@ -62,7 +62,35 @@ export function folderLandmark(entry: RepositoryEntry) {
   const signature = role === 'source'
     ? { style: workshop(entry.path + '/item' + extension, 0), label: 'CODE', height: 1 }
     : signatures[role];
-  const scale = 0.78 + 0.4 * Math.min(1, Math.log2(Math.max(1, entry.files)) / 12);
+  const scale = 0.8 + 0.2 * Math.min(1, Math.log2(Math.max(1, entry.files)) / 12);
   const stage = entry.files >= 100 ? 3 : entry.files >= 25 ? 2 : entry.files >= 5 ? 1 : 0;
-  return { role, ...signature, scale, stage } as const;
+  return { role, ...signature, scale, stage, plan: folderPlan(entry.files) } as const;
+}
+
+// Each tier keeps everything the smaller tiers have. Tower heights are fractions of the tallest.
+const tiers = [
+  { min: 2000, tier: 'metropolis', towers: [1, 0.72, 0.58, 0.46], annexes: 2, terraces: 2, podium: 2, wings: 2, footprint: 3.42 },
+  { min: 400, tier: 'quarter', towers: [1, 0.62], annexes: 2, terraces: 2, podium: 1, wings: 1, footprint: 3.38 },
+  { min: 100, tier: 'complex', towers: [1], annexes: 2, terraces: 1, podium: 0, wings: 0, footprint: 3.28 },
+  { min: 25, tier: 'hall', towers: [], annexes: 1, terraces: 1, podium: 0, wings: 0, footprint: 3.05 },
+  { min: 5, tier: 'workshop', towers: [], annexes: 1, terraces: 0, podium: 0, wings: 0, footprint: 2.8 },
+  { min: 0, tier: 'shed', towers: [], annexes: 0, terraces: 0, podium: 0, wings: 0, footprint: 2.55 },
+] as const;
+
+export type FolderTier = (typeof tiers)[number]['tier'];
+
+// The plan depends only on the folder's tracked file count. Footprints, floor counts and
+// structure counts never shrink as a folder grows, and all of them reach a fixed limit.
+export function folderPlan(files: number) {
+  const { tier, towers, annexes, terraces, podium, wings, footprint } = tiers.find(({ min }) => files >= min)!;
+  const tallest = files < 100 ? 0 : Math.min(22, Math.round(7 + 3 * Math.log2(files / 100)));
+  return {
+    tier,
+    floors: towers.map((share) => Math.max(3, Math.round(tallest * share))),
+    annexes,
+    terraces,
+    podium,
+    wings,
+    footprint,
+  } as const;
 }

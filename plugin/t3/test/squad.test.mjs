@@ -101,9 +101,17 @@ function sourceFor(threadId, records = {}, archived = false, oversizedThread = f
   const recordsOf = kind => (records[kind] ?? []).filter(row => !row.threadId || row.threadId === threadId);
   const json = (kind, row) => kind === 'turn-item' && row.updatedAt?._tag === 'Utc'
     ? encodeTurnItem(row) : JSON.stringify(row);
+  const turnItems = recordsOf('turn-item');
+  const change = (eventType, entityId) => ({ subject: 'thread', eventType, entityId });
+  const changes = (options.checkoutChanges ?? [
+    change('thread.created', threadId),
+    ...[...new Set(turnItems.map(row => row.runId))].filter(Boolean).map(id => change('run.created', id)),
+    ...turnItems.map(row => change('turn-item.updated', row.id)),
+  ]).map((row, index) => ({ sequence: index + 1, ...row }));
+  const watermark = changes.length;
   return {
     readWorkspace: Effect.succeed(Schema.decodeUnknownSync(FeatureEvidenceWorkspace)({
-      scope, revision: 'opaque', watermark: 1, projectTitle: 'Trace', threadTitle: thread?.title ?? threadId,
+      scope, revision: 'opaque', watermark, projectTitle: 'Trace', threadTitle: thread?.title ?? threadId,
       workspaceRoot, cwd: thread?.worktreePath ?? workspaceRoot,
       worktreePath: thread?.worktreePath ?? null, branch: thread?.branch ?? null,
       projectArchived: false, projectDeleted: false, threadDeleted: false, threadArchived: archived,
@@ -114,7 +122,7 @@ function sourceFor(threadId, records = {}, archived = false, oversizedThread = f
       if (kind === 'thread') {
         const items = oversizedThread ? [{ id: threadId, characters: 150000 }]
           : thread ? [{ id: threadId, characters: [...JSON.stringify(thread)].length }] : [];
-        return Effect.succeed({ items, revision, watermark: 1, nextCursor: null, completeness: 'complete' });
+        return Effect.succeed({ items, revision, watermark, nextCursor: null, completeness: 'complete' });
       }
       if (turnItemFilter === 'compactions' && options.compactionError)
         return Effect.fail(new FeatureEvidenceError({ reason: options.compactionError }));
@@ -139,17 +147,29 @@ function sourceFor(threadId, records = {}, archived = false, oversizedThread = f
         (turnItemFilter !== 'file-changes' || options.fileFilter === 'ignore' || ['file_change', 'checkpoint'].includes(item.type)));
       const offset = Number(cursor ?? 0);
       const more = offset + limit < items.length;
-      return Effect.succeed({
+      const page = {
         revision: kind === 'message' ? options.messageRevision?.(cursor) ?? revision
           : turnItemFilter === 'finished-tools' ? options.finishedRevision ?? revision : revision,
-        watermark: 1, completeness: more ? 'more' : 'complete',
+        watermark, completeness: more ? 'more' : 'complete',
         items: items.slice(offset, offset + limit).map(row => ({
           id: row.id, runId: row.runId ?? null, characters: [...json(kind, row)].length,
           ...(turnItemFilter === 'compactions' && { turnItemStatus: row.status, turnItemUpdatedAt: row.updatedAt }),
           ...(kind === 'message' && options.messageMetadata !== 'ignore' && row.message && { message: row.message }),
         })),
         nextCursor: more ? String(offset + limit) : null,
-      });
+      };
+      return Effect.succeed(options.queryPage?.({ kind, turnItemFilter, cursor }, page) ?? page);
+    },
+    readChanges({ afterSequence, throughSequence, limit }) {
+      assert.equal(throughSequence, watermark);
+      const prunedThroughSequence = options.prunedThroughSequence ?? 0;
+      const pending = changes.filter(row => row.sequence > afterSequence);
+      const page = {
+        items: pending.slice(0, limit), throughSequence, prunedThroughSequence,
+        nextSequence: pending.length > limit ? pending[limit - 1].sequence : throughSequence,
+        completeness: pending.length > limit ? 'more' : 'complete',
+      };
+      return Effect.succeed(options.checkoutPage?.(page) ?? page);
     },
     readRecord({ kind, id, revision, offset, limit }) {
       assert.equal(revision, 'opaque');
@@ -575,12 +595,14 @@ test('saved thread links and checkout identity reach the owning actor through st
         assert.equal(actor('title-only').work, undefined);
         assert.deepEqual(lead.work.map(({ id, ...work }) => work), [
           { kind: 'pr', scope: 'Team/Repo', key: '#123', linkKey: { host: 'github.com', repository: 'Team/Repo', number: 123 }, title: 'Project search update',
-            snapshot: { state: 'open', draft: true, review: 'changes-requested', checks: 'pending', syncedAt: timestamp, updatedAt: timestamp } },
+            snapshot: { state: 'open', draft: true, review: 'changes-requested', checks: 'pending', syncedAt: timestamp, updatedAt: timestamp,
+              headBranch: 'search', baseBranch: 'main' } },
           { kind: 'issue', scope: 'ENG', key: 'ENG-123', title: 'Improve discovery' },
         ]);
         assert.deepEqual(child.work.map(({ id, ...work }) => work), [
           { kind: 'pr', scope: 'Team/Repo', key: '#124', linkKey: { host: 'github.com', repository: 'Team/Repo', number: 124 }, title: 'Delegate work',
-            snapshot: { state: 'open', draft: false, review: null, checks: null, syncedAt: timestamp, updatedAt: timestamp } },
+            snapshot: { state: 'open', draft: false, review: null, checks: null, syncedAt: timestamp, updatedAt: timestamp,
+              headBranch: 'search', baseBranch: 'main' } },
         ]);
         const native = actors.find(row => row.id === JSON.stringify(['node', 'lead', 'child-1']));
         assert.equal(native.work, undefined);
@@ -588,6 +610,98 @@ test('saved thread links and checkout identity reach the owning actor through st
       }
       assert.doesNotMatch(JSON.stringify(threads), /secret-project-parent|secret-worktree-parent/);
     },
+  });
+});
+
+function nativeStack(...numbers) {
+  return {
+    kind: 'native', id: 'private-stack-id', number: 19, url: 'https://github.com/Team/Repo/stacks/19', base: 'main',
+    layers: numbers.map(number => ({ number, headBranch: 'layer-' + number, state: 'open' })),
+  };
+}
+
+function prSnapshot(headBranch, baseBranch) {
+  return { title: 'Saved change', state: 'open', isDraft: false, headBranch, baseBranch, updatedAt: null, syncedAt: timestamp };
+}
+
+test('native stack layers reach the squad by visible repository work id, in bottom-up order', async () => {
+  const store = workerStore();
+  const stack = nativeStack(91, 7, 35);
+  const thread = [appThread('lead', { pullRequests: [
+    prLink(7, { stack, snapshot: prSnapshot('layer-7', 'layer-91') }),
+    prLink(91, { repository: 'other/repo', url: 'https://github.com/other/repo/pull/91' }),
+    prLink(35, { host: 'forge.test', url: 'https://forge.test/Team/Repo/pull/35' }),
+    prLink(35, { source: 'stack' }),
+    prLink(91, { host: 'GITHUB.COM', repository: 'team/repo', snapshot: prSnapshot('layer-91', 'main') }),
+    prLink(11, { snapshot: prSnapshot('topic', 'layer-7') }),
+    prLink(12, { stack }),
+    prLink(13, { stack: nativeStack(13, 13) }),
+  ] })];
+  await store.run(['lead'], undefined, { records: { thread }, onReady: async () => {
+    const { threads } = await readSquadPage(store);
+    const { work } = squadForProject('project', threads, false).actors[0];
+    assert.deepEqual(work[0].stack, { base: 'main', partial: false, layers: [
+      { id: work[4].id, position: 1 }, { id: work[0].id, position: 2 }, { id: work[3].id, position: 3 },
+    ] });
+    assert.equal(work[0].snapshot.baseBranch, 'layer-91');
+    assert.equal(work[0].snapshot.headBranch, 'layer-7');
+    assert.ok(work.slice(1).every(item => !('stack' in item)));
+    assert.doesNotMatch(JSON.stringify(threads), /private-stack-id|stacks\/19|layer-35/);
+  } });
+});
+
+test('dismissed, missing, ambiguous and other-thread layers leave gaps without disclosing names or ids', async () => {
+  const store = workerStore();
+  const stack = nativeStack(1, 2, 3, 4, 4, 5, 8);
+  const thread = [
+    appThread('lead', { pullRequests: [
+      prLink(1), prLink(2, { source: 'stack-dismissed' }), prLink(2, { snapshot: prSnapshot('hidden-head', 'main') }),
+      prLink(3, { repository: 'other/repo', url: 'https://github.com/other/repo/pull/3' }),
+      prLink(4), prLink(5, { stack, snapshot: prSnapshot('layer-5', 'layer-2') }),
+      prLink(6, { snapshot: prSnapshot('topic', 'hidden-head') }),
+      prLink(8, { stack: { ...nativeStack(8), id: 'different-stack' } }),
+      prLink(9, { source: 'stack-dismissed', stack: nativeStack(9) }),
+      prLink(10, { snapshot: prSnapshot('another-topic', 'layer-9') }),
+    ] }),
+    appThread('other', { pullRequests: [prLink(2), prLink(3)] }),
+  ];
+  await store.run(['lead', 'other'], undefined, { records: { thread }, onReady: async () => {
+    const { threads } = await readSquadPage(store);
+    const [lead, other] = threads.map(row => row.actors[0].work);
+    assert.deepEqual(lead.map(item => item.key), ['#1', '#3', '#4', '#5', '#6', '#8', '#10']);
+    assert.deepEqual(lead[3].stack, { base: 'main', partial: true, layers: [
+      { id: lead[0].id, position: 1 }, { id: lead[3].id, position: 6 },
+    ] });
+    assert.equal(lead[3].snapshot.headBranch, 'layer-5');
+    assert.doesNotMatch(JSON.stringify(lead), /hidden-head|layer-[23489]|private-stack-id|different-stack|baseBranch/);
+    for (const { id } of other) assert.ok(!JSON.stringify(lead).includes(id));
+  } });
+});
+
+test('large repeated stacks stay bounded, retain the owner and drop references trimmed by storage', async () => {
+  const numbers = Array.from({ length: 32 }, (_, index) => index + 1);
+  const stack = nativeStack(...numbers);
+  const pullRequests = numbers.map(number => prLink(number, { stack }));
+  const store = workerStore();
+  await store.run(['lead'], undefined, { records: { thread: [appThread('lead', { pullRequests })] } });
+  const summary = store.records.get('thread/lead');
+  const work = summary.actors[0].work;
+  assert.equal(work.length, numbers.length);
+  assert.ok(Buffer.byteLength(JSON.stringify(summary)) < 48000);
+  for (const item of work) {
+    assert.ok(item.stack.partial);
+    assert.ok(item.stack.layers.length > 1);
+    assert.equal(item.stack.layers.find(layer => layer.id === item.id).position, item.linkKey.number);
+  }
+
+  const crowded = workerStore();
+  const many = [prLink(1, { stack: nativeStack(1, 260) }),
+    ...Array.from({ length: 259 }, (_, i) => prLink(i + 2))];
+  await crowded.run(['lead'], undefined, { records: { thread: [appThread('lead', { pullRequests: many })] } });
+  const retained = crowded.records.get('thread/lead').actors[0].work;
+  assert.ok(retained.length < many.length);
+  assert.deepEqual(retained[0].stack, {
+    base: 'main', partial: true, layers: [{ id: retained[0].id, position: 1 }],
   });
 });
 
@@ -665,6 +779,71 @@ test('a capped roster counts a shared actor once and withholds an incomplete tot
     assert.equal(squad.coverage.omittedActors, 34 - squad.actors.length);
     store.records.set('thread/' + ids.at(-1), { ...last, gaps: ['Incomplete evidence'] });
     assert.equal((await readSquadPage(store, { countActors: true })).actorCount, undefined);
+  } });
+});
+
+test('delegations follow off-page membership without hiding native tasks or the actual request owner', async () => {
+  const store = workerStore();
+  const ids = ['lead', ...Array.from({ length: 31 }, (_, i) => 'other-' + i), 'reviewer', 'retired'];
+  const records = {
+    thread: ids.map(id => appThread(id)),
+    node: [executionNode('root', 'root_turn', null)],
+    subagent: [
+      { ...subagentRecord(0, 'running', 'reviewer'), origin: 'app_owned' },
+      subagentRecord(1, 'completed', 'retired'), subagentRecord(2, 'running', null),
+    ],
+    'runtime-request': [{ id: 'approval', nodeId: 'child-0', providerTurnId: null, nativeRequestRef: null,
+      kind: 'command', status: 'pending', responseCapability: { type: 'live', providerSessionId: 'session' },
+      createdAt: timestamp, resolvedAt: null }],
+  };
+  await store.run(ids, undefined, { records, onReady: async () => {
+    const page = await readSquadPage(store, { countActors: true });
+    assert.ok(page.next);
+    assert.equal(page.threads.some(row => row.threadId === 'reviewer'), false);
+    const lead = page.threads[0];
+    assert.equal(lead.actors.length, 4);
+    assert.equal(lead.operations.length, 2);
+    assert.equal(lead.requests[0].implicated.actorId, '["thread","reviewer"]');
+    assert.equal(page.actorCount, ids.length + 1);
+    await assert.rejects(readSquadPage(store, {}, key =>
+      key === 'thread/reviewer' ? page.revision + 1 : page.revision), { reason: 'conflict' });
+    const reviewer = store.records.get('thread/reviewer');
+    store.records.delete('thread/reviewer');
+    store.records.delete('thread/retired');
+    const after = await readSquadPage(store);
+    const remaining = after.threads[0];
+    assert.deepEqual(remaining.actors.map(actor => actor.id), ['["thread","lead"]', '["node","lead","child-2"]']);
+    assert.deepEqual(remaining.operations.map(op => op.id), ['["lead","delegate","child-2"]']);
+    assert.equal(remaining.requests[0].implicated, null);
+    assert.deepEqual(remaining.requests[0].owner, lead.requests[0].owner);
+    assert.ok(!remaining.gaps.some(gap => gap.includes('project membership')));
+    store.records.set('thread/reviewer', reviewer);
+    assert.deepEqual((await readSquadPage(store)).threads[0].operations, lead.operations);
+  } });
+});
+
+test('an oversized delegation list keeps active children and reports unverified history', async () => {
+  const store = workerStore();
+  const children = Array.from({ length: 70 }, (_, i) => 'worker-' + (100 + i));
+  const ids = ['lead', ...children];
+  const records = {
+    thread: ids.map(id => appThread(id)),
+    node: [executionNode('root', 'root_turn', null)],
+    subagent: children.map((id, i) => subagentRecord(i, i === 69 ? 'running' : 'completed', id)),
+  };
+  await store.run(ids, undefined, { records, onReady: async () => {
+    let reads = 0;
+    const page = await readSquadPage(store, {}, key => {
+      if (key.startsWith('thread/')) reads++;
+      return store.commits.length;
+    });
+    const [lead] = page.threads;
+    assert.equal(reads, 64);
+    assert.equal(lead.actors.length, 65);
+    assert.equal(lead.operations[0].childThreadId, children.at(-1));
+    assert.ok(lead.actors.some(actor => actor.childThreadId === children.at(-1)));
+    assert.match(lead.gaps.join(' '), /project membership/);
+    assert.equal((await readSquadPage(store, { cursor: page.next })).threads[0].threadId, children[0]);
   } });
 });
 
@@ -791,7 +970,7 @@ test('message receipts yield the storage budget to active delegates and pending 
   const store = workerStore();
   const records = {
     thread: ['lead', 'reviewer'].map(id => appThread(id)),
-    subagent: Array.from({ length: 30 }, (_, i) => subagentRecord(i, 'running')),
+    subagent: Array.from({ length: 30 }, (_, i) => subagentRecord(i, 'running', null)),
     node: [executionNode('root', 'root_turn', null)],
     message: Array.from({ length: 40 }, (_, i) => messageReceipt('receipt-' + i)),
     'turn-item': Array.from({ length: 120 }, (_, i) => fileItem('edit-' + i, 'root', {
@@ -870,6 +1049,100 @@ test('a thread change replaces saved work and checkout metadata', async () => {
   });
 });
 
+test('published replay retains historical observations without assigning them to a moved checkout', async () => {
+  const store = workerStore();
+  const change = (eventType, entityId) => ({ subject: 'thread', eventType, entityId });
+  const oldItems = [fileItem('old-file', 'old-root'), fileItem('old-test', 'old-tool', {
+    type: 'command_execution', input: 'pnpm test', exitCode: 0,
+  })];
+  const oldRun = oldItems[0].runId;
+  const original = [executionNode('old-root', 'root_turn', null), executionNode('old-tool', 'tool_call', 'old-root')]
+    .map(row => ({ ...row, rootNodeId: 'old-root', status: 'completed' }));
+  const before = [change('thread.created', 'lead'), change('run.created', oldRun),
+    ...oldItems.map(({ id }) => change('turn-item.updated', id))];
+  const project = async () => {
+    const { threads } = await readSquadPage(store);
+    return squadForProject('project', threads, false);
+  };
+  let first;
+  await store.run(['lead'], undefined, {
+    records: { thread: [appThread('lead')], node: original, 'turn-item': oldItems },
+    source: { checkoutChanges: before },
+    onReady: async () => { [first] = (await project()).actors; },
+  });
+  assert.equal(first.files[0].checkoutId, first.checkout.id);
+  assert.equal(first.tools[0].checkoutId, first.checkout.id);
+
+  const current = [executionNode('new-root', 'root_turn', null), executionNode('new-tool', 'tool_call', 'new-root')]
+    .map(row => ({ ...row, rootNodeId: 'new-root', runId: 'new-run', status: 'completed' }));
+  const newItems = [fileItem('new-file', 'new-root', { runId: 'new-run' }),
+    fileItem('new-test', 'new-tool', { type: 'command_execution', input: 'pnpm test', runId: 'new-run' })];
+  const checkoutChanges = [...before, change('thread.metadata-updated', 'lead'), change('run.created', 'new-run'),
+    ...newItems.map(({ id }) => change('turn-item.updated', id))];
+  const records = { thread: [appThread('lead', { worktreePath: '/fixtures/second' })],
+    node: [...original, ...current], 'turn-item': [...oldItems, ...newItems] };
+  let moved;
+  await store.run(['lead'], undefined, { records, source: { checkoutChanges },
+    changes: [{ ...checkoutChanges.at(-1), sequence: 8, threadId: 'lead', membership: 'present' }],
+    onReady: async () => { moved = await project(); },
+  });
+  const { actors: [second], coverage } = moved;
+  assert.notEqual(second.checkout.id, first.checkout.id);
+  for (const [prior, observed] of [[first.files, second.files], [first.tools, second.tools]]) {
+    assert.deepEqual(observed.find(row => row.id === prior[0].id), { ...prior[0], checkoutId: null });
+    assert.equal(observed.find(row => row.id !== prior[0].id).checkoutId, second.checkout.id);
+  }
+  assert.match(coverage.reasons.join(' '), /checkout.*could not be verified/i);
+
+  const pruned = await Effect.runPromise(readThread(sourceFor('lead', records, false, false,
+    { checkoutChanges, prunedThroughSequence: 2 }), 'lead'));
+  assert.ok([...pruned.actors[0].files, ...pruned.actors[0].tools].every(row => row.checkoutId === null));
+});
+
+test('turn-item replay deduplicates page overlap and reports a missing continuation', async () => {
+  const reads = [];
+  const records = { thread: [appThread('lead')], node: [executionNode('root', 'root_turn', null)],
+    'turn-item': [fileItem('first', 'root', { fileName: 'first.ts' }),
+      fileItem('second', 'root', { fileName: 'second.ts' })] };
+  let first;
+  const read = (lastPage) => Effect.runPromise(readThread(sourceFor('lead', records, false, false, {
+    reads,
+    queryPage: ({ turnItemFilter, cursor }, page) => {
+      if (turnItemFilter !== 'file-changes') return page;
+      if (cursor === undefined) {
+        [first] = page.items;
+        return { ...page, items: [first], nextCursor: '1', completeness: 'more' };
+      }
+      return lastPage(page);
+    },
+  }), 'lead'));
+  const overlapping = await read(page => ({ ...page, items: [first, ...page.items] }));
+  assert.deepEqual(overlapping.actors[0].files.map(file => file.path).sort(), ['first.ts', 'second.ts']);
+  assert.equal(reads.filter(row => row.kind === 'turn-item' && row.id === first.id).length, 1);
+  const conflicting = await read(page => ({ ...page, items: [{ ...first, runId: 'foreign-run' }, ...page.items] }));
+  assert.deepEqual(conflicting.actors[0].files.map(file => file.path), ['second.ts']);
+  assert.match(conflicting.gaps.join(' '), /source identity/);
+  const interrupted = await read(page => ({ ...page, completeness: 'more' }));
+  assert.deepEqual(interrupted.actors[0].files.map(file => file.path), ['first.ts']);
+  assert.match(interrupted.gaps.join(' '), /file history pages were unavailable/);
+});
+
+test('explicit non-execution and inconsistent file times do not become replay activity', async () => {
+  const records = { thread: [appThread('lead')],
+    node: [executionNode('root', 'root_turn', null), executionNode('tool', 'tool_call', 'root')],
+    'turn-item': [
+      fileItem('declined-write', 'tool', { toolNonExecutionKind: 'declined', status: 'failed' }),
+      fileItem('declined-command', 'tool', { toolNonExecutionKind: 'declined', type: 'command_execution',
+        input: 'pnpm test', status: 'failed' }),
+      fileItem('bad-time', 'root', { completedAt: '2026-12-12T00:00:00.000Z' }),
+      fileItem('valid-file', 'root', { fileName: 'valid.ts' }),
+    ] };
+  const summary = await Effect.runPromise(readThread(sourceFor('lead', records), 'lead'));
+  assert.deepEqual(summary.actors[0].files.map(file => file.path), ['valid.ts']);
+  assert.equal(summary.actors[0].tools, undefined);
+  assert.deepEqual(summary.gaps, ['Some file history records had inconsistent timestamps.']);
+});
+
 test('large saved work lists leave room for active delegates and pending requests', async () => {
   const store = workerStore();
   const issues = Array.from({ length: 80 }, (_, i) => issueLink({
@@ -910,10 +1183,11 @@ test('a busy lead keeps all 30 live delegates when 200 older delegations fill th
 
 test('file history yields the thread budget to active delegates and pending requests', async () => {
   const store = workerStore();
-  const subagent = Array.from({ length: 30 }, (_, i) => subagentRecord(i, 'running'));
+  const subagent = Array.from({ length: 30 }, (_, i) => subagentRecord(i, 'running', null));
   const items = Array.from({ length: 225 }, (_, i) => fileItem('edit-' + i, 'root', {
     fileName: 'src/' + '🔎'.repeat(130) + i + '.ts',
     completedAt: new Date(Date.parse(timestamp) + i * 1000).toISOString(),
+    updatedAt: new Date(Date.parse(timestamp) + i * 1000).toISOString(),
   }));
   const oversized = fileItem('oversized', 'root', { diffStr: 'x'.repeat(150000) });
   await store.run(['lead'], undefined, {
@@ -1018,7 +1292,7 @@ test('terminal tool outcomes survive storage with exact actors and leave live op
     const getActors = pages => squadForProject('project', pages, false).actors;
     assert.deepEqual(getActors(threads).map(a => a.tools), getActors([...threads, ...threads]).map(a => a.tools));
     const actor = id => getActors(threads).find(row => row.id === JSON.stringify(['thread', id]));
-    assert.deepEqual(actor('child').tools, getActors([...threads].reverse()).find(a => a.id === actor('child').id).tools);
+    assert.deepEqual(actor('child'), getActors([...threads].reverse()).find(a => a.id === '["thread","child"]'));
     assert.doesNotMatch(JSON.stringify([...store.records]), /private-|record-\d|native-delegate-tool|pnpm test|toolName|"patterns"/);
     return { lead: actor('lead'), child: actor('child'), threads };
   };
@@ -1059,7 +1333,7 @@ test('terminal tool outcomes survive storage with exact actors and leave live op
     { sequence: 2, subject: 'thread', eventType: 'thread.metadata-updated', threadId: 'child', membership: 'removed' },
   ], onReady: async () => {
     const { child } = await project();
-    assert.equal(child.tools, undefined);
+    assert.equal(child, undefined);
   } });
 
   await store.run(['lead'], undefined, { records: { ...records, node: node.map(row =>
@@ -1069,7 +1343,7 @@ test('terminal tool outcomes survive storage with exact actors and leave live op
   ], onReady: async () => {
     const { lead, child } = await project();
     assert.equal(lead.tools, undefined);
-    assert.equal(child.tools, undefined);
+    assert.equal(child, undefined);
   } });
 });
 
@@ -1178,7 +1452,7 @@ test('a large tool history stays bounded and leaves storage space for active wor
   const store = workerStore();
   const reads = [];
   const queries = [];
-  const subagent = Array.from({ length: 30 }, (_, i) => subagentRecord(i, 'running'));
+  const subagent = Array.from({ length: 30 }, (_, i) => subagentRecord(i, 'running', null));
   const stamp = index => new Date(Date.parse(timestamp) + index * 1000).toISOString();
   const files = Array.from({ length: 140 }, (_, i) => fileItem('file-' + i, 'root', {
     fileName: 'src/' + '🔎'.repeat(130) + i + '.ts', completedAt: stamp(i), updatedAt: stamp(i),
@@ -1273,7 +1547,33 @@ test('projects only T3 compaction metadata, including terminal failure and inter
   }
   assert.equal(await read([]), undefined);
   assert.equal(await read([item('completed'), item('running', timestamp, 'another')]), undefined);
-  assert.equal(await read([item('completed')], { compactionError: 'invalid-input' }), undefined);
+  for (const compactionError of ['invalid-input', 'undeclared']) {
+    const summary = await Effect.runPromise(readThread(sourceFor('lead', {
+      thread: [appThread('lead')], 'turn-item': [item('completed')],
+    }, false, false, { compactionError }), 'lead'));
+    assert.equal(summary.compaction, undefined);
+    assert.deepEqual(summary.gaps, ['Compaction status is unavailable from this host.']);
+    assert.equal(squadForProject('project', [summary], false).coverage.actors, 'partial');
+  }
   assert.equal(await read(Array.from({ length: 101 }, (_, i) => item('running', timestamp, String(i)))), undefined);
   await assert.rejects(read([], { compactionError: 'stale' }), error => error._tag === 'FeatureEvidenceError' && error.reason === 'stale');
+});
+
+test('partial or contradictory compaction metadata yields a coverage gap without a latest status', async () => {
+  const item = { id: 'compaction', type: 'compaction', status: 'completed', updatedAt: timestamp };
+  const records = { thread: [appThread('lead')], 'turn-item': [item] };
+  for (const rewrite of [
+    page => ({ ...page, completeness: 'more' }),
+    page => ({ ...page, items: [...page.items, { ...page.items[0], runId: 'another-run' }] }),
+    page => ({ ...page, items: [{ ...page.items[0], turnItemStatus: undefined }] }),
+  ]) {
+    const reads = [];
+    const summary = await Effect.runPromise(readThread(sourceFor('lead', records, false, false, {
+      reads,
+      queryPage: ({ turnItemFilter }, page) => turnItemFilter === 'compactions' ? rewrite(page) : page,
+    }), 'lead'));
+    assert.equal(summary.compaction, undefined);
+    assert.deepEqual(summary.gaps, ['The latest compaction status could not be established.']);
+    assert.ok(reads.every(row => row.kind !== 'turn-item'));
+  }
 });

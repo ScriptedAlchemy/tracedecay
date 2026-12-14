@@ -229,6 +229,16 @@ function validSnapshot(projectId: string, snapshot: typeof Snapshot.Type): boole
   return fork === undefined || validFork(projectId, factIds, summaries, fork);
 }
 
+// Migration can start at an existing revision. A scrubbed tombstone can stand alone.
+export function completeHistoryBoundary(
+  event: typeof forkHistoryEvent.Type, revision: number, first: boolean, forgotten: boolean, latest: number,
+) {
+  if (first && event !== 'baseline' && event !== 'forgotten' && !(event === 'created' && revision === 1)) return false;
+  if (!first && (event === 'baseline' || event === 'created')) return false;
+  if (event === 'forgotten') return forgotten && revision === latest;
+  return !forgotten || revision !== latest || (first && event === 'baseline');
+}
+
 function validFork(projectId: string, facts: ReadonlyMap<string, typeof Fact.Type>,
   summaries: typeof Snapshot.Type.summaries, fork: ForkReconciliation): boolean {
   if (fork.counts.facts !== facts.size || fork.facts.length !== facts.size ||
@@ -264,7 +274,7 @@ function validFork(projectId: string, facts: ReadonlyMap<string, typeof Fact.Typ
       (row.relatedFactId !== null && !facts.has(row.relatedFactId)) ||
       row.reviewedFactIds.some(id => !facts.has(id) || (row.reason !== null && facts.get(id)?.status === 'forgotten')) ||
       row.sources.some(source => 'projectId' in source && source.projectId !== projectId) ||
-      (row.event === 'forgotten' && fact.status !== 'forgotten') ||
+      !completeHistoryBoundary(row.event, row.revision, previous === undefined, fact.status === 'forgotten', fact.revision) ||
       (fact.status === 'forgotten' && (row.content !== null || row.sources.length !== 0 || row.reason !== null))) return false;
     sequence = row.sequence;
     revisions.set(row.factId, row.revision);

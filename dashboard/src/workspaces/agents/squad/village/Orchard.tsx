@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { BoatReport, OpenIssues, ProjectWork, PullRequest } from '../model.ts';
-import { failedCI, workName, type Destination } from './work.ts';
+import { failedCI, workName, workStatus, type Destination } from './work.ts';
 
 function useRead<T>(stale: boolean) {
   const [busy, setBusy] = useState(false);
@@ -46,6 +46,7 @@ export function Excursions({
   selected,
   source,
   orchard,
+  partialRoster,
   stale,
   explore,
 }: {
@@ -55,6 +56,7 @@ export function Excursions({
   selected: string | null;
   source: ProjectWork | undefined;
   orchard: ReturnType<typeof useOrchard>;
+  partialRoster: boolean;
   stale: boolean;
 }) {
   if (!places.size && !source) return null;
@@ -72,7 +74,7 @@ export function Excursions({
       title: 'Gardens · linked issues',
       entries: list.filter((d) => d.item.kind === 'issue' && d.residents.length),
     },
-    { title: 'Orchard · no link in this squad', entries: list.filter((d) => !d.residents.length) },
+    { title: partialRoster || stale ? 'Orchard · incomplete roster' : 'Orchard · no link in this squad', entries: list.filter((d) => !d.residents.length) },
   ];
   return (
     <nav className="td-town-work-nav" aria-label="Issues and pull requests">
@@ -191,5 +193,60 @@ export function CheckDetails({
         ) : null}
       </div>
     </section>
+  );
+}
+
+// A native stack is ordered by the provider. Shared thread links are a separate
+// relation and can legitimately point at another repository.
+export function WorkRoutes({ destination, places, visit }: {
+  destination: Destination;
+  places: ReadonlyMap<string, Destination>;
+  visit: (id: string) => void;
+}) {
+  const { item, residents } = destination;
+  const stack = item.kind === 'pr' && item.stack;
+  const snapshot = item.kind === 'pr' && item.snapshot;
+  const linked = new Map<string, Destination['item']>();
+  for (const actor of residents) {
+    for (const work of actor.work ?? []) {
+      if (work.kind !== item.kind && places.has(work.id)) linked.set(work.id, work);
+    }
+  }
+  const branches = [...new Set(residents.map((actor) => actor.checkout?.branch).filter(Boolean))];
+  const refs = snapshot && snapshot.headBranch && snapshot.baseBranch;
+  if (!refs && !stack && !linked.size && !branches.length) return null;
+  return (
+    <div className="td-town-routes">
+      {refs && <span>PR branch <bdi>{snapshot.headBranch}</bdi> → <bdi>{snapshot.baseBranch}</bdi></span>}
+      {stack && (
+        <>
+          <span>Native stack · from <bdi>{stack.base}</bdi> · bottom to top{stack.partial && ' · partial'}</span>
+          <div role="group" aria-label="Stack layers">
+            {stack.layers.map(({ id, position }) => {
+              const layer = places.get(id)?.item;
+              if (layer?.kind !== 'pr') return null;
+              return (
+                <button key={id} type="button" aria-current={id === item.id ? 'step' : undefined}
+                  title={[layer.title, workStatus(layer)].filter(Boolean).join(' · ')}
+                  onClick={() => visit(id)}>
+                  {position} · {workName(layer)}{failedCI(layer) && ' · CI failed'}
+                </button>
+              );
+            })}
+          </div>
+        </>
+      )}
+      {branches.length > 0 && <span>Thread {branches.length === 1 ? 'branch' : 'branches'} · {branches.join(', ')}</span>}
+      {linked.size > 0 && (
+        <details>
+          <summary>Also linked in these threads · {linked.size}</summary>
+          {[...linked.values()].map((work) => (
+            <button key={work.id} type="button" title={work.title ?? work.scope} onClick={() => visit(work.id)}>
+              {workName(work)} · {work.scope}
+            </button>
+          ))}
+        </details>
+      )}
+    </div>
   );
 }

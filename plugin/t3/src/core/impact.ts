@@ -8,7 +8,7 @@ const revision = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: Number
 export const ImpactQuery = Schema.Struct({
   path, symbol: Schema.optionalKey(Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(256))),
 });
-const entry = Schema.Struct({ path, name: Schema.String, line: Schema.Int.check(Schema.isGreaterThan(0)) });
+const entry = Schema.Struct({ path, sha256: Schema.optionalKey(sha), name: Schema.String, line: Schema.Int.check(Schema.isGreaterThan(0)) });
 const coverage = Schema.Struct({
   state: Schema.Literal('partial'), scope: Schema.Literal('supplied_files'),
   relationSemantics: Schema.Literal('static_candidates'),

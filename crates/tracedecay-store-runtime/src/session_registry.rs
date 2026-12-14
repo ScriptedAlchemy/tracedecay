@@ -2279,6 +2279,13 @@ impl DaemonSessionRuntimeRegistryV1 {
                 "remote node owner map lock is poisoned".to_owned(),
             )
         })?;
+        // Check under the same lock as the terminal drain. A late opener
+        // must not install a new reservation after shutdown emptied the map.
+        self.remote_credential_authority
+            .ensure_accepting()
+            .map_err(|error| {
+                session_registry_error("admit Remote Brain node owner", error.to_string())
+            })?;
         match nodes.get(node_id) {
             Some(RemoteNodeOwnerStateV1::Ready(owner)) => {
                 let database = owner.database.issue_lease().map_err(|error| {

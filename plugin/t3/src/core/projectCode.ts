@@ -17,23 +17,26 @@ const range = Schema.Struct({ start: positive, end: positive })
 const rows = <S extends Schema.Constraint>(item: S, max = 200) =>
   Schema.Array(item).check(Schema.isMaxLength(max));
 
-export const ProjectCodeQuery = Schema.Union([
-  Schema.Struct({ operation: Schema.Literals(['status', 'freshness']) }),
-  Schema.Struct({ operation: Schema.Literal('search'), text, limit }),
+export const projectCodeQuerySchema = <const Fields extends Schema.Struct.Fields>(fields: Fields) => Schema.Union([
+  Schema.Struct({ ...fields, operation: Schema.Literals(['status', 'freshness']) }),
+  Schema.Struct({ ...fields, operation: Schema.Literal('dead-code'), filePath: relativePath, limit }),
+  Schema.Struct({ ...fields, operation: Schema.Literal('search'), text, limit }),
   Schema.Struct({
-    operation: Schema.Literal('symbols'), name: Schema.optionalKey(name), filePath: Schema.optionalKey(relativePath), limit,
-  }).check(Schema.makeFilter(query => query.name !== undefined || query.filePath !== undefined)),
-  Schema.Struct({ operation: Schema.Literals(['callers', 'callees', 'impact', 'tests']), symbol: selector, depth, limit }),
-  Schema.Struct({ operation: Schema.Literal('references'), symbol: selector, limit }),
+    ...fields, operation: Schema.Literal('symbols'), name: Schema.optionalKey(name), filePath: Schema.optionalKey(relativePath), limit,
+  }).check(Schema.makeFilter(query => 'name' in query || 'filePath' in query)),
+  Schema.Struct({ ...fields, operation: Schema.Literals(['callers', 'callees', 'impact', 'tests']), symbol: selector, depth, limit }),
+  Schema.Struct({ ...fields, operation: Schema.Literal('references'), symbol: selector, limit }),
   Schema.Struct({
-    operation: Schema.Literal('dependencies'), filePath: relativePath,
+    ...fields, operation: Schema.Literal('dependencies'), filePath: relativePath,
     direction: Schema.Literals(['imports', 'imported-by']), limit,
   }),
   Schema.Struct({
-    operation: Schema.Literal('affected'), filePath: relativePath, lineRanges: Schema.optionalKey(rows(range)), limit,
+    ...fields, operation: Schema.Literal('affected'), filePath: relativePath, lineRanges: Schema.optionalKey(rows(range)), limit,
   }),
-  Schema.Struct({ operation: Schema.Literal('path'), from: selector, to: selector, depth: Schema.optionalKey(pathDepth) }),
+  Schema.Struct({ ...fields, operation: Schema.Literal('path'), from: selector, to: selector, depth: Schema.optionalKey(pathDepth) }),
 ]);
+
+export const ProjectCodeQuery = projectCodeQuerySchema({});
 
 const symbol = Schema.Struct({
   id: text, name, qualifiedName: text, kind: name, language: name, path: relativePath,

@@ -2,7 +2,7 @@ import { PLUGIN_OPERATION_MAX_BYTES } from '@t3tools/contracts';
 import { FeatureInvocation, implementFeatureOperation } from '@t3tools/plugin-api/feature-server';
 import * as Effect from 'effect/Effect';
 import {
-  hostedSummaryReadCurrent, loadHostedPublication, openHostedSummaryRead, summaryExcerpt, validateHostedPublication,
+  hostedSummaryReadCurrent, loadHostedPublication, openHostedSummaryRead, readHostedStep, summaryExcerpt, validateHostedPublication,
 } from './hosted.ts';
 import {
   hostedSummaryHistoryDefinition, maxHistoryExcerpt, maxHistoryMatches, maxHistoryPrevious, maxSourceExcerpt,
@@ -30,13 +30,16 @@ export const hostedSummaryHistory = implementFeatureOperation(hostedSummaryHisto
       if (value === null) return pointer === undefined ? unavailable : stale;
       if (input.revision !== undefined && input.revision !== value.revision) return stale;
       const result = yield* validateCandidate(read, value);
-      if (result.state !== 'ready' || !(yield* hostedSummaryReadCurrent(read, invocation))) return stale;
+      if (result.state !== 'ready') return stale;
+      const step = input.step === undefined ? null : yield* readHostedStep(value, input.step);
+      if (!(yield* hostedSummaryReadCurrent(read, invocation))) return stale;
+      if (input.step !== undefined && step === null) return unavailable;
 
-      const cited = new Set(value.statements.flatMap(({ sourceKeys }) => sourceKeys));
+      const cited = new Set((step ?? value).statements.flatMap(({ sourceKeys }) => sourceKeys));
       const budget = expansionBudget(input.maxChars ?? maxHistoryExcerpt);
       let truncated = false;
       const excerpts: { key: string; text: string }[] = [];
-      const response = { state: 'ready', summary: value, excerpts, truncated: false } as const;
+      const response = { state: 'ready', summary: value, ...(step && { step }), excerpts, truncated: false } as const;
       let remainingBytes = PLUGIN_OPERATION_MAX_BYTES - wireBytes(response);
       if (remainingBytes < 0) return unavailable;
       for (const { citation: { key }, text } of result.sources) {
@@ -77,7 +80,7 @@ export const hostedSummaryHistory = implementFeatureOperation(hostedSummaryHisto
       revalidations++;
       const result = yield* validateCandidate(read, value);
       if (result.state !== 'ready') continue;
-      const match = { ...pointer, statements: value.statements };
+      const match = { ...pointer, statements: value.statements, ...(value.coverage && { coverage: value.coverage }) };
       remainingBytes -= wireBytes(match) + 1;
       if (remainingBytes < 0) {
         partial = true;

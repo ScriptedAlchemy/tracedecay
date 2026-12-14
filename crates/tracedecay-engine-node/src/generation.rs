@@ -4,9 +4,10 @@ use std::sync::Arc;
 
 use napi::Result;
 use napi_derive::napi;
+use tracedecay_code_index::extract::ParseOutcomeV1;
 use tracedecay_code_index::production::{
-    CodeIndexBuildRequestV1, CodeIndexProductionConfigV1, CodeIndexProductionOwnerV1,
-    CodeIndexPublishedGenerationV1, CodeIndexRepositoryParseIdentityV1,
+    CodeIndexBuildRequestV1, CodeIndexGenerationScopeV1, CodeIndexProductionConfigV1,
+    CodeIndexProductionOwnerV1, CodeIndexPublishedGenerationV1, CodeIndexRepositoryParseIdentityV1,
     MemorySealedPublicationStoreV1,
 };
 use tracedecay_code_index::test_attribution::GenerationTestJoinDispositionV1;
@@ -51,6 +52,7 @@ pub struct Indexed {
     pub generation: String,
     pub head_commit: Option<String>,
     pub source_windows: Vec<SourceWindow>,
+    pub partial_paths: Vec<String>,
     pub coverage: Coverage,
 }
 
@@ -76,6 +78,7 @@ pub struct Impact {
 
 pub(crate) struct Generation {
     sealed: CodeIndexPublishedGenerationV1,
+    publication: MemorySealedPublicationStoreV1,
     pub(crate) selector: SelectorIndex,
     prepared: BTreeMap<String, PreparedFile>,
     _resident_memory: ResidentMemoryReservationV1,
@@ -93,6 +96,7 @@ pub(crate) fn build_generation(
     let Capture {
         snapshot,
         captured_files,
+        retained_files,
         source_windows,
         presentation,
         prepared,
@@ -115,15 +119,27 @@ pub(crate) fn build_generation(
         privacy_key_epoch: 1,
         max_snapshot_age_micros: None,
     };
-    // A private store per rebuild bounds history and lets cancellation or decode
-    // failure discard the candidate while the last decoded generation stays live.
-    let store = MemorySealedPublicationStoreV1::default();
+    let publication_scope = CodeIndexGenerationScopeV1::for_snapshot(&snapshot);
+    // A retained edit can reuse the incumbent's sealed file segments. Commit
+    // into a private store so a later decode or selector failure cannot
+    // change which generation authorizes the next edit.
+    let store = match previous {
+        Some(previous) if !retained_files.is_empty() => previous
+            .publication
+            .fork_active(&publication_scope)
+            .ok_or_else(|| native_error("retained generation has no sealed publication"))?,
+        _ => MemorySealedPublicationStoreV1::default(),
+    };
     let mut owner = CodeIndexProductionOwnerV1::new(config, store.clone()).map_err(native_error)?;
     let request = CodeIndexBuildRequestV1 {
         resident_memory: Arc::clone(memory),
         sealed_at: snapshot.captured_at,
         snapshot,
-        captured_files: captured_files.clone(),
+        captured_files: captured_files
+            .iter()
+            .filter(|file| !retained_files.contains(&file.file_occurrence_id))
+            .cloned()
+            .collect(),
         changed_files: BTreeSet::new(),
         invalidations: BTreeSet::new(),
         ignored_source_admissions: Vec::new(),
@@ -145,11 +161,17 @@ pub(crate) fn build_generation(
     let sealed = store
         .decode(published.manifest_bytes(), &memory.begin_operation())
         .map_err(production_error)?;
+    let manifest_bytes = published.manifest_bytes().len() as u64;
+    let publication = store
+        .fork_active(&publication_scope)
+        .ok_or_else(|| native_error("indexed generation has no sealed publication"))?;
     drop(published);
     drop(owner);
     drop(store);
     control.checkpoint()?;
-    let test_attribution_limited = attribution_exceeds_budget(&sealed, control)?;
+    let test_attribution_limited = (potential_test_roots(&sealed, control)?.len() as u64)
+        .saturating_mul(sealed.symbols().symbols.len() as u64)
+        > MAX_TEST_OCCURRENCE_PAIRS;
     if !test_attribution_limited {
         sealed
             .prepare_test_attribution(control)
@@ -165,6 +187,7 @@ pub(crate) fn build_generation(
     let resident_bytes = NonZeroU64::new(
         sealed
             .retained_bytes()
+            .saturating_add(manifest_bytes)
             .saturating_add(selector.retained_bytes())
             .saturating_add(
                 prepared
@@ -221,11 +244,17 @@ pub(crate) fn build_generation(
             .as_ref()
             .map(ToString::to_string),
         source_windows,
+        partial_paths: sealed
+            .analysis_coverage()
+            .filter(|(_, batch)| matches!(batch.parse_outcome, ParseOutcomeV1::Partial { .. }))
+            .map(|(path, _)| path.to_owned())
+            .collect(),
         coverage: coverage.clone(),
     };
     Ok((
         Generation {
             sealed,
+            publication,
             selector,
             prepared,
             _resident_memory: resident_memory,
@@ -235,10 +264,10 @@ pub(crate) fn build_generation(
     ))
 }
 
-fn attribution_exceeds_budget(
-    sealed: &CodeIndexPublishedGenerationV1,
+pub(crate) fn potential_test_roots<'a>(
+    sealed: &'a CodeIndexPublishedGenerationV1,
     control: &Control,
-) -> Result<bool> {
+) -> Result<HashSet<&'a SymbolOccurrenceId>> {
     // Each production test candidate can reach the entire graph. Count the
     // potential roots using the kernel's test markers and test-file predicate.
     let test_files = sealed
@@ -270,15 +299,18 @@ fn attribution_exceeds_budget(
             roots.insert(&edge.to_occurrence);
         }
     }
-    Ok(
-        (roots.len() as u64).saturating_mul(sealed.symbols().symbols.len() as u64)
-            > MAX_TEST_OCCURRENCE_PAIRS,
-    )
+    Ok(roots)
 }
 
 impl Generation {
     pub(crate) fn facts(&self, control: &Control, resolve_imports: bool) -> Result<Facts> {
-        facts::read(&self.sealed, &self.prepared, control, resolve_imports)
+        facts::read(
+            &self.sealed,
+            &self.prepared,
+            control,
+            resolve_imports,
+            self.coverage.test_attribution_limited,
+        )
     }
 
     pub(crate) fn sealed(&self) -> &CodeIndexPublishedGenerationV1 {

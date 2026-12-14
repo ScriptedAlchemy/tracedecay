@@ -23,9 +23,81 @@ behavior and the data that still needs the standalone adapter.
 | `HookV2DeliveryReceipt` | T3 records the outcome of [context delivery](src/context.ts) for the turn. An accepted or uncertain send suppresses an exact retry. | A T3 receipt does not acknowledge delivery of external guidance. |
 | `HookV2FeedbackNoticeDelivery` | The decision panel records an explicit verdict against a cited revision. | No T3 equivalent acknowledges a standalone feedback notification. A verdict is a separate action. |
 | `IngestTranscript` | T3 owns messages, runs and turn items. Summary tasks read ordered sources after completion. | External transcript ingestion and search stay in the session store. The hosted worker does not scan provider homes. |
-| `CodexCompact`, `ClaudeCompact`, `CursorCompact` | A recorded compaction item can supply status and time. Missing or ambiguous evidence leaves the indicator blank. | Native pressure signals, compacted text and token accounting cannot be recovered from this indicator. |
+| `CodexCompact`, `ClaudeCompact`, `CursorCompact` | A recorded compaction item can supply status and time. Missing or ambiguous evidence leaves the indicator blank. [Provider coverage](#check-provider-compaction-coverage) lists the providers verified so far. | Native pressure signals, compacted text and token accounting cannot be recovered from this indicator. Codex and Cursor have no recorded compaction input yet, so keep their hooks. |
 | `HermesReceipt`, `HookV2ProfileAdmit` | No projectless admission path. Hosted reads require an authorized T3 scope. | Retain the profile's receipt ledger and user memory. |
 | `ResetCounter` | No hosted reset operation. | The standalone project owns the local counter. |
+
+### Trace a delegated edit through the host
+
+The [release](src/release.ts) requests project evidence v2, which grants
+thread evidence v3. In the project worker, open the owning thread through
+`FeatureProjectEvidence.thread`. Read the workspace revision, query
+`turn-item` with the `file-changes` filter and follow the page cursors.
+Read a selected record at that revision. Follow its `nodeId` through the
+execution nodes to the owning turn or subagent. Match the thread, run and
+root node along the way. Restart the read if the revision changes.
+
+The roster uses a bounded T3 change feed to check whether an observation
+can be placed in the thread's current registered checkout. It needs the
+start of the run (or thread creation if there is no run), the item's
+recorded update and coverage through the roster snapshot. A workspace
+change, provider switch or pruned interval can leave an older observation
+with an unknown checkout. The observation keeps its ID and timestamp.
+The separate checkout digest comes from T3's current filesystem binding.
+
+The [host integration test](test/hostEditLineage.test.mjs) checks that a
+completed tool's edit remains attributable, missing ancestry stays unknown,
+and the parent cannot read its child's item as its own. The roster carries
+a scoped observation ID and file metadata. The patch stays in T3. A
+checkpoint can include other writers' changes. A file outside the bound
+workspace needs a separately authorized checkout.
+
+A code query describes the selected saved bytes. To claim that an edit
+survived in a particular symbol, match the edited range and file version
+to the symbol's source digest or verify the intervening revisions. Keep
+that conclusion separate from who ran the tool.
+
+### Follow a symbol back to a delegated run
+
+1. In the parent, call `discover-delegation` with `{"paths":["src/check.ts"]}`.
+   Follow `next` as `cursor` until it is null, including on empty pages.
+   Each page ranks matches within a window of 96 records. Inspect coverage.
+   Try an unfiltered read if the display roster omitted the path or the edit
+   belongs to a secondary checkout.
+2. Call `expand-delegation` with `{"threadId":"…","read":"repositories","input":{}}`.
+   The child’s registered repository IDs apply only in its own scope. Omit
+   `repository` for its primary checkout. A provider’s temporary checkout
+   grant cannot authorize another thread.
+3. With the same thread, use `"read":"lineage"` and
+   `"input":{"filePath":"src/check.ts","symbol":"check"}`. Inspect the owner,
+   run, item and coverage. Follow `hunks[].symbolChanges[].symbolIds` into
+   `symbols`. The worker verifies the exact saved lines at their recorded
+   coordinates and checks changed columns against current declaration spans.
+   A historical or repeated hunk, an unmapped deletion or missing checkout
+   history can leave an edit without a current symbol. A checkpoint alone
+   cannot identify a writer. When a file has many declarations, a named
+   query can reach a symbol outside the first page. A named query needs
+   complete coverage to disambiguate the name. If coverage is partial,
+   omit `symbol` to inspect the saved hunk and any verified ranges. A
+   range can belong to an enclosing function when a nested declaration
+   has no separate symbol.
+4. For an edit with a recorded run, use `"read":"history"` and
+   `"input":{"runId":"…","maxChars":1000}` to retrieve its verified cited
+   excerpts if available. Check the returned run and revision before using
+   the text. This operation cannot opt in, generate a summary or retrieve
+   arbitrary tool output. The edit and the cited conversation are separate
+   evidence about what happened and why.
+
+T3 verifies local, same-project delegation for up to 16 edges. Discovery
+checks up to 1,024 descendants. An archived, revoked or unrelated thread
+cannot be expanded. The [hosted test](test/hostDelegation.test.mjs) covers
+a grandchild, a sibling repository, a stale edit and a refused reverse read.
+
+[Hosted summaries](src/lcm/hostedEvidence.ts) require the owning thread’s
+opt-in. A verified delegated start is labeled as an agent instruction.
+Progress is excluded. Longer conversations use bounded excerpts and report
+omissions. The latest attempt can be skipped or failed while the last
+verified summary remains available. Check both run IDs.
 
 ### Interpreting native hook events
 
@@ -41,10 +113,50 @@ Check it before comparing two clients.
 | `SavedEdit` | [Scout](src/scout.ts) checks file-change items. Impact and caller queries use saved bytes from the authorized checkout. A tool name cannot prove a write. |
 | `TestLifecycle` | Inspect recorded tool activity for observed execution. A candidate returned by the code engine only describes static relationships. It cannot establish a test result. |
 
-Use the explicit PR link for forge observations. Preserve each part's
-observation time, missing fields and truncation. Verify both Git revisions
-independently before attributing a patch or check to a particular change.
+The host can report an explicitly declined tool without running it. Such
+records remain in T3 and are omitted from replay activity.
+
+A parent can retain its delegation record after a child leaves the project.
+The roster verifies child thread membership at the same collection revision,
+including children on another page. It omits unverified delegations and
+reports incomplete coverage when its lookup budget runs out. A native task
+without a child thread remains visible. T3 still owns any pending request.
+
+Use the explicit PR link for forge observations. The final workspace read
+checks the local PR revision, which stays stable across ordinary messages.
+On older hosts any change to the workspace revision invalidates the result.
+Preserve each part's observation time, missing fields and truncation.
+Verify both Git revisions independently before attributing a patch or check
+to a particular change.
 A branch name or a green check alone says nothing about unsaved edits.
+
+### Check provider compaction coverage
+
+The [canonical feed test](test/canonicalFeedCoverage.test.mjs) replays
+T3's recorded provider transcripts through T3's own adapters. It then
+reads them through the project worker, either built or installed. No live
+provider is contacted. The roster status must match the newest canonical
+compaction row, and no provider summary text may appear in derived records.
+
+| Provider | Recorded inputs | Roster result |
+| --- | --- | --- |
+| Claude Agent SDK | `claude_compact_after_peer_turn`, `claude_compact_after_resume_wake`, `claude_compact_after_peer_turn_no_echo` | Completed status and time. The no-echo replay runs `/compact` but records no compaction item, so the status stays blank and no gap is reported. |
+| Kiro | `kiro_compaction` | Completed status and time. |
+| OpenCode v2 | `opencode2_compaction` | Completed status and time. The summary stays in T3. |
+| Pi | `pi_compaction` | A failed attempt, then a completed one. The roster shows the completion. Hosts that cap evidence identifiers at 512 characters fail the whole read for this thread, because its nested item IDs are longer. The project roster then stays in `retrying`. |
+| Codex, Cursor, Fx, Muse, ACP registry | None | Not verified. Their adapters can emit compaction items, but no recorded transcript exercises them. |
+
+Each case also archives, restores and deletes the replayed thread. An
+archived or deleted thread leaves the derived roster; the roster is not a
+history archive. More than one page of compaction rows withholds the
+status with a coverage gap. A host that cannot filter compactions reports
+that the status is unavailable instead of leaving it blank. T3's evidence
+API has no redaction event, so TraceDecay cannot tell a redacted record
+from any other edit. A record that changes during a read fails as stale.
+Oversized records and history beyond the display budget are omitted with
+a named coverage gap. Delegated
+children that leave the project are covered by the
+[roster membership check](#interpreting-native-hook-events).
 
 ## Keep external data reachable
 

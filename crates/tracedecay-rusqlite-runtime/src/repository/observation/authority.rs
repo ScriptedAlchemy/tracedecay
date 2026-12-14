@@ -15,6 +15,8 @@ use tracedecay_store::{
     AnchoredObservationWrite, ObservationCursorAdvance, RepositoryProvenanceAttachmentV1,
 };
 
+use crate::operation::StorageOperationError;
+
 use super::super::support::{CachedStatements, decode, encode, invalid, same_json};
 use super::cursor_authority::{
     READ_CURSOR_ADVANCE_SQL, READ_SOURCE_CURSOR_SQL, cursor_advance_ledger_row_matches,
@@ -23,7 +25,7 @@ use super::cursor_authority::{
 pub(super) fn persist_sanitization_receipt(
     connection: &rusqlite::Connection,
     receipt: &tracedecay_domain::SanitizationReceiptV1,
-) -> rusqlite::Result<()> {
+) -> Result<(), StorageOperationError> {
     let receipt_json = encode(receipt)?;
     let receipt_id = receipt.receipt().receipt_id().as_str();
     connection.execute_cached(
@@ -46,7 +48,7 @@ pub(super) fn persist_sanitization_receipt(
         |row| row.get(0),
     )?;
     if stored_receipt != receipt_json {
-        return Err(invalid("sanitization receipt identity collision"));
+        return Err(StorageOperationError::SanitizationReceiptCollision);
     }
     Ok(())
 }

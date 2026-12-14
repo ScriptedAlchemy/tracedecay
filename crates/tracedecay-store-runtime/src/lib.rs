@@ -24,6 +24,7 @@
 
 pub mod remote_credentials;
 pub mod remote_frame_transfer;
+pub mod remote_ledger;
 pub mod remote_query;
 pub mod remote_replay_transaction;
 pub mod retained_memory;

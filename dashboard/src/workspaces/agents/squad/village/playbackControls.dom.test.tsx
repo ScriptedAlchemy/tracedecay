@@ -135,7 +135,7 @@ it.each([320, 1280])('keeps the playback controls reachable in order at a %ipx v
   await user.keyboard(' ');
   position(0, '1 of 3');
   const controls = container.querySelector<HTMLElement>('.td-town-playback')!;
-  expect(controls.previousElementSibling?.classList.contains('td-town-viewport')).toBe(true);
+  expect(controls.parentElement?.matches('.td-village-dock[data-replay=true]')).toBe(true);
   expect(within(controls).getByRole('slider')).toBe(slider());
   expect(within(controls).getByRole('combobox')).toBe(speed);
   button('Back to live').focus();
@@ -219,7 +219,7 @@ it('seeks to the matching caption and workshop, then restores live linked reques
   expect(scene.update.mock.lastCall?.[0].flat().map((row) => row.actor.id)).toEqual(['lead']);
   fireEvent.click(button('Back to live'));
   expect(screen.queryByRole('slider', { name: 'Replay position' })).toBeNull();
-  expect(screen.getByText('1 pending request · See Attention')).toBeTruthy();
+  expect(screen.getByText('1 pending request · View')).toBeTruthy();
   expect(screen.getByText('Checking the patch')).toBeTruthy();
   const live = scene.update.mock.lastCall!;
   expect(live[0].flat().find((row) => row.actor.id === 'child')).toEqual(child);

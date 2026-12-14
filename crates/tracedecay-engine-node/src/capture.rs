@@ -8,7 +8,7 @@ use napi::{JsString, Result};
 use napi_derive::napi;
 use serde_json::Value;
 use tracedecay_code_index::chunks::content_digest;
-use tracedecay_code_index::extract::{MAX_EXTRACTION_SOURCE_BYTES, typescript_import_statements};
+use tracedecay_code_index::extract::{MAX_EXTRACTION_SOURCE_BYTES, import_statements};
 use tracedecay_code_index::languages::{LanguageRegistry, StaticLanguageRegistry};
 use tracedecay_code_index::production::CodeIndexCapturedFileV1;
 use tracedecay_domain::{
@@ -118,6 +118,7 @@ fn source_window(
 pub(crate) struct Capture {
     pub snapshot: SanitizedCodeSnapshotV1,
     pub captured_files: Vec<CodeIndexCapturedFileV1>,
+    pub retained_files: BTreeSet<FileOccurrenceId>,
     pub source_windows: Vec<SourceWindow>,
     pub presentation: Vec<FilePresentation>,
     pub prepared: BTreeMap<String, PreparedFile>,
@@ -215,6 +216,7 @@ pub(crate) fn capture(
     let _scan = code_source_scan_batch();
     let mut roster = Vec::with_capacity(files.len());
     let mut captured = Vec::with_capacity(files.len());
+    let mut retained_files = BTreeSet::new();
     let mut source_windows = Vec::new();
     let mut presentation = Vec::with_capacity(files.len());
     let mut receipts = BTreeSet::<SanitizationReceiptId>::new();
@@ -234,13 +236,18 @@ pub(crate) fn capture(
             SourceInput::Read(source) => {
                 prepare(&path, &source, &repository, &registry, &sanitizer_revision)?
             }
-            SourceInput::Retained(digest) => previous
-                .and_then(|files| files.get(&path))
-                .filter(|file| file.digest == digest)
-                .cloned()
-                .ok_or_else(|| {
-                    invalid_input("retained path and digest do not match the active generation")
-                })?,
+            SourceInput::Retained(digest) => {
+                let file = previous
+                    .and_then(|files| files.get(&path))
+                    .filter(|file| file.digest == digest)
+                    .ok_or_else(|| {
+                        invalid_input("retained path and digest do not match the active generation")
+                    })?;
+                if let Some(captured) = &file.captured {
+                    retained_files.insert(captured.file_occurrence_id.clone());
+                }
+                file.clone()
+            }
         };
         total += row.bytes;
         if total > MAX_SOURCE_BYTES {
@@ -277,6 +284,7 @@ pub(crate) fn capture(
             omitted_sources: Vec::new(),
         },
         captured_files: captured,
+        retained_files,
         source_windows,
         presentation,
         prepared,
@@ -345,13 +353,11 @@ fn prepare(
                 if unchanged
                     && matches!(
                         descriptor.language.as_str(),
-                        "typescript" | "tsx" | "javascript"
+                        "typescript" | "tsx" | "javascript" | "python"
                     )
                     && text.contains("import") =>
             {
-                typescript_import_statements(&text, ext)
-                    .map_err(native_error)?
-                    .into()
+                import_statements(&text, ext).map_err(native_error)?.into()
             }
             _ => Arc::default(),
         };

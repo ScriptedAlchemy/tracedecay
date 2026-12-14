@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, mkdtemp, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { hostname } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { featureSdk } from './sdk.mjs';
 import { gunzipSync } from 'node:zlib';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
 import { decodeFeaturePluginSelection, validateFeatureReleaseCompatibility } from '@t3tools/plugin-api/feature-release';
@@ -20,13 +21,19 @@ const maxAddonBytes = 192 * 1024 * 1024;
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 export async function boundedFile(file, limit) {
-  const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+  const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const stat = await handle.stat();
     if (!stat.isFile() || stat.size > limit) throw new Error(`Invalid or oversized file: ${file}`);
-    const bytes = await handle.readFile();
-    if (bytes.length !== stat.size) throw new Error(`File changed while reading: ${file}`);
-    return bytes;
+    const bytes = Buffer.allocUnsafe(stat.size + 1);
+    let length = 0;
+    while (length < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, length, bytes.length - length, length);
+      if (bytesRead === 0) break;
+      length += bytesRead;
+    }
+    if (length !== stat.size) throw new Error(`File changed while reading: ${file}`);
+    return bytes.subarray(0, length);
   } finally {
     await handle.close();
   }
@@ -34,6 +41,14 @@ export async function boundedFile(file, limit) {
 
 export const readAddon = file => boundedFile(file, maxAddonBytes);
 export const targetKey = ({ platform, architecture, libc }) => [platform, architecture, libc].filter(Boolean).join('-');
+
+export function unpackAddon(bytes, { gzip }) {
+  if (!gzip) throw new Error('The expanded addon size and SHA-256 pin are required.');
+  const addon = gunzipSync(bytes, { maxOutputLength: Math.min(gzip.size, maxAddonBytes) });
+  if (addon.length !== gzip.size || sha256(addon) !== gzip.sha256)
+    throw new Error('The expanded addon bytes differ from the worker declaration.');
+  return addon;
+}
 
 export function hostTarget() {
   const { platform, arch: architecture } = process;
@@ -139,6 +154,7 @@ export function workerResources(release) {
   if (resources.length !== 2 || engine?.kind !== 'node-worker' || engine.protocol !== 'query-v1'
     || engine.path !== 'engine.mjs' || addon?.kind !== 'data' || addon.path !== 'engine.node.gz')
     throw new Error('Expected the query-v1 engine and its compressed addon.');
+  if (!addon.gzip) throw new Error('The expanded addon size and SHA-256 pin are required.');
   return [engine, addon];
 }
 
@@ -154,7 +170,7 @@ async function verifyResources(directory, release) {
     return bytes;
   };
   await read(engine);
-  const target = nativeTarget(gunzipSync(await read(addon), { maxOutputLength: maxAddonBytes }));
+  const target = nativeTarget(unpackAddon(await read(addon), addon));
   for (const resource of [engine, addon]) {
     if (resource.platforms.join() !== target.platform || resource.architectures.join() !== target.architecture)
       throw new Error(`The addon targets ${targetKey(target)}, not its declared resources.`);
@@ -166,12 +182,13 @@ export async function distributionTarget(dist, files = dist) {
   const resources = JSON.parse(await boundedFile(join(dist, 'resources.json'), maxMetadataBytes));
   if (!resources.length) throw new Error('Build the native release with --engine before packaging.');
   const snapshot = releaseSnapshot(resources);
-  if ((await readFile(join(dist, 'release.json'), 'utf8').catch(missing)) !== snapshot)
+  if ((await boundedFile(join(dist, 'release.json'), maxMetadataBytes).catch(missing))?.toString('utf8') !== snapshot)
     throw new Error('Different release descriptor. Rebuild before packaging.');
   const release = JSON.parse(snapshot);
   const directory = join(files, 'resources', featureResourceDirectory(release.pluginId, release.releaseId));
   const target = { ...await verifyResources(directory, release), minNapi: await addonNapiLevel() };
-  if ((await readFile(join(dist, 'native-build.json'), 'utf8').catch(missing)) !== await buildSnapshot(files, snapshot, target))
+  if ((await boundedFile(join(dist, 'native-build.json'), maxMetadataBytes).catch(missing))?.toString('utf8')
+    !== await buildSnapshot(files, snapshot, target))
     throw new Error('Missing or changed remotes, worker declaration or ABI. Rebuild before packaging.');
   return { release, target };
 }
@@ -188,7 +205,7 @@ const releaseShape = release => canonicalArtifactJson({
     ...worker,
     resources: worker.resources?.map(resource => ({
       ...resource, platforms: undefined, architectures: undefined,
-      ...(resource.localId === 'addon' && { size: undefined, sha256: undefined }),
+      ...(resource.localId === 'addon' && { size: undefined, sha256: undefined, gzip: resource.gzip && {} }),
     })),
   })),
 });
@@ -230,6 +247,28 @@ export async function writeCompanion(directory, variants) {
   return { manifest: join(directory, companionName), sha256: sha256(bytes), size: bytes.length };
 }
 
+// Staging names carry this machine and process so a later run can reclaim the
+// directory of a killed installer without touching a live one.
+export const stagingPrefix = (pid = process.pid) =>
+  `.tracedecay-package-${sha256(hostname()).slice(0, 12)}-${pid}-`;
+
+const running = pid => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === 'EPERM';
+  }
+};
+
+async function reclaimAbandoned(parent) {
+  const pattern = new RegExp(`^${stagingPrefix('(\\d+)').replaceAll('.', '\\.')}[^/]+$`);
+  for (const name of await readdir(parent).catch(missing) ?? []) {
+    const pid = Number(pattern.exec(name)?.[1]);
+    if (pid > 0 && pid !== process.pid && !running(pid)) await rm(join(parent, name), { recursive: true, force: true });
+  }
+}
+
 // Only a complete, verified directory becomes visible to consumers.
 export async function publish(output, produce) {
   const refuseExisting = async () => {
@@ -237,7 +276,8 @@ export async function publish(output, produce) {
       throw Object.assign(new Error(`EEXIST: choose a new directory: ${output}`), { code: 'EEXIST' });
   };
   await refuseExisting();
-  const directory = await mkdtemp(join(dirname(output), '.tracedecay-package-'));
+  await reclaimAbandoned(dirname(output));
+  const directory = await mkdtemp(join(dirname(output), stagingPrefix()));
   try {
     const companion = await produce(directory);
     await refuseExisting();
@@ -280,15 +320,18 @@ export async function pinnedVariants({ directory, pin }) {
 export function selectVariant(variants, host) {
   const matches = variants.filter(item => targetKey(item) === targetKey(host) && item.minNapi <= host.napi);
   if (matches.length !== 1)
-    throw new Error(`Expected one compatible artifact for ${targetKey(host)}, Node-API ${host.napi}.`);
+    throw new Error(`Expected one compatible artifact for ${targetKey(host)}, Node-API ${host.napi}. `
+      + `This release provides ${variants.map(item => `${targetKey(item)} (Node-API ${item.minNapi}+)`).join(', ') || 'no targets'}. `
+      + 'Use a release qualified for this host, or the JS-only build. Browsers and paired clients need no addon.');
   return matches[0];
 }
 
 // Import only the selected inventory. The seed can be read-only and need not have
 // a selection, public web copy or writable lease directories.
 async function stageVariants(t3, output, variants, selected) {
-  const { ArtifactFiles } = await import(pathToFileURL(resolve(t3, 'apps/server/src/plugins/artifactFiles.ts')));
-  const stage = await import(pathToFileURL(resolve(t3, 'scripts/lib/plugin-artifact-staging.ts')));
+  const sdk = await featureSdk(t3);
+  const { ArtifactFiles } = await import(sdk.artifacts);
+  const stage = await import(sdk.staging);
   const minNapi = await addonNapiLevel();
   return publish(output, async directory => {
     const store = join(directory, selected ? 'seed' : 'plugin-artifacts');
@@ -324,9 +367,10 @@ export async function mergeDistributions(t3, output, inputs) {
   return stageVariants(t3, output, variants);
 }
 
-export async function installDistribution(t3, output, input) {
+// `host` defaults to this process. Pass another target only to check refusal.
+export async function installDistribution(t3, output, input, host = hostTarget()) {
   const variants = await pinnedVariants(input);
-  return stageVariants(t3, output, variants, selectVariant(variants, hostTarget()));
+  return stageVariants(t3, output, variants, selectVariant(variants, host));
 }
 
 if (import.meta.main) {

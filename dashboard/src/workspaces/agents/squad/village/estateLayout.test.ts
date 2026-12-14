@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { squadHash } from '../layout.ts';
 import type { RepositoryEntry } from '../model.ts';
-import { estateSlots, folderLandmark } from './estateLayout.ts';
+import { estateSlots, folderLandmark, folderPlan } from './estateLayout.ts';
 
-const folder = (path: string, extension: string, files = 10): RepositoryEntry => ({
-  path, extension, files, folder: true, changed: 0,
+const folder = (path: string, extension: string, files = 10, changed = 0): RepositoryEntry => ({
+  path, extension, files, folder: true, changed,
 });
 
 describe('repository estate layout', () => {
@@ -55,7 +55,35 @@ describe('repository estate layout', () => {
     expect(oneHundred!.scale).toBeGreaterThan(twenty!.scale);
     expect(tenThousand!.scale).toBeGreaterThan(oneHundred!.scale);
     expect(huge!.scale).toBe(tenThousand!.scale);
-    expect(huge!.scale).toBeLessThan(1.2);
+    expect(huge!.scale).toBeLessThanOrEqual(1);
+  });
+
+  it('plans tiers from the tracked file count alone', () => {
+    const tiers = [0, 1, 4, 5, 24, 25, 99, 100, 399, 400, 1999, 2000].map((files) => folderPlan(files).tier);
+    expect(tiers).toEqual([
+      'shed', 'shed', 'shed', 'workshop', 'workshop', 'hall', 'hall', 'complex', 'complex', 'quarter', 'quarter',
+      'metropolis',
+    ]);
+    expect([190, 730, 4146].map((files) => folderPlan(files).floors)).toEqual([[10], [16, 10], [22, 16, 13, 10]]);
+    expect(folderLandmark(folder('crates', '.rs', 4146, 95)).plan).toEqual(folderPlan(4146));
+    expect(folderLandmark(folder('crates', '.rs', 4146)).plan).toEqual(folderPlan(4146));
+  });
+
+  it('never shrinks a plan as a folder grows and stops growing at a fixed limit', () => {
+    const measure = (files: number) => {
+      const plan = folderPlan(files);
+      const { scale } = folderLandmark(folder('crates', '.rs', files));
+      return [plan.floors.length, plan.floors[0] ?? 0, plan.annexes, plan.terraces, plan.podium, plan.wings,
+        plan.footprint, scale];
+    };
+    let prior = measure(0);
+    for (let files = 1; files < 1e7; files = Math.ceil(files * 1.07)) {
+      const next = measure(files);
+      next.forEach((value, i) => expect(value, files + ':' + i).toBeGreaterThanOrEqual(prior[i]!));
+      prior = next;
+    }
+    expect(folderPlan(1e7)).toEqual(folderPlan(1e12));
+    expect(folderPlan(1e12).floors[0]).toBe(22);
   });
 
   it('requires literal dots in tool directories and file extensions', () => {
