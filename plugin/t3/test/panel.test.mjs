@@ -101,6 +101,8 @@ test('emitted workspace panel retries an uncertain decision with its original co
         async invoke(identity, operation, input, options) {
           window.reads.push({ operation: operation.localId, scope: options.scope, input });
           if (window.state === 'denied') return { ok: false, code: 'forbidden', retryable: false };
+          if (operation.localId === 'checkout-graph')
+            return { ok: false, code: 'unavailable', retryable: true };
           if (operation.localId === 'checkout-map') {
             const observedAt = Date.parse('2026-12-12T00:00:00Z');
             const entries = input.directory || input.filesOnly || input.search ? [{ path:'src/lib.rs', files:1, folder:false, changed:1, extension:'.rs' }] :
@@ -147,6 +149,7 @@ test('emitted workspace panel retries an uncertain decision with its original co
                   {id:'issue-3',kind:'issue',scope:'demo/mill',key:'#3',title:'Greenhouse'}] }],
             }],
           } };
+          if (operation.localId !== 'impact') throw new Error('Unexpected read: ' + operation.localId);
           const entry = { path: 'src/lib.rs', name: 'caller', line: 2 };
           const history = window.decisionHistory;
           const changedCheckout = history === 'other-worktree';
@@ -266,6 +269,9 @@ test('emitted workspace panel retries an uncertain decision with its original co
       await button('Visit workshop').click();
       await estate.locator('button[data-building="forge"][aria-pressed="true"]').waitFor();
       assert.equal(await estate.getByLabel('File path').inputValue(), 'src/lib.rs');
+      await page.waitForFunction(() => window.reads.some(r => r.operation === 'checkout-graph'));
+      assert.deepEqual(await page.evaluate(() => window.reads.find(r => r.operation === 'checkout-graph').scope),
+        { environmentId: 'env', projectId: 'project', threadId: 'thread' });
       await button('Visit Scout').click();
       await button('Close details').click();
       await button('Repository').click();
