@@ -1348,6 +1348,17 @@ function sourceEvidence(files, snapshot, sourceWindows) {
   return { indexed, windows };
 }
 
+function unresolvedBySymbol(references, symbols, within) {
+  const counts = new Map();
+  for (const row of references) {
+    const source = symbols.get(row.source);
+    if (source && row.startByte !== row.endByte && within(row, source.path)) {
+      counts.set(source.id, (counts.get(source.id) ?? 0) + 1);
+    }
+  }
+  return counts;
+}
+
 function repositoryGraph(query, facts, snapshot, sourceWindows) {
   const { indexed, windows } = sourceEvidence(facts.files, snapshot, sourceWindows);
   if (!indexed.size) return unavailableGraph(query, 'unavailable', snapshot.listed);
@@ -1376,6 +1387,7 @@ function repositoryGraph(query, facts, snapshot, sourceWindows) {
       nodes.set(row.id, { id: row.id, path: row.path, kind: row.kind });
     }
   }
+  const pending = unresolvedBySymbol(facts.unresolved, nodes, within);
   function relation(source, target, kind, authority) {
     if (!nodes.has(source) || !nodes.has(target)) return;
     const id = digest(JSON.stringify([snapshot.fingerprint, source, target, kind, authority]));
@@ -1436,7 +1448,8 @@ function repositoryGraph(query, facts, snapshot, sourceWindows) {
   }
   if (facts.imports.some(row => row.moduleChecked !== true)) limitations.push('Unresolved imports are excluded.');
   const result = { checkoutId: query.checkoutId, head: snapshot.head ?? null, generation: snapshot.fingerprint,
-    observedAt: Date.now(), state: 'partial', nodes: [...visible.values()], edges,
+    observedAt: Date.now(), state: 'partial', nodes: [...visible.values()].map(node =>
+      pending.has(node.id) ? { ...node, unresolved: pending.get(node.id) } : node), edges,
     coverage: { filesListed: snapshot.listed, filesIndexed: indexed.size, unresolved: facts.unresolved.length,
       truncated: snapshot.omitted > 0 || visible.size < nodes.size || edges.length < candidates.size, limitations } };
   while (Buffer.byteLength(JSON.stringify(result)) > resultBytes) {

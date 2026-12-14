@@ -207,12 +207,14 @@ it.each(['current', 'stale', 'guessed'])('guides a walker only along a current a
   const readMap = vi.fn(async () => projectMap([entry('docs', true), entry('tests', true)]));
   const readGraph = vi.fn<NonNullable<ProjectWork['readGraph']>>(async ({ checkoutId, head }) => ({
     checkoutId, head: state === 'stale' ? 'older' : head, generation: 'one', observedAt: 1, state: 'partial',
-    nodes: [{ id: 'manual', path: 'docs/api.ts', kind: 'file' }, { id: 'spec', path: 'tests/api.test.ts', kind: 'file' }],
+    nodes: [{ id: 'manual', path: 'docs/api.ts', kind: 'file', unresolved: 1 },
+      { id: 'fn', path: 'docs/api.ts', kind: 'function', unresolved: 1 }, { id: 'spec', path: 'tests/api.test.ts', kind: 'file' }],
     edges: [{ id: 'ref', source: 'spec', target: 'manual', kind: 'imports',
       authority: state === 'guessed' ? 'heuristic_candidate' : 'module_resolved' }],
     coverage: { filesIndexed: 2, filesListed: 640, truncated: true, unresolved: 3, limitations: [] },
   }));
-  render(squad({ readIssues: vi.fn(), readMap, readGraph, inspectPath: vi.fn() }));
+  const inspectFile = vi.fn();
+  render(squad({ readIssues: vi.fn(), readMap, readGraph, inspectPath: inspectFile }));
   const walk = await openWalk();
   await waitFor(() => expect(readGraph).toHaveBeenCalledOnce());
   await act(async () => { await readGraph.mock.results[0]!.value; });
@@ -223,6 +225,9 @@ it.each(['current', 'stale', 'guessed'])('guides a walker only along a current a
     expect(within(walk).queryByText(/unresolved references/)).toBeNull();
   } else {
     fireEvent.click(within(walk).getByText(state === 'current' ? 'Graph coverage' : 'No verified link in this view'));
+    expect(within(walk).getByText('docs/api.ts · 2')).toBeTruthy();
+    fireEvent.click(within(walk).getByRole('button', { name: 'Inspect file docs/api.ts' }));
+    expect(inspectFile).toHaveBeenCalledWith('docs/api.ts');
     expect(within(walk).getByText('2 of 640 listed files indexed · 3 unresolved references in this sample · Results truncated')).toBeTruthy();
   }
   if (state !== 'current') {

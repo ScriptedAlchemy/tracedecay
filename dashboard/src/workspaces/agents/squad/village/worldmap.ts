@@ -36,6 +36,7 @@ export interface WorldMap {
   readonly land: ReadonlyMap<string, LandFact>;
   readonly order: readonly string[];
   readonly routes: readonly WorldRoute[];
+  readonly unresolvedByPlot: ReadonlyMap<string, ReadonlyMap<string, number>>;
   readonly unassigned: number;
   readonly omissions: number;
 }
@@ -95,7 +96,7 @@ export function worldMap(
   const state = graph && !matches ? 'stale' : graph?.state ?? 'unavailable';
   const usable = matches && state === 'partial' && !!graph?.generation;
   let omissions = 0;
-  const nodes = new Map<string, { path: string; plot: string | undefined }>();
+  const nodes = new Map<string, { path: string; plot: string | undefined; unresolved: number }>();
   const identities = new Map<string, string>();
   const conflicting = new Set<string>();
   if (usable) for (const node of graph.nodes) {
@@ -103,9 +104,16 @@ export function worldMap(
     if (priorPath !== undefined && priorPath !== node.path) conflicting.add(node.id);
     identities.set(node.id, node.path);
     if (!validPath(node.path)) { omissions++; continue; }
-    nodes.set(node.id, { path: node.path, plot: containingPlot(node.path, sorted) });
+    nodes.set(node.id, { path: node.path, plot: containingPlot(node.path, sorted), unresolved: node.unresolved ?? 0 });
   }
   for (const id of conflicting) { nodes.delete(id); omissions++; }
+  const unresolvedByPlot = new Map<string, Map<string, number>>();
+  for (const { plot, path, unresolved } of nodes.values()) {
+    if (!plot || !Number.isSafeInteger(unresolved) || unresolved <= 0) continue;
+    const files = unresolvedByPlot.get(plot) ?? new Map<string, number>();
+    files.set(path, (files.get(path) ?? 0) + unresolved);
+    unresolvedByPlot.set(plot, files);
+  }
   const edges = new Map<string, GraphEdge>(), invalidEdges = new Set<string>();
   if (usable) for (const edge of graph.edges) {
     const prior = edges.get(edge.id);
@@ -161,7 +169,7 @@ export function worldMap(
       for (const neighbor of adjacency.get(key) ?? []) if (remaining.delete(neighbor)) queue.push(neighbor);
     }
   }
-  return { state, generation: usable ? graph.generation : null, land, order, unassigned, omissions,
+  return { state, generation: usable ? graph.generation : null, land, order, unresolvedByPlot, unassigned, omissions,
     routes: [...routes].sort(([a], [b]) => pathOrder(a, b)).map(([id, route]) => {
       const traversals = route.direct + route.inferred;
       return { id, ...route, traversals, grade: roadGrade(traversals) };

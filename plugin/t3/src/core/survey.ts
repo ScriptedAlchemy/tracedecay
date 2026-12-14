@@ -36,7 +36,7 @@ export const RepositoryGraph = Schema.Struct({
   checkoutId, head, generation: Schema.NullOr(checkoutId), observedAt: nonnegative,
   state: Schema.Literals(['partial', 'unavailable', 'stale']),
   nodes: Schema.Array(Schema.Struct({
-    id: identifier, path: codePath, kind: Schema.NonEmptyString.check(Schema.isMaxLength(128)),
+    id: identifier, path: codePath, unresolved: Schema.optionalKey(nonnegative), kind: Schema.NonEmptyString.check(Schema.isMaxLength(128)),
   })).check(Schema.isMaxLength(200)),
   edges: Schema.Array(Schema.Struct({
     id: identifier, source: identifier, target: identifier,
@@ -50,6 +50,7 @@ export const RepositoryGraph = Schema.Struct({
 }).check(Schema.makeFilter(graph => {
   const nodes = new Set(graph.nodes.map(node => node.id));
   return nodes.size === graph.nodes.length && new Set(graph.edges.map(edge => edge.id)).size === graph.edges.length &&
+    graph.nodes.reduce((sum, node) => sum + (node.unresolved ?? 0), 0) <= graph.coverage.unresolved &&
     graph.edges.every(edge => nodes.has(edge.source) && nodes.has(edge.target)) &&
     (graph.state === 'partial' ? graph.generation !== null : graph.nodes.length === 0 && graph.edges.length === 0);
 }));

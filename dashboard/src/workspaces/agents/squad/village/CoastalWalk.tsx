@@ -208,6 +208,7 @@ export default function CoastalWalk({ world, people, ownerId, travellerId, exit,
     );
     const plot = stops.find(stop => stop.key === key)?.entry;
     const connections = plot && graph && map.routes.filter(r => r.from === plot.path || r.to === plot.path);
+    const unresolved = plot && map.unresolvedByPlot.get(plot.path);
     const showGraph = plot && projectWork?.readGraph;
     if (!row && !showGraph) return;
     const path = row && doorstepFile(row);
@@ -228,6 +229,13 @@ export default function CoastalWalk({ world, people, ownerId, travellerId, exit,
           : !map.generation || !graph ? <small>Graph unavailable. You can still explore.</small>
           : <details>
               <summary>{connections?.length ? 'Graph coverage' : 'No verified link in this view'}</summary>
+              {unresolved && <div>
+                <strong>Unresolved references here</strong>
+                {[...unresolved].map(([file, count]) => <div key={file}>
+                  <small>{file} · {count}</small>
+                  {inspectPath && <button type="button" onClick={() => inspectPath(file)}>Inspect file {file}</button>}
+                </div>)}
+              </div>}
               <small>{graphCoverage(graph.coverage)}</small>
               <small>Missing links don’t mean this code is unused.</small>
             </details>)}

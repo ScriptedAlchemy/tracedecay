@@ -110,12 +110,27 @@ test('world graph preserves native IDs and verified static/import authority with
   ]));
   assert.equal(graph.coverage.filesIndexed, 2);
   assert.equal(graph.coverage.unresolved, 1);
+  assert.deepEqual(graph.nodes.filter(node => node.unresolved).map(node => node.id), ['native:alpha']);
+  assert.throws(() => decode({ ...graph, coverage: { ...graph.coverage, unresolved: 0 } }));
   assert.ok(graph.coverage.limitations.some(value => value.includes('heuristic')));
   assert.ok(graph.coverage.limitations.some(value => value.includes('Unresolved imports')));
   assert.equal((await query({ paths: ['src/b.ts', 'src/a.ts'] })).generation, graph.generation);
   assert.deepEqual((await query()).edges, graph.edges);
   assert.equal(api.indexes, 1);
   assert.ok(!JSON.stringify(graph).includes('export function'));
+});
+
+test('unverified source ranges and synthetic file identities stay in the sample total only', async t => {
+  const { api, query } = await fixture(t);
+  api.readFacts = rows => {
+    const facts = canonicalFacts(rows);
+    const [row] = facts.unresolved;
+    facts.unresolved = [{ ...row, endByte: 0 }, { ...row, endByte: 99999 }, { ...row, source: 'file:src/a.ts' }];
+    return facts;
+  };
+  const graph = decode(await query());
+  assert.equal(graph.coverage.unresolved, 3);
+  assert.ok(graph.nodes.every(node => node.unresolved === undefined));
 });
 
 test('unverified endpoint digests cannot produce world roads', async t => {

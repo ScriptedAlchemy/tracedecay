@@ -113,7 +113,7 @@ export interface RepositoryGraph {
   readonly generation: string | null;
   readonly observedAt: number;
   readonly state: 'partial' | 'unavailable' | 'stale';
-  readonly nodes: readonly { readonly id: string; readonly path: string; readonly kind: string }[];
+  readonly nodes: readonly { readonly id: string; readonly path: string; readonly kind: string; readonly unresolved?: number }[];
   readonly edges: readonly {
     readonly id: string;
     readonly source: string;
