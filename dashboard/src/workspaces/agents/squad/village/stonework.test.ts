@@ -128,7 +128,8 @@ it('batches many strips into two draws, preserving bounds and releasing owned GP
   const resources = [...draws, ...new Set(draws.map(draw => draw.geometry))];
   const listeners = resources.map(resource => {
     const listener = vi.fn();
-    resource.addEventListener('dispose', listener);
+    if (resource instanceof T.InstancedMesh) resource.addEventListener('dispose', listener);
+    else resource.addEventListener('dispose', listener);
     return listener;
   });
   const materialDisposal = vi.fn();

@@ -54,6 +54,42 @@ describe('grounded repository traversal', () => {
     geometry.dispose(); rail.geometry.dispose(); material.dispose();
   });
 
+  it('measures shared geometry under each transform and refreshes vertices on the next collection', () => {
+    const root = new Group(), geometry = new BoxGeometry(), material = new MeshBasicMaterial();
+    const first = new Mesh(geometry, material), second = new Mesh(geometry, material);
+    const rotated = new Mesh(geometry, material);
+    first.position.set(2, 0.5, 0);
+    second.position.set(-2, 0.5, 0);
+    second.scale.x = 2;
+    rotated.position.set(0, 0.5, -3);
+    rotated.rotation.y = Math.PI / 2;
+    root.add(first, second, rotated);
+    const ground = rectangularGround(0, 0, 16, 16);
+    const before = walkingObstacles(root);
+    expect(before.slice(0, 2).map(({ bounds }) => [bounds.min.x, bounds.max.x])).toEqual([[1.5, 2.5], [-3, -1]]);
+    expect(walkSurface(ground, before, 1).grounded(-2, 0)).toBeUndefined();
+    expect(walkSurface(ground, before, 1).grounded(4, 0)).toBe(0);
+    expect(walkSurface(ground, before, 1).grounded(0, -5)).toBe(0);
+
+    // Editing the attribute directly deliberately leaves its previous bounds stale.
+    const position = geometry.getAttribute('position');
+    for (let i = 0; i < position.count; i++) position.setX(i, position.getX(i) + 2);
+    position.needsUpdate = true;
+    expect(geometry.boundingBox!.max.x).toBe(0.5);
+    const after = walkingObstacles(root);
+    expect(after.slice(0, 2).map(({ bounds }) => [bounds.min.x, bounds.max.x])).toEqual([[3.5, 4.5], [1, 3]]);
+    expect(after[1]!.shape.center.x).toBe(2);
+    expect(after[2]!.shape.center.x).toBeCloseTo(0);
+    expect(after[2]!.shape.center.z).toBeCloseTo(-5);
+    const surface = walkSurface(ground, after, 1);
+    expect(surface.grounded(-2, 0)).toBe(0);
+    expect(surface.grounded(4, 0)).toBeUndefined();
+    expect(surface.grounded(2, 0)).toBeUndefined();
+    expect(surface.grounded(0, -3)).toBe(0);
+    expect(surface.grounded(0, -5)).toBeUndefined();
+    geometry.dispose(); material.dispose();
+  });
+
   it('retains narrow rotated passages through transformed geometry and ignores overhead roofs', () => {
     const root = new Group();
     root.position.set(8, 0, -4);

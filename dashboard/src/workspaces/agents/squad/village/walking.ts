@@ -1,4 +1,4 @@
-import { Box3, Mesh, Sphere, Vector3, type Object3D } from 'three';
+import { Box3, Mesh, Sphere, Vector3, type BufferGeometry, type Object3D } from 'three';
 import { OBB } from 'three/examples/jsm/math/OBB.js';
 
 export type GroundPoint = { x: number; y: number; z: number };
@@ -100,14 +100,24 @@ export function walkSurface(faces: readonly GroundFace[], obstacles: readonly Wa
 export function walkingObstacles(root: Object3D) {
   root.updateWorldMatrix(true, true);
   const boxes: WalkObstacle[] = [];
+  const measured = new Set<BufferGeometry>();
   function visit(part: Object3D) {
     if (floorDetails.has(part)) return;
     if (part instanceof Mesh) {
-      part.geometry.computeBoundingBox();
-      if (part.geometry.boundingBox) boxes.push({
-        bounds: part.geometry.boundingBox.clone().applyMatrix4(part.matrixWorld),
-        shape: new OBB().fromBox3(part.geometry.boundingBox).applyMatrix4(part.matrixWorld),
-      });
+      // Repeated trim and roof pieces share geometry; each placement still gets
+      // its own obstacle, and every new collection refreshes changed vertices.
+      if (!measured.has(part.geometry)) {
+        part.geometry.computeBoundingBox();
+        measured.add(part.geometry);
+      }
+      if (part.geometry.boundingBox) {
+        const bounds = part.geometry.boundingBox.clone().applyMatrix4(part.matrixWorld);
+        const shape = new OBB().fromBox3(part.geometry.boundingBox).applyMatrix4(part.matrixWorld);
+        // OBB.applyMatrix4 only translates its centre. An offset geometry must
+        // follow the full transform, just like the broad-phase bounds.
+        bounds.getCenter(shape.center);
+        boxes.push({ bounds, shape });
+      }
     }
     for (const child of part.children) visit(child);
   }

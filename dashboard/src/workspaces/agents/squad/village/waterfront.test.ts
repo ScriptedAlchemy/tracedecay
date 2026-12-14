@@ -63,7 +63,7 @@ it.each(['rural', 'track'] as const)('keeps the full admitted %s meadow tread le
   const axis = bridge.end.clone().sub(bridge.start).setY(0).normalize();
   const side = v(-axis.z, 0, axis.x);
   const face = bridge.ground[0]!;
-  const half = face[1].distanceTo(face[2]) / 2;
+  const half = Math.hypot(face[1].x - face[2].x, face[1].y - face[2].y, face[1].z - face[2].z) / 2;
   batch(root);
   root.updateMatrixWorld();
   for (const along of [0.05, 0.2, 0.4, 0.6, 0.8, 0.95]) {
