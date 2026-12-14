@@ -19,10 +19,23 @@ export function stairHeight(z: number) {
   return MathUtils.clamp(Math.ceil((-z - stairs.first) / stairs.depth), 0, stairs.count) * stairs.height;
 }
 
-export type Look = { yaw: number; pitch: number };
+export type Look = { yaw: number; pitch: number; view?: 'harbor' | 'overlook' };
 
 export function streetCamera(at: Vector3, yaw: number, aspect: number, look?: Look) {
   const portrait = MathUtils.smoothstep(1.52 - aspect, 0, 1.1);
+  if (look?.view) {
+    const above = look.view === 'overlook';
+    const angle = (above ? -0.07 : 0.46) + look.yaw;
+    const pitch = Math.min(above ? -0.16 : -0.075, (above ? -0.259 : -0.19) + look.pitch);
+    const radius = above ? 22.7 + 7 * portrait : 7.25 + 1.6 * portrait;
+    const reach = Math.cos(pitch) * radius;
+    return {
+      x: (above ? 4.4 : 5.35) - Math.sin(angle) * reach,
+      y: (above ? 1.94 : 0.86) - Math.sin(pitch) * radius,
+      z: (above ? -9.7 : -3.75) + Math.cos(angle) * reach,
+      angle, pitch, fov: (above ? 45 : 49) + 22 * portrait,
+    };
+  }
   const approach = MathUtils.smoothstep(-at.z, 0, 4);
   const back = 4.25 - 1.12 * approach;
   const bearing = yaw + 0.038 * (1 - approach) + (look?.yaw ?? 0);

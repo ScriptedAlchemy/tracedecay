@@ -484,7 +484,7 @@ it('keeps street characters in the surveyed checkout, branch and workshop as evi
   expect(container.querySelector('[data-character="traveller"]')?.textContent).toBe('You · lead');
   expect(cast.mock.lastCall?.[0][0]).toMatchObject({ threadId: 'thread-lead', action: 'repository' });
   rerender(panel(other, 'other'));
-  expect(cast).toHaveBeenLastCalledWith([]);
+  expect(cast).toHaveBeenLastCalledWith([], []);
   expect(container.querySelector('[data-character]')).toBeNull();
   expect(screen.getByRole('group', { name: 'Walk the repository' })).toBeTruthy();
 });

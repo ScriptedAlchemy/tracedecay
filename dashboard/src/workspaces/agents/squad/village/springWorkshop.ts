@@ -1,6 +1,7 @@
 import * as T from 'three';
-import { ball, beam, box, disc, group, shape, v } from './models.ts';
+import { beam, box, disc, group, shape, v } from './models.ts';
 import { brush } from './paint.ts';
+import { archSurround, ashlar, bargeboard, corbel, finial, grain, leafSpray, pegs, roundWindow, tone, trailing } from './springJoinery.ts';
 import { archWindow, barrel, bloom, craftCounter, crate, hangingSign, petals, pot, stallShelves, vine, wallLantern } from './springShopDetails.ts';
 
 const plaster = '#f2dfba',
@@ -27,8 +28,8 @@ function gableEnd(p: T.Object3D, c: string, x: number, y: number, z: number, bas
   return g;
 }
 
-function strut(p: T.Object3D, x1: number, y1: number, x2: number, y2: number, z = 0.02, w = 0.07) {
-  const m = box(p, timber, (x1 + x2) / 2, (y1 + y2) / 2, z, Math.hypot(x2 - x1, y2 - y1), w, 0.045);
+function strut(p: T.Object3D, x1: number, y1: number, x2: number, y2: number, z = 0.02, w = 0.07, c = timber) {
+  const m = box(p, c, (x1 + x2) / 2, (y1 + y2) / 2, z, Math.hypot(x2 - x1, y2 - y1), w, 0.045);
   m.rotation.z = Math.atan2(y2 - y1, x2 - x1);
   return m;
 }
@@ -64,10 +65,16 @@ function roofSlope(
     for (let j = 0; j < columns; j++) {
       const x = -width / 2 + span * (j + 0.5);
       if (!keep(spot.set(x, y, 0).applyMatrix4(g.matrix))) continue;
-      const tile = disc(g, clay[(r() * clay.length) | 0]!, x + (r() - 0.5) * 0.012, y, 0.008, span * 0.5, step + 0.05);
+      const c = tone(clay[(r() * clay.length) | 0]!, (r() - 0.5) * 0.05 - (i ? 0 : 0.03));
+      const tile = disc(g, c, x + (r() - 0.5) * 0.012, y, 0.008, span * 0.5, step + 0.05);
       tile.scale.z = span * 0.3;
       tile.rotation.x = -0.13;
       tile.rotation.y = (r() - 0.5) * 0.06;
+      if (!i) {
+        const mouth = disc(g, '#5e2314', x, -0.026, 0.014, span * 0.36, 0.012);
+        mouth.scale.z = span * 0.2;
+        mouth.rotation.x = -0.13;
+      }
     }
   }
   return g;
@@ -110,6 +117,15 @@ function roofs(shop: T.Group, r: () => number) {
     const meet = (y: number) => main.eaveZ - (y - main.eaveY) / Math.tan(mainPitch);
     ridge(roof, r, v(c.x, top, front + 0.02), v(c.x, top, meet(top)));
     for (const s of [-1, 1]) beam(roof, clay[3]!, v(c.x + s * c.half, base + 0.03, meet(base)), v(c.x, top - 0.01, meet(top)), 0.065);
+    const z = front + 0.035;
+    for (const s of [-1, 1]) bargeboard(roof, grain(r, timber), v(c.x + s * (c.half + 0.05), base - 0.01, z), v(c.x, top - 0.02, z), 0.045);
+    finial(roof, timber, c.x, top - 0.02, z, c === gable ? 0.34 : 0.26);
+  }
+  for (const s of [-1, 1]) {
+    const x = s * 2.09;
+    for (const end of [main.eaveZ, 2 * main.ridgeZ - main.eaveZ])
+      bargeboard(roof, grain(r, timber), v(x, main.eaveY - 0.01, end), v(x, main.ridgeY - 0.01, main.ridgeZ), 0.05, 0.12);
+    finial(roof, timber, x, main.ridgeY + 0.02, main.ridgeZ, 0.38);
   }
 
   const chimney = group(roof, -1.15, 0, -1.95);
@@ -150,60 +166,68 @@ function walls(shop: T.Group, r: () => number) {
 function timbers(shop: T.Group, r: () => number) {
   const f = group(shop, 0, 0, 0.01);
   f.name = 'timbers';
-  for (const x of [-1.85, 1.85]) box(f, timber, x, 1.18, 0.01, 0.11, 2.36, 0.06);
-  box(f, timber, 0, 2.3, 0.01, 3.8, 0.09, 0.06);
-  box(f, timber, -1.5, 0.24, 0.01, 0.76, 0.07, 0.05);
-  box(f, timber, 0.67, 0.24, 0.01, 0.46, 0.07, 0.05);
-  for (const x of [-1.12, 0.41]) box(f, timber, x, 0.86, 0.03, 0.13, 1.72, 0.09);
-  box(f, timber, -0.36, 1.68, 0.04, 1.68, 0.13, 0.1);
-  for (const x of [-0.98, 0.27]) box(f, timber, x, 1.98, 0.01, 0.07, 0.56, 0.045);
-  strut(f, -0.98, 1.76, -0.72, 2.26);
-  strut(f, 0.27, 1.76, 0.01, 2.26);
-  box(f, timber, -1.49, 0.78, 0.01, 0.66, 0.07, 0.05);
-  strut(f, -1.8, 0.28, -1.5, 0.75);
-  strut(f, -1.17, 0.28, -1.48, 0.75);
-  box(f, timber, -1.49, 2.04, 0.01, 0.66, 0.07, 0.05);
-  strut(f, -1.8, 2.07, -1.6, 2.26);
-  strut(f, -1.17, 2.07, -1.37, 2.26);
-  box(f, timber, 0.67, 0.76, 0.01, 0.46, 0.06, 0.05);
-  strut(f, 0.49, 0.28, 0.86, 0.73);
-  for (const x of [0.9, 1.62]) box(f, timber, x, 0.82, 0.02, 0.08, 1.36, 0.06);
-  box(f, timber, 1.17, 1.6, 0.02, 1.4, 0.08, 0.06);
-  for (const x of [0.9, 1.62]) box(f, timber, x, 1.95, 0.01, 0.07, 0.62, 0.045);
-  strut(f, 0.95, 1.66, 1.2, 2.26);
-  strut(f, 1.57, 1.66, 1.3, 2.26);
-  strut(f, 0.48, 1.66, 0.85, 2.26);
-  strut(f, 1.82, 1.66, 1.67, 1.95);
-  const collar = 2.82;
+  const t = () => grain(r, timber);
+  for (const x of [-1.85, 1.85]) box(f, t(), x, 1.18, 0.01, 0.11, 2.36, 0.06);
+  box(f, t(), 0, 2.3, 0.01, 3.8, 0.09, 0.06);
+  box(f, t(), -1.5, 0.24, 0.01, 0.76, 0.07, 0.05);
+  box(f, t(), 0.67, 0.24, 0.01, 0.46, 0.07, 0.05);
+  for (const x of [-1.12, 0.41]) box(f, t(), x, 0.86, 0.03, 0.13, 1.72, 0.09);
+  box(f, t(), -0.36, 1.68, 0.04, 1.68, 0.13, 0.1);
+  for (const x of [-0.98, 0.27]) box(f, t(), x, 1.98, 0.01, 0.07, 0.56, 0.045);
+  strut(f, -0.98, 1.76, -0.72, 2.26, 0.02, 0.07, t());
+  strut(f, 0.27, 1.76, 0.01, 2.26, 0.02, 0.07, t());
+  box(f, t(), -1.49, 0.78, 0.01, 0.66, 0.07, 0.05);
+  strut(f, -1.8, 0.28, -1.5, 0.75, 0.02, 0.07, t());
+  strut(f, -1.17, 0.28, -1.48, 0.75, 0.02, 0.07, t());
+  box(f, t(), -1.49, 2.04, 0.01, 0.66, 0.07, 0.05);
+  strut(f, -1.8, 2.07, -1.6, 2.26, 0.02, 0.07, t());
+  strut(f, -1.17, 2.07, -1.37, 2.26, 0.02, 0.07, t());
+  box(f, t(), 0.67, 0.76, 0.01, 0.46, 0.06, 0.05);
+  strut(f, 0.49, 0.28, 0.86, 0.73, 0.02, 0.07, t());
+  for (const x of [0.9, 1.62]) box(f, t(), x, 0.82, 0.02, 0.08, 1.36, 0.06);
+  box(f, t(), 1.17, 1.6, 0.02, 1.4, 0.08, 0.06);
+  for (const x of [0.9, 1.62]) box(f, t(), x, 1.95, 0.01, 0.07, 0.62, 0.045);
+  strut(f, 0.95, 1.66, 1.2, 2.26, 0.02, 0.07, t());
+  strut(f, 1.57, 1.66, 1.3, 2.26, 0.02, 0.07, t());
+  strut(f, 0.48, 1.66, 0.85, 2.26, 0.02, 0.07, t());
+  strut(f, 1.82, 1.66, 1.67, 1.95, 0.02, 0.07, t());
+  const collar = 2.92;
   const width = 2 * (gable.half - 0.07) * (1 - (collar - 2.3) / (crossRoofY(gable, 2.3, gable.x) - 2.39));
-  box(f, timber, gable.x, collar, 0.01, width, 0.07, 0.05);
-  box(f, timber, gable.x, 3.0, 0.01, 0.07, 0.36, 0.05);
-  archWindow(f, gable.x, 2.42, 0.01, 0.34, 0.3, true, false);
+  box(f, t(), gable.x, collar, 0.01, width, 0.07, 0.05);
+  box(f, t(), gable.x, 3.07, 0.01, 0.07, 0.3, 0.05);
+  roundWindow(f, gable.x, 2.63, 0.02, 0.16);
+  box(f, '#7a4529', gable.x, 2.42, 0.05, 0.42, 0.04, 0.08);
+
+  // Pegged joints where posts meet rails, and carved brackets under the jetty.
+  pegs(f, [[-1.85, 2.26], [1.85, 2.26], [-1.12, 1.66], [0.41, 1.66], [-1.12, 0.06], [0.41, 0.06], [0.9, 1.6], [1.62, 1.6], [-0.98, 1.72], [0.27, 1.72], [-1.85, 0.24], [1.85, 0.24]], 0.07);
+  pegs(f, [[gable.x, collar], [gable.x - width / 2 + 0.06, collar], [gable.x + width / 2 - 0.06, collar]], 0.045, 0.016);
+  for (const x of [-1.85, 1.85, 0.41, -1.12]) corbel(f, grain(r, timber), x, 2.25, 0.04, 0.24);
 
   const side = group(shop, 1.9, 0, -1.3);
   side.rotation.y = Math.PI / 2;
-  for (const x of [-1.25, 1.25]) box(side, timber, x, 1.18, 0.01, 0.1, 2.36, 0.05);
-  for (const x of [-0.55, 0.55]) box(side, timber, x, 1.18, 0.01, 0.08, 2.36, 0.045);
-  for (const y of [0.24, 0.84, 2.3]) box(side, timber, 0, y, 0.015, 2.6, 0.07, 0.05);
-  strut(side, -1.2, 0.86, -0.6, 2.26);
-  strut(side, 1.2, 0.86, 0.6, 2.26);
-  strut(side, -1.2, 0.28, -0.6, 0.8);
-  strut(side, 1.2, 0.28, 0.6, 0.8);
+  for (const x of [-1.25, 1.25]) box(side, t(), x, 1.18, 0.01, 0.1, 2.36, 0.05);
+  for (const x of [-0.55, 0.55]) box(side, t(), x, 1.18, 0.01, 0.08, 2.36, 0.045);
+  for (const y of [0.24, 0.84, 2.3]) box(side, t(), 0, y, 0.015, 2.6, 0.07, 0.05);
+  strut(side, -1.2, 0.86, -0.6, 2.26, 0.02, 0.07, t());
+  strut(side, 1.2, 0.86, 0.6, 2.26, 0.02, 0.07, t());
+  strut(side, -1.2, 0.28, -0.6, 0.8, 0.02, 0.07, t());
+  strut(side, 1.2, 0.28, 0.6, 0.8, 0.02, 0.07, t());
   archWindow(side, 0, 1.0, 0.01, 0.46, 0.55, true);
+  pegs(side, [-1.25, -0.55, 0.55, 1.25].flatMap((x) => [0.24, 0.84, 2.3].map((y) => [x, y] as const)), 0.045, 0.018);
   bloomBox(side, r, 0, 0.94, 0.12, 0.6);
   const peak = main.ridgeY - 2.36;
-  box(side, timber, 0, 2.86, 0.01, 3.2 * (1 - 0.56 / peak), 0.07, 0.05);
-  box(side, timber, 0, 3.55, 0.01, 0.07, 0.3, 0.05);
+  box(side, t(), 0, 2.86, 0.01, 3.2 * (1 - 0.56 / peak), 0.07, 0.05);
+  box(side, t(), 0, 3.55, 0.01, 0.07, 0.3, 0.05);
   archWindow(side, 0, 2.97, 0.01, 0.26, 0.24, false, false);
   const far = group(shop, -1.9, 0, -1.3);
   far.rotation.y = -Math.PI / 2;
-  for (const x of [-1.25, 0, 1.25]) box(far, timber, x, 1.18, 0.01, 0.1, 2.36, 0.05);
-  for (const y of [0.24, 1.2, 2.3]) box(far, timber, 0, y, 0.015, 2.6, 0.07, 0.05);
+  for (const x of [-1.25, 0, 1.25]) box(far, t(), x, 1.18, 0.01, 0.1, 2.36, 0.05);
+  for (const y of [0.24, 1.2, 2.3]) box(far, t(), 0, y, 0.015, 2.6, 0.07, 0.05);
   archWindow(far, -0.62, 1.0, 0.01, 0.4, 0.5, true);
   const rear = group(shop, 0, 0, -2.6);
   rear.rotation.y = Math.PI;
-  for (const x of [-1.25, 0, 1.25]) box(rear, timber, x, 1.18, 0.01, 0.1, 2.36, 0.05);
-  for (const y of [0.24, 1.2, 2.3]) box(rear, timber, 0, y, 0.015, 3.8, 0.07, 0.05);
+  for (const x of [-1.25, 0, 1.25]) box(rear, t(), x, 1.18, 0.01, 0.1, 2.36, 0.05);
+  for (const y of [0.24, 1.2, 2.3]) box(rear, t(), 0, y, 0.015, 3.8, 0.07, 0.05);
   archWindow(rear, 0.62, 1.32, 0.01, 0.4, 0.5, true);
 }
 
@@ -264,13 +288,16 @@ function doorway(shop: T.Group, r: () => number) {
 
 function plinth(shop: T.Group, r: () => number) {
   for (const [a, b] of [
-    [-1.9, -1.18],
+    [-1.82, -1.18],
     [0.47, 0.86],
-    [1.67, 1.9],
+    [1.67, 1.82],
   ] as const)
-    for (const row of [0.06, 0.16])
-      for (let x = a + 0.04 + (row > 0.1 ? 0.06 : 0); x < b - 0.04; x += 0.13 + r() * 0.04)
-        ball(shop, stone[(r() * 4) | 0]!, x, row, 0.012, 0.075, 0.055, 0.03);
+    ashlar(shop, r, a, b, 0, 0.21, 0.01, stone, 0.105);
+  for (const s of [-1, 1]) {
+    const side = group(shop, s * 1.9, 0, -1.3);
+    side.rotation.y = (s * Math.PI) / 2;
+    ashlar(side, r, -1.25, 1.25, 0, 0.21, 0.0, stone, 0.105);
+  }
 }
 
 export function springWorkshop(parent: T.Group, label: string, seed: number): void {
@@ -287,6 +314,8 @@ export function springWorkshop(parent: T.Group, label: string, seed: number): vo
     const x = 0.77 * side;
     beam(porch, timber, v(x, 1.42, 0), v(x, 1.81, 0.56), 0.047);
     box(porch, timber, x, 1.8, 0.34, 0.1, 0.09, 0.65);
+    pegs(porch, [[x, 1.8]], 0.67, 0.02);
+    corbel(porch, grain(r, timber), x, 1.74, 0.62, 0.16);
   }
   stall(shop, r, seed);
   doorway(shop, r);
@@ -296,6 +325,8 @@ export function springWorkshop(parent: T.Group, label: string, seed: number): vo
   bloomBox(shop, r, -1.5, 0.86, 0.1, 0.72);
   box(shop, timber, -1.5, 0.89, 0.06, 0.66, 0.04, 0.12);
   archWindow(shop, 0.68, 0.96, 0.01, 0.24, 0.32, true);
+  archSurround(shop, r, -1.5, 1.57, 0.035, 0.34, timber, 9);
+  archSurround(shop, r, 0.68, 1.28, 0.035, 0.19, timber, 5, 0.06);
   hangingSign(shop, label, seed, -0.36, 1.9, 0.26);
   craftCounter(shop, r, -0.36, 0.37);
   barrel(shop, r, 0.68, 0.5, 0.2, 0.5, true);
@@ -303,5 +334,17 @@ export function springWorkshop(parent: T.Group, label: string, seed: number): vo
   vine(shop, brush(seed + 7), [v(-1.2, 0.05, 0.08), v(-1.2, 0.9, 0.09), v(-1.17, 1.7, 0.1), v(-1.05, 2.14, 0.16), v(-0.6, 2.18, 0.26)]);
   vine(shop, brush(seed + 9), [v(-1.86, 2.22, 0.08), v(-1.5, 2.2, 0.1), v(-1.2, 2.22, 0.1)]);
   vine(shop, brush(seed + 11), [v(0.86, 0.05, 0.08), v(0.84, 0.8, 0.08), v(0.86, 1.55, 0.09), v(0.7, 2.0, 0.08)]);
+  const leaves = brush(seed + 17);
+  for (const [x, y, z, size] of [
+    [-0.6, 2.18, 0.3, 0.32],
+    [-1.05, 2.14, 0.2, 0.26],
+    [0.7, 2.0, 0.12, 0.26],
+    [-1.86, 2.22, 0.12, 0.22],
+    [0.86, 0.12, 0.12, 0.24],
+    [-1.2, 0.12, 0.12, 0.22],
+  ] as const)
+    leafSpray(shop, leaves, x, y, z, size, 10);
+  trailing(shop, leaves, -1.5, 0.74, 0.16, 0.66, 0.36, 4);
+  trailing(shop, leaves, -0.36, 2.2, 0.3, 1.3, 0.26, 5);
   petals(shop, brush(seed + 13));
 }

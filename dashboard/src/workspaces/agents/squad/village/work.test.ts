@@ -2,7 +2,8 @@ import { region } from './region.ts';
 import { boatWear, branchWear } from './wear.ts';
 import { expect, it } from 'vitest';
 import type { Actor, LinkedWork, PullRequest } from '../model.ts';
-import { boatState, destinations, failedCI, workStatus } from './work.ts';
+import { harborFleet } from './harbor.ts';
+import { boatScales, boatState, destinations, failedCI, workStatus } from './work.ts';
 import { assignDistricts, streets } from './residents.ts';
 
 const pr: PullRequest = {
@@ -28,6 +29,42 @@ function row(id: string, work: LinkedWork[]) {
   };
   return { actor, active: [], requests: 0 };
 }
+function sized(id: string, linesChanged?: number, state: 'open' | 'closed' | 'merged' = 'open'): PullRequest {
+  return { ...pr, id, key: '#' + id, snapshot: {
+    ...pr.snapshot!, state, ...(linesChanged === undefined ? {} : { linesChanged }),
+  } };
+}
+
+it('scales by open lines changed before limiting the fleet and treats missing or non-open sizes as neutral', () => {
+  const links = [sized('small', 0), sized('medium', 50), sized('large', 100), sized('missing'),
+    sized('closed', 999, 'closed'), sized('merged', 1000, 'merged'), sized('bad', -100)];
+  const scale = boatScales(links.map(item => ({ item, residents: [] })));
+  expect(scale('small')).toBeCloseTo(0.7);
+  expect(scale('medium')).toBeCloseTo(0.92);
+  expect(scale('large')).toBeCloseTo(1.14);
+  for (const id of ['missing', 'closed', 'merged', 'bad']) expect(scale(id)).toBe(1);
+  const same = ['a', 'b'].map(id => ({ item: sized(id, 25), residents: [] }));
+  expect(boatScales(same)('a')).toBe(1);
+  expect(boatScales(same.slice(1))('b')).toBe(1);
+});
+
+it('moors the visited PR first, deduplicates by ID and compares all known open PRs across checkouts', () => {
+  function owner(id: string, work: PullRequest[]) {
+    const person = row(id, work);
+    return { ...person, place: 0, actor: { ...person.actor, threadId: id } };
+  }
+  const a = owner('a', [sized('1', 0), sized('1', 0), sized('2', 20), sized('3', 30), sized('4', 50)]);
+  const b = owner('b', [sized('5', 100)]);
+  const scope = { id: 'a', branch: 'main' };
+  const fleet = harborFleet([a, b], scope, '4');
+  expect(fleet.map(b => b.id)).toEqual(['4', '1', '2']);
+  expect(fleet[0]!.scale).toBeCloseTo(0.92);
+  expect(fleet[0]!.label).toBe('PR #4');
+  expect(harborFleet([b, a], scope, '4')).toEqual(fleet);
+  expect(harborFleet([a], { ...scope, branch: 'other' })).toEqual([]);
+  expect(harborFleet([{ ...row('a', [pr]), place: 0 }], scope)).toEqual([]);
+});
+
 it('shows one boat for linked residents across checkouts and keeps equally numbered destinations distinct', () => {
   const merged: PullRequest = {
     ...pr,

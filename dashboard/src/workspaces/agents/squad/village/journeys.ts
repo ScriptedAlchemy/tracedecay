@@ -2,16 +2,17 @@ import * as T from 'three';
 import { weather } from './overgrowth.ts';
 import { boatWear, type Wear } from './wear.ts';
 import { squadHash } from '../layout.ts';
-import { riverboat, gardenSpirit } from './crafts.ts';
+import { boatDesign, gardenSpirit, riverboat } from './crafts.ts';
 import { appleTree, distress } from './signals.ts';
 import { orchardCenter, stream } from './geography.ts';
 import { ball, batch, box, dispose, group, v } from './models.ts';
-import { boatState, failedCI, type Destination } from './work.ts';
+import { boatScales, boatState, failedCI, workName, type Destination } from './work.ts';
 
 interface Pier {
   root: T.Group;
   base: T.Vector3;
   state: string;
+  label: string | undefined;
   seed: number;
   launch: number;
   failed: boolean;
@@ -51,6 +52,7 @@ export function journeys(scene: T.Object3D) {
     // A boat uses the pool between two bridges. Bring an overflow link into view on demand.
     const maxBoats = Math.max(2, Math.round(Math.max(...centers.map((p) => Math.abs(p.z))) / 29) * 4);
     const entries = [...all.values()];
+    const scale = boatScales(entries);
     const wanted: Destination[] = [];
     function add(candidates: Destination[], cap: number) {
       const shown = candidates.slice(0, cap);
@@ -136,32 +138,36 @@ export function journeys(scene: T.Object3D) {
       const state = item.kind === 'pr' ? boatState(item) : 'garden';
       const gardener = state === 'garden' && residents.length === 1 && residents[0]?.threadId ? residents[0] : undefined;
       const last = places.get(item.id);
+      const label = item.kind === 'pr' ? workName(item) : undefined;
       const failed = failedCI(item);
       const layer = item.kind === 'pr' ? item.stack?.layers.find((l) => l.id === item.id)?.position : undefined;
       const wear = item.kind === 'pr' ? boatWear(item).level : 0;
-      if (last?.state === state && last.root.userData.actorId === gardener?.id &&
+      if (last?.state === state && last.root.scale.x === scale(item.id) && last.label === label && last.root.userData.actorId === gardener?.id &&
         last.root.userData.threadId === gardener?.threadId && last.wear === wear && last.failed === failed && last.layer === layer && last.base.equals(base))
         continue;
       if (last) dispose(last.root);
       const seed = squadHash(item.id);
-      const root = state === 'garden' ? gardenSpirit(scene, seed, !!gardener) : riverboat(scene, state, seed);
+      const root = state === 'garden' ? gardenSpirit(scene, seed, !!gardener) : riverboat(scene, state, seed, label, boatDesign(seed));
       if (gardener) root.userData = { actorId: gardener.id, threadId: gardener.threadId };
       weather(root, wear, 'boat');
       // Indigo pennants belong only to verified native stacks. The inspector
       // gives the exact position when more than four layers share the mast.
       if (layer) {
-        const pennant = group(root, -0.44, 3.27, 0.28);
+        const mast = root.getObjectByName('pennant')!.position;
+        const pennant = group(root, mast.x, mast.y + 0.29, mast.z);
         box(pennant, '#503040', 0, 0.32, 0, 0.045, 0.72, 0.045);
         for (let n = 0; n < Math.min(4, layer); n++)
           box(pennant, '!#9582ff', -0.27, 0.58 - n * 0.154, 0, 0.53, 0.11, 0.06);
       }
       if (failed) distress(root, 0.28, 3.37, 0.28, 1.07);
+      root.scale.setScalar(scale(item.id));
       root.position.copy(base);
       batch(root);
       places.set(item.id, {
         root,
         base,
         state,
+        label,
         seed: seed % 31,
         failed,
         layer,

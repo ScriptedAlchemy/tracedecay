@@ -30,7 +30,7 @@ function face(p: T.Object3D, x: number, y: number, z: number, turn: number) {
 }
 
 function roof(p: T.Object3D, x: number, y: number, z: number, span: number, length: number, rise: number,
-  turn: number, random: Rng, wall = plaster, eaves = 0.3, ends = 0.22) {
+  turn: number, random: Rng, wall = plaster, eaves = 0.3, ends = 0.22, finial = span >= 1) {
   const r = group(p, x, y, z);
   r.rotation.y = turn;
   shape(r, gableWall, wall, 0, 0, 0, span, rise, length);
@@ -54,24 +54,59 @@ function roof(p: T.Object3D, x: number, y: number, z: number, span: number, leng
       }
       beam(deck, '#9c3b25', v(s * bottom, 0.11, -len / 2), v(s * bottom, 0.11, len / 2), 0.04);
     }
-    for (const e of [-1, 1]) box(deck, timber, (s * run) / 2, 0.02, e * (len / 2 + 0.03), run, 0.2, 0.07);
-    box(deck, timber, s * (run - 0.02), -0.02, 0, 0.07, 0.18, len);
+    for (const e of [-1, 1]) {
+      box(deck, timber, (s * run) / 2, -0.02, e * (len / 2 + 0.045), run, 0.28, 0.09);
+      box(deck, oak, (s * (run - 0.06)) / 2, -0.17, e * (len / 2 + 0.04), run - 0.06, 0.05, 0.07);
+      beam(deck, '#a8432a', v(0, 0.13, e * (len / 2 - 0.02)), v(s * run, 0.13, e * (len / 2 - 0.02)), 0.055);
+    }
+    box(deck, timber, s * (run - 0.02), -0.03, 0, 0.08, 0.22, len);
+    for (let at = -len / 2 + 0.22; at < len / 2 - 0.12; at += 0.42)
+      box(deck, oak, s * (run - eaves / 2 - 0.03), -0.05, at, eaves, 0.07, 0.07);
   }
   beam(r, '#8e3622', v(0, rise + 0.13, -len / 2 - 0.04), v(0, rise + 0.13, len / 2 + 0.04), 0.085);
-  for (const e of [-1, 1]) ball(r, '#8e3622', 0, rise + 0.14, e * (len / 2 + 0.05), 0.11);
+  for (let at = -len / 2 + 0.17; at < len / 2 - 0.1; at += 0.34)
+    box(r, '#b04a2c', 0, rise + 0.21, at, 0.1, 0.1, 0.1).rotation.z = Math.PI / 4;
+  if (finial) for (const e of [-1, 1]) {
+    box(r, oak, 0, rise + 0.24, e * (len / 2 + 0.08), 0.08, 0.32, 0.08);
+    pyramidRoof(r, gold, 0, rise + 0.38, e * (len / 2 + 0.08), 0.13, 0.28);
+  }
   return r;
+}
+
+function gableFrame(f: T.Object3D, span: number, rise: number, at = 0.42) {
+  const y = rise * at,
+    half = (span / 2) * (1 - at);
+  box(f, timber, 0, y, 0.05, 2 * half - 0.06, 0.1, 0.1);
+  box(f, timber, 0, (y + rise) / 2, 0.05, 0.1, rise - y - 0.06, 0.1);
+  for (const s of [-1, 1]) {
+    const x0 = s * span * 0.3,
+      x1 = s * half * 0.45,
+      dy = y - 0.1;
+    box(f, oak, (x0 + x1) / 2, 0.1 + dy / 2, 0.045, 0.08, Math.hypot(x1 - x0, dy), 0.08).rotation.z = -Math.atan2(x1 - x0, dy);
+  }
 }
 
 function timbers(f: T.Object3D, span: number, y0: number, y1: number, posts: number[], braces: number[] = []) {
   const h = y1 - y0;
-  box(f, timber, 0, y0 + 0.05, 0.03, span, 0.1, 0.06);
-  box(f, timber, 0, y1 - 0.05, 0.03, span, 0.1, 0.06);
-  for (const x of [-span / 2 + 0.05, span / 2 - 0.05, ...posts]) box(f, timber, x, y0 + h / 2, 0.035, 0.1, h, 0.07);
+  box(f, timber, 0, y0 + 0.06, 0.045, span + 0.04, 0.12, 0.09);
+  box(f, timber, 0, y1 - 0.05, 0.045, span + 0.04, 0.1, 0.09);
+  for (const x of [-span / 2 + 0.06, span / 2 - 0.06]) box(f, timber, x, y0 + h / 2, 0.05, 0.12, h, 0.1);
+  for (const x of posts) box(f, timber, x, y0 + h / 2, 0.05, 0.1, h, 0.1);
   for (const x of braces) {
     const reach = 0.5;
     const len = Math.hypot(reach, h - 0.2);
-    box(f, oak, x, y0 + h / 2, 0.03, 0.08, len, 0.05).rotation.z = Math.sign(x) * Math.atan2(reach, h - 0.2);
+    box(f, oak, x, y0 + h / 2, 0.04, 0.09, len, 0.08).rotation.z = Math.sign(x) * Math.atan2(reach, h - 0.2);
   }
+}
+
+function quoins(p: T.Object3D, x: number, z: number, w: number, d: number, y0: number, y1: number) {
+  for (const sx of [-1, 1])
+    for (const sz of [-1, 1])
+      for (let i = 0, y = y0 + 0.13; y < y1 - 0.1; i++, y += 0.27) {
+        const a = i % 2 ? 0.36 : 0.2,
+          b = 0.56 - a;
+        box(p, i % 2 ? stone : '#c4bbab', x + sx * (w / 2 - a / 2 + 0.04), y, z + sz * (d / 2 - b / 2 + 0.04), a, 0.24, b);
+      }
 }
 
 function plinth(p: T.Object3D, x: number, z: number, w: number, d: number) {
@@ -93,26 +128,36 @@ function pane(f: T.Object3D, x: number, y: number, w: number, h: number, random:
   opts: { arch?: boolean; box?: boolean; panes?: number } = {}) {
   const win = group(f, x, y, 0);
   win.name = 'window';
-  box(win, timber, 0, 0, 0.03, w + 0.14, h + 0.14, 0.07);
-  box(win, glow, 0, 0, 0.07, w, h, 0.02);
+  box(win, timber, 0, 0, 0.05, w + 0.16, h + 0.16, 0.1);
+  box(win, glow, 0, 0, 0.1, w, h, 0.02);
+  box(win, lamp, 0, -h * 0.06, 0.112, w * 0.58, h * 0.62, 0.004);
   if (opts.arch) {
-    disc(win, timber, 0, h / 2, 0.03, w / 2 + 0.07, 0.07).rotation.x = Math.PI / 2;
-    disc(win, glow, 0, h / 2, 0.07, w / 2, 0.02).rotation.x = Math.PI / 2;
-    box(win, timber, 0, h / 2 + w / 4, 0.09, 0.035, w / 2, 0.03);
-  }
+    disc(win, timber, 0, h / 2, 0.05, w / 2 + 0.08, 0.1).rotation.x = Math.PI / 2;
+    disc(win, glow, 0, h / 2, 0.1, w / 2, 0.02).rotation.x = Math.PI / 2;
+    disc(win, lamp, 0, h / 2, 0.112, w * 0.29, 0.004).rotation.x = Math.PI / 2;
+    box(win, timber, 0, h / 2 + w / 4, 0.125, 0.035, w / 2, 0.03);
+    for (let i = 0; i <= 4; i++) {
+      const a = (i * Math.PI) / 4,
+        rad = w / 2 + 0.12;
+      box(win, i === 2 ? '#d8cfbd' : i % 2 ? stone : '#c4bbab', Math.cos(a) * rad, h / 2 + Math.sin(a) * rad, 0.07,
+        i === 2 ? 0.15 : 0.12, 0.15, 0.12).rotation.z = a - Math.PI / 2;
+    }
+  } else if (h >= 0.4) box(win, oak, 0, h / 2 + 0.12, 0.08, w + 0.3, 0.09, 0.13);
   const panes = opts.panes ?? 2;
-  for (let i = 1; i < panes; i++) box(win, timber, -w / 2 + (w * i) / panes, 0, 0.09, 0.035, h, 0.03);
-  box(win, timber, 0, h * 0.12, 0.09, w, 0.035, 0.03);
-  box(win, stoneDark, 0, -h / 2 - 0.09, 0.08, w + 0.24, 0.07, 0.16);
-  if (opts.box) flowers(win, 0, -h / 2 - 0.2, 0.13, w + 0.1, random);
+  for (let i = 1; i < panes; i++) box(win, timber, -w / 2 + (w * i) / panes, 0, 0.125, 0.035, h, 0.03);
+  for (const at of h > 0.5 ? [0.2, -0.16] : [0.12]) box(win, timber, 0, h * at, 0.125, w, 0.035, 0.03);
+  box(win, stoneDark, 0, -h / 2 - 0.1, 0.1, w + 0.26, 0.07, 0.18);
+  if (!opts.box) for (const s of [-1, 1]) box(win, stone, s * (w / 2), -h / 2 - 0.17, 0.08, 0.07, 0.08, 0.1);
+  if (opts.box) flowers(win, 0, -h / 2 - 0.21, 0.15, w + 0.1, random);
   return win;
 }
 
 function oculus(f: T.Object3D, x: number, y: number, r: number) {
-  disc(f, timber, x, y, 0.03, r + 0.08, 0.07).rotation.x = Math.PI / 2;
-  disc(f, glow, x, y, 0.07, r, 0.02).rotation.x = Math.PI / 2;
-  box(f, timber, x, y, 0.09, 2 * r, 0.035, 0.03);
-  box(f, timber, x, y, 0.09, 0.035, 2 * r, 0.03);
+  disc(f, timber, x, y, 0.05, r + 0.08, 0.1).rotation.x = Math.PI / 2;
+  disc(f, glow, x, y, 0.1, r, 0.02).rotation.x = Math.PI / 2;
+  disc(f, lamp, x, y, 0.112, r * 0.6, 0.004).rotation.x = Math.PI / 2;
+  box(f, timber, x, y, 0.125, 2 * r, 0.035, 0.03);
+  box(f, timber, x, y, 0.125, 0.035, 2 * r, 0.03);
 }
 
 function lantern(f: T.Object3D, x: number, y: number) {
@@ -256,7 +301,7 @@ function chimney(p: T.Object3D, x: number, z: number, y0: number, y1: number) {
 }
 
 function lookout(p: T.Object3D, x: number, z: number, base: number, random: Rng) {
-  const t = group(p, x, 0, z);
+  const t = group(p, x, 0.7, z);
   t.name = 'lookout';
   const w = 1.2,
     body = 5.25,
@@ -280,11 +325,20 @@ function lookout(p: T.Object3D, x: number, z: number, base: number, random: Rng)
     for (const k of [-1, 1]) box(f, timber, k * 0.2, (body + deck) / 2 + 0.12, -0.02, 0.04, 0.3, 0.03);
   }
   box(t, timber, 0, deck + 0.03, 0, w + 0.22, 0.07, w + 0.22);
-  pyramidRoof(t, '#b84a2b', 0, deck + 0.06, 0, w + 0.45, 0.46);
-  disc(t, gold, 0, deck + 0.6, 0, 0.05, 0.1);
-  ball(t, gold, 0, deck + 0.68, 0, 0.06);
-  beam(t, '#2a2220', v(0, deck + 0.68, 0), v(0, deck + 0.86, 0), 0.015);
-  box(t, navy, 0.1, deck + 0.8, 0, 0.18, 0.09, 0.015);
+  for (let i = 0; i < 4; i++) {
+    const a = (i * Math.PI) / 2;
+    const f = face(t, Math.sin(a) * (w / 2 + 0.2), deck + 0.06, Math.cos(a) * (w / 2 + 0.2), a);
+    box(f, timber, 0, -0.04, 0.02, w + 0.5, 0.14, 0.06);
+  }
+  pyramidRoof(t, '#b84a2b', 0, deck + 0.06, 0, w + 0.45, 1.25);
+  for (const k of [0.62, 0.3])
+    pyramidRoof(t, k > 0.5 ? '#a8432a' : '#c4542d', 0, deck + 0.09 + 1.25 * (1 - k), 0, (w + 0.45) * k, 1.25 * k);
+  pyramidRoof(t, '#9c3b25', 0, deck + 0.06, 0, w + 0.5, 0.2);
+  disc(t, gold, 0, deck + 1.36, 0, 0.05, 0.12);
+  ball(t, gold, 0, deck + 1.46, 0, 0.07);
+  pyramidRoof(t, gold, 0, deck + 1.5, 0, 0.07, 0.2);
+  beam(t, '#2a2220', v(0, deck + 1.46, 0), v(0, deck + 1.78, 0), 0.015);
+  box(t, navy, 0.12, deck + 1.7, 0, 0.22, 0.11, 0.015);
 }
 
 function climber(p: T.Object3D, x: number, z: number, top: number, random: Rng) {
@@ -301,12 +355,14 @@ export function springHall(parent: T.Group, label: string, seed: number) {
   const lower = 2.15,
     eave = 3.45,
     back = -4.4,
-    jetty = 0.15;
+    jetty = 0.15,
+    rise = 1.8;
 
   plinth(hall, 0, back / 2, 3, -back);
   box(hall, plaster, 0, lower / 2, back / 2, 3, lower, -back);
+  quoins(hall, 0, back / 2, 3, -back, 0.33, lower);
   box(hall, plaster, 0, (lower + eave) / 2, (back + jetty) / 2, 3.1, eave - lower, jetty - back);
-  roof(hall, 0, eave, (back + jetty) / 2, 3.1, jetty - back, 1.4, 0, random);
+  roof(hall, 0, eave, (back + jetty) / 2, 3.1, jetty - back, rise, 0, random);
   const front = face(hall, 0, 0, 0, 0);
   timbers(front, 3, 0.3, lower, [-0.86, 0.86], [-1.18, 1.18]);
   doorway(front, random);
@@ -320,8 +376,7 @@ export function springHall(parent: T.Group, label: string, seed: number) {
   for (const s of [-1, 1]) pane(upper, s * 1.04, 2.88, 0.5, 0.6, random, { box: true });
   const pediment = face(hall, 0, eave, jetty, 0);
   box(pediment, timber, 0, 0.05, 0.03, 3.1, 0.1, 0.06);
-  for (const s of [-1, 1]) box(pediment, timber, s * 0.82, 0.3, 0.03, 0.08, 0.5, 0.05).rotation.z = s * 0.55;
-  box(pediment, timber, 0, 1.0, 0.03, 0.09, 0.4, 0.05);
+  gableFrame(pediment, 3.1, rise);
   banner(pediment, 0.74, label, seed);
   climber(front, -1.42, 0.1, 2.0, random);
   climber(front, 1.42, 0.1, 1.7, random);
@@ -339,6 +394,10 @@ export function springHall(parent: T.Group, label: string, seed: number) {
   const rearUpper = face(hall, 0, 0, back, Math.PI);
   timbers(rearUpper, 3.1, lower + 0.07, eave, [0]);
   for (const s of [-1, 1]) pane(rearUpper, s * 0.75, 2.85, 0.45, 0.55, random);
+  const rearGable = face(hall, 0, eave, back, Math.PI);
+  box(rearGable, timber, 0, 0.05, 0.045, 3.1, 0.1, 0.09);
+  gableFrame(rearGable, 3.1, rise);
+  oculus(rearGable, 0, 0.4, 0.2);
 
   for (const s of [-1, 1]) {
     const wx = s * 2.225,
@@ -346,7 +405,7 @@ export function springHall(parent: T.Group, label: string, seed: number) {
       wd = 3.2;
     plinth(hall, wx, wz, 1.45, wd);
     box(hall, plaster, wx, 1.3, wz, 1.45, 2.6, wd);
-    roof(hall, wx, 2.6, wz, wd, 1.45, 1.1, Math.PI / 2, random);
+    roof(hall, wx, 2.6, wz, wd, 1.45, 1.35, Math.PI / 2, random, plaster, 0.3, 0.22, false);
     const wing = face(hall, wx, 0, wz + wd / 2, 0);
     timbers(wing, 1.45, 0.3, 2.6, [-0.32, 0.32]);
     pane(wing, 0, 1.25, 0.56, 0.78, random, { box: true, panes: 3 });
@@ -357,30 +416,37 @@ export function springHall(parent: T.Group, label: string, seed: number) {
     const px = s * 3.7,
       pz = -1.95,
       pd = 3.3,
-      pw = 1.5;
+      pw = 1.5,
+      pr = 1.4,
+      floor = 1.85;
     plinth(hall, px, pz, pw, pd);
     box(hall, plaster, px, 1.45, pz, pw, 2.9, pd);
-    roof(hall, px, 2.9, pz, pw, pd, 1.0, 0, random, plaster, 0.22);
+    quoins(hall, px, pz, pw, pd, 0.33, floor);
+    box(hall, stoneDark, px, floor, pz, pw + 0.12, 0.09, pd + 0.12);
+    roof(hall, px, 2.9, pz, pw, pd, pr, 0, random, plaster, 0.22);
     const pav = face(hall, px, 0, pz + pd / 2, 0);
-    timbers(pav, pw, 0.3, 1.6, [], [-0.45, 0.45]);
-    timbers(pav, pw, 1.6, 2.9, []);
+    timbers(pav, pw, 0.3, floor, [], [-0.45, 0.45]);
+    timbers(pav, pw, floor, 2.9, []);
     pane(pav, 0, 0.98, 0.52, 0.72, random, { arch: true, box: true });
-    pane(pav, 0, 2.22, 0.46, 0.5, random);
+    pane(pav, 0, 2.3, 0.46, 0.46, random);
     const pg = face(hall, px, 2.9, pz + pd / 2 + 0.01, 0);
-    box(pg, timber, 0, 0.05, 0, pw, 0.1, 0.06);
-    box(pg, timber, 0, 0.45, 0.01, 0.07, 0.5, 0.05);
-    oculus(pg, 0, 0.42, 0.16);
+    box(pg, timber, 0, 0.05, 0.03, pw, 0.1, 0.09);
+    gableFrame(pg, pw, pr, 0.6);
+    oculus(pg, 0, 0.42, 0.17);
     const end = face(hall, px + (s * pw) / 2, 0, pz, (s * Math.PI) / 2);
     timbers(end, pd, 0.3, 2.9, [-0.55, 0.55]);
     for (const z of [-1, 1]) pane(end, z * 1.05, 1.15, 0.5, 0.7, random, { box: z > 0 });
-    pane(end, 0, 2.25, 0.4, 0.45, random);
+    pane(end, 0, 2.32, 0.4, 0.45, random);
     const pavBack = face(hall, px, 0, pz - pd / 2, Math.PI);
     timbers(pavBack, pw, 0.3, 2.9, []);
     pane(pavBack, 0, 1.2, 0.44, 0.6, random);
+    const pgBack = face(hall, px, 2.9, pz - pd / 2 - 0.01, Math.PI);
+    box(pgBack, timber, 0, 0.05, 0.03, pw, 0.1, 0.09);
+    gableFrame(pgBack, pw, pr, 0.6);
   }
 
-  chimney(hall, -0.92, -3.65, 3.6, 5.35);
-  chimney(hall, -2.55, -2.9, 2.6, 4.25);
-  chimney(hall, 3.95, -2.9, 3.2, 4.4);
-  lookout(hall, 0, -3.0, 4.0, random);
+  chimney(hall, -0.92, -3.65, 3.6, 5.75);
+  chimney(hall, -2.55, -2.9, 2.6, 4.5);
+  chimney(hall, 3.95, -2.9, 3.2, 4.75);
+  lookout(hall, 0, -3.0, 3.6, random);
 }

@@ -642,6 +642,9 @@ export function Village({
                     ]
                       .filter(Boolean)
                       .join(' · ')}
+                {spot.item.snapshot.linesChanged !== undefined && (
+                  <> · {spot.item.snapshot.linesChanged.toLocaleString()} lines changed</>
+                )}
                 {spot.item.snapshot.rebaseRequired && ' · Rebase required'}
               </span>
             )}

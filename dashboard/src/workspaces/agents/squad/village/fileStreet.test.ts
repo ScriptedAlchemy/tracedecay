@@ -34,6 +34,8 @@ vi.mock('./paint.ts', async (importOriginal) => {
       const texture = new T.Texture();
       return {
         c: {
+          save() {}, restore() {}, setTransform() {}, resetTransform() {},
+          rect() {}, strokeRect() {}, clip() {}, bezierCurveTo() {}, ellipse() {},
           fillRect() {}, translate() {}, scale() {}, stroke() {},
           beginPath() {}, moveTo() {}, lineTo() {}, quadraticCurveTo() {}, closePath() {}, fill() {},
           createLinearGradient: gradient, createRadialGradient: gradient,
@@ -71,7 +73,7 @@ function canvasEnvironment() {
   vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} });
   vi.stubGlobal('matchMedia', () => ({ matches: true }));
   vi.stubGlobal('cancelAnimationFrame', vi.fn());
-  vi.stubGlobal('Path2D', class { moveTo() {} bezierCurveTo() {} quadraticCurveTo() {} });
+  vi.stubGlobal('Path2D', class { moveTo() {} lineTo() {} bezierCurveTo() {} quadraticCurveTo() {} closePath() {} });
   return disconnect;
 }
 
