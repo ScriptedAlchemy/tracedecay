@@ -128,3 +128,49 @@ it('keeps a held arrow moving on a refreshed road without switching to the overv
   expect(graphics.overview).not.toHaveBeenCalled();
   fireEvent.keyUp(region, { key: 'ArrowUp' });
 });
+
+it('keeps street and island distances separate and returns to the selected map address', () => {
+  const { bookmark, region, props } = mount();
+  expect(region.dataset.islands).toBe('false');
+  fireEvent.keyDown(region, { key: 'ArrowRight' });
+  fireEvent.keyDown(region, { key: 'ArrowUp' });
+  fireEvent.keyUp(region, { key: 'ArrowUp' });
+  expect(bookmark.pose!.distance).toBeGreaterThan(0);
+  const path = bookmark.pose!.path;
+  const islands = screen.getByRole('button', { name: 'Islands' });
+  act(() => islands.focus());
+  fireEvent.click(islands);
+  expect(region.dataset.islands).toBe('true');
+  expect(bookmark.pose).toEqual({ path, distance: 0, side: 0, facing: 1 });
+  expect(document.activeElement).toBe(region);
+  fireEvent.click(screen.getByRole('button', { name: 'Street' }));
+  expect(region.dataset.islands).toBe('false');
+  fireEvent.keyDown(region, { key: 'm', metaKey: true });
+  expect(props.exit).not.toHaveBeenCalled();
+  fireEvent.keyDown(region, { key: 'm' });
+  expect(props.exit).toHaveBeenCalledWith(path);
+});
+
+it('orbits only with a captured drag and recentres at a new destination', () => {
+  const { bookmark, region, props, rerender } = mount();
+  region.setPointerCapture = vi.fn();
+  const pose = bookmark.pose;
+  function pointer(type: string, x: number) {
+    const event = new MouseEvent(type, { clientX: x, clientY: 40, bubbles: true });
+    Object.defineProperty(event, 'pointerId', { value: 3 });
+    fireEvent(region, event);
+  }
+  pointer('pointermove', 200);
+  expect(bookmark.look).toBeUndefined();
+  pointer('pointerdown', 200);
+  pointer('pointermove', 150);
+  pointer('lostpointercapture', 150);
+  const look = bookmark.look;
+  expect(look?.yaw).toBeGreaterThan(0);
+  pointer('pointermove', 90);
+  rerender(<Walk {...props} plots={[...plots].reverse()} />);
+  expect(bookmark.pose).toEqual(pose);
+  expect(bookmark.look).toEqual(look);
+  fireEvent.keyDown(screen.getByRole('group'), { key: 'ArrowLeft' });
+  expect(bookmark.look).toBeUndefined();
+});

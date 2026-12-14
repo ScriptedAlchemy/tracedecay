@@ -3,10 +3,13 @@ import { estateSlots } from './estateLayout.ts';
 import type { estate } from './estate.ts';
 import { working, type Resident } from './residents.ts';
 import type { Plot } from './Repository.tsx';
+import type { Look } from './springRoutes.ts';
 import { advance, type WalkPose } from './walkRoad.ts';
 
 export type WalkBookmark = {
   pose?: WalkPose;
+  look?: Look;
+  islands?: boolean;
   slots?: ReadonlyMap<string, number>;
 };
 
@@ -45,6 +48,8 @@ export function Walk({
   const root = useRef<HTMLDivElement>(null);
   const move = useRef<(key: string, down: boolean) => void>(() => {});
   const keys = useRef(new Set<string>());
+  const islands = !!bookmark.islands;
+  const compass = useRef<HTMLDivElement>(null);
   const [paused, pause] = useState(false);
   const [view, update] = useState({ path: '', zone: '' });
   const selected = plots.find((p) => p.key === view.path);
@@ -71,10 +76,10 @@ export function Walk({
     const slots = estateSlots(
       plots.map((p) => p.key),
       6,
-      bookmark.slots,
+      bookmark.slots ?? new Map(plots.map((p, i) => [p.key, i])),
     );
     bookmark.slots = slots;
-    const roads = graphics.walk(plots, slots).sort((a, b) => slots.get(a.path)! - slots.get(b.path)!);
+    const roads = graphics.walk(plots, slots, islands).sort((a, b) => slots.get(a.path)! - slots.get(b.path)!);
     const start = bookmark.pose?.path ?? initial;
     let road = roads.find((r) => r.path === start) ?? roads[0]!;
     let pose: WalkPose =
@@ -87,7 +92,9 @@ export function Walk({
       shown = '';
     function paint() {
       bookmark.pose = pose;
-      graphics.step(pose, phase);
+      const angle = graphics.step(pose, phase, bookmark.look);
+      if (compass.current && typeof angle === 'number')
+        compass.current.style.transform = 'translateX(' + (-angle * 200 / Math.PI) + '%)';
       const zone =
         pose.distance === 0
           ? 'Village square'
@@ -104,6 +111,31 @@ export function Walk({
         shown = key;
       }
     }
+    let pointer: number | undefined;
+    let x = 0, y = 0;
+    function grab(event: PointerEvent) {
+      if (islands || event.target !== target || event.button !== 0 || pointer !== undefined) return;
+      target.setPointerCapture(event.pointerId);
+      pointer = event.pointerId;
+      x = event.clientX;
+      y = event.clientY;
+    }
+    function turn(event: PointerEvent) {
+      if (pointer === undefined || event.pointerId !== pointer) return;
+      const prior = bookmark.look ?? { yaw: 0, pitch: 0 };
+      const yaw = prior.yaw - (event.clientX - x) * 0.004;
+      const pitch = prior.pitch + (event.clientY - y) * 0.002;
+      x = event.clientX;
+      y = event.clientY;
+      bookmark.look = {
+        yaw: Math.max(-0.63, Math.min(0.63, yaw)),
+        pitch: Math.max(-0.25, Math.min(0.25, pitch)),
+      };
+      paint();
+    }
+    function release(event: PointerEvent) {
+      if (event.pointerId === pointer) pointer = undefined;
+    }
     function stop() {
       win.cancelAnimationFrame(frame);
       frame = 0;
@@ -112,6 +144,7 @@ export function Walk({
       if (target.isConnected) paint();
     }
     function suspend() {
+      pointer = undefined;
       stop();
       pause(true);
     }
@@ -147,6 +180,7 @@ export function Walk({
       if (!pose.distance && (key === 'ArrowRight' || key === 'ArrowLeft')) {
         const index = roads.indexOf(road) + (key === 'ArrowRight' ? 1 : -1);
         road = roads[(index + roads.length) % roads.length]!;
+        bookmark.look = undefined;
         pose = { path: road.path, distance: 0, side: 0, facing: 1 };
         paint();
         return;
@@ -162,6 +196,9 @@ export function Walk({
       last = win.performance.now();
       frame = win.requestAnimationFrame(tick);
     }
+    target.addEventListener('pointerdown', grab);
+    target.addEventListener('pointermove', turn);
+    target.addEventListener('lostpointercapture', release);
     win.addEventListener('blur', suspend);
     doc.addEventListener('visibilitychange', suspend);
     target.addEventListener('focusout', suspend);
@@ -174,18 +211,21 @@ export function Walk({
     observer?.observe(target);
     return () => {
       win.cancelAnimationFrame(frame);
+      target.removeEventListener('pointerdown', grab);
+      target.removeEventListener('pointermove', turn);
+      target.removeEventListener('lostpointercapture', release);
       win.removeEventListener('blur', suspend);
       doc.removeEventListener('visibilitychange', suspend);
       target.removeEventListener('focusout', suspend);
       observer?.disconnect();
     };
-  }, [plots, graphics, bookmark, initial]);
+  }, [plots, graphics, bookmark, initial, islands]);
   useLayoutEffect(() => () => graphics.overview(), [graphics]);
   const actor = present?.actor.id;
   const requests = present?.requests ?? 0;
   useLayoutEffect(() => {
     graphics.resident(actor, active, requests > 0);
-  }, [graphics, plots, view.path, actor, active, requests]);
+  }, [graphics, plots, view.path, actor, active, requests, islands]);
   return (
     <div
       ref={root}
@@ -194,13 +234,14 @@ export function Walk({
       aria-label="Walk the repository"
       tabIndex={0}
       data-zone={view.zone}
+      data-islands={islands}
       onFocus={() => pause(false)}
       onKeyDown={(event) => {
         if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return;
         if (arrows.some(([key]) => key === event.key)) {
           event.preventDefault();
           if (!event.repeat) move.current(event.key, true);
-        } else if (event.key === 'Escape') {
+        } else if (event.key === 'Escape' || event.key === 'm' || event.key === 'M') {
           event.preventDefault();
           leave();
         } else if (event.key === 'Enter' && event.target === event.currentTarget && canVisit) {
@@ -219,60 +260,65 @@ export function Walk({
       }}
     >
       <div className="td-walk-sign" role="status">
-        <small>
-          {paused ? 'Walk paused' : view.zone} · {plots.length} {plots.length === 1 ? 'road' : 'roads'}
-        </small>
-        <strong title={selected?.key}>{selected?.label}</strong>
+        Bramblewick
+        <strong title={selected?.key}>{selected?.key}</strong>
+        <small>{paused ? 'Walk paused' : view.zone === 'Village square' ? '' : view.zone}</small>
+      </div>
+      {!islands && <div className="td-walk-compass" aria-hidden="true">
+        <div ref={compass}>{['S', 'W', 'N', 'E', 'S'].map((name, i) =>
+          <b key={i} style={{ left: (i - 2) * 100 + '%' }}>{name}</b>)}</div>
+      </div>}
+      <div className="td-walk-actions">
         {present && (
-          <button type="button" onClick={() => visitResident(present.actor.id)}>
-            {requests ? '⚑ ' : ''}Visit {present.actor.name}
+          <button type="button" title={'Visit ' + present.actor.name} onClick={() => visitResident(present.actor.id)}>
+            {requests ? <>Requests <b>{requests}</b></> : 'Visit ' + present.actor.name}
             {linked.length > 1 ? ' · +' + (linked.length - 1) : ''}
           </button>
         )}
+        {back && <button type="button" onClick={back}>Return</button>}
       </div>
-      <div className="td-walk-actions">
-        {back && (
-          <button type="button" onClick={back}>
-            Return
-          </button>
-        )}
-        <button type="button" onClick={leave}>
-          Overview
-        </button>
+      <div className="td-walk-dock">
+        <div className="td-walk-controls">
+          {arrows.map(([key, text, label]) => (
+            <button
+              key={key}
+              type="button"
+              aria-label={label}
+              onPointerDown={(event) => {
+                event.preventDefault();
+                root.current?.focus({ preventScroll: true });
+                event.currentTarget.setPointerCapture(event.pointerId);
+                move.current(key, true);
+              }}
+              onLostPointerCapture={() => move.current(key, false)}
+              onClick={(event) => {
+                if (event.detail !== 0) return;
+                move.current(key, true);
+                move.current(key, false);
+              }}
+            >
+              {text}
+            </button>
+          ))}
+        </div>
+        <div className="td-walk-hint">
+          {view.zone === 'Village square' && plots.length > 1 ? 'Choose road · ↑ Walk' : 'Move'}
+        </div>
+        {!islands && <div className="td-walk-look"><i /> Drag to look</div>}
+        <button type="button" onClick={leave} aria-label="Map overview" title="Map (M or Escape)"><kbd>M</kbd> Map</button>
+        <button type="button" onClick={() => {
+          root.current?.focus({ preventScroll: true });
+          bookmark.islands = !islands;
+          bookmark.look = undefined;
+          if (bookmark.pose) bookmark.pose = { ...bookmark.pose, distance: 0, side: 0, facing: 1 };
+          keys.current.clear();
+          update({ path: view.path, zone: 'Village square' });
+        }}>{islands ? 'Street' : 'Islands'}</button>
       </div>
-      <div className="td-walk-controls">
-        {arrows.map(([key, text, label]) => (
-          <button
-            key={key}
-            type="button"
-            aria-label={label}
-            onPointerDown={(event) => {
-              event.preventDefault();
-              root.current?.focus({ preventScroll: true });
-              event.currentTarget.setPointerCapture(event.pointerId);
-              move.current(key, true);
-            }}
-            onLostPointerCapture={() => move.current(key, false)}
-            onClick={(event) => {
-              if (event.detail !== 0) return;
-              move.current(key, true);
-              move.current(key, false);
-            }}
-          >
-            {text}
-          </button>
-        ))}
-      </div>
-      {canVisit ? (
+      {canVisit && (
         <button className="td-walk-enter" type="button" onClick={() => visit(selected)}>
           {selected.entry?.folder ? 'Enter folder' : 'Inspect file'}
         </button>
-      ) : (
-        <div className="td-walk-hint">
-          {view.zone === 'Village square' && plots.length > 1
-            ? '← → Choose road · ↑ Walk'
-            : '↑ Forward · ↓ Back to square'}
-        </div>
       )}
     </div>
   );

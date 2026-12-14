@@ -1,7 +1,9 @@
 import * as T from 'three';
 import { squadHash } from '../layout.ts';
+import type { Look } from './springRoutes.ts';
+import { springScene } from './springScene.ts';
 import { walkScene } from './walkScene.ts';
-import type { WalkPose } from './walkRoad.ts';
+import type { Road, WalkPose } from './walkRoad.ts';
 import { atlas } from './atlas.ts';
 import { buildHome } from './architecture.ts';
 import { estateSlots, folderLandmark } from './estateLayout.ts';
@@ -45,7 +47,8 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
     center.y += top * 0.32;
     anchors.set(key, { center, size, top });
   }
-  let walking: ReturnType<typeof walkScene> | undefined;
+  let walking: ReturnType<typeof walkScene | typeof springScene> | undefined;
+  let look: Look | undefined;
   let position: WalkPose | undefined;
   let closed = false;
   function leave() {
@@ -107,7 +110,7 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2, 1600 / Math.max(w, h)));
     renderer.setSize(w, h, false);
     if (walking && position) {
-      walking.draw(position, 0);
+      walking.draw(position, 0, look);
       return;
     }
     pitch = !overview && plots[0]?.entry ? 0.91 : 0.68;
@@ -212,20 +215,21 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
   const resize = new ResizeObserver(draw);
   resize.observe(canvas);
   return {
-    walk(next: readonly Plot[], slots: ReadonlyMap<string, number>) {
+    walk(next: readonly Plot[], slots: ReadonlyMap<string, number>, islands = false): Road[] {
       cancelAnimationFrame(frame);
       leave();
-      walking = walkScene(renderer, next, seed, slots);
+      walking = (islands ? walkScene : springScene)(renderer, next, seed, slots);
       return walking.roads;
     },
-    step(pose: WalkPose, phase: number) {
+    step(pose: WalkPose, phase: number, view?: Look) {
+      look = view;
       position = pose;
-      walking?.draw(pose, phase);
+      return walking?.draw(pose, phase, look);
     },
     resident(id: string | undefined, active: boolean, waiting: boolean) {
       if (!walking || !position) return;
       walking.resident(id, active, waiting);
-      walking.draw(position, 0);
+      walking.draw(position, 0, look);
     },
     overview() {
       if (closed) return;
