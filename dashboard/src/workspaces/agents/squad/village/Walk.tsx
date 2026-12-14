@@ -424,9 +424,12 @@ export function GuidedWalk({
       <div className="td-walk-sign" role="status">
         Bramblewick
         {village && view.zone === junction ? (
-          <select aria-label="Village footpath" value={view.path} onChange={event => chooseRoad.current(event.target.value)}>
-            {plots.map(plot => <option key={plot.key} value={plot.key}>{plot.label}</option>)}
-          </select>
+          <label className="td-walk-footpath">
+            <span aria-hidden="true">{selected?.label}</span>
+            <select aria-label="Village footpath" value={view.path} onChange={event => chooseRoad.current(event.target.value)}>
+              {plots.map(plot => <option key={plot.key} value={plot.key}>{plot.label}</option>)}
+            </select>
+          </label>
         ) : <strong title={selected?.key}>{selected?.label}</strong>}
         <small>{checking ? 'Checking road…' : paused ? 'Walk paused' : view.zone} · {routeCount} {village ? 'footpaths' : routeCount === 1 ? 'road' : 'roads'}</small>
         {village && view.zone === junction && village.navigation}

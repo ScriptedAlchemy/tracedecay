@@ -209,20 +209,23 @@ it.each(['current', 'stale', 'guessed'])('guides a walker only along a current a
     checkoutId, head: state === 'stale' ? 'older' : head, generation: 'one', observedAt: 1, state: 'partial',
     nodes: [{ id: 'manual', path: 'docs/api.ts', kind: 'file' }, { id: 'spec', path: 'tests/api.test.ts', kind: 'file' }],
     edges: [{ id: 'ref', source: 'spec', target: 'manual', kind: 'imports',
-      authority: state === 'guessed' ? 'guess' : 'module_resolved' }],
+      authority: state === 'guessed' ? 'heuristic_candidate' : 'module_resolved' }],
     coverage: { filesIndexed: 2, filesListed: 640, truncated: true, unresolved: 0, limitations: [] },
   }));
-  render(squad({ readIssues: vi.fn(), readMap, readGraph }));
+  render(squad({ readIssues: vi.fn(), readMap, readGraph, inspectPath: vi.fn() }));
   const walk = await openWalk();
   await waitFor(() => expect(readGraph).toHaveBeenCalledOnce());
+  await act(async () => { await readGraph.mock.results[0]!.value; });
   chooseFootpath(walk, 'docs', 'library');
   walkTo(walk, 'ArrowUp');
   if (state !== 'current') {
+    expect(within(walk).queryByText(/Code link/)).toBeNull();
     expect(within(walk).queryByText(/Guide me to/)).toBeNull();
+    expect(within(walk).queryByText(/Inspect (source|target)/)).toBeNull();
     return;
   }
   fireEvent.click(await within(walk).findByText('tests · Code link'));
-  expect(within(walk).getByText('tests/api.test.ts → docs/api.ts · imports · module_resolved')).toBeTruthy();
+  expect(within(walk).getByText('imports · module_resolved', { exact: false })).toBeTruthy();
   fireEvent.click(within(walk).getByRole('button', { name: 'Guide me to tests' }));
   expect(walk.dataset.zone).toBe('Gate');
   walkTo(walk, 'ArrowDown');
@@ -245,14 +248,26 @@ it('keeps the project directory reachable at the guild hall with no agents or Gi
   expect(travel).toHaveBeenCalledOnce();
 });
 
-it('follows a verified connection across both halves of the survey and opens its actual endpoints', async () => {
+it('opens one pair of file actions for repeated evidence and guides across both halves of the survey', async () => {
   const paths = Array.from({ length: 12 }, (_, i) => entry('file-' + i + '.ts'));
   const readMap = vi.fn(async () => projectMap(paths));
   const inspectPath = vi.fn();
   const readGraph = vi.fn<NonNullable<ProjectWork['readGraph']>>(async ({ checkoutId, head }) => ({
     checkoutId, head, generation: 'one', observedAt: 1, state: 'partial',
-    nodes: [{ id: 'A', path: 'file-0.ts', kind: 'file' }, { id: 'B', path: 'file-11.ts', kind: 'file' }],
-    edges: [{ id: 'ref', source: 'B', target: 'A', kind: 'imports', authority: 'module_resolved' }],
+    nodes: [
+      { id: 'A', path: 'file-0.ts', kind: 'file' },
+      { id: 'B', path: 'file-11.ts', kind: 'file' },
+      { id: 'call-site', path: 'file-11.ts', kind: 'symbol' },
+      { id: 'definition', path: 'file-0.ts', kind: 'symbol' },
+    ],
+    edges: [
+      ...Array.from({ length: 24 }, (_, index) => ({
+        id: 'call-' + index, source: 'call-site', target: 'definition', kind: 'calls', authority: 'name_resolved',
+      })),
+      { id: 'module', source: 'B', target: 'A', kind: 'imports', authority: 'module_resolved' },
+      { id: 'named', source: 'B', target: 'A', kind: 'imports', authority: 'name_resolved' },
+      { id: 'guess', source: 'B', target: 'A', kind: 'calls', authority: 'heuristic_candidate' },
+    ],
     coverage: { filesIndexed: 12, filesListed: 12, truncated: false, unresolved: 0, limitations: [] },
   }));
   render(squad({ readIssues: vi.fn(), readMap, readGraph, inspectPath }));
@@ -263,9 +278,16 @@ it('follows a verified connection across both halves of the survey and opens its
   walkTo(walk, 'ArrowUp');
   for (const [from, to] of [['file-0.ts', 'file-11.ts'], ['file-11.ts', 'file-0.ts']] as const) {
     fireEvent.click(within(walk).getByText(to + ' · Code link'));
-    fireEvent.click(within(walk).getByRole('button', { name: 'Inspect source file-11.ts' }));
-    fireEvent.click(within(walk).getByRole('button', { name: 'Inspect target file-0.ts' }));
+    const sourceActions = within(walk).getAllByRole('button', { name: 'Inspect source file-11.ts' });
+    const targetActions = within(walk).getAllByRole('button', { name: 'Inspect target file-0.ts' });
+    expect([sourceActions.length, targetActions.length]).toEqual([1, 1]);
+    fireEvent.click(sourceActions[0]!);
+    fireEvent.click(targetActions[0]!);
     expect(inspectPath.mock.calls.splice(0)).toEqual([['file-11.ts'], ['file-0.ts']]);
+    expect(within(walk).getByText('calls · name_resolved · 24 edges')).toBeTruthy();
+    expect(within(walk).getByText('imports · module_resolved')).toBeTruthy();
+    expect(within(walk).getByText('imports · name_resolved')).toBeTruthy();
+    expect(within(walk).queryByText(/heuristic_candidate/)).toBeNull();
     fireEvent.click(within(walk).getByRole('button', { name: 'Guide me to ' + to }));
     expect(within(walk).getByRole('status').textContent).toContain(from);
     walkTo(walk, 'ArrowDown');
@@ -277,4 +299,39 @@ it('follows a verified connection across both halves of the survey and opens its
   }
   expect(readGraph).toHaveBeenCalledOnce();
   expect(readMap).toHaveBeenCalledOnce();
+});
+
+it('keeps separate directed file pairs inspectable on a shared folder route', async () => {
+  const readMap = vi.fn(async () => projectMap([entry('docs', true), entry('tests', true)]));
+  const inspectPath = vi.fn();
+  const pairs = [
+    ['docs/api.ts', 'tests/api.test.ts'],
+    ['tests/api.test.ts', 'docs/api.ts'],
+    ['docs/guide.ts', 'tests/guide.test.ts'],
+  ] as const;
+  const nodes = [...new Set(pairs.flat())].map(path => ({ id: path, path, kind: 'file' }));
+  const readGraph = vi.fn<NonNullable<ProjectWork['readGraph']>>(async ({ checkoutId, head }) => ({
+    checkoutId, head, generation: 'one', observedAt: 1, state: 'partial', nodes,
+    edges: pairs.flatMap(([source, target], index) => [1, 2].map(copy => ({
+      id: index + '-' + copy, source, target, kind: 'imports', authority: 'module_resolved',
+    }))),
+    coverage: { filesIndexed: 4, filesListed: 4, truncated: false, unresolved: 0, limitations: [] },
+  }));
+  render(squad({ readIssues: vi.fn(), readMap, readGraph, inspectPath }));
+  const walk = await openWalk();
+  await waitFor(() => expect(readGraph).toHaveBeenCalledOnce());
+  chooseFootpath(walk, 'docs', 'library');
+  walkTo(walk, 'ArrowUp');
+  const link = await within(walk).findByText('tests · Code link');
+  fireEvent.click(link);
+  const gate = within(walk).getByRole('region', { name: 'Doorstep' });
+  expect(within(gate).getAllByRole('button', { name: /^Inspect source / })).toHaveLength(pairs.length);
+  expect(within(gate).getAllByRole('button', { name: /^Inspect target / })).toHaveLength(pairs.length);
+  for (const [source, target] of pairs) {
+    const pair = within(gate).getByRole('group', { name: source + ' → ' + target });
+    expect(within(pair).getByText('imports · module_resolved · 2 edges')).toBeTruthy();
+    fireEvent.click(within(pair).getByRole('button', { name: 'Inspect source ' + source }));
+    fireEvent.click(within(pair).getByRole('button', { name: 'Inspect target ' + target }));
+    expect(inspectPath.mock.calls.splice(0)).toEqual([[source], [target]]);
+  }
 });

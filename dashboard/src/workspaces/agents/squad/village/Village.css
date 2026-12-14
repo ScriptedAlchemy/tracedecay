@@ -650,17 +650,40 @@
 .td-town-viewport:has(.td-walk) { container: estate / inline-size; }
 .td-town-viewport .td-walk { z-index: 3; }
 .td-town-viewport .td-walk-sign :is(strong, small) { display: block; }
-.td-walk-sign select {
-  display: block;
-  pointer-events: auto;
+.td-walk-sign strong { overflow-wrap: anywhere; }
+.td-walk-footpath {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .55rem;
+  width: fit-content;
   max-width: 100%;
   margin-block: .22rem;
   border: 1px solid #f1cf966b;
   border-radius: .5rem;
   background: #241722db;
-  padding: .3rem;
+  padding: .3rem .5rem;
   font: italic 600 clamp(.9rem, 1.35cqi, 1.2rem) Georgia, serif;
   color: #ffe5aa;
+  overflow-wrap: anywhere;
+}
+.td-walk-footpath::after {
+  content: '';
+  width: .4rem;
+  height: .4rem;
+  border: solid currentColor;
+  border-width: 0 1px 1px 0;
+  rotate: 45deg;
+}
+.td-walk-footpath:has(select:focus-visible) { outline: 2px solid currentColor; }
+.td-walk-footpath select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  pointer-events: auto;
   cursor: pointer;
 }
 .td-coast-pages {
@@ -694,5 +717,10 @@
 .td-town-viewport .td-walk .td-coast-card button { font-size: .82rem; padding: .42rem .65rem; }
 @container estate (width < 546px) {
   .td-town-viewport .td-walk-sign { top: 3.8rem; max-width: 63%; }
+  .td-town-viewport .td-walk[data-zone='Gate']:has(.td-walk-enter):not(:has(.td-coast-card)) .td-walk-sign {
+    top: auto;
+    bottom: 7.5rem;
+    max-width: 94%;
+  }
   .td-coast-card { bottom: 7.7rem; max-height: 40%; overflow: auto; }
 }

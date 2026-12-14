@@ -224,17 +224,29 @@ export default function CoastalWalk({ world, people, ownerId, travellerId, exit,
         </>}
         {connections?.map(route => {
           const other = route.from === plot?.path ? route.to : route.from;
+          const pairs = new Map<string, { source: string; target: string; evidence: Map<string, number> }>();
+          for (const edge of route.edges) {
+            const source = nodePaths.get(edge.source);
+            const target = nodePaths.get(edge.target);
+            if (!source || !target) continue;
+            const key = JSON.stringify([source, target]);
+            const pair = pairs.get(key) ?? { source, target, evidence: new Map<string, number>() };
+            const label = edge.kind + ' · ' + edge.authority;
+            pair.evidence.set(label, (pair.evidence.get(label) ?? 0) + 1);
+            pairs.set(key, pair);
+          }
           return <details key={route.id}>
             <summary>{other} · Code link</summary>
             <small>{roadNames[route.grade]} · Partial graph</small>
             <small>{route.direct} observed journeys · {route.inferred} inferred crossings</small>
             <button type="button" onClick={() => guide(other)}>Guide me to {other}</button>
-            {route.edges.map(edge => {
-              const source = nodePaths.get(edge.source);
-              const target = nodePaths.get(edge.target);
-              if (!source || !target) return null;
-              return <div key={edge.id}>
-                <small>{source} → {target} · {edge.kind} · {edge.authority}</small>
+            {[...pairs].map(([key, { source, target, evidence }]) => {
+              const label = source + ' → ' + target;
+              return <div key={key} role="group" aria-label={label}>
+                <small>{label}</small>
+                {[...evidence].map(([label, count]) => (
+                  <small key={label}>{label}{count > 1 ? ' · ' + count + ' edges' : ''}</small>
+                ))}
                 {inspectPath && <>
                   <button type="button" onClick={() => inspectPath(source)}>Inspect source {source}</button>
                   <button type="button" onClick={() => inspectPath(target)}>Inspect target {target}</button>
