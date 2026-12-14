@@ -520,7 +520,7 @@ function crossingSpan(root: T.Group, start: T.Vector3, end: T.Vector3, meadow: s
     ground.push([corners[0]!, corners[1]!, corners[2]!], [corners[0]!, corners[2]!, corners[3]!]);
     if (meadow) {
       // A narrow, planted bank stays inside the same route clearance used by
-      // layout. Scalloped turf replaces the old broad rectangular connector.
+      // layout.
       const bank = width / 2 + 0.02, lip = -0.011;
       const bankGroup = group(bridge, x + run / 2, y + rise / 2 + lip, 0);
       bankGroup.rotation.z = pitch;
