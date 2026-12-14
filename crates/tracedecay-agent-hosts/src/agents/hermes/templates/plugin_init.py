@@ -4,6 +4,7 @@ import atexit
 import json
 import hashlib
 import logging
+import math
 import os
 import re
 import shlex
@@ -11,7 +12,9 @@ import shutil
 import subprocess
 import threading
 import time
+import unicodedata
 from collections import deque
+from contextvars import ContextVar
 from functools import partial
 from pathlib import Path
 
@@ -90,6 +93,7 @@ FACT_STORE_EXACT_ROUTES = {
 
 MEMORY_TOOL_MAP = {
     "fact_store": {"resolve_action": True},
+    "fact_store_schema": {"local_schema_lookup": True},
     "fact_feedback": {"tracedecay_name": "tracedecay_fact_feedback"},
     "memory_status": {"tracedecay_name": "tracedecay_memory_status"},
 }
@@ -107,17 +111,23 @@ LCM_NATIVE_SCHEMAS = [
         "name": "lcm_grep",
         "description": (
             "Search the plugin-local LCM database for past conversation content. "
-            "Default scope is the active session and returns raw messages and summary nodes."
+            "Searches the active session’s raw messages by default. Set "
+            "include_summaries to also return summary nodes. Results are ranked by relevance."
         ),
         "parameters": {
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "Search query."},
-                "limit": {"type": "integer", "description": "Max results to return.", "default": 10},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Max results to return.", "default": 10},
+                "include_summaries": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Include matching summaries with the raw messages.",
+                },
                 "sort": {
                     "type": "string",
-                    "enum": ["recency", "relevance", "hybrid"],
-                    "description": "How to order matches.",
+                    "enum": ["relevance"],
+                    "description": "How to order matches. Only relevance ranking is supported.",
                     "default": "relevance",
                 },
                 "session_scope": {
@@ -134,12 +144,16 @@ LCM_NATIVE_SCHEMAS = [
                     "description": "Optional raw-message role filter.",
                 },
                 "time_from": {
-                    "anyOf": [{"type": "number"}, {"type": "string"}],
+                    "anyOf": [{"type": "integer", "minimum": 0}, {"type": "string"}],
                     "description": "Optional inclusive minimum raw-message timestamp. Accepts Unix seconds, RFC3339, YYYY-MM-DD, or relative time like 'last hour'.",
                 },
                 "time_to": {
-                    "anyOf": [{"type": "number"}, {"type": "string"}],
+                    "anyOf": [{"type": "integer", "minimum": 0}, {"type": "string"}],
                     "description": "Optional inclusive maximum raw-message timestamp. Accepts Unix seconds, RFC3339, YYYY-MM-DD, or relative time like 'last hour'.",
+                },
+                "cursor": {
+                    "type": "string",
+                    "description": "Opaque continuation cursor from the preceding grep result. Reuse the same query, scope and filters.",
                 },
             },
             "required": ["query"],
@@ -152,7 +166,7 @@ LCM_NATIVE_SCHEMAS = [
             "type": "object",
             "properties": {
                 "session_id": {"type": "string", "description": "Explicit LCM session id to load."},
-                "limit": {"type": "integer", "description": "Maximum raw messages to return.", "default": 100},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Maximum raw messages to return.", "default": 100},
                 "max_content_chars": {
                     "type": "integer",
                     "description": "Maximum content characters to include per message.",
@@ -168,11 +182,11 @@ LCM_NATIVE_SCHEMAS = [
                     "description": "Optional role filter.",
                 },
                 "time_from": {
-                    "type": "number",
+                    "type": "integer", "minimum": 0,
                     "description": "Optional inclusive minimum message timestamp.",
                 },
                 "time_to": {
-                    "type": "number",
+                    "type": "integer", "minimum": 0,
                     "description": "Optional inclusive maximum message timestamp.",
                 },
             },
@@ -756,31 +770,179 @@ def _memory_schema(tracedecay_name: str, hermes_name: str):
     }
 
 
-def _collapsed_fact_store_schema() -> dict:
-    """Hermes-facing fact_store(action=...) built from the exact-route catalog."""
-    properties = {
-        "action": {
-            "type": "string",
-            "enum": sorted(FACT_STORE_EXACT_ROUTES),
-            "description": "Exact fact-store operation to invoke.",
-        }
-    }
-    for tracedecay_name in FACT_STORE_EXACT_ROUTES.values():
-        params = TOOL_SCHEMAS_BY_NAME[tracedecay_name].get("parameters") or {}
-        for key, value in (params.get("properties") or {}).items():
-            properties.setdefault(key, value)
+def _fact_store_action_schema(action: str) -> dict:
+    """One action's exact flat schema, with its own `$defs`."""
+    tool = TOOL_SCHEMAS_BY_NAME[FACT_STORE_EXACT_ROUTES[action]]
+    schema = copy.deepcopy(tool["parameters"])
+    schema["properties"]["action"] = {"type": "string", "const": action}
+    schema["required"] = ["action", *schema.get("required", ())]
+    schema["description"] = tool.get("description", "")
+    return schema
+
+
+def _fact_store_schema_lookup_schema():
+    """Lookup tool for clients that drop `oneOf` branches; None when the
+    catalog advertises no fact-store action."""
+    if not FACT_STORE_EXACT_ROUTES:
+        return None
     return {
-        "name": "fact_store",
+        "name": "fact_store_schema",
         "description": (
-            "Holographic memory fact store. Set action to select an exact route "
-            "(add, search, list, and the other catalog operations)."
+            "Show the required and optional arguments for one fact_store action. Runs locally."
         ),
         "parameters": {
             "type": "object",
-            "properties": properties,
+            "properties": {
+                "action": {"type": "string", "enum": sorted(FACT_STORE_EXACT_ROUTES)},
+            },
             "required": ["action"],
+            "additionalProperties": False,
         },
     }
+
+
+def _fact_store_schema_lookup(args: dict) -> str:
+    action = args.get("action")
+    if set(args) != {"action"} or not isinstance(action, str) or action not in FACT_STORE_EXACT_ROUTES:
+        return tools.error_payload(
+            "fact_store_schema requires exactly one advertised action: "
+            + ", ".join(sorted(FACT_STORE_EXACT_ROUTES))
+        )
+    return json.dumps({
+        "action": action,
+        "tool": FACT_STORE_EXACT_ROUTES[action],
+        "parameters": _fact_store_action_schema(action),
+    })
+
+
+def _fact_store_visible_field(schema, definitions):
+    """Expand local references and type unions for Hermes provider adapters."""
+    if isinstance(schema, list):
+        return [_fact_store_visible_field(item, definitions) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    if "$ref" in schema:
+        definition = definitions[schema["$ref"].removeprefix("#/$defs/")]
+        schema = {**definition, **{key: value for key, value in schema.items() if key != "$ref"}}
+    field = {key: _fact_store_visible_field(value, definitions) for key, value in schema.items()}
+    if "const" in field:
+        field["enum"] = [field.pop("const")]
+    if "oneOf" in field:
+        field["anyOf"] = field.pop("oneOf")
+    types = field.get("type")
+    if isinstance(types, list):
+        return {"anyOf": [
+            {**field, "type": kind} if kind != "null" else {"type": "null"}
+            for kind in types
+        ]}
+    return field
+
+
+def _collapsed_fact_store_schema() -> dict:
+    """Expose flat fields even through providers that remove root-level oneOf."""
+    definitions = {}
+    branches = []
+    fields = {"action": {"type": "string", "enum": sorted(FACT_STORE_EXACT_ROUTES)}}
+    shared_fields = {}
+    required_fields = []
+    for action in sorted(FACT_STORE_EXACT_ROUTES):
+        branch = _fact_store_action_schema(action)
+        for key, definition in branch.pop("$defs", {}).items():
+            if definitions.setdefault(key, definition) != definition:
+                raise ValueError(f"conflicting fact_store schema definition: {key}")
+        for name, schema in branch["properties"].items():
+            if name == "action":
+                continue
+            choices = shared_fields.setdefault(name, [])
+            if schema not in choices:
+                choices.append(schema)
+        required = branch["required"][1:]
+        if required:
+            required_fields.append(f"{action}: {', '.join(required)}")
+        branches.append(branch)
+    for name, choices in shared_fields.items():
+        schema = choices[0] if len(choices) == 1 else {"anyOf": choices}
+        fields[name] = _fact_store_visible_field(schema, definitions)
+    return {
+        "name": "fact_store",
+        "description": (
+            "Holographic memory fact store. Set action and pass that operation's "
+            "arguments in the same object. Curation requires a project. "
+            f"Required arguments by action: {'. '.join(required_fields)}. "
+            "Get action-specific options from fact_store_schema(action=...)."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": fields,
+            "required": ["action"],
+            "oneOf": branches,
+            "$defs": definitions,
+        },
+    }
+
+
+def _validate_memory_input(value, schema, root, path="arguments"):
+    # The generated memory schemas are closed objects with local references
+    # and nullable or tagged fields. Hermes can invoke tools without validating them.
+    if "$ref" in schema:
+        reference = schema["$ref"]
+        if not reference.startswith("#/$defs/"):
+            raise ValueError(f"unsupported memory schema reference: {reference}")
+        target = root.get("$defs", {}).get(reference.removeprefix("#/$defs/"))
+        if target is None:
+            raise ValueError(f"unresolved memory schema reference: {reference}")
+        _validate_memory_input(value, target, root, path)
+    if "const" in schema and value != schema["const"]:
+        raise ValueError(f"{path} must be {schema['const']!r}")
+    if "enum" in schema and value not in schema["enum"]:
+        raise ValueError(f"{path} must be one of {', '.join(schema['enum'])}")
+    for keyword in ("anyOf", "oneOf"):
+        if keyword not in schema:
+            continue
+        matches = 0
+        for option in schema[keyword]:
+            try:
+                _validate_memory_input(value, option, root, path)
+            except ValueError:
+                continue
+            matches += 1
+        if matches == 0 or (keyword == "oneOf" and matches != 1):
+            raise ValueError(f"{path} must match an allowed value")
+
+    expected = schema.get("type")
+    value_type = type(value)
+    json_types = {
+        dict: ("object",), list: ("array",), str: ("string",),
+        int: ("integer", "number"), float: ("number",),
+        bool: ("boolean",), type(None): ("null",),
+    }
+    if isinstance(expected, str):
+        expected = (expected,)
+    if expected is not None and not any(t in expected for t in json_types.get(value_type, ())):
+        raise ValueError(f"{path} must have type {' or '.join(expected)}")
+
+    if isinstance(value, dict):
+        fields = schema.get("properties", {})
+        for field in schema.get("required", ()):
+            if field not in value:
+                raise ValueError(f"{path}.{field} is required")
+        for field, item in value.items():
+            if field in fields:
+                _validate_memory_input(item, fields[field], root, f"{path}.{field}")
+            elif schema.get("additionalProperties") is False:
+                raise ValueError(f"{path}.{field} is not allowed")
+    if isinstance(value, list):
+        if not schema.get("minItems", 0) <= len(value) <= schema.get("maxItems", math.inf):
+            raise ValueError(f"{path} has an invalid number of items")
+        if "items" in schema:
+            for index, item in enumerate(value):
+                _validate_memory_input(item, schema["items"], root, f"{path}[{index}]")
+    if value_type in (int, float):
+        unsigned_max = {"uint32": 2**32 - 1, "uint64": 2**64 - 1}
+        maximum = schema.get("maximum", unsigned_max.get(schema.get("format"), math.inf))
+        if not schema.get("minimum", -math.inf) <= value <= maximum or value in (-math.inf, math.inf):
+            raise ValueError(f"{path} is outside the allowed range")
+
 
 def _agent_visible_schema(schema: dict) -> dict:
     """Hide routing fields selected by the Hermes session integration."""
@@ -789,6 +951,69 @@ def _agent_visible_schema(schema: dict) -> dict:
     if isinstance(properties, dict):
         properties.pop("storage_scope", None)
         properties.pop("hermes_home", None)
+    return visible
+
+
+# Hermes defers plugin tools behind `tool_search` once their schemas outgrow
+# the context threshold. Its BM25 index sees only the tool name, description,
+# and top-level parameter names, so a user question phrased in plain language
+# ("who calls this", "what was decided") rarely shares words with the engine's
+# terse descriptions and loses to tools that happen to contain "how" or
+# "this". Each entry names, in a user's words, the questions the tool opens.
+# It is prepended so `tool_search` hits, which show only the first 400
+# characters, keep it visible. Arguments, validation, and approval metadata
+# stay exactly as the catalog generated them.
+DISCOVERY_USE_FOR = {
+    "tracedecay_context": "how a feature or flow works end to end; where a behavior is implemented; a high-level map or overview of how the code is organized",
+    "tracedecay_search": "find a function, type or symbol by name, partial name or a description of what it does; what something is called",
+    "tracedecay_find_exact_symbol": "where a named function, struct, class or type is defined; what fields or members a type holds",
+    "tracedecay_source_body": "show the full implementation or source code of a known function or method as written",
+    "tracedecay_source_outline": "list every function, method and type defined in a file",
+    "tracedecay_signature": "the parameters and return type of a function without its body",
+    "tracedecay_files": "list every file in the project or a directory; a complete file inventory",
+    "tracedecay_grep": "find an exact string, literal, error message, config key or comment text in files",
+    "tracedecay_callers": "who calls a function; every call site, usage or reference; whether a rename is safe",
+    "tracedecay_callees": "what a function calls; its downstream calls",
+    "tracedecay_call_chain": "how one function reaches another; the call path between two functions",
+    "tracedecay_impact": "what breaks if a function, type or signature changes; blast radius; what else must change",
+    "tracedecay_affected": "which tests to run or re-test after editing files",
+    "tracedecay_test_map": "which tests cover a function or file",
+    "tracedecay_dead_code": "unused or unreachable functions with no remaining callers; code safe to delete",
+    "tracedecay_similar": "duplicated or near-identical logic implemented in more than one place",
+    "tracedecay_redundancy": "redundant or copy-pasted code",
+    "tracedecay_diagnose": "a build, compile or type check fails; explain the compiler error and how to fix it",
+    "tracedecay_diagnostics": "current compiler errors and warnings; why the code does not compile",
+    "tracedecay_health": "code quality, architecture, coupling and complexity review; structural risks",
+    "tracedecay_complexity": "the most complex functions; what to refactor first",
+    "tracedecay_circular": "circular dependencies or import cycles between modules",
+    "tracedecay_module_api": "the public API of a module or directory",
+    "tracedecay_implementations": "which types implement a trait or interface",
+    "tracedecay_rename_preview": "preview renaming a symbol everywhere before applying it",
+    "tracedecay_rename_symbol": "rename a function, method or type everywhere",
+    "tracedecay_pr_context": "review or summarize a pull request or branch against its base; find regressions in a change",
+    "tracedecay_commit_context": "summarize uncommitted, staged or recent commit changes; what a commit touched",
+    "tracedecay_git_diff": "which files and hunks changed in the working tree or staging area",
+    "tracedecay_branch_diff": "compare another branch with the current one; what a branch changed and whether it merged",
+    "tracedecay_git_blame": "who last modified a line and when",
+    "tracedecay_git_history": "the commit history of a file or path",
+    "tracedecay_changelog": "draft a changelog or release notes for recent changes",
+    "tracedecay_todos": "TODO, FIXME and HACK comments left in code",
+    "tracedecay_message_search": "what was said in an earlier conversation or session; find a past discussion; what I was working on last time",
+    "tracedecay_sessions_for": "which sessions or agents produced a commit or file; who made unexpected changes",
+    "tracedecay_project_list": "which other projects, repositories or codebases are registered",
+    "tracedecay_fact_store_search": "what was decided, agreed or recorded about the project; recall durable decisions and conventions",
+    "tracedecay_fact_store_add": "remember, record or save a decision, convention or fact for later sessions",
+    "tracedecay_memory_status": "whether project memory is available and healthy before recalling facts",
+    "tracedecay_analytics": "how the tools, skills and hooks are being used; usage statistics",
+}
+
+
+def _discoverable_schema(schema: dict) -> dict:
+    """The agent-visible schema with its plain-language use cases first."""
+    visible = _agent_visible_schema(schema)
+    use_for = DISCOVERY_USE_FOR.get(visible.get("name"))
+    if use_for:
+        visible["description"] = f"Use for: {use_for}. {visible.get('description', '')}".rstrip()
     return visible
 
 def _decode_tool_args(arguments):
@@ -808,6 +1033,8 @@ def _decode_tool_args(arguments):
 def _normalize_memory_tool_call(name, arguments):
     if isinstance(name, dict):
         function = name.get("function") or {}
+        if not isinstance(function, dict):
+            return None, {}
         tool_name = name.get("name") or function.get("name")
         tool_args = name.get("arguments", function.get("arguments", arguments))
         return tool_name, _decode_tool_args(tool_args)
@@ -974,7 +1201,101 @@ def _project_selector_path(selector):
         return None
     return selector.get("path") or selector.get("project_path")
 
+
+def _direct_project_root(candidate, explicit, hermes_home, *, require_registered=False):
+    route_state, resolved = _project_scope_resolution(candidate, hermes_home)
+    if route_state == "unregistered" and explicit and not require_registered:
+        return _code_project_root(explicit=explicit, hermes_home=hermes_home)
+    return resolved if route_state == "registered" else None
+
+
+def _project_only_memory_tool(name):
+    """Memory tools with no user-scope fallback act only on a registered project."""
+    return "memory_scope" not in TOOL_SCHEMAS_BY_NAME[name]["parameters"]["properties"]
+
+
+def _effect_args_for_resolved_root(tool_args):
+    return {key: value for key, value in tool_args.items() if key != "project_selector"}
+
+
+def _call_memory_tool(name, args, resolve_project, hermes_home, *, preference_default=False):
+    schema = TOOL_SCHEMAS_BY_NAME[name]["parameters"]
+    try:
+        _validate_memory_input(args, schema, schema)
+    except ValueError as exc:
+        return tools.error_payload(f"{name}: {exc}")
+
+    tool_args = dict(args)
+    scope = tool_args.get("memory_scope")
+    selector = tool_args.get("project_selector")
+    if selector is not None:
+        project_id = selector["project_id"]
+        if (
+            not project_id
+            or project_id != project_id.strip()
+            or len(project_id.encode("utf-8", errors="surrogatepass")) > 512
+            or any(unicodedata.category(char) in ("Cc", "Cs") for char in project_id)
+        ):
+            return tools.error_payload(f"{name}: project_selector requires an exact project_id")
+        if scope == "user":
+            return tools.error_payload(f"{name}: user scope cannot name a project selector")
+
+    has_memory_scope = "memory_scope" in schema["properties"]
+    if scope == "user" or (scope is None and selector is None and preference_default):
+        tool_args["memory_scope"] = "user"
+        return tools.call_tracedecay_tool(name, tool_args, hermes_home=hermes_home)
+
+    selected_root = None
+    if selector is not None:
+        context = call_tracedecay_json(
+            "tracedecay_project_context", {"project_id": project_id}, hermes_home=hermes_home
+        )
+        project = context.get("project")
+        if isinstance(project, dict) and project.get("project_id") == project_id:
+            selected_root = project.get("canonical_root") or project.get("project_root")
+        if not selected_root or not _code_project_root(explicit=selected_root, hermes_home=hermes_home):
+            return tools.error_payload(f"{name}: project selector did not resolve to a registered project")
+    project_root = resolve_project(selected_root)
+    if selected_root:
+        # Keep effects on the active project. Reads can select another registered store.
+        if name not in READ_ONLY_TOOL_NAMES:
+            if not project_root or os.path.realpath(project_root) != os.path.realpath(selected_root):
+                return tools.error_payload(f"{name}: a mutating selector requires the active project")
+            tool_args = _effect_args_for_resolved_root(tool_args)
+        project_root = project_root or selected_root
+    if not project_root and (scope == "project" or not has_memory_scope):
+        return tools.error_payload(f"{name} requires a registered project")
+    if has_memory_scope and scope is None:
+        tool_args["memory_scope"] = "project" if project_root else "user"
+    return tools.call_tracedecay_tool(
+        name, tool_args, **_project_call_kwargs(project_root, {"hermes_home": hermes_home})
+    )
+
+
 def _make_project_safe_handler(name, handler, hermes_home):
+    if name in MEMORY_PROVIDER_TOOLS:
+        def memory_handler(args, **kwargs):
+            tool_args = _decode_tool_args(args)
+            if (
+                name not in READ_ONLY_TOOL_NAMES
+                and isinstance(tool_args, dict)
+                and tool_args.get("project_selector") is not None
+            ):
+                return tools.error_payload(f"{name} does not permit a cross-project mutating selector")
+
+            def resolve_project(selected_root):
+                if selected_root:
+                    return selected_root
+                explicit = kwargs.get("project_root")
+                candidate = explicit or kwargs.get("cwd") or _runtime_working_directory()
+                return _direct_project_root(
+                    candidate, explicit, hermes_home,
+                    require_registered=_project_only_memory_tool(name),
+                )
+
+            return _call_memory_tool(name, tool_args, resolve_project, hermes_home)
+        return memory_handler
+
     def safe_handler(args, **kwargs):
         tool_args = dict(args or {})
         selector = tool_args.get("project_selector")
@@ -1026,12 +1347,7 @@ def _make_project_safe_handler(name, handler, hermes_home):
             ):
                 resolved = None
         else:
-            route_state, resolved = _project_scope_resolution(candidate, hermes_home)
-            if route_state == "unregistered" and kwargs.get("project_root"):
-                resolved = _code_project_root(
-                    explicit=kwargs.get("project_root"),
-                    hermes_home=hermes_home,
-                )
+            resolved = _direct_project_root(candidate, kwargs.get("project_root"), hermes_home)
         if explicit_selector and not resolved:
             return tools.error_payload(
                 f"{name} project selector did not resolve to a registered non-Hermes project"
@@ -1047,9 +1363,6 @@ def _make_project_safe_handler(name, handler, hermes_home):
             return handler(tool_args, **routed_kwargs)
         if name.startswith("tracedecay_lcm_"):
             tool_args.setdefault("storage_scope", "user")
-            return handler(tool_args, **routed_kwargs)
-        if name in MEMORY_PROVIDER_TOOLS:
-            tool_args.setdefault("memory_scope", "user")
             return handler(tool_args, **routed_kwargs)
         if name == "tracedecay_message_search":
             tool_args.setdefault("storage_scope", "user")
@@ -1477,18 +1790,32 @@ def _tokens_from_native_max(max_tokens):
     except Exception:
         return None
 
+
 def _native_expand_target(args: dict):
     provided = [key for key in ("node_id", "store_id", "externalized_ref") if args.get(key) is not None]
-    if len(provided) > 1:
+    if len(provided) != 1:
         return None, "lcm_expand expects exactly one of node_id, store_id, or externalized_ref"
-    if not provided:
-        return None, None
     key = provided[0]
     if key == "node_id":
         return {"kind": "summary_node", "node_id": str(args[key])}, None
     if key == "store_id":
-        return {"kind": "raw_message", "store_id": args[key]}, None
+        store_id = args[key]
+        if isinstance(store_id, bool) or not isinstance(store_id, int) or store_id < 0:
+            return None, "lcm_expand store_id must be a non-negative integer"
+        return {"kind": "raw_message", "store_id": store_id}, None
     return {"kind": "external_payload", "payload_ref": args[key]}, None
+
+def _validate_native_grep(args: dict):
+    query = args.get("query")
+    if not isinstance(query, str) or not query.strip():
+        return "lcm_grep query must be a non-empty string"
+    if args.get("session_scope", "current") not in ("current", "all", "session"):
+        return "lcm_grep session_scope must be one of current, all, session"
+    if args.get("sort", "relevance") != "relevance":
+        return "lcm_grep supports only relevance ranking"
+    if not isinstance(args.get("include_summaries", False), bool):
+        return "lcm_grep include_summaries must be a boolean"
+    return None
 
 def _native_describe_target(args: dict):
     provided = [key for key in ("node_id", "externalized_ref") if args.get(key) is not None]
@@ -1503,7 +1830,23 @@ def _native_describe_target(args: dict):
 
 def _translate_lcm_args(native_name: str, args: dict) -> dict:
     translated = dict(args or {})
+    if native_name in ("lcm_grep", "lcm_load_session"):
+        if "limit" in translated and (type(translated["limit"]) is not int or not 1 <= translated["limit"] <= 100):
+            return {"error": f"{native_name} limit must be an integer from 1 to 100"}
+        for key, dest in (("time_from", "start_time"), ("time_to", "end_time")):
+            if key not in translated:
+                continue
+            value = translated.pop(key)
+            if isinstance(value, float) and value.is_integer() and 0 <= value < 2**53:
+                value = int(value)
+            if not (type(value) is int and value >= 0):
+                if native_name != "lcm_grep" or not isinstance(value, str) or not value.strip():
+                    return {"error": f"Invalid {key} for {native_name}"}
+            translated[dest] = value
     if native_name == "lcm_grep":
+        error = _validate_native_grep(translated)
+        if error is not None:
+            return {"error": error}
         if "session_scope" in translated:
             translated["scope"] = translated.pop("session_scope")
         else:
@@ -1511,10 +1854,6 @@ def _translate_lcm_args(native_name: str, args: dict) -> dict:
         translated.setdefault("sort", "relevance")
         translated.setdefault("include_summaries", False)
         translated.setdefault("temporal_mode", {"kind": "current"})
-        if "time_from" in translated:
-            translated["start_time"] = translated.pop("time_from")
-        if "time_to" in translated:
-            translated["end_time"] = translated.pop("time_to")
         return translated
     if native_name == "lcm_load_session":
         translated.setdefault("limit", 100)
@@ -1522,10 +1861,6 @@ def _translate_lcm_args(native_name: str, args: dict) -> dict:
         translated.setdefault("temporal_mode", {"kind": "forensic"})
         if "max_content_chars" in translated:
             translated["content_limit"] = translated.pop("max_content_chars")
-        if "time_from" in translated:
-            translated["start_time"] = translated.pop("time_from")
-        if "time_to" in translated:
-            translated["end_time"] = translated.pop("time_to")
         return translated
     if native_name == "lcm_describe":
         if "target" not in translated:
@@ -1537,12 +1872,19 @@ def _translate_lcm_args(native_name: str, args: dict) -> dict:
         translated.pop("externalized_ref", None)
         return translated
     if native_name == "lcm_expand":
-        if "target" not in translated:
+        if "target" in translated:
+            if any(key in translated for key in ("node_id", "store_id", "externalized_ref")):
+                return {"error": "lcm_expand expects only one target"}
+            schema = TOOL_SCHEMAS_BY_NAME["tracedecay_lcm_expand"]["parameters"]
+            try:
+                _validate_memory_input(translated["target"], schema["properties"]["target"], schema, "target")
+            except ValueError as exc:
+                return {"error": f"lcm_expand {exc}"}
+        else:
             target, error = _native_expand_target(translated)
             if error is not None:
                 return {"error": error}
-            if target is not None:
-                translated["target"] = target
+            translated["target"] = target
         for public_key in ("node_id", "store_id", "externalized_ref"):
             translated.pop(public_key, None)
         translated.pop("source_offset", None)
@@ -1554,6 +1896,19 @@ def _translate_lcm_args(native_name: str, args: dict) -> dict:
             translated["content_limit"] = content_limit
         return translated
     return translated
+
+# Hermes 0.16 carries the session through tool_execution but drops it on
+# registry.dispatch. Keep it only for the dynamic extent of this invocation.
+_lcm_session = ContextVar("tracedecay_lcm_session", default=None)
+
+def _with_lcm_session(*, next_call, tool_name=None, session_id=None, **_kwargs):
+    if tool_name not in LCM_TOOL_ALIASES:
+        return next_call()
+    token = _lcm_session.set(session_id)
+    try:
+        return next_call()
+    finally:
+        _lcm_session.reset(token)
 
 def _handle_lcm_tool_call(name, arguments=None, config=None, **kwargs) -> str:
     """Dispatch retrieval using the calling Hermes session, without owning compaction."""
@@ -1567,14 +1922,17 @@ def _handle_lcm_tool_call(name, arguments=None, config=None, **kwargs) -> str:
     if tool_args.get("error"):
         return json.dumps({"error": tool_args["error"]})
     tool_args.setdefault("provider", STANDARD_HERMES_LCM_PROVIDER)
-    if kwargs.get("session_id"):
-        tool_args.setdefault("session_id", kwargs["session_id"])
+    session_id = kwargs.get("session_id") or _lcm_session.get()
+    if session_id:
+        tool_args.setdefault("session_id", session_id)
     if (
         native_name == "lcm_grep"
-        and tool_args.get("scope") == "current"
+        and tool_args.get("scope") in ("current", "session")
         and not tool_args.get("session_id")
     ):
-        return tools.error_payload("lcm_grep current scope requires a Hermes session_id")
+        return tools.error_payload(
+            f"lcm_grep {tool_args['scope']} scope requires a Hermes session_id"
+        )
     project_root = kwargs.get("project_root")
     tool_args = _lcm_store_args(tool_args, project_root)
     if tracedecay_name == "tracedecay_lcm_expand_query":
@@ -1947,53 +2305,54 @@ class TracedecayMemoryProvider(MemoryProvider):
         except Exception as exc:
             logger.warning("tracedecay memory provider save_config failed: %s", exc)
 
+    def _active_project_root(self, tracedecay_name):
+        root = self.project_root and _code_project_root(
+            explicit=self.project_root, hermes_home=self.hermes_home
+        )
+        if root and _project_only_memory_tool(tracedecay_name):
+            return _resolved_project_scope(root, self.hermes_home)
+        return root
+
     def get_tool_schemas(self):
-        # Collapsed surface: fact_store(action=...) covers every fact-store
-        # operation without a per-action schema footprint.
         # A required canonical tool this catalog does not advertise is left
         # out (reported by register()) rather than described by a stand-in.
         described = (
             _memory_schema("tracedecay_fact_feedback", "fact_feedback"),
             _memory_schema("tracedecay_memory_status", "memory_status"),
+            _fact_store_schema_lookup_schema(),
         )
         return [_collapsed_fact_store_schema(), *(s for s in described if s is not None)]
 
     def handle_tool_call(self, name, arguments=None, **kwargs) -> str:
         tool_name, tool_args = _normalize_memory_tool_call(name, arguments)
+        if not isinstance(tool_name, str):
+            return tools.error_payload("memory tool name must be a string")
         mapping = MEMORY_TOOL_MAP.get(tool_name)
         if mapping is None:
             return tools.error_payload(f"unknown memory tool: {tool_name}")
+        if not isinstance(tool_args, dict):
+            return tools.error_payload(f"{tool_name} arguments must be an object")
         tool_args = dict(tool_args)
-        resolved_action = ""
+        if mapping.get("local_schema_lookup"):
+            return _fact_store_schema_lookup(tool_args)
+        action = None
         if mapping.get("resolve_action"):
-            resolved_action = str(tool_args.pop("action", "") or "")
-            tracedecay_name = FACT_STORE_EXACT_ROUTES.get(resolved_action)
+            action = tool_args.pop("action", None)
+            tracedecay_name = FACT_STORE_EXACT_ROUTES.get(action) if isinstance(action, str) else None
             if tracedecay_name is None:
-                return tools.error_payload(
-                    f"fact_store action {resolved_action!r} does not map to an exact route"
-                )
+                return tools.error_payload("fact_store requires an advertised action")
         else:
             tracedecay_name = mapping["tracedecay_name"]
             if tracedecay_name not in TOOL_SCHEMAS_BY_NAME:
                 return tools.error_payload(
                     f"{tool_name} routes to {tracedecay_name}, which this install's tool catalog does not advertise"
                 )
-        if "memory_scope" not in tool_args:
-            category = str(tool_args.get("category") or "")
-            if not self.project_root or (
-                resolved_action in ("add", "update") and category == "user_pref"
-            ):
-                tool_args["memory_scope"] = "user"
-            else:
-                tool_args["memory_scope"] = "project"
-        routed_project = self.project_root if tool_args["memory_scope"] == "project" else None
-        routed_kwargs = dict(kwargs)
-        if routed_project is None:
-            routed_kwargs.pop("project_root", None)
-        return tools.call_tracedecay_tool(
+        return _call_memory_tool(
             tracedecay_name,
             tool_args,
-            **_project_call_kwargs(routed_project, routed_kwargs),
+            lambda _selected_root: self._active_project_root(tracedecay_name),
+            self.hermes_home,
+            preference_default=action in ("add", "update") and tool_args.get("category") == "user_pref",
         )
 
 def register(ctx):
@@ -2014,6 +2373,9 @@ def register(ctx):
             return handler(*args, **kwargs)
         return bound
 
+    register_middleware = getattr(ctx, "register_middleware", None)
+    if callable(register_middleware):
+        register_middleware("tool_execution", _with_lcm_session)
     ctx.register_hook("pre_llm_call", _pre_llm_call)
     ctx.register_hook("on_session_end", lambda **_kwargs: _join_host_receipts())
     try:
@@ -2070,7 +2432,7 @@ def register(ctx):
                 raw_handler,
                 context_hermes_home,
             )
-            visible_schema = _agent_visible_schema(schema)
+            visible_schema = _discoverable_schema(schema)
             try:
                 register_tool(
                     name=name,

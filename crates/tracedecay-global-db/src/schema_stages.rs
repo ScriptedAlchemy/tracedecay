@@ -41,36 +41,7 @@ use tracedecay_store::StoreShardScopeV1;
 #[path = "schema_stages/retired_orchestration_admission_tests.rs"]
 mod retired_orchestration_admission_tests;
 
-/// Exact tables of the retired orchestration products, recognized only to
-/// produce the typed reset refusal. Other `work*` or `workflow*` tables are
-/// ordinary data.
-pub(crate) const RETIRED_ORCHESTRATION_TABLES: &[&str] = &[
-    "work_attempt_effect_holders_v1",
-    "work_attempt_fences_v1",
-    "work_attempts_v1",
-    "work_blocked_interval_observation_cursors_v1",
-    "work_blocked_intervals_v1",
-    "work_duplicate_adjudications_v1",
-    "work_leak_adjudications_v1",
-    "work_placements_v1",
-    "work_product_events_v1",
-    "work_product_graph_checkpoint_chunks_v1",
-    "work_product_graph_checkpoints_v1",
-    "work_product_graph_versions_v1",
-    "work_product_journal_invalidations_v1",
-    "work_retry_receipts_v1",
-    "work_run_controls_v1",
-    "workflow_artifact_payloads",
-    "workflow_fan_out_census_journal",
-    "workflow_definition_source_journal",
-    "workflow_definition_disposition",
-    "workflow_definition_transition_journal",
-    "workflow_effect_journal",
-    "workflow_handoffs",
-    "workflow_run_journal",
-    "workflow_schema",
-    "handoff_open_grants_v1",
-];
+pub(crate) use tracedecay_runtime_core::shard_runtime::registry::RETIRED_ORCHESTRATION_TABLES;
 
 pub(crate) async fn retired_orchestration_refusal(
     conn: &impl QueryExecutor,
