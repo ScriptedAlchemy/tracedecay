@@ -97,7 +97,7 @@ function gabled(p: T.Object3D, w: number, d: number, h: number, c: Palette, eave
       d + 2 * eave).rotation.z = -side * Math.PI / 4;
   box(p, c.trim, 0, h + w / 2 + 0.06, 0, 0.12, 0.12, d + 2 * eave + 0.04);
   if (c.roof !== '#b7efd9') tiledGable(p, w, d, h, w / 2, c.roof === '#be5936' || c.roof === '#c0603d'
-    ? clay : [c.roof, c.roof, c.trim], eave);
+    ? clay : [c.roof, c.roof, c.trim], eave, false);
   return h + w / 2;
 }
 
@@ -575,7 +575,9 @@ export function folderComplex(lot: T.Group, landmark: Landmark, stamp: number) {
   const seat = group(lot, 0, top, homeZ);
   seat.name = 'centre';
   seat.scale.setScalar(homeScale);
-  const home = buildHome(seat, style, stamp, stage, false);
+  // Districts retain the house silhouette and curved roof, while omitting
+  // joinery smaller than a pixel among the surrounding folder buildings.
+  const home = buildHome(seat, style, stamp, stage, false, 0, 'district');
   home.scale.y = height;
   if (!urban) home.rotation.y = (((stamp >>> 10) % 9) - 4) * 0.04;
 

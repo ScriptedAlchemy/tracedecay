@@ -1,10 +1,129 @@
-import { BoxGeometry, Group, Mesh, MeshBasicMaterial, Vector3 } from 'three';
+import { Box3, BoxGeometry, Group, Mesh, MeshBasicMaterial, Sphere, Triangle, Vector3 } from 'three';
+import { OBB } from 'three/examples/jsm/math/OBB.js';
 import { describe, expect, it } from 'vitest';
-import { rectangularGround, walkingObstacles, walkStep, walkSurface, type WalkPose } from './walking.ts';
+import { rectangularGround, walkingObstacles, walkStep, walkSurface,
+  type GroundFace, type WalkObstacle, type WalkPose } from './walking.ts';
 
 const pose = (x = 0, z = 0): WalkPose => ({ x, y: 0, z, bearing: 0, tilt: 0 });
 
+// An intentionally unindexed reference uses Three's triangle barycentrics and
+// checks every obstacle. It does not share the production bucket selection.
+function referenceSurface(faces: readonly GroundFace[], obstacles: readonly WalkObstacle[], unit: number) {
+  const projected = faces.map(face => ({ face,
+    triangle: face.map(p => new Vector3(p.x, 0, p.z)) as [Vector3, Vector3, Vector3] }));
+  const point = new Vector3(), weights = new Vector3(), radius = unit * 0.16;
+  function height(x: number, z: number) {
+    let top: number | undefined;
+    point.set(x, 0, z);
+    for (const { face, triangle: [a, b, c] } of projected) {
+      if (x < Math.min(a.x, b.x, c.x) || x > Math.max(a.x, b.x, c.x) ||
+        z < Math.min(a.z, b.z, c.z) || z > Math.max(a.z, b.z, c.z)) continue;
+      if (!Triangle.getBarycoord(point, a, b, c, weights) ||
+        Math.min(weights.x, weights.y, weights.z) < -1e-7) continue;
+      const y = face[0].y * weights.x + face[1].y * weights.y + face[2].y * weights.z;
+      top = top === undefined ? y : Math.max(top, y);
+    }
+    return top;
+  }
+  function grounded(x: number, z: number) {
+    const y = height(x, z);
+    if (y === undefined) return;
+    for (let i = 0; i < 8; i++) {
+      const angle = i * Math.PI / 4;
+      const rim = height(x + Math.cos(angle) * radius, z + Math.sin(angle) * radius);
+      if (rim === undefined || Math.abs(rim - y) > unit * 0.3) return;
+    }
+    const body = new Sphere(new Vector3(), radius);
+    for (const { bounds: { min, max }, shape } of obstacles) {
+      if (max.y <= y + unit * 0.3 || min.y >= y + unit * 1.3 + radius ||
+        x + radius < min.x || x - radius > max.x || z + radius < min.z || z - radius > max.z) continue;
+      body.center.set(x, Math.max(min.y, Math.min(max.y, y + unit * 0.72)), z);
+      if (shape.intersectsSphere(body)) return;
+    }
+    return y;
+  }
+  return { height, grounded };
+}
+
+function sameHeight(actual: number | undefined, expected: number | undefined, label: string) {
+  if (expected === undefined) expect(actual, label).toBeUndefined();
+  else expect(actual, label).toBeCloseTo(expected, 10);
+}
+
+function adjacent(value: number, direction: -1 | 1) {
+  if (!value) return direction * Number.MIN_VALUE;
+  const bits = new DataView(new ArrayBuffer(8));
+  bits.setFloat64(0, value);
+  bits.setBigUint64(0, bits.getBigUint64(0) + ((value > 0) === (direction > 0) ? 1n : -1n));
+  return bits.getFloat64(0);
+}
+
 describe('grounded repository traversal', () => {
+  it('matches an unindexed survey across overlapping floors, holes and rotated obstacles', () => {
+    const ground = [
+      ...rectangularGround(-2.2, 0, 4, 8),
+      ...rectangularGround(2.2, 0, 4, 8, 0.12),
+      ...rectangularGround(-2.2, 1, 2, 2, 0.24),
+    ];
+    const root = new Group(), geometry = new BoxGeometry(0.26, 2, 2.4), material = new MeshBasicMaterial();
+    for (const side of [-1, 1]) {
+      const wall = new Mesh(geometry, material);
+      wall.position.set(side * 2.1, 1, -1.5);
+      wall.rotation.y = side * Math.PI / 4;
+      root.add(wall);
+    }
+    const obstacles = walkingObstacles(root), expected = referenceSurface(ground, obstacles, 1);
+    const actual = walkSurface(ground, obstacles, 1);
+    for (let x = -5; x <= 5; x += 0.25) for (let z = -4.5; z <= 4.5; z += 0.5) {
+      sameHeight(actual.height(x, z), expected.height(x, z), `floor ${x},${z}`);
+      sameHeight(actual.grounded(x, z), expected.grounded(x, z), `foot ${x},${z}`);
+    }
+    expect(actual.height(-2.2, 1)).toBeCloseTo(0.24);
+    expect(actual.height(0, 0)).toBeUndefined();
+    expect(actual.height(-0.25, 0)).toBe(0);
+    expect(actual.grounded(-0.25, 0)).toBeUndefined();
+    expect(actual.grounded(-0.5, 0)).toBe(0);
+    geometry.dispose(); material.dispose();
+  });
+
+  it('retains sphere contact at positive and negative bucket edges including adjacent floats', () => {
+    for (const unit of [0.6, 1, 1.6]) for (const sign of [-1, 1]) for (const toward of [-1, 1])
+      for (const axis of ['x', 'z'] as const) {
+        const edge = sign * unit * 2, radius = unit * 0.16;
+        const inner = edge + toward * radius, outer = inner + toward * unit * 0.2;
+        const bounds = new Box3(new Vector3(-unit * 0.4, 0, -unit * 0.4),
+          new Vector3(unit * 0.4, unit * 2, unit * 0.4));
+        bounds.min[axis] = Math.min(inner, outer);
+        bounds.max[axis] = Math.max(inner, outer);
+        const obstacles = [{ bounds, shape: new OBB().fromBox3(bounds) }];
+        const ground = rectangularGround(0, 0, 20 * unit, 20 * unit);
+        const expected = referenceSurface(ground, obstacles, unit);
+        const actual = walkSurface(ground, obstacles, unit);
+        const query = (at: number): readonly [number, number] => axis === 'x' ? [at, 0] : [0, at];
+        for (const at of [adjacent(edge, -1), edge, adjacent(edge, 1)]) {
+          const [x, z] = query(at);
+          sameHeight(actual.grounded(x, z), expected.grounded(x, z), `${axis}=${at}, unit=${unit}, toward=${toward}`);
+        }
+        expect(actual.grounded(...query(edge - toward * radius * 0.001))).toBe(0);
+        expect(actual.grounded(...query(edge + toward * radius * 0.001))).toBeUndefined();
+      }
+  });
+
+  it('combines local floors with enormous floor and wall fallbacks without filling the intervening cells', () => {
+    const ground = [...rectangularGround(0, 0, 1e6, 1e6, 2),
+      ...rectangularGround(-2, -2, 2, 2, 2.2)];
+    const bounds = new Box3(new Vector3(-4e5, 2, -0.05), new Vector3(4e5, 4, 0.05));
+    const obstacles = [{ bounds, shape: new OBB().fromBox3(bounds) }];
+    const actual = walkSurface(ground, obstacles, 1), expected = referenceSurface(ground, obstacles, 1);
+    for (const [x, z] of [[-2, -2], [2.5e5, 0], [-2.5e5, 1], [5e5 + 1, 0]]) {
+      sameHeight(actual.height(x!, z!), expected.height(x!, z!), `wide floor ${x},${z}`);
+      sameHeight(actual.grounded(x!, z!), expected.grounded(x!, z!), `wide foot ${x},${z}`);
+    }
+    expect(actual.grounded(-2, -2)).toBeCloseTo(2.2);
+    expect(actual.grounded(2.5e5, 0)).toBeUndefined();
+    expect(actual.grounded(-2.5e5, 1)).toBeCloseTo(2, 10);
+  });
+
   it('stays on terrain instead of crossing open water or walking over a cliff', () => {
     const surface = walkSurface([
       ...rectangularGround(0, 0, 4, 4),
@@ -52,6 +171,25 @@ describe('grounded repository traversal', () => {
     const rail = root.localToWorld(new Vector3(0.45, 0, 0));
     expect(surface.grounded(rail.x, rail.z)).toBeUndefined();
     geometry.dispose(); roof.geometry.dispose(); material.dispose();
+  });
+
+  it('refreshes every shared-geometry obstacle when its vertices change between surveys', () => {
+    const root = new Group();
+    const geometry = new BoxGeometry(0.4, 2, 0.4), material = new MeshBasicMaterial();
+    for (const side of [-1, 1]) {
+      const post = new Mesh(geometry, material);
+      post.position.set(side * 1.5, 1, 0);
+      root.add(post);
+    }
+    const ground = rectangularGround(0, 0, 8, 8);
+    const before = walkSurface(ground, walkingObstacles(root), 1);
+    for (const side of [-1, 1]) expect(before.grounded(side * 1.95, 0)).toBe(0);
+    const vertices = geometry.getAttribute('position');
+    for (let i = 0; i < vertices.count; i++) vertices.setX(i, vertices.getX(i) * 3);
+    vertices.needsUpdate = true;
+    const after = walkSurface(ground, walkingObstacles(root), 1);
+    for (const side of [-1, 1]) expect(after.grounded(side * 1.95, 0)).toBeUndefined();
+    geometry.dispose(); material.dispose();
   });
 
   it('blocks a low overhang through eye height while allowing a roof above the head', () => {

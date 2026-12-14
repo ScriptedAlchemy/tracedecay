@@ -61,6 +61,24 @@ it('releases owned surface maps without invalidating the shared material library
   surface('stone').removeEventListener('dispose', shared);
 });
 
+it('retains an authored shared material and its maps when another model still uses it', () => {
+  const departing = new T.Group(), remaining = new T.Group(), map = new T.Texture();
+  const material = new T.MeshStandardMaterial({ map, vertexColors: true });
+  material.userData.shared = true;
+  const materialReleased = vi.fn(), mapReleased = vi.fn();
+  material.addEventListener('dispose', materialReleased);
+  map.addEventListener('dispose', mapReleased);
+  box(departing, material, 0, 0, 0, 1, 1, 1);
+  const survivor = box(remaining, material, 0, 0, 0, 1, 1, 1);
+  dispose(departing);
+  expect(materialReleased).not.toHaveBeenCalled();
+  expect(mapReleased).not.toHaveBeenCalled();
+  expect(survivor.material).toBe(material);
+  dispose(remaining);
+  material.dispose();
+  map.dispose();
+});
+
 it('preserves painted geometry and avoids sampling grain without texture coordinates', () => {
   const root = new T.Group(), geometry = new T.BufferGeometry();
   geometry.setAttribute('position', new T.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 1, 0], 3));
@@ -74,10 +92,36 @@ it('preserves painted geometry and avoids sampling grain without texture coordin
   const colors = new T.Float32BufferAttribute([1, 0, 0, 0, 1, 0, 0, 0, 1], 3);
   paintedGeometry.setAttribute('color', colors);
   const hull = shape(root, paintedGeometry, '#ffffff', 0, 0, 0);
-  const paint = hull.material;
   finishSurface(hull, 'timber');
-  expect(hull.material).toBe(paint);
+  const paint = hull.material as T.MeshStandardMaterial;
+  expect(paint).toBe(surface('timber', true));
   expect((paint as T.MeshStandardMaterial).vertexColors).toBe(true);
   expect(hull.geometry.getAttribute('color')).toBe(colors);
+  expect(paint.map).toBe(surface('timber').map);
+  expect(paint.bumpMap).toBe(surface('timber').bumpMap);
+  expect(paint.roughnessMap).toBe(surface('timber').roughnessMap);
   dispose(root);
+});
+
+it('keeps shared profiles alive when one model leaves the world and releases its owned geometry', () => {
+  const departing = new T.Group(), remaining = new T.Group();
+  const first = box(departing, '#846349', 0, 0, 0, 1, 1, 1);
+  const second = box(remaining, '#846349', 0, 0, 0, 1, 1, 1);
+  expect(first.geometry).toBe(second.geometry);
+  const sharedReleased = vi.fn(), instanceReleased = vi.fn(), ownedReleased = vi.fn();
+  first.geometry.addEventListener('dispose', sharedReleased);
+  const owned = new T.TorusGeometry(0.2, 0.03, 4, 12);
+  owned.addEventListener('dispose', ownedReleased);
+  shape(departing, owned, '#d5ad61', 0, 0, 0);
+  batch(departing);
+  const instanced = departing.children.find(part => part instanceof T.InstancedMesh)!;
+  instanced.addEventListener('dispose', instanceReleased);
+  dispose(departing);
+  expect(instanceReleased).toHaveBeenCalledOnce();
+  expect(ownedReleased).toHaveBeenCalledOnce();
+  expect(sharedReleased).not.toHaveBeenCalled();
+  remaining.updateMatrixWorld(true);
+  expect(new T.Raycaster(v(0, 0, 2), v(0, 0, -1)).intersectObject(second)).not.toHaveLength(0);
+  first.geometry.removeEventListener('dispose', sharedReleased);
+  dispose(remaining);
 });

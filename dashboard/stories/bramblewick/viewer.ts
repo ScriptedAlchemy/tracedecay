@@ -133,8 +133,16 @@ async function start(options: Options) {
     search.value = '';
     show('');
   });
+  function close() {
+    controls.dispose();
+    current.model.traverse(node => { if (node instanceof T.InstancedMesh) node.dispose(); });
+    renderer.dispose();
+    // Gallery captures open many independent documents. Return their GPU
+    // allocations now instead of waiting for browser-process collection.
+    renderer.forceContextLoss();
+  }
   list();
-  return { frame, info: describe() };
+  return { frame, info: describe(), close };
 }
 
 Object.assign(window, { viewer: start(JSON.parse(document.querySelector('#options')!.textContent!)) });

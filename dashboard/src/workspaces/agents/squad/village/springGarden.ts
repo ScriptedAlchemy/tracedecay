@@ -1,14 +1,17 @@
 import * as T from 'three';
-import { beam, box, disc, group, panel, shape, tau, v } from './models.ts';
+import { beam, disc, group, shape, tau, v } from './models.ts';
 import { brush, paper } from './paint.ts';
 import { bank, river, terrace } from './springRoutes.ts';
 import { springHills } from './springLandscape.ts';
 import { glowPost } from './springRiver.ts';
 import { springLighthouse } from './springLighthouse.ts';
+import { leafBlade, leafSpray, stavedBarrel } from './craftedProps.ts';
+import { finishSurface } from './surfaces.ts';
 
 const cluster = new T.IcosahedronGeometry(1, 0);
 const crown = new T.IcosahedronGeometry(1, 1);
 const petal = new T.OctahedronGeometry(1);
+for (const geometry of [cluster, crown, petal]) geometry.userData.shared = true;
 const greens = ['#204936', '#3a6635', '#668e39', '#9dae3d', '#cbcb60'];
 const cherry = ['#8d3c52', '#c6506d', '#f47c97', '#ffa6b3', '#ffd7ce'];
 
@@ -50,8 +53,10 @@ function blossomGeometry() {
   ], 3));
   leaf.setIndex([0, 1, 2, 0, 2, 3, 1, 4, 2, 2, 4, 5, 2, 5, 3, 3, 5, 6, 4, 7, 5, 5, 7, 6]);
   leaf.computeVertexNormals();
-  const material = new T.MeshLambertMaterial({ vertexColors: true, side: T.DoubleSide });
+  const material = new T.MeshStandardMaterial({ vertexColors: true, side: T.DoubleSide, roughness: 0.84 });
+  material.userData.shared = true;
   const stem = new T.CylinderGeometry(0.007, 0.011, 1, 3, 1, true);
+  for (const geometry of [bloom, leaf, stem]) geometry.userData.shared = true;
   return { bloom, leaf, material, stem };
 }
 const blossom = blossomGeometry();
@@ -143,45 +148,6 @@ export function springSky() {
   return map;
 }
 
-function leaves(palette: string[], bloom: boolean) {
-  const { c, dab, random: r, finish } = paper(320, 320, bloom ? 714 : 73);
-  for (let i = 0; i < 29; i++) {
-    const angle = i * 2.4, radius = (96 + 31 * r()) * Math.sqrt(i / 29);
-    const cx = 160 + Math.cos(angle) * radius, cy = 160 + Math.sin(angle) * radius;
-    const light = 2.9 - cy / 98 + r() * 1.25;
-    for (let j = 0; j < 17; j++) {
-      const a = angle + j * 2.4, reach = Math.sqrt(r()) * 38;
-      const x = cx + Math.cos(a) * reach, y = cy + Math.sin(a) * reach;
-      const shade = Math.max(0, Math.min(4, Math.floor(light + (cy - y) / 37 + r() * 1.8)));
-      const d = 4.6 + r() * 6.8;
-      if (bloom && j >= 9) {
-        dab('#a0395666', x, y + d * 0.26, d, d * 0.88);
-        for (let k = 0; k < 5; k++) {
-          const t = a + k * tau / 5;
-          const petal = palette[Math.min(4, shade + (Math.sin(t) < -0.5 ? 1 : 0))]!;
-          dab(petal, x + Math.cos(t) * d * 0.59, y + Math.sin(t) * d * 0.59, d * 0.62, d * 0.44, t);
-        }
-        dab('#d65465', x, y, d * 0.28);
-        dab('#ffdb78', x, y - 0.5, d * 0.17);
-      } else {
-        dab(palette[Math.max(0, shade - 1)]!, x, y + 2, d * 1.47, d * 0.82, a);
-        dab(palette[shade]!, x, y, d * 1.36, d * 0.64, a);
-        if (!bloom) dab('#fff5a437', x, y, d, d * 0.08, a);
-      }
-    }
-  }
-  c.globalCompositeOperation = 'source-atop';
-  const light = c.createLinearGradient(0, 277, 50, 55);
-  light.addColorStop(0, bloom ? '#80214d54' : '#143e423d');
-  light.addColorStop(1, '#fff1ba24');
-  c.fillStyle = light;
-  c.fillRect(0, 0, 320, 320);
-  const map = finish(9);
-  return new T.MeshLambertMaterial({
-    map, alphaTest: 0.42, side: T.DoubleSide, emissiveMap: map, emissive: bloom ? '#89596a' : '#485445',
-  });
-}
-
 export interface SpringPlanting {
   readonly unit: number;
   readonly sites: readonly { readonly center: T.Vector3; readonly seed: number }[];
@@ -191,9 +157,6 @@ export interface SpringPlanting {
 
 export function springGarden(parent: T.Group, seed: number, planting?: SpringPlanting) {
   let r = brush(seed);
-  // Live plots may have no safe tree placement. Allocate leaf textures only
-  // when a tree actually joins the scene, so scene disposal owns every map.
-  const faces: T.MeshLambertMaterial[] = [];
   function tree(x: number, y: number, z: number, scale: number, pink = false) {
     const p = group(parent, x, y, z);
     p.name = pink ? 'cherry-tree' : 'oak-tree';
@@ -206,11 +169,16 @@ export function springGarden(parent: T.Group, seed: number, planting?: SpringPla
         0.28, 0.14 + 0.05 * (j % 4), 0.23);
     }
     const colors = pink ? cherry : greens;
-    const materialIndex = pink ? 1 : 0;
-    const mat = faces[materialIndex] ??= leaves(colors, pink);
+    const foliage = group(p);
     const knee = v(-0.14, 1.66, 0.07), split = v(0.09, 2.4, 0);
     const trunk = beam(p, wood, v(0, -0.18, 0), knee, 0.192);
     beam(p, wood, knee, split, 0.154);
+    for (let root = 0; root < 5; root++) {
+      const a = root * tau / 5;
+      const elbow = v(Math.sin(a) * 0.29, 0.11, Math.cos(a) * 0.29);
+      beam(p, wood, v(-0.025, 0.38, 0), elbow, 0.075);
+      beam(p, '#845036', elbow, v(Math.sin(a) * 0.51, 0.027, Math.cos(a) * 0.51), 0.04);
+    }
     for (let j = 0; j < 10; j++) {
       const a = j * tau / 10, h = 0.43 + 0.33 * Math.sin(j * 2.4);
       const ridge = shape(p, cluster, j % 2 ? '#935737' : '#4f3029',
@@ -233,22 +201,22 @@ export function springGarden(parent: T.Group, seed: number, planting?: SpringPla
         const fork = end.clone().add(v(0.48 * Math.cos(angle), 0.04, -0.48 * Math.sin(angle)));
         beam(p, wood, elbow.clone().lerp(end, 0.52), fork, 0.031);
       }
-      const canopy = shape(p, cluster, mat, end.x, end.y, end.z, 0.54, 0.36, 0.54);
+      const canopy = shape(foliage, crown, colors[1]!, end.x, end.y, end.z, 0.54, 0.36, 0.54);
       canopy.rotation.set(0.36, angle, 0.13, 'YXZ');
-      canopy.userData.tint = pink ? '#cb8da9' : '#95af92';
       for (let j = 0; j < 11; j++) {
         const lower = j < 3, upper = j >= 8;
         const a = angle + j * 2.4;
         const w = 1.02 + 0.48 * r();
         const radius = upper ? 0.32 : 0.54 + 0.18 * Math.cos(a - angle);
         const lift = upper ? 0.48 + 0.14 * Math.sin(a) : r() * 0.37 - (lower ? 0.44 : 0.06);
-        const tuft = panel(p, mat, end.x + radius * Math.sin(a),
+        const tuft = leafSpray(foliage, colors[lower ? 1 : upper ? 4 : 2 + j % 2]!, end.x + radius * Math.sin(a),
           end.y + lift, end.z + radius * Math.cos(a), w, w * (upper ? 0.8 : 0.73));
         const tilt = upper ? -0.62 + 0.26 * Math.sin(a) : (lower ? 0.95 : 0.08) - 0.58 * r();
-        if (lower) tuft.userData.tint = pink ? '#e9b6ce' : '#c3d19d';
         tuft.rotation.set(tilt, a + 0.39 * Math.sin(j), r() - 0.5, 'YXZ');
       }
     }
+    finishSurface(p, 'timber', mesh => [wood, '#845036', '#935737', '#4f3029'].includes(mesh.userData.tint));
+    finishSurface(foliage, 'foliage');
   }
   function flowers(x: number, y: number, z: number, size: number, hue: number) {
     const p = group(parent, x, y, z);
@@ -287,13 +255,7 @@ export function springGarden(parent: T.Group, seed: number, planting?: SpringPla
     const p = group(parent, x, 0, z);
     p.scale.setScalar(size);
     p.name = 'barrel';
-    disc(p, '#914d26', 0, 0.24, 0, 0.257, 0.48);
-    for (let j = 0; j < 13; j++) {
-      const a = j * tau / 13;
-      box(p, j % 3 ? '#ab632e' : '#884422', 0.246 * Math.sin(a), 0.25, 0.246 * Math.cos(a),
-        0.113, 0.503, 0.05).rotation.y = a;
-    }
-    for (const h of [0.074, 0.42]) disc(p, '#614039', 0, h, 0, 0.28, 0.044);
+    stavedBarrel(p, '#ab632e', 0.54, 0.48);
     for (let k = 0; k < 3; k++) flowers(x + Math.cos(k * 2.1) * 0.133 * size, 0.48 * size,
       z + Math.sin(k * 2.1) * 0.133 * size, size * (1 + r() * 0.36), hue + k);
   }
@@ -404,7 +366,7 @@ export function springGarden(parent: T.Group, seed: number, planting?: SpringPla
       const a = elbow.clone().lerp(tip, i / 23);
       const end = a.clone().add(v(r() * 0.48 - 0.24, r() * 0.34 - 0.08, r() * 0.9 - 0.35));
       beam(limb, '#633525', a, end, 0.02);
-      const tuft = panel(limb, faces[side < 0 ? 1 : 0]!, end.x, end.y, end.z, 0.68, 0.61);
+      const tuft = leafSpray(limb, colors[3]!, end.x, end.y, end.z, 0.68, 0.61);
       tuft.rotation.z = r() - 0.5;
       for (let j = 0; j < 7; j++) {
         const x = end.x + r() * 0.47 - 0.235, y = end.y - 0.29 * r();
@@ -417,7 +379,7 @@ export function springGarden(parent: T.Group, seed: number, planting?: SpringPla
           }
           shape(limb, cluster, '#ffcb50', x, y, end.z - 0.015, d * 0.44);
         } else {
-          shape(limb, cluster, shade, x, y, end.z, 0.047, 0.084, 0.038).rotation.z = r() * 2 - 1;
+          leafBlade(limb, shade, x, y, end.z, 0.047, 0.084, 0.07).rotation.z = r() * 2 - 1;
         }
       }
     }

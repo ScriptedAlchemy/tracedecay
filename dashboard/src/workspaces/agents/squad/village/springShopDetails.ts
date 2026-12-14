@@ -2,6 +2,8 @@ import * as T from 'three';
 import { ball, beam, bevelBox, box, disc, group, panel, point, shape, v } from './models.ts';
 import { paper } from './paint.ts';
 import { finishSurface } from './surfaces.ts';
+import { archedFrame, archedPanel } from './architecturalProfiles.ts';
+import { boundBook, cagedLantern, ceramicPot, leafBlade, petalBlade, stavedBarrel } from './craftedProps.ts';
 
 type Random = () => number;
 const timber = '#5a3322',
@@ -20,12 +22,17 @@ export function archWindow(p: T.Object3D, x: number, y: number, z: number, w: nu
   g.name = 'recessed-window';
   const r = w / 2,
     top = arch ? h + r : h;
-  box(g, timber, 0, h / 2, 0, w + 0.1, h + 0.06, 0.03);
-  if (arch) facing(disc(g, timber, 0, h, 0, r + 0.05, 0.03));
-  box(g, ember, 0, h / 2, 0.017, w, h, 0.004);
-  if (arch) facing(disc(g, ember, 0, h, 0.017, r, 0.004));
-  box(g, core, 0, h * 0.48, 0.02, w * 0.72, h * 0.78, 0.003);
-  if (arch) facing(disc(g, core, 0, h, 0.02, r * 0.72, 0.003));
+  if (arch) {
+    archedPanel(g, '#382a23', 0, -0.025, -0.025, w + 0.1, top + 0.065, 0.025);
+    archedPanel(g, ember, 0, 0, 0.017, w, top, 0.004);
+    archedPanel(g, core, 0, h * 0.08, 0.022, w * 0.74, top * 0.87, 0.003);
+    archedFrame(g, timber, 0, -0.03, 0.026, w + 0.11, top + 0.08, 0.078);
+    archedFrame(g, oak, 0, -0.006, 0.105, w + 0.024, top + 0.021, 0.018);
+  } else {
+    box(g, timber, 0, h / 2, 0, w + 0.1, h + 0.06, 0.03);
+    box(g, ember, 0, h / 2, 0.017, w, h, 0.004);
+    box(g, core, 0, h * 0.48, 0.02, w * 0.72, h * 0.78, 0.003);
+  }
   box(g, '!#e4ad61', 0, h * 0.28, 0.022, w * 0.78, h * 0.3, 0.002);
   // A shadowed inner shelf and distinct objects read through the warm panes.
   // Everything remains behind the dressed frame and inside its existing sill.
@@ -47,10 +54,10 @@ export function archWindow(p: T.Object3D, x: number, y: number, z: number, w: nu
   }
   box(g, timber, 0, top / 2, 0.026, 0.026, top, 0.014);
   box(g, timber, 0, h * 0.5, 0.026, w, 0.024, 0.014);
-  if (arch) box(g, timber, 0, h, 0.026, w, 0.024, 0.014);
+  if (arch) box(g, timber, 0, top * 0.65, 0.026, w, 0.024, 0.014);
   if (w > 0.4)
     for (const s of [-1, 1]) {
-      const reach = h + (arch ? Math.sqrt(r * r - (w / 4) ** 2) : 0);
+      const reach = arch ? top * 0.94 : h;
       box(g, timber, (s * w) / 4, reach / 2, 0.026, 0.02, reach, 0.012);
     }
   if (sill) bevelBox(g, '#7a4529', 0, -0.04, 0.04, w + 0.2, 0.05, 0.11);
@@ -62,8 +69,8 @@ export function bloom(p: T.Object3D, r: Random, x: number, y: number, z: number,
   const g = group(p, x, y, z);
   for (let i = 0; i < n; i++) {
     const s = 0.05 + r() * 0.04;
-    ball(g, pick(r, leaf), (r() - 0.5) * w, r() * 0.06, (r() - 0.5) * d, s, s * 0.3, s * 0.65)
-      .rotation.set((r() - 0.5) * 0.7, r() * Math.PI, (r() - 0.5) * 0.6);
+    leafBlade(g, pick(r, leaf), (r() - 0.5) * w, r() * 0.06, (r() - 0.5) * d, s * 0.45, s, s * 0.65)
+      .rotation.set(-Math.PI / 2 + (r() - 0.5) * 0.7, r() * Math.PI, (r() - 0.5) * 0.6);
   }
   for (let i = 0; i < n; i++) {
     const bx = (r() - 0.5) * w,
@@ -73,8 +80,8 @@ export function bloom(p: T.Object3D, r: Random, x: number, y: number, z: number,
     beam(g, '#506d39', v(bx, 0, bz), v(bx, by, bz), 0.003);
     for (let petal = 0; petal < 5; petal++) {
       const a = petal * Math.PI * 2 / 5;
-      ball(g, color, bx + Math.cos(a) * radius * 0.6, by, bz + Math.sin(a) * radius * 0.6,
-        radius, 0.012, radius * 0.7).rotation.y = -a;
+      petalBlade(g, color, bx + Math.cos(a) * radius * 0.6, by, bz + Math.sin(a) * radius * 0.6,
+        radius * 0.7, radius, radius * 0.45).rotation.set(-Math.PI / 2, 0, a - Math.PI / 2);
     }
     ball(g, '#e8b846', bx, by + 0.012, bz, 0.012, 0.008, 0.012);
   }
@@ -91,7 +98,8 @@ export function vine(p: T.Object3D, r: Random, path: readonly T.Vector3[]) {
     for (let i = 0; i < n; i++) {
       const at = a.clone().lerp(b, i / n);
       const s = 0.035 + r() * 0.03;
-      ball(g, pick(r, leaf), at.x + (r() - 0.5) * 0.09, at.y + (r() - 0.5) * 0.05, at.z + r() * 0.04, s, s * 0.7, s);
+      leafBlade(g, pick(r, leaf), at.x + (r() - 0.5) * 0.09, at.y + (r() - 0.5) * 0.05, at.z + r() * 0.04, s * 0.65, s, s)
+        .rotation.z = (i % 2 ? 1 : -1) * 0.8;
       if (r() < 0.45) ball(g, r() < 0.75 ? '#fffaf0' : '#ffc4d6', at.x + (r() - 0.5) * 0.1, at.y + (r() - 0.5) * 0.06, at.z + 0.03 + r() * 0.03, 0.03, 0.03, 0.018);
     }
   }
@@ -271,14 +279,7 @@ export function wallLantern(p: T.Object3D, x: number, y: number, z: number, brac
   const s = bracket ? 1 : 0.7;
   l.scale.setScalar(s);
   beam(l, iron, v(0, 0.33 / s, 0), v(0, 0.2, 0), 0.008);
-  point(l, '#3a3330', 0, 0.165, 0, 0.12, 0.1);
-  box(l, '#3a3330', 0, 0.11, 0, 0.17, 0.025, 0.17);
-  ball(l, '#c88a35', 0, 0.225, 0, 0.022);
-  box(l, ember, 0, 0, 0, 0.13, 0.2, 0.13);
-  box(l, hot, 0, -0.01, 0, 0.135, 0.1, 0.135);
-  for (const a of [-1, 1]) for (const b of [-1, 1]) box(l, '#3a3330', a * 0.068, 0, b * 0.068, 0.018, 0.22, 0.018);
-  box(l, '#3a3330', 0, -0.11, 0, 0.16, 0.025, 0.16);
-  point(l, '#3a3330', 0, -0.145, 0, 0.05, 0.05).rotation.x = Math.PI;
+  cagedLantern(l, 0.34, true, '#3a3330').position.y = -0.14;
   finishSurface(g, 'metal');
   return g;
 }
@@ -425,7 +426,7 @@ export function craftCounter(p: T.Object3D, r: Random, x: number, z: number) {
     box(g, c, bx, top + 0.045 + by, bz, 0.09, 0.09, 0.09).rotation.y = (r() - 0.5) * 0.5;
   disc(g, '#24303a', 0.3, top + 0.025, -0.09, 0.03, 0.05);
   disc(g, '#3a4a58', 0.3, top + 0.052, -0.09, 0.014, 0.008);
-  const quill = ball(g, '#fbf7ee', 0.32, top + 0.1, -0.09, 0.018, 0.1, 0.01);
+  const quill = leafBlade(g, '#fbf7ee', 0.32, top + 0.1, -0.09, 0.025, 0.1, 0.012);
   quill.rotation.z = -0.4;
   disc(g, '#7d9fb0', -0.56, top + 0.04, 0.07, 0.034, 0.08);
   for (const [tx, tz, c] of [
@@ -473,9 +474,9 @@ export function stallShelves(p: T.Object3D, r: Random, x: number, z: number, see
         const bw = 0.03 + r() * 0.03,
           bh = 0.15 + r() * 0.12,
           lean = roll > 0.93 ? 0.3 : 0;
-        const book = box(g, pick(r, spines), at + bw / 2 + lean * 0.12, y + 0.018 + bh / 2, 0.01, bw, bh, 0.17 + r() * 0.04);
-        book.rotation.z = -lean;
-        if (bh > 0.2) box(g, '#f1d48a', at + bw / 2 + lean * 0.12, y + bh * 0.7, 0.105, bw * 0.8, 0.012, 0.004).rotation.z = -lean;
+        const book = boundBook(g, pick(r, spines), 0.17 + r() * 0.04, bh, bw);
+        book.position.set(at + bw / 2 + lean * 0.12, y + 0.018 + bh / 2, 0.01);
+        book.rotation.set(0, Math.PI / 2, -lean, 'ZYX');
         at += bw + 0.006 + lean * 0.2;
       }
     }
@@ -483,7 +484,7 @@ export function stallShelves(p: T.Object3D, r: Random, x: number, z: number, see
   box(g, oak, 0, 1.52, 0, w + 0.06, 0.04, 0.26);
   for (let i = 0; i < 3; i++) disc(g, ['#c46b45', '#8fa66a', '#d8b48a'][(seed + i) % 3]!, -0.3 + i * 0.28, 1.6, 0, 0.05, 0.1);
   finishSurface(g, 'timber', mesh => [oak, oakDark, '#7a4a2e'].includes(mesh.userData.tint));
-  finishSurface(g, 'fabric', mesh => spines.includes(mesh.userData.tint));
+  finishSurface(g, 'leather', mesh => spines.includes(mesh.userData.tint));
   finishSurface(g, 'metal', mesh => mesh.userData.tint === '#e0a23f');
   return g;
 }
@@ -491,30 +492,14 @@ export function stallShelves(p: T.Object3D, r: Random, x: number, z: number, see
 export function barrel(p: T.Object3D, r: Random, x: number, z: number, radius: number, height: number, flowers: boolean) {
   const g = group(p, x, 0, z);
   g.name = 'staved-barrel';
-  disc(g, '#9a6036', 0, height / 2, 0, radius * 0.94, height);
-  disc(g, '#a76a3d', 0, height / 2, 0, radius, height * 0.62);
-  for (const y of [0.1, 0.32, 0.68, 0.9]) disc(g, '#3f3633', 0, height * y, 0, radius * (y > 0.2 && y < 0.8 ? 1.02 : 0.97), 0.025);
-  disc(g, '#6b4025', 0, height + 0.002, 0, radius * 0.86, 0.01);
-  for (let i = 0; i < 12; i++) {
-    const a = i * Math.PI / 6, stave = group(g);
-    stave.rotation.y = a;
-    bevelBox(stave, i % 2 ? '#a76a3d' : '#9a6036', 0, height / 2, radius * 0.98,
-      radius * 0.44, height * 0.61, radius * 0.04);
-    box(stave, '#70452c', radius * 0.23, height / 2, radius * 1.001, 0.008, height * 0.61, 0.003);
-    for (const y of [0.32, 0.68]) ball(stave, '#79715b', 0, height * y, radius * 1.017, 0.009, 0.009, 0.003);
-  }
-  for (const side of [-1, 1])
-    box(g, '#9a6036', side * radius * 0.34, height + 0.007, 0, radius * 0.015, 0.002, radius * 1.55);
-  finishSurface(g, 'timber');
-  finishSurface(g, 'metal', mesh => ['#3f3633', '#79715b'].includes(mesh.userData.tint));
+  stavedBarrel(g, '#a76a3d', radius * 2, height);
   if (flowers) bloom(g, r, 0, height + 0.02, 0, radius * 1.6, radius * 1.6, 16, ['#ffd23f', '#ffe678', '#fff7e6', '#ffb43a']);
   return g;
 }
 
 export function pot(p: T.Object3D, r: Random, x: number, y: number, z: number) {
   const g = group(p, x, y, z);
-  disc(g, '#c7643c', 0, 0.07, 0, 0.075, 0.14);
-  disc(g, '#b0532f', 0, 0.14, 0, 0.088, 0.03);
+  ceramicPot(g, '#c7643c', 0.088, 0.155);
   finishSurface(g, 'terracotta');
   bloom(g, r, 0, 0.16, 0, 0.16, 0.16, 7, ['#ff8fb0', '#fff8ec', '#c98ef0']);
   return g;

@@ -1,12 +1,23 @@
 import * as T from 'three';
 import { ball, box, disc, group, point, shape, tau, v } from './models.ts';
+import { cagedLantern, ironRing, stavedBarrel } from './craftedProps.ts';
 
 export const oak = '#854325', gold = '#e5a048', shadow = '#492837', hemp = '#d9aa6b';
-const rod = new T.CylinderGeometry(1, 1, 1, 6, 1, true);
+const rod = new T.CylinderGeometry(0.94, 1, 1, 10, 1, true);
+const cord = new T.CylinderGeometry(1, 1, 1, 8, 8, true);
+const cordPositions = cord.getAttribute('position');
+for (let i = 0; i < cordPositions.count; i++) {
+  const angle = Math.atan2(cordPositions.getX(i), cordPositions.getZ(i));
+  const radius = 0.91 + 0.09 * Math.cos(angle * 3 + cordPositions.getY(i) * tau * 4);
+  cordPositions.setX(i, cordPositions.getX(i) * radius);
+  cordPositions.setZ(i, cordPositions.getZ(i) * radius);
+}
+cord.computeVertexNormals();
+rod.userData.shared = cord.userData.shared = true;
 const up = v(0, 1, 0);
 export function spar(parent: T.Object3D, color: string, a: T.Vector3, b: T.Vector3, radius: number) {
   const center = a.clone().lerp(b, 0.5);
-  const mesh = shape(parent, rod, color, center.x, center.y, center.z, radius, a.distanceTo(b), radius);
+  const mesh = shape(parent, color === hemp ? cord : rod, color, center.x, center.y, center.z, radius, a.distanceTo(b), radius);
   mesh.quaternion.setFromUnitVectors(up, b.clone().sub(a).normalize());
   return mesh;
 }
@@ -16,11 +27,13 @@ const sides = [-1, 1];
 
 // One indexed mesh per assembly. Keep the grain, bevels and stitching in the shared
 // geometry so adding a plank or seam doesn't add another draw to every boat.
-export const painted = new T.MeshLambertMaterial({ vertexColors: true });
+export const painted = new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.79, metalness: 0.025 });
+painted.userData.shared = true;
 export class BoatSurface {
   private vertices: number[] = [];
   private colors: number[] = [];
   private indices: number[] = [];
+  private uv: number[] = [];
 
   grid(color: string, across: number, down: number,
     at: (u: number, t: number) => T.Vector3, reverse = false) {
@@ -31,6 +44,7 @@ export class BoatSurface {
         const p = at(i / across, j / down);
         this.vertices.push(p.x, p.y, p.z);
         this.colors.push(ink.r, ink.g, ink.b);
+        this.uv.push(i / across, j / down);
         if (i === across || j === down) continue;
         const a = start + j * (across + 1) + i, b = a + across + 1;
         if (reverse) this.indices.push(a, b, a + 1, a + 1, b, b + 1);
@@ -43,6 +57,7 @@ export class BoatSurface {
     const geometry = new T.BufferGeometry();
     geometry.setAttribute('position', new T.Float32BufferAttribute(this.vertices, 3));
     geometry.setAttribute('color', new T.Float32BufferAttribute(this.colors, 3));
+    geometry.setAttribute('uv', new T.Float32BufferAttribute(this.uv, 2));
     geometry.setIndex(this.indices);
     geometry.computeVertexNormals();
     return geometry;
@@ -81,6 +96,13 @@ function timberwork() {
       const length = 0.938 + n * 0.013;
       band('#633327', i => strake(side, i, h + 0.02, w + 0.034, length + 0.007));
       band(color, i => strake(side, i, h + 0.13, w + 0.019, length + 0.013));
+      // A fine planed ridge belongs to each overlapping strake, not to a
+      // decorative line floating away from the curved hull.
+      for (const vein of [0.045, 0.081]) hull.grid(n % 2 ? '#a75d34' : '#c88748', 28, 1, (u, t) => {
+        const frame = Math.round(u * 28);
+        return strake(side, frame, h + vein + 0.0035 * t + Math.sin(u * 18 + n) * 0.007,
+          w + 0.033, length + 0.012);
+      }, side > 0);
     }
     band(shadow, i => strake(side, i, 0.893, 1.023, 1));
     band(gold, i => strake(side, i, 0.93, 1.027, 1.003));
@@ -107,17 +129,13 @@ function timberwork() {
   return { hull: hull.finish(), deck: deck.finish() };
 }
 const timber = timberwork();
+timber.hull.userData.shared = timber.deck.userData.shared = true;
 
 function lantern(parent: T.Object3D, closed: boolean) {
   const lamp = group(parent, 0, 0.621, 1.492);
   lamp.name = 'bow-lamp';
   disc(lamp, oak, 0, 0.065, 0, 0.054, 0.226);
-  disc(lamp, shadow, 0, 0.17, 0, 0.102, 0.04);
-  disc(lamp, closed ? '#957979' : glow, 0, 0.257, 0, 0.073, 0.147);
-  for (const x of sides) for (const z of sides)
-    box(lamp, oak, x * 0.053, 0.26, z * 0.053, 0.016, 0.156, 0.016);
-  point(lamp, gold, 0, 0.373, 0, 0.114, 0.098);
-  ball(lamp, shadow, 0, 0.428, 0, 0.026);
+  cagedLantern(lamp, 0.26, !closed, shadow).position.y = 0.15;
 }
 
 function cabin(parent: T.Object3D, closed: boolean, accent: string) {
@@ -138,10 +156,17 @@ function cabin(parent: T.Object3D, closed: boolean, accent: string) {
     disc(window, gold, 0, 0, 0, 0.09, 0.036);
     disc(window, closed ? '#615256' : glow, 0, 0.021, 0, 0.066, 0.012);
     box(window, oak, 0, 0.03, 0, 0.015, 0.016, 0.135);
+    const rim = ironRing(window, gold, 0, 0.036, 0, 0.079);
+    rim.rotation.x = Math.PI / 2;
     for (const x of [0.1, 0.32]) {
       box(cabin, gold, side * x, 0.624, 0.256, 0.16, 0.13, 0.024);
       box(cabin, closed ? oak : glow, side * x, 0.624, 0.272, 0.13, 0.096, 0.015);
     }
+  }
+  for (let row = 0; row < 3; row++) for (const side of sides) {
+    box(cabin, row % 2 ? '#a9673c' : '#995632', side * 0.488, 0.398 + row * 0.059, 0,
+      0.014, 0.052, 0.493);
+    for (const z of [-0.21, 0.21]) ball(cabin, gold, side * 0.499, 0.398 + row * 0.059, z, 0.009);
   }
   const chimney = group(cabin, -0.334, 0.745, -0.105);
   chimney.name = 'chimney';
@@ -153,13 +178,7 @@ function cabin(parent: T.Object3D, closed: boolean, accent: string) {
 function cargo(parent: T.Object3D, side: number) {
   const hold = group(parent, side * 0.435, 0.353, -0.482);
   hold.name = 'cargo';
-  disc(hold, '#ab5626', 0, 0.143, 0, 0.152, 0.29);
-  disc(hold, '#e49e50', 0, 0.291, 0, 0.143, 0.015);
-  for (let i = 0; i < 8; i++) {
-    const a = i * tau / 8;
-    box(hold, oak, 0.15 * Math.sin(a), 0.14, 0.15 * Math.cos(a), 0.016, 0.28, 0.01).rotation.y = a;
-  }
-  for (const y of [0.047, 0.242]) disc(hold, '#543539', 0, y, 0, 0.163, 0.038);
+  stavedBarrel(hold, '#ab5626', 0.32, 0.29);
   const crate = group(hold, -side * 0.863, 0.132, 0);
   crate.rotation.y = 0.14;
   box(crate, '#cb7739', 0, 0, 0, 0.39, 0.26, 0.35);
@@ -169,6 +188,7 @@ function cargo(parent: T.Object3D, side: number) {
 }
 
 const coil = new T.TorusGeometry(1, 0.149, 4, 15);
+coil.userData.shared = true;
 export function boatHull(boat: T.Group, closed: boolean, accent: string, random: () => number, furnished = true) {
   const shell = group(boat);
   shell.name = 'hull';
@@ -188,6 +208,10 @@ export function boatHull(boat: T.Group, closed: boolean, accent: string, random:
     for (const i of [6, 12, 18, 23]) {
       const p = strake(side, i, 0.851, 1.012, 0.998);
       ball(shell, gold, p.x, p.y, p.z, 0.024);
+      for (const h of [0.4, 0.53, 0.66, 0.79]) {
+        const nail = strake(side, i, h, 0.91 + h * 0.13, 0.969);
+        ball(shell, '#513b35', nail.x, nail.y, nail.z, 0.008, 0.009, 0.009);
+      }
     }
     const eye = strake(side, 14, 0.68, 0.995, 0.98);
     const badge = group(shell, eye.x, eye.y, eye.z);
@@ -221,6 +245,11 @@ export function boatHull(boat: T.Group, closed: boolean, accent: string, random:
   }
   spar(shell, oak, v(0, 0.01, 1.537), v(0, 0.846, 1.637), 0.043);
   ball(shell, gold, 0, 0.848, 1.637, 0.055);
+  const rudder = group(shell, 0, 0.07, -1.4);
+  rudder.name = 'stern-rudder';
+  box(rudder, oak, 0, 0, 0, 0.055, 0.45, 0.18);
+  box(rudder, '#a66a38', 0, -0.12, -0.04, 0.063, 0.18, 0.19);
+  for (const y of [-0.12, 0.17]) box(rudder, shadow, 0, y, 0.05, 0.067, 0.025, 0.1);
   if (furnished) {
     cabin(boat, closed, accent);
     cargo(boat, random() < 0.5 ? -1 : 1);

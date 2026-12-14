@@ -5,8 +5,10 @@ import { ball, box, disc, group, point, shape } from './models.ts';
 import { brush, paper } from './paint.ts';
 import { archBridge } from './springBridge.ts';
 import { bank, deck, river, stairs, terrace } from './springRoutes.ts';
+import { finishSurface } from './surfaces.ts';
 
 const dressed = new RoundedBoxGeometry(1, 1, 1, 1, 0.083);
+dressed.userData.shared = true;
 const stones = ['#c8a78e', '#cead8a', '#aba09c', '#a89987', '#c9b8a1', '#988884', '#bba899'];
 const coping = '#e0c6a2';
 
@@ -20,6 +22,7 @@ const postHood = new T.LatheGeometry(
     .map(([r, h]) => new T.Vector2(r, h)),
   6,
 );
+postPanes.userData.shared = postHood.userData.shared = true;
 let postGlass: T.MeshBasicMaterial | undefined;
 
 export function glowPost(root: T.Group, x: number, y: number, z: number, size = 1) {
@@ -61,6 +64,7 @@ export function glowPost(root: T.Group, x: number, y: number, z: number, size = 
     map.wrapS = T.RepeatWrapping;
     map.repeat.x = 6;
     postGlass = new T.MeshBasicMaterial({ map });
+    postGlass.userData.shared = true;
   }
   stone(p, '#b09986', 0, 0.05, 0, 0.358, 0.1, 0.358);
   stone(p, '#c3a68d', 0, 0.27, 0, 0.31, 0.37, 0.31);
@@ -73,6 +77,8 @@ export function glowPost(root: T.Group, x: number, y: number, z: number, size = 
   disc(p, brass, 0, 0.965, 0, 0.174, 0.014);
   shape(p, postHood, '#47404a', 0, 0.97, 0);
   ball(p, '#efb551', 0, 1.14, 0, 0.038, 0.044, 0.038);
+  finishSurface(p, 'stone', mesh => mesh.geometry === dressed || mesh.userData.tint === '#927565');
+  finishSurface(p, 'metal', mesh => [iron, brass, '#47404a', '#efb551'].includes(mesh.userData.tint));
 }
 
 function paving(seed: number) {

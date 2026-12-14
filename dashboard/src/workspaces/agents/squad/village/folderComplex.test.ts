@@ -276,7 +276,9 @@ describe('folder architecture', () => {
       const inverse = lot.matrixWorld.clone().invert();
       const found: T.Vector3[] = [];
       lot.traverse((part) => {
-        if (part.userData.tint === '#664130') found.push(part.getWorldPosition(new T.Vector3()).applyMatrix4(inverse));
+        // Count each planted tree once, independently of its bark-coloured
+        // roots and branches. The semantic group shares the tree's ground anchor.
+        if (part.name === 'trunk-and-branches') found.push(part.getWorldPosition(new T.Vector3()).applyMatrix4(inverse));
       });
       return found;
     };

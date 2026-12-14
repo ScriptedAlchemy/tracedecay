@@ -3,6 +3,7 @@ import { Font } from 'three/addons/loaders/FontLoader.js';
 import optimer from 'three/examples/fonts/optimer_bold.typeface.json';
 import { BoatSurface, gold, hemp, oak, painted, shadow, spar } from './boatTimbers.ts';
 import { ball, disc, group, shape, v } from './models.ts';
+import { ironRing, turned } from './craftedProps.ts';
 
 export type BoatState = 'unknown' | 'draft' | 'repair' | 'open' | 'approved' | 'merged' | 'closed';
 
@@ -27,12 +28,17 @@ function swallowtail() {
   return flag.finish();
 }
 const flag = swallowtail();
+flag.userData.shared = true;
 
 export function pennant(boat: T.Group, accent: string, label?: string, top = v(-0.432, 3.246, 0.268)) {
   const banner = group(boat, top.x, top.y - 0.29, top.z);
   banner.name = 'pennant';
   banner.rotation.y = 1.116;
   shape(banner, flag, accent, 0, 0, 0);
+  for (const y of [-0.22, 0.22]) {
+    ironRing(banner, gold, 0.025, y, 0.01, 0.018);
+    spar(banner, hemp, v(0.025, y, 0.01), v(-0.027, y + 0.015, 0), 0.007);
+  }
   for (const side of sides) {
     const edge = (n: number) => pennantPoint(1.79 * n / 12, side * (0.26 - 0.0365 * n / 12));
     for (let i = 0; i < 12; i++) spar(banner, gold, edge(i), edge(i + 1), 0.009);
@@ -97,6 +103,7 @@ function canvas(main: boolean) {
   return sail.finish();
 }
 const mainCanvas = canvas(true), jibCanvas = canvas(false);
+mainCanvas.userData.shared = jibCanvas.userData.shared = true;
 
 function sprig() {
   const motif = new BoatSurface();
@@ -127,6 +134,7 @@ function sprig() {
   return motif.finish();
 }
 const leaves = sprig();
+leaves.userData.shared = true;
 
 function spread(boat: T.Group, main: boolean, accent: string) {
   const sail = group(boat);
@@ -160,6 +168,7 @@ function repairPatch() {
   return patch.finish();
 }
 const patch = repairPatch();
+patch.userData.shared = true;
 
 export function boatRig(boat: T.Group, accent: string, state: BoatState, label?: string) {
   spar(boat, oak, foot, head, 0.048).name = 'mast';
@@ -172,14 +181,24 @@ export function boatRig(boat: T.Group, accent: string, state: BoatState, label?:
   for (const anchor of [v(0, 0.842, 1.638), v(-0.46, 0.802, -1.425), v(-0.773, 0.445, -0.123)]) {
     spar(boat, hemp, stay, anchor, 0.012);
     ball(boat, oak, anchor.x, anchor.y, anchor.z, 0.041);
+    const at = anchor.clone().lerp(stay, 0.055);
+    const block = group(boat, at.x, at.y, at.z);
+    block.name = 'rigging-block';
+    block.quaternion.setFromUnitVectors(v(0, 1, 0), stay.clone().sub(anchor).normalize());
+    for (const side of [-1, 1]) ball(block, oak, side * 0.022, 0, 0, 0.015, 0.046, 0.031);
+    ironRing(block, gold, 0, 0, 0.034, 0.026);
+    spar(block, hemp, v(-0.035, -0.05, 0), v(-0.035, 0.05, 0), 0.006);
+    spar(block, hemp, v(0.035, -0.05, 0), v(0.035, 0.05, 0), 0.006);
   }
   if (state === 'closed' || state === 'draft') {
     const roll = group(boat, -0.442, 1.787, 0.035);
     roll.name = 'furled-sail';
     roll.rotation.x = 0.063;
     roll.rotation.z = 0.016;
-    ball(roll, '#ffecc2', 0, 0, 0, 0.116, 0.814, 0.147);
-    ball(roll, '#e7bd89', 0.039, 0, 0.068, 0.082, 0.74, 0.113);
+    turned(roll, '#ffecc2', [[0, -0.814], [0.06, -0.8], [0.1, -0.73], [0.115, -0.49],
+      [0.09, -0.45], [0.126, -0.28], [0.105, -0.03], [0.12, 0.15], [0.13, 0.31],
+      [0.092, 0.46], [0.115, 0.57], [0.093, 0.73], [0.05, 0.81], [0, 0.814]], 16);
+    for (const x of [-0.065, 0.055]) spar(roll, '#e7bd89', v(x, -0.71, 0.073), v(x * 0.6, 0.7, 0.078), 0.016);
     for (const y of [-0.46, 0, 0.46]) disc(roll, accent, 0.006, y, 0.02, y === 0 ? 0.18 : 0.149, 0.054);
   } else {
     spread(boat, true, accent);

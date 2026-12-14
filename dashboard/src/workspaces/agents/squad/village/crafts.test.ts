@@ -2,6 +2,7 @@ import * as T from 'three';
 import { describe, expect, it } from 'vitest';
 import { boatDesign, boatDesigns, gardenSpirit, riverboat } from './crafts.ts';
 import { batch, dispose, v } from './models.ts';
+import { surface } from './surfaces.ts';
 
 function measure(root: T.Group, instanced: boolean) {
   const bounds = new T.Box3();
@@ -56,6 +57,27 @@ describe('village crafts', () => {
   it('uses all ten designs for stable PR seeds', () => {
     expect(new Set(boatDesigns).size).toBe(10);
     expect(Array.from({ length: 10 }, (_, i) => boatDesign(i + 100))).toEqual(boatDesigns);
+  });
+
+  it('preserves lantern and barrel metal while finishing the raw boat fittings', () => {
+    const boat = riverboat(new T.Group(), 'open', 42);
+    const lantern = boat.getObjectByName('caged-lantern')!;
+    const barrel = boat.getObjectByName('staved-barrel')!;
+    const frame: T.Mesh[] = [];
+    lantern.traverse(part => {
+      if (part instanceof T.Mesh && !(part.material instanceof T.MeshBasicMaterial)) frame.push(part);
+    });
+    expect(frame.length).toBeGreaterThan(0);
+    for (const part of frame) expect(part.material).toBe(surface('metal'));
+    const hoopMaterials: T.Material[] = [];
+    barrel.traverse(part => {
+      if (part instanceof T.Mesh && !Array.isArray(part.material) && part.userData.tint === '#4d4542')
+        hoopMaterials.push(part.material);
+    });
+    expect(hoopMaterials).toEqual(Array(4).fill(surface('metal')));
+    const mast = boat.getObjectByName('mast') as T.Mesh;
+    expect(mast.material).toBe(surface('timber'));
+    dispose(boat);
   });
 
   it.each(boatDesigns)('keeps the %s within its berth with a legible flag in both configurations', design => {

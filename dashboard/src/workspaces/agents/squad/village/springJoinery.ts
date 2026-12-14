@@ -1,9 +1,11 @@
 import * as T from 'three';
-import { ball, beam, box, disc, group, v } from './models.ts';
+import { ball, beam, bevelBox, box, disc, group, shape, v } from './models.ts';
+import { archStones, carvedFascia, curvedBracket } from './architecturalProfiles.ts';
+import { finishSurface } from './surfaces.ts';
 
 // Hand-cut detail shared by the spring workshop, hall and observatory: pegged
 // joints, carved brackets and bargeboards, rough ashlar, and layered foliage.
-// Every part is a tinted primitive, so it batches into the existing draws.
+// Repeated carved profiles and stones share geometry with the other buildings.
 
 type Random = () => number;
 const scratch = new T.Color();
@@ -19,6 +21,8 @@ export function tone(hex: string, light: number, warm = 0) {
 export const grain = (r: Random, base: string) => tone(base, (r() - 0.5) * 0.07, (r() - 0.5) * 0.012);
 
 const facing = (m: T.Mesh) => ((m.rotation.x = Math.PI / 2), m);
+const oculusRim = new T.TorusGeometry(1, 0.11, 6, 24);
+oculusRim.userData.shared = true;
 
 /** Oak pegs driven through a joint, drawn as small end-grain discs. */
 export function pegs(p: T.Object3D, at: readonly (readonly [number, number])[], z: number, size = 0.022) {
@@ -32,11 +36,13 @@ export function pegs(p: T.Object3D, at: readonly (readonly [number, number])[], 
 export function corbel(p: T.Object3D, c: string, x: number, y: number, z: number, size: number, out = 1) {
   const g = group(p, x, y, z);
   const s = size;
-  box(g, c, 0, -s * 0.15, (out * s * 0.25) / 2, s * 0.55, s * 0.3, s * 0.25);
-  box(g, tone(c, -0.04), 0, -s * 0.48, (out * s * 0.17) / 2, s * 0.5, s * 0.36, s * 0.17);
-  const scroll = disc(g, tone(c, 0.05), 0, -s * 0.66, out * s * 0.17, s * 0.16, s * 0.5);
-  scroll.rotation.z = Math.PI / 2;
-  box(g, tone(c, -0.08), 0, -s * 0.02, out * s * 0.3, s * 0.6, s * 0.04, s * 0.06);
+  curvedBracket(g, c, 0, -s * 0.04, 0, s * 0.54, s * 0.76, s * 0.31, out);
+  for (const side of [-1, 1])
+    curvedBracket(g, tone(c, 0.06), side * s * 0.255, -s * 0.08, out * s * 0.012,
+      s * 0.035, s * 0.61, s * 0.27, out);
+  bevelBox(g, tone(c, -0.08), 0, -s * 0.02, out * s * 0.17, s * 0.6, s * 0.07, s * 0.36);
+  facing(disc(g, '#c09558', 0, -s * 0.61, out * s * 0.08, s * 0.045, s * 0.035));
+  finishSurface(g, 'timber');
   return g;
 }
 
@@ -45,15 +51,15 @@ export function corbel(p: T.Object3D, c: string, x: number, y: number, z: number
  * a thick board, a darker drip edge and a row of scalloped drops beneath it.
  */
 export function bargeboard(p: T.Object3D, c: string, a: T.Vector3, b: T.Vector3, w = 0.05, drops = 0.1) {
-  beam(p, c, a, b, w);
-  const down = v(0, -w * 1.25, 0);
-  beam(p, tone(c, -0.07), a.clone().add(down), b.clone().add(down), w * 0.45);
-  const n = Math.max(2, Math.round(a.distanceTo(b) / drops));
-  for (let i = 1; i < n; i++) {
-    const at = a.clone().lerp(b, i / n);
-    ball(p, tone(c, i % 2 ? 0.03 : -0.03), at.x, at.y - w * 1.75, at.z, w * 0.55, w * 0.7, w * 0.55);
+  const edge = carvedFascia(p, c, a, b, w * 2.25, w * 1.6, Math.max(drops, w * 3));
+  const up = v(0, w * 0.65, 0);
+  beam(edge, tone(c, 0.05), a.clone().add(up), b.clone().add(up), w * 0.24);
+  const n = Math.max(2, Math.round(a.distanceTo(b) / (drops * 2)));
+  for (let i = 0; i < n; i++) {
+    const at = a.clone().lerp(b, (i + 0.5) / n);
+    facing(disc(edge, '#b68a53', at.x, at.y + w * 0.35, at.z + w * 0.85, w * 0.18, w * 0.12));
   }
-  ball(p, tone(c, 0.04), a.x, a.y - w * 0.8, a.z, w * 1.2, w * 1.6, w * 1.2);
+  return edge;
 }
 
 /** A turned finial on a gable peak. */
@@ -146,26 +152,19 @@ export function trailing(p: T.Object3D, r: Random, x: number, y: number, z: numb
 /** A round gable window with a heavy turned frame, cross mullions and four pegs. */
 export function roundWindow(p: T.Object3D, x: number, y: number, z: number, radius: number, frame = '#5a3322') {
   const g = group(p, x, y, z);
-  facing(disc(g, tone(frame, -0.05), 0, 0, 0, radius + 0.075, 0.04));
-  facing(disc(g, tone(frame, 0.06), 0, 0, 0.012, radius + 0.04, 0.03));
-  facing(disc(g, '!#f8a33e', 0, 0, 0.026, radius, 0.004));
-  facing(disc(g, '!#ffdc85', 0, -radius * 0.08, 0.029, radius * 0.72, 0.003));
-  facing(disc(g, '!#fff1c0', radius * 0.15, -radius * 0.18, 0.031, radius * 0.32, 0.002));
-  box(g, frame, 0, 0, 0.034, radius * 2, 0.026, 0.014);
-  box(g, frame, 0, 0, 0.034, 0.026, radius * 2, 0.014);
+  g.name = 'oculus';
+  shape(g, oculusRim, tone(frame, -0.05), 0, 0, 0.006, radius + 0.028, radius + 0.028, 0.6);
+  shape(g, oculusRim, tone(frame, 0.06), 0, 0, 0.024, radius + 0.012, radius + 0.012, 0.3);
+  facing(disc(g, '!#f8a33e', 0, 0, -0.005, radius, 0.004));
+  facing(disc(g, '!#ffdc85', 0, -radius * 0.08, -0.002, radius * 0.72, 0.003));
+  box(g, frame, 0, 0, 0.034, radius * 2, 0.026, 0.026);
+  box(g, frame, 0, 0, 0.034, 0.026, radius * 2, 0.026);
   pegs(g, [[0, radius + 0.045], [0, -radius - 0.045], [radius + 0.045, 0], [-radius - 0.045, 0]], 0.03, 0.014);
   return g;
 }
 
 /** A semicircle of wedge-cut timber or stone blocks framing an arched opening, with a keystone. */
 export function archSurround(p: T.Object3D, r: Random, x: number, y: number, z: number, radius: number, c: string, n = 7, depth = 0.07) {
-  const g = group(p, x, y, z);
-  const chord = ((Math.PI * radius) / n) * 0.92;
-  for (let i = 0; i < n; i++) {
-    const a = ((i + 0.5) * Math.PI) / n;
-    const key = i === (n - 1) / 2;
-    const block = box(g, tone(c, key ? 0.05 : (r() - 0.5) * 0.06), Math.cos(a) * radius, Math.sin(a) * radius, 0, chord, depth * (key ? 1.5 : 1), 0.05 + (key ? 0.015 : 0));
-    block.rotation.z = a - Math.PI / 2;
-  }
-  return g;
+  const colors = Array.from({ length: n }, (_, i) => tone(c, i === Math.floor(n / 2) ? 0.05 : (r() - 0.5) * 0.06));
+  return archStones(p, x, y, z - 0.025, radius, depth, 0.05, colors, n);
 }

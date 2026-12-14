@@ -1,6 +1,8 @@
 import * as T from 'three';
 import { ball, beam, box, disc, group, point, shape, tau, v } from './models.ts';
-import { paper } from './paint.ts';
+import { archedFrame, archedPanel } from './architecturalProfiles.ts';
+import { cagedLantern, turned } from './craftedProps.ts';
+import { finishSurface } from './surfaces.ts';
 
 const stone = '#a89d8c',
   trim = '#ddcfb0',
@@ -33,40 +35,8 @@ const plinth = new T.LatheGeometry(
   [[0, 0], [1.3, 0], [1.3, 0.2], [1.22, 0.26], [1.16, 0.26], [1.16, foot], [0, foot]].map(([x, y]) => new T.Vector2(x, y)),
   8,
 );
-
-function ashlar() {
-  const size = 256,
-    courses = 20,
-    blocks = 24;
-  const { c, random, finish } = paper(size, size, 1846);
-  c.fillStyle = '#d8c9a6';
-  c.fillRect(0, 0, size, size);
-  const h = size / courses,
-    w = size / blocks;
-  for (let row = 0; row < courses; row++) {
-    const shift = row % 2 ? w / 2 : 0;
-    for (let col = -1; col <= blocks; col++) {
-      const tone = 232 + Math.floor(random() * 18),
-        warm = Math.floor(random() * 8);
-      c.fillStyle = `rgb(${tone + 8},${tone - 4 - warm},${tone - 30 - warm})`;
-      c.fillRect(col * w + shift + 0.8, row * h + 0.8, w - 1.6, h - 1.6);
-      c.fillStyle = 'rgba(255,250,235,0.35)';
-      c.fillRect(col * w + shift + 1.2, row * h + 1.2, w - 2.4, 1.6);
-      c.fillStyle = 'rgba(150,120,80,0.14)';
-      c.fillRect(col * w + shift + 1.2, row * h + h - 3, w - 2.4, 1.8);
-    }
-  }
-  for (let i = 0; i < 70; i++) {
-    c.fillStyle = `rgba(${110 + random() * 40},${120 + random() * 40},${80 + random() * 30},${0.08 + random() * 0.12})`;
-    const y = size - Math.pow(random(), 2.2) * size * 0.35;
-    c.beginPath();
-    c.ellipse(random() * size, y, 3 + random() * 8, 2 + random() * 4, 0, 0, tau);
-    c.fill();
-  }
-  const map = finish(9);
-  map.wrapS = T.RepeatWrapping;
-  return new T.MeshLambertMaterial({ map });
-}
+const ashlarBlock = new T.CylinderGeometry(0.992, 1, 1, 3, 1, false, 0.012, tau / 20 - 0.024);
+for (const geometry of [shaft, corbel, drum, glass, roof, plinth, ashlarBlock]) geometry.userData.shared = true;
 
 function arch(p: T.Object3D, a: number, y: number, w: number, h: number, lit: boolean) {
   const r = radius(y) - 0.015;
@@ -74,12 +44,9 @@ function arch(p: T.Object3D, a: number, y: number, w: number, h: number, lit: bo
   slot.rotation.y = a;
   const win = group(slot);
   win.rotation.x = Math.atan((high - low) / rise);
-  const top = h / 2 - w / 2;
   box(win, trim, 0, -h / 2 - 0.035, 0.04, w + 0.14, 0.06, 0.1);
-  box(win, trim, 0, 0, 0.01, w + 0.1, h, 0.06);
-  disc(win, trim, 0, top, 0.01, w / 2 + 0.05, 0.06).rotation.x = Math.PI / 2;
-  box(win, lit ? glow : dusk, 0, -0.02, 0.035, w, h - w / 2, 0.04);
-  disc(win, lit ? glow : dusk, 0, top, 0.035, w / 2, 0.04).rotation.x = Math.PI / 2;
+  archedPanel(win, lit ? glow : dusk, 0, -h / 2, 0.015, w, h, 0.03);
+  archedFrame(win, trim, 0, -h / 2 - 0.04, 0.035, w + 0.1, h + 0.08, 0.065);
   if (w > 0.2) box(win, iron, 0, -0.02, 0.06, 0.02, h - 0.04, 0.02);
   return slot;
 }
@@ -91,7 +58,15 @@ export function springLighthouse(parent: T.Group) {
   const tower = group(l);
   tower.name = 'tower';
   shape(tower, plinth, stone, 0, 0, 0);
-  shape(tower, shaft, ashlar(), 0, 0, 0);
+  shape(tower, shaft, '#9b8875', 0, 0, 0);
+  for (let row = 0; row < 20; row++) {
+    const y = foot + (row + 0.5) * rise / 20;
+    for (let col = 0; col < 20; col++) {
+      const block = shape(tower, ashlarBlock, ['#ded0b1', '#e8d8ba', '#d5c5a8', '#e2d0ae'][(row * 3 + col) % 4]!,
+        0, y, 0, radius(y) + 0.012, rise / 20 - 0.008, radius(y) + 0.012);
+      block.rotation.y = tau * (col + (row % 2) * 0.5) / 20;
+    }
+  }
   disc(tower, trim, 0, 1.6, 0, radius(1.6) + 0.025, 0.07);
   disc(tower, trim, 0, 2.85, 0, radius(2.85) + 0.025, 0.07);
 
@@ -99,16 +74,14 @@ export function springLighthouse(parent: T.Group) {
   door.name = 'door';
   const front = radius(0.85);
   box(door, stone, 0, foot - 0.08, 1.22, 0.66, 0.16, 0.22);
-  box(door, stone, 0, 0.83, front - 0.03, 0.62, 0.82, 0.14);
-  disc(door, stone, 0, 1.08, front - 0.03, 0.31, 0.14).rotation.x = Math.PI / 2;
-  box(door, oak, 0, 0.8, front + 0.03, 0.44, 0.76, 0.06);
-  disc(door, oak, 0, 1.02, front + 0.03, 0.22, 0.06).rotation.x = Math.PI / 2;
+  archedPanel(door, oak, 0, foot, front + 0.018, 0.47, 0.84, 0.045);
+  archedFrame(door, stone, 0, foot - 0.035, front - 0.03, 0.66, 1.0, 0.13);
+  for (const x of [-0.14, -0.046, 0.046, 0.14]) box(door, '#503321', x, 0.77, front + 0.067, 0.008, 0.65, 0.005);
   for (const y of [0.62, 0.92]) box(door, iron, 0, y, front + 0.07, 0.46, 0.035, 0.02);
   ball(door, '#d6a54a', 0.13, 0.82, front + 0.08, 0.025);
   const lampAt = front + 0.12;
   box(door, iron, 0.42, 1.2, lampAt - 0.05, 0.03, 0.03, 0.12);
-  box(door, glow, 0.42, 1.12, lampAt, 0.08, 0.12, 0.08);
-  point(door, iron, 0.42, 1.22, lampAt, 0.07, 0.08);
+  cagedLantern(group(door, 0.42, 1.02, lampAt), 0.17, true, iron);
 
   const stair = group(l);
   stair.name = 'stair-windows';
@@ -140,8 +113,20 @@ export function springLighthouse(parent: T.Group) {
   const lantern = group(l);
   lantern.name = 'lantern';
   shape(lantern, drum, red, 0, deck + 0.14, 0, 1, 0.28, 1).rotation.y = Math.PI / 8;
-  shape(lantern, glass, glow, 0, deck + 0.64, 0, 1, 0.72, 1).rotation.y = Math.PI / 8;
-  ball(lantern, lamp, 0, deck + 0.64, 0, 0.22, 0.3, 0.22);
+  const glazing = new T.MeshStandardMaterial({ color: '#ffe3a7', emissive: '#c27c32', emissiveIntensity: 0.14,
+    transparent: true, opacity: 0.28, roughness: 0.22, metalness: 0.1, depthWrite: false });
+  shape(lantern, glass, glazing, 0, deck + 0.64, 0, 1, 0.72, 1).rotation.y = Math.PI / 8;
+  const lens = group(lantern, 0, deck + 0.35, 0);
+  lens.name = 'fresnel-lens';
+  const lensProfile: [number, number][] = [[0, 0], [0.12, 0]];
+  for (let ring = 0; ring < 8; ring++) {
+    const y = 0.04 + ring * 0.06;
+    const r = 0.23 + 0.045 * Math.sin(ring * Math.PI / 7);
+    lensProfile.push([r, y], [r + 0.018, y + 0.014], [r - 0.025, y + 0.043]);
+  }
+  lensProfile.push([0.12, 0.51], [0, 0.51]);
+  turned(lens, lamp, lensProfile, 24);
+  for (const y of [0, 0.53]) disc(lens, '#d6a54a', 0, y, 0, 0.29, 0.032);
   for (let i = 0; i < 8; i++) {
     const a = (i / 8) * tau;
     box(lantern, iron, Math.sin(a) * 0.55, deck + 0.64, Math.cos(a) * 0.55, 0.04, 0.74, 0.04).rotation.y = a;
@@ -153,9 +138,18 @@ export function springLighthouse(parent: T.Group) {
   const eave = deck + 1.03;
   shape(cap, roof, ember, 0, eave + 0.02, 0, 0.8, 0.06, 0.8).rotation.y = Math.PI / 8;
   shape(cap, roof, red, 0, eave + 0.33, 0, 0.78, 0.58, 0.78).rotation.y = Math.PI / 8;
+  for (let i = 0; i < 8; i++) {
+    const a = i * tau / 8;
+    beam(cap, '#8f2f22', v(Math.sin(a) * 0.72, eave + 0.06, Math.cos(a) * 0.72), v(0, eave + 0.61, 0), 0.018);
+  }
   disc(cap, iron, 0, eave + 0.64, 0, 0.08, 0.08);
   ball(cap, red, 0, eave + 0.72, 0, 0.1);
   beam(cap, iron, v(0, eave + 0.76, 0), v(0, 6, 0), 0.014);
   ball(cap, '#d6a54a', 0, 5.88, 0, 0.035);
+  finishSurface(tower, 'stone');
+  finishSurface(gallery, 'stone', mesh => mesh.userData.tint !== iron);
+  finishSurface(gallery, 'metal', mesh => mesh.userData.tint === iron);
+  finishSurface(door, 'timber', mesh => [oak, '#503321'].includes(mesh.userData.tint));
+  finishSurface(cap, 'metal');
   return l;
 }

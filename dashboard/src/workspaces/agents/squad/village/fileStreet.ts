@@ -5,60 +5,52 @@ import { buildHome, type HomeStyle } from './architecture.ts';
 import { estateSlots, folderLandmark } from './estateLayout.ts';
 import { enamel, folderComplex } from './folderComplex.ts';
 import { fileWorkshop } from './history.ts';
+import { streetTree } from './streetTrees.ts';
 import { ball, bevelBox, box, disc, group, panel, point } from './models.ts';
 import { brush, paper } from './paint.ts';
 import { region } from './region.ts';
 import { foliage } from './town.ts';
 import { finishSurface } from './surfaces.ts';
+import { clothFlag, ironRing, turned } from './craftedProps.ts';
 
 type Land = ReturnType<typeof region>;
 
 export function treeAt(parent: T.Group, land: Land, x: number, z: number, seed: number, size: number) {
-  const tree = group(parent, x, 0, z);
-  tree.scale.setScalar(size);
-  disc(tree, '#664130', 0, 0.72, 0, 0.14, 1.42);
   const leaves = foliage[land.crowns[(seed >>> 8) % 4]!]!;
-  if (land.tree === 1) {
-    for (let j = 0; j < 3; j++) point(tree, leaves[j + 1]!, 0, 1.4 + j * 0.53, 0, 1 - j * 0.18, 1.68);
-  } else {
-    for (let j = 0; j < 8; j++) {
-      const dx = Math.cos(j * 2.4) * 0.57,
-        dz = Math.sin(j * 2.4) * 0.57;
-      ball(
-        tree,
-        leaves[1 + Math.floor(j / 2)]!,
-        dx,
-        1.31 + j * 0.19,
-        dz,
-        0.72,
-        land.tree === 2 ? 1.08 : 0.81,
-        0.74,
-      );
-    }
-  }
+  const tree = streetTree(parent, land.tree, seed, leaves);
+  tree.position.set(x, 0, z);
+  tree.scale.setScalar(size);
 }
 
 export function flag(parent: T.Group, changed = 1) {
   const width = 0.97 + Math.min(0.45, 0.13 * Math.log2(Math.max(1, changed)));
-  box(parent, '#714331', 2.61, 1.74, 1.26, 0.09, 3.48, 0.09);
+  const pole = turned(parent, '#714331', [[0, 0], [0.045, 0], [0.045, 0.05],
+    [0.032, 0.07], [0.032, 0.91], [0.045, 0.94], [0.045, 1], [0, 1]], 12);
+  pole.position.set(2.61, 0, 1.26);
+  pole.scale.y = 3.48;
+  finishSurface(pole, 'timber');
   ball(parent, '#fbab35', 2.61, 3.57, 1.26, 0.13);
   const banner = group(parent, 2.61, 3.06, 1.26);
+  banner.name = 'changed-file-flag';
+  const fittings = group(banner);
   for (const side of [-1, 1]) {
-    disc(banner, '#d49138', 0, side * 0.31, 0, 0.066, 0.07);
+    ironRing(fittings, '#d49138', 0.018, side * 0.28, 0, 0.048, 0.06);
+    disc(fittings, '#d49138', 0, side * 0.31, 0, 0.047, 0.037);
   }
-  for (let i = 0; i < 8; i++) {
-    const fold = Math.sin(i * 0.98);
-    const x = (i + 0.5) * width / 8;
-    const y = 0.044 * fold;
-    const z = 0.075 * fold;
-    const stripe = group(banner, x, y, z);
-    stripe.rotation.y = -Math.cos(i * 0.98) * 0.32;
-    const notch = Math.max(0, i - 4) * 0.062;
-    for (const side of [-1, 1]) {
-      box(stripe, i < 4 ? '!#ffce4c' : '!#f9b734', 0, side * (0.155 + notch / 2), 0,
-        width / 8 + 0.014, 0.315 - notch, 0.067);
-      box(stripe, '#c87620', 0, side * 0.305, 0, width / 8 + 0.014, 0.046, 0.076);
-    }
+  finishSurface(fittings, 'metal');
+  // Turning the shared notched cloth onto its side gives one continuous,
+  // bowed swallowtail while preserving the change-count-dependent width.
+  const hem = clothFlag(banner, '#c87620', width / 2, 0, 0, 0.64, width);
+  hem.rotation.z = Math.PI / 2;
+  finishSurface(hem, 'fabric');
+  for (const side of [-1, 1]) {
+    const cloth = clothFlag(banner, '!#ffce4c', width / 2, 0, side * 0.02, 0.57, width - 0.04);
+    cloth.rotation.z = Math.PI / 2;
+  }
+  for (const side of [-1, 1]) for (let i = 1; i < 12; i++) {
+    const u = i / 12, across = side * 0.46;
+    const fold = Math.sin((across + 0.5) * 5.4) * 0.09 * u + 0.92 ** 5 * 0.035;
+    box(banner, '!#ffe396', width * u, across * 0.57, 0.027 + fold * 0.57, 0.025, 0.008, 0.006);
   }
   box(banner, '#a64830', width * 0.31, 0.036, 0.14, 0.245, 0.245, 0.04).rotation.z = Math.PI / 4;
   box(banner, '!#ffcd47', width * 0.31, 0.036, 0.165, 0.13, 0.13, 0.022).rotation.z = Math.PI / 4;

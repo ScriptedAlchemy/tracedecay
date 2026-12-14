@@ -1,42 +1,21 @@
 import * as T from 'three';
-import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
-import { ball, bevelBox, box, group, shape } from './models.ts';
+import { ball, bevelBox, box, group, shape, v } from './models.ts';
 import { finishSurface } from './surfaces.ts';
+import { archedFrame, archedPanel } from './architecturalProfiles.ts';
+import { clayTile, ridgeCaps } from './roofTiles.ts';
 
 const pyramid = new T.ConeGeometry(Math.SQRT2 / 2, 1, 4);
 pyramid.rotateY(Math.PI / 4);
-
-const opening = new T.Shape();
-opening.moveTo(-0.5, 0);
-opening.lineTo(0.5, 0);
-opening.lineTo(0.5, 0.65);
-opening.absellipse(0, 0.65, 0.5, 0.35, 0, Math.PI, false, 0);
-opening.closePath();
-const glassArch = new T.ExtrudeGeometry(opening, { depth: 1, bevelEnabled: false, curveSegments: 6 });
-const frameShape = opening.clone();
-const aperture = new T.Path();
-aperture.moveTo(-0.38, 0.12);
-aperture.lineTo(0.38, 0.12);
-aperture.lineTo(0.38, 0.65);
-aperture.absellipse(0, 0.65, 0.38, 0.23, 0, Math.PI, false, 0);
-aperture.closePath();
-frameShape.holes.push(aperture);
-const archFrame = mergeVertices(new T.ExtrudeGeometry(frameShape, {
-  depth: 0.9, bevelEnabled: true, bevelSize: 0.014, bevelThickness: 0.05, bevelSegments: 1, curveSegments: 4,
-}));
-archFrame.computeBoundingBox();
-const frameBounds = archFrame.boundingBox!.clone();
-archFrame.translate(0, -frameBounds.min.y, -frameBounds.min.z);
-archFrame.scale(1 / (frameBounds.max.x - frameBounds.min.x),
-  1 / (frameBounds.max.y - frameBounds.min.y), 1 / (frameBounds.max.z - frameBounds.min.z));
+pyramid.userData.shared = true;
 
 export function archedWindow(p: T.Object3D, x: number, y: number, z: number, width: number, height: number,
   trim: string, glass: string) {
   const window = group(p, x, y, z);
   window.name = 'arched-window';
-  shape(window, glassArch, '#46392d', 0, 0, -0.021, width * 0.97, height * 0.98, 0.019).name = 'window-reveal';
-  shape(window, archFrame, trim, 0, 0, 0, width, height, 0.044);
-  shape(window, glassArch, glass, 0, height * 0.12, -0.014, width * 0.76, height * 0.76, 0.015);
+  archedPanel(window, '#46392d', 0, 0, -0.021, width * 0.97, height * 0.98, 0.019).name = 'window-reveal';
+  archedFrame(window, trim, 0, 0, 0, width, height, 0.044);
+  if (width >= 0.3) archedFrame(window, '#8d6946', 0, height * 0.085, 0.015, width * 0.82, height * 0.83, 0.012);
+  archedPanel(window, glass, 0, height * 0.12, -0.014, width * 0.76, height * 0.76, 0.015);
   if (glass.startsWith('!') && width >= 0.3) {
     box(window, '!#ffd28a', 0, height * 0.28, 0.003, width * 0.64, height * 0.22, 0.004);
     box(window, '#69432c', 0, height * 0.26, 0.011, width * 0.65, height * 0.026, 0.018);
@@ -47,7 +26,7 @@ export function archedWindow(p: T.Object3D, x: number, y: number, z: number, wid
   box(window, trim, 0, height * 0.42, 0.018, Math.min(0.026, width * 0.1), height * 0.61, 0.035);
   box(window, trim, 0, height * 0.42, 0.018, width * 0.76, Math.min(0.022, height * 0.08), 0.035);
   bevelBox(window, trim, 0, height * 0.08, 0.025, width * 1.12, 0.035, 0.09);
-  for (const side of [-1, 1])
+  if (width >= 0.3) for (const side of [-1, 1])
     bevelBox(window, trim, side * width * 0.41, height * 0.1, 0.018, width * 0.13, height * 0.11, 0.055);
   return window;
 }
@@ -56,16 +35,27 @@ export function pyramidRoof(p: T.Object3D, c: string, x: number, y: number, z: n
   const roof = group(p, x, y, z);
   roof.name = 'hipped-roof';
   const cap = shape(roof, pyramid, c, 0, h / 2, 0, side, h, side);
-  const courses = Math.max(2, Math.min(6, Math.ceil(h / 0.12)));
-  for (let row = 1; row < courses; row++) {
-    const t = row / courses, span = side * (1 - t), lip = Math.min(0.023, side * 0.04);
+  if (side >= 0.32) {
+    const length = Math.hypot(side / 2, h), rows = Math.max(3, Math.min(8, Math.ceil(length / 0.22)));
     for (let face = 0; face < 4; face++) {
-      const edge = group(roof, 0, h * t, 0);
-      edge.rotation.y = face * Math.PI / 2;
-      bevelBox(edge, c, 0, -lip / 3, span / 2 - lip / 4, span, lip, lip);
+      const pitch = group(roof, 0, h, 0);
+      pitch.rotation.set(Math.atan2(h, side / 2), face * Math.PI / 2, 0, 'YXZ');
+      for (let row = 0; row < rows; row++) {
+        const span = side * (row + 0.2) / rows;
+        const columns = Math.max(1, Math.ceil(span / 0.25));
+        const tileWidth = span / columns;
+        for (let column = 0; column < columns; column++)
+          clayTile(pitch, c, -span / 2 + (column + 0.5) * tileWidth, 0.012,
+            (row + 0.52) * length / rows, tileWidth * 0.96, length / rows * 1.08,
+            Math.min(0.38, side * 0.14));
+      }
+      const angle = face * Math.PI / 2 + Math.PI / 4;
+      ridgeCaps(roof, v(0, h + 0.014, 0),
+        v(Math.sin(angle) * side / Math.SQRT2, 0.015, Math.cos(angle) * side / Math.SQRT2), [c],
+        Math.min(0.12, side * 0.07), Math.min(0.26, side / 3), false);
     }
   }
-  finishSurface(roof, 'terracotta', mesh => mesh === cap);
+  finishSurface(roof, 'terracotta');
   return cap;
 }
 
@@ -74,7 +64,7 @@ export function stoneCourses(p: T.Object3D, width: number, depth: number, height
   colors: readonly string[] = ['#b9a58b', '#a18e77', '#c9b89f', '#ad9b83']) {
   const masonry = group(p, 0, base, 0);
   masonry.name = 'dressed-stone';
-  const rows = Math.max(1, Math.min(4, Math.ceil(height / 0.12)));
+  const rows = Math.max(1, Math.min(10, Math.ceil(height / 0.14)));
   const step = height / rows;
   faces(masonry, width, depth, 0, (face, span, side) => {
     const columns = Math.max(2, Math.ceil(span / 0.32));

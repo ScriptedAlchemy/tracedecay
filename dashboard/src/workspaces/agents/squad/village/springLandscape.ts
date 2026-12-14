@@ -15,12 +15,29 @@ const haze = new T.Color('#a9c5ea');
 const water = -0.65;
 
 const land = new T.MeshLambertMaterial({ vertexColors: true, fog: false });
-const solid = new T.MeshLambertMaterial({ flatShading: true, fog: false });
+const solid = new T.MeshStandardMaterial({ roughness: 0.93, fog: false });
 const glow = new T.MeshBasicMaterial({ fog: false });
 
 const blob = new T.IcosahedronGeometry(1, 1);
+const crownPoints = blob.getAttribute('position');
+for (let i = 0; i < crownPoints.count; i++) {
+  const x = crownPoints.getX(i), y = crownPoints.getY(i), z = crownPoints.getZ(i);
+  const angle = Math.atan2(x, z);
+  const lobe = 0.88 + 0.12 * Math.cos(angle * 5 + y * 3);
+  crownPoints.setXYZ(i, x * lobe, y * (0.94 + 0.06 * Math.cos(angle * 3)), z * lobe);
+}
+blob.computeVertexNormals();
 const lump = new T.IcosahedronGeometry(1, 0);
-const tier = new T.ConeGeometry(1, 1, 8, 1);
+const tier = new T.CylinderGeometry(0.01, 1, 1, 12, 4);
+const needles = tier.getAttribute('position');
+for (let i = 0; i < needles.count; i++) {
+  const y = needles.getY(i), angle = Math.atan2(needles.getX(i), needles.getZ(i));
+  const skirt = 0.86 + 0.14 * Math.cos(angle * 6 + Math.round((y + 0.5) * 4) * 0.6);
+  needles.setX(i, needles.getX(i) * skirt);
+  needles.setZ(i, needles.getZ(i) * skirt);
+  if (y < 0.49 && y > -0.49) needles.setY(i, y + 0.055 * Math.sin(angle * 6));
+}
+tier.computeVertexNormals();
 const trunk = new T.CylinderGeometry(0.62, 1, 1, 6);
 const taper = new T.CylinderGeometry(0.76, 1, 1, 16);
 const drum = new T.CylinderGeometry(1, 1, 1, 14);
@@ -47,6 +64,8 @@ const rocks = [0, 1, 2].map((k) => {
   g.computeVertexNormals();
   return g;
 });
+for (const geometry of [blob, lump, tier, trunk, taper, drum, block, spire, gable, ...rocks]) geometry.userData.shared = true;
+for (const material of [land, solid, glow]) material.userData.shared = true;
 
 const smoothstep = (a: number, b: number, x: number) => {
   const t = Math.min(1, Math.max(0, (x - a) / (b - a)));

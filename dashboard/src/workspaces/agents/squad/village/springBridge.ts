@@ -4,6 +4,7 @@ import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometr
 import { shape } from './models.ts';
 import { brush } from './paint.ts';
 import { deck, river } from './springRoutes.ts';
+import { leafBlade } from './craftedProps.ts';
 
 const { left, right, width, water } = river;
 const middle = (left + right) / 2;
@@ -13,6 +14,7 @@ const rise = deck(middle) - spring - 0.48;
 const limestone = ['#e9c6a3', '#e6bb94', '#d5b2a3', '#d5b7a2', '#e8c9ab', '#c7ae9e'];
 const rubble = ['#b69b92', '#b9a99a', '#c9ab9b', '#a3918b', '#c69c7a', '#d4ad96'];
 const leaf = new T.OctahedronGeometry();
+leaf.userData.shared = true;
 const { lerp } = T.MathUtils;
 
 // One small, repeating mineral grain map for all the stone faces.
@@ -70,8 +72,12 @@ function masonry(random: () => number) {
   function finish(parent: T.Group) {
     const mesh = mergeGeometries(pieces);
     mesh.computeVertexNormals();
-    const material = new T.MeshLambertMaterial({ vertexColors: true, map: grain(random) });
+    const mineral = grain(random);
+    const material = new T.MeshStandardMaterial({ vertexColors: true, map: mineral,
+      bumpMap: mineral, bumpScale: 0.018, roughness: 0.94 });
     shape(parent, mesh, material, 0, 0, 0);
+    for (const piece of pieces) piece.dispose();
+    block.dispose();
   }
   return { place, finish };
 }
@@ -206,7 +212,7 @@ function greenery(bridge: T.Group, r: () => number) {
           const size = 0.058 * (1 - i / length * 0.6) * (0.67 + r() * 0.53);
           const y = deck(root) + 0.24 - i * 0.042;
           const z = side * (width / 2 + (i < 2 ? 0.092 : 0.062) + r() * 0.019);
-          const m = shape(bridge, leaf, green[Math.floor(r() * green.length)]!,
+          const m = leafBlade(bridge, green[Math.floor(r() * green.length)]!,
             root + dx + Math.sin(0.6 * i) * 0.035, y, z, size * 0.78, size * 1.32, size * 0.44);
           m.rotation.set(r() * 0.64, r() - 0.5, dx * 26);
           if (i < 3 && r() < 0.33)

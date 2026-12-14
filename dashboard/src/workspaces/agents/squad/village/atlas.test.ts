@@ -5,6 +5,7 @@ import { island } from './atlasTerrain.ts';
 import { dispose, v } from './models.ts';
 import { brush } from './paint.ts';
 import type * as paint from './paint.ts';
+import { sharedSurface } from './surfaces.ts';
 import { walkSurface } from './walking.ts';
 import type { RoadGrade } from './worldmap.ts';
 
@@ -150,7 +151,7 @@ describe('district archipelago', () => {
     }
   });
 
-  it('batches added districts into the same number of draws and releases their GPU resources', () => {
+  it('batches added districts into the same number of draws and releases owned GPU resources', () => {
     const draws = (surface: T.Group) => {
       const meshes: T.Mesh[] = [];
       surface.traverse((part) => { if (part instanceof T.Mesh) meshes.push(part); });
@@ -160,18 +161,26 @@ describe('district archipelago', () => {
     expect(draws(many.surface)).toHaveLength(draws(six.surface).length);
     const meshes = draws(many.surface);
     const resources = new Set<{ dispose(): void }>();
+    const shared = new Set<{ dispose(): void }>();
     for (const mesh of meshes) {
       if (mesh instanceof T.InstancedMesh) resources.add(mesh);
-      resources.add(mesh.geometry);
-      if (mesh.material instanceof T.MeshBasicMaterial && mesh.material.map) resources.add(mesh.material.map);
-      if (!(mesh instanceof T.InstancedMesh)) resources.add(mesh.material as T.Material);
+      (mesh.geometry.userData.shared === true ? shared : resources).add(mesh.geometry);
+      const material = mesh.material as T.Material;
+      const owner = sharedSurface(material) || material.userData.shared === true ? shared : resources;
+      // Surface-library maps remain live with the other atlas. Per-atlas water
+      // and terrain maps, including normal relief, must still be released.
+      for (const value of Object.values(material)) if (value instanceof T.Texture) owner.add(value);
+      if (owner === shared || !(mesh instanceof T.InstancedMesh)) owner.add(material);
     }
     const releases = [...resources].map((resource) => vi.spyOn(resource, 'dispose'));
+    const retained = [...shared].map((resource) => vi.spyOn(resource, 'dispose'));
     charts.pop();
-    dispose(many.surface);
-    for (const released of releases) {
-      expect(released).toHaveBeenCalledOnce();
-      released.mockRestore();
+    try {
+      dispose(many.surface);
+      for (const released of releases) expect(released).toHaveBeenCalledOnce();
+      for (const preserved of retained) expect(preserved).not.toHaveBeenCalled();
+    } finally {
+      for (const spy of [...releases, ...retained]) spy.mockRestore();
     }
   });
 

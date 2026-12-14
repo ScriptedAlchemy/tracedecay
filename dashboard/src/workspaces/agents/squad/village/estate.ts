@@ -406,6 +406,7 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
     },
     stop,
     close() {
+      if (closed) return;
       closed = true;
       leaveGuided();
       stop();
@@ -417,6 +418,7 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
       sky.dispose();
       light.shadow.dispose();
       renderer.dispose();
+      renderer.forceContextLoss();
       delete canvas.dataset.rendered;
     },
   };

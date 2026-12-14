@@ -13,12 +13,13 @@ const palettes = {
 // Two closed, folded leaves share one sprig. Dense crowns retain their silhouette
 // without transparent cards, per-leaf materials, or one instance for every leaf.
 function leafGeometry() {
-  const rim = [v(0, 0, -1), v(0.55, 0, 0), v(0, 0, 1), v(-0.55, 0, 0)];
+  const rim = [v(0, 0.11, -1), v(0.4, 0.03, -0.52), v(0.53, -0.035, 0.24),
+    v(0, 0.13, 1), v(-0.53, -0.035, 0.24), v(-0.4, 0.03, -0.52)];
   const positions: number[] = [];
   for (let i = 0; i < rim.length; i++) {
     const next = rim[(i + 1) % rim.length]!;
-    positions.push(...rim[i]!.toArray(), 0, 0.15, 0, ...next.toArray(),
-      ...next.toArray(), 0, -0.06, 0, ...rim[i]!.toArray());
+    positions.push(...rim[i]!.toArray(), 0, 0.2, 0, ...next.toArray(),
+      ...next.toArray(), 0, 0.14, 0, ...rim[i]!.toArray());
   }
   const paired: number[] = [];
   for (const side of [-1, 1]) {
@@ -62,6 +63,7 @@ function blossomGeometry() {
 const leaf = leafGeometry();
 const blossom = blossomGeometry();
 const pollen = new T.OctahedronGeometry(1);
+for (const geometry of [canopyMass, leaf, blossom, pollen]) geometry.userData.shared = true;
 
 function bloom(parent: T.Object3D, color: string, x: number, y: number, z: number, radius: number, turn: number) {
   const petals = shape(parent, blossom, color, x, y, z, radius, radius, radius);
@@ -106,14 +108,14 @@ export function canopyTree(parent: T.Object3D, seed: number, tone: keyof typeof 
     // Leaves sit around the branch-supported crown, including its underside.
     // The measured envelope is unchanged even though the outline is no longer
     // a handful of smooth balls. Count is fixed, independent of frame rate.
-    for (let j = 0; j < 20; j++) {
+    for (let j = 0; j < 14; j++) {
       const a = j * 2.39996 + turn;
-      const h = 1 - 2 * (j + 0.5) / 20, rim = Math.sqrt(1 - h * h);
+      const h = 1 - 2 * (j + 0.5) / 14, rim = Math.sqrt(1 - h * h);
       const xx = center.x + Math.cos(a) * rx * rim * 0.82;
       const yy = center.y + ry * h * 0.82;
       const zz = center.z + Math.sin(a) * rz * rim * 0.82;
       const outward = v(Math.cos(a) * rim, h, Math.sin(a) * rim);
-      const size = 0.036 + random() * 0.014;
+      const size = 0.048 + random() * 0.014;
       const tuft = shape(crown, leaf, colors[Math.min(4, Math.max(1, 2 + Math.round(h * 2)))]!,
         xx, yy, zz, size, size * 0.6, size);
       tuft.quaternion.setFromUnitVectors(v(0, 1, 0), outward);
@@ -127,6 +129,7 @@ export function canopyTree(parent: T.Object3D, seed: number, tone: keyof typeof 
   }
   finishSurface(trunk, 'timber');
   finishSurface(branches, 'timber');
+  finishSurface(crown, 'foliage');
   return tree;
 }
 
@@ -150,6 +153,7 @@ export function meadowClump(parent: T.Object3D, seed: number, flowering = true) 
     bloom(root, ['#fff4d5', '#f3aac0', '#e7b64e', '#e8c8e9', '#fff5e5'][i]!,
       x, height, z, 0.042 + random() * 0.018, angle);
   }
+  finishSurface(root, 'foliage', mesh => [leaf, blossom, pollen].includes(mesh.geometry));
   return root;
 }
 
@@ -175,5 +179,6 @@ export function ivyCascade(parent: T.Object3D, seed: number) {
       from = to;
     }
   }
+  finishSurface(root, 'foliage');
   return root;
 }

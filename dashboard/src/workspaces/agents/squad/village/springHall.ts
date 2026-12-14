@@ -2,9 +2,11 @@ import * as T from 'three';
 import { pyramidRoof, stoneCourses } from './estateFacade.ts';
 import { ball, beam, bevelBox, box, disc, group, panel, shape, v } from './models.ts';
 import { brush, paper } from './paint.ts';
-import { pegs } from './springJoinery.ts';
+import { ashlar, bargeboard, corbel, pegs } from './springJoinery.ts';
 import { bloom } from './springShopDetails.ts';
 import { finishSurface } from './surfaces.ts';
+import { archedFrame, archedPanel, archStones, curvedBracket, piercedWall } from './architecturalProfiles.ts';
+import { clayTile, ridgeCaps } from './roofTiles.ts';
 
 type Rng = () => number;
 
@@ -25,6 +27,9 @@ const gableWall = new T.ExtrudeGeometry(
   new T.Shape([new T.Vector2(-0.5, 0), new T.Vector2(0.5, 0), new T.Vector2(0, 1)]),
   { depth: 1, bevelEnabled: false },
 ).translate(0, 0, -0.5);
+gableWall.userData.shared = true;
+const fanlight = new T.CircleGeometry(1, 24, 0, Math.PI);
+fanlight.userData.shared = true;
 
 function face(p: T.Object3D, x: number, y: number, z: number, turn: number) {
   const f = group(p, x, y, z);
@@ -41,35 +46,37 @@ function roof(p: T.Object3D, x: number, y: number, z: number, span: number, leng
   const slope = Math.atan2(rise, span / 2);
   const run = Math.hypot(span / 2, rise) + eaves;
   const len = length + 2 * ends;
-  const step = 0.27;
+  const step = 0.28;
   for (const s of [-1, 1]) {
     const deck = group(r, 0, rise, 0);
     deck.name = 'roof-slope';
     deck.rotation.z = -s * slope;
     box(deck, '#7b3222', (s * run) / 2, 0.02, 0, run, 0.05, len);
-    for (let bottom = run; bottom > 0.05; bottom -= step) {
-      const top = Math.max(0, bottom - step * 1.45);
-      let at = -len / 2;
-      while (at < len / 2 - 0.02) {
-        const seg = Math.min(len / 2 - at, 0.3 + random() * 0.32);
-        box(deck, clay[Math.floor(random() * clay.length)]!, (s * (bottom + top)) / 2, 0.075, at + seg / 2,
-          bottom - top, 0.05, seg - 0.025).rotation.z = s * 0.12;
-        at += seg;
+    const rows = Math.max(3, Math.ceil(run / step)), columns = Math.max(3, Math.ceil(len / 0.3));
+    const along = run / rows, across = len / columns;
+    for (let row = 0; row < rows; row++) {
+      const offset = (row % 2) * 0.5;
+      for (let column = -offset; column < columns; column++) {
+        const from = Math.max(0, column), to = Math.min(columns, column + 1);
+        const tile = clayTile(deck, clay[Math.floor(random() * clay.length)]!,
+          s * (row + 0.5) * along, 0.074 + (rows - row) * 0.001,
+          -len / 2 + (from + to) * across / 2, (to - from) * across - 0.012,
+          along * 1.13, 0.5);
+        tile.rotation.y = Math.PI / 2;
       }
-      beam(deck, '#9c3b25', v(s * bottom, 0.11, -len / 2), v(s * bottom, 0.11, len / 2), 0.04);
     }
     for (const e of [-1, 1]) {
       box(deck, timber, (s * run) / 2, -0.02, e * (len / 2 + 0.045), run, 0.28, 0.09);
       box(deck, oak, (s * (run - 0.06)) / 2, -0.17, e * (len / 2 + 0.04), run - 0.06, 0.05, 0.07);
       beam(deck, '#a8432a', v(0, 0.13, e * (len / 2 - 0.02)), v(s * run, 0.13, e * (len / 2 - 0.02)), 0.055);
+      bargeboard(deck, oak, v(0, -0.13, e * (len / 2 + 0.072)),
+        v(s * run, -0.13, e * (len / 2 + 0.072)), 0.044, 0.2);
     }
     box(deck, timber, s * (run - 0.02), -0.03, 0, 0.08, 0.22, len);
     for (let at = -len / 2 + 0.22; at < len / 2 - 0.12; at += 0.42)
       box(deck, oak, s * (run - eaves / 2 - 0.03), -0.05, at, eaves, 0.07, 0.07);
   }
-  beam(r, '#8e3622', v(0, rise + 0.13, -len / 2 - 0.04), v(0, rise + 0.13, len / 2 + 0.04), 0.085);
-  for (let at = -len / 2 + 0.17; at < len / 2 - 0.1; at += 0.34)
-    box(r, '#b04a2c', 0, rise + 0.21, at, 0.1, 0.1, 0.1).rotation.z = Math.PI / 4;
+  ridgeCaps(r, v(0, rise + 0.1, -len / 2 - 0.02), v(0, rise + 0.1, len / 2 + 0.02), clay, 0.21, 0.3);
   if (finial) for (const e of [-1, 1]) {
     box(r, oak, 0, rise + 0.24, e * (len / 2 + 0.08), 0.08, 0.32, 0.08);
     pyramidRoof(r, gold, 0, rise + 0.38, e * (len / 2 + 0.08), 0.13, 0.28);
@@ -136,21 +143,24 @@ function pane(f: T.Object3D, x: number, y: number, w: number, h: number, random:
   opts: { arch?: boolean; box?: boolean; panes?: number } = {}) {
   const win = group(f, x, y, 0);
   win.name = 'window';
-  box(win, timber, 0, 0, 0.05, w + 0.16, h + 0.16, 0.1);
-  box(win, glow, 0, 0, 0.1, w, h, 0.02);
-  box(win, lamp, 0, -h * 0.06, 0.112, w * 0.58, h * 0.62, 0.004);
   if (opts.arch) {
-    disc(win, timber, 0, h / 2, 0.05, w / 2 + 0.08, 0.1).rotation.x = Math.PI / 2;
-    disc(win, glow, 0, h / 2, 0.1, w / 2, 0.02).rotation.x = Math.PI / 2;
-    disc(win, lamp, 0, h / 2, 0.112, w * 0.29, 0.004).rotation.x = Math.PI / 2;
+    archedPanel(win, '#3b2a22', 0, -h / 2 - 0.06, -0.012, w + 0.12, h + w / 2 + 0.12, 0.04);
+    archedFrame(win, timber, 0, -h / 2 - 0.08, 0.03, w + 0.16, h + w / 2 + 0.16, 0.1);
+    archedPanel(win, glow, 0, -h / 2, 0.04, w, h + w / 2, 0.012);
+    archedFrame(win, oak, 0, -h / 2, 0.067, w, h + w / 2, 0.025);
+    archStones(win, 0, h / 2, 0.018, w / 2 + 0.13, 0.14, 0.12,
+      [stone, '#c4bbab', '#d8cfbd'], 9);
     box(win, timber, 0, h / 2 + w / 4, 0.125, 0.035, w / 2, 0.03);
-    for (let i = 0; i <= 4; i++) {
-      const a = (i * Math.PI) / 4,
-        rad = w / 2 + 0.12;
-      box(win, i === 2 ? '#d8cfbd' : i % 2 ? stone : '#c4bbab', Math.cos(a) * rad, h / 2 + Math.sin(a) * rad, 0.07,
-        i === 2 ? 0.15 : 0.12, 0.15, 0.12).rotation.z = a - Math.PI / 2;
+  } else {
+    box(win, '#3b2a22', 0, 0, 0.018, w + 0.13, h + 0.13, 0.065);
+    box(win, glow, 0, 0, 0.058, w, h, 0.012);
+    for (const s of [-1, 1]) {
+      bevelBox(win, timber, s * (w / 2 + 0.035), 0, 0.072, 0.09, h + 0.14, 0.12);
+      bevelBox(win, timber, 0, s * (h / 2 + 0.035), 0.072, w + 0.14, 0.09, 0.12);
     }
-  } else if (h >= 0.4) box(win, oak, 0, h / 2 + 0.12, 0.08, w + 0.3, 0.09, 0.13);
+    if (h >= 0.4) box(win, oak, 0, h / 2 + 0.12, 0.08, w + 0.3, 0.09, 0.13);
+  }
+  box(win, lamp, 0, -h * 0.06, 0.076, w * 0.58, h * 0.62, 0.004);
   const panes = opts.panes ?? 2;
   for (let i = 1; i < panes; i++) box(win, timber, -w / 2 + (w * i) / panes, 0, 0.125, 0.035, h, 0.03);
   for (const at of h > 0.5 ? [0.2, -0.16] : [0.12]) box(win, timber, 0, h * at, 0.125, w, 0.035, 0.03);
@@ -181,12 +191,12 @@ function lantern(f: T.Object3D, x: number, y: number) {
 }
 
 function doorway(f: T.Object3D, random: Rng) {
-  const d = group(f);
+  const d = group(f, 0, 0, -0.075);
   d.name = 'doorway';
   const r = 0.58,
     spring = 1.38;
-  box(d, '#3b2619', 0, spring / 2, 0.01, 2 * r, spring, 0.04);
-  disc(d, lamp, 0, spring, 0.02, r, 0.04).rotation.x = Math.PI / 2;
+  archedPanel(d, '#3b2619', 0, 0, -0.025, 2 * r, spring + r, 0.07);
+  shape(d, fanlight, lamp, 0, spring, 0.022, r, r, 1);
   for (let i = 1; i < 6; i++) {
     const a = (i * Math.PI) / 6;
     box(d, timber, (Math.cos(a) * r) / 2, spring + (Math.sin(a) * r) / 2, 0.05, 0.03, r, 0.02).rotation.z = a - Math.PI / 2;
@@ -205,12 +215,8 @@ function doorway(f: T.Object3D, random: Rng) {
     box(d, stone, s * (r + 0.13), spring / 2, 0.06, 0.26, spring, 0.18);
     for (let y = 0.25; y < spring; y += 0.36) box(d, stoneDark, s * (r + 0.13), y, 0.155, 0.28, 0.03, 0.01);
   }
-  for (let i = 0; i <= 8; i++) {
-    const a = (i * Math.PI) / 8;
-    const rad = r + 0.13;
-    box(d, i === 4 ? '#d8cfbd' : i % 2 ? stone : '#c4bbab', Math.cos(a) * rad, spring + Math.sin(a) * rad,
-      0.07, i === 4 ? 0.26 : 0.2, 0.3, 0.2).rotation.z = a - Math.PI / 2;
-  }
+  archStones(d, 0, spring, -0.035, r + 0.13, 0.26, 0.23,
+    [stone, '#c4bbab', '#d8cfbd'], 11);
   box(d, gold, 0, spring + r + 0.2, 0.19, 0.12, 0.12, 0.03).rotation.z = Math.PI / 4;
   box(d, stone, 0, 0.04, 0.12, 2 * r + 0.7, 0.08, 0.28);
   for (const s of [-1, 1]) {
@@ -341,9 +347,6 @@ function lookout(p: T.Object3D, x: number, z: number, base: number, random: Rng)
     box(f, timber, 0, -0.04, 0.02, w + 0.5, 0.14, 0.06);
   }
   pyramidRoof(t, '#b84a2b', 0, deck + 0.06, 0, w + 0.45, 1.25);
-  for (const k of [0.62, 0.3])
-    pyramidRoof(t, k > 0.5 ? '#a8432a' : '#c4542d', 0, deck + 0.09 + 1.25 * (1 - k), 0, (w + 0.45) * k, 1.25 * k);
-  pyramidRoof(t, '#9c3b25', 0, deck + 0.06, 0, w + 0.5, 0.2);
   disc(t, gold, 0, deck + 1.36, 0, 0.05, 0.12);
   ball(t, gold, 0, deck + 1.46, 0, 0.07);
   pyramidRoof(t, gold, 0, deck + 1.5, 0, 0.07, 0.2);
@@ -369,17 +372,25 @@ export function springHall(parent: T.Group, label: string, seed: number) {
     rise = 1.8;
 
   plinth(hall, 0, back / 2, 3, -back);
-  box(hall, plaster, 0, lower / 2, back / 2, 3, lower, -back);
+  box(hall, plaster, 0, lower / 2, (back - 0.28) / 2, 3, lower, -back - 0.28);
+  piercedWall(group(hall, 0, 0, -0.28), '#c4bbab', 3, lower, 0.28,
+    [{ x: 0, bottom: 0.03, width: 1.16, height: 1.93 }]);
   quoins(hall, 0, back / 2, 3, -back, 0.33, lower);
   box(hall, plaster, 0, (lower + eave) / 2, (back + jetty) / 2, 3.1, eave - lower, jetty - back);
   roof(hall, 0, eave, (back + jetty) / 2, 3.1, jetty - back, rise, 0, random);
   const front = face(hall, 0, 0, 0, 0);
+  for (const s of [-1, 1]) {
+    const masonry = ashlar(front, random, s < 0 ? -1.5 : 0.86, s < 0 ? -0.86 : 1.5,
+      0.34, lower - 0.04, 0.012, [stone, '#c4bbab', '#d8cfbd'], 0.25);
+    masonry.name = 'front-masonry';
+    finishSurface(masonry, 'stone');
+  }
   timbers(front, 3, 0.3, lower, [-0.86, 0.86], [-1.18, 1.18]);
   doorway(front, random);
   for (const s of [-1, 1]) lantern(front, s * 1.12, 1.72);
   box(front, timber, 0, lower + 0.02, 0.1, 3.2, 0.14, 0.2);
   for (let i = 0; i < 6; i++)
-    box(front, oak, -1.4 + i * 0.56, lower - 0.08, 0.07, 0.07, 0.12, 0.14);
+    corbel(front, oak, -1.4 + i * 0.56, lower - 0.04, 0.035, 0.3);
   const upper = face(hall, 0, 0, jetty, 0);
   timbers(upper, 3.1, lower + 0.07, eave, [-0.56, 0.56]);
   box(upper, timber, 0, 2.6, 0.03, 3.1, 0.07, 0.05);
@@ -396,6 +407,8 @@ export function springHall(parent: T.Group, label: string, seed: number) {
     timbers(side, -back, 0.3, lower, [-0.9, 0.9]);
     const upperSide = face(hall, s * 1.55, 0, (back + jetty) / 2, (s * Math.PI) / 2);
     timbers(upperSide, jetty - back, lower + 0.07, eave, [-1.1, 0, 1.1]);
+    for (const x of [-1.65, 0, 1.65])
+      curvedBracket(upperSide, oak, x, eave - 0.08, 0.035, 0.11, 0.26, 0.17);
     pane(upperSide, s * 1.6, 2.85, 0.42, 0.55, random);
   }
   const rear = face(hall, 0, 0, back, Math.PI);

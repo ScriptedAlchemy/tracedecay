@@ -4,6 +4,8 @@ import { brush } from './paint.ts';
 import { archSurround, ashlar, bargeboard, corbel, finial, grain, leafSpray, pegs, roundWindow, tone, trailing } from './springJoinery.ts';
 import { archWindow, barrel, bloom, craftCounter, crate, hangingSign, petals, pot, stallShelves, vine, wallLantern } from './springShopDetails.ts';
 import { finishSurface } from './surfaces.ts';
+import { archedPanel, archStones, curvedBracket, piercedWall } from './architecturalProfiles.ts';
+import { clayTile, ridgeCaps } from './roofTiles.ts';
 
 const plaster = '#f2dfba',
   plasterShade = '#e4c99c',
@@ -21,6 +23,7 @@ const crossRoofY = (c: { x: number; half: number; pitch: number }, base: number,
   base + (c.half - Math.abs(x - c.x)) * Math.tan(c.pitch);
 
 const prism = new T.CylinderGeometry(1, 1, 1, 3);
+prism.userData.shared = true;
 
 function gableEnd(p: T.Object3D, c: string, x: number, y: number, z: number, base: number, height: number, depth: number, yaw = 0) {
   const g = group(p, x, y, z);
@@ -45,7 +48,6 @@ function roofSlope(
   width: number,
   length: number,
   keep: Keep = () => true,
-  barrels = true,
 ) {
   const g = group(p, at.x, at.y, at.z);
   g.rotation.set(pitch - Math.PI / 2, yaw, 0, 'YXZ');
@@ -54,29 +56,19 @@ function roofSlope(
   for (const s of [-1, 1]) box(g, timber, s * (width / 2 + 0.025), length / 2 - 0.02, -0.04, 0.05, length + 0.04, 0.14);
   box(g, timber, 0, 0.02, -0.07, width + 0.1, 0.05, 0.1);
   const covering = group(g);
-  const step = 0.19,
-    columns = Math.round(width / 0.19),
+  const step = 0.23,
+    columns = Math.max(3, Math.round(width / 0.23)),
     span = width / columns,
     spot = v();
   for (let i = 0; i * step < length - 0.04; i++) {
     const y = 0.1 + i * step;
-    if (!barrels) {
-      box(covering, clay[(r() * clay.length) | 0]!, 0, y, 0.012, width, step + 0.03, 0.035).rotation.x = -0.1;
-      continue;
-    }
     for (let j = 0; j < columns; j++) {
       const x = -width / 2 + span * (j + 0.5);
       if (!keep(spot.set(x, y, 0).applyMatrix4(g.matrix))) continue;
       const c = tone(clay[(r() * clay.length) | 0]!, (r() - 0.5) * 0.05 - (i ? 0 : 0.03));
-      const tile = disc(covering, c, x + (r() - 0.5) * 0.012, y, 0.008, span * 0.5, step + 0.05);
-      tile.scale.z = span * 0.3;
-      tile.rotation.x = -0.13;
-      tile.rotation.y = (r() - 0.5) * 0.06;
-      if (!i) {
-        const mouth = disc(covering, '#5e2314', x, -0.026, 0.014, span * 0.36, 0.012);
-        mouth.scale.z = span * 0.2;
-        mouth.rotation.x = -0.13;
-      }
+      const tile = clayTile(covering, c, x + (r() - 0.5) * 0.01, y, 0.014,
+        span * 0.97, step + 0.055, span * 1.75);
+      tile.rotation.set(Math.PI / 2 - 0.06, 0, (r() - 0.5) * 0.025);
     }
   }
   for (let i = 0; i < columns; i += 2)
@@ -87,12 +79,8 @@ function roofSlope(
 }
 
 function ridge(p: T.Object3D, r: () => number, a: T.Vector3, b: T.Vector3) {
-  const n = Math.max(2, Math.round(a.distanceTo(b) / 0.26));
-  for (let i = 0; i < n; i++) {
-    const at = a.clone().lerp(b, (i + 0.5) / n);
-    const cap = disc(p, clay[(r() * 3) | 0]!, at.x, at.y, at.z, 0.085, a.distanceTo(b) / n + 0.02);
-    cap.quaternion.setFromUnitVectors(v(0, 1, 0), b.clone().sub(a).normalize());
-  }
+  const colors = Array.from({ length: 6 }, () => clay[(r() * clay.length) | 0]!);
+  return ridgeCaps(p, a, b, colors, 0.17, 0.26);
 }
 
 function roofs(shop: T.Group, r: () => number) {
@@ -107,7 +95,7 @@ function roofs(shop: T.Group, r: () => number) {
     at.y > mainRoofY(dormer.front) - 0.05 &&
     at.y < crossRoofY(dormer, dormer.wall, at.x) + 0.08;
   roofSlope(roof, r, v(0, main.eaveY, main.eaveZ), 0, mainPitch, 4.1, slopeLength, (at) => !underGable(at) && !underDormer(at));
-  roofSlope(roof, r, v(0, main.eaveY, 2 * main.ridgeZ - main.eaveZ), Math.PI, mainPitch, 4.1, slopeLength, undefined, false);
+  roofSlope(roof, r, v(0, main.eaveY, 2 * main.ridgeZ - main.eaveZ), Math.PI, mainPitch, 4.1, slopeLength);
   ridge(roof, r, v(-2.08, main.ridgeY + 0.03, main.ridgeZ), v(2.08, main.ridgeY + 0.03, main.ridgeZ));
 
   const exposed = (at: T.Vector3) => at.y > mainRoofY(at.z) - 0.04;
@@ -155,15 +143,24 @@ function walls(shop: T.Group, r: () => number) {
   const wall = group(shop);
   wall.name = 'walls';
   const top = mainRoofY(0);
-  box(wall, plaster, -1.5, top / 2, -0.06, 0.8, top, 0.12);
+  piercedWall(group(wall, -1.5, 0, -0.12), plaster, 0.8, top, 0.12,
+    [{ x: 0, bottom: 0.95, width: 0.5, height: 0.87 }]);
   box(wall, plaster, -0.36, (1.6 + top) / 2, -0.06, 1.48, top - 1.6, 0.12);
-  box(wall, plaster, 1.14, 1.15, -0.06, 1.52, 2.3, 0.12);
+  piercedWall(group(wall, 1.14, 0, -0.12), plaster, 1.52, 2.3, 0.12,
+    [{ x: 0.12, bottom: 0.14, width: 0.62, height: 1.31 },
+      { x: -0.46, bottom: 0.96, width: 0.24, height: 0.44 }]);
   box(wall, plaster, 0.57, (2.3 + top) / 2 + 0.02, -0.06, 0.38, top - 2.3 + 0.04, 0.12);
-  box(wall, plaster, 0, top / 2, -2.54, 3.8, top, 0.12);
+  const backWall = group(wall, 0, 0, -2.48);
+  backWall.rotation.y = Math.PI;
+  piercedWall(backWall, plaster, 3.8, top, 0.12,
+    [{ x: 0.62, bottom: 1.32, width: 0.4, height: 0.7 }]);
   const gableHeight = crossRoofY(gable, main.eaveY, gable.x) - main.eaveY - 0.09;
   gableEnd(wall, plaster, gable.x, 2.3, -0.06, 2 * (gable.half - 0.07), gableHeight, 0.1);
   for (const s of [-1, 1]) {
-    box(wall, plaster, s * 1.84, 1.15, -1.3, 0.12, 2.3, 2.6);
+    const side = group(wall, s * 1.78, 0, -1.3);
+    side.rotation.y = s * Math.PI / 2;
+    piercedWall(side, plaster, 2.6, 2.3, 0.12,
+      [{ x: s > 0 ? 0 : -0.62, bottom: 1, width: s > 0 ? 0.46 : 0.4, height: s > 0 ? 0.78 : 0.7 }]);
     gableEnd(wall, plaster, s * 1.85, 2.3, -1.3, 3.2, main.ridgeY - 2.36, 0.1, Math.PI / 2);
   }
 
@@ -279,14 +276,13 @@ function doorway(shop: T.Group, r: () => number) {
   for (let i = 0; i < 3; i++) box(d, stone[(i * 2 + 2) % 4]!, -0.27 + i * 0.27, 0.135, 0.33 + (i % 2) * 0.01, 0.255, 0.02, 0.6);
   box(d, stone[3]!, 0, 0.035, 0.74, 0.74, 0.07, 0.24);
   for (let i = 0; i < 2; i++) box(d, stone[i * 2]!, -0.18 + i * 0.37, 0.072, 0.75, 0.35, 0.012, 0.22);
-  box(d, timber, 0, 0.64, 0.01, 0.76, 1.0, 0.04);
-  disc(d, timber, 0, 1.14, 0.01, 0.38, 0.04).rotation.x = Math.PI / 2;
-  disc(d, '#8a5233', 0, 1.14, 0.035, 0.31, 0.03).rotation.x = Math.PI / 2;
-  for (let i = 0; i < 9; i++) {
-    const a = (i + 0.5) * Math.PI / 9;
-    bevelBox(d, i % 2 ? timber : '#885a38', Math.cos(a) * 0.353,
-      1.14 + Math.sin(a) * 0.353, 0.048, 0.09, 0.05, 0.055).rotation.z = a - Math.PI / 2;
-  }
+  archedPanel(d, timber, 0, 0.14, -0.055, 0.76, 1.38, 0.085);
+  archedPanel(d, '#8a5233', 0, 0.14, 0.028, 0.62, 1.31, 0.032);
+  archStones(d, 0, 1.14, -0.01, 0.363, 0.09, 0.105,
+    [stone[0]!, stone[2]!, stone[1]!], 9);
+  for (const side of [-1, 1]) for (let row = 0; row < 5; row++)
+    bevelBox(d, stone[(row + (side > 0 ? 1 : 0)) % stone.length]!, side * 0.363,
+      0.24 + row * 0.2, 0.04, 0.11, 0.19, 0.12);
   for (let i = 0; i < 5; i++) {
     const x = -0.248 + i * 0.124;
     box(d, ['#8a5233', '#96603b', '#7e4a2e'][(i + (r() * 2) | 0) % 3]!, x, 0.64, 0.035, 0.12, 1.0, 0.03);
@@ -338,7 +334,7 @@ export function springWorkshop(parent: T.Group, label: string, seed: number): vo
   const porchFrame = group(porch);
   for (const side of [-1, 1]) {
     const x = 0.77 * side;
-    beam(porchFrame, timber, v(x, 1.42, 0), v(x, 1.81, 0.56), 0.047);
+    curvedBracket(porchFrame, timber, x, 1.8, 0.02, 0.09, 0.38, 0.54);
     box(porchFrame, timber, x, 1.8, 0.34, 0.1, 0.09, 0.65);
     pegs(porchFrame, [[x, 1.8]], 0.67, 0.02);
     corbel(porchFrame, grain(r, timber), x, 1.74, 0.62, 0.16);

@@ -1,60 +1,17 @@
 import * as T from 'three';
 import { ball, beam, box, disc, group, point, shape, v } from './models.ts';
 import { brush, paper } from './paint.ts';
+import { cagedLantern, clothFlag, stavedBarrel } from './craftedProps.ts';
+import { finishSurface } from './surfaces.ts';
 
 const length = 2.55, half = 0.63, water = -0.65, coping = 0.13, floor = -0.25;
 const landing = 0.21, tread = 0.15, rise = (coping - floor) / 4, start = landing + 3 * tread;
 const timber = ['#8d5c3b', '#9a6842', '#86563a', '#a3714a'];
 const iron = '#3f3133', brass = '#e2a345', rope = '#d6b27a', pile = '#5e3f2d', indigo = '#343465';
 
-const staves = new T.LatheGeometry(
-  [[0, 0], [0.098, 0], [0.116, 0.06], [0.124, 0.14], [0.116, 0.22], [0.098, 0.28], [0, 0.28]]
-    .map(([r, h]) => new T.Vector2(r, h)),
-  14,
-);
 const coil = new T.TorusGeometry(1, 0.17, 6, 22);
-const pennant = new T.ShapeGeometry(
-  new T.Shape([v(0, 1), v(0, 0), v(0.5, 0.17), v(1, 0), v(1, 1)].map((p) => new T.Vector2(p.x, p.y))),
-);
-let planks: T.MeshLambertMaterial | undefined;
-let cloth: T.MeshLambertMaterial | undefined;
-
-function deckPlanks() {
-  if (!planks && typeof document !== 'undefined') {
-    const w = 512, h = 192, count = 13, step = w / count;
-    const { c, dab, random: r, finish } = paper(w, h, 47);
-    c.fillStyle = '#3a2418';
-    c.fillRect(0, 0, w, h);
-    for (let i = 0; i < count; i++) {
-      const x = i * step, tone = timber[Math.floor(r() * timber.length)]!;
-      const g = c.createLinearGradient(x, 0, x + step, 0);
-      g.addColorStop(0, '#d29a66');
-      g.addColorStop(0.2, tone);
-      g.addColorStop(0.8, tone);
-      g.addColorStop(1, '#5c3b27');
-      c.fillStyle = g;
-      c.fillRect(x + 1.5, 0, step - 3, h);
-      for (let k = 0; k < 8; k++) {
-        const gx = x + 4 + r() * (step - 8);
-        c.strokeStyle = k % 2 ? '#5a37233a' : '#f4c4902c';
-        c.lineWidth = 1 + r() * 1.6;
-        c.beginPath();
-        c.moveTo(gx, 0);
-        c.bezierCurveTo(gx + r() * 8 - 4, h * 0.3, gx + r() * 8 - 4, h * 0.7, gx + r() * 4 - 2, h);
-        c.stroke();
-      }
-      if (r() < 0.55) dab('#4b2c1c', x + step * (0.3 + r() * 0.4), 20 + r() * (h - 40), 2.4, 5.5);
-      c.fillStyle = '#3a2418';
-      c.fillRect(x + 1.5, 24 + r() * (h - 48), step - 3, 2);
-      for (const y of [9, h / 2, h - 9]) for (const s of [0.3, 0.7]) dab('#2a201d', x + step * s, y, 1.5);
-      if (r() < 0.4) for (let k = 0; k < 9; k++) dab(k % 2 ? '#7d8a4566' : '#5d6a3655', x + r() * step, r() < 0.5 ? r() * 12 : h - r() * 12, 1 + r() * 3, 1 + r() * 2);
-    }
-    const map = finish(9);
-    map.anisotropy = 8;
-    planks = new T.MeshLambertMaterial({ map });
-  }
-  return planks ?? timber[1]!;
-}
+coil.userData.shared = true;
+let cloth: T.MeshStandardMaterial | undefined;
 
 function banner() {
   if (!cloth && typeof document !== 'undefined') {
@@ -91,7 +48,8 @@ function banner() {
     dab('#f2c25a', 64, 40, 7, 10);
     dab('#ffe7a0', 62, 37, 2.5, 4);
     for (const [x, y] of [[52, 176], [76, 176], [64, 184]] as const) dab('#f2c25a', x, y, 4);
-    cloth = new T.MeshLambertMaterial({ map: finish(10), side: T.DoubleSide });
+    cloth = new T.MeshStandardMaterial({ map: finish(10), side: T.DoubleSide, roughness: 0.86 });
+    cloth.userData.shared = true;
   }
   return cloth ?? indigo;
 }
@@ -99,21 +57,13 @@ function banner() {
 function lantern(p: T.Group, x: number, y: number, z: number) {
   const l = group(p, x, y, z);
   l.name = 'pier-lantern';
-  disc(l, iron, 0, 0.012, 0, 0.062, 0.025);
-  disc(l, '!#ffd46a', 0, 0.09, 0, 0.05, 0.13);
-  disc(l, '!#fff4c4', 0, 0.09, 0, 0.026, 0.09);
-  for (const [a, b] of [[1, 1], [1, -1], [-1, 1], [-1, -1]] as const) box(l, iron, a * 0.042, 0.09, b * 0.042, 0.014, 0.14, 0.014);
-  disc(l, brass, 0, 0.163, 0, 0.068, 0.014);
-  point(l, iron, 0, 0.205, 0, 0.07, 0.075);
-  ball(l, brass, 0, 0.25, 0, 0.018);
+  cagedLantern(l, 0.21, true, iron);
 }
 
 function barrel(p: T.Group, x: number, z: number, tone: string) {
   const b = group(p, x, floor, z);
   b.name = 'pier-barrel';
-  shape(b, staves, tone, 0, 0, 0);
-  for (const [y, r] of [[0.05, 0.12], [0.14, 0.128], [0.23, 0.12]] as const) disc(b, iron, 0, y, 0, r, 0.018);
-  disc(b, '#6d4a32', 0, 0.282, 0, 0.096, 0.008);
+  stavedBarrel(b, tone, 0.25, 0.28);
 }
 
 export function springPier(parent: T.Group, seed: number) {
@@ -124,7 +74,15 @@ export function springPier(parent: T.Group, seed: number) {
 
   const deck = group(pier);
   deck.name = 'pier-deck';
-  box(deck, deckPlanks(), (start + length) / 2, floor - 0.03, 0, length - start, 0.06, 2 * half - 0.06);
+  box(deck, '#3a2418', (start + length) / 2, floor - 0.045, 0, length - start, 0.04, 2 * half - 0.06);
+  const spacing = (length - start) / 13;
+  for (let plank = 0; plank < 13; plank++) {
+    const x = start + (plank + 0.5) * spacing;
+    box(deck, tone(), x, floor - 0.03, 0, spacing - 0.004, 0.06, 2 * half - 0.06);
+    for (const side of [-1, 1]) {
+      for (const offset of [-0.033, 0.033]) disc(deck, iron, x + offset, floor + 0.001, side * 0.5, 0.006, 0.002);
+    }
+  }
   for (const side of [-1, 1]) box(deck, '#6c4430', (landing + length) / 2, floor - 0.07, side * (half - 0.025), length - landing, 0.13, 0.05);
   box(deck, '#6c4430', length - 0.025, floor - 0.07, 0, 0.05, 0.13, 2 * half - 0.1);
 
@@ -210,5 +168,10 @@ export function springPier(parent: T.Group, seed: number) {
   disc(flag, brass, 0, top - 0.02, 0, 0.042, 0.03);
   box(flag, '#7b522e', 0.27, top - 0.11, 0, 0.54, 0.035, 0.035);
   ball(flag, brass, 0.55, top - 0.11, 0, 0.026);
-  shape(flag, pennant, banner(), 0.05, top - 0.92, 0, 0.44, 0.79, 1);
+  clothFlag(flag, banner(), 0.27, top - 0.525, 0, 0.44, 0.79);
+  finishSurface(deck, 'timber', mesh => mesh.userData.tint !== iron);
+  finishSurface(steps, 'timber');
+  finishSurface(piles, 'timber');
+  finishSurface(rail, 'timber', mesh => [pile, '#4b3226', '#a26b42', '#80523a'].includes(mesh.userData.tint));
+  finishSurface(mooring, 'fabric', mesh => mesh.userData.tint === rope);
 }

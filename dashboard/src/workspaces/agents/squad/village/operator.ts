@@ -1,20 +1,22 @@
 import type { Group, Object3D, Vector3 } from 'three';
 import { batch, beam, box, disc, group, lathe, tau, v } from './models.ts';
-import { characterBall as ball, eyelid, finishCharacter } from './characterParts.ts';
+import { characterBall as ball, buckle, clothPanel, expressiveEye, eyelid, feather, finishCharacter, satchel, sprig, stitches, strap } from './characterParts.ts';
+import { finishSurface } from './surfaces.ts';
 import { operatorProps } from './operatorProps.ts';
 
 export type OperatorAction = 'focused' | 'composing' | 'sent' | 'subagent' | 'pr' | 'issue' | 'file' | 'diff'
   | 'terminal' | 'preview' | 'history' | 'request' | 'approved' | 'repository' | 'plan' | 'device';
 
-const blue = '#2756ab', midnight = '#202e62', navy = '#2f3a86', sky = '#407ccc', teal = '#178a9b';
-const gold = '#f8bd55', brass = '#ae602d', ivory = '#fff0c4', leather = '#9e4d29';
-const skin = '#eaa16e', hair = '#502831', ink = '#321d31';
+const blue = '#414969', midnight = '#282e49', navy = '#363e66', sky = '#e1d0b1', teal = '#476d69';
+const gold = '#d8b266', brass = '#a98349', ivory = '#f4e7ce', leather = '#945d3b';
+const skin = '#ebba91', hair = '#653f2b', ink = '#321d31';
 const sides = [-1, 1];
 const leftWritingGrip = v(-0.357, 0.749, 0.558);
 const rightWritingGrip = v(0.313, 1.057, 0.473);
 
 function tailored(part: Object3D) {
   finishCharacter(part, [blue, midnight, navy, sky, teal, ivory, '#4ac6c0'], [gold, brass]);
+  finishSurface(part, 'leather', mesh => [leather, '#73322a', '#532735', '#6e3324'].includes(mesh.userData.tint));
   batch(part);
 }
 
@@ -24,17 +26,13 @@ function spark(parent: Group, x: number, y: number, z: number, size: number) {
 }
 
 function plume(parent: Group, colours: readonly [string, string], length: number) {
-  beam(parent, brass, v(), v(0, length, 0), 0.009);
-  for (let i = 0; i < 6; i++) {
-    const spread = length * (0.09 + 0.09 * Math.sin((i + 1) * Math.PI / 7));
-    for (const s of sides) {
-      const barb = ball(parent, colours[s === 1 ? 1 : 0], s * spread * 0.39,
-        length * (0.32 + i * 0.11), 0, spread * 0.45, spread, 0.021);
-      barb.rotation.z = -s * (0.76 - i * 0.085);
-    }
+  const vane = feather(parent, colours[0], 0, length * 0.52, 0, length * 0.24, length, length * 0.12);
+  vane.rotation.z = -0.06;
+  beam(parent, ivory, v(0, length * 0.04, 0.018), v(length * 0.035, length * 0.94, length * 0.033), length * 0.013);
+  for (let i = 0; i < 7; i++) for (const side of sides) {
+    const y = length * (0.2 + i * 0.09), spread = length * 0.105 * Math.sin((i + 1) * Math.PI / 9);
+    beam(parent, colours[1], v(0, y, length * 0.032), v(side * spread, y + length * 0.09, length * 0.03), length * 0.006);
   }
-  ball(parent, colours[1], 0, length * 0.94, 0, length * 0.044, length * 0.106, 0.018);
-  beam(parent, ivory, v(0, length * 0.18, 0.019), v(0, length * 0.94, 0.019), 0.006);
 }
 
 function cap(head: Group) {
@@ -74,40 +72,38 @@ function cap(head: Group) {
 function portrait(root: Group) {
   const head = group(root, 0, 1.438, 0.018);
   head.name = 'head';
-  ball(head, hair, 0, 0.008, -0.039, 0.334, 0.324, 0.321);
-  ball(head, skin, 0, -0.014, 0.067, 0.292, 0.268, 0.27);
+  const locks = group(head); locks.name = 'hair';
+  ball(locks, hair, 0, 0.008, -0.039, 0.334, 0.324, 0.321);
+  ball(head, skin, 0, -0.025, 0.071, 0.282, 0.278, 0.264);
+  ball(head, skin, 0, -0.173, 0.13, 0.187, 0.125, 0.174);
   for (let i = -5; i <= 5; i++) {
-    const a = i * 0.33;
-    ball(head, i % 2 ? '#72362a' : hair, 0.284 * Math.sin(a), -0.102 - 0.019 * (i % 2),
-      -0.035 - 0.259 * Math.cos(a), 0.086, 0.144, 0.087).rotation.z = -a * 0.33;
+    const a = i * 0.33, lock = feather(locks, i % 2 ? '#855333' : hair,
+      0.283 * Math.sin(a), -0.103 - 0.019 * (i % 2), -0.035 - 0.259 * Math.cos(a), 0.155, 0.29, 0.16);
+    lock.rotation.set(-0.18, -a, Math.PI - a * 0.23);
   }
-  for (let i = -2; i <= 2; i++) {
-    ball(head, i % 2 ? '#713326' : hair, 0.093 * i, 0.156 + 0.025 * Math.sin(i * 1.45),
-      0.244 - 0.018 * i * i, 0.092, 0.093, 0.06).rotation.z = -0.65;
+  for (let i = -3; i <= 3; i++) {
+    const lock = feather(locks, i % 2 ? '#81502f' : hair, 0.078 * i, 0.13 + 0.012 * Math.sin(i),
+      0.267 - 0.017 * i * i, 0.115, 0.224, 0.085);
+    lock.rotation.set(-0.28, -i * 0.15, 2.64 - i * 0.08);
+    feather(locks, '#986341', 0.078 * i + 0.018, 0.154, 0.289 - 0.017 * i * i, 0.018, 0.13, 0.011).rotation.z = 2.64;
   }
-  for (const s of sides) {
-    ball(head, skin, s * 0.277, -0.068, 0.061, 0.069, 0.08, 0.052);
-    ball(head, gold, s * 0.312, -0.129, 0.081, 0.026);
-    ball(head, hair, s * 0.266, 0.022, 0.132, 0.045, 0.118, 0.051).rotation.z = -s * 0.22;
-    const eye = group(head, s * 0.116, -0.016, 0.316);
-    eye.rotation.y = s * 0.39;
-    eyelid(eye, '#bd7453', 0, 0.01, -0.006, 0.084, 0.099);
-    ball(eye, ink, 0, 0, 0, 0.034, 0.048, 0.022);
-    ball(eye, '!#fffee7', -0.008, 0.017, 0.018, 0.01);
-    ball(eye, '#af5f2a', 0, -0.027, 0.016, 0.018, 0.009, 0.004);
-    ball(eye, '#e27859', s * 0.062, -0.067, -0.024, 0.046, 0.02, 0.009);
-    ball(eye, hair, 0, 0.079, -0.016, 0.043, 0.01, 0.01).rotation.z = -s * 0.12;
-    const rim = group(eye, 0, -0.015, 0.039);
-    rim.rotation.x = Math.PI / 2;
-    lathe(rim, gold, [[0.087, -0.009], [0.099, -0.009], [0.099, 0.009], [0.087, 0.009], [0.087, -0.009]]);
-    beam(head, brass, v(s * 0.222, -0.027, 0.31), v(s * 0.301, -0.027, 0.101), 0.01);
-    beam(head, hair, v(0, -0.144, 0.301), v(s * 0.036, -0.134, 0.298), 0.006);
+  finishSurface(locks, 'fur');
+  for (const side of sides) {
+    ball(head, skin, side * 0.277, -0.068, 0.061, 0.064, 0.084, 0.051);
+    ball(head, '#c78d6b', side * 0.304, -0.067, 0.09, 0.026, 0.047, 0.015);
+    feather(head, hair, side * 0.264, -0.005, 0.141, 0.065, 0.22, 0.066).rotation.z = Math.PI - side * 0.22;
+    const eye = group(head, side * 0.11, -0.019, 0.315); eye.rotation.y = side * 0.25;
+    expressiveEye(eye, 0, 0, 0, 0.041, '#886641');
+    eyelid(eye, '#b9805d', 0, 0.015, 0.003, 0.105, 0.11);
+    feather(eye, hair, 0, 0.083, -0.008, 0.023, 0.101, 0.017).rotation.z = side * 1.43;
+    ball(eye, '#db9e7d', side * 0.061, -0.067, -0.024, 0.047, 0.023, 0.009);
+    beam(head, '#975c48', v(0, -0.15, 0.305), v(side * 0.037, -0.139, 0.301), 0.005);
+    for (let i = 0; i < 3; i++) ball(head, '#b98b66', side * (0.145 + i * 0.018), -0.089 + (i % 2) * 0.013,
+      0.274 - i * 0.007, 0.0035);
   }
-  ball(head, '#d87551', 0, -0.077, 0.326, 0.023, 0.017, 0.019);
-  beam(head, brass, v(-0.05, -0.026, 0.39), v(0.05, -0.026, 0.39), 0.009);
-  cap(head);
-  tailored(head);
-  return head;
+  ball(head, '#dfa984', 0, -0.068, 0.328, 0.031, 0.04, 0.037);
+  ball(head, '#f4cba1', -0.007, -0.058, 0.355, 0.013, 0.014, 0.007);
+  cap(head); tailored(head); return head;
 }
 
 const legLength = 0.25;
@@ -126,8 +122,12 @@ function legs(root: Group) {
     const kneeHeight = hipHeight - legLength;
     disc(shin, '#73322a', 0, 0.21 - kneeHeight, 0, 0.115, 0.229);
     for (const y of [0.192, 0.318]) disc(shin, leather, 0, y - kneeHeight, 0, 0.128, 0.053);
-    box(shin, gold, 0, 0.193 - kneeHeight, 0.126, 0.067, 0.05, 0.013);
-    box(shin, leather, 0, 0.193 - kneeHeight, 0.134, 0.043, 0.032, 0.009);
+    buckle(shin, gold, 0, 0.193 - kneeHeight, 0.126, 0.073, 0.053);
+    for (let i = 0; i < 3; i++) for (const edge of sides) {
+      const y = 0.23 + i * 0.03 - kneeHeight;
+      ball(shin, brass, edge * 0.045, y, 0.108, 0.007);
+      beam(shin, '#c5a174', v(edge * 0.046, y, 0.116), v(-edge * 0.046, y + 0.021, 0.117), 0.004);
+    }
     for (const s of sides)
       beam(shin, '#c48c54', v(s * 0.074, 0.18 - kneeHeight, 0.098),
         v(s * 0.074, 0.29 - kneeHeight, 0.098), 0.003);
@@ -136,85 +136,73 @@ function legs(root: Group) {
     foot.name = side < 0 ? 'left-boot' : 'right-boot';
     disc(foot, '#532735', 0, 0.034 - ankleHeight, 0.042, 0.119, 0.068).scale.z = 0.191;
     ball(foot, '#73322a', 0, 0.098 - ankleHeight, 0.077, 0.118, 0.092, 0.161);
+    for (const edge of sides) stitches(foot, '#c5a174', v(edge * 0.08, 0.055 - ankleHeight, 0.205),
+      v(edge * 0.1, 0.07 - ankleHeight, 0.055), 7, 0.003);
     tailored(foot);
     return { side, hip, thigh, shin, foot };
   });
 }
 
 function outfit(body: Group) {
-  const coat = group(body);
-  coat.name = 'coat';
-  coat.scale.z = 0.81;
-  lathe(coat, blue, [[0, 0.444], [0.377, 0.444], [0.38, 0.474], [0.294, 0.816],
-    [0.316, 1.066], [0.24, 1.167], [0, 1.189]]);
-  lathe(coat, midnight, [[0.382, 0.448], [0.382, 0.481], [0.363, 0.552]]);
-  lathe(coat, gold, [[0.385, 0.465], [0.385, 0.481]]);
-  for (let i = 0; i < 16; i++) {
-    const stitch = group(coat);
-    stitch.rotation.y = i * tau / 16;
-    spark(stitch, 0, 0.525, 0.373, 0.029);
-    if (i % 2 === 0)
-      beam(stitch, sky, v(0, 0.495, 0.375), v(0, 0.705, 0.327), 0.006);
+  const shirt = group(body); shirt.name = 'shirt';
+  const torso = lathe(shirt, ivory, [[0.29, 0.57], [0.29, 0.83], [0.306, 1.04], [0.23, 1.153], [0.15, 1.19]]);
+  torso.scale.z = 0.77;
+  for (const side of sides) {
+    const collar = feather(shirt, ivory, side * 0.092, 1.13, 0.212, 0.15, 0.22, 0.06);
+    collar.rotation.z = side * 0.51;
+    for (let i = 0; i < 3; i++) beam(shirt, '#d3c2a0', v(side * (0.05 + i * 0.055), 0.85, 0.237),
+      v(side * (0.06 + i * 0.055), 1.05, 0.232), 0.004);
   }
-  for (const s of sides) {
-    beam(coat, gold, v(s * 0.031, 0.47, 0.379), v(0, 0.814, 0.298), 0.01);
-    for (let i = 0; i < 3; i++) ball(coat, gold, s * 0.066, 0.864 + i * 0.077, 0.298 + i * 0.006, 0.02);
+  const coat = group(body); coat.name = 'coat';
+  for (const side of sides) {
+    const panel = clothPanel(coat, blue, side * 0.16, 0.836, 0.217, 0.23, 0.49, 0.48);
+    panel.rotation.y = side * 0.37;
+    feather(coat, midnight, side * 0.105, 1.048, 0.229, 0.12, 0.25, 0.04).rotation.z = -side * 0.24;
+    stitches(coat, '#9099ad', v(side * 0.064, 0.624, 0.279), v(side * 0.064, 0.98, 0.279), 10, 0.003);
+    for (let i = 0; i < 3; i++) ball(coat, gold, side * 0.055, 0.86 + i * 0.07, 0.274, 0.015);
   }
-  lathe(coat, leather, [[0.325, 0.738], [0.305, 0.826]]);
-  box(coat, gold, 0, 0.782, 0.32, 0.115, 0.087, 0.031);
-  box(coat, '#5d2d30', 0, 0.782, 0.339, 0.08, 0.054, 0.017);
-  const sprig = group(coat);
-  sprig.rotation.y = Math.PI + 0.42;
-  beam(sprig, gold, v(-0.04, 0.55, 0.352), v(0.05, 0.69, 0.328), 0.008);
-  for (const [x, y, z, size] of [[0.05, 0.69, 0.33, 0.042], [-0.02, 0.6, 0.348, 0.03], [0.04, 0.6, 0.344, 0.026], [0.005, 0.66, 0.338, 0.022]] as const)
-    spark(sprig, x, y, z, size);
-  const mantle = group(coat, 0, 1.165, -0.03);
-  mantle.name = 'mantle';
-  mantle.rotation.x = -0.22;
-  mantle.scale.z = 0.92;
-  lathe(mantle, navy, [[0.215, 0.035], [0.315, 0.004], [0.39, -0.05], [0.435, -0.125], [0.455, -0.205],
-    [0.466, -0.29], [0.44, -0.294], [0.41, -0.2]]);
-  lathe(mantle, gold, [[0.464, -0.272], [0.474, -0.288], [0.468, -0.303], [0.44, -0.299]]);
-  for (let i = 0; i < 14; i++) {
-    const dot = group(mantle);
-    dot.rotation.y = (i + 0.5) * tau / 14;
-    spark(dot, 0, -0.235, 0.464, 0.028);
-    ball(dot, gold, 0.075, -0.15 - 0.035 * (i % 2), 0.448, 0.011);
-    if (i % 2) beam(dot, midnight, v(-0.09, -0.07, 0.418), v(-0.1, -0.268, 0.464), 0.009);
+  const cape = group(body); cape.name = 'cape';
+  for (const side of sides) {
+    const panel = clothPanel(cape, navy, side * 0.207, 0.775, -0.276, 0.51, 0.89, 0.37);
+    panel.rotation.set(0.04, Math.PI + side * 0.23, -side * 0.095);
+    const shoulder = clothPanel(cape, navy, side * 0.258, 1.059, -0.02, 0.38, 0.34, 0.26);
+    shoulder.rotation.set(-0.18, side * 0.84, -side * 0.19);
+    const edge = group(cape, side * 0.266, 0.465, -0.395);
+    edge.rotation.y = Math.PI + side * 0.23;
+    sprig(edge, gold, 0, 0, 0, 0.17).rotation.z = side * 0.27;
+    stitches(edge, '#c6a869', v(-0.15, -0.07), v(0.15, -0.07), 12, 0.0038);
+    strap(cape, gold, v(side * 0.429, 0.35, -0.258), v(side * 0.328, 1.1, -0.195), 0.014);
+    sprig(cape, gold, side * 0.295, 0.965, 0.148, 0.135).rotation.z = -side * 0.21;
   }
-  const bag = group(body, 0.215, 0.665, -0.246);
-  bag.name = 'dispatch-bag';
-  bag.rotation.set(0.1, -0.5, 0.1);
-  box(bag, '#6a3028', 0, 0, 0, 0.372, 0.29, 0.14);
-  box(bag, '#7c3a26', 0, -0.01, -0.04, 0.36, 0.268, 0.1);
-  box(bag, leather, 0, 0.048, -0.082, 0.392, 0.21, 0.028);
-  for (const s of sides) ball(bag, leather, s * 0.15, -0.054, -0.082, 0.046, 0.046, 0.014);
-  box(bag, leather, 0, -0.054, -0.082, 0.3, 0.092, 0.014);
-  box(bag, '#d58a45', 0, 0.148, -0.087, 0.394, 0.014, 0.02);
-  box(bag, '#5b2a22', 0, -0.065, -0.098, 0.05, 0.12, 0.012);
-  box(bag, gold, 0, -0.07, -0.108, 0.07, 0.058, 0.014);
-  box(bag, '#5b2a22', 0, -0.07, -0.116, 0.03, 0.024, 0.006);
-  disc(bag, ivory, 0, 0.192, -0.012, 0.052, 0.4).rotation.z = Math.PI / 2;
-  for (const s of sides) disc(bag, leather, s * 0.12, 0.192, -0.012, 0.056, 0.04).rotation.z = Math.PI / 2;
-  const strap = [v(0.36, 0.76, -0.11), v(0.2, 0.83, -0.355), v(-0.02, 0.97, -0.345),
-    v(-0.19, 1.08, -0.27), v(-0.255, 1.19, -0.08), v(-0.25, 1.19, 0.12), v(-0.15, 1.08, 0.345),
-    v(0, 0.985, 0.375), v(0.16, 0.88, 0.25), v(0.33, 0.76, 0.14), v(0.36, 0.76, -0.11)];
-  for (let i = 1; i < strap.length; i++) {
-    beam(body, '#6e3324', strap[i - 1]!, strap[i]!, 0.019);
-    ball(body, '#6e3324', strap[i]!.x, strap[i]!.y, strap[i]!.z, 0.019);
+  const emblem = group(cape, 0, 0.755, -0.407); emblem.rotation.y = Math.PI;
+  const stars = [v(-0.13, -0.08), v(-0.07, 0.09), v(0.035, 0.04), v(0.14, 0.2)];
+  for (let i = 0; i < stars.length; i++) {
+    const p = stars[i]!; spark(emblem, p.x, p.y, p.z, i === 1 ? 0.037 : 0.018);
+    if (i) beam(emblem, brass, stars[i - 1]!, p, 0.0035);
   }
-  box(body, gold, -0.1, 1.02, -0.31, 0.06, 0.05, 0.02).rotation.z = -0.6;
-  const collar = group(body, 0, 1.103);
-  collar.name = 'scarf';
-  ball(collar, teal, 0, -0.018, 0, 0.372, 0.085, 0.301);
-  ball(collar, '#4ac6c0', 0, 0.055, 0, 0.348, 0.076, 0.295);
-  ball(collar, teal, -0.183, -0.169, 0.203, 0.069, 0.188, 0.042).rotation.z = -0.362;
-  ball(collar, gold, -0.092, -0.032, 0.292, 0.074, 0.075, 0.034);
-  ball(collar, midnight, -0.092, -0.032, 0.314, 0.053, 0.052, 0.023);
-  spark(collar, -0.092, -0.032, 0.339, 0.039);
-  for (let i = -2; i <= 2; i++)
-    beam(collar, '#4ac6c0', v(-0.244 + i * 0.015, -0.309, 0.204),
-      v(-0.251 + i * 0.015, -0.359, 0.207), 0.006);
+  // A rolled collar overlaps the cape's shoulders and closes with a brooch.
+  const collar = group(body, 0, 1.151, -0.012); collar.name = 'scarf';
+  ball(collar, midnight, 0, 0.008, -0.022, 0.283, 0.081, 0.225);
+  ball(collar, navy, 0, 0.035, -0.03, 0.273, 0.065, 0.213);
+  ball(collar, gold, -0.092, -0.032, 0.216, 0.049, 0.048, 0.025);
+  ball(collar, teal, -0.092, -0.032, 0.235, 0.034, 0.034, 0.018);
+  sprig(collar, gold, -0.092, -0.03, 0.254, 0.052);
+  const belt = group(body);
+  lathe(belt, leather, [[0.302, 0.724], [0.308, 0.756], [0.306, 0.8], [0.298, 0.806]]).scale.z = 0.84;
+  buckle(belt, gold, 0, 0.766, 0.268, 0.108, 0.077);
+  for (const side of sides) box(belt, '#6e432e', side * 0.21, 0.766, 0.195, 0.034, 0.1, 0.031).rotation.y = side * 0.37;
+  finishSurface(belt, 'leather');
+  const bag = satchel(body, 0.35, 0.28, 0.135, leather, gold);
+  bag.name = 'dispatch-bag'; bag.position.set(0.295, 0.61, -0.105); bag.rotation.set(0.06, 0.8, 0.1);
+  disc(bag, ivory, 0, 0.181, -0.01, 0.041, 0.4).rotation.z = Math.PI / 2;
+  for (const side of sides) disc(bag, '#6e432e', side * 0.12, 0.181, -0.01, 0.045, 0.035).rotation.z = Math.PI / 2;
+  const straps = group(body);
+  strap(straps, '#6e3324', v(-0.22, 1.12, 0.143), v(0.29, 0.66, 0.254), 0.056, '#ba9363');
+  strap(straps, '#6e3324', v(-0.22, 1.12, -0.208), v(0.29, 0.66, -0.312), 0.056, '#ba9363');
+  buckle(straps, gold, -0.075, 0.98, 0.213, 0.065, 0.05).rotation.z = -0.7;
+  finishSurface(straps, 'leather');
+  finishCharacter(body, [blue, navy, midnight, ivory], [gold, brass]);
+  batch(cape);
 }
 
 const up = v(0, 1);
@@ -222,6 +210,18 @@ const up = v(0, 1);
 function joint(parent: Group, from: Vector3, to: Vector3, center: number, direction: Vector3) {
   parent.position.lerpVectors(from, to, center);
   parent.quaternion.setFromUnitVectors(up, direction.subVectors(to, from).normalize());
+}
+
+function glove(parent: Group, side: number) {
+  ball(parent, leather, 0, 0, 0, 0.077, 0.084, 0.084);
+  for (let i = 0; i < 4; i++) {
+    const x = (i - 1.5) * 0.031;
+    ball(parent, '#ac7650', x, -0.035, 0.055, 0.018, 0.055 - Math.abs(i - 1.5) * 0.006, 0.038);
+    beam(parent, '#d1a876', v(x, -0.012, 0.086), v(x, 0.023, 0.072), 0.0025);
+  }
+  ball(parent, '#ac7650', -side * 0.062, 0.024, 0.038, 0.032, 0.048, 0.035);
+  stitches(parent, '#c6a173', v(-0.061, 0.052, 0.051), v(0.061, 0.052, 0.051), 7, 0.0027);
+  finishSurface(parent, 'leather');
 }
 
 function grippingArm(parent: Group, side: number) {
@@ -239,8 +239,7 @@ function grippingArm(parent: Group, side: number) {
   tailored(arm);
   const hand = group(root);
   hand.name = side < 0 ? 'left-grip' : 'right-grip';
-  ball(hand, leather, 0, 0, 0, 0.081, 0.087, 0.095);
-  ball(hand, '#c4703b', -side * 0.054, 0.028, 0.049, 0.039, 0.051, 0.052);
+  glove(hand, side);
   tailored(hand);
   function grip(target: Vector3) {
     elbow.set(side * 0.432, target.y - 0.22, target.z * 0.46);
@@ -267,8 +266,7 @@ function writingSleeve(parent: Group, side: number) {
   ball(arm, ivory, 0, 0, 0, 0.097, 0.192, 0.097);
   disc(arm, midnight, 0, 0.12, 0, 0.088, 0.079);
   disc(arm, gold, 0, 0.143, 0, 0.09, 0.017);
-  ball(parent, leather, hand.x, hand.y, hand.z, 0.081, 0.087, 0.095);
-  ball(parent, '#c4703b', hand.x - side * 0.054, hand.y + 0.028, hand.z + 0.049, 0.039, 0.051, 0.052);
+  glove(group(parent, hand.x, hand.y, hand.z), side);
 }
 
 function restingSleeve(parent: Group, side: number) {
@@ -280,8 +278,7 @@ function restingSleeve(parent: Group, side: number) {
   ball(cuff, ivory, 0, -0.086, 0, 0.101, 0.149, 0.107);
   disc(cuff, midnight, 0, -0.186, 0, 0.091, 0.082);
   disc(cuff, gold, 0, -0.207, 0, 0.093, 0.019);
-  ball(cuff, leather, 0, -0.261, 0, 0.08, 0.096, 0.086);
-  ball(cuff, '#c4703b', -side * 0.059, -0.248, 0.049, 0.042, 0.064, 0.04);
+  glove(group(cuff, 0, -0.261, 0), side);
   tailored(arm);
   return arm;
 }
@@ -332,6 +329,7 @@ export function traveller(parent: Object3D) {
   const body = group(torso);
   outfit(body);
   tailored(body);
+  const cape = body.getObjectByName('cape')!;
   const head = portrait(torso);
   const writing = group(torso);
   for (const side of sides) writingSleeve(writing, side);
@@ -374,6 +372,8 @@ export function traveller(parent: Object3D) {
     torso.position.y = -0.046 * stride * stride;
     torso.rotation.y = -0.095 * stride;
     torso.rotation.z = 0.025 * swing;
+    cape.rotation.x = -0.055 * Math.abs(stride);
+    cape.rotation.y = 0.035 * stride;
     for (const { side, hip, thigh, shin, foot } of limbs) {
       const lift = Math.max(0, side * swing) ** 2;
       const reach = side * stride * 0.206;

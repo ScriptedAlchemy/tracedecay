@@ -1,8 +1,10 @@
 import * as T from 'three';
 import { railing, stoneCourses } from './estateFacade.ts';
-import { ball, beam, box, disc, group, lathe, point, shape, tau, v } from './models.ts';
+import { ball, beam, bevelBox, box, disc, group, lathe, point, shape, tau, v } from './models.ts';
 import { brush } from './paint.ts';
 import { finishSurface } from './surfaces.ts';
+import { archedFrame, archedPanel, archStones, curvedBracket } from './architecturalProfiles.ts';
+import { clay, tiledGable } from './roofTiles.ts';
 
 const cream = '#f1ddb2',
   ashlar = '#d9c7a0',
@@ -21,24 +23,28 @@ const hoop = new T.TorusGeometry(1, 0.025, 4, 48);
 const vault = new T.CylinderGeometry(1, 1, 1, 18, 1, true, 0, Math.PI).rotateZ(Math.PI / 2);
 const archGlass = new T.CircleGeometry(1, 18, 0, Math.PI);
 const archRib = new T.TorusGeometry(1, 0.03, 4, 18, Math.PI);
+const observatoryDome = new T.LatheGeometry(Array.from({ length: 13 }, (_, i) => {
+  const angle = i * Math.PI / 24;
+  return new T.Vector2(1.52 * Math.cos(angle), 3.03 + 1.52 * Math.sin(angle));
+}), 32, 0.3, tau - 0.6);
+const porchGable = new T.ExtrudeGeometry(new T.Shape([
+  new T.Vector2(-0.5, 0), new T.Vector2(0.5, 0), new T.Vector2(0, 1),
+]), { depth: 1, bevelEnabled: false }).translate(0, 0, -0.5);
+for (const geometry of [meridian, hoop, vault, archGlass, archRib, observatoryDome, porchGable])
+  geometry.userData.shared = true;
 
 function arched(p: T.Object3D, x: number, y: number, z: number, w: number, h: number, frame: string) {
   const win = group(p, x, y, z);
   const r = w / 2, lintel = h / 2;
-  disc(win, '#936347', 0, lintel, 0, r + 0.16, 0.16).rotation.x = Math.PI / 2;
-  for (let i = -3; i <= 3; i++) {
-    const a = (i * Math.PI) / 7;
-    const x = (r + 0.115) * Math.sin(a), y = lintel + (r + 0.115) * Math.cos(a);
-    box(win, i % 2 ? ashlar : cream, x, y, i ? 0.04 : 0.065,
-      (r + 0.1) * 0.43, i ? 0.13 : 0.19, 0.18).rotation.z = -a;
-  }
+  archedPanel(win, '#46392d', 0, -lintel, -0.05, w + 0.08, h + r + 0.04, 0.07);
+  archStones(win, 0, lintel, -0.075, r + 0.115, 0.18, 0.225,
+    [ashlar, cream, '#cdb48f'], 11);
   for (const s of [-1, 1]) {
     box(win, ashlar, s * (r + 0.11), 0, 0, 0.12, h, 0.21);
     box(win, cream, s * (r + 0.11), lintel, 0.03, 0.19, 0.095, 0.24);
   }
-  box(win, frame, 0, 0, 0.03, w + 0.12, h, 0.12);
-  disc(win, frame, 0, lintel, 0.04, r + 0.06, 0.12).rotation.x = Math.PI / 2;
-  shape(win, archGlass, glow, 0, lintel, 0.105, r, r, 1);
+  archedFrame(win, frame, 0, -lintel - 0.04, 0.006, w + 0.12, h + r + 0.1, 0.12);
+  archedPanel(win, glow, 0, -lintel, 0.031, w, h + r, 0.012);
   for (const a of [-Math.PI / 4, 0, Math.PI / 4]) {
     box(win, frame, r * Math.sin(a) / 2, lintel + r * Math.cos(a) / 2, 0.115, 0.027, r, 0.03).rotation.z = -a;
   }
@@ -105,6 +111,15 @@ export function springObservatory(parent: T.Group) {
   });
   lathe(o, '#967667', [[0, 0], [1.8, 0], [1.8, 0.14], [1.74, 0.19], [1.74, 0.3], [1.65, 0.34], [0, 0.34]]);
   lathe(o, masonry, [[1.62, 0.33], [1.62, 2.4]]);
+  const courses = group(o);
+  courses.name = 'tower-masonry';
+  for (let row = 0; row < 9; row++) for (let column = 0; column < 32; column++) {
+    const angle = (column + (row % 2) * 0.5) * tau / 32;
+    const stone = bevelBox(courses, ['#dbc6a2', '#e6d3b1', '#cbb797', '#e2cba6'][(row * 3 + column) % 4]!,
+      Math.sin(angle) * 1.618, 0.45 + row * 0.216, Math.cos(angle) * 1.618, 0.304, 0.205, 0.05);
+    stone.rotation.y = angle;
+  }
+  finishSurface(courses, 'stone');
   lathe(o, navy, [[1.6, 2.19], [1.73, 2.22], [1.73, 2.27], [1.64, 2.39], [1.6, 2.39]]);
   lathe(o, brass, [[1.6, 2.37], [1.68, 2.38], [1.68, 2.42], [0, 2.42]]);
   lathe(o, ashlar, [[1.64, 2.41], [1.64, 2.92]]);
@@ -112,11 +127,6 @@ export function springObservatory(parent: T.Group) {
   railing(o, 1.74, 3.01, brass, 24);
   const dome = 1.52,
     base = 3.03;
-  const profile: number[][] = [];
-  for (let i = 0; i <= 12; i++) {
-    const a = (i / 12) * (Math.PI / 2);
-    profile.push([dome * Math.cos(a), base + dome * Math.sin(a)]);
-  }
   const night = surface(royal, (c) => {
     const dust = brush(7);
     const sky = c.createLinearGradient(0, 0, 0, 256);
@@ -143,7 +153,7 @@ export function springObservatory(parent: T.Group) {
       for (let y = 30; y < 256; y += 16) c.fillRect(x + 4, y, 2, 2);
     }
   }, { roughness: 0.45, metalness: 0.25 });
-  lathe(o, night, profile);
+  shape(o, observatoryDome, night, 0, 0, 0).name = 'observatory-dome';
 
   for (let i = 0; i < 8; i++) {
     const a = (i * tau) / 8;
@@ -184,6 +194,10 @@ export function springObservatory(parent: T.Group) {
 
   const cap = group(o, 0, base, 0);
   cap.name = 'cap';
+  for (let i = 0; i < 40; i++) {
+    const a = i * tau / 40;
+    ball(cap, brass, Math.sin(a) * 1.79, -0.044, Math.cos(a) * 1.79, 0.026, 0.026, 0.018).rotation.y = a;
+  }
   for (let i = 0; i < 8; i++) {
     const rib = group(cap);
     rib.rotation.y = (i * tau) / 8 + tau / 16;
@@ -193,6 +207,18 @@ export function springObservatory(parent: T.Group) {
         0.027, 0.027, 0.018);
   }
   shape(cap, hoop, brass, 0, 0.07, 0, dome).rotation.x = Math.PI / 2;
+  const shutter = group(cap);
+  shutter.name = 'sliding-dome-shutter';
+  for (const side of [-1, 1]) {
+    const edge = group(shutter);
+    edge.rotation.y = side * 0.3 - Math.PI / 2;
+    shape(edge, meridian, '#a26e2e', 0, 0, 0, dome + 0.036, dome + 0.036, 1.6);
+    shape(edge, meridian, gold, 0, 0, 0.018, dome + 0.013, dome + 0.013, 0.9);
+    for (let i = 0; i < 6; i++) {
+      const a = (i + 0.4) * Math.PI / 12;
+      ball(edge, brass, (dome + 0.02) * Math.cos(a), (dome + 0.02) * Math.sin(a), 0.04, 0.022);
+    }
+  }
 
   const sky = brush(7);
   const ray = (lat: number, lon: number, r = dome + 0.015) =>
@@ -216,9 +242,9 @@ export function springObservatory(parent: T.Group) {
     if (next) beam(cap, '!#ffcc63', ray(lat, lon, dome + 0.03), ray(next[0], next[1], dome + 0.03), 0.009);
   });
 
-  const scope = group(cap, -0.54, 1.23, 0.48);
+  const scope = group(cap, 0, 1.04, 0.86);
   scope.name = 'telescope';
-  scope.quaternion.setFromUnitVectors(v(0, 1, 0), v(-0.83, 0.53, 0.23).normalize());
+  scope.quaternion.setFromUnitVectors(v(0, 1, 0), v(0, 0.56, 0.83).normalize());
   ball(scope, '#15142e', 0, 0, 0, 0.42, 0.52, 0.42);
   disc(scope, '#814626', 0, 0.36, 0, 0.33, 0.18);
   disc(scope, gold, 0, 0.46, 0, 0.345, 0.055);
@@ -226,6 +252,10 @@ export function springObservatory(parent: T.Group) {
   for (const y of [0.54, 0.98]) {
     disc(scope, brass, 0, y, 0, 0.255, 0.095);
     disc(scope, '#ffe291', 0, y + 0.05, 0, 0.258, 0.024);
+    for (let i = 0; i < 10; i++) {
+      const a = i * tau / 10;
+      ball(scope, gold, Math.sin(a) * 0.258, y, Math.cos(a) * 0.258, 0.018);
+    }
   }
   disc(scope, brass, 0, 1.21, 0, 0.287, 0.26);
   disc(scope, gold, 0, 1.13, 0, 0.31, 0.055);
@@ -331,6 +361,17 @@ export function springGlasshouse(parent: T.Group) {
     disc(g, ivory, s * (w / 2 - 0.05), ridge + 0.03, 0, 0.035, 0.12);
     ball(g, gilt, s * (w / 2 - 0.05), ridge + 0.12, 0, 0.07);
     point(g, gilt, s * (w / 2 - 0.05), ridge + 0.27, 0, 0.03, 0.2);
+    const vent = group(g, s * 1.2, ridge - 0.075, 0.18);
+    vent.name = 'opening-roof-vent';
+    vent.rotation.x = -0.42;
+    box(vent, glass, 0, 0, 0, 0.52, 0.014, 0.36);
+    for (const edge of [-1, 1]) {
+      bevelBox(vent, brass, edge * 0.28, 0.006, 0, 0.035, 0.05, 0.42);
+      bevelBox(vent, gold, 0, 0.006, edge * 0.2, 0.59, 0.045, 0.035);
+      beam(vent, brass, v(edge * 0.24, -0.16, -0.16), v(edge * 0.24, 0.01, 0.12), 0.012);
+      disc(vent, gilt, edge * 0.19, 0.014, -0.2, 0.025, 0.06).rotation.z = Math.PI / 2;
+    }
+    box(vent, gold, 0, 0.025, 0, 0.025, 0.025, 0.38);
   }
   for (let i = 0; i < 18; i++) {
     const x = -w / 2 + 0.22 + i * ((w - 0.44) / 17);
@@ -390,9 +431,16 @@ export function springGlasshouse(parent: T.Group) {
   stoneCourses(group(porch, 0, 0, pd / 2), pw, pd, sill - 0.04, 0.02, [stone, '#c7bca8', '#a69a85']);
   box(porch, '#e8e0cf', 0, sill + 0.03, pd / 2, pw + 0.06, 0.06, pd + 0.06);
   box(porch, glass, 0, (sill + pe) / 2 + 0.03, pd / 2, pw - 0.04, pe - sill - 0.06, pd);
-  const pv = group(porch, 0, pe, -0.35 + (pd + 0.35) / 2);
-  pv.rotation.y = Math.PI / 2;
-  shape(pv, vault, glass, 0, 0, 0, pd + 0.35, pr * 0.85, pw / 2);
+  const entryRoof = group(porch, 0, 0, (pd - 0.35) / 2);
+  entryRoof.name = 'timber-porch-roof';
+  shape(entryRoof, porchGable, wood, 0, pe, 0, pw, pr, pd + 0.35);
+  tiledGable(entryRoof, pw, pd + 0.35, pe, pr, clay, 0.1);
+  for (const side of [-1, 1]) {
+    bevelBox(porch, wood, side * (pw / 2 + 0.03), (sill + pe) / 2, pd + 0.03,
+      0.1, pe - sill + 0.04, 0.13);
+    curvedBracket(porch, '#8a5a34', side * (pw / 2 + 0.03), pe - 0.02, pd - 0.13,
+      0.095, 0.31, 0.24);
+  }
   const face = group(porch, 0, pe, pd);
   shape(face, archGlass, glass, 0, 0, 0, pw / 2, pr * 0.85, 1);
   shape(face, archRib, ivory, 0, 0, 0.01, pw / 2, pr * 0.85, 1.4);
@@ -483,6 +531,7 @@ export function springGlasshouse(parent: T.Group) {
     ball(g, k % 2 ? '#3f8a4a' : '#5aa04f', x, eave - 0.03 - 0.05 * (k % 3), half + 0.06, 0.09, 0.08, 0.06);
     if (k % 2) ball(g, blooms[k % blooms.length]!, x + 0.04, eave - 0.1, half + 0.09, 0.045);
   }
+  finishSurface(porch, 'timber', mesh => [wood, '#8a5a34'].includes(mesh.userData.tint));
   finishSurface(g, 'metal', mesh => [iron, gold, brass, sage, ivory, '#f6d77a'].includes(mesh.userData.tint));
   finishSurface(g, 'stone', mesh => [stone, ashlar, '#e8e0cf', '#9d9485', '#a49b8b'].includes(mesh.userData.tint));
   finishSurface(g, 'timber', mesh => [wood, '#6a4a34', '#7a4a2e', '#8a5a34'].includes(mesh.userData.tint));

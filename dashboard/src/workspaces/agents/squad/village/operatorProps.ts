@@ -1,6 +1,7 @@
 import type { Group } from 'three';
 import { ball, batch, beam, box, disc, group, lathe, tau, v } from './models.ts';
 import { finishSurface } from './surfaces.ts';
+import { boundBook, cagedLantern, clearGlass, clothFlag, curledSheet, ironRing, leafBlade, petalBlade, turned } from './craftedProps.ts';
 
 const brass = '#bb733b', gold = '#f1b854', cream = '#fff0c4', paper = '#ffe2a3';
 const leather = '#844333', ink = '#2c3250', red = '#c74453', teal = '#188c8b', mint = '#77ebbb';
@@ -21,8 +22,9 @@ function held(
   prop.rotation.set(...rotation);
   build(prop);
   finishSurface(prop, 'metal', part => [brass, gold].includes(part.userData.tint));
-  finishSurface(prop, 'fabric', part => [cream, paper, teal, red].includes(part.userData.tint));
-  finishSurface(prop, 'timber', part => part.userData.tint === leather);
+  finishSurface(prop, 'fabric', part => [teal, red].includes(part.userData.tint));
+  finishSurface(prop, 'paper', part => [cream, paper].includes(part.userData.tint));
+  finishSurface(prop, 'leather', part => part.userData.tint === leather);
   batch(prop);
   prop.updateMatrix();
   prop.visible = false;
@@ -44,7 +46,12 @@ function faceDisc(parent: Group, colour: string, x: number, y: number, z: number
 
 function fold(parent: Group, colour: string, x: number, y: number, w: number, h: number) {
   box(parent, colour, x, y, 0, w, h, 0.033);
-  box(parent, cream, x, y, 0.019, w - 0.035, h - 0.035, 0.013);
+  curledSheet(parent, cream, x, y, 0.022, w - 0.035, h - 0.035);
+  for (const side of [-1, 1]) {
+    box(parent, gold, x + side * (w / 2 - 0.024), y - h / 2 + 0.024, 0.026, 0.04, 0.012, 0.015);
+    box(parent, gold, x + side * (w / 2 - 0.012), y - h / 2 + 0.033, 0.026, 0.012, 0.036, 0.015);
+  }
+  box(parent, brass, x, y + h / 2 - 0.024, 0.033, w * 0.28, 0.04, 0.017);
 }
 
 function lines(parent: Group, colour: string, x: number, y: number, w: number) {
@@ -70,10 +77,8 @@ function pennants(prop: Group) {
   beam(prop, brass, v(0, -0.17), v(0, 0.31), 0.026);
   beam(prop, gold, v(-0.316, 0.26), v(0.213, 0.26), 0.018);
   for (const [x, colour] of [[-0.18, teal], [0.078, '#8b59ad']] as const) {
-    box(prop, colour, x, 0.144, 0, 0.222, 0.201, 0.037);
-    for (const side of [-1, 1]) {
-      box(prop, colour, x + side * 0.055, 0.048, 0, 0.143, 0.143, 0.037).rotation.z = Math.PI / 4;
-    }
+    clothFlag(prop, colour, x, 0.11, 0, 0.222, 0.29);
+    for (const side of [-1, 1]) ironRing(prop, gold, x + side * 0.075, 0.258, 0, 0.017, 0.025);
     faceDisc(prop, gold, x, 0.141, 0.026, 0.043, 0.016);
   }
   ball(prop, gold, 0, 0.31, 0, 0.044);
@@ -95,12 +100,12 @@ function branches(prop: Group) {
 
 function flower(prop: Group) {
   beam(prop, '#448958', v(0.094, -0.286), v(-0.022, 0.199), 0.026);
-  ball(prop, '#78bb57', 0.134, -0.08, 0.023, 0.116, 0.046, 0.022).rotation.z = 0.65;
-  ball(prop, '#60a15a', -0.04, 0, 0.018, 0.105, 0.039, 0.023).rotation.z = -0.55;
+  leafBlade(prop, '#78bb57', 0.134, -0.08, 0.023, 0.045, 0.116, 0.07).rotation.z = -0.9;
+  leafBlade(prop, '#60a15a', -0.04, 0, 0.018, 0.039, 0.105, 0.07).rotation.z = 0.9;
   for (let i = 0; i < 5; i++) {
     const a = i * tau / 5;
-    ball(prop, i % 2 ? '#ff807a' : '#ec5778', -0.022 + 0.103 * Math.sin(a),
-      0.199 + 0.103 * Math.cos(a), 0.022, 0.086, 0.118, 0.048).rotation.z = -a;
+    petalBlade(prop, i % 2 ? '#ff807a' : '#ec5778', -0.022 + 0.103 * Math.sin(a),
+      0.199 + 0.103 * Math.cos(a), 0.022, 0.086, 0.118, 0.13).rotation.z = -a;
   }
   faceDisc(prop, gold, -0.022, 0.199, 0.074, 0.071, 0.054);
   faceDisc(prop, '#ffdf72', -0.022, 0.199, 0.105, 0.041, 0.015);
@@ -149,6 +154,13 @@ function terminal(prop: Group) {
   stroke(screen, mint, -0.221, 0.035, 0.053, 0.087, 0.59);
   box(screen, mint, -0.101, 0.021, 0.054, 0.113, 0.026, 0.009);
   box(screen, '#419e89', -0.084, -0.081, 0.054, 0.328, 0.016, 0.009);
+  for (const side of [-1, 1]) {
+    beam(prop, brass, v(side * 0.29, 0.07, -0.17), v(side * 0.29, 0.12, -0.2), 0.034);
+    faceDisc(screen, gold, side * 0.315, -0.156, 0.045, 0.015, 0.012);
+    faceDisc(screen, gold, side * 0.315, 0.156, 0.045, 0.015, 0.012);
+    for (let row = 0; row < 3; row++) box(prop, ink, side * 0.323, 0.066, 0.01 + row * 0.06, 0.016, 0.01, 0.03);
+  }
+  box(prop, leather, 0, 0.08, 0.187, 0.49, 0.025, 0.027);
 }
 
 function telescope(prop: Group) {
@@ -160,36 +172,35 @@ function telescope(prop: Group) {
   faceDisc(prop, '#53bcc5', 0, 0, 0.4, 0.081, 0.012);
   stroke(prop, '#bbf4df', -0.023, 0.027, 0.409, 0.06, 0.86, 0.012);
   faceDisc(prop, gold, 0, 0, -0.241, 0.091, 0.058);
+  for (const z of [-0.14, -0.07, 0.01, 0.09, 0.164, 0.36]) {
+    const band = ironRing(prop, z > 0.14 ? gold : '#a47653', 0, 0, z, z > 0.14 ? 0.124 : 0.103);
+    band.scale.z *= 0.6;
+  }
+  const hood = group(prop, 0, 0, 0.401);
+  hood.rotation.x = Math.PI / 2;
+  turned(hood, gold, [[0.096, -0.018], [0.128, -0.018], [0.131, 0.014], [0.113, 0.038], [0.096, 0.038]], 24);
 }
 
 function archive(prop: Group) {
-  fold(prop, leather, -0.16, -0.008, 0.406, 0.421);
-  lines(prop, '#93755d', -0.16, 0.044, 0.246);
-  box(prop, gold, -0.16, 0.133, 0.038, 0.259, 0.053, 0.022);
+  const chronicle = boundBook(prop, leather, 0.406, 0.421, 0.1);
+  chronicle.position.set(-0.16, -0.008, 0);
+  faceDisc(chronicle, gold, 0.03, 0, 0.061, 0.069, 0.012);
+  faceDisc(chronicle, ink, 0.03, 0, 0.07, 0.046, 0.008);
   const glass = group(prop, 0.235, 0.015, 0.043);
   glass.rotation.z = -0.18;
   for (const s of [-1, 1]) {
     disc(glass, brass, 0, s * 0.172, 0, 0.119, 0.039);
     disc(glass, gold, 0, s * 0.146, 0, 0.104, 0.019);
-    ball(glass, '#80cdca', 0, s * 0.082, 0, 0.084, 0.09, 0.061);
   }
+  turned(glass, clearGlass, [[0.062, -0.135], [0.083, -0.113], [0.078, -0.07], [0.044, -0.03], [0.015, 0], [0.044, 0.03], [0.078, 0.07], [0.083, 0.113], [0.062, 0.135]], 20);
+  beam(glass, gold, v(0, -0.11, 0.068), v(0, 0.063, 0.035), 0.005);
   ball(glass, gold, 0, -0.102, 0.047, 0.062, 0.031, 0.026);
   ball(glass, gold, 0, 0.054, 0.037, 0.046, 0.036, 0.025);
   for (const s of [-1, 1]) beam(glass, brass, v(s * 0.095, -0.152, 0.02), v(s * 0.095, 0.152, 0.02), 0.012);
 }
 
 function lantern(prop: Group) {
-  faceDisc(prop, brass, 0, 0.125, 0, 0.086, 0.038);
-  faceDisc(prop, ink, 0, 0.125, 0.023, 0.05, 0.012);
-  disc(prop, brass, 0, 0.023, 0, 0.14, 0.058);
-  disc(prop, '#8c4d37', 0, -0.216, 0, 0.151, 0.061);
-  ball(prop, '!#ffc760', 0, -0.1, 0, 0.12, 0.129, 0.12);
-  ball(prop, '!#fff0a5', 0, -0.093, 0.106, 0.034, 0.071, 0.02);
-  for (let i = 0; i < 4; i++) {
-    const a = (i + 0.5) * tau / 4;
-    const x = Math.cos(a) * 0.13, z = Math.sin(a) * 0.13;
-    beam(prop, brass, v(x, -0.186, z), v(x, 0.005, z), 0.015);
-  }
+  cagedLantern(prop, 0.43, true, brass).position.y = -0.28;
 }
 
 function approval(prop: Group) {

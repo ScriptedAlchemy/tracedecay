@@ -53,9 +53,11 @@ const stone = new T.SphereGeometry(1, 7, 5);
 const cylinder = new T.CylinderGeometry(1, 1, 1, 12);
 const cone = new T.ConeGeometry(1, 1, 16);
 const plane = new T.PlaneGeometry();
+for (const geometry of [cube, carvedCube, globe, stone, cylinder, cone, plane]) geometry.userData.shared = true;
 const white = surface('plaster');
 const untextured = new T.MeshStandardMaterial({ roughness: 0.93 });
 const painted = new T.MeshStandardMaterial({ roughness: 0.93, vertexColors: true });
+const paintedSurface = surface('plaster', true);
 const flat = new T.MeshBasicMaterial();
 const beamAxis = v(0, 1, 0);
 
@@ -71,7 +73,8 @@ export function shape(
   h = w,
   d = w,
 ) {
-  const lit = geo.hasAttribute('color') ? painted : geo.hasAttribute('uv') ? white : untextured;
+  const lit = geo.hasAttribute('color') ? (geo.hasAttribute('uv') ? paintedSurface : painted) :
+    geo.hasAttribute('uv') ? white : untextured;
   const m = new T.Mesh(geo, typeof paint === 'string' ? (paint.startsWith('!') ? flat : lit) : paint);
   if (typeof paint === 'string') m.userData.tint = paint.replace('!', '');
   m.scale.set(w, h, d);
@@ -161,11 +164,13 @@ export function dispose(root: T.Object3D) {
     }
   });
   for (const m of materials) {
-    if (sharedSurface(m)) continue;
+    if (sharedSurface(m) || m.userData.shared === true) continue;
     const textures = new Set(Object.values(m).filter((value): value is T.Texture => value instanceof T.Texture));
     for (const texture of textures) texture.dispose();
     if (m !== white && m !== flat && m !== untextured && m !== painted) m.dispose();
   }
-  for (const g of geometry) g.dispose();
+  // Shared source profiles can still belong to other live actors and districts.
+  // Instance buffers are released above; only explicitly shared geometry stays.
+  for (const g of geometry) if (g.userData.shared !== true) g.dispose();
   root.removeFromParent();
 }

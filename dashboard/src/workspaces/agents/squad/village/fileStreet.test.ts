@@ -6,6 +6,7 @@ import type { Plot } from './Repository.tsx';
 import { estate } from './estate.ts';
 import { fileStreet } from './fileStreet.ts';
 import { dispose } from './models.ts';
+import { sharedSurface } from './surfaces.ts';
 import type * as paint from './paint.ts';
 import { worldMap, worldSlots } from './worldmap.ts';
 import type { WalkPose } from './walking.ts';
@@ -41,6 +42,7 @@ vi.mock('three', async (importOriginal) => ({
       this.setSize(width, height, false);
     });
     dispose = vi.fn();
+    forceContextLoss = vi.fn();
   }),
 }));
 
@@ -114,10 +116,12 @@ function canvasEnvironment() {
   return disconnect;
 }
 
-function textures(root: T.Object3D) {
+function ownedTextures(root: T.Object3D) {
   const maps = new Set<T.Texture>();
   root.traverse((part) => {
-    if (part instanceof T.Mesh && part.material.map instanceof T.Texture) maps.add(part.material.map);
+    if (!(part instanceof T.Mesh) || Array.isArray(part.material) ||
+      sharedSurface(part.material) || part.material.userData.shared === true) return;
+    if (part.material.map instanceof T.Texture) maps.add(part.material.map);
   });
   return [...maps];
 }
@@ -171,7 +175,7 @@ describe('repository village geometry', () => {
       expect(geometry(after)).toEqual(geometry(before));
     }
 
-    const markers = textures(town).map((map) => map.name).filter(Boolean);
+    const markers = ownedTextures(town).map((map) => map.name).filter(Boolean);
     expect(markers).toEqual(['TS', 'CODE', 'CODE', 'ART']);
     const edited = new T.Group();
     fileStreet(edited, [changed], 42, 28, 42, prior);
@@ -225,7 +229,7 @@ describe('repository village geometry', () => {
     const a = paintEntries(entries);
     const oldTown = a.scene.children.at(-1)!;
     const oldDraws = onInstanceDisposal(oldTown);
-    const oldMaps = textures(oldTown).map((map) => {
+    const oldMaps = ownedTextures(oldTown).map((map) => {
       const released = vi.fn();
       map.addEventListener('dispose', released);
       return released;
@@ -261,6 +265,9 @@ describe('repository village geometry', () => {
     expect(newDraws.every((release) => release.mock.calls.length === 1)).toBe(true);
     expect(disconnect).toHaveBeenCalledOnce();
     expect(renderer.dispose).toHaveBeenCalledOnce();
+    graphics.close();
+    expect(renderer.dispose).toHaveBeenCalledOnce();
+    expect(renderer.forceContextLoss).toHaveBeenCalledOnce();
   });
 
   it('preserves the framebuffer on unchanged paint and updates it once per resize or pixel ratio change', () => {
