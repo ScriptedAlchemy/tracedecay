@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { atlas } from './atlas.ts';
 import { dispose, v } from './models.ts';
 import type * as paint from './paint.ts';
+import { walkSurface } from './walking.ts';
 
 vi.mock('./paint.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof paint>()),
@@ -96,6 +97,29 @@ describe('district archipelago', () => {
     for (const released of releases) {
       expect(released).toHaveBeenCalledOnce();
       released.mockRestore();
+    }
+  });
+
+  it('walks every diagonal bridge at its rendered deck height without stepping into water', () => {
+    const result = chart(6, [4, 4000, 130, 9, 870, 27]);
+    const surface = walkSurface(result.ground, result.obstacles, result.scale);
+    for (const [a, b] of result.roads) {
+      const from = result.positions[a]!, to = result.positions[b]!;
+      let at = { x: from.x, y: from.y, z: from.z };
+      const dx = (to.x - from.x) / 160, dz = (to.z - from.z) / 160;
+      for (let i = 0; i < 160; i++) at = surface.move(at, dx, dz);
+      expect(at.x).toBeCloseTo(to.x, 5);
+      expect(at.z).toBeCloseTo(to.z, 5);
+      expect(at.y).toBeCloseTo(to.y, 5);
+      const center = from.clone().lerp(to, 0.5);
+      const across = v(-(to.z - from.z), 0, to.x - from.x).normalize();
+      center.addScaledVector(across, result.scale * 2.3);
+      expect(surface.height(center.x, center.z)).toBeUndefined();
+    }
+    // The first faces are the same pitched bridge sections used by the renderer.
+    for (const [a, b, c] of result.ground.slice(0, result.roads.length * 4)) {
+      const center = v().add(a).add(b).add(c).divideScalar(3);
+      expect(surface.height(center.x, center.z)).toBeCloseTo(ground(result.surface, center.x, center.z), 5);
     }
   });
 });

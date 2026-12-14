@@ -4,6 +4,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { MapQuery, RepositoryEntry, RepositorySurvey } from '../model.ts';
 import { Repository, useSurvey } from './Repository.tsx';
 
+const renderer = () => ({ paint: vi.fn(), focus: vi.fn(), turn: vi.fn(), close: vi.fn(),
+  roam: vi.fn((enabled: boolean) => enabled), overview: vi.fn(), resident: vi.fn(), step: vi.fn(),
+  walk: vi.fn((plots: { key: string }[]) => plots.map(({ key }) => ({ path: key, length: 1 }))), save: vi.fn(), stop: vi.fn(), control: vi.fn(), nudge: vi.fn(), look: vi.fn(), reset: vi.fn() });
+
 const gl = vi.hoisted(() => ({ estate: vi.fn() }));
 vi.mock('./estate.ts', () => ({ estate: (...args: unknown[]) => gl.estate(...args) }));
 
@@ -96,9 +100,12 @@ const listing = (directory: string) =>
     ),
   ].sort();
 
-function Harness({ read }: { read: (query: MapQuery, signal: AbortSignal) => Promise<RepositorySurvey> }) {
-  const state = useSurvey(read, false, 'files');
-  return <Repository survey={state} scope="tracedecay" people={[]} visit={vi.fn()} stale={false} />;
+function Harness({ read, stale = false, snapshot, scope = 'tracedecay', inspect }: {
+  read: (query: MapQuery, signal: AbortSignal) => Promise<RepositorySurvey>;
+  stale?: boolean; snapshot?: 'historical'; scope?: string; inspect?: (path: string) => void;
+}) {
+  const state = useSurvey(read, stale, 'files');
+  return <Repository survey={state} scope={scope} people={[]} visit={vi.fn()} stale={stale} snapshot={snapshot} inspect={inspect} />;
 }
 const reader = (files: () => readonly string[] = () => FILES) =>
   vi.fn(async (query: MapQuery, _signal: AbortSignal) => survey(files(), query));
@@ -143,7 +150,7 @@ it('descends the nested tree page by page and returns through each level to its 
   const user = userEvent.setup();
   const { container } = await root();
   expect(where(container)).toBe('Project root');
-  expect(container.querySelector('.td-estate-map')!.getAttribute('data-flat')).toBe('true');
+  expect(container.querySelector<HTMLDivElement>('.td-estate-map')!.getAttribute('data-flat')).toBe('true');
 
   await user.click(plot(container, SQUAD));
   await at(container, SQUAD);
@@ -166,13 +173,13 @@ it('descends the nested tree page by page and returns through each level to its 
   await user.click(screen.getByRole('button', { name: '↑ Up' }));
   await at(container, 'Project root');
   await waitFor(() => expect(titles(container)).toContain(VILLAGE), wait);
-  expect(container.querySelector('.td-estate-map')!.getAttribute('data-overview')).toBe('true');
+  expect(container.querySelector<HTMLDivElement>('.td-estate-map')!.getAttribute('data-overview')).toBe('true');
 });
 
 it('keeps keyboard focus inside the map when drilling in and returns it to the folder it came from', async () => {
   const user = userEvent.setup();
   const { container } = await root();
-  const map = container.querySelector('.td-estate-map')!;
+  const map = container.querySelector<HTMLDivElement>('.td-estate-map')!;
 
   plot(container, VILLAGE).focus();
   await user.keyboard('{Enter}');
@@ -217,7 +224,7 @@ it('moves with the keyboard: + selects then enters, − and Backspace step back 
   await user.keyboard('{Backspace}');
   await at(container, 'Project root');
 });
-const map = (container: HTMLElement) => container.querySelector('.td-estate-map')!;
+const map = (container: HTMLElement) => container.querySelector<HTMLDivElement>('.td-estate-map')!;
 
 it('never lets an older directory response replace the one the user moved to', async () => {
   const pending: { query: MapQuery; signal: AbortSignal; resolve: () => void }[] = [];
@@ -341,7 +348,7 @@ it('still navigates when WebGL is unavailable', async () => {
 });
 
 it('paints the survey, focuses the selection and drops it when the directory changes', async () => {
-  const api = { paint: vi.fn(), focus: vi.fn(), close: vi.fn() };
+  const api = renderer();
   gl.estate.mockReturnValue(api);
   const user = userEvent.setup();
   const { container, unmount } = await root();
@@ -361,7 +368,7 @@ it('paints the survey, focuses the selection and drops it when the directory cha
 });
 
 it('turns around a focused workshop without another survey and removes the controls on exit', async () => {
-  const api = { paint: vi.fn(), focus: vi.fn(), turn: vi.fn(), close: vi.fn() };
+  const api = renderer();
   gl.estate.mockReturnValue(api);
   const user = userEvent.setup();
   const read = reader();
@@ -382,7 +389,7 @@ it('turns around a focused workshop without another survey and removes the contr
 });
 
 it('crosses only a connected bridge and restores keyboard focus to the new address', async () => {
-  const api = { paint: vi.fn(), focus: vi.fn(), turn: vi.fn(), close: vi.fn() };
+  const api = renderer();
   gl.estate.mockImplementation((_canvas, _seed, roads) => {
     roads([[SQUAD, VILLAGE], ['dashboard', 'dashboard/src']]);
     return api;
@@ -403,7 +410,7 @@ it('crosses only a connected bridge and restores keyboard focus to the new addre
 });
 
 it('falls back to the flat view, with every plot reachable, when the WebGL context is lost', async () => {
-  const api = { paint: vi.fn(), focus: vi.fn(), close: vi.fn() };
+  const api = renderer();
   gl.estate.mockReturnValue(api);
   const user = userEvent.setup();
   const { container } = await root();
@@ -419,6 +426,7 @@ it('walks from the largest districts through later streets without losing the ke
   const files = Array.from({ length: 18 }, (_, i) => 'dir-' + String(i).padStart(2, '0') + '/main.ts');
   const read = reader(() => files);
   const api = {
+    ...renderer(),
     paint: vi.fn(), focus: vi.fn(), overview: vi.fn(), resident: vi.fn(), step: vi.fn(), close: vi.fn(),
     walk: (plots: { key: string }[]) => plots.map(({ key }) => ({ path: key, length: 1 })),
   };
@@ -446,6 +454,7 @@ it('walks from the largest districts through later streets without losing the ke
 
 it('holds a walk offline without exposing the old road or resuming it in another checkout', async () => {
   const api = {
+    ...renderer(),
     paint: vi.fn(), focus: vi.fn(), overview: vi.fn(), resident: vi.fn(), step: vi.fn(), close: vi.fn(),
     walk: (plots: { key: string }[]) => plots.map(({ key }) => ({ path: key, length: 1 })),
   };
@@ -473,4 +482,153 @@ it('holds a walk offline without exposing the old road or resuming it in another
   rerender(panel(false, 'other'));
   expect(sign()).toBeUndefined();
   expect(screen.getByRole('button', { name: 'Walk' })).toBeTruthy();
+});
+
+it('free roams into a folder, inspects its exact file and restores the parent pose without another source query', async () => {
+  const api = renderer();
+  const origin = { x: 2, y: 1, z: 4, bearing: 0.7, tilt: 0.1 };
+  api.save.mockReturnValue(origin);
+  gl.estate.mockReturnValue(api);
+  const read = reader(), inspect = vi.fn();
+  const user = userEvent.setup();
+  const { container } = render(<Harness read={read} inspect={inspect} />);
+  await at(container, 'Project root');
+  await user.click(screen.getByRole('button', { name: /^Free roam$/ }));
+  expect(map(container).getAttribute('data-roaming')).toBe('true');
+  expect(api.roam).toHaveBeenLastCalledWith(true);
+  expect(document.activeElement).toBe(map(container));
+  await user.keyboard('{w>}');
+  expect(api.control).toHaveBeenLastCalledWith('forward', true);
+  await user.keyboard('{/w}');
+  expect(api.control).toHaveBeenLastCalledWith('forward', false);
+  const before = read.mock.calls.length;
+  fireEvent.wheel(map(container), { deltaY: -100, clientX: 20, clientY: 20 });
+  expect(read).toHaveBeenCalledTimes(before);
+  await user.click(plot(container, VILLAGE));
+  await at(container, VILLAGE);
+  const file = VILLAGE + '/Doorstep.tsx';
+  await user.click(plot(container, file));
+  expect(plots(container).every(button => !button.hasAttribute('inert'))).toBe(true);
+  const afterEntry = read.mock.calls.length;
+  await user.click(screen.getByRole('button', { name: 'Inspect file' }));
+  expect(inspect).toHaveBeenCalledExactlyOnceWith(file);
+  expect(read).toHaveBeenCalledTimes(afterEntry);
+  await user.click(screen.getByRole('button', { name: '↑ Up' }));
+  await at(container, 'Project root');
+  expect(api.paint.mock.lastCall?.[3]).toEqual(origin);
+  expect(map(container).getAttribute('data-roaming')).toBe('true');
+  map(container).focus();
+  await user.keyboard('{Escape}');
+  expect(map(container).getAttribute('data-roaming')).toBe('false');
+  expect(api.roam).toHaveBeenLastCalledWith(false);
+});
+
+it('releases hold controls on cancellation and pauses walking on blur, replay and offline data', async () => {
+  const api = renderer();
+  gl.estate.mockReturnValue(api);
+  const read = reader(), user = userEvent.setup();
+  const view = render(<Harness read={read} />);
+  await at(view.container, 'Project root');
+  await user.click(screen.getByRole('button', { name: /^Free roam$/ }));
+  const forward = screen.getByRole('button', { name: 'Walk forward' });
+  Object.defineProperty(forward, 'setPointerCapture', { value: vi.fn(), configurable: true });
+  fireEvent.pointerDown(forward, { pointerId: 1, button: 0 });
+  expect(api.control).toHaveBeenLastCalledWith('forward', true);
+  fireEvent.pointerCancel(forward, { pointerId: 1 });
+  expect(api.control).toHaveBeenLastCalledWith('forward', false);
+  fireEvent.click(forward, { detail: 0 });
+  expect(api.nudge).toHaveBeenCalledExactlyOnceWith('forward');
+  fireEvent.click(forward, { detail: 1 });
+  expect(api.nudge).toHaveBeenCalledOnce();
+  await user.click(screen.getByRole('searchbox'));
+  expect(api.stop).toHaveBeenCalled();
+  api.control.mockClear();
+  await user.keyboard('wasd');
+  expect(api.control).not.toHaveBeenCalled();
+  view.rerender(<Harness read={read} snapshot="historical" />);
+  expect(map(view.container).getAttribute('data-roaming')).toBe('false');
+  expect(api.roam).toHaveBeenLastCalledWith(false);
+  expect(screen.queryByRole('button', { name: /^Free roam$/ })).toBeNull();
+  view.rerender(<Harness read={read} />);
+  expect(map(view.container).getAttribute('data-roaming')).toBe('true');
+  view.rerender(<Harness read={read} stale />);
+  expect(map(view.container).getAttribute('data-roaming')).toBe('false');
+  expect(api.roam).toHaveBeenLastCalledWith(false);
+  expect(screen.getByRole('button', { name: /^Free roam$/ }).hasAttribute('disabled')).toBe(true);
+});
+
+it('drops saved traversal origins when the project scope changes', async () => {
+  const api = renderer();
+  api.save.mockReturnValue({ x: 2, y: 1, z: 4, bearing: 0.7, tilt: 0.1 });
+  gl.estate.mockReturnValue(api);
+  const read = reader(), user = userEvent.setup();
+  const view = render(<Harness read={read} />);
+  await at(view.container, 'Project root');
+  await user.click(screen.getByRole('button', { name: /^Free roam$/ }));
+  await user.click(plot(view.container, VILLAGE));
+  await at(view.container, VILLAGE);
+  view.rerender(<Harness read={read} scope="another-environment/project" />);
+  await waitFor(() => expect(map(view.container).getAttribute('data-roaming')).toBe('false'));
+  api.paint.mockClear();
+  await user.click(screen.getByRole('button', { name: '↑ Up' }));
+  await at(view.container, SQUAD);
+  expect(api.paint.mock.calls.every(call => call[3] == null)).toBe(true);
+});
+
+it('keeps looking with one finger when another releases or cancels a movement control', async () => {
+  const api = renderer();
+  gl.estate.mockReturnValue(api);
+  const user = userEvent.setup();
+  const { container } = await root();
+  await user.click(screen.getByRole('button', { name: /^Free roam$/ }));
+  const surface = map(container), forward = screen.getByRole('button', { name: 'Walk forward' });
+  for (const element of [surface, forward])
+    Object.defineProperty(element, 'setPointerCapture', { value: vi.fn(), configurable: true });
+  function pointer(element: HTMLElement, kind: string, id: number, x = 0) {
+    const event = new MouseEvent(kind, { bubbles: true, button: 0, clientX: x, clientY: 20 });
+    Object.defineProperty(event, 'pointerId', { value: id });
+    fireEvent(element, event);
+  }
+  pointer(surface, 'pointerdown', 1, 30);
+  pointer(forward, 'pointerdown', 2);
+  pointer(forward, 'pointerup', 2);
+  pointer(forward, 'lostpointercapture', 2);
+  pointer(surface, 'pointermove', 1, 50);
+  expect(api.look).toHaveBeenLastCalledWith(20, 0);
+  pointer(forward, 'pointerdown', 2);
+  pointer(forward, 'pointercancel', 2);
+  pointer(surface, 'pointermove', 1, 60);
+  expect(api.look).toHaveBeenLastCalledWith(10, 0);
+  pointer(surface, 'pointerup', 1, 60);
+  api.look.mockClear();
+  pointer(surface, 'pointermove', 1, 80);
+  expect(api.look).not.toHaveBeenCalled();
+});
+
+it('preserves initial guided departure and clears both modes on real scope changes with the same checkout ID', async () => {
+  const api = renderer();
+  gl.estate.mockReturnValue(api);
+  const query = { directory: '', offset: 0, branches: false };
+  const value = survey(['one.ts', 'two.ts'], query);
+  const state = { query, go: vi.fn(), rootData: value, reset: vi.fn(), refresh: vi.fn(), busy: false, error: false, value };
+  const panel = (scope: string) => <Repository survey={state} scope={scope} departure="main" stale={false} people={[]} visit={vi.fn()} />;
+  const user = userEvent.setup();
+  const view = render(panel('project-a'));
+  const guided = await screen.findByRole('group', { name: 'Walk the repository' });
+  expect(api.walk).toHaveBeenCalled();
+  expect(fireEvent.keyDown(guided, { key: 'w' })).toBe(true);
+  expect(api.control).not.toHaveBeenCalled();
+  view.rerender(panel('project-b'));
+  await waitFor(() => expect(screen.queryByRole('group', { name: 'Walk the repository' })).toBeNull());
+  await user.click(screen.getByRole('button', { name: 'Free roam' }));
+  expect(map(view.container).getAttribute('data-roaming')).toBe('true');
+  await user.click(screen.getByRole('button', { name: 'Walk' }));
+  expect(screen.getByRole('group', { name: 'Walk the repository' })).toBeTruthy();
+  expect(map(view.container).getAttribute('data-roaming')).toBe('false');
+  await user.click(screen.getByRole('button', { name: 'Overview' }));
+  await user.click(screen.getByRole('button', { name: 'Free roam' }));
+  expect(map(view.container).getAttribute('data-roaming')).toBe('true');
+  view.rerender(panel('project-c'));
+  await waitFor(() => expect(map(view.container).getAttribute('data-roaming')).toBe('false'));
+  expect(screen.queryByRole('group', { name: 'Walk the repository' })).toBeNull();
 });

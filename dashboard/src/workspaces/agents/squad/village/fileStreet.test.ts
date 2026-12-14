@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RepositoryEntry } from '../model.ts';
 import type { Plot } from './Repository.tsx';
 import { estate } from './estate.ts';
+import { estateSlots } from './estateLayout.ts';
 import { fileStreet } from './fileStreet.ts';
 import { dispose } from './models.ts';
 import type * as paint from './paint.ts';
@@ -11,6 +12,8 @@ import type * as paint from './paint.ts';
 vi.mock('three', async (importOriginal) => ({
   ...(await importOriginal<typeof T>()),
   WebGLRenderer: vi.fn(class {
+    domElement: HTMLCanvasElement;
+    constructor({ canvas }: { canvas: HTMLCanvasElement }) { this.domElement = canvas; }
     render = vi.fn<T.WebGLRenderer['render']>((scene, camera) => {
       scene.updateMatrixWorld();
       camera.updateMatrixWorld();
@@ -38,6 +41,7 @@ vi.mock('./paint.ts', async (importOriginal) => ({
   },
   leaves: () => new T.Texture(),
   shingles: () => new T.Texture(),
+  skyline: () => new T.Texture(),
 }));
 
 const folder = (path: string, extension: string, files: number, changed = 0): RepositoryEntry => ({
@@ -56,6 +60,7 @@ const districts = [
 function canvasEnvironment() {
   const disconnect = vi.fn();
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect = disconnect; });
+  vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} });
   vi.stubGlobal('matchMedia', () => ({ matches: true }));
   vi.stubGlobal('cancelAnimationFrame', vi.fn());
   vi.stubGlobal('Path2D', class { moveTo() {} bezierCurveTo() {} quadraticCurveTo() {} });
@@ -89,6 +94,7 @@ function onInstanceDisposal(root: T.Object3D) {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   vi.clearAllMocks();
 });
 
@@ -207,6 +213,179 @@ describe('repository village geometry', () => {
     graphics.close();
     expect(newDraws.every((release) => release.mock.calls.length === 1)).toBe(true);
     expect(disconnect).toHaveBeenCalledOnce();
+    expect(renderer.dispose).toHaveBeenCalledOnce();
+  });
+
+  it('retains a grounded camera across resize and source return, and renders only while input is held', () => {
+    canvasEnvironment();
+    let resized = () => {}, visible = (_shown: boolean) => {};
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) { resized = callback; }
+      observe() {} disconnect() {}
+    });
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(callback: IntersectionObserverCallback) {
+        visible = (shown: boolean) => callback([{ isIntersecting: shown } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+      }
+      observe() {} disconnect() {}
+    });
+    let now = 0, frame = 0, width = 920;
+    const frames = new Map<number, FrameRequestCallback>();
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { frames.set(++frame, callback); return frame; });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id));
+    function tick() {
+      now += 50;
+      const scheduled = [...frames.values()];
+      frames.clear();
+      for (const callback of scheduled) callback(now);
+    }
+    const canvas = document.createElement('canvas');
+    Object.defineProperties(canvas, { clientWidth: { get: () => width }, clientHeight: { value: 600 } });
+    const graphics = estate(canvas, 42);
+    const renderer = vi.mocked(T.WebGLRenderer).mock.results[0]!.value;
+    const plots: Plot[] = districts.map(entry => ({ key: entry.path, label: entry.path, entry, level: 0 }));
+    graphics.paint(plots, true, 'project-a/root');
+    expect(graphics.roam(true)).toBe(true);
+    const gate = graphics.save()!;
+    expect(vi.mocked(renderer.render).mock.lastCall![1]).toBeInstanceOf(T.PerspectiveCamera);
+    expect(frames.size).toBe(0);
+    graphics.nudge('turn-right');
+    expect(frames.size).toBe(0);
+    expect(graphics.save()!.bearing).toBeGreaterThan(gate.bearing);
+    graphics.reset();
+    graphics.control('right', true);
+    for (let i = 0; i < 3; i++) tick();
+    graphics.control('right', false);
+    graphics.look(40, -20);
+    const origin = graphics.save()!;
+    expect(origin.x).not.toBe(gate.x);
+    expect(origin.bearing).not.toBe(gate.bearing);
+    expect(frames.size).toBe(0);
+    const rendered = vi.mocked(renderer.render).mock.calls.length;
+    tick();
+    expect(renderer.render).toHaveBeenCalledTimes(rendered);
+    const scene = vi.mocked(renderer.render).mock.lastCall![0];
+    const building = scene.getObjectByName('crates')!;
+    const address = building.getWorldPosition(new T.Vector3());
+    width = 390;
+    resized();
+    expect(graphics.save()).toEqual(origin);
+    expect(scene.getObjectByName('crates')).toBe(building);
+    expect(building.getWorldPosition(new T.Vector3())).toEqual(address);
+    graphics.paint(plots.map(p => ({ ...p, entry: { ...p.entry!, changed: 1 } })), true, 'project-a/root');
+    expect(graphics.save()).toEqual(origin);
+    graphics.roam(false);
+    graphics.paint(plots.slice(0, 4), false, 'project-a/crates');
+    graphics.roam(true);
+    graphics.roam(false);
+    graphics.paint(plots, true, 'project-a/root', origin);
+    graphics.roam(true);
+    expect(graphics.save()).toEqual(origin);
+    graphics.control('forward', true);
+    expect(frames.size).toBe(1);
+    window.dispatchEvent(new Event('blur'));
+    expect(frames.size).toBe(0);
+    tick();
+    expect(graphics.save()).toEqual(origin);
+    graphics.control('forward', true);
+    visible(false);
+    expect(frames.size).toBe(0);
+    visible(true);
+    tick();
+    expect(graphics.save()).toEqual(origin);
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    document.dispatchEvent(new Event('visibilitychange'));
+    graphics.control('forward', true);
+    expect(frames.size).toBe(0);
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(frames.size).toBe(0);
+    graphics.control('forward', true);
+    graphics.close();
+    expect(frames.size).toBe(0);
+    expect(renderer.dispose).toHaveBeenCalledOnce();
+    expect(canvas.dataset.rendered).toBeUndefined();
+  });
+
+  it('shows the nearby gate without projecting distant names through its facade', () => {
+    canvasEnvironment();
+    const map = document.createElement('div'), canvas = map.appendChild(document.createElement('canvas'));
+    Object.defineProperties(canvas, { clientWidth: { value: 920 }, clientHeight: { value: 600 } });
+    const plots: Plot[] = districts.map(entry => ({ key: entry.path, label: entry.path, entry, level: 0 }));
+    const signs = plots.map((plot, index) => {
+      const button = map.appendChild(document.createElement('button'));
+      button.dataset.plot = String(index);
+      button.textContent = plot.key;
+      return button;
+    });
+    const graphics = estate(canvas, 42);
+    graphics.paint(plots, true, 'project-a/root');
+    expect(graphics.roam(true)).toBe(true);
+    expect(signs[0]!.dataset.offscreen).toBe('false');
+    const visible = signs.filter(sign => sign.dataset.offscreen === 'false');
+    expect(visible.length).toBeGreaterThan(0);
+    expect(visible.length).toBeLessThanOrEqual(3);
+    expect(visible.length).toBeLessThan(signs.length);
+    const renderer = vi.mocked(T.WebGLRenderer).mock.results[0]!.value;
+    const [scene, camera] = vi.mocked(renderer.render).mock.lastCall!;
+    const building = scene.getObjectByName('crates')!;
+    const center = building.getWorldPosition(new T.Vector3());
+    expect(camera.position.distanceTo(center)).toBeGreaterThan(building.scale.x * 4);
+    graphics.look(Math.PI / 0.004, 0);
+    expect(signs[0]!.dataset.offscreen).toBe('true');
+    graphics.close();
+  });
+
+  it('hands the renderer between guided Walk and Free roam without passive effects repainting another scene', () => {
+    canvasEnvironment();
+    let resized = () => {};
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) { resized = callback; }
+      observe() {} disconnect() {}
+    });
+    const schedule = vi.fn(() => 42), cancel = vi.fn();
+    vi.stubGlobal('requestAnimationFrame', schedule);
+    vi.stubGlobal('cancelAnimationFrame', cancel);
+    const canvas = document.createElement('canvas');
+    Object.defineProperties(canvas, { clientWidth: { value: 920 }, clientHeight: { value: 600 } });
+    const graphics = estate(canvas, 42);
+    const renderer = vi.mocked(T.WebGLRenderer).mock.results[0]!.value;
+    const rendered = vi.mocked(renderer.render).mock;
+    const plots: Plot[] = districts.slice(0, 4).map(entry => ({ key: entry.path, label: entry.path, entry, level: 0 }));
+    graphics.paint(plots, true, 'project-a/root');
+    const estateScene = rendered.lastCall![0];
+    expect(graphics.roam(true)).toBe(true);
+    graphics.control('forward', true);
+    expect(schedule).toHaveBeenCalledOnce();
+    const roads = graphics.walk(plots, estateSlots(plots.map(p => p.key), 6));
+    expect(cancel).toHaveBeenCalledWith(42);
+    expect(graphics.save()).toBeNull();
+    graphics.step({ path: roads[0]!.path, distance: 0.1, side: 0, facing: 1 }, 0);
+    const guidedScene = rendered.lastCall![0];
+    expect(guidedScene).not.toBe(estateScene);
+    const count = rendered.calls.length;
+    // Child layout starts Walk before these parent passive effects run.
+    expect(graphics.roam(false)).toBe(false);
+    graphics.paint(plots, false, 'project-a/street');
+    graphics.focus(plots[0]!.key);
+    expect(rendered.calls.length).toBe(count);
+    resized();
+    expect(rendered.lastCall![0]).toBe(guidedScene);
+    graphics.resident(undefined, false, false);
+    expect(rendered.lastCall![0]).toBe(guidedScene);
+    graphics.overview();
+    expect(rendered.lastCall![0]).toBe(estateScene);
+    expect(graphics.roam(true)).toBe(true);
+    const freeCamera = rendered.lastCall![1];
+    graphics.overview();
+    expect(rendered.lastCall![1]).toBe(freeCamera);
+    expect(graphics.save()).not.toBeNull();
+    graphics.close();
+    const closedCount = rendered.calls.length;
+    graphics.overview();
+    graphics.roam(false);
+    expect(rendered.calls.length).toBe(closedCount);
     expect(renderer.dispose).toHaveBeenCalledOnce();
   });
 });

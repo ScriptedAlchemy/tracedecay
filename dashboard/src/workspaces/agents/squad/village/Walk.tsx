@@ -12,7 +12,7 @@ export type WalkBookmark = {
 
 type Props = {
   plots: readonly Plot[];
-  graphics: ReturnType<typeof estate>;
+  graphics: Pick<ReturnType<typeof estate>, 'walk' | 'step' | 'resident' | 'overview'>;
   bookmark: WalkBookmark;
   initial?: string | undefined;
   exit: (path: string) => void;

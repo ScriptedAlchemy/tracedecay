@@ -2,6 +2,7 @@ import * as T from 'three';
 import { ball, box, group, point, tau, v } from './models.ts';
 import { bridgeBay, bridgePost, rockShelves } from './waterfront.ts';
 import type { region } from './region.ts';
+import type { GroundFace } from './walking.ts';
 
 type Land = ReturnType<typeof region>;
 type Island = ReturnType<typeof island>;
@@ -170,6 +171,9 @@ export function streets(root: T.Group, site: Island) {
   box(plaza, '#ecc689', 0, 0.003, (end + 0.1) / 2, 0.075, 0.005, end - 0.085);
   for (const side of [-1, 1]) {
     const x = side * 0.056;
+    // A diagonal bridge can meet the front gate. Its landing must not run
+    // through a lantern, including the wider cap at the visitor's eye height.
+    if (site.landings.some((p) => Math.hypot(p.x - center.x - x, p.z - center.z - end + 0.025) < 0.08)) continue;
     box(plaza, '#78503b', x, 0.032, end - 0.025, 0.009, 0.064, 0.009);
     box(plaza, '#ffdc76', x, 0.066, end - 0.025, 0.018, 0.022, 0.018);
     point(plaza, '#41585d', x, 0.084, end - 0.025, 0.018, 0.016);
@@ -194,6 +198,8 @@ export function crossing(root: T.Group, a: Island, b: Island) {
   bridge.rotation.y = Math.atan2(start.z - end.z, end.x - start.x);
   const sections = Math.min(9, Math.max(2, Math.ceil(span / 0.15)));
   const deck = (t: number) => start.y + (end.y - start.y) * t + 0.005 + 0.044 * t * (1 - t);
+  const ground: GroundFace[] = [];
+  bridge.updateMatrix();
   for (let i = 0; i <= sections; i++) {
     const t = i / sections, x = t * span, y = deck(t);
     for (const z of [-0.032, 0.032]) {
@@ -205,6 +211,13 @@ export function crossing(root: T.Group, a: Island, b: Island) {
     if (i === sections) break;
     const run = span / sections, rise = deck((i + 1) / sections) - y;
     const pitch = Math.atan2(rise, run), length = Math.hypot(run, rise);
+    // The usable deck stops inside the handrails. Its top follows the same
+    // pitched plank sections, rather than a second approximate bridge curve.
+    const top = 0.009 / (2 * Math.cos(pitch));
+    const corners = [v(x, y + top, -0.026), v(x + run, y + rise + top, -0.026),
+      v(x + run, y + rise + top, 0.026), v(x, y + top, 0.026)]
+      .map((p) => p.applyMatrix4(bridge.matrix));
+    ground.push([corners[0]!, corners[1]!, corners[2]!], [corners[0]!, corners[2]!, corners[3]!]);
     for (const z of [-0.032, 0.032]) {
       box(bridge, '#704933', x + run / 2, y + rise / 2 - 0.009, z, length, 0.017, 0.011).rotation.z = pitch;
       box(bridge, '#a3734c', x + run / 2, y + rise / 2 + 0.026, z, length, 0.006, 0.006).rotation.z = pitch;
@@ -216,5 +229,5 @@ export function crossing(root: T.Group, a: Island, b: Island) {
         length * 0.245, 0.009, 0.079).rotation.z = pitch;
     }
   }
-  return { start, end, span, sections, deck };
+  return { start, end, span, sections, deck, ground };
 }

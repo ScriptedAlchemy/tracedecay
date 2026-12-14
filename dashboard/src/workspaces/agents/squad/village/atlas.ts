@@ -3,6 +3,7 @@ import { crossing, island, streets, shoreline, terrain } from './atlasTerrain.ts
 import { batch, group, panel, v } from './models.ts';
 import { brush, paper } from './paint.ts';
 import { region } from './region.ts';
+import { walkingObstacles, type GroundFace } from './walking.ts';
 
 type Island = ReturnType<typeof island>;
 
@@ -35,6 +36,7 @@ export function sea(root: T.Group, seed: number, size: number, islands: Island[]
 // Minimum-length connections span just the occupied islands, including sparse folder maps.
 function bridges(root: T.Group, islands: Island[]) {
   const roads: [Island, Island][] = [];
+  const ground: GroundFace[] = [];
   const pending = islands.slice(1).map((site) => ({ site, near: islands[0]!, distance: Infinity }));
   let last = islands[0];
   while (last && pending.length) {
@@ -48,11 +50,11 @@ function bridges(root: T.Group, islands: Island[]) {
       if (edge.distance < pending[closest]!.distance) closest = index;
     }
     const [edge] = pending.splice(closest, 1);
-    crossing(root, edge!.near, edge!.site);
+    ground.push(...crossing(root, edge!.near, edge!.site).ground);
     roads.push([edge!.near, edge!.site]);
     last = edge!.site;
   }
-  return roads;
+  return { roads, ground };
 }
 
 export function atlas(count: number, seed: number, middle: T.Vector3, width: number, depth: number,
@@ -93,11 +95,24 @@ export function atlas(count: number, seed: number, middle: T.Vector3, width: num
   }
   sea(surface, seed, 2.65 * Math.max(width, depth) / step, islands, land);
   if (islands.length) surface.add(terrain(islands, land));
-  const roads = bridges(props, islands).map(([a, b]) => [slots.get(a)!, slots.get(b)!] as const);
+  const connections = bridges(props, islands);
+  const roads = connections.roads.map(([a, b]) => [slots.get(a)!, slots.get(b)!] as const);
+  const ground: GroundFace[] = [...connections.ground];
+  for (const { center, height, outline } of islands) {
+    const cap = v(center.x, height, center.z);
+    outline.forEach((p, i) => ground.push([cap,
+      v(center.x + p.x, height, center.z + p.z),
+      v(center.x + outline[(i + 1) % outline.length]!.x, height, center.z + outline[(i + 1) % outline.length]!.z),
+    ]));
+  }
   for (const site of islands) {
     streets(props, site);
     shoreline(props, site, brush(seed ^ Math.floor(site.phase * 1e6)), land);
   }
+  const obstacles = walkingObstacles(props);
   batch(props);
-  return { surface, positions, roads, scale: step / 14.4 };
+  const world = (p: { x: number; y: number; z: number }) => v(p.x, p.y, p.z).multiplyScalar(step).add(middle);
+  return { surface, positions, roads, scale: step / 14.4, obstacles,
+    ground: ground.map(([a, b, c]): GroundFace => [world(a), world(b), world(c)]),
+  };
 }

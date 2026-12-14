@@ -6,6 +6,7 @@ export function usePlotZoom(
   map: RefObject<HTMLDivElement | null>,
   magnify: (index: number) => boolean,
   back: () => boolean,
+  enabled = true,
 ) {
   const action = useRef({ magnify, back });
   useLayoutEffect(() => {
@@ -13,7 +14,7 @@ export function usePlotZoom(
   });
   useEffect(() => {
     const element = map.current;
-    if (!element) return;
+    if (!element || !enabled) return;
     function inward(x: number, y: number) {
       const buttons = element!.querySelectorAll('button[data-plot]');
       let distance = Infinity,
@@ -73,5 +74,5 @@ export function usePlotZoom(
       element.removeEventListener('wheel', wheel);
       for (const name of touchEvents) element.removeEventListener(name, pinch);
     };
-  }, [map]);
+  }, [map, enabled]);
 }

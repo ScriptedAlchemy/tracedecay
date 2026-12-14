@@ -397,3 +397,84 @@
   .td-squad-board .td-estate-map:has(.td-walk) { height: clamp(340px, 100% - 14rem, 580px); }
   .td-estate:has(.td-walk) :is(nav, form, header) { padding-block: 6px; gap: 5px; }
 }
+
+.td-estate-zoom .td-estate-roam-toggle {
+  width: auto;
+  min-width: 60px;
+  font-size: 13px;
+}
+.td-estate-map[data-roaming='true'] {
+  touch-action: none;
+  cursor: grab;
+}
+.td-estate-map[data-roaming='true']:active { cursor: grabbing; }
+.td-estate-map[data-roaming='true']:focus-visible {
+  outline: 2px solid #f6cf8e;
+  outline-offset: -2px;
+}
+.td-estate-map[data-roaming='true'] > button[data-plot] {
+  position: absolute;
+  top: var(--plot-y);
+  left: var(--plot-x);
+  bottom: auto;
+  width: auto;
+  max-width: min(200px, 52%);
+  height: auto;
+  transform: translate(-50%, -100%);
+  padding: 4px;
+  cursor: pointer;
+}
+.td-estate-map[data-roaming='true'] > button[data-offscreen='true'] {
+  visibility: hidden;
+  pointer-events: none;
+}
+.td-estate-map[data-roaming='true'] > button span {
+  background: #24242bed;
+  color: #fff0cd;
+  border: 1px solid #f1d1a45c;
+  box-shadow: 0 2px 8px #15131d66;
+}
+.td-estate-map[data-roaming='true'] > button:hover span,
+.td-estate-map[data-roaming='true'] > button[aria-pressed='true'] span {
+  background: #ffdf99;
+  color: #28212b;
+}
+.td-estate-roam-tools {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+}
+.td-estate-roam-pad {
+  position: absolute;
+  bottom: 16px;
+  left: 16px;
+  display: grid;
+  grid-template-columns: repeat(3, 44px);
+  gap: 5px;
+}
+.td-estate-map .td-estate-roam-pad button,
+.td-estate-map .td-estate-roam-tools button {
+  display: grid;
+  place-items: center;
+  min-height: 44px;
+  padding: 8px;
+  background: #25252de8;
+  color: #fff0cd;
+  border: 1px solid #f1d1a46e;
+  touch-action: none;
+  cursor: pointer;
+}
+.td-estate-map .td-estate-roam-pad button {
+  grid-column: auto;
+  font: 22px/1 system-ui, sans-serif;
+}
+.td-estate-map .td-estate-roam-pad button:active,
+.td-estate-map .td-estate-roam-tools button:active { background: #655044; }
+@container estate (max-width: 545px) {
+  .td-estate-map[data-roaming='true'] > button[data-plot] {
+    width: auto;
+    height: auto;
+    transform: translate(-50%, -100%);
+  }
+  .td-estate-roam-pad { bottom: 12px; left: 12px; }
+}

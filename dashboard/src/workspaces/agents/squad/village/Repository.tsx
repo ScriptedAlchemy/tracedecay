@@ -9,6 +9,7 @@ import { region } from './region.ts';
 import { folderLandmark } from './estateLayout.ts';
 import { branchWear, tipLabel, wearGuide, wearNames, type Wear } from './wear.ts';
 import { Walk, type WalkBookmark } from './Walk.tsx';
+import type { WalkControl, WalkPose as FreeRoamPose } from './walking.ts';
 import './Repository.css';
 
 export interface Plot {
@@ -17,6 +18,16 @@ export interface Plot {
   level: Wear;
   entry?: RepositoryEntry;
   tip?: BranchTip;
+}
+function walkKey(key: string): WalkControl | undefined {
+  switch (key.toLowerCase()) {
+    case 'w': case 'arrowup': return 'forward';
+    case 's': case 'arrowdown': return 'back';
+    case 'a': return 'left';
+    case 'd': return 'right';
+    case 'arrowleft': return 'turn-left';
+    case 'arrowright': return 'turn-right';
+  }
 }
 // Keep the native picker small in generated or asset-heavy directories.
 export function streetOptions(offset: number, total: number) {
@@ -124,14 +135,45 @@ export function Repository({
   const [fallback, flat] = useState(false);
   const [draft, setDraft] = useState(query.search ?? '');
   const [streets, list] = useState(false);
+  const [roaming, setRoaming] = useState(false);
   const hasAtlas =
     !query.filesOnly && !query.branches && !query.search && !query.offset && (value?.largest.length ?? 0) > 4;
   const overview = hasAtlas && !streets;
   const offset = query.offset + first;
-  const trail = useRef<{ query: MapQuery; first: number; streets: boolean; walk: typeof walking }[]>([]);
+  const trail = useRef<{ query: MapQuery; first: number; streets: boolean; walk: typeof walking; pose: FreeRoamPose | null }[]>([]);
+  const pendingPose = useRef<FreeRoamPose | null>(null);
+  const drag = useRef<{ id: number; x: number; y: number } | null>(null);
+  const currentScope = useRef(scope);
+  const checkout = useRef<string | null>(null);
   const pendingFocus = useRef<{ kind: 'first' } | { kind: 'path'; path: string } | null>(null);
+  useEffect(() => {
+    if (currentScope.current === scope) return;
+    currentScope.current = scope;
+    trail.current = [];
+    pendingPose.current = null;
+    pendingFocus.current = null;
+    bridgeTarget.current = null;
+    choose(null);
+    checkout.current = null;
+    setRoaming(false);
+    walk(null);
+  }, [scope]);
+  useEffect(() => {
+    if (!value) return;
+    if (checkout.current !== null && checkout.current !== value.checkoutId) {
+      trail.current = [];
+      pendingPose.current = null;
+      pendingFocus.current = null;
+      bridgeTarget.current = null;
+      choose(null);
+      setRoaming(false);
+      walk(null);
+    }
+    checkout.current = value.checkoutId;
+  }, [value]);
   function travel(directory: string, branches = false, at = 0, search = '', filesOnly = false) {
     walk(null);
+    pendingPose.current = null;
     if (directory !== query.directory || branches !== query.branches || search !== (query.search ?? ''))
       trail.current = [];
     setDraft(search);
@@ -193,12 +235,32 @@ export function Repository({
   const landmark = spot?.entry?.folder ? folderLandmark(spot.entry) : undefined;
   const neighbors = spot && roads.flatMap(([a, b]) =>
     a === spot.key ? [b] : b === spot.key ? [a] : []);
-  const latest = useRef({ plots, overview, focus: spot?.key ?? null });
+  const canRoam = ready && !!value && !!plots.length && !stale && !fallback && snapshot !== 'historical';
+  const freeRoam = roaming && canRoam && !onFoot;
+  const address = JSON.stringify([scope, value?.checkoutId, query.directory, query.branches, query.filesOnly, query.search, offset, overview]);
+  const latest = useRef({ plots, overview, address, focus: spot?.key ?? null, roaming: freeRoam });
   useEffect(() => {
     latest.current.plots = plots;
     latest.current.overview = overview;
-    graphics.current?.paint(plots, overview);
-  }, [plots, overview]);
+    latest.current.address = address;
+    graphics.current?.paint(plots, overview, address, value ? pendingPose.current : null);
+    if (value && graphics.current) pendingPose.current = null;
+  }, [plots, overview, address, value]);
+  useEffect(() => {
+    latest.current.roaming = freeRoam;
+    const started = graphics.current?.roam(freeRoam);
+    if (freeRoam && started === false) setRoaming(false);
+    if (!freeRoam) drag.current = null;
+  }, [freeRoam]);
+  useEffect(() => {
+    const release = () => { drag.current = null; };
+    window.addEventListener('blur', release);
+    document.addEventListener('visibilitychange', release);
+    return () => {
+      window.removeEventListener('blur', release);
+      document.removeEventListener('visibilitychange', release);
+    };
+  }, []);
   useEffect(() => {
     latest.current.focus = spot?.key ?? null;
     graphics.current?.focus(latest.current.focus);
@@ -229,6 +291,7 @@ export function Repository({
     const lost = () => {
       graphics.current?.close();
       graphics.current = null;
+      setRoaming(false);
       flat(true);
     };
     const surface = canvas.current;
@@ -241,9 +304,11 @@ export function Repository({
       .then(({ estate }) => {
         if (closed || !canvas.current) return;
         graphics.current = estate(canvas.current, seed, setRoads);
-        graphics.current.paint(latest.current.plots, latest.current.overview);
+        graphics.current.paint(latest.current.plots, latest.current.overview, latest.current.address, pendingPose.current);
+        pendingPose.current = null;
         graphics.current.focus(latest.current.focus);
         setReady(true);
+        if (!graphics.current.roam(latest.current.roaming) && latest.current.roaming) setRoaming(false);
       })
       .catch(() => {
         if (!closed) flat(true);
@@ -259,7 +324,7 @@ export function Repository({
       choose(plot.key);
       return;
     }
-    trail.current.push({ query, first, streets, walk: walking });
+    trail.current.push({ query, first, streets, walk: walking, pose: graphics.current?.save() ?? null });
     if (walking) walk({ checkout: walking.checkout, bookmark: {} });
     pendingFocus.current = { kind: 'first' };
     setDraft('');
@@ -277,6 +342,8 @@ export function Repository({
     const last = trail.current.pop();
     if (!last) travel(query.directory.split('/').slice(0, -1).join('/'));
     else {
+      pendingPose.current = last.pose;
+      setRoaming(last.pose !== null);
       setDraft(last.query.search ?? '');
       choose(null);
       walk(last.walk);
@@ -319,7 +386,7 @@ export function Repository({
     choose(path);
     pendingFocus.current = { kind: 'path', path };
   }
-  usePlotZoom(map, onFoot ? () => false : zoomIn, onFoot ? () => false : zoomOut);
+  usePlotZoom(map, zoomIn, zoomOut, !onFoot && !freeRoam);
   // A filtered survey can recover moves beyond the initial change window.
   const searched = useMemo(
     () =>
@@ -471,15 +538,27 @@ export function Repository({
       )}
       {!onFoot && <div className="td-estate-zoom">
         {canWalk && <button className="td-walk-start" type="button" onClick={() => {
+          setRoaming(false);
           walk({ checkout: value.checkoutId, bookmark: {} });
         }}>Walk</button>}
         <span>
-          {spot
+          {freeRoam ? 'WASD move · Arrows turn · Drag to look · Esc overview' : spot
             ? spot.entry?.folder
               ? 'Zoom in again to enter'
               : 'Close view'
             : fallback ? 'Choose a place' : 'Tap a building to visit · Choose its sign to enter'}
         </span>
+        {snapshot !== 'historical' && !fallback && (
+          <button type="button" className="td-estate-roam-toggle" disabled={!canRoam}
+            aria-pressed={freeRoam}
+            onClick={() => {
+              walk(null);
+              setRoaming(!freeRoam);
+              map.current?.focus({ preventScroll: true });
+            }}>
+            {freeRoam ? 'Overview' : 'Free roam'}
+          </button>
+        )}
         <button
           type="button"
           aria-label="Zoom out"
@@ -500,10 +579,26 @@ export function Repository({
       <div
         ref={map}
         className="td-estate-map"
-        data-close={!!spot && !fallback}
+        tabIndex={freeRoam ? 0 : -1}
+        aria-label={freeRoam ? 'Free roam through the repository. WASD to move, arrow keys to turn, Escape for overview.' : undefined}
+        data-roaming={freeRoam}
+        data-close={!!spot && !fallback && !onFoot && !freeRoam}
+        onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget)) {
+            graphics.current?.stop();
+            drag.current = null;
+          }
+        }}
         onKeyDown={(event) => {
-          if (onFoot || event.ctrlKey || event.metaKey || event.altKey) return;
-          if (spot && !fallback && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+          if (onFoot || event.nativeEvent.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+          const movement = walkKey(event.key);
+          if (freeRoam && event.key === 'Escape') {
+            event.preventDefault();
+            setRoaming(false);
+          } else if (freeRoam && movement) {
+            event.preventDefault();
+            graphics.current?.control(movement, true);
+          } else if (spot && !fallback && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
             event.preventDefault();
             graphics.current?.turn(event.key === 'ArrowLeft' ? -1 : 1);
           } else if (event.key === 'Escape' || event.key === 'Backspace' || event.key === '-') {
@@ -513,6 +608,28 @@ export function Repository({
             if (zoomIn(index)) event.preventDefault();
           }
         }}
+        onKeyUp={(event) => {
+          const movement = walkKey(event.key);
+          if (freeRoam && movement) {
+            event.preventDefault();
+            graphics.current?.control(movement, false);
+          }
+        }}
+        onPointerDown={(event) => {
+          if (!freeRoam || event.button !== 0 || (event.target as HTMLElement).closest('button')) return;
+          event.currentTarget.focus({ preventScroll: true });
+          event.currentTarget.setPointerCapture(event.pointerId);
+          drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
+        }}
+        onPointerMove={(event) => {
+          const before = drag.current;
+          if (!freeRoam || !before || before.id !== event.pointerId) return;
+          graphics.current?.look(event.clientX - before.x, event.clientY - before.y);
+          drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
+        }}
+        onPointerUp={(event) => { if (drag.current?.id === event.pointerId) drag.current = null; }}
+        onPointerCancel={(event) => { if (drag.current?.id === event.pointerId) drag.current = null; }}
+        onLostPointerCapture={(event) => { if (drag.current?.id === event.pointerId) drag.current = null; }}
         data-overview={overview}
         data-street={!overview ? plots.length : undefined}
         data-flat={fallback}
@@ -538,15 +655,15 @@ export function Repository({
             key={plot.key}
             data-plot={index}
             data-building={plot.entry && !plot.entry.folder ? fileWorkshop(plot.key) : undefined}
-            inert={!fallback && !!spot && spot !== plot}
-            aria-hidden={!fallback && !!spot && spot !== plot}
+            inert={!fallback && !freeRoam && !!spot && spot !== plot}
+            aria-hidden={!fallback && !freeRoam && !!spot && spot !== plot}
             type="button"
             aria-pressed={spot === plot}
             title={plot.entry?.path ?? plot.label}
             onClick={(event) => {
               // The label and Enter are shortcuts to the directory. The building
               // itself brings the visitor down to the gate first.
-              if (!spot && !fallback && event.target === event.currentTarget &&
+              if (!freeRoam && !spot && !fallback && event.target === event.currentTarget &&
                 event.detail > 0 && event.currentTarget.clientHeight) choose(plot.key);
               else enter(plot);
             }}
@@ -585,13 +702,13 @@ export function Repository({
             </span>
           </button>
         ))}
-        {!onFoot && spot && !fallback && (
+        {!onFoot && !freeRoam && spot && !fallback && (
           <div className="td-estate-orbit" role="group" aria-label="Look around the building">
             <button type="button" aria-label="Rotate left" onClick={() => graphics.current?.turn(-1)}>↶</button>
             <button type="button" aria-label="Rotate right" onClick={() => graphics.current?.turn(1)}>↷</button>
           </div>
         )}
-        {!onFoot && spot && !fallback && !!neighbors?.length && (
+        {!onFoot && !freeRoam && spot && !fallback && !!neighbors?.length && (
           <div className="td-estate-roads" role="group" aria-label="Cross a bridge">
             {plots.filter((p) => neighbors.includes(p.key)).map((next) => (
               <button type="button" key={next.key} title={next.key}
@@ -602,6 +719,43 @@ export function Repository({
           </div>
         )}
         {walking && stale && <span>Walk paused until the project reconnects</span>}
+        {freeRoam && (
+          <>
+            <div className="td-estate-roam-tools">
+              <button type="button" onClick={() => graphics.current?.reset()}>Return to gate</button>
+            </div>
+            <div className="td-estate-roam-pad" role="group" aria-label="Free roam controls">
+              {([
+                ['turn-left', 'Turn left', '↶'], ['forward', 'Walk forward', '↑'], ['turn-right', 'Turn right', '↷'],
+                ['left', 'Step left', '←'], ['back', 'Walk backward', '↓'], ['right', 'Step right', '→'],
+              ] as const).map(([control, label, glyph]) => (
+                <button key={control} type="button" aria-label={label}
+                  onPointerDown={(event) => {
+                    event.preventDefault();
+                    event.currentTarget.setPointerCapture(event.pointerId);
+                    graphics.current?.control(control, true);
+                  }}
+                  onPointerUp={() => graphics.current?.control(control, false)}
+                  onPointerCancel={() => graphics.current?.control(control, false)}
+                  onLostPointerCapture={() => graphics.current?.control(control, false)}
+                  onClick={(event) => { if (event.detail === 0) graphics.current?.nudge(control); }}
+                  onKeyDown={(event) => {
+                    if (event.key === ' ' || event.key === 'Enter') {
+                      event.preventDefault();
+                      graphics.current?.control(control, true);
+                    }
+                  }}
+                  onKeyUp={(event) => {
+                    if (event.key === ' ' || event.key === 'Enter') {
+                      event.preventDefault();
+                      graphics.current?.control(control, false);
+                    }
+                  }}
+                  onBlur={() => graphics.current?.control(control, false)}>{glyph}</button>
+              ))}
+            </div>
+          </>
+        )}
         {value && !plots.length && <span>No entries at this address</span>}
       </div>
       {value && (
