@@ -74,6 +74,7 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
   let bearing = 0;
   let view = { center: v(), pitch, bearing, zoom: 1 };
   let width = 0, height = 0;
+  const drawingSize = new T.Vector2();
   let signs: NodeListOf<HTMLButtonElement> | undefined;
   const projected = v();
   const ray = new T.Raycaster();
@@ -217,8 +218,12 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
     stop();
     const w = canvas.clientWidth, h = canvas.clientHeight;
     if (!w || !h) return;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2, 1600 / Math.max(w, h)));
-    renderer.setSize(w, h, false);
+    const ratio = Math.min(window.devicePixelRatio, 2, 1600 / Math.max(w, h));
+    renderer.getSize(drawingSize);
+    // Assigning canvas dimensions resets its framebuffer even when the value is unchanged.
+    if (drawingSize.x !== w || drawingSize.y !== h || renderer.getPixelRatio() !== ratio) {
+      renderer.setDrawingBufferSize(w, h, ratio);
+    }
     if (guided) {
       if (guidedPose) guided.draw(guidedPose, stride, look);
       return;

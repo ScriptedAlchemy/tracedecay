@@ -14,14 +14,32 @@ vi.mock('three', async (importOriginal) => ({
   ...(await importOriginal<typeof T>()),
   WebGLRenderer: vi.fn(class {
     domElement: HTMLCanvasElement;
-    constructor({ canvas }: { canvas: HTMLCanvasElement }) { this.domElement = canvas; }
+    size = new T.Vector2();
+    pixelRatio = 1;
+    constructor({ canvas }: { canvas: HTMLCanvasElement }) {
+      this.domElement = canvas;
+      this.size.set(canvas.width, canvas.height);
+    }
     render = vi.fn<T.WebGLRenderer['render']>((scene, camera) => {
       scene.updateMatrixWorld();
       camera.updateMatrixWorld();
     });
     shadowMap = { enabled: false, autoUpdate: true, needsUpdate: false };
-    setPixelRatio = vi.fn();
-    setSize = vi.fn();
+    getSize = (target: T.Vector2) => target.copy(this.size);
+    getPixelRatio = () => this.pixelRatio;
+    setPixelRatio = vi.fn<T.WebGLRenderer['setPixelRatio']>((ratio) => {
+      this.pixelRatio = ratio;
+      this.setSize(this.size.x, this.size.y, false);
+    });
+    setSize = vi.fn<T.WebGLRenderer['setSize']>((width, height) => {
+      this.size.set(width, height);
+      this.domElement.width = Math.floor(width * this.pixelRatio);
+      this.domElement.height = Math.floor(height * this.pixelRatio);
+    });
+    setDrawingBufferSize = vi.fn<T.WebGLRenderer['setDrawingBufferSize']>((width, height, ratio) => {
+      this.pixelRatio = ratio;
+      this.setSize(width, height, false);
+    });
     dispose = vi.fn();
   }),
 }));
@@ -243,6 +261,63 @@ describe('repository village geometry', () => {
     expect(newDraws.every((release) => release.mock.calls.length === 1)).toBe(true);
     expect(disconnect).toHaveBeenCalledOnce();
     expect(renderer.dispose).toHaveBeenCalledOnce();
+  });
+
+  it('preserves the framebuffer on unchanged paint and updates it once per resize or pixel ratio change', () => {
+    canvasEnvironment();
+    let resized = () => {};
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) { resized = callback; }
+      observe() {} disconnect() {}
+    });
+    vi.stubGlobal('devicePixelRatio', 2);
+    let width = 640, height = 480;
+    const canvas = document.createElement('canvas');
+    Object.defineProperties(canvas, {
+      clientWidth: { get: () => width }, clientHeight: { get: () => height },
+    });
+    const resetWidth = vi.spyOn(canvas, 'width', 'set');
+    const resetHeight = vi.spyOn(canvas, 'height', 'set');
+    const graphics = estate(canvas, 42);
+    const renderer: T.WebGLRenderer = vi.mocked(T.WebGLRenderer).mock.results[0]!.value;
+    const rendered = vi.mocked(renderer.render).mock;
+    const entry: RepositoryEntry = { path: 'src/estate.ts', extension: '.ts', files: 1, changed: 0, folder: false };
+    const plots: Plot[] = [{ key: entry.path, label: entry.path, entry, level: 0 }];
+
+    paintWorld(graphics, plots, true);
+    expect([canvas.width, canvas.height]).toEqual([1280, 960]);
+    expect(resetWidth).toHaveBeenCalledOnce();
+    expect(resetHeight).toHaveBeenCalledOnce();
+    const [scene, camera] = rendered.lastCall!;
+    const originalTown = scene.children.at(-1);
+    const originalRenders = rendered.calls.length;
+
+    paintWorld(graphics, plots, true);
+    resized();
+    expect(scene.children.at(-1)).not.toBe(originalTown);
+    expect(rendered.calls.length).toBeGreaterThan(originalRenders);
+    expect([canvas.width, canvas.height]).toEqual([1280, 960]);
+    expect(resetWidth).toHaveBeenCalledOnce();
+    expect(resetHeight).toHaveBeenCalledOnce();
+
+    width = 800;
+    height = 500;
+    resized();
+    expect([canvas.width, canvas.height]).toEqual([1600, 1000]);
+    expect(resetWidth).toHaveBeenCalledTimes(2);
+    expect(resetHeight).toHaveBeenCalledTimes(2);
+    expect(camera).toBeInstanceOf(T.OrthographicCamera);
+    const frame = camera as T.OrthographicCamera;
+    expect((frame.right - frame.left) / (frame.top - frame.bottom)).toBeCloseTo(width / height);
+
+    vi.stubGlobal('devicePixelRatio', 1.25);
+    resized();
+    expect([canvas.width, canvas.height]).toEqual([1000, 625]);
+    expect(resetWidth).toHaveBeenCalledTimes(3);
+    expect(resetHeight).toHaveBeenCalledTimes(3);
+    expect(canvas.style.width).toBe('');
+    expect(canvas.style.height).toBe('');
+    graphics.close();
   });
 
   it('retains a grounded camera across resize and source return, and renders only while input is held', () => {
