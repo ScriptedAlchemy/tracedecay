@@ -116,7 +116,10 @@ test('emitted workspace panel retries an uncertain decision with its original co
             return { ok: false, code: 'unavailable', retryable: true };
           if (operation.localId === 'checkout-map') {
             const observedAt = Date.parse('2026-12-12T00:00:00Z');
-            const entries = input.directory || input.filesOnly || input.search ? [{ path:'src/lib.rs', files:1, folder:false, changed:1, extension:'.rs' }] :
+            const entries = input.directory || input.filesOnly || input.search ? [
+              { path:'src/lib.rs', files:1, folder:false, changed:1, extension:'.rs' },
+              ...(input.directory && !input.search ? [{ path:'src/other.rs', files:1, folder:false, changed:0, extension:'.rs' }] : []),
+            ] :
               ['src','dashboard','tests','docs'].map((path,i)=>({path,files:[124,73,5,2][i],folder:true,changed:i===0?1:0,extension:['.rs','.tsx','.ts','.md'][i]}));
             const tips = ['main','feature','cleanup','old-work'].map((name,i)=>({
               name,checkoutId:'one'+(i||''),worktree:i===0?'Mill':name,current:!i,primary:!i,prunable:false,
@@ -321,7 +324,9 @@ test('emitted workspace panel retries an uncertain decision with its original co
       await page.keyboard.press('=');
       await button('Enter folder').waitFor();
       await button('Zoom in').click();
-      await estate.getByRole('button',{name:/lib.rs/}).click();
+      await estate.getByRole('button',{name:/other.rs/}).waitFor();
+      await estate.getByRole('button',{name:/lib.rs/}).locator(':scope > span').click();
+      assert.equal(await estate.locator('button[data-plot][aria-pressed="true"]').getAttribute('title'), 'src/lib.rs');
       const before = await page.evaluate(()=>window.reads.filter(r=>r.operation==='impact').length);
       await button('Inspect file').click();
       await page.waitForFunction(n => window.reads.filter(r=>r.operation==='impact').length > n, before);
@@ -332,7 +337,7 @@ test('emitted workspace panel retries an uncertain decision with its original co
       await page.waitForFunction(() => document.activeElement?.textContent.trim() === 'Inspect file');
       await estate.getByRole('button',{name:'Visit Scout'}).waitFor();
       await button('Branches').click();
-      await estate.getByRole('button',{name:/old-work/}).click();
+      await estate.getByRole('button',{name:/old-work/}).locator(':scope > span').click();
       await estate.getByText(/171 behind origin/).waitFor();
       if(process.env.TD_MAP_SHOTS) await estate.screenshot({path:join(process.env.TD_MAP_SHOTS,'branches.png')});
       await button('Village').click();
@@ -503,9 +508,16 @@ test('Bramblewick replays recorded work from canonical T3 storage',
           commandAvailability: () => ({ available: false }),
           async invoke(identity, operation, input) {
             if (operation.localId !== 'squad') return { ok: false, code: 'unavailable', retryable: false };
-            return input.knownRevision === revision
-              ? { ok: true, value: { revision, state: 'unchanged', next: null, threads: [] } }
-              : roster;
+            if (input.cursor) {
+              await new Promise(resolve => { window.finishPage = resolve; });
+              return { ok: true, value: { ...roster.value, revision: revision + 1 } };
+            }
+            if (input.knownRevision === revision && window.splitNext) {
+              const next = { revision: revision + 1, afterKey: 'lead' };
+              return { ok: true, value: { revision: revision + 1, state: 'ready', next, threads: [] } };
+            }
+            return input.knownRevision === undefined ? roster
+              : { ok: true, value: { revision: input.knownRevision, state: 'unchanged', next: null, threads: [] } };
           },
         }, { scope, actions: { openResource() { throw new Error('Unexpected resource open'); } } });
       }, { scope, roster: first });
@@ -520,7 +532,13 @@ test('Bramblewick replays recorded work from canonical T3 storage',
       await moment(2).waitFor();
       await button('Pause').click();
       await playback.getByRole('listitem').filter({ hasText: /Pump repair.*command.*completed/i }).waitFor();
+      await page.evaluate(() => { window.splitNext = true; });
       await page.clock.fastForward(6000);
+      const refreshing = page.getByText('Refreshing project evidence…');
+      await refreshing.waitFor();
+      assert.ok(await moment(2).isVisible());
+      await page.evaluate(() => window.finishPage());
+      await refreshing.waitFor({ state: 'hidden' });
       assert.ok(await moment(2).isVisible());
 
       await button('Play').click();

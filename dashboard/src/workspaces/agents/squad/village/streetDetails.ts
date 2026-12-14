@@ -38,13 +38,14 @@ export function lamplight(town: T.Group, shop: T.Group | undefined, unit: number
 export function shopkeeper(shop: T.Group, kind: 'fox' | 'rabbit', porch = false) {
   const actor = springKeeper(shop, kind);
   if (kind === 'fox') {
-    actor.position.set(-0.36, 0, 0.022);
+    if (porch) actor.position.set(-0.36, 0.024, -0.155);
+    else actor.position.set(-0.36, 0, 0.022);
     actor.scale.setScalar(1.15);
   } else {
-    if (porch) actor.position.set(1.26, 0.14, 0.42);
+    if (porch) actor.position.set(1.19, 0.145, 0.42);
     else actor.position.set(0.65, 0, 0.2);
     actor.scale.setScalar(0.93);
-    actor.rotation.y = porch ? 0.45 : -0.3;
+    actor.rotation.y = -0.3;
   }
   return { actor, height: 1.04 };
 }

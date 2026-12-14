@@ -1,5 +1,5 @@
 import { CubicBezierCurve3, CurvePath, LineCurve3, MathUtils, type Group, type Vector3 } from 'three';
-import { harbor, type Vessel } from './harbor.ts';
+import { assignBerths, harbor, type Vessel } from './harbor.ts';
 import { group, v } from './models.ts';
 import { river } from './springRoutes.ts';
 
@@ -35,26 +35,29 @@ export function coastalHarbor(town: Group) {
       carrier.rotation.y = Math.atan2(heading.x, heading.z) + rotation;
     }
     position(0, 0);
-    return { position, build, id: undefined as string | undefined };
+    return { position, build, boat: undefined as Vessel | undefined };
   });
   let trip: { berth: typeof berths[number]; start: number } | undefined;
 
   return {
     moor(boats: readonly Vessel[]) {
+      const placed = assignBerths(berths.map(b => b.boat), boats);
       let changed = false;
       for (const [i, berth] of berths.entries()) {
-        const boat = boats[i];
-        if (berth.id !== boat?.id) {
+        const boat = placed[i];
+        if (berth.boat?.id !== boat?.id) {
           if (trip?.berth === berth) trip = undefined;
-          berth.id = boat?.id;
           berth.position(0, 0);
         }
+        berth.boat = boat;
+        // Apply a changed draft or size only once the returning hull is tied up.
+        if (trip?.berth === berth) continue;
         changed = berth.build(boat ? [boat] : []) || changed;
       }
       return changed;
     },
     sail(id: string, now: number) {
-      const berth = berths.find(b => b.id === id);
+      const berth = berths.find(b => b.boat?.id === id);
       if (!berth || trip) return false;
       trip = { berth, start: now };
       return true;
@@ -67,6 +70,7 @@ export function coastalHarbor(town: Group) {
         trip.berth.position(elapsed < 800 ? 0.68 : 1, 0);
       } else if (reduced || elapsed >= 2 * (leg + turn)) {
         trip.berth.position(0, 0);
+        if (trip.berth.boat) trip.berth.build([trip.berth.boat]);
         trip = undefined;
       } else {
         const returning = elapsed >= leg + turn;

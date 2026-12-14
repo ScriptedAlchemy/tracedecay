@@ -4,7 +4,7 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 import { ball, box, disc, group, point, shape } from './models.ts';
 import { brush, paper } from './paint.ts';
 import { archBridge } from './springBridge.ts';
-import { bank, deck, river, stairs, terrace } from './springRoutes.ts';
+import { bank, deck, river, stairs, terrace, upper, summit, plaza } from './springRoutes.ts';
 import { finishSurface } from './surfaces.ts';
 
 const dressed = new RoundedBoxGeometry(1, 1, 1, 1, 0.083);
@@ -179,12 +179,21 @@ export function promenade(parent: T.Group, seed: number) {
     uv.setX(i, (edge + 10) / 20);
   }
   shape(parent, walk, paved, 0, 0, -10).rotation.x = -Math.PI / 2;
-  box(parent, '#8a8856', -11, -0.68, -10, 24, 1.34, 32);
+  // Match the curved bank all the way down to the canal bed.
+  const soil = new T.Shape();
+  soil.moveTo(-23, -6);
+  for (let i = 0; i <= 128; i++) {
+    const z = 6 - i / 4;
+    soil.lineTo(bank(z), -z);
+  }
+  soil.lineTo(-23, 26);
+  const backing = new T.ExtrudeGeometry(soil, { depth: 1.34, bevelEnabled: false });
+  shape(parent, backing, '#8a8856', 0, -1.35, 0).rotation.x = -Math.PI / 2;
   box(parent, '#a09269', 19.45, -0.67, -10, 18, 1.32, 32);
   shape(parent, new T.PlaneGeometry(20, 32), paved, 20.45, 0, -10).rotation.x = -Math.PI / 2;
   const tint = () => stones[Math.floor(r() * stones.length)]!;
   for (const east of [false, true]) {
-    for (let z = 4; z > -25; z -= 0.54) {
+    for (let z = 6.16; z > -26; z -= 0.54) {
       const x = east ? river.right : bank(z);
       const wall = group(parent, x, 0, z);
       wall.rotation.y = east ? 0 : Math.atan2(bank(z + 0.27) - bank(z - 0.27), 0.54);
@@ -212,11 +221,12 @@ export function promenade(parent: T.Group, seed: number) {
     }
   }
   hallStairs(parent, tint);
+  return paved;
 }
 
-export function hallStairs(parent: T.Group, tint: () => string) {
-  for (let i = 0; i < stairs.count; i++) {
-    const z = -stairs.first - (i + 0.5) * stairs.depth;
+function stairFlight(parent: T.Group, tint: () => string, { first, count }: Pick<typeof stairs, 'first' | 'count'>) {
+  for (let i = 0; i < count; i++) {
+    const z = -first - (i + 0.5) * stairs.depth;
     const y = (i + 1) * stairs.height;
     box(parent, '#907261', 0, y / 2 - 0.05, z, 2.36, y, stairs.depth);
     for (let j = -2; j <= 2; j++)
@@ -226,8 +236,12 @@ export function hallStairs(parent: T.Group, tint: () => string) {
       stone(parent, tint(), side * 1.29, y / 2 + 0.11, z, 0.24, y + 0.22, stairs.depth);
     }
   }
+}
+
+export function hallStairs(parent: T.Group, tint: () => string) {
+  stairFlight(parent, tint, stairs);
   for (const side of [-1, 1]) {
-    const sign = group(parent, side * 1.86, 0, -12.65);
+    const sign = group(parent, side * 2.45, 0, -12.65);
     sign.name = 'street-banner';
     disc(sign, '#7b522e', 0, 1.64, 0, 0.042, 3.28);
     point(sign, '#ebb147', 0, 3.41, 0, 0.086, 0.27);
@@ -238,13 +252,35 @@ export function hallStairs(parent: T.Group, tint: () => string) {
     box(sign, '#f4c04c', 0, 2.48, 0.068, 0.21, 0.21, 0.025).rotation.z = Math.PI / 4;
     box(sign, '#343465', 0, 2.48, 0.091, 0.12, 0.12, 0.025).rotation.z = Math.PI / 4;
   }
-  stone(parent, '#d9c2a8', 0, terrace - 0.075, -14.9, 2.34, 0.16, 0.46);
-  box(parent, '#9b8974', -2, terrace / 2 - 0.01, -19.68, 13.2, terrace, 10);
-  for (let i = 0; i < 6; i++) for (let j = -10; j <= 5; j++) {
+  stone(parent, '#d9c2a8', 0, terrace - 0.08, -14.9, 2.34, 0.16, 0.46);
+  // Leave the glasshouse bay open. The hall's east wing rests on the rear course.
+  shape(parent, new T.BoxGeometry(12, terrace, 10), '#9b8974', -2.6, terrace / 2, -19.68);
+  box(parent, '#9b8974', 4.05, terrace / 2, -21.68, 1.3, terrace, 6);
+  for (let i = 0; i < 6; i++) for (let j = -10; j <= 3; j++) {
     const x = j * 0.774 + (i % 2 ? 0.39 : 0);
     stone(parent, tint(), x, 0.143 + i * 0.286, -14.83, 0.769, 0.284, 0.38);
     if (i === 5 && Math.abs(x) > 1.2) stone(parent, coping, x, terrace + 0.02, -14.82, 0.78, 0.1, 0.45);
   }
+}
+
+export function upperSteps(parent: T.Group, seed: number, paved: T.Material) {
+  const random = brush(seed);
+  const tint = () => stones[Math.floor(random() * stones.length)]!;
+  stairFlight(group(parent, upper.x, terrace, 0), tint, upper);
+  shape(parent, new T.BoxGeometry(11, summit + 0.99, 7), '#8a7265', -8.5, (summit - 1) / 2 - 0.005, -plaza - 3.5);
+  {
+    const top = new T.PlaneGeometry(11, 7);
+    const uv = top.attributes.uv!;
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 11 / 20, uv.getY(i) * 7 / 32);
+    shape(parent, top, paved, -8.5, summit, -plaza - 3.5).rotation.x = -Math.PI / 2;
+  }
+  for (let row = 0; row < 15; row++) for (let col = 0; col < 14; col++) {
+    const x = -13.66 + col * 0.776 + (row % 2) * 0.22;
+    if (Math.abs(x - upper.x) < 1.62) continue;
+    stone(parent, tint(), x, summit - 0.145 - row * 0.29, -plaza, 0.777, 0.29, 0.36);
+    if (!row) stone(parent, coping, x, summit + 0.07, -plaza, 0.78, 0.14, 0.45);
+  }
+  for (const x of [-13.45, -8.45, -4.05]) glowPost(parent, x, summit + 0.14, -plaza);
 }
 
 export function springBridge(parent: T.Group, seed: number) {

@@ -1,7 +1,9 @@
 import type { crossing } from './atlasTerrain.ts';
 
 export type WalkPose = { path: string; distance: number; side: number; facing: 1 | -1 };
-export type Road = Pick<ReturnType<typeof walkRoad>, 'path' | 'near' | 'far' | 'length'>;
+export type Road = Pick<ReturnType<typeof walkRoad>, 'path' | 'near' | 'far' | 'length'> & {
+  constrainSide?: (distance: number, side: number) => number;
+};
 
 export function walkRoad(path: string, bridge: ReturnType<typeof crossing>, length: number) {
   const { start, end, sections, span, deck } = bridge;
@@ -27,7 +29,8 @@ export function advance(road: Road, pose: WalkPose, forward: number, right: numb
   const distance = Math.min(road.length, Math.max(0, pose.distance + forward * stride));
   const verge = Math.max(0, road.near - distance - 0.04, distance - road.far - 0.04);
   const limit = Math.min(distance, 0.012 + Math.min(0.008, verge * 0.25));
-  const side = Math.max(-limit, Math.min(limit, pose.side + right * stride));
+  const lateral = Math.max(-limit, Math.min(limit, pose.side + right * stride));
+  const side = road.constrainSide?.(distance, lateral) ?? lateral;
   if (distance === pose.distance && side === pose.side) return pose;
   const facing = distance === pose.distance ? pose.facing : distance > pose.distance ? 1 : -1;
   return { path: road.path, distance, side, facing } as const;

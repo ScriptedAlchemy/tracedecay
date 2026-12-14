@@ -9,7 +9,10 @@ import type { WalkObstacle, walkSurface } from './walking.ts';
 export const river = { left: 2.25, right: 10.45, crossing: -7.7, width: 2.12, water: -0.65 };
 export const stairs = { first: 10.6, depth: 0.34, nosing: 0.0115, height: 0.143, count: 12 };
 export const terrace = stairs.height * stairs.count;
-export const hallLanding = 0.94;
+export const hallLanding = 3.1;
+export const upper = { x: -6.35, first: 17.4, count: 16 };
+export const summit = terrace + stairs.height * upper.count;
+export const plaza = upper.first + upper.count * stairs.depth;
 
 export function bank(z: number) {
   return river.left - 0.108 * Math.max(0, z + 6.5) + 5.7 * MathUtils.smoothstep(-z, 9, 16);
@@ -29,8 +32,10 @@ export function parapet(x: number) {
   return MathUtils.clamp(run / bridgeSteps.depth + 0.5, 0, bridgeSteps.flight) * bridgeSteps.rise;
 }
 
-export function stairHeight(z: number) {
-  return MathUtils.clamp(Math.ceil((-z - stairs.first + stairs.nosing) / stairs.depth), 0, stairs.count) * stairs.height;
+export function stairHeight(z: number, uphill = false) {
+  const flight = (first: number, count: number) =>
+    MathUtils.clamp(Math.ceil((-z - first + stairs.nosing) / stairs.depth), 0, count) * stairs.height;
+  return flight(stairs.first, stairs.count) + (uphill ? flight(upper.first, upper.count) : 0);
 }
 
 export type Look = { yaw: number; pitch: number; view?: 'harbor' | 'overlook' };

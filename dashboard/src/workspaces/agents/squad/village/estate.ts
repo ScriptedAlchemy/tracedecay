@@ -22,6 +22,15 @@ import { worldSlots, type WorldMap } from './worldmap.ts';
 // A viewport change reframes this land; it never moves a workshop or bridge.
 const LAND_WIDTH = 28, LAND_DEPTH = 40;
 
+function sameRoads(previous: WorldMap, next: WorldMap) {
+  return previous.generation === next.generation && previous.routes.length === next.routes.length &&
+    previous.routes.every(({ id, edges }, i) => {
+      const route = next.routes[i]!;
+      return route.id === id && edges.length === route.edges.length && edges.every((edge, j) =>
+        edge === route.edges[j] || JSON.stringify(edge) === JSON.stringify(route.edges[j]));
+    });
+}
+
 export function estate(canvas: HTMLCanvasElement, seed: number,
   onRoads?: (roads: readonly (readonly [string, string])[]) => void) {
   const renderer = new T.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'low-power' });
@@ -47,10 +56,11 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
   let overview = false;
   let address = '';
   let prior: T.Group | undefined;
+  let buildings: T.Group | undefined;
   let districts: ReadonlyMap<string, number> = new Map();
   let world: WorldMap | undefined;
   let graphPlaced = false;
-  const anchors = new Map<string, { origin: T.Vector3; sign: T.Vector3; center: T.Vector3; size: number; top: number; front: number; gate?: T.Vector3 }>();
+  const anchors = new Map<string, { origin: T.Vector3; sign: T.Vector3; door: T.Vector3; center: T.Vector3; size: number; top: number; front: number; gate?: T.Vector3 }>();
   let surface = walkSurface([], [], 1);
   let guided: ReturnType<typeof walkScene | typeof springScene> | undefined;
   let guidedPose: GuidedPose | undefined;
@@ -88,7 +98,8 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
     const center = origin.clone().add(v(0, top * 0.32, 0));
     const sign = building.getObjectByName('plaque')?.getWorldPosition(v()) ?? origin.clone().add(v(0, size * 1.4, size * 2));
     sign.y += size * 0.45;
-    anchors.set(key, { origin, sign, center, size, top, front: bounds.max.z - origin.z, ...(gate ? { gate } : {}) });
+    const door = building.getObjectByName('threshold')?.localToWorld(v(0, WALK_EYE_HEIGHT, 0)) ?? center;
+    anchors.set(key, { origin, sign, door, center, size, top, front: bounds.max.z - origin.z, ...(gate ? { gate } : {}) });
   }
   function render() {
     if (closed || guided || !width || !height || document.hidden || !visible) return;
@@ -103,6 +114,12 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
       const sign = signs?.[index], anchor = anchors.get(plot.key);
       if (!sign || !anchor) continue;
       projected.copy(roaming ? anchor.sign : anchor.origin).project(active);
+      if (roaming && Math.abs(projected.x) >= 0.94 && anchor.gate &&
+        eyes.position.distanceTo(anchor.gate) < surface.unit * 2) {
+        const entrance = direction.copy(anchor.door).project(active);
+        if (Math.abs(entrance.x) < 0.94 && Math.abs(entrance.y) < 0.94 && Math.abs(entrance.z) <= 1)
+          projected.x = Math.sign(projected.x) * 0.5;
+      }
       sign.style.setProperty('--plot-x', (0.5 + projected.x / 2) * 100 + '%');
       sign.style.setProperty('--plot-y', (0.5 - projected.y / 2) * 100 + '%');
       sign.dataset.positioned = 'true';
@@ -137,9 +154,9 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
     const anchor = (key && anchors.get(key)) || anchors.values().next().value;
     if (!anchor) return null;
     const faceGate = (x: number, y: number, z: number) => ({ x, y, z,
-      bearing: Math.atan2(anchor.sign.x - x, z - anchor.sign.z),
-      tilt: T.MathUtils.clamp(Math.atan2(anchor.sign.y - y - surface.unit * WALK_EYE_HEIGHT,
-        Math.hypot(anchor.sign.x - x, anchor.sign.z - z)), -0.8, 0.85),
+      bearing: Math.atan2(anchor.door.x - x, z - anchor.door.z),
+      tilt: T.MathUtils.clamp(Math.atan2(anchor.door.y - y - surface.unit * WALK_EYE_HEIGHT,
+        Math.hypot(anchor.door.x - x, anchor.door.z - z)), -0.8, 0.85),
     });
     if (anchor.gate) {
       const { x, z } = anchor.gate, y = surface.grounded(x, z);
@@ -158,9 +175,22 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
     }
     return null;
   }
-  function validatePose() {
-    const y = pose && surface.grounded(pose.x, pose.z);
-    pose = y !== null && y !== undefined && pose ? { ...pose, y } : arrive();
+  function validatePose(forceGate = false) {
+    const y = pose && !forceGate ? surface.grounded(pose.x, pose.z) : undefined;
+    if (pose && y != null) {
+      pose = { ...pose, y };
+      return;
+    }
+    const gate = arrive(pose ? nearestDistrict(pose) : focus);
+    pose = gate && pose ? { ...gate, bearing: pose.bearing, tilt: pose.tilt } : gate;
+  }
+  function nearestDistrict(at: { x: number; z: number }) {
+    let closest: string | null = null, distance = Infinity;
+    for (const [key, site] of anchors) {
+      const next = Math.hypot(at.x - site.origin.x, at.z - site.origin.z);
+      if (next < distance) { closest = key; distance = next; }
+    }
+    return closest;
   }
   function settle(animate: boolean) {
     if (closed || guided) return;
@@ -235,7 +265,7 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
     eyes.updateProjectionMatrix();
     settle(false);
   }
-  function build() {
+  function build(previous?: WorldMap) {
     if (closed || guided) return;
     stop();
     pitch = !overview && plots[0]?.entry ? 0.91 : 0.68;
@@ -246,6 +276,7 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
     shadow.far = light.position.length() + extent;
     shadow.updateProjectionMatrix();
     renderer.shadowMap.needsUpdate = true;
+    let leaveBridge = false;
     anchors.clear();
     if (prior) dispose(prior);
     const town = group(scene);
@@ -259,7 +290,13 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
       town.add(chart.root);
       for (const [path, { lot, size, gate }] of chart.sites) frameBuilding(path, lot, size, gate);
       surface = chart.surface;
-      batch(chart.buildings);
+      if (pose && previous?.routes.length && !sameRoads(previous, world)) {
+        const point = v(pose.x, pose.y, pose.z);
+        leaveBridge = ![...chart.caps.values()].some(({ center, outline }) =>
+          outline.some((a, i) => T.Triangle.containsPoint(point, center, a, outline[(i + 1) % outline.length]!)));
+      }
+      buildings = chart.buildings;
+      batch(buildings);
     } else {
       // Branch references have no admitted code graph or per-branch census.
       // Equal caps keep that absence visible without inventing terrain or roads.
@@ -267,7 +304,7 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
         undefined, { land: new Map(), routes: [] });
       onRoads?.(chart.roads.map(([a, b]) => [plots[a]!.key, plots[b]!.key]));
       town.add(chart.surface);
-      const buildings = group(town);
+      buildings = group(town);
       for (const [index, plot] of plots.entries()) {
         const position = chart.positions[index]!;
         const marker = group(buildings, position.x, position.y, position.z);
@@ -285,7 +322,7 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
       surface = walkSurface(chart.ground, [...chart.obstacles, ...walkingObstacles(buildings)], chart.scale);
       batch(buildings);
     }
-    validatePose();
+    validatePose(leaveBridge);
     fit();
   }
   function move() {
@@ -318,6 +355,17 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
   window.addEventListener('blur', stop);
   document.addEventListener('visibilitychange', visibility);
   return {
+    pick(x: number, y: number) {
+      if (closed || guided || roaming || !buildings) return null;
+      const rect = canvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return null;
+      ray.setFromCamera(new T.Vector2((x - rect.left) * 2 / rect.width - 1,
+        1 - (y - rect.top) * 2 / rect.height), camera);
+      ray.near = camera.near;
+      ray.far = camera.far;
+      const hit = ray.intersectObject(buildings)[0];
+      return hit ? nearestDistrict(hit.point) : null;
+    },
     walk(next: readonly Plot[], slots: ReadonlyMap<string, number>, islands: boolean, evidence: WorldMap): Road[] {
       stop();
       roaming = false;
@@ -342,11 +390,12 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
       build();
     },
     paint(next: readonly Plot[], showOverview: boolean, place: string,
-      restore: FreeRoamPose | null | undefined, evidence: WorldMap) {
+      restore: FreeRoamPose | null | undefined, evidence: WorldMap, places?: ReadonlyMap<string, number>) {
       if (place !== address) { pose = null; visited = false; districts = new Map(); graphPlaced = false; }
       address = place;
       if (restore) { pose = { ...restore }; visited = true; }
-      if (!graphPlaced && evidence.generation) {
+      if (places) districts = places;
+      else if (!graphPlaced && evidence.generation) {
         // The first graph read can arrive after the Git census. Cluster the
         // initial map then, but never relocate a visitor already on foot.
         if (!visited) districts = new Map();
@@ -354,8 +403,9 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
       }
       plots = next;
       overview = showOverview;
+      const previous = world;
       world = evidence;
-      build();
+      build(previous);
     },
     focus(key: string | null) {
       if (key === focus) return;
@@ -385,7 +435,17 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
       return roaming;
     },
     save: () => roaming && pose ? { ...pose } : null,
-    reset() { stop(); pose = arrive(); render(); },
+    location() {
+      if (!roaming || !pose) return null;
+      const path = nearestDistrict(pose);
+      return path ? { path, pose: { ...pose } } : null;
+    },
+    reset(key?: string, bearing?: number, tilt?: number) {
+      stop();
+      const gate = arrive(key);
+      if (gate) pose = { ...gate, bearing: bearing ?? gate.bearing, tilt: tilt ?? gate.tilt };
+      render();
+    },
     control(key: WalkControl, pressed: boolean) {
       if (pressed && roaming && visible && !document.hidden) controls.add(key);
       else controls.delete(key);

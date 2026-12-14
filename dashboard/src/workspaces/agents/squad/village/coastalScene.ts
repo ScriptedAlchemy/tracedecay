@@ -4,17 +4,28 @@ import { buildHome } from './architecture.ts';
 import { coastalHarbor } from './coastalHarbor.ts';
 import { batch, dispose, group } from './models.ts';
 import { footShadow, lamplight, shopkeeper } from './streetDetails.ts';
-import { addresses, coastalRoute, coastalCamera } from './coastalRoutes.ts';
+import { addresses, coastalRoute, coastalCamera, type Address } from './coastalRoutes.ts';
 import { springTraveller } from './springCast.ts';
 import { ridges, springGarden, springSky } from './springGarden.ts';
 import { springHall } from './springHall.ts';
 import { springGlasshouse, springObservatory } from './springLandmarks.ts';
-import { canal, promenade, springBridge } from './springRiver.ts';
+import { canal, promenade, springBridge, upperSteps } from './springRiver.ts';
 import { springPier } from './springPier.ts';
 import { springFalls } from './springFalls.ts';
-import { bank, river, terrace, type Look } from './springRoutes.ts';
+import { bank, river, terrace, summit, type Look } from './springRoutes.ts';
 import { springWorkshop } from './springWorkshop.ts';
 import type { WalkPose } from './walkRoad.ts';
+
+// Standing room beside each doorway, independent of the traveller's sidestep.
+const visitors: Partial<Record<Address, [number, number, number, number]>> = {
+  glasshouse: [3.81, 0, -14.2, 0.95],
+  cottage: [12.67, 0, -9.27, -1.12],
+  hall: [-1.34, terrace, -17.66, 0.95],
+  observatory: [13.45, 0, -10.25, -0.98],
+  library: [-3.14, 0, -9.36, 0.6],
+  forge: [-7.8, summit, -24.85, 0.94],
+  mill: [-12.26, summit, -24.45, 0.94],
+};
 
 export interface Frontage {
   workshop: string;
@@ -24,7 +35,10 @@ export interface Frontage {
 
 function district(scene: T.Scene, front: Frontage, seed: number) {
   const town = group(scene);
-  promenade(town, seed);
+  const paving = promenade(town, seed);
+  upperSteps(town, seed, paving);
+  buildHome(group(town, -5.79, summit, -26.7), 'forge', seed, front.growth, false);
+  buildHome(group(town, -10.9, summit, -26.7), 'mill', seed, front.growth, false, 1);
   springBridge(town, seed);
   springGarden(town, seed);
   ridges(town, seed);
@@ -33,12 +47,12 @@ function district(scene: T.Scene, front: Frontage, seed: number) {
   const shop = group(town, -2.97, 0, -1.73);
   shop.rotation.y = 0.31;
   springWorkshop(shop, front.workshop, seed);
-  springHall(group(town, 0, terrace, -16.2), front.hall, seed);
+  springHall(group(town, 0, terrace, -18.9), front.hall, seed);
   springObservatory(group(town, 12.15, 0, -13.6));
   springGlasshouse(group(town, 5.7, 0, -15.95));
   for (const [x, z, kind] of [
-    [18.5, -10.45, 'mill'], [20, -5, 'cottage'], [-8.25, -4.5, 'forge'], [-9.25, 1.2, 'mill'],
-    [15.7, -17.5, 'library'], [-7, -13, 'cottage'],
+    [21.7, -10.45, 'mill'], [20, -2, 'cottage'], [-12, -7.2, 'forge'], [-9.25, 1.2, 'mill'],
+    [18.35, -18.3, 'library'], [-12, -15.4, 'cottage'],
   ] as const) {
     const home = group(town, x, 0, z);
     home.rotation.y = x < 0 ? 1.07 : -0.83;
@@ -62,7 +76,7 @@ function district(scene: T.Scene, front: Frontage, seed: number) {
 
 export function coastalScene(renderer: T.WebGLRenderer, seed: number, front: Frontage) {
   const scene = new T.Scene();
-  const camera = new T.PerspectiveCamera(50, 1, 0.055, 100);
+  const camera = new T.PerspectiveCamera(50, 1, 0.055, 145);
   const light = new T.DirectionalLight(0xffe3b1, 3.35);
   light.target.position.set(2, 0, -7);
   light.position.set(15, 11, 2);
@@ -107,13 +121,17 @@ export function coastalScene(renderer: T.WebGLRenderer, seed: number, front: Fro
       if (player) {
         player.actor.position.copy(at);
         player.actor.rotation.y = facing + (pose.facing < 0 ? Math.PI : 0);
-        player.step?.(reduced.matches ? 0 : phase);
+        player.step?.(reduced.matches ? 0 : phase, road.floor);
       }
       const resident = actors.gate;
       if (resident) {
-        const gate = road.position({ ...pose, distance: road.length, side: -0.046 });
-        resident.position.copy(gate.at);
-        resident.rotation.y = gate.facing + Math.PI + 0.45;
+        const spot = visitors[road.path];
+        resident.visible = !!spot;
+        if (spot) {
+          const [x, y, z, angle] = spot;
+          resident.position.set(x, y, z);
+          resident.rotation.y = angle;
+        }
       }
       const canvas = renderer.domElement;
       camera.aspect = canvas.clientWidth / Math.max(1, canvas.clientHeight);

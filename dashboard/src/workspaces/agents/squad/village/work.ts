@@ -6,6 +6,13 @@ export interface Destination {
   residents: Actor[];
 }
 
+function preferPullRequest(candidate: PullRequest, current: PullRequest) {
+  const synced = candidate.snapshot && Date.parse(candidate.snapshot.syncedAt);
+  const previous = current.snapshot && Date.parse(current.snapshot.syncedAt);
+  if (synced !== previous) return synced !== null && (previous === null || synced > previous);
+  return (candidate.stack?.layers.length ?? 0) > (current.stack?.layers.length ?? 0);
+}
+
 export function destinations(streets: readonly (readonly Resident[])[], issues: readonly Issue[] = []) {
   const places = new Map<string, Destination>();
   for (const street of streets) {
@@ -20,13 +27,7 @@ export function destinations(streets: readonly (readonly Resident[])[], issues: 
           continue;
         }
         entry.residents.push(actor);
-        if (
-          item.kind === 'pr' &&
-          item.snapshot &&
-          entry.item.kind === 'pr' &&
-          (!entry.item.snapshot ||
-            Date.parse(item.snapshot.syncedAt) > Date.parse(entry.item.snapshot.syncedAt))
-        ) {
+        if (item.kind === 'pr' && entry.item.kind === 'pr' && preferPullRequest(item, entry.item)) {
           entry.item = item;
         } else if (!entry.item.title && item.title && item.kind === 'issue') {
           entry.item = item;
@@ -69,6 +70,11 @@ export function boatState({ snapshot }: PullRequest) {
   if (snapshot.draft) return 'draft';
   if (snapshot.review === 'approved') return 'approved';
   return 'open';
+}
+
+export function workScope(item: LinkedWork) {
+  const host = item.kind === 'pr' && item.linkKey?.host;
+  return host && !item.scope.startsWith(host + '/') ? host + '/' + item.scope : item.scope;
 }
 
 export function workName(item: LinkedWork) {

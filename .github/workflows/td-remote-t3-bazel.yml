@@ -38,7 +38,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 180
     env:
-      T3_PIN_SHA: a1a64e798586fafd802f1db96972d9aaaf18b353
+      T3_PIN_SHA: b95558e209d5b3f55cd5fb391abd7acac3029979
       T3_ROOT: ${{ github.workspace }}/t3code
       TRACEDECAY_ENGINE_ADDON: ${{ github.workspace }}/bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node
     steps:
@@ -145,13 +145,10 @@ jobs:
 
       - name: Exercise the emitted web panels, selection and decision results in a browser
         run: |
-          pnpm --filter @tracedecay/dashboard exec vitest run \
-            src/workspaces/agents/squad/SquadView.dom.test.tsx \
-            src/workspaces/agents/squad/village/Village.dom.test.tsx \
-            src/workspaces/agents/squad/village/Walk.dom.test.tsx \
-            src/workspaces/agents/squad/village/coast.test.ts
+          pnpm --filter @tracedecay/dashboard exec vitest run src/workspaces/agents/squad --maxWorkers=3
           bash .github/tools/remote-canary/node-test.sh plugin/t3/test/panel*.test.mjs \
-            plugin/t3/test/adoptedConsumerPanel.test.mjs
+            plugin/t3/test/adoptedConsumerPanel.test.mjs \
+            plugin/t3/test/impactSource.test.mjs plugin/t3/test/squad.test.mjs
 
       - name: Test replay, consent, domain reads and adoption against the T3 host
         run: |
@@ -170,6 +167,13 @@ jobs:
             plugin/t3/test/codeLineage.test.mjs plugin/t3/test/codeQuery.test.mjs \
             plugin/t3/test/adoption*.test.mjs plugin/t3/test/adopted{Consumer,Context}.test.mjs \
             plugin/t3/test/cleanAdoption.test.mjs plugin/t3/test/worldGraph.test.mjs
+
+      - name: Walk the installed village and open the owning request
+        env:
+          TD_BUILD_DIST: ${{ github.workspace }}/plugin/t3/dist
+        run: |
+          node --test plugin/t3/test/installedVillage.mjs
+          TOUCH=1 node --test plugin/t3/test/installedVillage.mjs
 
       - name: Install the canary archive offline and query it through T3
         run: |

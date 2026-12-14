@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { BoatReport, OpenIssues, ProjectWork, PullRequest } from '../model.ts';
-import { failedCI, workName, workStatus, type Destination } from './work.ts';
+import { failedCI, workName, workScope, workStatus, type Destination } from './work.ts';
 
 function useRead<T>(stale: boolean) {
   const [busy, setBusy] = useState(false);
@@ -83,7 +83,7 @@ export function Excursions({
           className="td-town-failure"
           type="button"
           onClick={() => visit(next.item.id)}
-          title={next.item.scope + ' · ' + workName(next.item)}
+          title={workScope(next.item) + ' · ' + workName(next.item)}
         >
           {stale ? 'Last seen · ' : ''}✕ CI failed · {next.item.key}
           {failed.length > 1 ? ' · ' + failed.length + ' PRs' : ''}
@@ -106,7 +106,7 @@ export function Excursions({
                     <option key={item.id} value={item.id}>
                       {failedCI(item) ? '✕ ' : ''}
                       {item.key} · {item.title ? item.title + ' · ' : ''}
-                      {item.scope}
+                      {workScope(item)}
                     </option>
                   ))}
                 </optgroup>
@@ -204,23 +204,69 @@ export function WorkRoutes({ destination, places, visit }: {
   visit: (id: string) => void;
 }) {
   const { item, residents } = destination;
+  const [route, setRoute] = useState<{ id: string; history: string[]; restore?: string } | null>(null);
+  const routes = useRef<HTMLDivElement>(null);
+  const back = useRef<HTMLButtonElement>(null);
+  const origin = useRef<HTMLButtonElement>(null);
+  const history = route?.id === item.id ? route.history.filter(id => places.has(id)) : [];
+  const last = history.at(-1);
+  const previous = last && places.get(last)?.item;
+
+  useLayoutEffect(() => {
+    if (!route) return;
+    if (route.id !== item.id) {
+      setRoute(null);
+      return;
+    }
+    const target = origin.current ?? back.current ??
+      routes.current?.querySelector<HTMLButtonElement>('[aria-current="step"]') ?? routes.current;
+    const details = target?.closest('details');
+    if (details) details.open = true;
+    target?.focus();
+  }, [item.id, route]);
+
+  function follow(id: string) {
+    if (id === item.id) return;
+    setRoute({ id, history: [...history, item.id] });
+    visit(id);
+  }
+
+  function goBack() {
+    if (!previous) return;
+    setRoute({ id: previous.id, history: history.slice(0, -1), restore: item.id });
+    visit(previous.id);
+  }
+
   const stack = item.kind === 'pr' && item.stack;
   const snapshot = item.kind === 'pr' && item.snapshot;
   const linked = new Map<string, Destination['item']>();
   for (const actor of residents) {
     for (const work of actor.work ?? []) {
-      if (work.kind !== item.kind && places.has(work.id)) linked.set(work.id, work);
+      const related = places.get(work.id)?.item;
+      if (related && related.kind !== item.kind) linked.set(related.id, related);
     }
   }
   const branches = [...new Set(residents.map((actor) => actor.checkout?.branch).filter(Boolean))];
-  const refs = snapshot && snapshot.headBranch && snapshot.baseBranch;
-  if (!refs && !stack && !linked.size && !branches.length) return null;
+  const host = item.kind === 'pr' && item.linkKey?.host;
+  const refs = snapshot && (snapshot.headBranch || snapshot.baseBranch);
+  if (!previous && !host && !refs && !stack && !linked.size && !branches.length) return null;
   return (
-    <div className="td-town-routes">
-      {refs && <span>PR branch <bdi>{snapshot.headBranch}</bdi> → <bdi>{snapshot.baseBranch}</bdi></span>}
+    <div className="td-town-routes" ref={routes} tabIndex={-1} onKeyDown={event => {
+      if (event.key === 'Escape' && previous) {
+        event.stopPropagation();
+        goBack();
+      }
+    }}>
+      {previous && <button type="button" ref={back} onClick={goBack}>
+        Back to {workName(previous)} · {workScope(previous)}
+      </button>}
+      {host && <span>Host · <bdi>{host}</bdi></span>}
+      {snapshot && refs && <span>
+        PR branch <bdi>{snapshot.headBranch ?? 'Head unavailable'}</bdi> → <bdi>{snapshot.baseBranch ?? 'Base unavailable'}</bdi>
+      </span>}
       {stack && (
         <>
-          <span>Native stack · from <bdi>{stack.base}</bdi> · bottom to top{stack.partial && ' · partial'}</span>
+          <span>Native stack · from <bdi>{stack.base}</bdi> · bottom to top{stack.partial && ' · partial · some layers unavailable'}</span>
           <div role="group" aria-label="Stack layers">
             {stack.layers.map(({ id, position }) => {
               const layer = places.get(id)?.item;
@@ -228,7 +274,7 @@ export function WorkRoutes({ destination, places, visit }: {
               return (
                 <button key={id} type="button" aria-current={id === item.id ? 'step' : undefined}
                   title={[layer.title, workStatus(layer)].filter(Boolean).join(' · ')}
-                  onClick={() => visit(id)}>
+                  ref={route?.restore === id ? origin : undefined} onClick={() => follow(id)}>
                   {position} · {workName(layer)}{failedCI(layer) && ' · CI failed'}
                 </button>
               );
@@ -241,8 +287,9 @@ export function WorkRoutes({ destination, places, visit }: {
         <details>
           <summary>Also linked in these threads · {linked.size}</summary>
           {[...linked.values()].map((work) => (
-            <button key={work.id} type="button" title={work.title ?? work.scope} onClick={() => visit(work.id)}>
-              {workName(work)} · {work.scope}
+            <button key={work.id} type="button" title={work.title ?? workScope(work)}
+              ref={route?.restore === work.id ? origin : undefined} onClick={() => follow(work.id)}>
+              {workName(work)} · {workScope(work)}
             </button>
           ))}
         </details>

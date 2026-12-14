@@ -23,14 +23,16 @@ export function treeAt(parent: T.Group, land: Land, x: number, z: number, seed: 
 }
 
 export function flag(parent: T.Group, changed = 1) {
+  const poleX = 2.61, poleZ = 2;
   const width = 0.97 + Math.min(0.45, 0.13 * Math.log2(Math.max(1, changed)));
   const pole = turned(parent, '#714331', [[0, 0], [0.045, 0], [0.045, 0.05],
     [0.032, 0.07], [0.032, 0.91], [0.045, 0.94], [0.045, 1], [0, 1]], 12);
-  pole.position.set(2.61, 0, 1.26);
+  pole.position.set(poleX, 0, poleZ);
   pole.scale.y = 3.48;
   finishSurface(pole, 'timber');
-  ball(parent, '#fbab35', 2.61, 3.57, 1.26, 0.13);
-  const banner = group(parent, 2.61, 3.06, 1.26);
+  ball(parent, '#fbab35', poleX, 3.57, poleZ, 0.13);
+  const banner = group(parent, poleX, 3.06, poleZ);
+  banner.rotation.y = Math.PI / 4;
   banner.name = 'changed-file-flag';
   const fittings = group(banner);
   for (const side of [-1, 1]) {

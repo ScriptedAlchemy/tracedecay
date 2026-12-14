@@ -86,6 +86,7 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
   async function open(path: string, line?: number, sha256?: string, current = false) {
     if (analysis?.state !== 'ready') return;
     const jump = ++latestJump.current;
+    setMessage('');
     const result = await openImpactSource(actions, scope, analysis, { path, ...(line !== undefined && { line }),
       ...(sha256 !== undefined && { sha256 }), ...(current && { current }) });
     if (jump !== latestJump.current) return;
@@ -94,11 +95,10 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
       setChanged({ analysis, path });
       return;
     }
-    if (result.status === 'refused') {
-      setMessage('T3 could not open this file (' + result.reason + ').');
-      return;
-    }
-    if (jump === latestJump.current) setMessage('This file is unavailable in the current conversation.');
+    const reason = result.status === 'refused' ? result.reason : undefined;
+    setMessage(reason === 'scope-mismatch' ? 'T3 could not verify the inspected checkout.'
+      : reason === 'permission-denied' ? 'T3 denied access to this file.'
+      : 'This file is unavailable in the current conversation.');
   }
 
   useImperativeHandle(inspectFile, () => (file) => {

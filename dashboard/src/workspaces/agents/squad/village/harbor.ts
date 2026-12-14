@@ -39,10 +39,10 @@ export function harborPlaces(outlines: readonly (readonly Vector3[])[], ground: 
 
 export function harborFleet(people: readonly Resident[], checkout: Pick<Checkout, 'id' | 'branch'>,
   visiting?: string): Vessel[] {
-  const work = destinations([people.filter(({ actor }) => actor.threadId)]);
+  const work = destinations([people]);
   const scale = boatScales(work.values());
   return [...work.values()].filter(({ residents }) => residents.some(actor =>
-    actor.checkout?.id === checkout.id && actor.checkout.branch === checkout.branch)).map(d => d.item)
+    actor.threadId && actor.checkout?.id === checkout.id && actor.checkout.branch === checkout.branch)).map(d => d.item)
     .filter((item): item is PullRequest => item.kind === 'pr')
     .sort((a, b) => Number(b.id === visiting) - Number(a.id === visiting) ||
       Number(b.snapshot?.state === 'open') - Number(a.snapshot?.state === 'open') ||
@@ -51,21 +51,33 @@ export function harborFleet(people: readonly Resident[], checkout: Pick<Checkout
     .map(item => ({ id: item.id, state: boatState(item), label: workName(item), scale: scale(item.id) }));
 }
 
+export function assignBerths(moored: readonly (Vessel | undefined)[], boats: readonly Vessel[]) {
+  const visible = boats.slice(0, moored.length);
+  const placed = moored.map(boat => visible.find(vessel => vessel.id === boat?.id));
+  for (const vessel of visible) {
+    if (!placed.includes(vessel)) placed[placed.indexOf(undefined)] = vessel;
+  }
+  return placed;
+}
+
 export function harbor(parent: Group, berths: readonly Berth[]) {
   let key: string | undefined;
   let flotilla: Group | undefined;
+  let moored = Array<Vessel | undefined>(berths.length).fill(undefined);
   return (boats: readonly Vessel[]) => {
-    const visible = boats.slice(0, berths.length);
-    const next = JSON.stringify(visible);
+    const placed = assignBerths(moored, boats);
+    const next = JSON.stringify(placed);
     if (next === key) return false;
     key = next;
+    moored = placed;
     const removed = !!flotilla;
     if (flotilla) dispose(flotilla);
     flotilla = undefined;
-    if (!visible.length) return removed;
+    if (!placed.some(Boolean)) return removed;
     flotilla = group(parent);
-    for (let i = 0; i < visible.length; i++) {
-      const berth = berths[i]!, vessel = visible[i]!;
+    for (const [index, vessel] of placed.entries()) {
+      if (!vessel) continue;
+      const berth = berths[index]!;
       const stamp = squadHash(vessel.id);
       const boat = riverboat(flotilla, vessel.state, stamp, vessel.label, boatDesign(stamp));
       boat.userData.workId = vessel.id;

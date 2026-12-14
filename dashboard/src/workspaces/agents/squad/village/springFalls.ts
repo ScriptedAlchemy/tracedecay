@@ -23,6 +23,7 @@ function crag() {
 }
 
 const slab = crag();
+tuft.userData.shared = drop.userData.shared = slab.userData.shared = true;
 
 function stoneMap(seed: number) {
   const { c, dab, wash, random: r, finish } = paper(512, 384, seed);
@@ -180,7 +181,11 @@ export function springFalls(parent: T.Group, seed: number) {
     }
   };
   shape(cliff, slab, granite, -0.22, -0.36, -2.6, 1.84, 5.57, 1.23).userData.tint = '#4a515a';
-  box(cliff, '#4d5960', 0, 2.48, -2.8, 2.24, 5.65, 2.4);
+  box(cliff, '#4d5960', 0, 2.48, -2.92, 2.24, 5.69, 2.91);
+  // Set the source inside a rocky spring, with a continuous bed to the lip.
+  for (const side of [-1, 1]) {
+    shape(cliff, slab, granite, side * 0.65, -0.36, -4.46, 1.13, 6.17, 0.94).userData.tint = '#63655f';
+  }
   for (const side of [-1, 1]) {
     ledge(side * 1.69, 5.56 + r() * 0.19, -2.61, 1.15, 1.25);
     ledge(side * 2.82, side < 0 ? 4.57 : 5.16, -2.46, 0.99, 1.17);

@@ -1,0 +1,119 @@
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, expect, it, vi } from 'vitest';
+import type { Issue, LinkedWork, PullRequest } from '../model.ts';
+import { Village } from './Village.tsx';
+
+vi.mock('./world.ts', () => ({
+  mountWorld: () => ({ update: vi.fn(), close: vi.fn(), reset: vi.fn() }),
+}));
+
+afterEach(() => vi.unstubAllGlobals());
+
+const stack = { base: 'main', partial: true, layers: [{ id: 'lower', position: 1 }, { id: 'upper', position: 3 }] };
+const lower: PullRequest = {
+  kind: 'pr', id: 'lower', key: '#7', title: 'Dock', scope: 'crew/mill', stack,
+  linkKey: { host: 'github.com', repository: 'crew/mill', number: 7 },
+  snapshot: { state: 'open', draft: false, checks: null, review: null, syncedAt: '2026-12-11T00:00:00Z' },
+};
+const upper: PullRequest = {
+  ...lower, id: 'upper', key: '#9', title: 'Beacon', linkKey: { ...lower.linkKey!, number: 9 },
+  snapshot: { ...lower.snapshot!, headBranch: 'beacon' },
+};
+const issue: Issue = { kind: 'issue', id: 'repair', key: '#7', title: 'Repairs', scope: 'crew/yard' };
+const mirror: PullRequest = {
+  ...lower, id: 'mirror', stack: undefined, linkKey: { ...lower.linkKey!, host: 'gitlab.com' },
+};
+
+function view(work: LinkedWork[], stale = false, readChecks = vi.fn(), other?: LinkedWork[]) {
+  vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  const actor = {
+    id: 'rowan', name: 'Rowan', threadId: 'rowan', provider: 'codex', link: 'root' as const, parentId: null,
+    startedAt: null, endedAt: null, status: null, work,
+  };
+  const actors = other ? [actor, { ...actor, id: 'ash', name: 'Ash', threadId: 'ash', work: other }] : [actor];
+  return <Village selectedId={null} onSelect={vi.fn()} onUnavailable={vi.fn()} stale={stale}
+    streets={[actors.map((actor, place) => ({ actor, place, requests: 0, active: [] }))]} discriminators={new Map()} omissions="0 omitted"
+    projectWork={{ readIssues: vi.fn(), readChecks, linkedHere: ['lower', 'upper'] }} />;
+}
+
+it('returns through the exact layer and linked issue controls after a roster update', async () => {
+  const user = userEvent.setup();
+  const { rerender } = render(view([lower, upper, issue, mirror]));
+  await user.click(screen.getByText('Explore'));
+  const select = screen.getByLabelText('Visit issue or pull request');
+  await user.selectOptions(select, 'lower');
+  expect(screen.getByText('github.com/crew/mill · PR #7')).toBeTruthy();
+  const layers = () => within(screen.getByRole('group', { name: 'Stack layers' }));
+  const beacon = () => layers().getByRole('button', { name: '3 · PR #9' });
+  beacon().focus();
+  await user.keyboard('{Enter}');
+  expect(screen.getByText('Beacon')).toBeTruthy();
+  await user.click(screen.getByText(/Also linked in these threads/));
+  const link = () => screen.getByRole('button', { name: 'Issue #7 · crew/yard' });
+  link().focus();
+  await user.keyboard('{Enter}');
+  expect(screen.getByText('Repairs')).toBeTruthy();
+  rerender(view([mirror, issue, upper, lower]));
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: /Back to PR #9/ }));
+  await user.keyboard('{Escape}');
+  expect(document.activeElement).toBe(link());
+  expect(screen.getByText('Beacon')).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: /Back to PR #7/ }));
+  expect(document.activeElement).toBe(beacon());
+  await user.click(screen.getByText('Explore'));
+  expect((screen.getByLabelText('Visit issue or pull request') as HTMLSelectElement).value).toBe('lower');
+});
+
+it('identifies same-number PRs by host and retains known refs across gaps without admitting stale reads', async () => {
+  const user = userEvent.setup();
+  const readChecks = vi.fn(async () => ({ state: 'unavailable' as const }));
+  const { rerender } = render(view([lower, mirror, upper], false, readChecks));
+  await user.click(screen.getByText('Explore'));
+  const select = screen.getByLabelText('Visit issue or pull request');
+  await user.selectOptions(select, screen.getByRole('option', { name: /gitlab.com/ }));
+  expect(screen.queryByText('Inspect checks')).toBeNull();
+  expect(screen.queryByRole('group', { name: 'Stack layers' })).toBeNull();
+  await user.click(screen.getByText('Explore'));
+  await user.selectOptions(screen.getByLabelText('Visit issue or pull request'), 'upper');
+  expect(screen.getByText('beacon')).toBeTruthy();
+  expect(screen.getByText(/base unavailable/i)).toBeTruthy();
+  expect(readChecks).not.toHaveBeenCalled();
+  await user.click(screen.getByText('Inspect checks'));
+  expect(readChecks).toHaveBeenCalledExactlyOnceWith(upper, expect.any(AbortSignal));
+  expect(screen.getByText('Checks unavailable')).toBeTruthy();
+  rerender(view([mirror, lower, upper], true, readChecks));
+  expect(screen.queryByText('Inspect checks')).toBeNull();
+  expect(screen.getByText(/Saved snapshot · Stale/)).toBeTruthy();
+  await user.click(screen.getByText('Explore'));
+  expect((screen.getByText('Explore open issues') as HTMLButtonElement).disabled).toBe(true);
+  expect(readChecks).toHaveBeenCalledOnce();
+});
+
+it('restores focus to the current layer when a refresh removes the original route', async () => {
+  const user = userEvent.setup();
+  const { rerender } = render(view([lower, upper]));
+  await user.click(screen.getByText('Explore'));
+  await user.selectOptions(screen.getByLabelText('Visit issue or pull request'), lower.id);
+  await user.click(screen.getByRole('button', { name: '3 · PR #9' }));
+  const changed = { ...lower, stack: { ...stack, layers: [{ id: lower.id, position: 1 }] } };
+  rerender(view([changed, { ...upper, stack: undefined }]));
+  await user.click(screen.getByRole('button', { name: /Back to PR #7/ }));
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: '1 · PR #7' }));
+  expect(screen.queryByRole('button', { name: '3 · PR #9' })).toBeNull();
+});
+
+it('keeps the native stack on equally fresh thread links until a newer snapshot supersedes it', async () => {
+  const user = userEvent.setup();
+  const plain = { ...lower, stack: undefined };
+  const { rerender } = render(view([lower, upper], false, undefined, [plain]));
+  await user.click(screen.getByText('Explore'));
+  await user.selectOptions(screen.getByLabelText('Visit issue or pull request'), lower.id);
+  const layer = () => screen.queryByRole('button', { name: '3 · PR #9' });
+  expect(layer()).toBeTruthy();
+  rerender(view([plain], false, undefined, [lower, upper]));
+  expect(layer()).toBeTruthy();
+  const fresh = { ...plain, snapshot: { ...plain.snapshot!, syncedAt: '2026-12-12T00:00:00Z' } };
+  rerender(view([lower, upper], false, undefined, [fresh]));
+  expect(layer()).toBeNull();
+});

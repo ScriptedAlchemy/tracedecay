@@ -17,6 +17,7 @@ export function PlaybackBar({
   notice,
   live,
   seek,
+  focusActor,
   toggleReplay,
   replayDisabled,
   watching,
@@ -33,6 +34,7 @@ export function PlaybackBar({
   notice: string | null;
   live: boolean;
   seek: (index: number | null) => void;
+  focusActor: (actor: string) => void;
   toggleReplay: () => void;
   replayDisabled: boolean;
   watching: boolean;
@@ -44,6 +46,7 @@ export function PlaybackBar({
   available: boolean;
 }) {
   const moment = replay?.moments[replay.index];
+  const multipleActors = moment?.records.some((record) => record.actor !== replay?.actor);
   const name = (id: string) => actorLabel(actors.get(id)!, discriminators);
   return (
     <div className="td-town-playback">
@@ -118,9 +121,18 @@ export function PlaybackBar({
           </div>
           <time dateTime={new Date(moment.time).toISOString()}>{new Date(moment.time).toLocaleString()}</time>
           <ul aria-live="polite">
-            {moment.records.map((record) => (
+            {moment.records.map((record, index) => (
               <li key={signature(record)}>
-                <strong>{name(record.actor)}</strong> ·{' '}
+                {multipleActors && moment.records[index - 1]?.actor !== record.actor ? (
+                  <button
+                    type="button"
+                    aria-label={`Focus ${name(record.actor)} in replay`}
+                    aria-pressed={replay.actor === record.actor}
+                    onClick={() => focusActor(record.actor)}
+                  >
+                    {name(record.actor)}
+                  </button>
+                ) : <strong>{name(record.actor)}</strong>}{' · '}
                 {record.kind === 'file' ? (
                   <>
                     {record.file.kind === 'checkpoint' ? 'Checkpoint' : (record.file.action ?? 'File change')} ·{' '}

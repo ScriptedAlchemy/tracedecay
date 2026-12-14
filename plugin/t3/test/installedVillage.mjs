@@ -1,0 +1,257 @@
+import assert from 'node:assert/strict';
+import { readFile, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+import { AuthFilesystemReadScope, AuthOrchestrationReadScope, ORCHESTRATION_V2_WS_METHODS, WS_METHODS } from '@t3tools/contracts';
+import * as Effect from 'effect/Effect';
+import * as Layer from 'effect/Layer';
+import { serverImports } from './fixtureHost.mjs';
+import { withVillageHost } from './installedVillageHost.mjs';
+import { openPanel } from './openPanel.mjs';
+import { walkVillage } from './walkVillage.mjs';
+
+async function configureHost({ web, require }) {
+  const { pluginReact } = await import(require.resolve('@rsbuild/plugin-react'));
+  const { pluginQueryImports } = await import(join(web, 'rsbuild/assets.ts'));
+  const fixture = join(import.meta.dirname, 'installedVillageWeb.mjs');
+  const services = new Set([
+    '~/connection/runtime', '~/state/entities', '~/state/server', '~/state/threads', '~/state/session',
+    '~/threadPopoutStore', '@t3tools/client-runtime/state/runtime',
+  ]);
+  return {
+    plugins: [pluginReact(), pluginQueryImports()],
+    resolve: { alias: { '~': join(web, 'src') }, dedupe: ['react', 'react-dom'] },
+    source: { preEntry: [fixture] },
+    output: { minify: false },
+    performance: { printFileSize: false },
+    tools: {
+      rspack(config, { rspack }) {
+        config.resolve.modules = ['node_modules', join(web, 'node_modules')];
+        config.plugins.push(new rspack.NormalModuleReplacementPlugin(/^(~|@t3tools)\//, resource => {
+          if (resource.context === join(web, 'src/components/plugins') && services.has(resource.request))
+            resource.request = fixture;
+        }));
+      },
+    },
+  };
+}
+
+async function workspaceReader(root) {
+  const { load, require } = serverImports();
+  const fileSystem = await load('workspace/WorkspaceFileSystem');
+  const paths = await load('workspace/WorkspacePaths');
+  const config = await load('config');
+  const services = await import(require.resolve('@effect/platform-node/NodeServices'));
+  const layer = Layer.mergeAll(
+    paths.layer, config.layerTest(root, join(root, '..', 'test-home')),
+    Layer.mock((await load('workspace/KnownWorkspaces')).KnownWorkspaces)({}),
+    Layer.mock((await load('workspace/WorkspaceEntries')).WorkspaceEntries)({}),
+  ).pipe(Layer.provideMerge(services.layer));
+  return input => Effect.runPromise(Effect.gen(function* () {
+    return yield* (yield* fileSystem.make).readFile(input);
+  }).pipe(Effect.provide(layer), Effect.scoped));
+}
+
+test('installed village walks to a verified definition and focuses the nested worker’s pending approval', async t => {
+  for (const name of ['T3CODE_FEATURE_PLUGINS', 'T3CODE_PLUGIN_ARTIFACT_STORE', 'T3CODE_PLUGIN_ARTIFACT_LOCK',
+    'T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE'])
+    assert.equal(process.env[name], undefined);
+  await withVillageHost(t, async host => {
+    const { target, request, scope, release, generation, workspaceRoot } = host;
+    const { pluginId, releaseId, hostApiVersion } = release;
+    const identity = { pluginId, releaseId, hostApiVersion };
+    const touch = process.env.TOUCH === '1';
+    const remote = dirname(join(host.destination, 'public', release.artifacts.web.entry));
+    const page = await openPanel(t, { remote, configureHost, pageOptions: {
+      viewport: { width: touch ? 390 : 1300, height: 900 }, hasTouch: touch, reducedMotion: 'reduce',
+    } });
+    const errors = [];
+    page.on('pageerror', error => { errors.push(error.message); console.error(error); });
+    await page.addStyleTag({ content: `
+      [role="dialog"][data-operator-activity="file"] { position: fixed; inset: 10%; display: flex; flex-direction: column; z-index: 100; background: white }
+      .file-preview-virtualizer { flex: 1; overflow: auto; min-height: 0 } .contents { display: contents }
+    ` });
+    const readFileAt = await workspaceReader(workspaceRoot);
+    let checkout = workspaceRoot;
+    await page.exposeFunction('villageRpc', async (tag, input) => {
+      if (tag === ORCHESTRATION_V2_WS_METHODS.getThreadProjection) {
+        assert.equal(input.threadId, scope.threadId);
+        return host.readProjection();
+      }
+      assert.equal(tag, WS_METHODS.projectsReadFile);
+      assert.equal(input.cwd, checkout);
+      assert.equal(input.relativePath, target.path);
+      assert.equal(input.includeSourceIdentity, true);
+      const file = await readFileAt(input);
+      if (checkout === host.otherRoot) {
+        assert.equal(file.sourceIdentity.sha256, target.sha256);
+        assert.notEqual(file.sourceIdentity.checkoutDigest, target.checkoutDigest);
+      }
+      return file;
+    });
+    const rosters = [];
+    const reads = [];
+    let graphIdentity;
+    let refreshed = false;
+    await page.exposeFunction('villageRead', async (received, id, input, requestedScope) => {
+      try {
+        assert.deepEqual(received, identity);
+        const operation = release.operations.find(row => row.localId === id);
+        assert.deepEqual(requestedScope, operation.scope === 'project'
+          ? { type: 'project', environmentId: scope.environmentId, projectId: scope.projectId } : scope);
+        const reread = id === 'checkout-graph' && rosters.length > 1 && !refreshed;
+        if (reread) {
+          await page.locator('.td-walk[aria-busy="true"]').waitFor();
+          assert.ok(await page.locator('.td-walk').evaluate(walk => walk.contains(document.activeElement)));
+        }
+        const pending = host.read(id, input);
+        reads.push(pending);
+        const value = await pending;
+        if (id === 'checkout-graph') {
+          assert.ok(value.edges.length > 0);
+          assert.ok(input.checkoutId);
+          graphIdentity ??= input.checkoutId;
+          assert.equal(input.checkoutId, graphIdentity);
+          console.log('Native graph', input.paths, value.state, input.checkoutId);
+          if (reread) refreshed = true;
+        }
+        if (id === 'squad' && value.state === 'ready') rosters.push(value);
+        return { ok: true, value };
+      } catch (error) {
+        errors.push(error.message);
+        console.error('Read failed', id, error);
+        throw error;
+      }
+    });
+    const permissions = [AuthFilesystemReadScope, AuthOrchestrationReadScope];
+    await page.evaluate(options => window.startVillage(options), {
+      scope, workspaceRoot, permissions, projection: await host.readProjection(),
+      entry: { ...identity, generation, available: true },
+    });
+    const { path, line, checkoutDigest, sha256 } = target;
+    const expected = { kind: 'workspace', ...scope, path, line, checkoutDigest, sha256 };
+    const advance = async () => {
+      assert.equal(await host.requestStatus(), undefined);
+      assert.ok(rosters[0].threads[0].operations.some(item => item.kind === 'file_search' && item.status === 'running'));
+      await host.advance();
+      const events = await page.evaluate(owner => window.updateOwner(owner), await host.readProjection());
+      console.log('Activity after search', events);
+      assert.ok(events.some(([kind, status]) => kind === 'file_change' && status === 'running'));
+      await t.waitFor(() => assert.ok(refreshed), { timeout: 10000 });
+      const [{ requests, actors, operations }] = rosters.at(-1).threads;
+      const reviewer = actors.find(actor => actor.name === 'Reviewer');
+      const tester = actors.find(actor => actor.name === 'Tester');
+      const lead = actors.find(actor => actor.link === 'root');
+      assert.equal(reviewer.parentId, tester.id);
+      assert.equal(tester.parentId, lead.id);
+      const pending = requests.find(item => item.owner.requestId === request.requestId);
+      assert.deepEqual(pending.implicated, { actorId: reviewer.id, precision: 'ancestor' });
+      assert.deepEqual(pending.owner, { ...scope, requestId: request.requestId });
+      assert.ok(operations.some(item => item.actorId === tester.id && item.kind === 'test' && item.status === 'running'));
+      assert.ok(operations.some(item => item.actorId === lead.id && item.kind === 'file_change' && item.status === 'running'));
+      console.log('Nested request', pending);
+    };
+    let sourceOwner;
+    const checkSource = async definition => {
+      const dialog = page.getByRole('dialog');
+      const highlight = dialog.locator('[data-file-link-reveal]');
+      await highlight.waitFor();
+      assert.equal(await highlight.getAttribute('data-line'), String(line));
+      const file = join(workspaceRoot, path);
+      const source = await readFile(file, 'utf8');
+      assert.equal(await highlight.textContent(), source.split('\n')[line - 1]);
+      await page.waitForFunction(() => window.sources.length === 1);
+      assert.deepEqual(await page.evaluate(() => window.sources), [{ location: expected, result: { status: 'completed' } }]);
+      assert.equal(await dialog.getAttribute('data-operator-path'), path);
+      assert.equal(await dialog.getAttribute('data-operator-owner-project-id'), scope.projectId);
+      sourceOwner = await dialog.getAttribute('data-operator-owner-thread-key');
+      assert.ok(sourceOwner);
+      const close = async () => {
+        if (touch) await dialog.getByRole('button', { name: 'Close', exact: true }).tap();
+        else {
+          await page.locator('[role="dialog"]:focus-within').waitFor();
+          await page.keyboard.press('Escape');
+        }
+        await dialog.waitFor({ state: 'detached' });
+      };
+      await close();
+      console.log('Revealed', expected);
+
+      const choose = locator => touch ? locator.tap() : locator.click();
+      await page.evaluate(scope => { window.permissions = [scope]; }, AuthOrchestrationReadScope);
+      await choose(definition);
+      await page.getByText('T3 denied access to this file.').waitFor();
+      assert.equal(await dialog.count(), 0);
+      await page.evaluate(scopes => { window.permissions = scopes; }, permissions);
+      checkout = host.otherRoot;
+      await page.evaluate(root => { window.project = { workspaceRoot: root }; }, checkout);
+      await choose(definition);
+      await page.getByText('T3 could not verify the inspected checkout.').waitFor();
+      assert.equal(await dialog.count(), 0);
+      checkout = workspaceRoot;
+      await page.evaluate(root => { window.project = { workspaceRoot: root }; }, checkout);
+      await writeFile(file, '// changed after inspection\n' + source);
+      await choose(definition);
+      const current = page.getByRole('button', { name: 'Open current file' });
+      await current.waitFor();
+      assert.equal(await dialog.count(), 0);
+      await choose(current);
+      await dialog.locator('diffs-container').getByText('// changed after inspection').waitFor();
+      await page.waitForFunction(() => window.sources.length === 5);
+      assert.equal(await highlight.count(), 0);
+      await close();
+      await page.evaluate(() => window.replaceSession());
+      await choose(current);
+      await page.getByText('This file is unavailable in the current conversation.').waitFor();
+      assert.equal(await dialog.count(), 0);
+      const actions = await page.evaluate(() => window.sources.slice(1));
+      assert.deepEqual(actions, [
+        { location: expected, result: { status: 'refused', reason: 'permission-denied' } },
+        { location: expected, result: { status: 'refused', reason: 'scope-mismatch' } },
+        { location: expected, result: { status: 'refused', reason: 'source-changed' } },
+        { location: { kind: 'workspace', ...scope, path, checkoutDigest }, result: { status: 'completed' } },
+        { location: { kind: 'workspace', ...scope, path, checkoutDigest }, result: { status: 'refused', reason: 'inactive' } },
+      ]);
+      console.log('Subsequent source outcomes', actions.map(action => action.result));
+    };
+    try {
+      await walkVillage(page, { target, touch, advance, checkSource, requestId: request.requestId });
+      const row = page.locator('[data-runtime-request-id]:focus');
+      await row.waitFor();
+      assert.equal(await page.locator('[data-runtime-request-id]').count(), 2);
+      assert.equal(await page.locator('[data-chat-thread-key]').getAttribute('data-chat-thread-key'), sourceOwner);
+      await row.getByText('Check the library changes').waitFor();
+      assert.equal(await row.getAttribute('data-runtime-request-id'), request.requestId);
+      assert.equal(await host.requestStatus(), 'pending');
+      assert.deepEqual(await page.evaluate(() => window.destinations), [request]);
+      console.log('Walk and pending request', JSON.stringify({ request }));
+      await page.evaluate(() => window.returnToPanel());
+      const card = page.locator('li.td-squad-request').filter({ has: page.getByText(request.requestId, { exact: true }) });
+      const reopen = card.getByRole('button', { name: 'Open request' });
+      await reopen.and(page.locator(':focus')).waitFor();
+      assert.deepEqual(await page.evaluate(() => window.destinations), [request]);
+      assert.equal(await host.requestStatus(), 'pending');
+      if (touch) await reopen.tap();
+      else await page.keyboard.press('Enter');
+      await row.waitFor();
+      assert.equal(await row.getAttribute('data-runtime-request-id'), request.requestId);
+      await host.expire();
+      await page.evaluate(owner => window.updateOwner(owner), await host.readProjection());
+      await page.evaluate(() => window.returnToPanel());
+      await page.getByRole('heading', { name: 'Attention' }).and(page.locator(':focus')).waitFor();
+      await page.getByText('Check the build', { exact: true }).waitFor();
+      assert.equal(await card.count(), 0);
+      assert.deepEqual(await page.evaluate(() => window.destinations), [request, request]);
+      assert.equal(await host.requestStatus(), 'expired');
+      console.log('Returned to the exact Open request control while pending, to Attention after expiry');
+      await page.close();
+      await Promise.all(reads);
+      assert.deepEqual(errors, []);
+    } catch (error) {
+      if (!page.isClosed()) console.error(await page.evaluate(() => ({ body: document.body.innerText.slice(0, 1500),
+        focus: document.activeElement?.outerHTML.slice(0, 150),
+        sources: window.sources, destinations: window.destinations })));
+      throw error;
+    }
+  });
+});

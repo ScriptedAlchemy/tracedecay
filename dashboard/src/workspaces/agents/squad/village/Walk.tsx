@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { worldSlots, type WorldMap } from './worldmap.ts';
 import type { estate } from './estate.ts';
 import { working, type Resident } from './residents.ts';
@@ -20,6 +20,9 @@ export type WalkBookmark = {
 type Props = {
   plots: readonly Plot[];
   world: WorldMap;
+  places?: () => ReadonlyMap<string, number>;
+  checking?: boolean;
+  explore?: (path: string, bearing?: number) => void;
   graphics: Pick<ReturnType<typeof estate>, 'walk' | 'step' | 'cast' | 'overview'>;
   bookmark: WalkBookmark;
   initial?: string | undefined;
@@ -42,17 +45,18 @@ const arrows = [
 ] as const;
 
 export function Walk(props: Props) {
-  const { world, bookmark, graphics, plots } = props;
+  const { world, bookmark, graphics, plots, places } = props;
   const origin = world.order.find(key => (world.land.get(key)?.degree ?? 0) > 0);
-  const slots = useMemo(() => worldSlots(world, 6, bookmark.slots), [world, bookmark]);
   const start = useCallback((islands: boolean) => {
+    const slots = places?.() ?? worldSlots(world, 6, bookmark.slots);
     bookmark.slots = slots;
     return graphics.walk(plots, slots, islands, world).sort((a, b) => slots.get(a.path)! - slots.get(b.path)!);
-  }, [bookmark, graphics, plots, slots, world]);
+  }, [bookmark, graphics, plots, places, world]);
   return <GuidedWalk {...props} origin={origin} start={start} />;
 }
 
-type GuidedProps = Omit<Props, 'world' | 'graphics'> & {
+type GuidedProps = Omit<Props, 'world' | 'places' | 'graphics'> & {
+  world?: WorldMap;
   graphics: Omit<Props['graphics'], 'walk'>;
   start: (islands: boolean) => Road[];
   origin?: string | undefined;
@@ -67,6 +71,9 @@ type GuidedProps = Omit<Props, 'world' | 'graphics'> & {
 export function GuidedWalk({
   origin, start, village,
   plots,
+  world,
+  checking = false,
+  explore,
   graphics,
   bookmark,
   initial,
@@ -81,12 +88,16 @@ export function GuidedWalk({
   visitResident,
 }: GuidedProps) {
   const root = useRef<HTMLDivElement>(null);
-  const move = useRef<(key: string, down: boolean) => void>(() => {});
+  const move = useRef<(key: string, down: boolean, source?: number) => void>(() => {});
   const switchView = useRef<(view: Look['view']) => void>(() => {});
   const chooseRoad = useRef<(path: string) => void>(() => {});
-  const keys = useRef(new Set<string>());
+  const keys = useRef(new Map<string, Set<number>>());
+  const visible = useRef(true);
+  const activeRoad = useRef<string | null>(null);
+  const suspendWalk = useRef<() => void>(() => {});
   const islands = !!bookmark.islands;
   const compass = useRef<HTMLDivElement>(null);
+  const heading = useRef<number | undefined>(undefined);
   const [paused, pause] = useState(false);
   const [view, update] = useState({ path: '', zone: '', camera: bookmark.look?.view });
   const [routeCount, countRoutes] = useState(0);
@@ -95,7 +106,8 @@ export function GuidedWalk({
   const shop = !islands && plots.find(p => p.key === origin);
   const linked = selected ? residents(selected).filter(row => row.actor.threadId) : [];
   const characters = walkPeople(traveller, village?.shop ?? (shop ? residents(shop) : []), linked, operator);
-  const present = linked.find((r) => r.requests) ?? linked.find(working) ?? linked[0];
+  const guest = characters.find(person => person.role === 'gate');
+  const present = linked.find(r => r.actor.id === guest?.actorId) ?? linked.find((r) => r.requests) ?? linked.find(working) ?? linked[0];
   const arrival = village && !view.camera && view.zone === 'Gate' ? present?.actor.id : undefined;
   const arrive = useRef(village?.arrive);
   useLayoutEffect(() => { arrive.current = village?.arrive; });
@@ -103,7 +115,7 @@ export function GuidedWalk({
     if (arrival) arrive.current?.(arrival);
   }, [arrival]);
   const canVisit =
-    !view.camera && view.zone === 'Gate' &&
+    !checking && !view.camera && view.zone === 'Gate' &&
     selected &&
     (selected.entry?.folder || (inspectable && selected.key.trim() === selected.key));
   const leave = () => exit(bookmark.pose?.path ?? plots[0]!.key);
@@ -119,6 +131,15 @@ export function GuidedWalk({
     const target = root.current!;
     const doc = target.ownerDocument;
     const win = doc.defaultView!;
+    suspendWalk.current = () => {
+      keys.current.clear();
+      pause(true);
+    };
+    if (checking) {
+      move.current = (key, down) => { if (!down) keys.current.delete(key); };
+      switchView.current = () => {};
+      return;
+    }
     const roads = start(islands);
     countRoutes(roads.length);
     if (!roads.length) {
@@ -135,7 +156,11 @@ export function GuidedWalk({
     let pose: WalkPose =
       bookmark.pose?.path === road.path ? { ...bookmark.pose, distance: Math.min(road.length, Math.max(0, bookmark.pose.distance)) } : { path: road.path, distance: 0, side: 0, facing: 1 };
     const pressed = keys.current;
-    if (bookmark.pose?.path !== road.path || !target.contains(doc.activeElement) || doc.hidden) pressed.clear();
+    const roadKey = (path: string) => JSON.stringify([world?.generation, origin, path,
+      world?.routes.find(route => route.from === origin && route.to === path ||
+        route.to === origin && route.from === path)?.edges]);
+    if (activeRoad.current !== roadKey(road.path) || !target.contains(doc.activeElement) || doc.hidden) pressed.clear();
+    activeRoad.current = roadKey(road.path);
     let last = 0,
       frame = 0,
       phase = 0,
@@ -143,6 +168,7 @@ export function GuidedWalk({
     function paint() {
       bookmark.pose = pose;
       const angle = graphics.step(pose, phase, bookmark.look);
+      heading.current = typeof angle === 'number' ? angle : undefined;
       if (compass.current && typeof angle === 'number')
         compass.current.style.transform = 'translateX(' + (-angle * 200 / Math.PI) + '%)';
       const zone =
@@ -202,7 +228,7 @@ export function GuidedWalk({
     }
     function tick(now: number) {
       frame = 0;
-      if (doc.hidden || !target.contains(doc.activeElement)) return suspend();
+      if (doc.hidden || !visible.current || !target.contains(doc.activeElement)) return suspend();
       if (now <= last) {
         frame = win.requestAnimationFrame(tick);
         return;
@@ -228,12 +254,15 @@ export function GuidedWalk({
       if (!selected || pose.distance) return;
       target.focus({ preventScroll: true });
       road = selected;
+      activeRoad.current = roadKey(road.path);
       delete bookmark.look;
       pose = { path: road.path, distance: 0, side: 0, facing: 1 };
       stop();
     };
-    move.current = (key, down) => {
+    move.current = (key, down, source = -1) => {
+      const held = pressed.get(key);
       if (!down) {
+        if (!held?.delete(source) || held.size) return;
         pressed.delete(key);
         if (!pressed.size) stop();
         else if (!frame) {
@@ -242,7 +271,11 @@ export function GuidedWalk({
         }
         return;
       }
-      if (doc.hidden || pressed.has(key)) return;
+      if (doc.hidden || !visible.current) return;
+      if (held) {
+        held.add(source);
+        return;
+      }
       pause(false);
       if (bookmark.look?.view) {
         delete bookmark.look;
@@ -253,7 +286,7 @@ export function GuidedWalk({
         chooseRoad.current(roads[(index + roads.length) % roads.length]!.path);
         return;
       }
-      pressed.add(key);
+      pressed.set(key, new Set([source]));
       if (!frame) {
         last = win.performance.now() - 16;
         tick(last + 16);
@@ -267,38 +300,52 @@ export function GuidedWalk({
     target.addEventListener('pointerdown', grab);
     target.addEventListener('pointermove', turn);
     target.addEventListener('lostpointercapture', release);
-    win.addEventListener('blur', suspend);
-    doc.addEventListener('visibilitychange', suspend);
-    target.addEventListener('focusout', suspend);
-    const observer =
-      typeof IntersectionObserver === 'function'
-        ? new IntersectionObserver(([entry]) => {
-            if (!entry?.isIntersecting) suspend();
-          })
-        : null;
-    observer?.observe(target);
+    suspendWalk.current = suspend;
     return () => {
       win.cancelAnimationFrame(frame);
       target.removeEventListener('pointerdown', grab);
       target.removeEventListener('pointermove', turn);
       target.removeEventListener('lostpointercapture', release);
+    };
+  }, [start, graphics, bookmark, initial, islands, world, checking, origin, junction]);
+  useLayoutEffect(() => {
+    const target = root.current!;
+    const doc = target.ownerDocument;
+    const win = doc.defaultView!;
+    const suspend = () => suspendWalk.current();
+    const leaveWalk = (event: FocusEvent) => {
+      if (!target.contains(event.relatedTarget as Node | null)) suspend();
+    };
+    win.addEventListener('blur', suspend);
+    doc.addEventListener('visibilitychange', suspend);
+    target.addEventListener('focusout', leaveWalk);
+    const observer =
+      typeof IntersectionObserver === 'function'
+        ? new IntersectionObserver(([entry]) => {
+            visible.current = !!entry?.isIntersecting;
+            if (!visible.current) suspend();
+          })
+        : null;
+    observer?.observe(target);
+    return () => {
       win.removeEventListener('blur', suspend);
       doc.removeEventListener('visibilitychange', suspend);
-      target.removeEventListener('focusout', suspend);
+      target.removeEventListener('focusout', leaveWalk);
       observer?.disconnect();
     };
-  }, [start, graphics, bookmark, initial, islands, junction]);
+  }, []);
   useLayoutEffect(() => () => graphics.overview(), [graphics]);
   const requests = present?.requests ?? 0;
   useLayoutEffect(() => {
-    graphics.cast(characters, boats);
-  }, [graphics, characters, boats]);
+    if (!checking) graphics.cast(characters, boats);
+  }, [graphics, characters, boats, checking]);
   return (
     <div
       ref={root}
       className="td-walk"
       role="group"
       aria-label={village ? 'Walk Bramblewick' : 'Walk the repository'}
+      aria-busy={checking}
       tabIndex={0}
       data-zone={view.zone}
       data-islands={islands}
@@ -335,7 +382,7 @@ export function GuidedWalk({
             {plots.map(plot => <option key={plot.key} value={plot.key}>{plot.label}</option>)}
           </select>
         ) : <strong title={selected?.key}>{selected?.label}</strong>}
-        <small>{paused ? 'Walk paused' : view.zone} · {routeCount} {village ? 'footpaths' : routeCount === 1 ? 'road' : 'roads'}</small>
+        <small>{checking ? 'Checking road…' : paused ? 'Walk paused' : view.zone} · {routeCount} {village ? 'footpaths' : routeCount === 1 ? 'road' : 'roads'}</small>
         {origin && <small title={origin}>From {plots.find(plot => plot.key === origin)?.label ?? origin}</small>}
       </div>
       {!islands && <div className="td-walk-compass" aria-hidden="true">
@@ -358,6 +405,8 @@ export function GuidedWalk({
           </button>
         )}
         {back && <button type="button" onClick={back}>Return</button>}
+        {explore && !checking && !view.camera && view.zone === 'Gate' && selected &&
+          <button type="button" onClick={() => explore(selected.key, heading.current)}>Free roam</button>}
       </div>
       {village && view.camera === 'harbor' && village.harbor}
       {village && !view.camera && view.zone === 'Gate' && village.gate(view.path, present)}
@@ -372,9 +421,9 @@ export function GuidedWalk({
                 event.preventDefault();
                 root.current?.focus({ preventScroll: true });
                 event.currentTarget.setPointerCapture(event.pointerId);
-                move.current(key, true);
+                move.current(key, true, event.pointerId);
               }}
-              onLostPointerCapture={() => move.current(key, false)}
+              onLostPointerCapture={event => move.current(key, false, event.pointerId)}
               onClick={(event) => {
                 if (event.detail !== 0) return;
                 move.current(key, true);

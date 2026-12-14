@@ -69,12 +69,12 @@ export function folderLandmark(entry: RepositoryEntry) {
 
 // Each tier keeps everything the smaller tiers have. Tower heights are fractions of the tallest.
 const tiers = [
-  { min: 2000, tier: 'metropolis', towers: [1, 0.72, 0.58, 0.46], annexes: 2, terraces: 2, podium: 2, wings: 2, footprint: 3.42 },
-  { min: 400, tier: 'quarter', towers: [1, 0.62], annexes: 2, terraces: 2, podium: 1, wings: 1, footprint: 3.38 },
-  { min: 100, tier: 'complex', towers: [1], annexes: 2, terraces: 1, podium: 0, wings: 0, footprint: 3.28 },
-  { min: 25, tier: 'hall', towers: [], annexes: 1, terraces: 1, podium: 0, wings: 0, footprint: 3.05 },
-  { min: 5, tier: 'workshop', towers: [], annexes: 1, terraces: 0, podium: 0, wings: 0, footprint: 2.8 },
-  { min: 0, tier: 'shed', towers: [], annexes: 0, terraces: 0, podium: 0, wings: 0, footprint: 2.55 },
+  { min: 2000, tier: 'metropolis', towers: [1, 0.72, 0.58, 0.46], annexes: 2, terraces: 2, podium: 2, wings: 2, footprint: 3.44 },
+  { min: 400, tier: 'quarter', towers: [1, 0.62], annexes: 2, terraces: 2, podium: 1, wings: 1, footprint: 3.44 },
+  { min: 100, tier: 'complex', towers: [1], annexes: 2, terraces: 1, podium: 0, wings: 0, footprint: 3.44 },
+  { min: 25, tier: 'hall', towers: [], annexes: 1, terraces: 1, podium: 0, wings: 0, footprint: 3.36 },
+  { min: 5, tier: 'workshop', towers: [], annexes: 1, terraces: 0, podium: 0, wings: 0, footprint: 3.13 },
+  { min: 0, tier: 'shed', towers: [], annexes: 0, terraces: 0, podium: 0, wings: 0, footprint: 2.81 },
 ] as const;
 
 export type FolderTier = (typeof tiers)[number]['tier'];

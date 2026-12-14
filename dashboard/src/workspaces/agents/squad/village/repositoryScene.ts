@@ -2,6 +2,7 @@ import * as T from 'three';
 import { squadHash } from '../layout.ts';
 import type { RepositoryEntry } from '../model.ts';
 import { atlas } from './atlas.ts';
+import { landingInset, perimeterInset } from './atlasTerrain.ts';
 import { folderLandmark } from './estateLayout.ts';
 import { fileBuilding, flag, folderBuilding } from './fileStreet.ts';
 import { group, v } from './models.ts';
@@ -27,10 +28,11 @@ const length = (points: readonly T.Vector3[]) => points.slice(1).reduce((sum, p,
 
 type Cap = ReturnType<typeof atlas>['caps'] extends Map<number, infer C> ? C : never;
 
+const gateOffsetInLotUnits = 3.9;
+
 // The same polygon and 0.76 inset draw the district's perimeter lane in streets().
-// Each route starts at the front gate and walks around the building, never through it.
-function approach(cap: Cap, landing: T.Vector3) {
-  const local = cap.outline.map(point => point.clone().sub(cap.center).multiplyScalar(0.76));
+function approach(cap: Cap, landing: T.Vector3, gate: T.Vector3) {
+  const local = cap.outline.map(point => point.clone().sub(cap.center).multiplyScalar(perimeterInset));
   const angle = Math.atan2(landing.x - cap.center.x, landing.z - cap.center.z);
   const ray = new T.Ray(v(), v(0, 0, 1));
   let front = v();
@@ -44,8 +46,8 @@ function approach(cap: Cap, landing: T.Vector3) {
   const corners = local.map(point => ({ point, angle: Math.atan2(point.x, point.z) }))
     .filter(p => p.angle > Math.min(0, angle) && p.angle < Math.max(0, angle))
     .sort((a, b) => Math.sign(angle) * (a.angle - b.angle));
-  const end = landing.clone().sub(cap.center).multiplyScalar(0.76 / 0.9);
-  return [front, ...corners.map(p => p.point), end].map(p => p.add(cap.center)).concat(landing.clone());
+  const end = landing.clone().sub(cap.center).multiplyScalar(perimeterInset / landingInset);
+  return [gate.clone(), ...[front, ...corners.map(p => p.point), end].map(p => p.add(cap.center)), landing.clone()];
 }
 
 function groundRoute(points: readonly T.Vector3[], surface: ReturnType<typeof walkSurface>) {
@@ -75,7 +77,8 @@ export function repositoryScene(plots: readonly Plot[], seed: number, slots: Rea
     if (entry.folder) folderBuilding(lot, folderLandmark(entry), stamp);
     else fileBuilding(lot, entry, stamp);
   }) {
-  const root = new T.Group(), capacity = Math.max(6, plots.length);
+  const root = new T.Group(), capacity = Math.max(6, plots.length,
+    ...plots.map(plot => (slots.get(plot.key) ?? -1) + 1));
   const files = Array<number>(capacity).fill(0);
   for (const plot of plots) {
     const slot = slots.get(plot.key);
@@ -99,30 +102,33 @@ export function repositoryScene(plots: readonly Plot[], seed: number, slots: Rea
     model(lot, entry, squadHash(plot.key) ^ seed);
     if (entry.changed) flag(lot, entry.changed);
     staticRaycastBounds(lot);
-    const cap = chart.caps.get(slot)!;
-    const front = approach(cap, cap.center.clone().add(v(0, 0, 1)))[0]!;
-    sites.set(plot.key, { lot, size, gate: front });
+    sites.set(plot.key, { lot, size, gate: chart.caps.get(slot)!.center.clone().add(v(0, 0, gateOffsetInLotUnits * chart.scale)) });
   }
   root.updateMatrixWorld(true);
-  const obstacles = [...chart.obstacles, ...walkingObstacles(buildings)];
+  const obstacles = [...chart.obstacles, ...walkingObstacles(buildings, chart.ground)];
   const surface = walkSurface(chart.ground, obstacles, chart.scale);
+  const snapToGate = (point: T.Vector3 | undefined, gate: T.Vector3) => {
+    if (point && point.distanceTo(gate) < 1e-9) point.copy(gate);
+  };
+  for (const site of sites.values()) {
+    const y = surface.grounded(site.gate.x, site.gate.z);
+    if (y !== undefined && Math.abs(y - site.gate.y) >= 1e-9) site.gate.y = y;
+  }
   const paths = new Map([...slots].map(([path, slot]) => [slot, path]));
   const roads: [string, string][] = [], routes: RepositoryRoute[] = [];
   for (const [index, [a, b]] of chart.roads.entries()) {
     const from = paths.get(a)!, to = paths.get(b)!;
     roads.push([from, to]);
     const bridge = chart.paths[index]!.slice(1, -1);
-    const origin = approach(chart.caps.get(a)!, bridge[0]!);
-    const destination = approach(chart.caps.get(b)!, bridge.at(-1)!).reverse();
+    const origin = approach(chart.caps.get(a)!, bridge[0]!, sites.get(from)!.gate);
+    const destination = approach(chart.caps.get(b)!, bridge.at(-1)!, sites.get(to)!.gate).reverse();
     const points = groundRoute([...origin, ...bridge.slice(1, -1), ...destination], surface);
     if (!points) continue;
+    snapToGate(points[0], sites.get(from)!.gate);
+    snapToGate(points.at(-1), sites.get(to)!.gate);
     const edge = world.routes.find(route => (route.from === from && route.to === to) ||
       (route.from === to && route.to === from))!;
     routes.push({ id: edge.id, from, to, points, near: length(origin), far: length(origin) + length(bridge) });
-  }
-  for (const site of sites.values()) {
-    const y = surface.grounded(site.gate.x, site.gate.z);
-    if (y !== undefined) site.gate.y = y;
   }
   return { root, buildings, sites, roads, routes, scale: chart.scale, ground: chart.ground, obstacles, surface, water: chart.water, caps: chart.caps };
 }

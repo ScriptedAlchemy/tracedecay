@@ -18,7 +18,9 @@ export function shots(people: readonly Resident[]) {
     const add = (key: unknown[], priority: number, caption: string) => {
       result.set(JSON.stringify([actor.id, ...key]), { actor: actor.id, priority, caption });
     };
-    if (requests) add(['attention', requestIds?.slice().sort() ?? requests], 6, 'Needs attention');
+    if (requests) {
+      for (const id of requestIds?.length ? requestIds : [requests]) add(['attention', id], 6, 'Needs attention');
+    }
     if (actor.status === 'failed') add(['failed', actor.endedAt], 5, 'Run failed');
     for (const item of actor.work ?? []) {
       if (item.kind !== 'pr' || !item.snapshot) continue;
@@ -52,6 +54,7 @@ export interface Moment {
 export interface Replay {
   readonly moments: readonly Moment[];
   readonly index: number;
+  readonly actor: string | null;
   readonly clock:
     | { state: 'paused'; remaining: number }
     | { state: 'playing'; advanceAt: number }
@@ -69,16 +72,15 @@ function dwell(moments: readonly Moment[], index: number) {
 
 export function replayFrame(moments: readonly Moment[], index: number): Replay {
   index = boundedIndex(moments, index, 0);
-  if (index < 0) return { moments, index, clock: { state: 'finished' } };
-  return { moments, index, clock: { state: 'paused', remaining: dwell(moments, index) } };
+  if (index < 0) return { moments, index, actor: null, clock: { state: 'finished' } };
+  const actor = moments[index]!.records[0]?.actor ?? null;
+  return { moments, index, actor, clock: { state: 'paused', remaining: dwell(moments, index) } };
 }
 
 export function playReplay(replay: Replay): Replay {
-  const { clock, moments } = replay;
-  if (!moments.length || clock.state === 'playing') return replay;
-  const index = clock.state === 'finished' ? 0 : replay.index;
-  const remaining = clock.state === 'paused' ? clock.remaining : dwell(moments, index);
-  return { moments, index, clock: { state: 'playing', advanceAt: performance.now() + remaining } };
+  const frame = replay.clock.state === 'finished' ? replayFrame(replay.moments, 0) : replay;
+  if (frame.clock.state !== 'paused') return frame;
+  return { ...frame, clock: { state: 'playing', advanceAt: performance.now() + frame.clock.remaining } };
 }
 
 export function pauseReplay(replay: Replay): Replay {

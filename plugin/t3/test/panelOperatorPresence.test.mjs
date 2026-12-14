@@ -32,7 +32,7 @@ test('the 32-resident consumer renders scoped presence through remount and rapid
 }, async t => {
   const remote = await presenceRemote();
   assert.ok(remote, 'Build the web remote or set T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE / TRACEDECAY_WEB_DIST.');
-  const page = await openPanel(t, remote, { presence: true });
+  const page = await openPanel(t, { remote, presence: true });
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.setViewportSize({ width: 1360, height: 1060 });
@@ -139,7 +139,7 @@ test('an optional-free host integration leaves the consumer quiet without invent
 }, async t => {
   const remote = await presenceRemote();
   assert.ok(remote, 'Build the web remote or set T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE / TRACEDECAY_WEB_DIST.');
-  const page = await openPanel(t, remote);
+  const page = await openPanel(t, { remote });
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.setViewportSize({ width: 1360, height: 1060 });

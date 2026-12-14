@@ -29,7 +29,7 @@ test('the installed panel inspects a changed file, saves a citation and reopens 
   await edit('draft');
   assert.equal(git(workspaceRoot, 'status', '--short'), 'M ' + path);
   const digest = createHash('sha256').update(await readFile(join(workspaceRoot, path))).digest('hex');
-  const page = await openPanel(t, remote);
+  const page = await openPanel(t, { remote });
   const pageErrors = [];
   page.on('pageerror', error => pageErrors.push(error.message));
 

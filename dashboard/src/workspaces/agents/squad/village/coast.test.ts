@@ -1,4 +1,4 @@
-import { Box3, Group, Mesh, Raycaster, Triangle, type Vector3 } from 'three';
+import { Box3, Group, Mesh, MeshBasicMaterial, Raycaster, Triangle, type Vector3 } from 'three';
 import { coastalHarbor } from './coastalHarbor.ts';
 import { boatDesign, boatDesigns } from './crafts.ts';
 import { squadHash } from '../layout.ts';
@@ -9,8 +9,8 @@ import { currentHomes } from './history.ts';
 import { dispose, group, v } from './models.ts';
 import type { Resident } from './residents.ts';
 import { springPier } from './springPier.ts';
-import { hallStairs, springBridge } from './springRiver.ts';
-import { bank, river, stairs, terrace } from './springRoutes.ts';
+import { hallStairs, springBridge, upperSteps } from './springRiver.ts';
+import { bank, river, stairs, terrace, summit } from './springRoutes.ts';
 import { advance, type WalkPose } from './walkRoad.ts';
 
 it('walks from the shared square to every doorstep and back without crossing open water', () => {
@@ -18,7 +18,7 @@ it('walks from the shared square to every doorstep and back without crossing ope
     const road = coastalRoute(key);
     let pose: WalkPose = { path: key, side: 0, distance: 0, facing: 1 };
     for (const direction of [1, -1]) {
-      for (let i = 0; i < 480; i++) {
+      for (let i = 0; i < 640; i++) {
         const next = advance(road, pose, direction, 0, 1 / 60);
         if (pose === next) break;
         const { at } = road.position(next);
@@ -38,17 +38,18 @@ it('walks from the shared square to every doorstep and back without crossing ope
 it('keeps feet on the actual masonry arch, hall steps and timber wharf', () => {
   const town = new Group();
   hallStairs(town, () => '#eadac4');
+  upperSteps(town, 17, new MeshBasicMaterial());
   springBridge(town, 17);
   springPier(group(town, bank(-5.7), 0, -5.7), 17);
   town.updateMatrixWorld();
   const ray = new Raycaster();
-  for (const key of ['hall', 'pier', 'observatory'] as const) {
+  for (const key of ['hall', 'pier', 'observatory', 'mill', 'forge'] as const) {
     const road = coastalRoute(key);
     const surfaces = new Set<number>();
     for (let i = 0; i <= 250; i++) {
       const distance = road.length * i / 250;
       const { at } = road.position({ path: key, side: 0, distance, facing: 1 });
-      if (key === 'hall' ? -at.z < stairs.first : key === 'pier' ? at.x <= bank(-5.7) :
+      if (key === 'hall' || key === 'forge' || key === 'mill' ? -at.z < stairs.first : key === 'pier' ? at.x <= bank(-5.7) :
         distance < road.near || distance > road.far) continue;
       ray.set(at.clone().add(v(0, 0.2, 0)), v(0, -1, 0));
       const hit = ray.intersectObject(town)[0];
@@ -56,6 +57,7 @@ it('keeps feet on the actual masonry arch, hall steps and timber wharf', () => {
       expect(Math.abs(hit!.point.y - at.y), key + ' ' + i).toBeLessThan(0.035);
       surfaces.add(at.y);
     }
+    if (key === 'forge' || key === 'mill') expect(Math.max(...surfaces)).toBeCloseTo(summit);
     if (key === 'hall') expect(Math.max(...surfaces)).toBeCloseTo(terrace);
     expect(surfaces.size).toBeGreaterThan(3);
   }
@@ -165,3 +167,54 @@ function intersectsMasonry(stone: Group, box: Box3) {
   });
   return hit;
 }
+
+it('gives native and script work separate doors above the guild hall in the same checkout', () => {
+  const lead = resident('lead', 'src/main.ts');
+  const smith = resident('smith', 'src/lib.rs');
+  const miller = resident('miller', 'server/start.js');
+  const away = resident('away', 'src/lib.rs', 'other');
+  const { doors } = streetResidents([lead, smith, miller, away], 'lead');
+  expect(doors.get('forge')).toEqual([smith]);
+  expect(doors.get('mill')).toEqual([miller]);
+  expect(doors.get('workshop')).toEqual([lead]);
+});
+
+it('keeps the sailing hull and its neighbours in place when PR rank and size change', () => {
+  const fleet = new Group();
+  const port = coastalHarbor(fleet);
+  const boats = ['a', 'b', 'c'].map(id => ({ id, state: 'open' as const, label: id, scale: 1 }));
+  port.moor(boats);
+  port.sail('a', 0);
+  port.advance(4200, false);
+  const bounds = () => fleet.children.map(child => new Box3().setFromObject(child, true));
+  const [sailing, docked] = bounds();
+  port.moor([boats[2]!, { ...boats[0]!, scale: 0.7 }, boats[1]!]);
+  expect(port.sailing).toBe(true);
+  expect(bounds().slice(0, 2)).toEqual([sailing, docked]);
+  port.advance(14000, false);
+  expect(port.sailing).toBe(false);
+  expect(bounds()[0]!.getSize(v()).y).toBeCloseTo(sailing!.getSize(v()).y * 0.7);
+  expect(bounds()[1]).toEqual(docked);
+  dispose(fleet);
+});
+
+it('plants both boots above the next riser even when paused just before the step', async () => {
+  const { springTraveller } = await import('./springCast.ts');
+  const scene = new Group();
+  const person = springTraveller(scene);
+  for (const path of ['hall', 'observatory'] as const) {
+    const road = coastalRoute(path);
+    const bridge = path === 'observatory';
+    const edge = bridge ? river.left : stairs.first;
+    person.actor.position.set(bridge ? edge - 0.05 : 0, 0, bridge ? river.crossing : -edge + 0.05);
+    person.actor.rotation.y = bridge ? Math.PI / 2 : Math.PI;
+    person.step(0, road.floor);
+    scene.updateMatrixWorld();
+    for (const name of ['left-boot', 'right-boot']) {
+      const boot = person.actor.getObjectByName(name)!;
+      const bottom = new Box3().setFromObject(boot, true).min.y;
+      expect(bottom).toBeCloseTo(bridge ? 0.175 : stairs.height, 3);
+    }
+  }
+  dispose(scene);
+});

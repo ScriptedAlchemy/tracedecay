@@ -68,7 +68,7 @@ test('the installed world preserves the selected child across approval, source a
     ] });
   }), host.infrastructure);
 
-  const page = await openPanel(t, remote);
+  const page = await openPanel(t, { remote });
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   const { load } = serverImports();

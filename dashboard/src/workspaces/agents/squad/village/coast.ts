@@ -20,9 +20,7 @@ export function streetResidents(people: readonly Resident[], id: string) {
   if (owner) doors.set('workshop', [owner]);
   for (const row of neighbors) {
     const path = doorstepFile(row);
-    const style = path && fileWorkshop(path);
-    const site = style === 'observatory' || style === 'library' || style === 'glasshouse' ||
-      style === 'cottage' ? style : 'hall';
+    const site = path ? fileWorkshop(path) : 'hall';
     const rows = doors.get(site) ?? [];
     rows.push(row);
     doors.set(site, rows);

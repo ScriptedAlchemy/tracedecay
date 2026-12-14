@@ -139,7 +139,7 @@ function legs(root: Group) {
     for (const edge of sides) stitches(foot, '#c5a174', v(edge * 0.08, 0.055 - ankleHeight, 0.205),
       v(edge * 0.1, 0.07 - ankleHeight, 0.055), 7, 0.003);
     tailored(foot);
-    return { side, hip, thigh, shin, foot };
+    return { side, hip, thigh, shin, foot, support: 0 };
   });
 }
 
@@ -366,23 +366,47 @@ export function traveller(parent: Object3D) {
     action(composing ? 'composing' : 'focused', time);
   }
 
-  function step(phase: number) {
+  // Sample the sole perimeter in world space so either boot can be on a
+  // higher tread, even at rest or walking backwards. Keep feet level on steps.
+  const sole = v();
+  function step(phase: number, floor?: (x: number, z: number) => number) {
     const stride = Math.sin(phase);
     const swing = phase === 0 ? 0 : Math.cos(phase);
-    torso.position.y = -0.046 * stride * stride;
+    let base = 0;
+    if (floor) {
+      root.updateWorldMatrix(true, false);
+      base = Infinity;
+      for (const limb of limbs) {
+        const { hip, side } = limb;
+        const reach = side * stride * 0.206;
+        const cos = Math.cos(hip.rotation.y), sin = Math.sin(hip.rotation.y);
+        let top = -Infinity;
+        for (let i = 0; i < 16; i++) {
+          const angle = i * tau / 16;
+          const x = Math.sin(angle) * 0.125;
+          const z = reach + 0.043 + Math.cos(angle) * 0.2;
+          sole.set(hip.position.x + x * cos + z * sin, 0, hip.position.z - x * sin + z * cos)
+            .applyMatrix4(root.matrixWorld);
+          top = Math.max(top, (floor(sole.x, sole.z) - sole.y) / root.scale.y);
+        }
+        limb.support = top;
+        base = Math.min(base, top);
+      }
+    }
+    torso.position.y = base - 0.046 * stride * stride;
     torso.rotation.y = -0.095 * stride;
     torso.rotation.z = 0.025 * swing;
     cape.rotation.x = -0.055 * Math.abs(stride);
     cape.rotation.y = 0.035 * stride;
-    for (const { side, hip, thigh, shin, foot } of limbs) {
+    for (const { side, hip, thigh, shin, foot, support } of limbs) {
       const lift = Math.max(0, side * swing) ** 2;
       const reach = side * stride * 0.206;
       hip.position.y = hipHeight + torso.position.y;
-      const drop = hip.position.y - ankleHeight - 0.108 * lift;
+      const drop = hip.position.y - ankleHeight - (floor ? support : 0) - 0.108 * lift;
       const bend = Math.acos(Math.min(1, Math.hypot(drop, reach) / (2 * legLength)));
       thigh.rotation.x = -Math.atan2(reach, drop) - bend;
       shin.rotation.x = 2 * bend;
-      foot.rotation.x = 0.25 * lift * (1 - side * stride) - thigh.rotation.x - shin.rotation.x;
+      foot.rotation.x = (floor ? 0 : 0.25 * lift * (1 - side * stride)) - thigh.rotation.x - shin.rotation.x;
     }
     for (const { side, rest } of arms) rest.rotation.x = -0.08 + side * stride * 0.48;
   }

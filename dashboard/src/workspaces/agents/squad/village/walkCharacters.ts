@@ -9,7 +9,7 @@ type Role = WalkCharacter['role'];
 type Figure = {
   actor: T.Group;
   height: number;
-  step?: (phase: number) => void;
+  step?: ReturnType<typeof traveller>['step'];
   action?: ReturnType<typeof traveller>['action'];
 };
 

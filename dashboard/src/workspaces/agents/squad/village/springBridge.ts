@@ -96,8 +96,9 @@ function core(parent: T.Group) {
   for (let i = bridgeSteps.count - 1; i >= 0; i--) {
     const x = left + i * bridgeSteps.depth;
     const y = deck(x + bridgeSteps.depth / 2) - 0.009;
-    wall.lineTo(x + bridgeSteps.depth, y);
-    wall.lineTo(x, y);
+    const inset = x < middle ? 0.002 : -0.002;
+    wall.lineTo(x + bridgeSteps.depth + inset, y);
+    wall.lineTo(x + inset, y);
   }
   wall.lineTo(left - seat, -0.009);
   const depth = width - 0.085;

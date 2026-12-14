@@ -725,17 +725,26 @@ test('thread work deduplicates canonical link keys and honors saved dismissals a
     issues: [issueLink(), issueLink({ host: 'LINEAR.APP', scope: 'eng', projectId: 'other' }),
       issueLink({ tracker: 'jira', host: 'jira.example.test', url: 'https://jira.example.test/browse/ENG-123' }),
       issueLink({ tracker: 'github', scope: 'Team/Repo', host: 'github.com', key: '123', displayKey: '#123',
-        url: 'https://github.com/Team/Repo/issues/123' })],
+        url: 'https://github.com/Team/Repo/issues/123' }),
+      issueLink({ tracker: 'github', scope: 'crew/mill', host: 'github.com', key: '7', displayKey: '#7',
+        title: 'Mill issue', url: 'https://github.com/crew/mill/issues/7' }),
+      issueLink({ tracker: 'gitlab', scope: 'crew/mill', host: 'gitlab.com', key: '7', displayKey: '#7',
+        title: 'Mill issue', url: 'https://gitlab.com/crew/mill/issues/7' })],
   });
   const workOf = async row => (await Effect.runPromise(
     readThread(sourceFor(row.id, { thread: [row] }), row.id))).actors[0].work;
   const work = await workOf(meta);
-  assert.equal(new Set(work.map(item => item.id)).size, 6);
+  assert.equal(new Set(work.map(item => item.id)).size, 8);
   assert.deepEqual(work.map(({ scope, key }) => [scope, key]), [
     ['team/repo', '#123'], ['git.example.test:8443/Team/Repo', '#123'],
     ['source.tanstack.com/team/repo', '#8'], ['ENG', 'ENG-123'],
-    ['jira.example.test/ENG', 'ENG-123'], ['Team/Repo', '#123'],
+    ['jira.example.test/ENG', 'ENG-123'], ['github.com/Team/Repo', '#123'],
+    ['github.com/crew/mill', '#7'], ['gitlab.com/crew/mill', '#7'],
   ]);
+  const repositoryIssues = work.filter(item => item.kind === 'issue' && item.key === '#7');
+  assert.equal(repositoryIssues.length, 2);
+  assert.notEqual(repositoryIssues[0].id, repositoryIssues[1].id);
+  assert.deepEqual(repositoryIssues.map(item => item.scope), ['github.com/crew/mill', 'gitlab.com/crew/mill']);
   assert.equal(work[0].snapshot.state, 'merged');
   assert.equal(work[0].snapshot.review, 'approved');
   assert.equal(work[0].snapshot.checks, 'passing');

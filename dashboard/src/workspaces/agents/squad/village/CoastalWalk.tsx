@@ -14,6 +14,7 @@ import type { mountWorld } from './world.ts';
 const signs: Record<Address, string> = {
   hall: 'Guild hall · High steps', workshop: 'Workshop · Market square',
   observatory: 'Observatory · Stone bridge', glasshouse: 'Glasshouse · Canal bank',
+  forge: 'Forge · Upper steps', mill: 'Mill · Upper steps',
   pier: 'Wharf · Harbor steps', library: 'Library · West lane', cottage: 'Cottage · Stone bridge',
 };
 const stops = addresses.map(key => ({ key, label: signs[key], level: 0 as const }));
@@ -85,7 +86,7 @@ export default function CoastalWalk({ world, people, ownerId, travellerId, bookm
 }) {
   const { owner, checkout, doors, neighbors } = useMemo(() => streetResidents(people, ownerId), [people, ownerId]);
   const traveller = [owner, ...neighbors].find(r => r && r.actor.id === travellerId) ?? neighbors[0] ?? owner;
-  const boats = checkout ? harborFleet(people, checkout) : [];
+
   const file = owner && doorstepFile(owner);
   const team = file ? neighbors.filter(row => doorstepFile(row) === file) : [];
   const workshop = file?.split('/').at(-1) || 'Workshop';
@@ -101,7 +102,12 @@ export default function CoastalWalk({ world, people, ownerId, travellerId, bookm
     }
     return areas.size > 1 ? 3 : files.size > 1 ? 2 : files.size ? 1 : 0;
   }, [owner, neighbors]);
-  const graphics = useMemo(() => streetGraphics(world, { workshop, hall, growth }), [world, workshop, hall, growth]);
+  const nextGraphics = useMemo(() => streetGraphics(world, { workshop, hall, growth }), [world, workshop, hall, growth]);
+  const [sailing, setSailing] = useState<{ graphics: typeof nextGraphics; id: string; world: World }>();
+  const underway = sailing?.world === world ? sailing.id : undefined;
+  // Delay rebuilding the scenery for a frontage refresh until the boat docks.
+  const graphics = sailing?.world === world ? sailing.graphics : nextGraphics;
+  const boats = checkout ? harborFleet(people, checkout, underway) : [];
   const residents = (key: string) => doors.get(key as Address) ?? [];
   function gate(key: string, row?: Resident) {
     if (key === 'pier') return harbor;
@@ -120,8 +126,6 @@ export default function CoastalWalk({ world, people, ownerId, travellerId, bookm
       </section>
     );
   }
-  const [sailing, setSailing] = useState<{ graphics: typeof graphics; id: string }>();
-  const underway = sailing?.graphics === graphics ? sailing.id : undefined;
   const harbor = boats.length > 0 && (
     <section className="td-coast-card td-coast-fleet" aria-label="Harbor pull requests">
       <strong>{checkout?.name} · Harbor</strong>
@@ -130,7 +134,7 @@ export default function CoastalWalk({ world, people, ownerId, travellerId, bookm
           <button type="button" onClick={() => visitBoat(boat.id)}>{boat.label}</button>
           <button type="button" aria-label={'Sail ' + boat.label + ' under bridge'}
             aria-disabled={!!underway} onClick={() => {
-              if (graphics.sail(boat.id, () => setSailing(undefined))) setSailing({ graphics, id: boat.id });
+              if (graphics.sail(boat.id, () => setSailing(undefined))) setSailing({ graphics, id: boat.id, world });
             }}>{underway === boat.id ? 'Sailing…' : 'Sail under bridge'}</button>
         </div>
       ))}

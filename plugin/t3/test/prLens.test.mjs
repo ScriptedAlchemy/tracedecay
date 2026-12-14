@@ -15,7 +15,7 @@ test('emitted PR Lens uses changed lines only for matching TraceDecay workspace 
   const { host, query, edit, workspaceRoot, head, scope } = await fixture(t);
   const text = await readFile(join(workspaceRoot, symbol.filePath), 'utf8');
   const digest = value => createHash('sha256').update(value).digest('hex');
-  const page = await openPanel(t, process.env.T3_PR_LENS_DIST);
+  const page = await openPanel(t, { remote: process.env.T3_PR_LENS_DIST });
   const calls = [];
   await host.run(Effect.gen(function* () {
     const runtime = yield* host.Runtime.FeatureRuntime;
