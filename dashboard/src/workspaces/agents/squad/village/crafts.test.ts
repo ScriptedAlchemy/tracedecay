@@ -16,6 +16,11 @@ function measure(root: T.Group, instanced: boolean) {
     const draw = part instanceof T.InstancedMesh ? part : undefined;
     expect(Boolean(draw)).toBe(instanced);
     const position = part.geometry.getAttribute('position');
+    if (part.material instanceof T.MeshStandardMaterial && part.material.bumpMap) {
+      const uv = part.geometry.getAttribute('uv');
+      expect(uv?.count).toBe(position.count);
+      expect(Array.from(uv.array).every(Number.isFinite)).toBe(true);
+    }
     for (let i = 0; i < (draw?.count ?? 1); i++) {
       matrix.copy(part.matrixWorld);
       if (draw) {

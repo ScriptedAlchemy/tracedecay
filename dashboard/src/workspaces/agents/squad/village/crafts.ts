@@ -1,5 +1,5 @@
 import * as T from 'three';
-import { boatHull } from './boatTimbers.ts';
+import { boatHull, gold, hemp } from './boatTimbers.ts';
 import type { DeckPlan } from './boatDesign.ts';
 import { barge } from './boatBarge.ts';
 import { cog } from './boatCog.ts';
@@ -13,6 +13,7 @@ import { trawler } from './boatTrawler.ts';
 import { boatRig, pennant, type BoatState } from './boatRig.ts';
 import { ball, beam, disc, group, tau, v } from './models.ts';
 import { brush } from './paint.ts';
+import { finishSurface } from './surfaces.ts';
 
 const colors: Record<BoatState, string> = {
   unknown: '#546777',
@@ -43,6 +44,15 @@ export function riverboat(parent: T.Object3D, state: BoatState, seed: number, la
     const top = decks[design](boat, accent, state === 'draft' || state === 'closed');
     pennant(boat, accent, label, top);
   }
+  // Hulls and sail panels carry their own vertex paint. Grain belongs only on
+  // the UV-mapped fittings, leaving those coloured assemblies intact.
+  const grain = (part: T.Mesh<T.BufferGeometry, T.Material>) =>
+    part.geometry.hasAttribute('uv') && !part.geometry.hasAttribute('color');
+  finishSurface(boat, 'timber', grain);
+  finishSurface(boat, 'metal', part => grain(part) && part.userData.tint === gold);
+  finishSurface(boat, 'fabric', part => grain(part) && part.userData.tint === hemp);
+  const furled = boat.getObjectByName('furled-sail');
+  if (furled) finishSurface(furled, 'fabric', grain);
   return boat;
 }
 

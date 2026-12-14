@@ -1,5 +1,6 @@
 import type { Group } from 'three';
 import { ball, batch, beam, box, disc, group, lathe, tau, v } from './models.ts';
+import { finishSurface } from './surfaces.ts';
 
 const brass = '#bb733b', gold = '#f1b854', cream = '#fff0c4', paper = '#ffe2a3';
 const leather = '#844333', ink = '#2c3250', red = '#c74453', teal = '#188c8b', mint = '#77ebbb';
@@ -19,6 +20,9 @@ function held(
   prop.name = name;
   prop.rotation.set(...rotation);
   build(prop);
+  finishSurface(prop, 'metal', part => [brass, gold].includes(part.userData.tint));
+  finishSurface(prop, 'fabric', part => [cream, paper, teal, red].includes(part.userData.tint));
+  finishSurface(prop, 'timber', part => part.userData.tint === leather);
   batch(prop);
   prop.updateMatrix();
   prop.visible = false;

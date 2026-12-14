@@ -1,7 +1,10 @@
 import * as T from 'three';
-import { pyramidRoof } from './estateFacade.ts';
-import { ball, beam, box, disc, group, panel, shape, v } from './models.ts';
+import { pyramidRoof, stoneCourses } from './estateFacade.ts';
+import { ball, beam, bevelBox, box, disc, group, panel, shape, v } from './models.ts';
 import { brush, paper } from './paint.ts';
+import { pegs } from './springJoinery.ts';
+import { bloom } from './springShopDetails.ts';
+import { finishSurface } from './surfaces.ts';
 
 type Rng = () => number;
 
@@ -32,6 +35,7 @@ function face(p: T.Object3D, x: number, y: number, z: number, turn: number) {
 function roof(p: T.Object3D, x: number, y: number, z: number, span: number, length: number, rise: number,
   turn: number, random: Rng, wall = plaster, eaves = 0.3, ends = 0.22, finial = span >= 1) {
   const r = group(p, x, y, z);
+  r.name = 'tiled-roof';
   r.rotation.y = turn;
   shape(r, gableWall, wall, 0, 0, 0, span, rise, length);
   const slope = Math.atan2(rise, span / 2);
@@ -70,6 +74,8 @@ function roof(p: T.Object3D, x: number, y: number, z: number, span: number, leng
     box(r, oak, 0, rise + 0.24, e * (len / 2 + 0.08), 0.08, 0.32, 0.08);
     pyramidRoof(r, gold, 0, rise + 0.38, e * (len / 2 + 0.08), 0.13, 0.28);
   }
+  finishSurface(r, 'terracotta', mesh => [...clay, '#7b3222', '#9c3b25', '#8e3622', '#a8432a', '#b04a2c'].includes(mesh.userData.tint));
+  finishSurface(r, 'timber', mesh => [timber, oak].includes(mesh.userData.tint));
   return r;
 }
 
@@ -97,6 +103,8 @@ function timbers(f: T.Object3D, span: number, y0: number, y1: number, posts: num
     const len = Math.hypot(reach, h - 0.2);
     box(f, oak, x, y0 + h / 2, 0.04, 0.09, len, 0.08).rotation.z = Math.sign(x) * Math.atan2(reach, h - 0.2);
   }
+  pegs(f, [-span / 2 + 0.06, span / 2 - 0.06, ...posts]
+    .flatMap(x => [y0 + 0.1, y1 - 0.1].map(y => [x, y] as const)), 0.106, 0.017);
 }
 
 function quoins(p: T.Object3D, x: number, z: number, w: number, d: number, y0: number, y1: number) {
@@ -110,18 +118,18 @@ function quoins(p: T.Object3D, x: number, z: number, w: number, d: number, y0: n
 }
 
 function plinth(p: T.Object3D, x: number, z: number, w: number, d: number) {
-  box(p, stone, x, 0.15, z, w + 0.1, 0.3, d + 0.1);
+  box(p, stoneDark, x, 0.15, z, w + 0.02, 0.3, d + 0.02);
+  stoneCourses(group(p, x, 0, z), w + 0.1, d + 0.1, 0.28, 0.01,
+    [stone, stoneDark, '#c9bea8', '#a79a84']);
   box(p, stoneDark, x, 0.31, z, w + 0.14, 0.05, d + 0.14);
 }
 
 function flowers(f: T.Object3D, x: number, y: number, z: number, w: number, random: Rng) {
-  box(f, oak, x, y, z, w, 0.16, 0.18);
+  bevelBox(f, oak, x, y, z, w, 0.16, 0.18);
+  box(f, '#493c28', x, y + 0.082, z, w - 0.04, 0.012, 0.14);
+  for (const side of [-1, 1]) bevelBox(f, timber, x + side * w * 0.34, y - 0.055, z + 0.093, 0.035, 0.12, 0.014);
   const n = Math.max(3, Math.round(w / 0.1));
-  for (let i = 0; i < n; i++) {
-    const fx = x - w / 2 + 0.05 + ((w - 0.1) * i) / (n - 1);
-    ball(f, i % 2 ? '#4f8a3c' : '#3d6f35', fx, y + 0.12, z + 0.02, 0.09, 0.08, 0.09);
-    ball(f, blooms[Math.floor(random() * blooms.length)]!, fx + 0.03, y + 0.17 + random() * 0.04, z + 0.08, 0.045);
-  }
+  bloom(f, random, x, y + 0.1, z + 0.015, w - 0.1, 0.14, n, blooms);
 }
 
 function pane(f: T.Object3D, x: number, y: number, w: number, h: number, random: Rng,
@@ -298,6 +306,8 @@ function chimney(p: T.Object3D, x: number, z: number, y0: number, y1: number) {
   for (let y = y0 + 0.35; y < y1 - 0.2; y += 0.3) box(p, '#8f4a34', x, y, z, 0.45, 0.025, 0.45);
   box(p, stoneDark, x, y1 + 0.04, z, 0.56, 0.09, 0.56);
   for (const s of [-1, 1]) disc(p, '#b8653f', x + s * 0.1, y1 + 0.17, z, 0.07, 0.18);
+  for (let y = y0 + 0.16; y < y1 - 0.18; y += 0.3)
+    for (const s of [-1, 1]) box(p, '#753f30', x + s * 0.11, y, z + 0.223, 0.012, 0.25, 0.01);
 }
 
 function lookout(p: T.Object3D, x: number, z: number, base: number, random: Rng) {
@@ -449,4 +459,8 @@ export function springHall(parent: T.Group, label: string, seed: number) {
   chimney(hall, -2.55, -2.9, 2.6, 4.5);
   chimney(hall, 3.95, -2.9, 3.2, 4.75);
   lookout(hall, 0, -3.0, 3.6, random);
+  finishSurface(hall, 'timber', mesh => [timber, oak, '#b88a56', '#6e3c22', '#5a2f1b', '#3b2a22', '#3b2619', '#3a2116', '#8a5a3a'].includes(mesh.userData.tint));
+  finishSurface(hall, 'stone', mesh => [stone, stoneDark, '#d8cfbd', '#c4bbab'].includes(mesh.userData.tint));
+  finishSurface(hall, 'terracotta', mesh => [brick, '#8f4a34', '#b8653f', '#753f30', '#b84a2b', '#a8432a', '#c4542d', '#9c3b25'].includes(mesh.userData.tint));
+  finishSurface(hall, 'metal', mesh => [gold, '#2a2220', '#30241f'].includes(mesh.userData.tint));
 }

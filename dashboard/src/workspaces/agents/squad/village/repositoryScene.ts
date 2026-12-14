@@ -5,6 +5,7 @@ import { atlas } from './atlas.ts';
 import { folderLandmark } from './estateLayout.ts';
 import { fileBuilding, flag, folderBuilding } from './fileStreet.ts';
 import { group, v } from './models.ts';
+import { staticRaycastBounds } from './raycast.ts';
 import type { Plot } from './Repository.tsx';
 import { walkingObstacles, walkSurface } from './walking.ts';
 import type { WorldMap } from './worldmap.ts';
@@ -97,6 +98,7 @@ export function repositoryScene(plots: readonly Plot[], seed: number, slots: Rea
     lot.scale.setScalar(size);
     model(lot, entry, squadHash(plot.key) ^ seed);
     if (entry.changed) flag(lot, entry.changed);
+    staticRaycastBounds(lot);
     const cap = chart.caps.get(slot)!;
     const front = approach(cap, cap.center.clone().add(v(0, 0, 1)))[0]!;
     sites.set(plot.key, { lot, size, gate: front });

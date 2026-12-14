@@ -1,5 +1,6 @@
 import type { Group, Object3D, Vector3 } from 'three';
-import { ball, batch, beam, box, disc, group, lathe, tau, v } from './models.ts';
+import { batch, beam, box, disc, group, lathe, tau, v } from './models.ts';
+import { characterBall as ball, eyelid, finishCharacter } from './characterParts.ts';
 import { operatorProps } from './operatorProps.ts';
 
 export type OperatorAction = 'focused' | 'composing' | 'sent' | 'subagent' | 'pr' | 'issue' | 'file' | 'diff'
@@ -11,6 +12,11 @@ const skin = '#eaa16e', hair = '#502831', ink = '#321d31';
 const sides = [-1, 1];
 const leftWritingGrip = v(-0.357, 0.749, 0.558);
 const rightWritingGrip = v(0.313, 1.057, 0.473);
+
+function tailored(part: Object3D) {
+  finishCharacter(part, [blue, midnight, navy, sky, teal, ivory, '#4ac6c0'], [gold, brass]);
+  batch(part);
+}
 
 function spark(parent: Group, x: number, y: number, z: number, size: number) {
   ball(parent, gold, x, y, z, size * 0.29, size, 0.006);
@@ -85,6 +91,7 @@ function portrait(root: Group) {
     ball(head, hair, s * 0.266, 0.022, 0.132, 0.045, 0.118, 0.051).rotation.z = -s * 0.22;
     const eye = group(head, s * 0.116, -0.016, 0.316);
     eye.rotation.y = s * 0.39;
+    eyelid(eye, '#bd7453', 0, 0.01, -0.006, 0.084, 0.099);
     ball(eye, ink, 0, 0, 0, 0.034, 0.048, 0.022);
     ball(eye, '!#fffee7', -0.008, 0.017, 0.018, 0.01);
     ball(eye, '#af5f2a', 0, -0.027, 0.016, 0.018, 0.009, 0.004);
@@ -99,7 +106,7 @@ function portrait(root: Group) {
   ball(head, '#d87551', 0, -0.077, 0.326, 0.023, 0.017, 0.019);
   beam(head, brass, v(-0.05, -0.026, 0.39), v(0.05, -0.026, 0.39), 0.009);
   cap(head);
-  batch(head);
+  tailored(head);
   return head;
 }
 
@@ -114,19 +121,22 @@ function legs(root: Group) {
     const thigh = group(hip);
     thigh.name = side < 0 ? 'left-leg' : 'right-leg';
     ball(thigh, midnight, 0, 0.416 - hipHeight, 0, 0.125, 0.251, 0.137);
-    batch(thigh);
+    tailored(thigh);
     const shin = group(thigh, 0, -legLength);
     const kneeHeight = hipHeight - legLength;
     disc(shin, '#73322a', 0, 0.21 - kneeHeight, 0, 0.115, 0.229);
     for (const y of [0.192, 0.318]) disc(shin, leather, 0, y - kneeHeight, 0, 0.128, 0.053);
     box(shin, gold, 0, 0.193 - kneeHeight, 0.126, 0.067, 0.05, 0.013);
     box(shin, leather, 0, 0.193 - kneeHeight, 0.134, 0.043, 0.032, 0.009);
-    batch(shin);
+    for (const s of sides)
+      beam(shin, '#c48c54', v(s * 0.074, 0.18 - kneeHeight, 0.098),
+        v(s * 0.074, 0.29 - kneeHeight, 0.098), 0.003);
+    tailored(shin);
     const foot = group(shin, 0, -legLength);
     foot.name = side < 0 ? 'left-boot' : 'right-boot';
     disc(foot, '#532735', 0, 0.034 - ankleHeight, 0.042, 0.119, 0.068).scale.z = 0.191;
     ball(foot, '#73322a', 0, 0.098 - ankleHeight, 0.077, 0.118, 0.092, 0.161);
-    batch(foot);
+    tailored(foot);
     return { side, hip, thigh, shin, foot };
   });
 }
@@ -143,6 +153,8 @@ function outfit(body: Group) {
     const stitch = group(coat);
     stitch.rotation.y = i * tau / 16;
     spark(stitch, 0, 0.525, 0.373, 0.029);
+    if (i % 2 === 0)
+      beam(stitch, sky, v(0, 0.495, 0.375), v(0, 0.705, 0.327), 0.006);
   }
   for (const s of sides) {
     beam(coat, gold, v(s * 0.031, 0.47, 0.379), v(0, 0.814, 0.298), 0.01);
@@ -200,6 +212,9 @@ function outfit(body: Group) {
   ball(collar, gold, -0.092, -0.032, 0.292, 0.074, 0.075, 0.034);
   ball(collar, midnight, -0.092, -0.032, 0.314, 0.053, 0.052, 0.023);
   spark(collar, -0.092, -0.032, 0.339, 0.039);
+  for (let i = -2; i <= 2; i++)
+    beam(collar, '#4ac6c0', v(-0.244 + i * 0.015, -0.309, 0.204),
+      v(-0.251 + i * 0.015, -0.359, 0.207), 0.006);
 }
 
 const up = v(0, 1);
@@ -216,17 +231,17 @@ function grippingArm(parent: Group, side: number) {
   const direction = v();
   const sleeve = group(root);
   ball(sleeve, sky, 0, 0, 0, 0.118, 0.232, 0.121);
-  batch(sleeve);
+  tailored(sleeve);
   const arm = group(root);
   ball(arm, ivory, 0, 0, 0, 0.097, 0.192, 0.097);
   disc(arm, midnight, 0, 0.12, 0, 0.088, 0.079);
   disc(arm, gold, 0, 0.143, 0, 0.09, 0.017);
-  batch(arm);
+  tailored(arm);
   const hand = group(root);
   hand.name = side < 0 ? 'left-grip' : 'right-grip';
   ball(hand, leather, 0, 0, 0, 0.081, 0.087, 0.095);
   ball(hand, '#c4703b', -side * 0.054, 0.028, 0.049, 0.039, 0.051, 0.052);
-  batch(hand);
+  tailored(hand);
   function grip(target: Vector3) {
     elbow.set(side * 0.432, target.y - 0.22, target.z * 0.46);
     elbow.y = Math.min(elbow.y, 0.88);
@@ -267,7 +282,7 @@ function restingSleeve(parent: Group, side: number) {
   disc(cuff, gold, 0, -0.207, 0, 0.093, 0.019);
   ball(cuff, leather, 0, -0.261, 0, 0.08, 0.096, 0.086);
   ball(cuff, '#c4703b', -side * 0.059, -0.248, 0.049, 0.042, 0.064, 0.04);
-  batch(arm);
+  tailored(arm);
   return arm;
 }
 
@@ -287,7 +302,7 @@ function journal(parent: Group) {
     return page;
   });
   box(book, '#cc4941', -0.04, -0.229, 0.074, 0.034, 0.154, 0.012);
-  batch(parent);
+  tailored(parent);
   const page = pages[1]!;
   const pen = group(page);
   pen.name = 'quill';
@@ -297,7 +312,7 @@ function journal(parent: Group) {
   const plumeTip = group(pen, 0.227, 0.103, 0.219);
   plumeTip.rotation.set(0.24, 0, -0.625);
   plume(plumeTip, ['#f08027', '#ffcf53'], 0.478);
-  batch(pen);
+  tailored(pen);
   book.updateMatrix();
   page.updateMatrix();
   const hand = rightWritingGrip.clone().applyMatrix4(book.matrix.clone().multiply(page.matrix).invert());
@@ -316,7 +331,7 @@ export function traveller(parent: Object3D) {
   const torso = group(root);
   const body = group(torso);
   outfit(body);
-  batch(body);
+  tailored(body);
   const head = portrait(torso);
   const writing = group(torso);
   for (const side of sides) writingSleeve(writing, side);

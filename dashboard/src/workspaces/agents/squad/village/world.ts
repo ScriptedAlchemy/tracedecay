@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { daylight } from './lighting.ts';
 import type { OperatorVisit } from '../model.ts';
 import { weather } from './overgrowth.ts';
 import { branchWear } from './wear.ts';
@@ -62,12 +63,11 @@ export function mountWorld(
   let visiting: string | null = null;
   scene.background = new T.Color(region(seed).grass[0]!);
   const camera = new T.OrthographicCamera(-20, 20, 15, -15, 0.1, 2000);
-  const sun = new T.DirectionalLight(0xffe4b7, 2.65);
+  const sun = daylight(scene);
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
   sun.shadow.normalBias = 0.04;
   sun.shadow.bias = -0.00024;
-  scene.add(sun, sun.target, new T.HemisphereLight(0xe0efff, 0x72785d, 1.16));
   let scenery: T.Group | undefined;
   let centers: T.Vector3[] = [];
   let citizens: Citizen[] = [];

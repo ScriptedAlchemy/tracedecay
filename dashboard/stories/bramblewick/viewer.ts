@@ -2,6 +2,7 @@ import * as T from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { indexParts, isolate } from './parts.ts';
 import build, { type Options } from './bramblewickPresets.ts';
+import { daylight } from '../../src/workspaces/agents/squad/village/lighting.ts';
 
 const views = {
   Angled: [0.58, 0.38, 1], Front: [0, 0, 1], Side: [1, 0, 0], Back: [0, 0, -1], Top: [0, 1, 0.0001],
@@ -16,7 +17,7 @@ async function start(options: Options) {
   let subject = resolve(options.part);
   let current = isolate(subject);
   const scene = new T.Scene();
-  const sun = new T.DirectionalLight(0xffe3ae, 2.13);
+  const sun = daylight(scene);
   sun.position.set(-3, 5, 3);
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
@@ -24,10 +25,12 @@ async function start(options: Options) {
   sun.shadow.bias = -0.00024;
   Object.assign(sun.shadow.camera, { left: -1.1, right: 1.1, bottom: -1.1, top: 1.1, near: 0.1, far: 10 });
   sun.shadow.camera.updateProjectionMatrix();
-  scene.add(current.model, sun, new T.HemisphereLight(0xfff4e1, 0xffcad7, 1.78));
+  scene.add(current.model);
   const camera = new T.OrthographicCamera(-1, 1, 1, -1, 0.01, 12);
   const canvas = document.querySelector('canvas')!;
   const renderer = new T.WebGLRenderer({ canvas, antialias: true, alpha: true, preserveDrawingBuffer: true });
+  renderer.toneMapping = T.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.12;
   renderer.setSize(options.size, options.size, false);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = T.PCFSoftShadowMap;

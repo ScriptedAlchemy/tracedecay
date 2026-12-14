@@ -9,31 +9,70 @@ import { routeRoad, type RoadCorridor } from './roadRouting.ts';
 
 type Island = ReturnType<typeof island>;
 
+function waterRelief(seed: number) {
+  const side = 128, data = new Uint8Array(side * side * 4);
+  const phase = (seed % 1021) / 1021 * Math.PI * 2;
+  for (let y = 0; y < side; y++) for (let x = 0; x < side; x++) {
+    const u = x / side * Math.PI * 2, w = y / side * Math.PI * 2;
+    const along = Math.cos(u * 7 + w * 3 + phase) * 0.32 + Math.cos(u * 13 - w * 2) * 0.12;
+    const across = Math.cos(w * 17 + u * 2 + phase) * 0.19 + Math.cos(w * 31 - u * 3) * 0.065;
+    const normal = v(-along, -across, 1).normalize();
+    const at = (y * side + x) * 4;
+    data[at] = Math.round((normal.x * 0.5 + 0.5) * 255);
+    data[at + 1] = Math.round((normal.y * 0.5 + 0.5) * 255);
+    data[at + 2] = Math.round((normal.z * 0.5 + 0.5) * 255);
+    data[at + 3] = 255;
+  }
+  const texture = new T.DataTexture(data, side, side);
+  texture.name = 'still-river-ripples';
+  texture.wrapS = texture.wrapT = T.RepeatWrapping;
+  texture.repeat.set(7, 7);
+  texture.generateMipmaps = true;
+  texture.minFilter = T.LinearMipmapLinearFilter;
+  texture.magFilter = T.LinearFilter;
+  texture.needsUpdate = true;
+  return texture;
+}
+
 export function sea(root: T.Group, seed: number, size: number, islands: Island[], land: ReturnType<typeof region>) {
   const resolution = 768;
   const { c, dab, wash, finish } = paper(resolution, resolution, seed);
   const random = brush(seed);
-  c.fillStyle = wash([land.water[2]!, land.water[1]!, land.water[2]!]);
+  const channel = new T.Color(land.water[1]!).lerp(new T.Color('#397e94'), 0.8).getStyle();
+  c.fillStyle = wash(['#367a96', channel, '#27677e']);
   c.fillRect(0, 0, resolution, resolution);
   c.translate(resolution / 2, resolution / 2);
   c.scale(resolution / size, resolution / size);
   // Wide bands of current break up the open channel. Glints gather in small parallel runs.
-  for (let i = 0; i < 95; i++) {
-    dab(i % 3 ? '#79cabe16' : '#153e6819', (random() - 0.5) * size, (random() - 0.5) * size,
-      size * (0.015 + 0.075 * random()), size * (0.004 + random() * 0.019), -0.11);
+  for (let i = 0; i < 125; i++) {
+    dab(i % 3 ? '#94cdd30b' : '#18456010', (random() - 0.5) * size, (random() - 0.5) * size,
+      size * (0.015 + 0.04 * random()), size * (0.001 + random() * 0.004), -0.11);
   }
   for (const { center, outline } of islands) {
     const r = Math.max(...outline.map((p) => Math.abs(p.x)));
-    dab('#194e6426', center.x + 0.025, center.z - 0.026, r * 1.29, r * 1.12, -0.18);
+    // Shallows and the reflected bank follow actual land rather than painted
+    // channels between unrelated plots. All water remains non-traversable.
+    for (let i = 0; i < outline.length; i++) {
+      const p = outline[i]!, q = outline[(i + 1) % outline.length]!;
+      const at = p.clone().lerp(q, 0.5);
+      const angle = Math.atan2(q.z - p.z, q.x - p.x);
+      dab('#81b5a766', center.x + at.x * 1.17, center.z + at.z * 1.17,
+        p.distanceTo(q) * 0.95, 0.032, angle);
+      dab('#214f5363', center.x + at.x * 1.07, center.z + at.z * 1.07,
+        p.distanceTo(q) * 0.9, 0.018, angle);
+    }
+    dab('#274a5333', center.x + 0.025, center.z - 0.026, r * 1.29, r * 1.12, -0.18);
   }
-  for (let i = 0; i < 700; i++) {
+  for (let i = 0; i < 1400; i++) {
     const x = (random() - 0.5) * size, z = (random() - 0.5) * size;
-    const length = size * (0.0015 + random() * 0.004);
-    dab('#c5f1d642', x, z, length, size * 0.00066, -0.08);
-    if (i % 3 === 0) dab('#a2decf38', x + length, z + size * 0.0027, length * 0.55, size * 0.00055, -0.08);
+    const length = size * (0.0008 + random() * 0.0027);
+    dab(i % 7 ? '#c8e5d44c' : '#fff4c8a8', x, z, length, size * 0.00036, -0.08);
+    if (i % 3 === 0) dab('#b8dfd846', x + length, z + size * 0.0027, length * 0.55, size * 0.00035, -0.08);
   }
-  const water = panel(root, new T.MeshPhongMaterial({ map: finish(5), specular: '#c6e6ef', shininess: 85 }),
-    0, -0.001, 0, size, size);
+  const water = panel(root, new T.MeshPhysicalMaterial({ map: finish(3), normalMap: waterRelief(seed),
+    normalScale: new T.Vector2(0.74, 0.74), color: '#dfefef', roughness: 0.19, metalness: 0.16,
+    clearcoat: 0.48, clearcoatRoughness: 0.17, ior: 1.33 }), 0, -0.001, 0, size, size);
+  water.name = 'river-water';
   water.rotation.x = -Math.PI / 2;
   return water;
 }

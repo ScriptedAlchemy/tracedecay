@@ -1,10 +1,11 @@
 import { estateGrounds } from './estateGrounds.ts';
 import * as T from 'three';
 import { buildHome, type HomeStyle } from './architecture.ts';
-import { archedWindow, balustrade, bays, brackets, cornice, faces, pyramidRoof, pinnacle, piers, railing, insetWall } from './estateFacade.ts';
+import { archedWindow, balustrade, bays, brackets, cornice, faces, pyramidRoof, pinnacle, piers, railing, insetWall, stoneCourses } from './estateFacade.ts';
 import type { folderLandmark } from './estateLayout.ts';
-import { ball, beam, box, disc, group, point, v } from './models.ts';
+import { ball, beam, bevelBox, box, disc, group, point, v } from './models.ts';
 import { clay, tiledGable } from './roofTiles.ts';
+import { finishSurface, surface } from './surfaces.ts';
 
 type Landmark = ReturnType<typeof folderLandmark>;
 type Role = Landmark['role'];
@@ -71,19 +72,24 @@ function glazed(p: T.Object3D, stamp: number, floor: number, y: number, w: numbe
 function roundWindows(p: T.Object3D, stamp: number, floor: number, y: number, r: number, turn: number, trim: string) {
   for (let face = 0; face < 4; face++) {
     const a = turn + (face * Math.PI) / 2;
-    const at = (out: number) => [Math.sin(a) * (r + out), Math.cos(a) * (r + out)] as const;
-    let [x, z] = at(-0.012);
-    box(p, glow(stamp, floor, face), x, y + FLOOR * 0.52, z, r * 0.5, FLOOR * 0.46, 0.04).rotation.y = a;
-    [x, z] = at(0.02);
-    box(p, trim, x, y + FLOOR * 0.27, z, r * 0.6, 0.03, 0.06).rotation.y = a;
-    box(p, trim, x, y + FLOOR * 0.8, z, r * 0.6, 0.035, 0.05).rotation.y = a;
+    const opening = group(p, Math.sin(a) * (r + 0.015), y + FLOOR * 0.26, Math.cos(a) * (r + 0.015));
+    opening.rotation.y = a;
+    opening.scale.z = 0.5;
+    archedWindow(opening, 0, 0, 0, r * 0.5, FLOOR * 0.54, trim, glow(stamp, floor, face));
   }
 }
 
 // A 45 degree gable over a w x d room of height h. Returns the ridge height.
 function gabled(p: T.Object3D, w: number, d: number, h: number, c: Palette, eave = 0.1) {
   box(p, c.wall, 0, h / 2, 0, w, h, d);
-  box(p, c.trim, 0, 0.07, 0, w + 0.06, 0.14, d + 0.06);
+  box(p, c.trim, 0, 0.07, 0, w - 0.02, 0.14, d - 0.02);
+  stoneCourses(p, w + 0.06, d + 0.06, 0.13, 0.005);
+  for (const [side, end] of corners) {
+    bevelBox(p, c.trim, side * (w / 2 - 0.025), h / 2, end * (d / 2 - 0.014), 0.07, h, 0.07);
+    const brace = bevelBox(p, c.trim, side * w * 0.33, h * 0.78, end * (d / 2 + 0.01),
+      0.047, Math.min(0.4, h * 0.45), 0.035);
+    brace.rotation.z = -side * 0.6;
+  }
   box(p, c.wall, 0, h, 0, w / Math.SQRT2, w / Math.SQRT2, d).rotation.z = Math.PI / 4;
   const run = w / 2 + eave;
   for (const side of [-1, 1])
@@ -101,6 +107,11 @@ function casement(p: T.Object3D, c: Palette, x: number, y: number, z: number, w 
 
 function door(p: T.Object3D, c: Palette, z: number, w = 0.32, h = 0.62) {
   box(p, c.trim, 0, h / 2, z + 0.006, w, h, 0.02);
+  for (const side of [-1, 1]) {
+    bevelBox(p, c.trim, side * w * 0.27, h / 2, z + 0.02, w * 0.45, h * 0.95, 0.022);
+    box(p, '#392b25', side * w * 0.15, h * 0.28, z + 0.035, w * 0.2, 0.022, 0.008);
+    box(p, '#392b25', side * w * 0.15, h * 0.69, z + 0.035, w * 0.2, 0.022, 0.008);
+  }
   ball(p, gold, w * 0.28, h * 0.48, z + 0.02, 0.035);
   for (const side of [-1, 1]) {
     box(p, c.wall, side * (w / 2 + 0.035), h / 2, z + 0.03, 0.07, h, 0.07);
@@ -113,7 +124,9 @@ function door(p: T.Object3D, c: Palette, z: number, w = 0.32, h = 0.62) {
 
 function chimney(p: T.Object3D, c: Palette, x: number, z: number, from: number, to: number) {
   box(p, c.trim, x, (from + to) / 2, z, 0.2, to - from, 0.2);
+  stoneCourses(group(p, x, 0, z), 0.207, 0.207, to - from, from, ['#ab8e76', '#c5aa8b', '#927963']);
   box(p, footing, x, to + 0.04, z, 0.26, 0.08, 0.26);
+  box(p, '#302923', x, to + 0.079, z, 0.15, 0.002, 0.15);
 }
 
 // Outbuildings stand on the ground, face the street (+z) and fill a w x d footprint.
@@ -207,7 +220,8 @@ function squareTower(p: T.Group, floors: number, girth: number, depth: number, c
   bayCount = 0) {
   const widths = massing(floors, girth);
   const base = widths.filter((w) => w === widths[0]).length;
-  box(p, footing, 0, 0.12, 0, widths[0]! + 0.08, 0.24, widths[0]! * depth + 0.08);
+  box(p, footing, 0, 0.12, 0, widths[0]!, 0.24, widths[0]! * depth);
+  stoneCourses(p, widths[0]! + 0.08, widths[0]! * depth + 0.08, 0.23, 0.005);
   let y = 0.24;
   for (const [i, w] of widths.entries()) {
     const below = widths[i - 1];
@@ -599,6 +613,16 @@ export function folderComplex(lot: T.Group, landmark: Landmark, stamp: number) {
     const to = slots[i]!;
     wing(lot, [centre[0], centre[1]], [to[0], to[1]], Math.max(2, Math.round(plan.floors[i]! * 0.42)), c, stamp ^ i);
   }
+
+  // Surface relief is shared by material, leaving labels, warm glass and the
+  // measured growth geometry untouched. Completed home/roof finishes retain
+  // their own material instead of being recoloured by an enclosing complex.
+  const unpainted = surface('plaster');
+  finishSurface(lot, role === 'generated' ? 'metal' : 'timber', mesh =>
+    mesh.material === unpainted && ['BufferGeometry', 'BoxGeometry'].includes(mesh.geometry.type) &&
+    mesh.userData.tint === c.trim);
+  finishSurface(lot, 'stone', mesh => mesh.material === unpainted &&
+    ['BufferGeometry', 'BoxGeometry'].includes(mesh.geometry.type) && [stone, capstone, footing].includes(mesh.userData.tint));
 
   const sign = tier === 'shed' ? [1.55, 1.95, 0.72] : tier === 'workshop' ? [1.62, 2, 0.74] : [1.7, 2.08, 0.76];
   return { x: side * sign[0]!, z: sign[1]!, scale: sign[2]! };

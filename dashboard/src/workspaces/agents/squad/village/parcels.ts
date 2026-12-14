@@ -1,14 +1,21 @@
 import * as T from 'three';
-import { ball, batch, box, group, v } from './models.ts';
+import { ball, batch, beam, box, disc, group, v } from './models.ts';
+import { finishSurface } from './surfaces.ts';
 import type { Resident } from './residents.ts';
 
 export function parcel(scene: T.Object3D) {
   const body = group(scene);
-  box(body, '#f49545', 0, 0, 0, 0.75, 0.54, 0.58);
-  box(body, '#ae4336', 0, 0, 0, 0.13, 0.58, 0.62);
-  box(body, '#ae4336', 0, 0, 0, 0.78, 0.57, 0.118);
+  box(body, '#d5ae72', 0, 0, 0, 0.75, 0.54, 0.58);
+  box(body, '#79533a', 0, 0, 0, 0.064, 0.56, 0.6);
+  box(body, '#79533a', 0, 0, 0, 0.77, 0.555, 0.058);
+  const seal = disc(body, '#ab4c3f', 0.11, 0.286, 0.06, 0.067, 0.023);
+  seal.rotation.y = 0.4;
+  box(body, '#f3e5c4', -0.192, 0.282, 0.08, 0.19, 0.016, 0.16).rotation.y = -0.18;
+  for (const side of [-1, 1])
+    beam(body, '#a68255', v(side * 0.36, 0.267, -0.22), v(side * 0.18, 0.28, 0), 0.009);
   for (const sign of [-1, 1])
     ball(body, '!#fff5c6', sign * 0.5, 0.2, 0, 0.36, 0.115, 0.22).rotation.z = sign * 0.64;
+  finishSurface(body, 'fabric');
   return body;
 }
 

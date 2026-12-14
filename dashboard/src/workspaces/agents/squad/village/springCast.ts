@@ -1,5 +1,6 @@
 import type * as T from 'three';
-import { ball, batch, beam, box, disc, group, lathe, point, tau, v } from './models.ts';
+import { batch, beam, box, disc, group, lathe, point, tau, v } from './models.ts';
+import { characterBall as ball, eyelid, finishCharacter } from './characterParts.ts';
 
 const navy = '#303567', shade = '#212144', blue = '#404885';
 const gold = '#efb54d', brass = '#ba712b', cream = '#fff0cf';
@@ -7,10 +8,16 @@ const boot = '#6b3828', sole = '#44252a', leather = '#a9562d';
 const skin = '#ffc198', hair = '#653320', ink = '#321e2b';
 const sides = [-1, 1];
 
+function tailored(part: T.Object3D) {
+  finishCharacter(part, [navy, shade, blue, cream, '#406059', '#7d995b', '#abc197', '#dfaa68', '#f7ead2', '#5f8a4f'], [gold, brass]);
+  batch(part);
+}
+
 function eyes(head: T.Group, x: number, y: number, z: number, size: number) {
   for (const side of sides) {
     const eye = group(head, side * x, y, z);
     eye.rotation.y = side * 0.32;
+    eyelid(eye, '#a96643', 0, size * 0.25, -size * 0.14, size * 2.35, size * 2.65);
     ball(eye, ink, 0, 0, 0, size, size * 1.35, size * 0.65);
     ball(eye, '!#fff9df', -size * 0.24, size * 0.54, size * 0.58, size * 0.29);
     ball(eye, '#a35936', size * 0.13, -size * 0.76, size * 0.5, size * 0.44, size * 0.22, size * 0.15);
@@ -79,6 +86,8 @@ function cloak(body: T.Group) {
     hem.rotation.y = (i * tau) / 14;
     star(hem, 0, 0.329, 0.183, 0.011);
     ball(hem, brass, 0.024, 0.318, 0.185, 0.004);
+    if (i % 2 === 0)
+      beam(hem, blue, v(0, 0.311, 0.186), v(0, 0.562, 0.141), 0.0035);
   }
   for (const s of sides) {
     const strap = group(body, 0, 0.541, s * 0.116 - 0.017);
@@ -119,6 +128,8 @@ function cloak(body: T.Group) {
   box(bag, gold, 0, 0.008, -0.067, 0.04, 0.033, 0.009);
   box(bag, boot, 0, 0.008, -0.073, 0.022, 0.017, 0.006);
   ball(bag, gold, 0, -0.024, -0.068, 0.006);
+  for (let i = -3; i <= 3; i++)
+    for (const y of [-0.048, 0.064]) ball(bag, '#dfb375', i * 0.025, y, -0.061, 0.0025);
 }
 
 function shoe(foot: T.Group) {
@@ -134,7 +145,7 @@ export function springTraveller(parent: T.Group) {
   body.name = 'body';
   cloak(body);
   travellerHead(body);
-  batch(body);
+  tailored(body);
   const legSegment = 0.133;
   const limbs = sides.map((side) => {
     const arm = group(body, side * 0.14, 0.585);
@@ -144,24 +155,24 @@ export function springTraveller(parent: T.Group) {
     ball(arm, boot, side * 0.079, -0.16, 0, 0.038, 0.021, 0.04).rotation.z = side * 0.36;
     ball(arm, skin, side * 0.087, -0.193, 0, 0.032, 0.045, 0.034);
     ball(arm, skin, side * 0.072, -0.185, 0.027, 0.016, 0.022, 0.019);
-    batch(arm);
+    tailored(arm);
 
     const thigh = group(actor, side * 0.059);
     thigh.name = 'thigh';
     ball(thigh, '#804127', 0, -0.066, 0, 0.069, 0.099, 0.071);
     ball(thigh, boot, 0, -0.127, 0, 0.059, 0.029, 0.062);
-    batch(thigh);
+    tailored(thigh);
     const shin = group(thigh, 0, -legSegment);
     shin.name = 'shin';
     disc(shin, cream, 0, -0.043, 0, 0.04, 0.086);
     disc(shin, '#dfaa68', 0, -0.04, 0, 0.041, 0.01);
     disc(shin, boot, 0, -0.112, 0, 0.045, 0.069);
     disc(shin, leather, 0, -0.079, 0, 0.051, 0.023);
-    batch(shin);
+    tailored(shin);
     const foot = group(actor, side * 0.059);
     foot.name = 'foot';
     shoe(foot);
-    batch(foot);
+    tailored(foot);
     return { side, arm, thigh, shin, foot };
   });
   function step(phase: number) {
@@ -215,6 +226,12 @@ function apron(root: T.Group, fox: boolean) {
   box(root, brass, 0, waist, 0.132, 0.049, 0.034, 0.012);
   box(root, cloth, 0, waist - 0.064, 0.132, 0.16, 0.081, 0.017);
   box(root, '#abc197', 0, waist - 0.032, 0.143, 0.161, 0.009, 0.006);
+  for (const s of sides) {
+    beam(root, '#abc197', v(s * 0.095, waist + 0.018, 0.121),
+      v(s * 0.124, hem + 0.024, 0.121), 0.003);
+    ball(root, cream, s * 0.049, top - 0.007, 0.092, 0.053, 0.024, 0.025).rotation.z = s * 0.34;
+    box(root, boot, s * 0.143, waist - 0.02, -0.003, 0.048, 0.09, 0.075).rotation.z = -s * 0.12;
+  }
 }
 
 function foxApprentice(root: T.Group) {
@@ -277,6 +294,8 @@ function foxApprentice(root: T.Group) {
   ball(tail, rust, 0, 0, 0, 0.097, 0.193, 0.097);
   ball(tail, cream, 0, 0.142, 0, 0.073, 0.094, 0.071);
   point(tail, cream, 0, 0.209, 0, 0.062, 0.13);
+  for (const s of sides)
+    ball(tail, cream, s * 0.038, 0.127, 0.019, 0.039, 0.081, 0.05).rotation.z = -s * 0.25;
 }
 
 function rabbitClerk(root: T.Group) {
@@ -369,6 +388,6 @@ export function springKeeper(parent: T.Group, kind: 'fox' | 'rabbit') {
   apron(root, kind === 'fox');
   if (kind === 'fox') foxApprentice(root);
   else rabbitClerk(root);
-  batch(root);
+  tailored(root);
   return root;
 }

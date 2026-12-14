@@ -38,30 +38,29 @@ export function paper(width: number, height: number, seed: number) {
 }
 
 export function skyline(castle = true) {
-  const { c, dab, wash, random: r, finish } = paper(1536, 640, 518);
-  c.fillStyle = wash(['#659fd4', '#b4d4ed', '#eee8d6', '#c1d0c5']);
+  const { c, wash, random: r, finish } = paper(1536, 640, 518);
+  c.fillStyle = wash(['#668fc8', '#acd0ec', '#e5e7df', '#c3cbb6']);
   c.fillRect(0, 0, 1536, 640);
-  for (let j = 0; j < 18; j++) {
+  for (let j = 0; j < 12; j++) {
     const x = r() * 1536,
-      y = r() * 280;
-    for (let i = 0; i < 12; i++) {
-      const px = x + r() * 210, py = y + r() * 30;
-      const w = 18 + r() * 55, h = 8 + r() * 23;
-      c.save();
-      c.translate(px, py);
-      c.scale(w, h);
-      const cloud = c.createRadialGradient(0, -0.2, 0.08, 0, 0, 1);
-      cloud.addColorStop(0, '#fffaf2ed');
-      cloud.addColorStop(0.5, '#fffaf2c7');
-      cloud.addColorStop(0.8, '#fff9ee63');
-      cloud.addColorStop(1, '#fff9ee00');
-      dab(cloud, 0, 0, 1);
-      c.restore();
+      y = 45 + r() * 220;
+    const spread = 80 + r() * 170;
+    // Fill a united silhouette once. Layering translucent radial dabs made
+    // conspicuous concentric stripes instead of a continuous cloud bank.
+    c.beginPath();
+    for (let i = 0; i < 9; i++) {
+      const u = i / 8;
+      const px = x + u * spread, py = y - Math.sin(u * Math.PI) * 22 + r() * 8;
+      const w = 20 + r() * 37, h = 9 + Math.sin(u * Math.PI) * (14 + r() * 17);
+      c.moveTo(px + w, py);
+      c.ellipse(px, py, w, h, 0, 0, Math.PI * 2);
     }
+    c.fillStyle = wash(['#fff9eff2', '#fff6e9e8', '#c7d7e8b8', '#dbe7ec00'], y - 47, 72);
+    c.fill();
   }
   for (let j = 0; j < 5; j++) {
-    const y = 265 + 61 * j;
-    c.fillStyle = wash([['#b4c5d7', '#9bb8c6', '#88a6ad', '#72958b', '#668577'][j]!, '#d7d7b4'], y - 50, 253);
+    const y = 315 + 49 * j;
+    c.fillStyle = wash([['#a9bed8', '#93adc8', '#839fae', '#7f9e99', '#748f75'][j]!, '#c0c8ad'], y - 50, 253);
     c.beginPath();
     c.moveTo(-2, 640);
     for (let x = 0; x < 1540; x++) {

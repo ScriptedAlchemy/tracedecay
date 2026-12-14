@@ -1,9 +1,10 @@
 import * as T from 'three';
-import { ball, box, disc, group, point, tau, v } from './models.ts';
+import { ball, bevelBox, box, disc, group, point, tau, v } from './models.ts';
 import { bridgeBay, bridgePost, rockShelves } from './waterfront.ts';
-import { bridgeArch, cobbledStrip } from './stonework.ts';
-import { canopyTree } from './vegetation.ts';
+import { bridgeArch, cobbledStrip, gardenPath } from './stonework.ts';
+import { canopyTree, ivyCascade, meadowClump } from './vegetation.ts';
 import { brush } from './paint.ts';
+import { finishSurface, surface } from './surfaces.ts';
 import type { region } from './region.ts';
 import type { GroundFace } from './walking.ts';
 import type { RoadGrade } from './worldmap.ts';
@@ -91,7 +92,7 @@ export function terrain(islands: Island[], land: Land, seed = 0) {
         local(0.86, height),
       ];
     });
-    const bands = ['#72bac4', '#b6ded3', '#d6c5a1', '#777c73', '#b1ad94', '#929480', '#77944f', land.grass[2]!];
+    const bands = ['#6eaaa8', '#acccc0', '#d3c4a6', '#777d77', '#b5af98', '#969c8d', '#83935c', land.grass[2]!];
     const grass = new T.Color(land.grass[2]!);
     const shade = grass.clone().lerp(new T.Color(land.grass[0]!), 0.36);
     rings.forEach((ring, i) => {
@@ -100,8 +101,43 @@ export function terrain(islands: Island[], land: Land, seed = 0) {
       bands.forEach((color, j) => {
         const rock = j >= 3 && j <= 6;
         const shade = 1 + aspect * (rock ? 0.11 : 0.034);
-        triangle(ring[j]!, ring[j + 1]!, next[j]!, color, shade);
-        triangle(next[j]!, ring[j + 1]!, next[j + 1]!, color, rock ? shade * 0.94 : shade);
+        if (!rock) {
+          triangle(ring[j]!, ring[j + 1]!, next[j]!, color, shade);
+          triangle(next[j]!, ring[j + 1]!, next[j + 1]!, color, shade);
+          return;
+        }
+        // Fractured limestone is relief below the measured turf edge. Shared
+        // strip endpoints remain welded and the upper cap is never perturbed.
+        const sample = (u: number, t: number) => {
+          const bottom = ring[j]!.clone().lerp(next[j]!, u);
+          const top = ring[j + 1]!.clone().lerp(next[j + 1]!, u);
+          const p = bottom.lerp(top, t);
+          const relief = Math.sin(u * Math.PI) * Math.sin(t * Math.PI) *
+            (0.004 + 0.004 * Math.sin(i * 2.1 + j * 1.7 + phase));
+          const outward = v(p.x - center.x, 0, p.z - center.z).normalize();
+          return p.addScaledVector(outward, relief);
+        };
+        const across = 4, levels = j === 3 || j === 5 ? 3 : 1;
+        for (let x = 0; x < across; x++) for (let y = 0; y < levels; y++) {
+          const a = sample(x / across, y / levels), b = sample((x + 1) / across, y / levels);
+          const c = sample(x / across, (y + 1) / levels), d = sample((x + 1) / across, (y + 1) / levels);
+          const middle = a.clone().add(b).add(c).add(d).multiplyScalar(0.25);
+          middle.addScaledVector(v(middle.x - center.x, 0, middle.z - center.z).normalize(),
+            0.0015 + 0.002 * (1 + Math.sin(i * 1.4 + x * 2.2 + y + j)));
+          const chip = shade * (0.92 + 0.1 * Math.sin(i * 7.1 + x * 3.1 + y * 2 + j));
+          triangle(a, c, middle, color, chip * 0.93);
+          triangle(c, d, middle, color, chip * 1.08);
+          triangle(d, b, middle, color, chip);
+          triangle(b, a, middle, color, chip * 0.96);
+          // A narrow recessed bed joint makes the strata readable from the
+          // walking camera without adding a slab across traversable ground.
+          if (y && (x + i) % 3) {
+            const seamA = a.clone(), seamB = b.clone();
+            const seamC = seamA.clone().lerp(c, 0.08), seamD = seamB.clone().lerp(d, 0.08);
+            triangle(seamA, seamC, seamB, '#687063', 0.85);
+            triangle(seamB, seamC, seamD, '#687063', 0.85);
+          }
+        }
       });
       // The landmark sits in a shallow pool of shade even at the map scale where
       // the renderer switches off shadow maps. The buildable cap stays planar.
@@ -129,6 +165,7 @@ export function terrain(islands: Island[], land: Land, seed = 0) {
   geometry.computeVertexNormals();
   const map = groundGrain(seed);
   const mesh = new T.Mesh(geometry, new T.MeshLambertMaterial({ vertexColors: true, map }));
+  mesh.name = 'stratified-shore';
   mesh.receiveShadow = mesh.castShadow = true;
   return mesh;
 }
@@ -136,6 +173,31 @@ export function terrain(islands: Island[], land: Land, seed = 0) {
 export function shoreline(root: T.Group, site: Island, random: () => number, land: Land, garden = false) {
   const { center, outline, height } = site;
   rockShelves(root, center, outline);
+  // Low garden cover and ivy sit outside the cap's shared perimeter lane. The
+  // real bridge landing clearances still apply to every added clump.
+  for (let i = 0; i < outline.length; i++) {
+    const p = outline[i]!, q = outline[(i + 1) % outline.length]!;
+    for (let j = 0; j < 2; j++) {
+      const at = p.clone().lerp(q, (j + 0.35) / 2);
+      const inset = 0.93 + random() * 0.026;
+      const x = center.x + at.x * inset, z = center.z + at.z * inset;
+      if (site.landings.some(end => Math.hypot(end.x - x, end.z - z) < 0.11)) continue;
+      if (Math.abs(x - center.x) < 0.07 && z > center.z) continue;
+      const clump = meadowClump(root, Math.floor(random() * 0xffffffff), (i + j) % 3 !== 0);
+      clump.position.set(x, height - 0.002, z);
+      clump.rotation.y = random() * tau;
+      clump.scale.setScalar(0.036 + random() * 0.023);
+    }
+    if (i % 3 === 1) {
+      const at = p.clone().lerp(q, 0.55);
+      const x = center.x + at.x * 1.012, z = center.z + at.z * 1.012;
+      if (site.landings.some(end => Math.hypot(end.x - x, end.z - z) < 0.105)) continue;
+      const ivy = ivyCascade(root, Math.floor(random() * 0xffffffff));
+      ivy.position.set(x, height - 0.007, z);
+      ivy.rotation.y = Math.atan2(at.x, at.z);
+      ivy.scale.set(0.1, Math.min(0.12, height * 0.74), 0.1);
+    }
+  }
   // A few fallen blocks break the line where the cliff meets the shallows.
   for (const i of [0, 2, 3, 4, 7, 8, 12, 17, 18]) {
     const p = outline[i]!;
@@ -203,12 +265,14 @@ function lane(site: Island, p: T.Vector3) {
 // A paved lane follows the headlands. Every approach meets it on the same
 // radial line as its bridge, so the lane also connects sparse diagonal crossings.
 function roadStrip(root: T.Group, length: number, width: number, seed: number, grade: RoadGrade | null) {
+  if (grade === null) return gardenPath(root, length, width, seed);
   if (grade === 'cobbled' || grade === 'avenue') return cobbledStrip(root, length, width, seed);
   const path = group(root);
-  path.name = grade === null ? 'garden-path' : grade === 'rural' ? 'rural-path' : 'worn-track';
-  box(path, grade === null ? '#b5a17e' : grade === 'rural' ? '#ad9870' : '#b49669', 0, 0.003, 0, length, 0.006, width);
+  path.name = grade === 'rural' ? 'rural-path' : 'worn-track';
+  box(path, grade === 'rural' ? '#ad9870' : '#b49669', 0, 0.003, 0, length, 0.006, width);
   if (grade === 'track') for (const side of [-1, 1])
     box(path, '#867752', 0, 0.0063, side * width * 0.29, length, 0.001, width * 0.13);
+  finishSurface(path, 'earth');
   return path;
 }
 
@@ -220,13 +284,11 @@ export function streets(root: T.Group, site: Island) {
     const at = p.clone().lerp(q, 0.5);
     if (!lane(site, at)) {
       if (Math.abs(at.x) < 0.082 && at.z > 0) continue;
-      const bush = group(plaza, at.x * 0.87, 0, at.z * 0.87);
-      ball(bush, i % 2 ? '#578341' : '#42734b', 0, 0.017, 0, 0.043, 0.031, 0.036);
-      ball(bush, '#7caf4b', 0.019, 0.034, 0.009, 0.024, 0.019, 0.022);
-      for (const x of [-0.012, 0.006, 0.023]) {
-        ball(bush, i % 3 ? '#f3b9c5' : '#fff0d5', x, 0.045 + x * 0.2, 0.013, 0.005);
-        ball(bush, '#e8bb66', x + 0.002, 0.05 + x * 0.2, 0.013, 0.002);
-      }
+      const bush = meadowClump(plaza, i * 971 + Math.round(center.x * 577 + center.z * 991));
+      bush.name = 'flowering-border';
+      bush.position.set(at.x * 0.87, 0, at.z * 0.87);
+      bush.scale.set(0.15, 0.105, 0.14);
+      bush.rotation.y = i * 2.39996;
       continue;
     }
     const angle = Math.atan2(p.z - q.z, q.x - p.x);
@@ -323,9 +385,11 @@ function crossingSpan(root: T.Group, start: T.Vector3, end: T.Vector3, meadow: s
     const t = i / sections, x = t * span, y = deck(t);
     for (const z of meadow || x < railFrom || x > railTo ? [] : [-rail, rail]) {
       const top = y + 0.036;
-      box(bridge, '#684738', x, top / 2 - 0.004, z, 0.012, top + 0.008, 0.012);
-      box(bridge, '#edc38c', x, top, z, 0.014, 0.005, 0.014);
-      bridgePost(bridge, x, y, z, i === 0 || i === sections);
+      const pier = bevelBox(bridge, paved ? '#aaa68d' : '#684738', x, top / 2 - 0.004, z, 0.012, top + 0.008, 0.012);
+      pier.material = surface(paved ? 'stone' : 'timber');
+      const cap = bevelBox(bridge, paved ? '#d9cdb0' : '#d7b179', x, top, z, 0.014, 0.005, 0.014);
+      cap.material = surface(paved ? 'stone' : 'timber');
+      if (!paved) bridgePost(bridge, x, y, z, i === 0 || i === sections);
       if (grade === 'avenue' && (i === 0 || i === sections)) {
         box(bridge, '#685143', x, y + 0.07, z, 0.01, 0.09, 0.01);
         box(bridge, '#ffe6a0', x, y + 0.12, z, 0.02, 0.024, 0.02);
@@ -354,6 +418,24 @@ function crossingSpan(root: T.Group, start: T.Vector3, end: T.Vector3, meadow: s
         length * 1.015, h, bank * 2 + 0.026).rotation.z = pitch;
       box(bridge, meadow, x + run / 2, y + rise / 2 - 0.014, 0,
         length * 1.015, 0.006, bank * 2).rotation.z = pitch;
+      // Dress the existing supporting bank below its exact turf edge. These
+      // shared stone instances break the large cuboid wall into eroded strata;
+      // neither the cap nor the walkable shoulders move with the decoration.
+      const courses = Math.max(2, Math.min(7, Math.ceil((y + rise / 2) / 0.022)));
+      const columns = Math.max(2, Math.min(5, Math.ceil(run / 0.034)));
+      for (const side of [-1, 1]) for (let row = 0; row < courses; row++) {
+        for (let col = 0; col < columns; col++) {
+          const u = (col + 0.5) / columns, top = y + rise * u - 0.019;
+          const course = (top + 0.012) / courses;
+          const shade = ['#8b8e80', '#a8a48d', '#989981', '#b4ae98'][(col + row * 3 + i) % 4]!;
+          const rock = ball(bridge, shade, x + run * u,
+            top - (row + 0.6) * course,
+            side * (bank + 0.012 + Math.sin(row * 1.7 + col + i) * 0.003),
+            run / columns * 0.59, Math.max(0.004, course * 0.57), 0.014 + 0.004 * Math.sin(col + i));
+          rock.rotation.set(side * 0.08, side * 0.14, pitch + Math.sin(col + row) * 0.08);
+          rock.material = surface('stone');
+        }
+      }
       const lip = -0.014 + 0.003 / Math.cos(pitch);
       for (const [near, far] of [[-bank, -width / 2 - 0.003], [width / 2 + 0.003, bank]]) {
         const edge = [v(x, y + lip, near), v(x + run, y + rise + lip, near),
@@ -367,24 +449,42 @@ function crossingSpan(root: T.Group, start: T.Vector3, end: T.Vector3, meadow: s
       const edgeRun = edgeEnd - edgeStart, edgeRise = rise * edgeRun / run;
       const edgeY = y + rise * (edgeStart - x) / run;
       for (const z of [-rail, rail]) {
-        box(bridge, '#704933', edgeStart + edgeRun / 2, edgeY + edgeRise / 2 - 0.009, z,
-          Math.hypot(edgeRun, edgeRise), 0.017, 0.011).rotation.z = pitch;
-        box(bridge, '#a3734c', edgeStart + edgeRun / 2, edgeY + edgeRise / 2 + 0.026, z,
-          Math.hypot(edgeRun, edgeRise), 0.006, 0.006).rotation.z = pitch;
+        const lower = bevelBox(bridge, paved ? '#aba58e' : '#704933', edgeStart + edgeRun / 2,
+          edgeY + edgeRise / 2 - 0.009, z, Math.hypot(edgeRun, edgeRise), 0.017, 0.011);
+        lower.rotation.z = pitch;
+        lower.material = surface(paved ? 'stone' : 'timber');
+        const railCap = bevelBox(bridge, paved ? '#d8cdb2' : '#a3734c', edgeStart + edgeRun / 2,
+          edgeY + edgeRise / 2 + 0.026, z, Math.hypot(edgeRun, edgeRise), 0.006, 0.006);
+        railCap.rotation.z = pitch;
+        railCap.material = surface(paved ? 'stone' : 'timber');
+        if (paved) {
+          const stones = Math.max(1, Math.min(7, Math.ceil(edgeRun / 0.032)));
+          for (let k = 0; k < stones; k++) {
+            const u = (k + 0.5) / stones;
+            const block = bevelBox(bridge, (k + i) % 3 ? '#bdb69e' : '#cfc6ab',
+              edgeStart + edgeRun * u, edgeY + edgeRise * u + 0.011, z,
+              Math.hypot(edgeRun, edgeRise) / stones - 0.001, 0.024, 0.008);
+            block.rotation.z = pitch;
+            block.material = surface('stone');
+          }
+        }
       }
-      bridgeBay(bridge, { x: edgeStart, y: edgeY, run: edgeRun, rise: edgeRise },
+      if (!paved) bridgeBay(bridge, { x: edgeStart, y: edgeY, run: edgeRun, rise: edgeRise },
         i + Number(openStart), sections + Number(openStart) + Number(openEnd));
     }
     for (let j = 0; j < 4; j++) {
       const u = (j + 0.5) / 4;
       const color = paved ? ['#d3c4a9', '#c8b99e', '#e3d6bc', '#c6b89b'][j]! :
         meadow ? (grade === 'rural' ? '#ad9870' : '#b49669') : ['#b88b58', '#c29b65', '#b08a56', '#c8a16e'][j]!;
-      box(bridge, color, x + run * u, y + rise * u, 0,
-        length * 0.25, 0.009, width).rotation.z = pitch;
+      const board = box(bridge, color, x + run * u, y + rise * u, 0, length * 0.25, 0.009, width);
+      board.rotation.z = pitch;
+      board.material = surface(paved ? 'stone' : 'timber');
       if (paved) for (const z of [-width * 0.3, 0, width * 0.3])
         box(bridge, '#a49880', x + run * u, y + rise * u + 0.0046, z,
           length * 0.006, 0.0004, width * 0.3).rotation.z = pitch;
     }
   }
+  finishSurface(bridge, paved ? 'stone' : 'timber', part =>
+    part.material === surface('plaster') && part.userData.tint !== meadow);
   return { start, end, span, sections, deck, ground };
 }

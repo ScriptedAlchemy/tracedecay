@@ -1,8 +1,10 @@
 import * as T from 'three';
-import { ball, beam, box, disc, group, panel, point, shape, tau, v } from './models.ts';
-import { brush, leaves, shingles } from './paint.ts';
+import { ball, beam, bevelBox, box, disc, group, panel, point, shape, tau, v } from './models.ts';
+import { brush, leaves } from './paint.ts';
 import { foliage, roofs } from './town.ts';
 import { clay, tiledGable } from './roofTiles.ts';
+import { archedWindow, stoneCourses } from './estateFacade.ts';
+import { finishSurface } from './surfaces.ts';
 
 export type HomeStyle = 'glasshouse' | 'mill' | 'observatory' | 'library' | 'forge' | 'cottage';
 
@@ -24,16 +26,29 @@ const gableWall = new T.ExtrudeGeometry(
   { depth: 1, bevelEnabled: false },
 ).translate(0, 0, -0.5);
 
-const tiles: T.MeshLambertMaterial[] = [];
 let pearLeaves: T.MeshBasicMaterial | undefined;
 function roof(index: 0 | 1 | 2) {
-  return (tiles[index] ??= new T.MeshLambertMaterial({ map: shingles(roofs[index]!), side: T.DoubleSide }));
+  return index === 0 ? clay : roofs[index]!;
 }
 
 const archProfile = new T.Shape();
 archProfile.absarc(0, 0, 1, 0, Math.PI, false);
 archProfile.absarc(0, 0, 0.78, Math.PI, 0, true);
 const arch = new T.ExtrudeGeometry(archProfile, { depth: 1, bevelEnabled: false, curveSegments: 6 });
+
+const cottageFront = new T.Shape([
+  new T.Vector2(-1.34, 0), new T.Vector2(1.34, 0), new T.Vector2(1.34, 2.2), new T.Vector2(-1.34, 2.2),
+]);
+for (const [x, bottom, width, height] of [[-0.88, 0.94, 0.58, 0.75], [0.88, 0.94, 0.58, 0.75], [0, 0.12, 0.86, 1.45]] as const) {
+  const hole = new T.Path(), radius = width / 2, spring = bottom + height - radius;
+  hole.moveTo(x - radius, bottom);
+  hole.lineTo(x + radius, bottom);
+  hole.lineTo(x + radius, spring);
+  hole.absarc(x, spring, radius, 0, Math.PI, false);
+  hole.closePath();
+  cottageFront.holes.push(hole);
+}
+const cottageFacade = new T.ExtrudeGeometry(cottageFront, { depth: 0.28, bevelEnabled: false, curveSegments: 6 });
 
 function roundWindow(p: T.Object3D, x: number, y: number, z: number, r: number) {
   const frame = group(p, x, y, z);
@@ -42,6 +57,10 @@ function roundWindow(p: T.Object3D, x: number, y: number, z: number, r: number) 
   for (const angle of [0, Math.PI]) shape(frame, arch, wood, 0, 0, -0.14, 1, 1, 0.3).rotation.z = angle;
   box(frame, wood, 0, 0, 0.093, 0.12, 1.65, 0.05);
   box(frame, wood, 0, 0.11, 0.1, 1.65, 0.12, 0.055);
+  for (const side of [-1, 1]) {
+    bevelBox(frame, cedar, side * 0.66, -0.3, 0.084, 0.13, 0.57, 0.08);
+    ball(frame, '#d5ae73', side * 0.77, 0.1, 0.115, 0.038);
+  }
 }
 
 function door(p: T.Group, x: number, z: number, color: string, accent: string) {
@@ -49,6 +68,12 @@ function door(p: T.Group, x: number, z: number, color: string, accent: string) {
   entry.name = 'threshold';
   disc(entry, color, 0, 1.11, 0.044, 0.48, 0.128).rotation.x = Math.PI / 2;
   box(entry, color, 0, 0.66, 0.041, 0.96, 0.93, 0.16);
+  for (let i = 0; i < 5; i++) {
+    const x = (i - 2) * 0.177;
+    const top = 1.11 + Math.sqrt(0.48 ** 2 - x ** 2);
+    bevelBox(entry, color, x, (top + 0.2) / 2, 0.128, 0.167, top - 0.2, 0.025);
+    if (i < 4) box(entry, '#493524', x + 0.086, 0.69, 0.145, 0.009, 0.95, 0.006);
+  }
   shape(entry, arch, wood, 0, 1.11, -0.16, 0.59, 0.59, 0.39);
   for (const side of [-1, 1]) {
     box(entry, wood, side * 0.525, 0.65, 0.03, 0.135, 0.93, 0.4);
@@ -57,6 +82,13 @@ function door(p: T.Group, x: number, z: number, color: string, accent: string) {
     box(entry, wood, side * 0.16, 0.56, 0.123, 0.016, 0.68, 0.009);
   }
   for (const y of [0.42, 0.79]) box(entry, night, -0.32, y, 0.145, 0.36, 0.064, 0.043);
+  for (const y of [0.42, 0.79])
+    for (const x of [-0.44, -0.28]) disc(entry, gold, x, y, 0.177, 0.022, 0.016).rotation.x = Math.PI / 2;
+  for (let i = 0; i < 9; i++) {
+    const angle = (i + 0.5) * Math.PI / 9;
+    bevelBox(entry, i % 2 ? cedar : '#926345', Math.cos(angle) * 0.546,
+      1.11 + Math.sin(angle) * 0.546, 0.071, 0.13, 0.085, 0.09).rotation.z = angle - Math.PI / 2;
+  }
   roundWindow(entry, 0, 1.19, 0.122, 0.245);
   disc(entry, wood, 0.3, 0.65, 0.132, 0.1, 0.037).rotation.x = Math.PI / 2;
   ball(entry, gold, 0.3, 0.65, 0.185, 0.072);
@@ -67,9 +99,19 @@ function door(p: T.Group, x: number, z: number, color: string, accent: string) {
 
 function casement(p: T.Group, x: number, y: number, z: number, turn: number, trim: string) {
   const frame = group(p, x, y, z);
+  frame.name = 'recessed-casement';
   frame.rotation.y = turn;
   box(frame, night, 0, 0, 0, 0.84, 0.96, 0.14);
   box(frame, light, 0, 0, 0.074, 0.65, 0.77, 0.033);
+  box(frame, '!#ffd18b', 0, -0.19, 0.094, 0.58, 0.28, 0.012);
+  box(frame, '#563b2e', 0, -0.25, 0.106, 0.57, 0.037, 0.034);
+  for (const side of [-1, 1]) {
+    bevelBox(frame, cedar, side * 0.463, -0.01, 0.091, 0.09, 0.7, 0.14);
+    for (let i = 0; i < 4; i++)
+      box(frame, trim, side * 0.463, -0.24 + i * 0.16, 0.167, 0.082, 0.028, 0.012);
+    bevelBox(frame, side < 0 ? '#a7674b' : '#668378', side * 0.19, -0.14, 0.113, 0.094, 0.19, 0.03);
+    disc(frame, gold, side * 0.38, -0.34, 0.178, 0.025, 0.014).rotation.x = Math.PI / 2;
+  }
   for (const side of [-1, 1]) box(frame, trim, side * 0.38, 0, 0.09, 0.12, 1, 0.17);
   box(frame, trim, 0, 0, 0.105, 0.053, 0.82, 0.056);
   box(frame, trim, 0, 0.12, 0.12, 0.7, 0.052, 0.048);
@@ -83,6 +125,18 @@ function stone(p: T.Group, radius: number, height: number, color: string) {
   disc(p, wood, 0, 0.14, 0, radius + 0.06, 0.14);
   disc(p, cedar, 0, height - 0.25, 0, radius + 0.06, 0.13);
   disc(p, wood, 0, height - 0.065, 0, radius + 0.06, 0.13);
+  const courses = group(p);
+  courses.name = 'drum-masonry';
+  const count = Math.max(10, Math.min(30, Math.round(tau * radius / 0.3)));
+  for (let row = 0; row < 2; row++) for (let i = 0; i < count; i++) {
+    const angle = (i + row * 0.5) * tau / count;
+    const width = 2 * radius * Math.sin(Math.PI / count) - 0.012;
+    const part = bevelBox(courses, ['#b9aa93', '#cdbfa7', '#ac9c86'][(i + row) % 3]!,
+      Math.sin(angle) * (radius - 0.009), 0.29 + row * 0.13,
+      Math.cos(angle) * (radius - 0.009), width, 0.12, 0.042);
+    part.rotation.y = angle;
+  }
+  finishSurface(courses, 'stone');
 }
 
 function pot(p: T.Group, x: number, z: number, accent: string) {
@@ -96,12 +150,22 @@ function pot(p: T.Group, x: number, z: number, accent: string) {
       x + 0.16 * Math.cos(a),
       0.5,
       z + 0.16 * Math.sin(a),
-      0.12,
-      0.24,
-      0.11,
-    ).rotation.z = 0.91 * Math.cos(a);
+      0.085,
+      0.23,
+      0.028,
+    ).rotation.set(0.65 * Math.sin(a), a, 0.8 * Math.cos(a));
   }
-  ball(p, accent, x, 0.72, z, 0.18, 0.16, 0.16);
+  for (const side of [-1, 1]) {
+    const flower = group(p, x + side * 0.07, 0.72 + side * 0.025, z);
+    flower.rotation.set(-0.18, side * 0.2, side * 0.25);
+    beam(flower, '#537544', v(0, -0.28, 0), v(0, 0, 0), 0.012);
+    for (let i = 0; i < 5; i++) {
+      const angle = i * tau / 5;
+      ball(flower, accent, Math.cos(angle) * 0.062, Math.sin(angle) * 0.062, 0.012,
+        0.057, 0.041, 0.024).rotation.z = angle;
+    }
+    ball(flower, gold, 0, 0, 0.037, 0.031, 0.031, 0.021);
+  }
 }
 
 function gable(
@@ -111,7 +175,7 @@ function gable(
   eave: number,
   rise: number,
   wall: string,
-  tile: T.Material,
+  tile: readonly string[],
 ) {
   shape(p, gableWall, wall, 0, eave, 0, width, rise, depth);
   const reach = width / 2 + Math.min(0.15, width * 0.075);
@@ -120,9 +184,15 @@ function gable(
   const center = eave + rise - drop / 2;
   const plank = Math.hypot(reach, drop);
   for (const side of [-1, 1]) {
-    box(p, tile, (side * reach) / 2, center, 0, 0.16, plank, depth + 0.3).rotation.z =
+    box(p, wood, (side * reach) / 2, center, 0, 0.16, plank, depth + 0.3).rotation.z =
       side * (Math.PI / 2 - slope);
     box(p, wood, side * reach, eave + rise - drop, 0, 0.112, 0.19, depth + 0.29);
+    const rafters = Math.max(3, Math.ceil(depth / 0.37));
+    for (let i = 0; i < rafters; i++) {
+      const z = -depth / 2 + (i + 0.5) * depth / rafters;
+      bevelBox(p, cedar, side * (reach - 0.065), eave + rise - drop - 0.04, z,
+        0.17, 0.11, 0.095).rotation.z = -side * slope;
+    }
     for (const end of [-1, 1]) {
       const rake = group(p, (side * reach) / 2, center, end * (depth / 2 + 0.15));
       rake.rotation.z = -side * slope;
@@ -131,15 +201,15 @@ function gable(
     }
   }
   box(p, wood, 0, eave + rise + 0.05, 0, 0.18, 0.16, depth + 0.46);
-  const tone = tiles.findIndex((material) => material === tile);
-  tiledGable(p, width, depth, eave, rise, tone <= 0 ? clay : roofs[tone]!);
+  tiledGable(p, width, depth, eave, rise, tile);
 }
 
-function annex(p: T.Group, x: number, z: number, height: number, wall: string, tile: T.Material) {
+function annex(p: T.Group, x: number, z: number, height: number, wall: string, tile: readonly string[]) {
   const room = group(p, x, 0, z);
   room.name = 'annex';
   box(room, wall, 0, height / 2, 0, 1.23, height, 1.21);
-  box(room, cedar, 0, 0.13, 0, 1.29, 0.26, 1.26);
+  box(room, cedar, 0, 0.13, 0, 1.21, 0.26, 1.18);
+  stoneCourses(room, 1.29, 1.26, 0.24, 0.01);
   for (const side of [-1, 1]) box(room, wood, side * 0.58, height / 2, 0.59, 0.12, height, 0.12);
   gable(room, 1.23, 1.21, height, 0.46, wall, tile);
   roundWindow(room, 0, height * 0.6, 0.63, 0.32);
@@ -234,6 +304,7 @@ function glasshouse(p: T.Group, accent: string, stage: Stage) {
 
 function mill(p: T.Group, accent: string, stage: Stage, tiles: 0 | 1 | 2 = 0) {
   box(p, ivory, 0, 1.48, 0, 3, 2.96, 2.35);
+  stoneCourses(p, 3.12, 2.43, 0.29, 0.01);
   for (let i = 0; i < 4; i++) box(p, wood, 0, 0.15 + 0.91 * i, 0, 3.2, 0.145, 2.49);
   gable(p, 3.2, 2.72, 2.96, 1.82, ivory, roof(tiles));
   for (const side of [-1, 1]) {
@@ -343,6 +414,7 @@ function observatory(p: T.Group, accent: string, stage: Stage) {
     const radius = 1.68 * Math.cos(elevation);
     shape(dome, ring, gold, 0, 1.4 * Math.sin(elevation), 0, radius, radius, 0.2).rotation.x = Math.PI / 2;
   }
+  finishSurface(dome, 'metal');
   const constellation = group(dome);
   constellation.name = 'constellation';
   const stars = [[-0.54, 0.25], [-0.27, 0.5], [0.06, 0.68], [0.39, 0.51]] as const;
@@ -430,13 +502,14 @@ function book(p: T.Group, x: number, y: number, z: number, accent: string) {
 
 function library(p: T.Group, accent: string, stage: Stage) {
   box(p, '#e4d5bc', 0, 1.19, 0, 2.76, 2.38, 2.15);
-  box(p, night, 0, 0.18, 0, 2.91, 0.36, 2.29);
+  box(p, night, 0, 0.18, 0, 2.81, 0.36, 2.19);
+  stoneCourses(p, 2.91, 2.29, 0.31, 0.02);
   gable(p, 2.76, 2.15, 2.38, 1.27, ivory, roof(0));
   for (const side of [-1, 1]) {
     const wing = group(p, side * 1.49, 0, 0.15);
     box(wing, '#e7d6b7', 0, 0.886, 0, 1.18, 1.772, 2);
     box(wing, night, 0, 0.17, 0, 1.26, 0.34, 2.1);
-    box(wing, roof(0), 0, 1.87, 0, 1.42, 0.16, 2.25).rotation.z = -side * 0.18;
+    box(wing, clay[1], 0, 1.87, 0, 1.42, 0.16, 2.25).rotation.z = -side * 0.18;
     box(wing, night, side * 0.65, 1.719, 0, 0.129, 0.172, 2.29);
     for (const end of [-1, 1]) {
       box(wing, cedar, 0, 1.864, end * 1.12, 1.45, 0.184, 0.1).rotation.z = -side * 0.18;
@@ -485,7 +558,8 @@ function library(p: T.Group, accent: string, stage: Stage) {
 
 function forge(p: T.Group, accent: string, stage: Stage, tiles: 0 | 1 | 2 = 0) {
   box(p, '#d6bea0', 0, 0.98, 0, 3.15, 1.96, 2.31);
-  box(p, '#6e4c50', 0, 0.15, 0, 3.28, 0.3, 2.42);
+  box(p, '#6e4c50', 0, 0.15, 0, 3.18, 0.3, 2.32);
+  stoneCourses(p, 3.28, 2.42, 0.29, 0.005, ['#8b7468', '#a58b79', '#baa28b', '#967c6c']);
   gable(p, 3.15, 2.31, 1.96, 0.72, '#ead6b8', roof(tiles));
   box(p, wood, 0, 1.89, 0, 3.28, 0.15, 2.5);
   for (const side of [-1, 1]) {
@@ -555,22 +629,57 @@ function forge(p: T.Group, accent: string, stage: Stage, tiles: 0 | 1 | 2 = 0) {
 function cottage(p: T.Group, accent: string, stage: Stage) {
   const house = group(p);
   house.name = 'timber-cottage';
-  box(house, ivory, 0, 1.1, 0, 2.68, 2.2, 2.36);
-  box(house, '#9f9078', 0, 0.14, 0, 2.77, 0.28, 2.44);
+  // The front has actual openings: the interior and timber reveals sit behind
+  // the plaster surface, inside the existing body and doorway envelope.
+  box(house, ivory, 0, 1.1, -0.14, 2.68, 2.2, 2.08);
+  shape(house, cottageFacade, ivory, 0, 0, 0.9).name = 'recessed-facade';
+  box(house, '#9f9078', 0, 0.14, 0, 2.67, 0.28, 2.34);
+  stoneCourses(house, 2.77, 2.44, 0.265, 0.005);
   for (const side of [-1, 1]) {
     for (const end of [-1, 1]) {
       box(house, wood, side * 1.3, 1.16, end * 1.18, 0.14, 2.08, 0.15);
+      for (const y of [0.46, 1.89]) {
+        bevelBox(house, cedar, side * 1.3, y, end * 1.18, 0.18, 0.12, 0.18);
+        ball(house, '#c79a63', side * 1.3, y, end * 1.281, 0.024);
+      }
       box(house, cedar, side * 0.87, 1.77, end * 1.19, 0.09, 0.88, 0.09).rotation.z = side * end * 0.62;
     }
     const wall = group(house, side * 1.35, 0, 0);
     wall.rotation.y = side * Math.PI / 2;
     casement(wall, 0, 1.2, 0, 0, wood).scale.set(0.9, 0.86, 1);
-    roundWindow(house, side * 0.88, 1.23, 1.19, 0.31);
-    box(house, wood, side * 0.88, 0.84, 1.26, 0.75, 0.16, 0.26);
-    box(house, '#547549', side * 0.88, 0.95, 1.29, 0.64, 0.12, 0.19);
-    for (let i = 0; i < 4; i++)
-      ball(house, i % 2 ? '#f4d4bd' : accent, side * 0.88 + (i - 1.5) * 0.15,
-        1.025 + (i % 2) * 0.035, 1.35, 0.063, 0.06, 0.055);
+    const window = archedWindow(house, side * 0.88, 0.84, 1.03, 0.68, 0.94, wood, '!#d9a462');
+    window.scale.z = 4;
+    finishSurface(window, 'timber', mesh => mesh.userData.tint === wood);
+    const shelf = group(house, side * 0.88, 1.16, 1.1);
+    shelf.name = 'window-interior';
+    bevelBox(shelf, cedar, 0, -0.02, 0, 0.49, 0.035, 0.14);
+    for (let i = 0; i < 4; i++) {
+      const h = 0.13 + (i % 3) * 0.035;
+      bevelBox(shelf, ['#526e68', '#aa5b46', '#bc9957', '#4d5e7b'][i]!, -0.19 + i * 0.065,
+        h / 2, -0.015, 0.05, h, 0.065).rotation.z = i === 3 ? -0.13 : 0;
+      box(shelf, '#d4bc83', -0.19 + i * 0.065, h * 0.7, 0.02, 0.042, 0.012, 0.006);
+    }
+    for (const edge of [-1, 1]) {
+      const shutter = group(house, side * 0.88 + edge * 0.33, 1.23, 1.21);
+      shutter.rotation.y = edge * 0.62;
+      bevelBox(shutter, '#927454', 0, 0, 0, 0.13, 0.57, 0.06);
+      for (let row = 0; row < 4; row++)
+        bevelBox(shutter, cedar, 0, -0.21 + row * 0.14, 0.034, 0.12, 0.045, 0.015);
+    }
+    bevelBox(house, wood, side * 0.88, 0.84, 1.26, 0.75, 0.16, 0.26);
+    box(house, '#433a26', side * 0.88, 0.925, 1.29, 0.65, 0.025, 0.19);
+    for (let i = 0; i < 7; i++) {
+      const x = side * 0.88 + (i - 3) * 0.092;
+      ball(house, i % 2 ? '#497447' : '#75904f', x, 0.96, 1.28, 0.075, 0.035, 0.11).rotation.y = i * 0.7;
+      if (i % 2) ball(house, '#497447', x, 0.85, 1.4, 0.04, 0.12, 0.025).rotation.z = 0.35;
+      const bloom = group(house, x, 1.025 + (i % 2) * 0.035, 1.35);
+      for (let petal = 0; petal < 5; petal++) {
+        const a = petal * tau / 5;
+        ball(bloom, i % 2 ? '#f4d4bd' : accent, Math.cos(a) * 0.032, Math.sin(a) * 0.032, 0,
+          0.031, 0.023, 0.018).rotation.z = a;
+      }
+      ball(bloom, '#cba34d', 0, 0, 0.02, 0.018, 0.018, 0.014);
+    }
   }
   for (const y of [0.32, 2.13]) box(house, wood, 0, y, 0, 2.83, 0.12, 2.48);
   gable(house, 2.84, 2.54, 2.2, 1.36, ivory, roof(0));
@@ -599,14 +708,20 @@ function cottage(p: T.Group, accent: string, stage: Stage) {
     for (let i = 0; i < 5; i++) {
       const x = side * (0.04 + 0.045 * Math.sin(i * 1.6));
       beam(climbing, '#627441', v(x, i * 0.25, 0), v(x + side * 0.045, i * 0.25 + 0.3, 0.02), 0.018);
-      ball(climbing, i % 2 ? '#537544' : '#79904a', x, i * 0.25 + 0.14, 0.035, 0.11, 0.075, 0.05)
-        .rotation.z = side * 0.6;
-      ball(climbing, i % 2 ? '#edb4ac' : '#f5dfbe', x + side * 0.05, i * 0.25 + 0.2, 0.075, 0.043);
+      for (const leaf of [-1, 1])
+        ball(climbing, i % 2 ? '#537544' : '#79904a', x + leaf * 0.035, i * 0.25 + 0.14, 0.035,
+          0.08, 0.04, 0.016).rotation.set(0, leaf * 0.3, leaf * 0.62);
+      for (let petal = 0; petal < 5; petal++) {
+        const a = petal * tau / 5;
+        ball(climbing, i % 2 ? '#edb4ac' : '#f5dfbe', x + side * 0.05 + Math.cos(a) * 0.021,
+          i * 0.25 + 0.2 + Math.sin(a) * 0.021, 0.075, 0.022, 0.018, 0.012).rotation.z = a;
+      }
     }
   }
   const chimney = group(house, -0.84, 0, -0.29);
   chimney.name = 'chimney';
-  box(chimney, '#b7a38a', 0, 3.13, 0, 0.43, 1.26, 0.44);
+  box(chimney, '#b7a38a', 0, 3.13, 0, 0.35, 1.26, 0.36);
+  stoneCourses(chimney, 0.43, 0.44, 1.26, 2.5, ['#b7a38a', '#c4b295', '#a49379']);
   for (let i = 0; i < 5; i++) box(chimney, '#94816c', 0, 2.6 + i * 0.24, 0, 0.45, 0.025, 0.46);
   box(chimney, '#78654f', 0, 3.76, 0, 0.57, 0.15, 0.57);
   box(chimney, '#423c36', 0, 3.84, 0, 0.32, 0.018, 0.32);
@@ -648,6 +763,8 @@ export function buildHome(
   const { build, lamp } = homes[style];
   const random = brush(Math.imul(seed, 0x9e3779b1));
   build(home, accents[Math.floor(random() * accents.length)]!, stage, tiles);
+  finishSurface(home, 'timber', mesh => ['BufferGeometry', 'BoxGeometry'].includes(mesh.geometry.type) &&
+    [wood, cedar, '#976749', '#926345', '#bf906b', '#966449', '#493524', '#563b2e', '#c79a63'].includes(mesh.userData.tint));
 
   const proof = group(home, lamp.x, lamp.y, lamp.z);
   proof.name = 'proof-lamp';

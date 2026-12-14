@@ -8,6 +8,7 @@ import { folderLandmark } from './estateLayout.ts';
 import { harbor, harborPlaces } from './harbor.ts';
 import { batch, dispose, group } from './models.ts';
 import { paper } from './paint.ts';
+import { daylight } from './lighting.ts';
 import type { Plot } from './Repository.tsx';
 import { repositoryScene } from './repositoryScene.ts';
 import { springKeeper, springTraveller } from './springCast.ts';
@@ -59,13 +60,14 @@ function lamplight(town: T.Group, shop: T.Group | undefined, unit: number) {
 // measured file count controls a bounded footprint; slot number means nothing.
 function springBuilding(lot: T.Group, entry: RepositoryEntry, seed: number) {
   const model = group(lot), landmark = folderLandmark(entry);
+  const label = entry.path.split('/').at(-1) ?? entry.path;
   switch (landmark.role) {
-    case 'docs': springHall(model, entry.path, seed); break;
+    case 'docs': springHall(model, label, seed); break;
     case 'tests': springObservatory(model); break;
     case 'assets': springGlasshouse(model); break;
     case 'config': buildHome(model, 'cottage', seed, landmark.stage, false); break;
     case 'generated': buildHome(model, 'forge', seed, landmark.stage, false); break;
-    default: springWorkshop(model, entry.path, seed);
+    default: springWorkshop(model, label, seed);
   }
   // The rich preview assets have different authored origins and widths. Fit
   // their actual geometry inside the shared cap without moving the code plot.
@@ -117,7 +119,7 @@ export function springScene(renderer: T.WebGLRenderer, plots: readonly Plot[], s
   const extent = Math.max(12 * unit, ...[...chart.sites.values()].map(site =>
     Math.hypot(site.lot.position.x, site.lot.position.z) + 8 * unit));
   const camera = new T.PerspectiveCamera(58, 1, 0.045 * unit, extent * 5);
-  const light = new T.DirectionalLight(0xffe3b1, 3.35);
+  const light = daylight(scene);
   light.position.set(extent * -0.7, extent * 1.2, extent * 0.65);
   light.castShadow = true;
   light.shadow.mapSize.set(2048, 2048);
@@ -125,7 +127,6 @@ export function springScene(renderer: T.WebGLRenderer, plots: readonly Plot[], s
   light.shadow.normalBias = 0.008 * unit;
   Object.assign(light.shadow.camera, { left: -extent, right: extent, top: extent, bottom: -extent, far: extent * 4 });
   light.shadow.camera.updateProjectionMatrix();
-  scene.add(light, light.target, new T.HemisphereLight(0xc2deff, 0xffc2c7, 1.54));
   scene.fog = new T.Fog(0xd1dfef, extent * 0.9, extent * 3);
   const sky = springSky();
   scene.background = sky;

@@ -6,11 +6,13 @@ import { foliage, post } from './town.ts';
 import { stream } from './geography.ts';
 import { planting, valley, type LandscapeUse, type Plant, type Planting, type Valley } from './valley.ts';
 import type { HomeStyle } from './architecture.ts';
+import { canopyMass, canopyTree, meadowClump } from './vegetation.ts';
+import { surface } from './surfaces.ts';
 
 // Faceted stone and soft crowns read as carved shapes from across the valley.
 const boulder = new T.DodecahedronGeometry(1, 0);
 const menhir = new T.OctahedronGeometry(1, 0);
-const blob = new T.IcosahedronGeometry(1, 1);
+const blob = canopyMass;
 const prism = new T.ExtrudeGeometry(
   new T.Shape([new T.Vector2(-0.5, 0), new T.Vector2(0.5, 0), new T.Vector2(0, 1)]),
   { depth: 1, bevelEnabled: false },
@@ -177,6 +179,10 @@ export function landscape(centers: T.Vector3[], seed: number, use: LandscapeUse 
     .map((i) => foliage[i]!)
     .map((colors) => new T.MeshBasicMaterial({ map: leaves(colors), side: T.DoubleSide, alphaTest: 0.48 }));
   const r = brush(seed);
+  const distance = (plant: Plant) => Math.min(...centers.map(center =>
+    (plant.x - center.x) ** 2 + (plant.z - center.z) ** 2));
+  const closeTrees = new Set(plan.plants.filter(plant => plant.form !== 'shrub')
+    .sort((a, b) => distance(a) - distance(b)).slice(0, 18));
   function tree({ x, y, z, scale, tone, form }: Plant) {
     const colors = foliage[land.crowns[tone]!]!;
     // Sink each trunk a little so it meets the slope on every side.
@@ -260,12 +266,27 @@ export function landscape(centers: T.Vector3[], seed: number, use: LandscapeUse 
         tuft.rotation.z = r() * 0.42 - 0.21;
       }
   }
-  for (const plant of plan.plants) tree(plant);
+  for (const plant of plan.plants) {
+    if (!closeTrees.has(plant)) {
+      tree(plant);
+      continue;
+    }
+    const canopy = canopyTree(scenery, seed ^ Math.floor(plant.x * 971 + plant.z * 577),
+      plant.tone % 3 === 1 ? 'blossom' : 'green');
+    canopy.position.set(plant.x, plant.y - 0.1 * plant.scale, plant.z);
+    canopy.scale.setScalar(plant.scale * 3);
+  }
   for (const k of plan.rocks) {
     const stone = shape(scenery, k.standing ? menhir : boulder, stones[k.shade]!, k.x, k.y, k.z, k.w, k.h, k.d);
+    stone.material = surface('stone');
     stone.rotation.set(k.lean, k.turn, k.lean * 0.6);
     if (k.moss && !k.standing)
       shape(scenery, blob, '#6f8a3e', k.x, k.y + k.h * 0.62, k.z, k.w * 0.62, k.h * 0.22, k.d * 0.62);
+  }
+  for (const [i, drift] of plan.drifts.filter(drift => drift.tone < 4).slice(0, 40).entries()) {
+    const flowers = meadowClump(scenery, seed ^ (i + 1) * 1597);
+    flowers.position.set(drift.x, vale.height(drift.x, drift.z), drift.z);
+    flowers.scale.setScalar(drift.scale * 0.8);
   }
   for (const { x, z, scale, tone } of plan.reeds)
     for (let k = 0; k < 4; k++) {

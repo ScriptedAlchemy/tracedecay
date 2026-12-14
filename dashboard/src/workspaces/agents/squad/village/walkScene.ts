@@ -8,6 +8,7 @@ import { folderLandmark } from './estateLayout.ts';
 import { fileBuilding, flag, folderBuilding } from './fileStreet.ts';
 import { ball, batch, box, disc, dispose, group, point, tau, v } from './models.ts';
 import { brush, skyline } from './paint.ts';
+import { daylight } from './lighting.ts';
 import { region } from './region.ts';
 import type { Plot } from './Repository.tsx';
 import { walkRoad, type WalkPose } from './walkRoad.ts';
@@ -159,7 +160,7 @@ export function walkScene(
   scene.background = sky;
   scene.fog = new T.Fog(0xcbdad9, 1.9, 6.8);
   horizon(scene, seed, 2.15, [...world.land.values()]);
-  const light = new T.DirectionalLight(0xffe4b7, 2.65);
+  const light = daylight(scene);
   light.position.set(-1.4, 2.1, 1.1);
   light.shadow.mapSize.set(2048, 2048);
   Object.assign(light.shadow.camera, { left: -1.65, right: 1.65, bottom: -1.65, top: 1.65, near: 0.1, far: 5 });
@@ -167,7 +168,6 @@ export function walkScene(
   light.shadow.normalBias = 0.001;
   light.shadow.bias = -0.0001;
   light.castShadow = true;
-  scene.add(light, new T.HemisphereLight(0xe0efff, 0x72785d, 1.16));
   const camera = new T.PerspectiveCamera(60, 1, 0.005, 10);
   const village = group(scene);
   const origin = world.order.find(key => (world.land.get(key)?.degree ?? 0) > 0);

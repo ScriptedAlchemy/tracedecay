@@ -1,7 +1,8 @@
 import * as T from 'three';
-import { railing } from './estateFacade.ts';
+import { railing, stoneCourses } from './estateFacade.ts';
 import { ball, beam, box, disc, group, lathe, point, shape, tau, v } from './models.ts';
 import { brush } from './paint.ts';
+import { finishSurface } from './surfaces.ts';
 
 const cream = '#f1ddb2',
   ashlar = '#d9c7a0',
@@ -62,7 +63,8 @@ function star(p: T.Object3D, at: T.Vector3, size: number) {
 export function springObservatory(parent: T.Group) {
   const o = group(parent);
   o.name = 'spring-observatory';
-  function surface(fallback: string, paint: (c: CanvasRenderingContext2D) => void) {
+  function surface(fallback: string, paint: (c: CanvasRenderingContext2D) => void,
+    finish: T.MeshStandardMaterialParameters = {}) {
     if (typeof document === 'undefined') return fallback;
     const canvas = document.createElement('canvas');
     canvas.width = 1024;
@@ -72,7 +74,7 @@ export function springObservatory(parent: T.Group) {
     paint(c);
     const map = new T.CanvasTexture(canvas);
     map.colorSpace = T.SRGBColorSpace;
-    return new T.MeshLambertMaterial({ map });
+    return new T.MeshStandardMaterial({ map, roughness: 0.88, metalness: 0, ...finish });
   }
   const masonry = surface(cream, (c) => {
     const chip = brush(17);
@@ -140,7 +142,7 @@ export function springObservatory(parent: T.Group) {
       c.fillStyle = '#e7ac57';
       for (let y = 30; y < 256; y += 16) c.fillRect(x + 4, y, 2, 2);
     }
-  });
+  }, { roughness: 0.45, metalness: 0.25 });
   lathe(o, night, profile);
 
   for (let i = 0; i < 8; i++) {
@@ -186,6 +188,9 @@ export function springObservatory(parent: T.Group) {
     const rib = group(cap);
     rib.rotation.y = (i * tau) / 8 + tau / 16;
     shape(rib, meridian, gold, 0, 0, 0, dome + 0.01, dome + 0.01, dome + 0.01);
+    for (const angle of [0.22, 0.62, 1.02])
+      ball(rib, brass, (dome + 0.02) * Math.cos(angle), (dome + 0.02) * Math.sin(angle), 0,
+        0.027, 0.027, 0.018);
   }
   shape(cap, hoop, brass, 0, 0.07, 0, dome).rotation.x = Math.PI / 2;
 
@@ -234,6 +239,9 @@ export function springObservatory(parent: T.Group) {
   point(o, gold, 0, base + dome + 0.48, 0, 0.1, 0.55);
   ball(o, gold, 0, base + dome + 0.8, 0, 0.07);
   star(group(o, 0, base + dome + 0.95, 0), v(0, 0, 0.001), 0.2);
+  finishSurface(o, 'metal', mesh => [royal, navy, gold, brass, '#ffe291', '#ffd575'].includes(mesh.userData.tint));
+  finishSurface(o, 'stone', mesh => [stone, ashlar, cream, '#967667', '#936347', '#d2ab82'].includes(mesh.userData.tint));
+  finishSurface(o, 'timber', mesh => [wood, '#985636', '#74391e', '#814626'].includes(mesh.userData.tint));
 }
 
 export function springGlasshouse(parent: T.Group) {
@@ -260,11 +268,12 @@ export function springGlasshouse(parent: T.Group) {
   sheen.magFilter = T.LinearFilter;
   sheen.minFilter = T.LinearMipmapLinearFilter;
   sheen.generateMipmaps = sheen.needsUpdate = true;
-  const glass = new T.MeshPhongMaterial({
-    color: '#f0f8ea', map: sheen, specular: '#fff3d2', shininess: 80, emissive: '#2a2412',
+  const glass = new T.MeshPhysicalMaterial({
+    color: '#f0f8ea', map: sheen, roughness: 0.17, metalness: 0, emissive: '#2a2412',
+    clearcoat: 0.8, clearcoatRoughness: 0.12, ior: 1.46,
     transparent: true, opacity: 0.62, depthWrite: false, side: T.DoubleSide,
   });
-  const gilt = new T.MeshPhongMaterial({ color: gold, specular: '#fff0b8', shininess: 40, emissive: '#2e1c04' });
+  const gilt = new T.MeshStandardMaterial({ color: gold, roughness: 0.36, metalness: 0.5, emissive: '#2e1c04' });
   const tracery = new T.TorusGeometry(1, 0.16, 4, 12, Math.PI);
   const ring = new T.TorusGeometry(1, 0.22, 4, 14);
   const drum = new T.CylinderGeometry(1, 1, 1, 8, 1, true);
@@ -279,7 +288,8 @@ export function springGlasshouse(parent: T.Group) {
     n = 11,
     bay = w / (n - 1);
 
-  box(g, stone, 0, sill / 2, 0, w, sill, 2 * half);
+  box(g, stone, 0, sill / 2, 0, w - 0.08, sill, 2 * half - 0.08);
+  stoneCourses(g, w, 2 * half, sill - 0.04, 0.02, [stone, '#c7bca8', '#a69a85']);
   box(g, '#e8e0cf', 0, sill + 0.03, 0, w + 0.08, 0.06, 2 * half + 0.08);
   box(g, '#9d9485', 0, 0.06, 0, w + 0.06, 0.12, 2 * half + 0.06);
   box(g, '#c98d62', 0, sill + 0.065, 0, w - 0.3, 0.012, 0.5);
@@ -376,7 +386,8 @@ export function springGlasshouse(parent: T.Group) {
     pd = 0.45,
     pe = 1.72,
     pr = 0.62;
-  box(porch, stone, 0, sill / 2, pd / 2, pw, sill, pd);
+  box(porch, stone, 0, sill / 2, pd / 2, pw - 0.08, sill, pd - 0.08);
+  stoneCourses(group(porch, 0, 0, pd / 2), pw, pd, sill - 0.04, 0.02, [stone, '#c7bca8', '#a69a85']);
   box(porch, '#e8e0cf', 0, sill + 0.03, pd / 2, pw + 0.06, 0.06, pd + 0.06);
   box(porch, glass, 0, (sill + pe) / 2 + 0.03, pd / 2, pw - 0.04, pe - sill - 0.06, pd);
   const pv = group(porch, 0, pe, -0.35 + (pd + 0.35) / 2);
@@ -472,4 +483,8 @@ export function springGlasshouse(parent: T.Group) {
     ball(g, k % 2 ? '#3f8a4a' : '#5aa04f', x, eave - 0.03 - 0.05 * (k % 3), half + 0.06, 0.09, 0.08, 0.06);
     if (k % 2) ball(g, blooms[k % blooms.length]!, x + 0.04, eave - 0.1, half + 0.09, 0.045);
   }
+  finishSurface(g, 'metal', mesh => [iron, gold, brass, sage, ivory, '#f6d77a'].includes(mesh.userData.tint));
+  finishSurface(g, 'stone', mesh => [stone, ashlar, '#e8e0cf', '#9d9485', '#a49b8b'].includes(mesh.userData.tint));
+  finishSurface(g, 'timber', mesh => [wood, '#6a4a34', '#7a4a2e', '#8a5a34'].includes(mesh.userData.tint));
+  finishSurface(g, 'terracotta', mesh => mesh.userData.tint === '#b85a32');
 }

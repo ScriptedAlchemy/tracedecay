@@ -1,13 +1,37 @@
 import * as T from 'three';
-import { ball, beam, box, disc, group, point, v } from './models.ts';
+import { ball, beam, box, disc, group, point, shape, v } from './models.ts';
 import { post } from './town.ts';
 import { brush } from './paint.ts';
 import { ledgerShelf, stations, type Activity, type Outcome, type Outcomes, type RecordedActivity } from './activity.ts';
+import { finishSurface } from './surfaces.ts';
 
 const wood = '#83432f',
   brass = '#fab545',
   dark = '#4d3240';
 export const seal = { delivered: '#f6f1d8', setback: '!#d34231' } as const;
+const sealBar = new T.BoxGeometry();
+
+function workbench(parent: T.Group, width: number, depth: number, top: number) {
+  const legX = width / 2 - 0.18, legZ = depth / 2 - 0.1;
+  for (const side of [-1, 1]) {
+    for (const end of [-1, 1]) {
+      box(parent, wood, side * legX, 0.32, end * legZ, 0.105, 0.64, 0.105);
+      ball(parent, '#5b3b2c', side * (legX + 0.054), 0.47, end * legZ, 0.009);
+    }
+    box(parent, '#a56a40', side * legX, 0.2, 0, 0.068, 0.09, legZ * 2 + 0.07);
+  }
+  box(parent, wood, 0, 0.22, 0, legX * 2, 0.075, 0.074);
+  box(parent, '#d58346', 0, top, 0, width, 0.13, depth);
+  for (const side of [-1, 1]) {
+    box(parent, '#8f5d39', 0, top + 0.066, side * depth / 6, width - 0.02, 0.003, 0.008);
+    for (const end of [-1, 1]) disc(parent, '#704632', side * legX, top + 0.068, end * legZ, 0.012, 0.004);
+  }
+}
+
+function finishWorkbench(root: T.Group) {
+  finishSurface(root, 'timber', part => [wood, '#d58346', '#a56a40', '#8f5d39', '#704632'].includes(part.userData.tint));
+  finishSurface(root, 'metal', part => part.userData.tint === brass);
+}
 export function yard(
   parent: T.Group,
   seed: number,
@@ -43,8 +67,7 @@ export function yard(
   // A little bound volume stands for a distinct changed file. Additional files stay in the ledger.
   const shelf = group(parent, side * ledgerShelf.x, 0, ledgerShelf.z);
   shelf.name = 'shelf';
-  for (const a of [-1, 1]) box(shelf, wood, a * 0.64, 0.32, 0, 0.11, 0.64, 0.76);
-  box(shelf, '#d58346', 0, 0.68, 0, ledgerShelf.width, 0.15, ledgerShelf.depth);
+  workbench(shelf, ledgerShelf.width, ledgerShelf.depth, 0.69);
   for (const [i, path] of files.slice(0, 4).entries()) {
     const book = group(shelf, 0.54 - 0.21 * i, 0.76, 0);
     book.name = 'book';
@@ -54,14 +77,15 @@ export function yard(
   }
   if (!recorded) {
     workshopProp(shelf, r, activity, direction);
+    finishWorkbench(shelf);
     return;
   }
+  finishWorkbench(shelf);
   for (const task of recorded) {
     const { x, z } = stations[task];
     const station = group(parent, side * x, 0, z);
     station.name = task;
-    for (const leg of [-1, 1]) box(station, wood, leg * 0.46, 0.32, 0, 0.12, 0.64, 0.54);
-    box(station, '#d58346', 0, 0.69, 0, 1.08, 0.13, 0.74);
+    workbench(station, 1.08, 0.74, 0.69);
     outcomeMark(station, outcomes[task]);
     if (task === 'command') {
       box(station, dark, 0, 0.81, 0.14, 0.8, 0.12, 0.51);
@@ -71,6 +95,7 @@ export function yard(
     } else {
       workshopProp(group(station, 0.57, 0, 0), r, task, direction);
     }
+    finishWorkbench(station);
   }
 }
 
@@ -82,7 +107,7 @@ function outcomeMark(station: T.Group, outcome: Outcome | undefined) {
     disc(mark, seal.delivered, 0, 0, 0, 0.085, 0.03);
     return;
   }
-  for (const d of [-1, 1]) box(mark, seal.setback, 0, 0, 0, 0.19, 0.042, 0.03).rotation.z = d * 0.785;
+  for (const d of [-1, 1]) shape(mark, sealBar, seal.setback, 0, 0, 0, 0.19, 0.042, 0.03).rotation.z = d * 0.785;
 }
 
 function workshopProp(shelf: T.Group, r: ReturnType<typeof brush>, activity: Activity, direction: number) {
@@ -136,5 +161,11 @@ function workshopProp(shelf: T.Group, r: ReturnType<typeof brush>, activity: Act
     pen.rotation.z = -0.47;
     disc(pen, brass, 0, 0, 0, 0.041, 0.83);
     point(pen, dark, 0, -0.49, 0, 0.042, 0.16).rotation.z = Math.PI;
+    for (let i = 0; i < 5; i++)
+      for (const side of [-1, 1])
+        ball(pen, side < 0 ? '#ad7b58' : '#d9ba87', side * 0.037, 0.31 + i * 0.055, 0,
+          0.035, 0.089 - i * 0.007, 0.012).rotation.z = -side * 0.47;
+    disc(shelf, '#73534b', -0.94, 0.853, -0.075, 0.076, 0.134);
+    disc(shelf, dark, -0.94, 0.925, -0.075, 0.052, 0.012);
   }
 }

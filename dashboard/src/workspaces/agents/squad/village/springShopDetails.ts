@@ -1,6 +1,7 @@
 import * as T from 'three';
-import { ball, beam, box, disc, group, panel, point, v } from './models.ts';
+import { ball, beam, bevelBox, box, disc, group, panel, point, shape, v } from './models.ts';
 import { paper } from './paint.ts';
+import { finishSurface } from './surfaces.ts';
 
 type Random = () => number;
 const timber = '#5a3322',
@@ -16,6 +17,7 @@ const facing = (m: T.Mesh) => ((m.rotation.x = Math.PI / 2), m);
 
 export function archWindow(p: T.Object3D, x: number, y: number, z: number, w: number, h: number, sill: boolean, arch = true) {
   const g = group(p, x, y, z);
+  g.name = 'recessed-window';
   const r = w / 2,
     top = arch ? h + r : h;
   box(g, timber, 0, h / 2, 0, w + 0.1, h + 0.06, 0.03);
@@ -24,7 +26,25 @@ export function archWindow(p: T.Object3D, x: number, y: number, z: number, w: nu
   if (arch) facing(disc(g, ember, 0, h, 0.017, r, 0.004));
   box(g, core, 0, h * 0.48, 0.02, w * 0.72, h * 0.78, 0.003);
   if (arch) facing(disc(g, core, 0, h, 0.02, r * 0.72, 0.003));
-  box(g, hot, 0, h * 0.45, 0.022, w * 0.36, h * 0.4, 0.002);
+  box(g, '!#e4ad61', 0, h * 0.28, 0.022, w * 0.78, h * 0.3, 0.002);
+  // A shadowed inner shelf and distinct objects read through the warm panes.
+  // Everything remains behind the dressed frame and inside its existing sill.
+  if (w > 0.35) {
+    bevelBox(g, oakDark, 0, h * 0.27, 0.034, w * 0.82, 0.025, 0.07);
+    for (let i = 0; i < 4; i++) {
+      const height = h * (0.16 + (i % 3) * 0.045);
+      bevelBox(g, ['#657b68', '#9d5140', '#c49b54', '#566b8a'][i]!, -w * 0.31 + i * w * 0.115,
+        h * 0.28 + height / 2, 0.04, w * 0.08, height, 0.045);
+    }
+  }
+  for (const side of [-1, 1]) {
+    bevelBox(g, timber, side * (w / 2 + 0.018), h / 2, 0.038, 0.065, h + 0.03, 0.1);
+    if (sill && w > 0.35) {
+      bevelBox(g, oakDark, side * (w / 2 + 0.065), h * 0.45, 0.043, 0.065, h * 0.73, 0.095);
+      for (let row = 0; row < 4; row++)
+        bevelBox(g, oak, side * (w / 2 + 0.065), h * (0.18 + row * 0.17), 0.093, 0.06, 0.028, 0.004);
+    }
+  }
   box(g, timber, 0, top / 2, 0.026, 0.026, top, 0.014);
   box(g, timber, 0, h * 0.5, 0.026, w, 0.024, 0.014);
   if (arch) box(g, timber, 0, h, 0.026, w, 0.024, 0.014);
@@ -33,7 +53,8 @@ export function archWindow(p: T.Object3D, x: number, y: number, z: number, w: nu
       const reach = h + (arch ? Math.sqrt(r * r - (w / 4) ** 2) : 0);
       box(g, timber, (s * w) / 4, reach / 2, 0.026, 0.02, reach, 0.012);
     }
-  if (sill) box(g, '#7a4529', 0, -0.04, 0.04, w + 0.2, 0.05, 0.11);
+  if (sill) bevelBox(g, '#7a4529', 0, -0.04, 0.04, w + 0.2, 0.05, 0.11);
+  finishSurface(g, 'timber', mesh => [timber, oak, oakDark, '#7a4529'].includes(mesh.userData.tint));
   return g;
 }
 
@@ -41,14 +62,21 @@ export function bloom(p: T.Object3D, r: Random, x: number, y: number, z: number,
   const g = group(p, x, y, z);
   for (let i = 0; i < n; i++) {
     const s = 0.05 + r() * 0.04;
-    ball(g, pick(r, leaf), (r() - 0.5) * w, r() * 0.06, (r() - 0.5) * d, s, s * 0.8, s);
+    ball(g, pick(r, leaf), (r() - 0.5) * w, r() * 0.06, (r() - 0.5) * d, s, s * 0.3, s * 0.65)
+      .rotation.set((r() - 0.5) * 0.7, r() * Math.PI, (r() - 0.5) * 0.6);
   }
   for (let i = 0; i < n; i++) {
     const bx = (r() - 0.5) * w,
       by = 0.05 + r() * 0.07,
       bz = (r() - 0.5) * d + 0.02;
-    ball(g, pick(r, colors), bx, by, bz, 0.035 + r() * 0.015, 0.025, 0.035 + r() * 0.015);
-    if (i % 2) ball(g, '#ffcf3f', bx, by + 0.012, bz, 0.012);
+    const color = pick(r, colors), radius = 0.025 + r() * 0.012;
+    beam(g, '#506d39', v(bx, 0, bz), v(bx, by, bz), 0.003);
+    for (let petal = 0; petal < 5; petal++) {
+      const a = petal * Math.PI * 2 / 5;
+      ball(g, color, bx + Math.cos(a) * radius * 0.6, by, bz + Math.sin(a) * radius * 0.6,
+        radius, 0.012, radius * 0.7).rotation.y = -a;
+    }
+    ball(g, '#e8b846', bx, by + 0.012, bz, 0.012, 0.008, 0.012);
   }
   return g;
 }
@@ -85,7 +113,6 @@ export function hangingSign(p: T.Object3D, label: string, seed: number, x: numbe
   rail.rotation.y = yaw;
   beam(rail, iron, v(-0.74), v(0.74), 0.023);
   const ring = new T.TorusGeometry(1, 0.22, 5, 12);
-  const metal = new T.MeshLambertMaterial({ color: iron });
   for (const s of [-1, 1]) {
     const bx = s * 0.65 * Math.cos(yaw), end = reach - s * 0.65 * Math.sin(yaw);
     const arm = group(g, bx, barY, 0);
@@ -93,21 +120,15 @@ export function hangingSign(p: T.Object3D, label: string, seed: number, x: numbe
     beam(arm, iron, v(0, 0, 0.05), v(0, 0, end), 0.019);
     beam(arm, iron, v(0, -0.32, 0.06), v(0, 0, end - 0.09), 0.016);
     facing(disc(arm, '#cd9148', 0, -0.36, 0.07, 0.017, 0.012));
-    const scroll = new T.Mesh(ring, metal);
+    const scroll = shape(arm, ring, iron, 0, -0.1, 0.16, 0.08);
     scroll.rotation.y = Math.PI / 2;
-    scroll.position.set(0, -0.1, 0.16);
-    scroll.scale.setScalar(0.08);
-    arm.add(scroll);
     disc(rail, '#bc7836', s * 0.687, 0, 0, 0.033, 0.032).rotation.z = Math.PI / 2;
     ball(rail, iron, s * 0.74, 0, 0, 0.045);
     ball(rail, '#eda84a', s * 0.78, 0, 0, 0.015);
     const hook = s * 0.45;
     for (let i = 0; i < 3; i++) {
-      const link = new T.Mesh(ring, metal);
-      link.position.set(hook, -0.018 - i * 0.047, 0);
+      const link = shape(rail, ring, iron, hook, -0.018 - i * 0.047, 0, 0.027, 0.037, 0.027);
       link.rotation.y = i % 2 ? 0 : Math.PI / 2;
-      link.scale.set(0.027, 0.037, 0.027);
-      rail.add(link);
     }
     box(rail, iron, hook, -0.119, 0, 0.043, 0.062, 0.11);
     facing(disc(rail, '#e7ab55', hook, -0.135, 0.056, 0.013, 0.01));
@@ -124,8 +145,10 @@ export function hangingSign(p: T.Object3D, label: string, seed: number, x: numbe
   outline.lineTo(-0.768, 0.1);
   outline.closePath();
   const oakBlank = new T.ExtrudeGeometry(outline, { depth: 0.064, bevelSize: 0.022, bevelThickness: 0.018, bevelSegments: 2 });
-  board.add(new T.Mesh(oakBlank.translate(0, 0, -0.032), new T.MeshLambertMaterial({ color: '#9f6036' })));
-  panel(board, new T.MeshLambertMaterial({ map: signLabel(label, seed), alphaTest: 0.5 }), 0, 0, 0.051, 1.536, 0.416);
+  shape(board, oakBlank.translate(0, 0, -0.032), '#9f6036', 0, 0, 0);
+  panel(board, new T.MeshStandardMaterial({ map: signLabel(label, seed), roughness: 0.82, alphaTest: 0.5 }), 0, 0, 0.051, 1.536, 0.416);
+  finishSurface(g, 'timber', mesh => mesh.userData.tint === '#9f6036');
+  finishSurface(g, 'metal', mesh => [iron, '#cd9148', '#bc7836', '#eda84a', '#e7ab55'].includes(mesh.userData.tint));
   return g;
 }
 
@@ -256,6 +279,7 @@ export function wallLantern(p: T.Object3D, x: number, y: number, z: number, brac
   for (const a of [-1, 1]) for (const b of [-1, 1]) box(l, '#3a3330', a * 0.068, 0, b * 0.068, 0.018, 0.22, 0.018);
   box(l, '#3a3330', 0, -0.11, 0, 0.16, 0.025, 0.16);
   point(l, '#3a3330', 0, -0.145, 0, 0.05, 0.05).rotation.x = Math.PI;
+  finishSurface(g, 'metal');
   return g;
 }
 
@@ -370,7 +394,7 @@ export function craftCounter(p: T.Object3D, r: Random, x: number, z: number) {
   c.stroke();
   const plan = group(g, -0.02, top, 0.05);
   plan.rotation.y = 0.05;
-  panel(plan, new T.MeshLambertMaterial({ map: finish(8) }), 0, 0.003, 0, 0.62, 0.24).rotation.x = -Math.PI / 2;
+  panel(plan, new T.MeshStandardMaterial({ map: finish(8), roughness: 0.95 }), 0, 0.003, 0, 0.62, 0.24).rotation.x = -Math.PI / 2;
   for (const s of [-1, 1]) disc(plan, '#e9d3a2', s * 0.32, 0.022, 0, 0.022, 0.26).rotation.x = Math.PI / 2;
 
   const piece = group(g, 0, top + 0.006, -0.048);
@@ -415,6 +439,8 @@ export function craftCounter(p: T.Object3D, r: Random, x: number, z: number) {
   disc(g, '#f3ead8', -0.48, top + 0.04, -0.1, 0.03, 0.08);
   ball(g, hot, -0.48, top + 0.1, -0.1, 0.014, 0.026, 0.014);
   for (let i = 0; i < 6; i++) ball(g, '#f0c88f', -0.15 + r() * 0.35, top + 0.008, 0.13 + r() * 0.04, 0.02, 0.006, 0.012);
+  finishSurface(g, 'timber', mesh => [oak, oakDark, '#7d4a2b', '#4a2a1b', '#9c5d34', '#c59158', '#d9a46a', '#7a4a2c', '#e2b47c', '#e8be82', '#d7a265', '#f2d29b', '#c98f54'].includes(mesh.userData.tint));
+  finishSurface(g, 'metal', mesh => [iron, brass, steel, '#7f878b', '#3c3634'].includes(mesh.userData.tint));
   return g;
 }
 
@@ -456,15 +482,31 @@ export function stallShelves(p: T.Object3D, r: Random, x: number, z: number, see
   }
   box(g, oak, 0, 1.52, 0, w + 0.06, 0.04, 0.26);
   for (let i = 0; i < 3; i++) disc(g, ['#c46b45', '#8fa66a', '#d8b48a'][(seed + i) % 3]!, -0.3 + i * 0.28, 1.6, 0, 0.05, 0.1);
+  finishSurface(g, 'timber', mesh => [oak, oakDark, '#7a4a2e'].includes(mesh.userData.tint));
+  finishSurface(g, 'fabric', mesh => spines.includes(mesh.userData.tint));
+  finishSurface(g, 'metal', mesh => mesh.userData.tint === '#e0a23f');
   return g;
 }
 
 export function barrel(p: T.Object3D, r: Random, x: number, z: number, radius: number, height: number, flowers: boolean) {
   const g = group(p, x, 0, z);
+  g.name = 'staved-barrel';
   disc(g, '#9a6036', 0, height / 2, 0, radius * 0.94, height);
   disc(g, '#a76a3d', 0, height / 2, 0, radius, height * 0.62);
   for (const y of [0.1, 0.32, 0.68, 0.9]) disc(g, '#3f3633', 0, height * y, 0, radius * (y > 0.2 && y < 0.8 ? 1.02 : 0.97), 0.025);
   disc(g, '#6b4025', 0, height + 0.002, 0, radius * 0.86, 0.01);
+  for (let i = 0; i < 12; i++) {
+    const a = i * Math.PI / 6, stave = group(g);
+    stave.rotation.y = a;
+    bevelBox(stave, i % 2 ? '#a76a3d' : '#9a6036', 0, height / 2, radius * 0.98,
+      radius * 0.44, height * 0.61, radius * 0.04);
+    box(stave, '#70452c', radius * 0.23, height / 2, radius * 1.001, 0.008, height * 0.61, 0.003);
+    for (const y of [0.32, 0.68]) ball(stave, '#79715b', 0, height * y, radius * 1.017, 0.009, 0.009, 0.003);
+  }
+  for (const side of [-1, 1])
+    box(g, '#9a6036', side * radius * 0.34, height + 0.007, 0, radius * 0.015, 0.002, radius * 1.55);
+  finishSurface(g, 'timber');
+  finishSurface(g, 'metal', mesh => ['#3f3633', '#79715b'].includes(mesh.userData.tint));
   if (flowers) bloom(g, r, 0, height + 0.02, 0, radius * 1.6, radius * 1.6, 16, ['#ffd23f', '#ffe678', '#fff7e6', '#ffb43a']);
   return g;
 }
@@ -473,6 +515,7 @@ export function pot(p: T.Object3D, r: Random, x: number, y: number, z: number) {
   const g = group(p, x, y, z);
   disc(g, '#c7643c', 0, 0.07, 0, 0.075, 0.14);
   disc(g, '#b0532f', 0, 0.14, 0, 0.088, 0.03);
+  finishSurface(g, 'terracotta');
   bloom(g, r, 0, 0.16, 0, 0.16, 0.16, 7, ['#ff8fb0', '#fff8ec', '#c98ef0']);
   return g;
 }
@@ -490,6 +533,7 @@ export function crate(p: T.Object3D, r: Random, x: number, z: number, parcel: bo
     box(g, '#7d522f', c * (s / 2 - 0.02), s / 2, s / 2 + 0.014, 0.04, s, 0.012);
     box(g, '#7d522f', s / 2 + 0.014, s / 2, c * (s / 2 - 0.02), 0.012, s, 0.04);
   }
+  finishSurface(g, 'timber');
   if (!parcel) return g;
   const box_ = group(g, 0.02, s, 0.02);
   box_.rotation.y = 0.25;

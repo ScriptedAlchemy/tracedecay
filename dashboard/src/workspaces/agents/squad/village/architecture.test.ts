@@ -7,7 +7,6 @@ import * as paint from './paint.ts';
 vi.mock('./paint.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof paint>()),
   leaves: vi.fn(() => new T.Texture()),
-  shingles: vi.fn(() => new T.Texture()),
 }));
 
 const styles: HomeStyle[] = ['glasshouse', 'mill', 'observatory', 'library', 'forge', 'cottage'];
@@ -75,6 +74,24 @@ function frontProfile(meshes: Part[]) {
 }
 
 describe('village home artwork', () => {
+  it('opens the cottage façade onto recessed furnishings and exposes its dressed foundation', () => {
+    const home = buildHome(new T.Group(), 'cottage', 42, 0, false);
+    home.updateWorldMatrix(true, true);
+    const facade = home.getObjectByName('recessed-facade')!;
+    const ray = new T.Raycaster(v(-1.07, 1.26, 3), v(0, 0, -1));
+    expect(ray.intersectObject(facade)).toEqual([]);
+    const furnishing = ray.intersectObject(home)[0]!;
+    expect(furnishing).toBeDefined();
+    expect(furnishing.object.parent?.name).toBe('window-interior');
+    expect(furnishing.point.z).toBeGreaterThan(0.9);
+    expect(furnishing.point.z).toBeLessThan(1.18);
+    ray.ray.origin.set(0.5, 1.26, 3);
+    expect(ray.intersectObject(facade)[0]!.point.z).toBeCloseTo(1.18);
+    ray.ray.origin.set(0.7, 0.15, 3);
+    const foundation = ray.intersectObject(home)[0]!.object;
+    expect(foundation.parent?.parent?.name).toBe('dressed-stone');
+  });
+
   it.each(styles)('keeps every %s upgrade within the lot and preserves the earlier structure', (style) => {
     const parent = new T.Group();
     let earlier: number[][] = [];

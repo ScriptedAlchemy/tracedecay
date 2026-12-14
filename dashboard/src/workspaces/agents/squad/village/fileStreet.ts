@@ -5,10 +5,11 @@ import { buildHome, type HomeStyle } from './architecture.ts';
 import { estateSlots, folderLandmark } from './estateLayout.ts';
 import { enamel, folderComplex } from './folderComplex.ts';
 import { fileWorkshop } from './history.ts';
-import { ball, box, disc, group, panel, point } from './models.ts';
+import { ball, bevelBox, box, disc, group, panel, point } from './models.ts';
 import { brush, paper } from './paint.ts';
 import { region } from './region.ts';
 import { foliage } from './town.ts';
+import { finishSurface } from './surfaces.ts';
 
 type Land = ReturnType<typeof region>;
 
@@ -77,11 +78,18 @@ function plaque(
   sign.scale.setScalar(at.scale);
   box(sign, '#674b34', -0.5, -0.5, 0, 0.095, 1.4, 0.1);
   box(sign, '#674b34', 0.01, 0.27, 0, 1.17, 0.09, 0.1);
+  bevelBox(sign, '#9d7048', -0.5, 0.2, 0, 0.13, 0.13, 0.12);
+  bevelBox(sign, '#674b34', -0.32, 0.08, 0, 0.05, 0.43, 0.075).rotation.z = -0.76;
   for (const x of [-0.3, 0.3]) box(sign, '#c4a569', x, 0.13, 0, 0.025, 0.22, 0.028);
   const tile = group(sign, 0, -0.15, 0);
   tile.name = 'hanging-role-sign';
   tile.rotation.z = 0.025;
-  box(tile, '#62432f', 0, 0, 0, 1.02, 0.52, 0.1);
+  bevelBox(tile, '#62432f', 0, 0, 0, 1.02, 0.52, 0.1);
+  for (const side of [-1, 1]) {
+    bevelBox(tile, '#c4a478', side * 0.497, 0, 0.047, 0.022, 0.49, 0.016);
+    bevelBox(tile, '#c4a478', 0, side * 0.247, 0.047, 0.99, 0.022, 0.016);
+    for (const end of [-1, 1]) ball(tile, '#d9b976', side * 0.478, end * 0.222, 0.048, 0.008);
+  }
   const { c, finish } = paper(192, 112, stamp);
   c.fillStyle = '#c4a478';
   c.fillRect(0, 0, 192, 112);
@@ -96,6 +104,7 @@ function plaque(
   c.fillText(label, 96, 60, 156);
   panel(tile, new T.MeshBasicMaterial({ map: finish() }), 0, 0, 0.056, 0.96, 0.46);
   ball(sign, enamel[style], -0.5, 0.36, 0, 0.06);
+  finishSurface(sign, 'timber', mesh => ['BufferGeometry', 'BoxGeometry'].includes(mesh.geometry.type));
 }
 
 // A folder's lot grows from a single workshop into a terraced complex and then a skyline,

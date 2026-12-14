@@ -1,5 +1,7 @@
 import * as T from 'three';
-import { group, shape } from './models.ts';
+import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+import { bevelBox, group, shape } from './models.ts';
+import { finishSurface } from './surfaces.ts';
 
 // Shared low-poly clay tile: the rounded lip is geometry, so roof courses keep their
 // silhouette and contact shadows at street level. All tiles batch into one draw.
@@ -9,8 +11,16 @@ profile.lineTo(0.5, -0.035);
 profile.lineTo(0.5, 0);
 profile.quadraticCurveTo(0, 0.2, -0.5, 0);
 profile.closePath();
-const tile = new T.ExtrudeGeometry(profile, { depth: 1, bevelEnabled: false, curveSegments: 4 });
-tile.translate(0, 0, -0.5);
+const tile = mergeVertices(new T.ExtrudeGeometry(profile, {
+  depth: 0.97, bevelEnabled: true, bevelThickness: 0.015, bevelSize: 0.012, bevelSegments: 2, curveSegments: 6,
+}));
+// The dressed edge uses the same normalized envelope as the plain tile.
+tile.computeBoundingBox();
+const bounds = tile.boundingBox!.clone();
+tile.translate(-bounds.min.x, -bounds.min.y, -bounds.min.z);
+tile.scale(1 / (bounds.max.x - bounds.min.x), 0.135 / (bounds.max.y - bounds.min.y),
+  1 / (bounds.max.z - bounds.min.z));
+tile.translate(-0.5, -0.035, -0.5);
 
 export const clay = ['#ae4930', '#c65b35', '#d36c3c', '#b95032', '#df7c45'] as const;
 
@@ -49,5 +59,10 @@ export function tiledGable(parent: T.Object3D, width: number, depth: number, eav
   for (let i = 0; i < caps; i++)
     shape(roof, tile, colors[(i + 2) % colors.length]!, 0, 0.105, -span / 2 + ((i + 0.5) * span) / caps,
       0.24, 1.1, span / caps + 0.026);
+  for (const end of [-1, 1]) {
+    bevelBox(roof, colors[1 % colors.length]!, 0, 0.14, end * (span / 2 - 0.025), 0.19, 0.13, 0.05);
+    bevelBox(roof, colors[0]!, 0, 0.11, end * (span / 2 - 0.024), 0.235, 0.045, 0.052);
+  }
+  finishSurface(roof, 'terracotta', mesh => mesh.geometry === tile);
   return roof;
 }

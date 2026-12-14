@@ -294,9 +294,9 @@ export function Walk({
     >
       <div className="td-walk-sign" role="status">
         Bramblewick
-        <strong title={selected?.key}>{selected?.key}</strong>
+        <strong title={selected?.key}>{selected?.label}</strong>
         <small>{paused ? 'Walk paused' : view.zone} · {routeCount} {routeCount === 1 ? 'road' : 'roads'}</small>
-        {origin && <small>From {origin}</small>}
+        {origin && <small title={origin}>From {plots.find(plot => plot.key === origin)?.label ?? origin}</small>}
       </div>
       {!islands && <div className="td-walk-compass" aria-hidden="true">
         <div ref={compass}>{['S', 'W', 'N', 'E', 'S'].map((name, i) =>
