@@ -288,10 +288,11 @@ fn restore_check_accepts_a_reset_required_daemon_and_returns_its_pending_reset()
         authority.auth_token().to_owned(),
     );
 
-    let (state, _, socket, protocol) = super::installed_service_status_snapshot(
+    let snapshot = super::installed_service_status_snapshot(
         &fixture.profile,
         &fixture.runner,
         super::tests::TEST_BUILD_VERSION,
+        std::time::Instant::now() + std::time::Duration::from_secs(10),
     )
     .expect("restored service snapshot");
     server.join().expect("join restored daemon");
@@ -299,14 +300,14 @@ fn restore_check_accepts_a_reset_required_daemon_and_returns_its_pending_reset()
     assert!(
         super::restored_service_matches(
             DaemonServiceState::RunningEnabled,
-            state,
-            socket,
-            &protocol
+            snapshot.service,
+            snapshot.socket,
+            &snapshot.protocol,
         ),
-        "a reset-required daemon is restored: service {state:?}, socket {socket}, protocol {protocol}"
+        "a reset-required daemon is restored"
     );
     assert_eq!(
-        protocol,
+        snapshot.protocol,
         super::probe::DaemonProtocolState::Ready {
             reset_required_stores: vec![tracedecay_domain::errors::StoreResetRequiredV1 {
                 store: "profile sessions".to_owned(),

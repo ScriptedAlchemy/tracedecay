@@ -541,7 +541,7 @@ async fn a_parked_worktree_releases_the_remaining_graph_owner_when_a_reader_drai
             .await
             .unwrap_or_else(|_| panic!("{held:?} stayed resident after its reader drained"))
             .expect("park release reports headroom");
-        assert!(graph_copy_kinds(&owners.report(Instant::now())).is_empty());
+        assert_eq!(graph_copy_kinds(&owners.report(Instant::now())), []);
 
         let reader = graph
             .await_rewarm_and_retain_for(
