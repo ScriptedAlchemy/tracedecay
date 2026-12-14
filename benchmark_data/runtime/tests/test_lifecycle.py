@@ -43,6 +43,18 @@ def dashboard_command(mode: str, port: int, *extra: str) -> list[str]:
     ]
 
 
+def wait_for_fixture_ready(path: Path, process: subprocess.Popen) -> None:
+    # Fixture startup is setup, not the response/hang budget under test. A
+    # separate bound still fails a broken fixture instead of hanging the suite.
+    deadline = time.monotonic() + 5.0
+    while not path.exists():
+        if process.poll() is not None:
+            raise AssertionError("fixture exited before becoming ready")
+        if time.monotonic() >= deadline:
+            raise AssertionError("fixture did not become ready")
+        time.sleep(0.005)
+
+
 class ProcessGroupCountTests(unittest.TestCase):
     @unittest.skipUnless(Path("/proc/self/stat").exists(), "requires procfs")
     def test_census_ignores_a_process_reaped_after_its_stat_file_opens(self) -> None:
@@ -265,8 +277,28 @@ class DashboardLifecycleTests(unittest.TestCase):
             root = Path(directory)
             port = reserve_port()
             url = f"http://127.0.0.1:{port}/dashboard"
+            ready_file = root / "dashboard-ready"
+            real_popen = subprocess.Popen
+
+            def start_bound_fixture(*args, **kwargs):
+                process = real_popen(*args, **kwargs)
+                if str(fake_host("dashboard_server.py")) not in args[0]:
+                    return process
+                try:
+                    wait_for_fixture_ready(ready_file, process)
+                except BaseException:
+                    process.kill()
+                    process.wait(timeout=5)
+                    for stream in (process.stdout, process.stderr):
+                        if stream is not None:
+                            stream.close()
+                    raise
+                return process
+
             daemon = lifecycle.OwnedDaemon(
-                dashboard_command("unresponsive", port, "--delay", "5"),
+                dashboard_command(
+                    "unresponsive", port, "--delay", "5", "--ready-file", str(ready_file)
+                ),
                 env=os.environ,
                 log_dir=root / "daemon-logs",
                 readiness=lambda: lifecycle.probe_dashboard_once(
@@ -278,7 +310,12 @@ class DashboardLifecycleTests(unittest.TestCase):
                 termination_grace=0.05,
             )
 
-            with self.assertRaises(lifecycle.ReadinessTimeout) as raised:
+            with (
+                mock.patch.object(
+                    lifecycle.subprocess, "Popen", side_effect=start_bound_fixture
+                ),
+                self.assertRaises(lifecycle.ReadinessTimeout) as raised,
+            ):
                 daemon.start()
 
             self.assertEqual(raised.exception.evidence.timeout_phase, "dashboard_response")
@@ -365,24 +402,47 @@ class HostLifecycleTests(unittest.TestCase):
     def test_verbose_hanging_child_is_drained_then_term_killed(self) -> None:
         with tempfile.TemporaryDirectory(prefix="runtime-lifecycle-test-") as directory:
             root = Path(directory)
+            ready_file = root / "child-ready"
+            real_popen = subprocess.Popen
 
-            result = lifecycle.run_host(
-                [
-                    sys.executable,
-                    str(fake_host("verbose_host.py")),
-                    "--spawn-child",
-                    "--child-lines",
-                    "1500",
-                    "--child-hang-seconds",
-                    "5",
-                    "--child-ignore-term",
-                ],
-                env=os.environ,
-                log_dir=root / "host-logs",
-                timeout=0.2,
-                termination_grace=0.05,
-                check=False,
-            )
+            def start_stubborn_fixture(*args, **kwargs):
+                process = real_popen(*args, **kwargs)
+                if str(fake_host("verbose_host.py")) not in args[0]:
+                    return process
+                wait = process.wait
+
+                def wait_after_child_setup(*args, **kwargs):
+                    # run_host has closed stdin and started its real pipe
+                    # drains by this point. Cleanup waits must remain ordinary.
+                    process.wait = wait
+                    wait_for_fixture_ready(ready_file, process)
+                    return wait(*args, **kwargs)
+
+                process.wait = wait_after_child_setup
+                return process
+
+            with mock.patch.object(
+                lifecycle.subprocess, "Popen", side_effect=start_stubborn_fixture
+            ):
+                result = lifecycle.run_host(
+                    [
+                        sys.executable,
+                        str(fake_host("verbose_host.py")),
+                        "--spawn-child",
+                        "--child-lines",
+                        "1500",
+                        "--child-hang-seconds",
+                        "5",
+                        "--child-ignore-term",
+                        "--child-ready-file",
+                        str(ready_file),
+                    ],
+                    env=os.environ,
+                    log_dir=root / "host-logs",
+                    timeout=0.2,
+                    termination_grace=0.05,
+                    check=False,
+                )
 
             self.assertEqual(result.evidence.timeout_phase, "child_io")
             self.assertEqual(result.evidence.availability_state, "failed")
