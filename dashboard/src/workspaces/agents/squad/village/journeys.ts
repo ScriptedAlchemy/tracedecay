@@ -22,6 +22,7 @@ interface Pier {
 export function journeys(scene: T.Object3D) {
   let orchard: T.Group | undefined;
   const places = new Map<string, Pier>();
+  const berths = new Map<string, number>();
   const mail = new T.Group();
   let focus: string | undefined;
   let departed = -Infinity;
@@ -40,7 +41,6 @@ export function journeys(scene: T.Object3D) {
     focus = nextFocus;
     // A boat uses the pool between two bridges. Bring an overflow link into view on demand.
     const maxBoats = Math.max(2, Math.round(Math.max(...centers.map((p) => Math.abs(p.z))) / 29) * 4);
-    let boats = 0;
     const entries = [...all.values()];
     const wanted: Destination[] = [];
     function add(candidates: Destination[], cap: number) {
@@ -49,10 +49,27 @@ export function journeys(scene: T.Object3D) {
       if (chosen && candidates.includes(chosen) && !shown.includes(chosen)) shown[cap - 1] = chosen;
       wanted.push(...shown);
     }
-    add(
-      entries.filter((d) => d.item.kind === 'pr'),
-      maxBoats,
-    );
+    // Preserve the berths that are still in range. A selected overflow PR
+    // replaces only the last boat. Sorting by canonical id also makes a fresh
+    // harbor independent of roster and provider ordering.
+    const boats = entries.filter((d) => d.item.kind === 'pr');
+    for (const [id, berth] of berths)
+      if (berth >= maxBoats || all.get(id)?.item.kind !== 'pr') berths.delete(id);
+    const arrivals = boats.filter((d) => !berths.has(d.item.id))
+      .sort((a, b) => a.item.id < b.item.id ? -1 : a.item.id > b.item.id ? 1 : 0);
+    const occupied = new Set(berths.values());
+    let free = 0;
+    for (const { item } of arrivals) {
+      while (occupied.has(free)) free++;
+      if (free >= maxBoats) break;
+      berths.set(item.id, free++);
+    }
+    if (selected && all.get(selected)?.item.kind === 'pr' && !berths.has(selected)) {
+      for (const [id, berth] of berths)
+        if (berth === maxBoats - 1) berths.delete(id);
+      berths.set(selected, maxBoats - 1);
+    }
+    for (const id of berths.keys()) wanted.push(all.get(id)!);
     add(
       entries.filter((d) => d.item.kind === 'issue' && d.residents.length),
       centers.length,
@@ -84,9 +101,9 @@ export function journeys(scene: T.Object3D) {
     for (const { item, residents } of wanted) {
       let base: T.Vector3;
       if (item.kind === 'pr') {
-        const slot = Math.floor(boats / 2);
-        const z = (boats % 2 ? -1 : 1) * (Math.floor(slot / 2) * 29 + (slot % 2 ? 19 : 7));
-        boats++;
+        const berth = berths.get(item.id)!;
+        const slot = Math.floor(berth / 2);
+        const z = (berth % 2 ? -1 : 1) * (Math.floor(slot / 2) * 29 + (slot % 2 ? 19 : 7));
         base = v(stream(z), 0.12, z);
       } else if (!residents.length) {
         base = grove.clone();

@@ -433,3 +433,26 @@ it('travels between observed stack layers and separately lists issues linked to 
   expect(caption().textContent).toContain('Paving');
   expect(screen.queryByRole('group', { name: 'Stack layers' })).toBeNull();
 });
+
+it('updates an open issue when the missing resident arrives independently of list coverage', async () => {
+  const props = villageFixture();
+  const issue = { id: 'paving', key: '#8', title: 'Paving', scope: 'town', kind: 'issue' as const };
+  const readIssues = vi.fn(async () => ({
+    issues: [issue], partial: true, observedAt: '2026-12-11T00:00:00Z',
+  }));
+  const projectWork = { readIssues };
+  const { container, rerender } = render(<Village {...props} projectWork={projectWork} partialRoster />);
+  await waitFor(() => expect(container.querySelector('.td-town')?.getAttribute('data-ready')).toBe('true'));
+  fireEvent.click(screen.getByText('Explore open issues'));
+  const caption = () => container.querySelector('.td-town-destination')?.textContent;
+  await waitFor(() => expect(caption()).toContain('No link observed · incomplete roster'));
+  const streets = props.streets.map(rows => rows.map(row => ({
+    ...row, actor: { ...row.actor, work: row.actor.id === 'Basil' ? [issue] : [] },
+  })));
+  rerender(<Village {...props} projectWork={projectWork} streets={streets} />);
+  expect(caption()).toContain('Paving');
+  expect(caption()).toContain('Linked in this squad');
+  expect(caption()).toContain('Basil');
+  expect(container.textContent).toContain('Partial list');
+  expect(readIssues).toHaveBeenCalledOnce();
+});

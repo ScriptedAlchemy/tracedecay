@@ -6,6 +6,7 @@ import { workName } from './work.ts';
 import { usePlotZoom } from './usePlotZoom.ts';
 import { currentHomes, fileWorkshop, houseNames } from './history.ts';
 import { region } from './region.ts';
+import { folderLandmark } from './estateLayout.ts';
 import { branchWear, tipLabel, wearGuide, wearNames, type Wear } from './wear.ts';
 import './Repository.css';
 
@@ -173,6 +174,7 @@ export function Repository({
   const seed = squadHash(scope);
   const habitat = region(seed);
   const spot = plots.find((p) => p.key === selected);
+  const landmark = spot?.entry?.folder ? folderLandmark(spot.entry) : undefined;
   const neighbors = spot && roads.flatMap(([a, b]) =>
     a === spot.key ? [b] : b === spot.key ? [a] : []);
   const latest = useRef({ plots, overview, focus: spot?.key ?? null });
@@ -616,11 +618,18 @@ export function Repository({
                 {spot.entry?.path ??
                   [...new Set([spot.tip?.worktree, spot.label].filter(Boolean))].join(' · ')}
               </strong>
+              {landmark && spot.entry && (
+                <span>
+                  {landmark.role} · {landmark.plan.tier} · {spot.entry.files.toLocaleString()} {spot.entry.files === 1 ? 'file' : 'files'}
+                  {landmark.plan.floors.length > 0 && ' · tallest tower ' + landmark.plan.floors[0] + ' floors'}
+                </span>
+              )}
               {spot.entry?.folder && (
                 <button type="button" onClick={() => enter(spot)}>
                   Enter folder
                 </button>
               )}
+              {landmark && <small>Folder names and file extensions suggest the role. File count sets the size.</small>}
               {spot.tip && <span>{tipLabel(spot.tip, value.observedAt, value.baseline)}</span>}
               {spot.entry &&
                 !spot.entry.folder &&
