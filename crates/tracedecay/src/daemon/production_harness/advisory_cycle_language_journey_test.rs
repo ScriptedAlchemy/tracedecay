@@ -391,6 +391,39 @@ async fn advisory_cycle_scope_follows_a_commit_while_the_project_stays_open() {
         json!("refs/heads/main"),
         "{answer}"
     );
+    // A detached checkout has no branch-scoped feedback identity. It cannot
+    // borrow the last attached commit while the project stays open.
+    git(&project, &["switch", "--quiet", "--detach", &opened_head]);
+    let document_uri = url::Url::from_file_path(project.join("src/lib.rs")).expect("document uri");
+    let response = harness
+        .call_tool(
+            &project,
+            "tracedecay_feedback_advisory_cycle",
+            json!({"document_uri": document_uri.as_str(), "format": "json"}),
+        )
+        .await
+        .expect("detached cycle call");
+    let (refused, answer) = tool_answer(&response);
+    assert!(
+        refused,
+        "a detached cycle reused an attached scope: {answer}"
+    );
+    assert_eq!(answer["problem"]["kind"], json!("unavailable"), "{answer}");
+    assert_eq!(
+        answer["problem"]["code"],
+        json!("feedback.advisory-cycle.execution"),
+        "{answer}"
+    );
+
+    git(&project, &["switch", "--quiet", "-c", "reattached"]);
+    let (refused, answer) = settled_advisory_cycle(&harness, &project, "src/lib.rs").await;
+    assert!(!refused, "reattached cycle: {answer}");
+    assert_eq!(cycle_head(&answer), opened_head, "{answer}");
+    assert_eq!(
+        answer["outcome"]["value"]["payload"]["cycle"]["scope"]["branch_ref"],
+        json!("refs/heads/reattached"),
+        "{answer}"
+    );
     harness.shutdown().await;
 }
 

@@ -1147,7 +1147,7 @@ jobs:
       # against this exact upstream commit. Bump deliberately after rerunning
       # scripts/hermes_stock_integration.sh against the new ref locally.
       HERMES_UPSTREAM_REPO: https://github.com/NousResearch/hermes-agent.git
-      HERMES_UPSTREAM_REF: 9dd9ef0ec99a87f078f7272b4323df5440b4b3f9
+      HERMES_UPSTREAM_REF: 3ef6bbd201263d354fd83ec55b3c306ded2eb72a
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
