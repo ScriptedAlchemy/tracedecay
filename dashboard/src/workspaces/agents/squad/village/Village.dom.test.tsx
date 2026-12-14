@@ -123,6 +123,7 @@ function villageFixture() {
     place: i,
     actor: {
       id,
+      threadId: 'thread-' + id,
       name: id,
       link: 'root' as const,
       parentId: null,
@@ -384,10 +385,10 @@ it('locates the operator independently of agent selection and clears it on repla
   const renderVisit = (actorId: string, state: 'focused' | 'composing', stale = false) =>
     <Village {...props} stale={stale} projectWork={{ readIssues: vi.fn(), operator: { actorId, state } }} />;
   const { rerender } = render(renderVisit('Rowan', 'focused'));
-  await waitFor(() => expect(scene.presence).toHaveBeenLastCalledWith('Rowan', false));
+  await waitFor(() => expect(scene.presence).toHaveBeenLastCalledWith({ actorId: 'Rowan', state: 'focused' }));
   expect(screen.getByRole('button', { name: /You’re here · Rowan/ })).toBeTruthy();
   rerender(renderVisit('Basil', 'composing'));
-  expect(scene.presence).toHaveBeenLastCalledWith('Basil', true);
+  expect(scene.presence).toHaveBeenLastCalledWith({ actorId: 'Basil', state: 'composing' });
   expect(props.onSelect).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: /composing · Basil/ }));
   expect(props.onSelect).toHaveBeenCalledWith('Basil');
@@ -400,6 +401,18 @@ it('locates the operator independently of agent selection and clears it on repla
   await openReplay();
   expect(screen.queryByTitle('Visit your T3 thread')).toBeNull();
   expect(scene.presence).toHaveBeenLastCalledWith();
+});
+
+it('moves the operator to a visited child without taking over the camera or changing the active thread', async () => {
+  const props = villageFixture();
+  const operator = { actorId: 'Rowan', state: 'subagent' as const, targetActorId: 'Basil' };
+  const panel = <Village {...props} selectedId="Rowan" projectWork={{ readIssues: vi.fn(), operator }} />;
+  render(panel);
+  await waitFor(() => expect(scene.presence).toHaveBeenLastCalledWith(operator));
+  expect(props.onSelect).not.toHaveBeenCalled();
+  expect(scene.update.mock.lastCall?.[1]).toBe('Rowan');
+  fireEvent.click(screen.getByRole('button', { name: /visiting a subagent · Basil/ }));
+  expect(props.onSelect).toHaveBeenCalledWith('Basil');
 });
 
 it('travels between observed stack layers and separately lists issues linked to the thread', async () => {
@@ -416,7 +429,8 @@ it('travels between observed stack layers and separately lists issues linked to 
   ];
   const first = props.streets[0]![0]!;
   const actor = { ...first.actor, work, checkout: { id: 'town', name: 'Town', branch: 'planning' } };
-  const { container } = render(<Village {...props} streets={[[{ ...first, actor }]]} />);
+  const projectWork = { readIssues: vi.fn(), operator: { actorId: actor.id, state: 'focused' as const } };
+  const { container } = render(<Village {...props} projectWork={projectWork} streets={[[{ ...first, actor }]]} />);
   await waitFor(() => expect(container.querySelector('.td-town')?.getAttribute('data-ready')).toBe('true'));
   fireEvent.click(container.querySelector('.td-town-work')!);
   const caption = () => container.querySelector('.td-town-destination')!;
@@ -427,10 +441,12 @@ it('travels between observed stack layers and separately lists issues linked to 
   expect(layers.getAllByRole('button').length).toBe(2);
   fireEvent.click(layers.getByText('3 · PR #5'));
   expect(caption().textContent).toContain('Railings');
+  expect(scene.presence).toHaveBeenLastCalledWith({ actorId: actor.id, state: 'pr', destinationId: 'right' });
   expect(caption().textContent).not.toContain('foundation');
   fireEvent.click(screen.getByText(/Also linked in these threads/));
   fireEvent.click(within(caption() as HTMLElement).getByText('Issue #8 · town'));
   expect(caption().textContent).toContain('Paving');
+  expect(scene.presence).toHaveBeenLastCalledWith({ actorId: actor.id, state: 'issue', destinationId: 'garden' });
   expect(screen.queryByRole('group', { name: 'Stack layers' })).toBeNull();
 });
 

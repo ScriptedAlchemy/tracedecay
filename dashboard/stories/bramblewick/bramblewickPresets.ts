@@ -10,6 +10,7 @@ import { lots } from '../../src/workspaces/agents/squad/village/geography.ts';
 import { houseNames } from '../../src/workspaces/agents/squad/village/history.ts';
 import { courier, journeys } from '../../src/workspaces/agents/squad/village/journeys.ts';
 import { landmark, landscape } from '../../src/workspaces/agents/squad/village/landscape.ts';
+import type { OperatorAction } from '../../src/workspaces/agents/squad/village/operator.ts';
 import { weather } from '../../src/workspaces/agents/squad/village/overgrowth.ts';
 import { shingles } from '../../src/workspaces/agents/squad/village/paint.ts';
 import { parcel } from '../../src/workspaces/agents/squad/village/parcels.ts';
@@ -110,6 +111,35 @@ for (const writing of [false, true]) {
     signals.traveller(root).pose(writing);
   });
 }
+
+const operatorActions = {
+  focused: 'Operator at rest',
+  composing: 'Operator writing with quill and slate',
+  sent: 'Operator with a sealed letter',
+  subagent: 'Operator with dispatch pennants',
+  pr: 'Operator inspecting a branch diagram',
+  issue: 'Operator holding an issue flower',
+  file: 'Operator inspecting a file with a magnifier',
+  diff: 'Operator comparing documents',
+  terminal: 'Operator with a brass terminal',
+  preview: 'Operator with a spyglass',
+  history: 'Operator consulting a chronicle and hourglass',
+  request: 'Operator raising a request lantern',
+  approved: 'Operator holding an approval stamp',
+  repository: 'Operator reading a foldout map',
+  plan: 'Operator holding a blueprint',
+  device: 'Operator viewing a field device',
+} satisfies Record<OperatorAction, string>;
+for (const [action, title] of Object.entries(operatorActions)) {
+  add('Operator actions', 'operator-' + action, title, root => {
+    signals.traveller(root).action(action as OperatorAction);
+  });
+}
+add('Operator actions', 'operator-walking', 'Operator walking with a map', root => {
+  const operator = signals.traveller(root);
+  operator.action('repository');
+  operator.step(1);
+});
 
 const files = ['src/index.ts', 'lib.rs', 'styles.css', 'README.md'];
 for (const task of Object.keys(activities) as Activity[]) {

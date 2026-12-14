@@ -2,10 +2,16 @@ import * as T from 'three';
 import { squadHash } from '../layout.ts';
 import { creature } from './creatures.ts';
 import { dispose, v } from './models.ts';
+import { traveller } from './operator.ts';
 import type { WalkCharacter } from './walkPeople.ts';
 
 type Role = WalkCharacter['role'];
-type Figure = { actor: T.Group; height: number; step?: (phase: number) => void };
+type Figure = {
+  actor: T.Group;
+  height: number;
+  step?: (phase: number) => void;
+  action?: ReturnType<typeof traveller>['action'];
+};
 
 export function walkCharacters(
   scene: T.Scene,
@@ -15,7 +21,13 @@ export function walkCharacters(
 ) {
   const figures = new Map<Role, Figure>();
   function make(person: WalkCharacter): Figure | undefined {
-    if (person.role === 'traveller') return makeTraveller();
+    if (person.role === 'traveller') {
+      if (!person.action) return makeTraveller();
+      const figure = traveller(scene);
+      figure.root.scale.setScalar(0.78 * gateScale);
+      figure.action(person.action);
+      return { actor: figure.root, height: 2.42, step: figure.step, action: figure.action };
+    }
     if (person.role !== 'gate') return makeKeeper?.(person.role);
     const seed = squadHash(person.actorId);
     const guest = creature(seed % 4, seed);
@@ -30,7 +42,12 @@ export function walkCharacters(
       const owner = figure.actor.userData;
       const person = people.find(p => p.role === role);
       if (person && person.actorId === owner.actorId && person.threadId === owner.threadId &&
+        !!person.action === !!figure.action &&
         (role !== 'gate' || (person.active === owner.active && person.requests === owner.requests))) {
+        if (person.action && person.action !== owner.action) {
+          figure.action?.(person.action);
+          changed = true;
+        }
         Object.assign(owner, person);
         continue;
       }

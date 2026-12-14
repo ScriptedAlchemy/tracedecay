@@ -57,6 +57,23 @@ it('removes character meshes when evidence disappears and changes the owner on r
   dispose(scene);
 });
 
+it('keeps one operator rig through activity changes and retires it when its thread leaves', () => {
+  const scene = new Scene();
+  const cast = walkCharacters(scene, () => ({ actor: group(scene), height: 1 }), 0.55);
+  const lead = row('lead', 'a');
+  cast.update(walkPeople(lead, [lead], [lead], 'focused'));
+  const player = cast.traveller!.actor;
+  expect(player.name).toBe('operator');
+  expect(player.userData.threadId).toBe('a');
+  expect(cast.update(walkPeople(lead, [], [], 'repository'))).toBe(true);
+  expect(cast.traveller!.actor).toBe(player);
+  expect(player.getObjectByName('foldout-map')?.visible).toBe(true);
+  expect(cast.update(walkPeople(lead, [], [], 'repository'))).toBe(false);
+  expect(scene.children).toEqual([player]);
+  cast.update(walkPeople(undefined, [], [], 'focused'));
+  expect(scene.children).toEqual([]);
+});
+
 it('renders an ordinary flower when an issue loses its sole verified gardener', () => {
   const scene = new Scene();
   const port = journeys(scene);

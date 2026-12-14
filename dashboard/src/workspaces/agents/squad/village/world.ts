@@ -1,4 +1,5 @@
 import * as T from 'three';
+import type { OperatorVisit } from '../model.ts';
 import { weather } from './overgrowth.ts';
 import { branchWear } from './wear.ts';
 import { region } from './region.ts';
@@ -51,7 +52,8 @@ export function mountWorld(
   const gl = renderer.getContext() as WebGL2RenderingContext;
   const scene = new T.Scene();
   const visitor = traveller(scene);
-  let here: string | undefined;
+  let here: OperatorVisit | undefined;
+  let actionStart = 0;
   const port = group(scene);
   const harbor = journeys(port);
   const post = parcels(scene);
@@ -240,10 +242,12 @@ export function mountWorld(
       detailed.set(id, { key, building, rig, location });
       renderer.shadowMap.needsUpdate = true;
     }
-    const operator = here && !stale && !replayMoment && citizens.find((c) => c.row.actor.id === here);
+    const owner = here && !stale && !replayMoment && citizens.find(c => c.row.actor.id === here?.actorId);
     visitor.root.visible = false;
-    if (operator && operator.row.actor.threadId) {
-      visitor.root.userData = { actorId: operator.row.actor.id, threadId: operator.row.actor.threadId };
+    visitor.root.userData = {};
+    if (owner && owner.row.actor.threadId) {
+      const operator = citizens.find(c => c.row.actor.id === here?.targetActorId && c.row.actor.threadId) ?? owner;
+      visitor.root.userData = { actorId: owner.row.actor.id, threadId: owner.row.actor.threadId };
       const index = level === 'district' ? pages[operator.street]!.area.first : operator.street;
       const at = level === 'home' ? operator.at : pins.get(index);
       if (at && (level !== 'home' || detailed.has(operator.row.actor.id))) {
@@ -414,8 +418,6 @@ export function mountWorld(
     aim.lerp(target, smooth);
     span += (width - span) * smooth;
     if (changed || moving) view();
-    const writing = visitor.root.visible && visitor.writing.visible && !paused;
-    if (writing) visitor.pose(true, now / 1000);
     const animate = (replayWalking || work || time < animateUntil) && !paused && !stale;
     if (animate) time += dt;
     if (animate || changed || moving) {
@@ -423,9 +425,29 @@ export function mountWorld(
       harbor.tick(time);
       post.tick(time);
     }
+    const pier = here?.destinationId && harbor.places.get(here.destinationId);
+    if (pier && !stale && !replayMoment && visitor.root.userData.actorId === here?.actorId) {
+      visitor.root.visible = true;
+      const garden = pier.state === 'garden';
+      if (garden) {
+        visitor.root.position.copy(pier.base);
+        visitor.root.position.x += 1.18;
+        visitor.root.position.z += 0.55;
+      } else {
+        const feet = visitor.root.position;
+        if (pier.state === 'draft') feet.set(-0.18, 0.36, 0.41);
+        else feet.set(0.22, 0.405, 0.74);
+        pier.root.localToWorld(feet);
+      }
+      visitor.root.rotation.y = garden ? -0.62 : pier.root.rotation.y - 0.28;
+      visitor.root.scale.setScalar(garden ? 0.86 : 0.47);
+    }
+    const elapsed = paused ? 0 : Math.max(0, (now - actionStart) / 1000);
+    const acting = visitor.root.visible && !paused && here?.state === 'composing';
+    if (visitor.root.visible && here) visitor.action(here.state, elapsed);
     renderer.render(scene, camera);
     changed = false;
-    if (animate || moving || writing) {
+    if (animate || moving || acting) {
       fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
       schedule();
     }
@@ -555,7 +577,7 @@ export function mountWorld(
       )
     )
       animateUntil = Math.max(animateUntil, time + 2.5);
-    const sites = harbor.update(places, destination, id, positions, centers, time, paused || stale);
+    const sites = harbor.update(places, destination, id, positions, centers, time, paused || stale, here?.destinationId);
     resizeFit();
     if (visiting !== destination || chosen !== id) animateUntil = Math.max(animateUntil, time + 1.4);
     for (const site of sites.values()) animateUntil = Math.max(animateUntil, site.launch + 3);
@@ -564,7 +586,7 @@ export function mountWorld(
       focus(site.base, 8.6);
     } else if (visiting && !destination && !id) reset();
     visiting = destination;
-    if (id && (id !== chosen || closeUp)) {
+    if (!site && id && (id !== chosen || closeUp)) {
       const c = citizens.find((x) => x.row.actor.id === id);
       if (c) {
         const center = c.house.clone().lerp(c.at, 0.41);
@@ -724,9 +746,9 @@ export function mountWorld(
   document.addEventListener('visibilitychange', wake);
   return {
     update,
-    presence(actorId?: string, composing = false) {
-      here = actorId;
-      visitor.pose(composing);
+    presence(visit?: OperatorVisit) {
+      here = visit;
+      actionStart = performance.now();
       wake();
     },
     zoom,

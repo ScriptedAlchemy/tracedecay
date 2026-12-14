@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import type { OperatorAction } from './village/operator.ts';
 
 export interface Checkout {
   readonly id: string;
@@ -101,9 +102,15 @@ export interface MapQuery {
   offset: number;
   branches: boolean;
 }
+export interface OperatorVisit {
+  readonly actorId: string;
+  readonly state: OperatorAction;
+  readonly targetActorId?: string;
+  readonly destinationId?: string;
+}
 export interface ProjectWork {
   readonly currentActorId?: string;
-  readonly operator?: { readonly actorId: string; readonly state: 'focused' | 'composing' };
+  readonly operator?: OperatorVisit;
   inspectPath?: (path: string) => void;
   readMap?: (query: MapQuery, signal: AbortSignal) => Promise<RepositorySurvey>;
   readIssues(signal: AbortSignal): Promise<OpenIssues>;

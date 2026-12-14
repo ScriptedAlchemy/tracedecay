@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useLayoutEffect, useRef, useState } from 'react';
 import { actorLabel, actorStatus } from '../model.ts';
+import { operatorLabels } from './operatorVisit.ts';
 import { StreetGuide } from './StreetGuide.tsx';
 import { neighborhoods, working, type Resident } from './residents.ts';
 import { destinations, workName, workStatus, checkoutLabel, type Destination } from './work.ts';
@@ -206,12 +207,24 @@ export function Village({
   const count = position === 0 && historyAt?.id ? history.length : position;
   const scrubbing = count < history.length;
   const operator = live && !stale && !replay && !scrubbing ? projectWork?.operator : undefined;
-  const hostActor = operator && actors.get(operator.actorId);
+  const owner = operator && actors.get(operator.actorId);
+  const hostActor = owner?.threadId ? owner : undefined;
+  const target = operator?.targetActorId && actors.get(operator.targetActorId);
+  const targetActor = target && target.threadId ? target : hostActor;
+  const localVisit = operator?.state === 'focused' ? spot?.item : undefined;
+  const action = localVisit?.kind ?? operator?.state;
+  const destinationId = localVisit?.id ?? operator?.destinationId;
+  const atWork = destinationId && places.get(destinationId);
   useLayoutEffect(() => {
-    if (!loaded || !hostActor) return;
-    loaded.presence(hostActor.id, operator?.state === 'composing');
+    if (!loaded || !hostActor || !action) return;
+    loaded.presence({
+      actorId: hostActor.id,
+      state: action,
+      ...(targetActor && targetActor !== hostActor && { targetActorId: targetActor.id }),
+      ...(destinationId && { destinationId }),
+    });
     return () => loaded.presence();
-  }, [loaded, hostActor, operator?.state]);
+  }, [loaded, hostActor, action, targetActor, destinationId]);
   const watch = useWatch(people, !live || paused || stale || !!replay || scrubbing || !ready, selectedId, host);
   const frame =
     replayMoment?.records[0]?.actor ?? watch.shot?.actor ?? chosen?.actor.id ?? null;
@@ -316,7 +329,7 @@ export function Village({
     );
     if (replayWasOpen.current && !replayMoment && !frame) loaded.reset();
     replayWasOpen.current = !!replayMoment;
-  }, [visible, frame, links, paused, replayMoment, replayPlaying, scrubbing, stale, ready, loaded, places, spot]);
+  }, [visible, frame, links, paused, replayMoment, replayPlaying, scrubbing, stale, ready, loaded, places, spot, destinationId]);
   useEffect(() => {
     const canvas = host.current!;
     const media = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -396,10 +409,12 @@ export function Village({
           )}
           <div className="td-town-title">
             <strong>Bramblewick</strong>
-            {hostActor && (
-              <button type="button" className="td-town-operator" aria-pressed={hostActor.id === selectedId}
-                title="Visit your T3 thread" onClick={() => follow(hostActor.id)}>
-                {operator?.state === 'composing' ? '✎ You’re composing' : 'You’re here'} · {actorLabel(hostActor, discriminators)}
+            {hostActor && targetActor && action && (
+              <button type="button" className="td-town-operator"
+                aria-pressed={atWork ? atWork === spot : targetActor.id === selectedId}
+                title={atWork ? 'Visit ' + atWork.item.key : 'Visit your T3 thread'}
+                onClick={() => atWork ? visit(atWork.item.id) : follow(targetActor.id)}>
+                {operatorLabels[action]} · {atWork ? atWork.item.key : actorLabel(targetActor, discriminators)}
               </button>
             )}
             <span className="td-town-region">{habitat.title}</span>

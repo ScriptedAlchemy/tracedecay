@@ -1,16 +1,23 @@
 import { actorLabel, sessionDiscriminators } from '../model.ts';
+import type { OperatorAction } from './operator.ts';
 import { working, type Resident } from './residents.ts';
 
 export interface WalkCharacter {
   role: 'traveller' | 'fox' | 'rabbit' | 'gate';
   actorId: string;
+  action?: OperatorAction;
   threadId: string;
   name: string;
   active: boolean;
   requests: number;
 }
 
-export function walkPeople(traveller: Resident | undefined, shop: readonly Resident[], gate: readonly Resident[]) {
+export function walkPeople(
+  traveller: Resident | undefined,
+  shop: readonly Resident[],
+  gate: readonly Resident[],
+  operator?: OperatorAction,
+) {
   const assigned = new Set<string>();
   const roster = new Map<string, Resident>();
   for (const row of [traveller, ...shop, ...gate]) {
@@ -25,6 +32,7 @@ export function walkPeople(traveller: Resident | undefined, shop: readonly Resid
     people.push({
       role, actorId: actor.id, threadId: actor.threadId, name: actorLabel(actor, names),
       active: working(row), requests: row.requests,
+      ...(role === 'traveller' && operator && { action: operator }),
     });
   }
   const available = (rows: readonly Resident[]) => rows

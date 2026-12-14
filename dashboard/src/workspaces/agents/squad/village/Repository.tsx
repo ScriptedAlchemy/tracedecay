@@ -107,6 +107,7 @@ export function Repository({
   survey,
   departure,
   travellerId,
+  operator,
   snapshot,
   inspect,
   scope,
@@ -117,6 +118,7 @@ export function Repository({
   survey: ReturnType<typeof useSurvey>;
   departure?: string | undefined;
   travellerId?: string | undefined;
+  operator?: ProjectWork['operator'];
   snapshot?: 'saved' | 'historical';
   inspect?: ProjectWork['inspectPath'];
   scope: string;
@@ -643,7 +645,8 @@ export function Repository({
       >
         <canvas ref={canvas} aria-hidden="true" />
         {onFoot && graphics.current && <Walk graphics={graphics.current} plots={plots}
-          traveller={people.find(({ actor }) => actor.id === travellerId &&
+          operator={operator?.state}
+          traveller={people.find(({ actor }) => actor.id === (operator?.actorId ?? travellerId) &&
             actor.checkout?.id === value.checkoutId && actor.checkout.branch === value.branch)}
           bookmark={walking.bookmark} initial={spot?.key} exit={endWalk}
           back={query.directory ? up : undefined} inspectable={!!inspect} residents={visitorsAt} visitResident={visit}
