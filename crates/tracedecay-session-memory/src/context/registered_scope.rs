@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use tracedecay_contracts::ResolvedScope;
 use tracedecay_domain::{ProjectId, RefId};
 use tracedecay_runtime_core::git_repository::{
-    GitRepositoryError, GitTopologyProbeError, try_repository_topology,
+    GitRepositoryError, GitRepositoryTopologyV1, GitTopologyProbeError, repository_topology,
+    try_repository_topology,
 };
 use tracedecay_runtime_core::path_safety::canonical_existing_identity;
 use tracedecay_runtime_core::scope_identity::{repository_id_for, worktree_id_for};
@@ -34,7 +35,24 @@ impl RegisteredScopeResolver {
         requested_root: &Path,
         project_id: &ProjectId,
     ) -> Result<PathBuf, ApplicationScopeError> {
-        resolve_authorized_root(registered_root, requested_root, project_id)
+        resolve_authorized_root(
+            registered_root,
+            requested_root,
+            project_id,
+            try_repository_topology,
+        )
+    }
+
+    /// As [`Self::canonical_scope_root`], but join a concurrent topology walk.
+    /// Only call on a blocking worker with a deadline on the caller's wait.
+    pub fn canonical_scope_root_blocking(
+        registered_root: &Path,
+        requested_root: &Path,
+        project_id: &ProjectId,
+    ) -> Result<PathBuf, ApplicationScopeError> {
+        resolve_authorized_root(registered_root, requested_root, project_id, |root| {
+            repository_topology(root).map_err(GitTopologyProbeError::from)
+        })
     }
 
     #[tracing::instrument(name = "usecases.context.registered_scope", level = "trace", skip_all)]
@@ -43,7 +61,7 @@ impl RegisteredScopeResolver {
         requested_root: &Path,
         project_id: &ProjectId,
     ) -> Result<ResolvedScope, ApplicationScopeError> {
-        let scope_root = resolve_authorized_root(registered_root, requested_root, project_id)?;
+        let scope_root = Self::canonical_scope_root(registered_root, requested_root, project_id)?;
         let repository_id = repository_id_for(&scope_root)
             .map_err(|error| ApplicationScopeError::Resolution(error.to_string()))?;
         let worktree_id = worktree_id_for(&scope_root)
@@ -63,13 +81,16 @@ fn resolve_authorized_root(
     registered_root: &Path,
     requested_root: &Path,
     project_id: &ProjectId,
+    topology: impl FnOnce(
+        &Path,
+    ) -> Result<std::sync::Arc<GitRepositoryTopologyV1>, GitTopologyProbeError>,
 ) -> Result<PathBuf, ApplicationScopeError> {
     let registered_root = canonical_root(registered_root, "registered root")?;
     let requested_root = canonical_root(requested_root, "requested root")?;
     // A checkout may be nested under the registered checkout. Resolve its
     // actual Git root before ordinary subdirectories converge on their owner;
     // lexical containment alone cannot authorize another repository.
-    let scope_root = match try_repository_topology(&requested_root) {
+    let scope_root = match topology(&requested_root) {
         Ok(topology) => {
             let checkout = topology.worktree_root.clone().ok_or_else(|| {
                 ApplicationScopeError::Resolution(format!(
