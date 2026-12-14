@@ -376,6 +376,17 @@
 .td-town .td-town-work {
   white-space: nowrap;
 }
+.td-town .td-town-work:has(small) {
+  flex-direction: column;
+  gap: 1px;
+  padding-inline: 5px;
+}
+.td-town-work small {
+  max-width: 66px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font: 600 10px/1.2 monospace;
+}
 @container town (width<500px) {
   .td-town-label b,
   .td-town-label i {
@@ -611,6 +622,7 @@
 }
 
 .td-town-title .td-town-operator {
+  pointer-events: none;
   display: block;
   max-width: min(210px, 52cqi);
   overflow: hidden;

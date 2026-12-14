@@ -1,6 +1,6 @@
 import { useFeatureClient } from '@t3tools/plugin-api/feature-client';
 import type { PluginPageProps, UiPlugin, WorkspaceActionResult, WorkspacePanelProps } from '@t3tools/plugin-api/ui';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Actor, RequestOwner, Squad, MapQuery, GraphQuery, ProjectWork, VillageViewpoint } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { navigationResult, type SourceActions } from './sourceNavigation.ts';
 import { operatorVisit } from '../../../dashboard/src/workspaces/agents/squad/village/operatorVisit.ts';
@@ -31,7 +31,7 @@ type SquadPageProps = PluginPageProps & {
   readonly openRuntimeRequest?: (owner: RequestOwner) => Promise<WorkspaceActionResult>;
 };
 
-type PanelState = { selectedId: string | null; focus?: RequestOwner; source?: ProjectWork['sourceReturn'] };
+type PanelState = { selectedId: string | null; source?: ProjectWork['sourceReturn'] };
 const panelStateKey = 'tracedecay.workspace.selection';
 const panelLimit = 64;
 
@@ -52,9 +52,19 @@ function restorePanelStates(): Map<string, PanelState> {
 
 const panelStates = restorePanelStates();
 
+type RequestIntent = { readonly owner: RequestOwner; completed: boolean; onComplete?: () => void };
+const requests = new Map<string, RequestIntent>();
+
+function rememberPanelValue<T>(values: Map<string, T>, panel: string, value: T | null) {
+  values.delete(panel);
+  if (value !== null) values.set(panel, value);
+  const oldest = values.keys().next();
+  if (values.size > panelLimit && !oldest.done) values.delete(oldest.value);
+}
+
 function savePanelState(panel: string, state: PanelState) {
   panelStates.delete(panel);
-  if (state.selectedId !== null || state.focus) panelStates.set(panel, state);
+  if (state.selectedId !== null) panelStates.set(panel, state);
   const oldest = panelStates.keys().next();
   if (panelStates.size > panelLimit && !oldest.done) panelStates.delete(oldest.value);
   try {
@@ -117,13 +127,29 @@ function ProjectPanel({ environmentId, projectId, workspace, openRuntimeRequest,
   const [canInspect, setCanInspect] = useState(false);
   const panel = JSON.stringify([environmentId, projectId, workspace?.scope.threadId]);
   const [sourceReturn, setSourceReturn] = useState(() => panelStates.get(panel)?.source);
-  const [returning, setReturning] = useState(() => panelStates.get(panel)?.focus);
+  const [returning, setReturning] = useState<RequestOwner>();
   const [selectedId, select] = useState<string | null>(() => panelStates.get(panel)?.selectedId ?? null);
+  useLayoutEffect(() => {
+    // Only the returning mount can claim focus. The host may still be resolving the handoff.
+    const request = requests.get(panel);
+    if (!request) return;
+    const restore = () => {
+      requests.delete(panel);
+      setReturning(request.owner);
+    };
+    if (request.completed) {
+      restore();
+      return;
+    }
+    request.onComplete = restore;
+    return () => {
+      if (request.onComplete === restore) delete request.onComplete;
+    };
+  }, [panel]);
   useEffect(() => {
     if (model && sourceReturn && panelStates.get(panel)?.source === sourceReturn)
       savePanelState(panel, { selectedId });
     if (returning && model) {
-      if (panelStates.get(panel)?.focus === returning) savePanelState(panel, { selectedId });
       setReturning(undefined);
     }
   }, [returning, model, panel, selectedId, sourceReturn]);
@@ -182,6 +208,7 @@ function ProjectPanel({ environmentId, projectId, workspace, openRuntimeRequest,
             select(null);
             setReturning(undefined);
             setSourceReturn(undefined);
+            requests.delete(panel);
             savePanelState(panel, { selectedId: null });
             setWarning('Project evidence is unavailable for this project.');
           } else setWarning(outcome.kind === 'conflict' ? changed : offline);
@@ -241,18 +268,27 @@ function ProjectPanel({ environmentId, projectId, workspace, openRuntimeRequest,
     } : undefined;
 
   async function openRequest(owner: RequestOwner) {
-    if (owner.environmentId !== environmentId || owner.projectId !== projectId)
-      throw new Error('This request belongs to a different project.');
-    const action = workspace
-      ? workspace.actions.openResource({
-        kind: 'runtime-request', environmentId, threadId: owner.threadId, requestId: owner.requestId,
-      })
-      : await openRuntimeRequest?.(owner);
-    const result = action && await navigationResult(action);
-    if (!result) throw new Error('T3 request navigation is unavailable.');
-    if (result.status === 'refused') throw new Error(`T3 declined to open this request (${result.reason}).`);
-    if (result.status !== 'completed') throw new Error('T3 could not open this request.');
-    savePanelState(panel, { selectedId: panelStates.get(panel)?.selectedId ?? null, focus: owner });
+    const request: RequestIntent = { owner, completed: false };
+    setReturning(undefined);
+    rememberPanelValue(requests, panel, request);
+    try {
+      if (owner.environmentId !== environmentId || owner.projectId !== projectId)
+        throw new Error('This request belongs to a different project.');
+      const action = workspace
+        ? workspace.actions.openResource({
+          kind: 'runtime-request', environmentId, threadId: owner.threadId, requestId: owner.requestId,
+        })
+        : await openRuntimeRequest?.(owner);
+      const result = action && await navigationResult(action);
+      if (!result) throw new Error('T3 request navigation is unavailable.');
+      if (result.status === 'refused') throw new Error(`T3 declined to open this request (${result.reason}).`);
+      if (result.status !== 'completed') throw new Error('T3 could not open this request.');
+      if (requests.get(panel) !== request || ('returnFocus' in result && result.returnFocus === false)) return;
+      request.completed = true;
+      request.onComplete?.();
+    } finally {
+      if (!request.completed && requests.get(panel) === request) requests.delete(panel);
+    }
   }
 
   function inspectPath(path: string) {
@@ -339,6 +375,8 @@ function ProjectPanel({ environmentId, projectId, workspace, openRuntimeRequest,
       {...(returning && { returnToRequest: returning })}
       onSelect={id => {
         const next = selectedId === id ? null : id;
+        requests.delete(panel);
+        setReturning(undefined);
         savePanelState(panel, { selectedId: next });
         setSourceError(null);
         setSourceReturn(undefined);

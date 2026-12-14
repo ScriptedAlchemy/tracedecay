@@ -149,6 +149,45 @@ describe('grounded repository traversal', () => {
     wall.material.dispose();
   });
 
+  it('slides along rotated solids and unsupported deck edges without losing low-rate input', () => {
+    const wall = new Mesh(new BoxGeometry(0.1, 3, 6), new MeshBasicMaterial());
+    wall.position.y = 1.5;
+    wall.rotation.y = Math.PI / 4;
+    const floor = rectangularGround(0, 0, 20, 20);
+    const deck = rectangularGround(-2, 0, 4, 6);
+    for (const pt of new Set(deck.flat())) (pt as Vector3).applyAxisAngle(new Vector3(0, 1, 0), Math.PI / 4);
+    for (const surface of [walkSurface(floor, walkingObstacles(wall), 1), walkSurface(deck, [], 1)]) {
+      const at = surface.move(pose(-0.15, 0.15), 1, 0);
+      expect(at.x).toBeGreaterThan(0.3);
+      expect(at.z).toBeGreaterThan(0.5);
+      expect(surface.grounded(at.x, at.z)).toBe(0);
+    }
+    const open = walkSurface(floor, [], 1);
+    for (const rate of [5, 10, 15, 60]) {
+      let at = pose();
+      for (let i = 0; i < rate; i++) at = walkStep(at, new Set(['forward']), 1 / rate, open);
+      expect(at.z).toBeCloseTo(-2.4);
+    }
+    wall.geometry.dispose();
+    wall.material.dispose();
+  });
+
+  it('blocks a swept corner graze even when both endpoints are clear', () => {
+    const box = new Mesh(new BoxGeometry(1, 3, 1), new MeshBasicMaterial());
+    box.position.y = 1.5;
+    const surface = walkSurface(rectangularGround(0, 0, 20, 20), walkingObstacles(box), 1);
+    const start = pose(-0.632936075, -0.590509668);
+    const shift = 0.06 / Math.SQRT2;
+    expect(surface.grounded(start.x, start.z)).toBe(0);
+    expect(surface.grounded(start.x + shift, start.z - shift)).toBe(0);
+    const end = surface.move(start, shift, -shift);
+    for (let i = 0; i <= 20; i++) {
+      expect(surface.grounded(start.x + (end.x - start.x) * i / 20, start.z + (end.z - start.z) * i / 20)).toBe(0);
+    }
+    box.geometry.dispose();
+    box.material.dispose();
+  });
+
   it('omits decorative tread from body obstacles while retaining rails and requiring authoritative ground', () => {
     const root = new Group(), tread = new Group(), nested = new Group();
     const material = new MeshBasicMaterial(), geometry = new BoxGeometry(0.2, 0.02, 0.3);
@@ -280,4 +319,25 @@ describe('grounded repository traversal', () => {
     expect(walkStep(pose(), new Set(), 0.05, surface)).toEqual(pose());
     expect(walkStep(pose(), new Set(['turn-right']), 0.05, surface).bearing).toBeGreaterThan(0);
   });
+});
+
+it('protects the head beneath a sloping sign and the body beside transformed walls', () => {
+  const ground = rectangularGround(0, 0, 20, 20);
+  const material = new MeshBasicMaterial();
+  const sign = new Mesh(new BoxGeometry(2, 0.1, 1.4), material);
+  sign.position.y = 1.1;
+  sign.rotation.z = 0.55;
+  const street = walkSurface(ground, walkingObstacles(sign), 1);
+  expect(street.move(pose(0.36, 1.4), 0, -1.4).z).toBeGreaterThan(0.7);
+  const parent = new Group(), wall = new Mesh(new BoxGeometry(1.5, 2, 0.4), material);
+  wall.position.y = 1;
+  wall.rotation.y = Math.PI / 4;
+  parent.add(wall);
+  for (const scale of [2.5, -2.5, -1]) {
+    parent.scale.x = scale;
+    const surface = walkSurface(ground, walkingObstacles(parent), 1);
+    expect(surface.grounded(-0.6 * scale, 0.2)).toBeUndefined();
+    expect(surface.grounded(0, 2)).toBe(0);
+  }
+  sign.geometry.dispose(); wall.geometry.dispose(); material.dispose();
 });

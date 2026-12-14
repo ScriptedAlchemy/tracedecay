@@ -45,7 +45,13 @@ async function mountSquad(t) {
     window.props = scope => ({
       scope,
       activity: { subscribe(refresh) { window.refresh = refresh; return () => {}; } },
-      actions: { openResource(resource) { window.opened.push(resource); return { status: 'completed' }; } },
+      actions: { openResource(resource) {
+        window.opened.push(resource);
+        if (window.finish) return { status: 'pending', result: new Promise(resolve => {
+          window.finish[resource.requestId] = resolve;
+        }) };
+        return { status: 'completed' };
+      } },
     });
     window.show = (next = scope) => window.mount(window.client, window.props(next));
     window.showProject = (next = { environmentId: scope.environmentId, projectId: scope.projectId }) => window.mount(window.client, {
@@ -53,7 +59,7 @@ async function mountSquad(t) {
       actions: { async openRuntimeRequest(resource) {
         if (window.refuseRequest) return { status: 'refused', reason: 'unavailable' };
         window.opened.push(resource);
-        return { status: 'completed' };
+        return window.projectRequestResult ?? { status: 'completed' };
       } },
       openPluginView: async () => false,
     }, 'navigation.page');
@@ -127,6 +133,21 @@ test('the project page opens the exact owning request and restores only its own 
     await attention(page).getByRole('alert').waitFor();
     assert.equal((await page.evaluate(() => window.opened)).length, 1);
     assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
+
+    await page.evaluate(() => {
+      window.refuseRequest = false;
+      window.projectRequestResult = { status: 'completed', returnFocus: false };
+    });
+    await attention(page).getByRole('button', { name: 'Open request' }).click();
+    await attention(page).getByRole('alert').waitFor({ state: 'detached' });
+    assert.equal((await page.evaluate(() => window.opened)).length, 2);
+    await page.evaluate(() => window.unmount());
+    await attention(page).waitFor({ state: 'detached' });
+    await page.evaluate(() => window.showProject());
+    await selectedHeading(page).waitFor();
+    assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
+    assert.equal(await page.getByRole('button', { name: 'Requests', exact: true }).getAttribute('aria-expanded'), 'false');
+    assert.doesNotMatch(await focusedRequest(page), /deep-request/);
     assert.deepEqual(errors, []);
   });
 
@@ -168,6 +189,53 @@ test('the emitted panel keeps its scoped selection across ordinary remounts and 
     assert.equal(await selectedHeading(page).count(), 0);
     await remount(page);
     assert.equal(await selectedHeading(page).count(), 0);
+    assert.deepEqual(errors, []);
+  });
+
+test('only the newest workspace request can restore focus once after an asynchronous departure',
+  { skip: !process.env.T3_ROOT, timeout: 90000 }, async t => {
+    const { page, errors } = await mountSquad(t);
+    await page.evaluate(() => {
+      const [request] = window.requests;
+      window.requests = ['older', 'newer'].map(requestId =>
+        ({ ...request, owner: { ...request.owner, requestId } }));
+      window.finish = {};
+      return window.show();
+    });
+    const card = id => attention(page).getByRole('listitem').filter({ hasText: id });
+    const open = id => card(id).getByRole('button', { name: 'Open request' });
+    const returnToAgent = async () => {
+      await remount(page);
+      assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
+      assert.doesNotMatch(await focusedRequest(page), /older|newer/);
+    };
+
+    await openAttention(page);
+    await open('older').click();
+    await card('newer').getByRole('button', { name: 'Grandchild' }).click();
+    await page.evaluate(() => window.finish.older({ status: 'completed' }));
+    await returnToAgent();
+
+    await open('older').click();
+    await open('newer').click();
+    await returnToAgent();
+    await page.evaluate(() => window.finish.newer({ status: 'completed' }));
+    await open('newer').and(page.locator(':focus')).waitFor();
+    await page.evaluate(() => window.finish.older({ status: 'completed' }));
+    assert.match(await focusedRequest(page), /newer/);
+    await returnToAgent();
+
+    await open('older').click();
+    await card('older').getByRole('button', { name: 'Opening…' }).waitFor();
+    await page.evaluate(() => window.finish.older({ status: 'refused', reason: 'unavailable' }));
+    await card('older').getByRole('alert').waitFor();
+    await returnToAgent();
+
+    await open('newer').click();
+    await page.evaluate(() => window.finish.newer({ status: 'completed', returnFocus: false }));
+    await open('newer').waitFor();
+    assert.equal(await card('newer').getByRole('alert').count(), 0);
+    await returnToAgent();
     assert.deepEqual(errors, []);
   });
 

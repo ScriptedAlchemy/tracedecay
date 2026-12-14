@@ -589,7 +589,9 @@ export function mountWorld(
     pages = neighborhoods(streets);
     districtCount = pages.filter((p) => p.area.first === p.index).length;
     markerKey = '';
-    const shown = new Map(citizens.filter((c) => !c.row.recorded).map((c) => [c.row.actor.id, c.tasks[0]]));
+    const shown = new Map(
+      citizens.filter((c) => !c.row.recorded).map((c) => [c.row.actor.id, c.benches?.[0] ?? c.tasks[0]]),
+    );
     citizens = streets.flatMap((rows, street) =>
       rows.map((row) => {
         const tasks = keepCurrentStation(occupations(row), row.recorded ? undefined : shown.get(row.actor.id));

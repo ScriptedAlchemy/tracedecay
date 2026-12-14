@@ -179,7 +179,12 @@ export function CheckDetails({
             <small>
               PR head {value.headSha ?? 'unknown'} · Details observed {observationTime(value.detailObservedAt)}
             </small>
-            <small>Checked commit unknown · Checks observed {observationTime(value.observedAt)}</small>
+            <small>
+              Checked commit {value.checksCommit ?? 'unknown'}
+              {value.checksMatchHead === 'different' && ' · not the current PR head'}
+              {value.checksMatchHead === 'same' && ' · matches PR head'}
+              {' · '}Checks observed {observationTime(value.observedAt)}
+            </small>
             <small>
               {value.parts.map(({ part, state }) => part + ' ' + state).join(' · ')} ·{' '}
               {value.activity?.commentsTruncated && 'Comments truncated · '}

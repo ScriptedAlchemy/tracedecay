@@ -11,7 +11,7 @@ import { brush, skyline } from './paint.ts';
 import { daylight } from './lighting.ts';
 import { region } from './region.ts';
 import type { Plot } from './Repository.tsx';
-import { walkRoad, type WalkPose } from './walkRoad.ts';
+import { walkOrigin, walkRoad, type WalkPose } from './walkRoad.ts';
 import { canopyTree } from './vegetation.ts';
 import type { RoadGrade, WorldMap } from './worldmap.ts';
 
@@ -170,7 +170,7 @@ export function walkScene(
   light.castShadow = true;
   const camera = new T.PerspectiveCamera(60, 1, 0.005, 10);
   const village = group(scene);
-  const origin = world.order.find(key => (world.land.get(key)?.degree ?? 0) > 0);
+  const origin = walkOrigin(world, plots, addresses);
   const originFact = origin ? world.land.get(origin) : undefined;
   const neighbours = plots.flatMap(plot => {
     const edge = world.routes.find(route => (route.from === origin && route.to === plot.key) ||

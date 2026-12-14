@@ -11,13 +11,14 @@ const plots: Plot[] = ['src/a.ts', 'tests/b.ts', 'modules/c.ts'].map((path) => (
   entry: { path, folder: false, extension: '.ts', files: 1, changed: 0 },
 }));
 const snapshot = { checkoutId: 'fixture', head: null };
-const world = worldMap(plots.map(plot => plot.entry!), snapshot, {
+const graph = (origin: Plot) => worldMap(plots.map(plot => plot.entry!), snapshot, {
   ...snapshot, state: 'partial', generation: 'fixture', observedAt: 1,
   nodes: plots.map(plot => ({ id: plot.key, path: plot.key, kind: 'file' })),
-  edges: [plots[0]!, plots[2]!].map(plot => ({ id: plot.key, source: plots[1]!.key,
+  edges: plots.filter(plot => plot !== origin).map(plot => ({ id: plot.key, source: origin.key,
     target: plot.key, kind: 'imports', authority: 'module_resolved' })),
   coverage: { filesListed: 3, filesIndexed: 3, unresolved: 0, truncated: false, limitations: [] },
 });
+const world = graph(plots[1]!);
 function mount(walkable = true) {
   const frames = new Map<number, FrameRequestCallback>();
   let id = 0;
@@ -90,6 +91,21 @@ it('releases the guided scene when every physical graph approach is withheld', (
   expect(graphics.overview).not.toHaveBeenCalled();
   unmount();
   expect(graphics.overview).toHaveBeenCalledOnce();
+});
+
+it('withdraws guided travel when the origin plot or its address disappears', () => {
+  const { props, bookmark, rerender, region, frames } = mount();
+  fireEvent.keyDown(region, { key: 'ArrowUp' });
+  for (const change of [
+    { plots: plots.filter(plot => plot !== plots[1]) },
+    { places: () => new Map([[plots[0]!.key, 0]]) },
+    { plots: plots.map(plot => plot !== plots[1] ? plot : { ...plot, entry: { ...plot.entry!, files: 0 } }) },
+  ]) {
+    rerender(<><Walk {...props} {...change} /><input /></>);
+    expect(region.dataset.zone).toBe('No walkable graph routes');
+    expect(bookmark.pose).toBeUndefined();
+    expect(frames.size).toBe(0);
+  }
 });
 
 it('switches between the harbor and overlook without moving and returns to the street on arrow input', () => {
@@ -172,9 +188,59 @@ it('uses arrow keys to choose a road, walks to its gate and preserves the step t
     </>,
   );
   expect(bookmark.pose).toEqual(saved);
+  rerender(<><Walk {...props} inspectable={false} /><input /></>);
+  expect(screen.getByRole('status').textContent).toContain('Inspect files in a thread workspace');
+  expect(screen.queryByRole('button', { name: 'Inspect file' })).toBeNull();
+  fireEvent.keyDown(region, { key: 'Enter' });
+  expect(visit).toHaveBeenCalledTimes(1);
   fireEvent.keyDown(region, { key: 'ArrowDown' });
   expect(frames.size).toBe(1);
   unmount();
+  expect(frames.size).toBe(0);
+});
+
+it('keeps the same fraction of the bridge crossed when both ends move', () => {
+  const { props, bookmark, step, region, rerender } = mount();
+  fireEvent.keyDown(region, { key: 'ArrowUp' });
+  const now = performance.now();
+  for (let i = 1; i <= 18; i++) step(now + i * 80);
+  fireEvent.keyUp(region, { key: 'ArrowUp' });
+  expect(region.dataset.zone).toBe('Bridge');
+  const fraction = (bookmark.pose!.distance - 0.25) / 0.5;
+  const walk = () => props.graphics.walk().map(r => ({ ...r, near: 0.5, far: 0.8 }));
+  rerender(<><Walk {...props} graphics={{ ...props.graphics, walk }} /><input /></>);
+  expect(region.dataset.zone).toBe('Bridge');
+  expect(bookmark.pose!.distance).toBeCloseTo(0.5 + fraction * 0.3);
+});
+
+it('discards travel and viewpoint when a different origin leads to the same destination', () => {
+  const { props, bookmark, region, rerender } = mount();
+  fireEvent.keyDown(region, { key: 'ArrowUp' });
+  fireEvent.click(screen.getByRole('button', { name: 'Harbor' }));
+  const path = bookmark.pose!.path;
+  expect(bookmark.pose!.distance).toBeGreaterThan(0);
+  const other = plots.find(plot => plot !== plots[1] && plot.key !== path)!;
+  rerender(<><Walk {...props} world={graph(other)} /><input /></>);
+  expect(bookmark.pose).toEqual({ path, distance: 0, side: 0, facing: 1 });
+  expect(bookmark.look).toBeUndefined();
+});
+
+it('keeps position but releases input on a new generation, and resets on a replacement edge', () => {
+  const { props, bookmark, region, frames, rerender } = mount();
+  fireEvent.keyDown(region, { key: 'ArrowUp' });
+  const start = bookmark.pose;
+  const next = { ...world, generation: 'next', routes: world.routes.map(route => ({
+    ...route, edges: route.edges.map(edge => ({ ...edge, id: 'new-' + edge.id })),
+  })) };
+  rerender(<><Walk {...props} world={next} /><input /></>);
+  expect(bookmark.pose).toEqual(start);
+  expect(frames.size).toBe(0);
+  fireEvent.keyUp(region, { key: 'ArrowUp' });
+  fireEvent.keyDown(region, { key: 'ArrowUp' });
+  expect(frames.size).toBe(1);
+  const routes = next.routes.map(route => ({ ...route, edges: route.edges.map(edge => ({ ...edge, kind: 'calls' })) }));
+  rerender(<><Walk {...props} world={{ ...next, routes }} /><input /></>);
+  expect(bookmark.pose!.distance).toBe(0);
   expect(frames.size).toBe(0);
 });
 
@@ -258,4 +324,101 @@ it('opens the character’s own agent details and retires the label when the thr
   rerender(<Walk {...props} />);
   expect(screen.queryByRole('button', { name: /Visit Scout/ })).toBeNull();
   expect(graphics.cast).toHaveBeenLastCalledWith([], undefined);
+});
+
+function holdControl(name: string) {
+  const button = screen.getByRole('button', { name });
+  button.setPointerCapture = vi.fn();
+  return (type: string, pointerId: number) => {
+    const event = new MouseEvent(type, { bubbles: true, button: 0 });
+    Object.defineProperty(event, 'pointerId', { value: pointerId });
+    fireEvent(button, event);
+  };
+}
+
+it('keeps the keyboard hold when a pointer releases during verification of the chosen road', () => {
+  const { region, bookmark, props, rerender, step, frames } = mount();
+  const pointer = holdControl('Walk forward');
+  fireEvent.keyDown(region, { key: 'ArrowRight' });
+  const path = bookmark.pose!.path;
+  fireEvent.keyDown(region, { key: 'ArrowRight', repeat: true });
+  fireEvent.keyUp(region, { key: 'ArrowRight' });
+  fireEvent.keyDown(region, { key: 'ArrowUp' });
+  const distance = bookmark.pose!.distance;
+  pointer('pointerdown', 1);
+  expect(bookmark.pose!.distance).toBe(distance);
+  expect(frames.size).toBe(1);
+  const [previousFrame] = frames.values();
+  rerender(<><Walk {...props} checking /><input /></>);
+  act(() => previousFrame!(performance.now() + 50));
+  expect(bookmark.pose!.distance).toBe(distance);
+  expect(frames.size).toBe(0);
+  pointer('pointerup', 1);
+  pointer('lostpointercapture', 1);
+  rerender(<><Walk {...props} plots={[...plots]} /><input /></>);
+  expect(document.activeElement).toBe(region);
+  expect(frames.size).toBe(1);
+  step(performance.now() + 50);
+  expect(bookmark.pose).toMatchObject({ path, side: 0 });
+  expect(bookmark.pose!.distance).toBeGreaterThan(distance);
+  fireEvent.keyUp(region, { key: 'ArrowUp' });
+  expect(frames.size).toBe(0);
+});
+
+it('releases only the matching pointer and ignores duplicate releases after cancellation', () => {
+  const { region, frames, step, bookmark, graphics } = mount();
+  const pointer = holdControl('Walk forward');
+  pointer('pointerdown', 1);
+  pointer('pointerdown', 2);
+  const distance = bookmark.pose!.distance;
+  pointer('pointerup', 1);
+  pointer('lostpointercapture', 1);
+  fireEvent.keyUp(region, { key: 'ArrowUp' });
+  expect(frames.size).toBe(1);
+  step(performance.now() + 50);
+  expect(bookmark.pose!.distance).toBeGreaterThan(distance);
+  pointer('pointercancel', 2);
+  expect(frames.size).toBe(0);
+  graphics.step.mockClear();
+  pointer('lostpointercapture', 2);
+  expect(graphics.step).not.toHaveBeenCalled();
+});
+
+it('does not resume a pointer released during verification or restart on an unrelated release', () => {
+  const { region, props, rerender, frames, step } = mount();
+  const pointer = holdControl('Walk forward');
+  pointer('pointerdown', 7);
+  rerender(<><Walk {...props} checking /><input /></>);
+  pointer('pointerup', 7);
+  rerender(<><Walk {...props} /><input /></>);
+  expect(frames.size).toBe(0);
+  fireEvent.keyDown(region, { key: 'ArrowDown' });
+  const now = performance.now();
+  step(now + 50);
+  step(now + 100);
+  expect(region.dataset.zone).toBe('Graph junction');
+  expect(frames.size).toBe(0);
+  pointer('lostpointercapture', 7);
+  expect(frames.size).toBe(0);
+});
+
+it('holds a focused movement button through repeat and independent pointer and click input', () => {
+  const { frames, bookmark, step } = mount();
+  const button = screen.getByRole('button', { name: 'Walk forward' });
+  const pointer = holdControl('Walk forward');
+  act(() => button.focus());
+  expect(fireEvent.keyDown(button, { key: 'Enter' })).toBe(false);
+  const distance = bookmark.pose!.distance;
+  expect(distance).toBeGreaterThan(0);
+  fireEvent.keyDown(button, { key: 'Enter', repeat: true });
+  pointer('pointerdown', 5);
+  pointer('lostpointercapture', 5);
+  fireEvent.click(button, { detail: 0 });
+  expect(document.activeElement).toBe(button);
+  expect(bookmark.pose!.distance).toBe(distance);
+  expect(frames.size).toBe(1);
+  step(performance.now() + 50);
+  expect(bookmark.pose!.distance).toBeGreaterThan(distance);
+  fireEvent.keyUp(button, { key: 'Enter' });
+  expect(frames.size).toBe(0);
 });

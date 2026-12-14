@@ -6,7 +6,7 @@ const head = 'a'.repeat(40);
 const earlier = 'c'.repeat(40);
 const base = 'b'.repeat(40);
 
-test('impact panel shows the checks commit and base only as the checks reply names them',
+test('impact panel and Orchard show only the checks revisions reported by the provider',
   { skip: !process.env.T3_ROOT, timeout: 60000 }, async t => {
     const page = await openPanel(t);
     const errors = [];
@@ -26,12 +26,16 @@ test('impact panel shows the checks commit and base only as the checks reply nam
         comparedToLocalCommit: 'same', counts: [{ status: 'success', count: 1 }], attention: [],
         approvals: 0, activity: null, coverage: 'partial', ...checks,
       });
-      window.variants = [
+      const variants = [
         linked({ checksCommit: earlier, checksBase: base, checksTargetCommit: 'different',
           checksMatchHead: 'different', incomplete: true }),
         linked({ checksCommit: null, checksBase: null, checksTargetCommit: 'unknown',
           checksMatchHead: 'unknown', incomplete: false }),
       ];
+      // Boat checks have no local checkout comparison.
+      const boatReports = variants.map(report => ({
+        ...report, comparedToLocalCommit: 'unknown', checksTargetCommit: 'unknown',
+      }));
       await window.mount({
         availability: () => ({ available: false }),
         commandAvailability: () => ({ available: false }),
@@ -47,9 +51,10 @@ test('impact panel shows the checks commit and base only as the checks reply nam
                 work: [{ id: 'pr-1', kind: 'pr', scope: 'demo/mill', key: '#1', title: 'Repair the bridge', linkKey }] }],
             }],
           } };
+          if (operation.localId === 'boat-checks') return { ok: true, value: boatReports.shift() };
           if (operation.localId !== 'impact') return { ok: false, code: 'unavailable', retryable: false };
           return { ok: true, value: { decisions: [], more: false, projectRevision: 1,
-            linkedChecks: window.variants.shift(), analysis: {
+            linkedChecks: variants.shift(), analysis: {
               state: 'ready', path: input.path, selection: 'file', generation: 'sample', head,
               digest: 'd'.repeat(64), worktree: 'e'.repeat(64), sourceDigest: 'sanitized', reused: false,
               omitted: 0, symbols: [], callers: [], tests: [], coverage: {
@@ -114,5 +119,33 @@ test('impact panel shows the checks commit and base only as the checks reply nam
     assert.equal(await section.getByText(/^Checks ran on/).count(), 0);
     // The detail head stays labelled as the pull request head, never as the checks commit.
     assert.match(await section.innerText(), new RegExp(`Pull request head ${head}`));
+
+    await toolsTrigger.click();
+    const explore = page.getByText('Explore', { exact: true });
+    await explore.click();
+    await page.getByLabel('Visit issue or pull request').selectOption('pr-1');
+    assert.equal(await explore.getAttribute('aria-expanded'), 'false');
+    const inspectChecks = page.getByRole('button', { name: 'Inspect checks', exact: true });
+    await inspectChecks.waitFor();
+    const providerReads = () => page.evaluate(() => window.reads
+      .filter(r => ['impact', 'boat-checks', 'open-issues'].includes(r.operation))
+      .map(r => r.operation));
+    assert.deepEqual(await providerReads(), ['impact', 'impact'], 'visiting the PR does not read checks');
+
+    await inspectChecks.click();
+    const report = page.getByRole('status').filter({ hasText: 'Provider report' });
+    const mismatch = await report.innerText();
+    assert.match(mismatch, new RegExp(`PR head ${head}`));
+    assert.match(mismatch, new RegExp(`Checked commit ${earlier}`));
+    assert.doesNotMatch(mismatch, /Checked commit unknown/);
+    assert.match(mismatch, /not the current PR head/);
+    assert.deepEqual(await providerReads(), ['impact', 'impact', 'boat-checks']);
+
+    await page.getByRole('button', { name: 'Refresh checks', exact: true }).click();
+    await report.getByText(/Checked commit unknown/).waitFor();
+    const unknown = await report.innerText();
+    assert.match(unknown, new RegExp(`PR head ${head}`));
+    assert.doesNotMatch(unknown, /Checked commit [0-9a-f]{40}|not the current PR head/i);
+    assert.deepEqual(await providerReads(), ['impact', 'impact', 'boat-checks', 'boat-checks']);
     assert.deepEqual(errors, []);
   });

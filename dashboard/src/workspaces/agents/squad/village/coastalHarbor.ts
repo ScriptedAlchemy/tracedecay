@@ -37,7 +37,7 @@ export function coastalHarbor(town: Group) {
     position(0, 0);
     return { position, build, boat: undefined as Vessel | undefined };
   });
-  let trip: { berth: typeof berths[number]; start: number } | undefined;
+  let trip: { berth: typeof berths[number]; last: number; elapsed: number; mode?: 'sail' | 'stills' | 'hold' } | undefined;
 
   return {
     moor(boats: readonly Vessel[]) {
@@ -59,16 +59,28 @@ export function coastalHarbor(town: Group) {
     sail(id: string, now: number) {
       const berth = berths.find(b => b.boat?.id === id);
       if (!berth || trip) return false;
-      trip = { berth, start: now };
+      trip = { berth, last: now, elapsed: 0 };
       return true;
     },
     advance(now: number, reduced: boolean) {
       if (!trip) return false;
-      const elapsed = now - trip.start;
-      if (reduced && elapsed < 1600) {
+      // A suspended canvas must not skip the bridge or the return leg.
+      // Once reduced motion takes over, never restart a sweep mid-passage.
+      trip.mode ??= reduced ? 'stills' : 'sail';
+      const frame = Math.max(0, now - trip.last);
+      trip.last = now;
+      if (trip.mode === 'sail' && reduced) {
+        trip.mode = 'hold';
+        trip.elapsed = 0;
+        return true;
+      }
+      trip.elapsed += trip.mode === 'sail' ? Math.min(frame, 250) : frame;
+      const { mode, elapsed } = trip;
+      if (mode === 'hold' && elapsed < 800) return true;
+      if (mode === 'stills' && elapsed < 1600) {
         // Show the two sides of the passage without sweeping the boat across the screen.
         trip.berth.position(elapsed < 800 ? 0.68 : 1, 0);
-      } else if (reduced || elapsed >= 2 * (leg + turn)) {
+      } else if (mode !== 'sail' || elapsed >= 2 * (leg + turn)) {
         trip.berth.position(0, 0);
         if (trip.berth.boat) trip.berth.build([trip.berth.boat]);
         trip = undefined;

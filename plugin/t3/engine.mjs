@@ -370,24 +370,24 @@ function recentMoves(paths, working, history, search) {
       const to = status.startsWith('R') ? parts[i++] : status === 'D' ? null : from;
       if (commit <= 1 && to) changed.add(to);
       if (to === from) continue;
-      const final = addresses.has(to) ? addresses.get(to) : to;
-      const reused = paths.has(from) || addresses.has(from);
-      addresses.set(from, final);
-      if (search && !from.toLowerCase().includes(search) && !final?.toLowerCase().includes(search)) continue;
-      if (
-        !logicalPath(from) ||
-        from.includes('\uFFFD') ||
-        (final !== null && (!logicalPath(final) || final.includes('\uFFFD') || !paths.has(final)))
-      ) {
-        partial = true;
-        continue;
-      }
-      if (changes.length === 48) {
-        partial = true;
-        continue;
-      }
-      changes.push({ from, to: final, ...(reused && { before: at }) });
+      const destination = addresses.get(to);
+      const final = destination ? destination.at(-1).to : to;
+      const moves = addresses.get(from) ?? [];
+      const reused = paths.has(from) || moves.length > 0;
+      moves.push({ from, to: final, ...(reused && { before: at }) });
+      addresses.set(from, moves);
     }
+  }
+  // Every incarnation of a name is needed to disambiguate an earlier observation.
+  for (const [from, moves] of addresses) {
+    if (search && !from.toLowerCase().includes(search) &&
+        !moves.some(({ to }) => to?.toLowerCase().includes(search))) continue;
+    if (changes.length + moves.length > 48 || !logicalPath(from) || from.includes('\uFFFD') ||
+        moves.some(({ to }) => to !== null && (!logicalPath(to) || to.includes('\uFFFD') || !paths.has(to)))) {
+      partial = true;
+      continue;
+    }
+    changes.push(...moves);
   }
   return { changed, partial, changes };
 }
@@ -449,7 +449,11 @@ function directoryEntries(paths, directory, changed, search, offset, filesOnly) 
 
 // A directory census uses Git's index and visible paths, independent of the
 // bounded symbol sample. No file bodies or checkout paths go into a map frame.
-async function survey(root, rawRoot, { directory, offset, branches, environmentId, search = '', filesOnly = false }, signal) {
+async function survey(
+  { root, checkoutPath, registeredRoot, workspaceRoot },
+  { directory, offset, branches, environmentId, search = '', filesOnly = false },
+  signal,
+) {
   if (
     (directory !== '' && !logicalPath(directory)) ||
     !Number.isSafeInteger(offset) ||
@@ -462,7 +466,7 @@ async function survey(root, rawRoot, { directory, offset, branches, environmentI
   search = search.trim().toLowerCase();
   const run = (...args) => git(root, args, signal);
   const id = (path) => digest(JSON.stringify([environmentId, resolve(path)]));
-  const checkoutId = id(rawRoot);
+  const checkoutId = id(checkoutPath);
   const branchOf = () =>
     run('symbolic-ref', '--quiet', '--short', 'HEAD')
       .then((s) => s.trim())
@@ -501,10 +505,12 @@ async function survey(root, rawRoot, { directory, offset, branches, environmentI
     const path = entry.slice(9);
     const name = info.find((line) => line.startsWith('branch refs/heads/'))?.slice(18) ?? null;
     if (name) checked.add(name);
-    const current = resolve(path) === root;
+    const rowRoot = resolve(path);
+    const current = rowRoot === root;
+    const suppliedPath = rowRoot === registeredRoot ? workspaceRoot : path;
     rows.push({
       name,
-      checkoutId: current ? checkoutId : id(path),
+      checkoutId: current ? checkoutId : id(suppliedPath),
       worktree: basename(path).slice(0, 120),
       current,
       prunable: info.some((line) => line === 'prunable' || line.startsWith('prunable ')),
@@ -640,7 +646,8 @@ async function survey(root, rawRoot, { directory, offset, branches, environmentI
   };
   while (Buffer.byteLength(JSON.stringify(result)) > resultBytes && changes.length) {
     result.partial = true;
-    changes.pop();
+    const { from } = changes.pop();
+    while (changes.at(-1)?.from === from) changes.pop();
   }
   return Buffer.byteLength(JSON.stringify(result)) <= resultBytes ? result : unavailable;
 }
@@ -909,7 +916,7 @@ function boundReader({ workspaceRoot, projectId }, api) {
       return stillBound && stillSample(checkout.root, head, files, signal);
     }
     try {
-      result = await readCheckout(checkout, checkoutPath, input, confirmSample);
+      result = await readCheckout(checkout, checkoutPath, input, confirmSample, registered.root);
     } finally {
       stillBound ??= sameCheckout(checkout, await boundCheckout());
       if (!stillBound) clearGeneration(checkout.root);
@@ -917,9 +924,9 @@ function boundReader({ workspaceRoot, projectId }, api) {
     return stillBound ? result : unavailable;
   }
 
-  async function readCheckout(checkout, checkoutPath, input, confirmSample) {
+  async function readCheckout(checkout, checkoutPath, input, confirmSample, registeredRoot) {
     if (input.survey) {
-      return survey(checkout.root, checkoutPath, input.survey, signal);
+      return survey({ root: checkout.root, checkoutPath, registeredRoot, workspaceRoot }, input.survey, signal);
     }
     const code = input.projectCode;
     const graph = input.worldGraph;

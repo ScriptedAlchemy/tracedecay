@@ -319,6 +319,55 @@ describe('SquadView', () => {
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Agents' }));
   });
 
+  it('reaches the exact pending request by keyboard with 200 residents and keeps the selection', async () => {
+    vi.stubGlobal('IntersectionObserver', class {});
+    vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: true }));
+    try {
+      const user = userEvent.setup();
+      const actors = Array.from({ length: 200 }, (_, i) => actor(`agent-${i + 1}`));
+      const other = { ...approval, owner: { ...owner, threadId: 'other-thread' } };
+      const pending: AttentionRequest = { ...approval, implicated: { actorId: 'agent-200', precision: 'ancestor' } };
+      const open = vi.fn().mockResolvedValue(undefined);
+      const props = { initial: 'agent-1', onOpenRequest: open };
+      const { rerender } = render(<ControlledSquad {...props} model={squad({ actors, requests: [other] })} />);
+      const requests = screen.getByRole('button', { name: 'Requests' });
+      for (let i = 0; i < 5 && document.activeElement !== requests; i++) await user.tab();
+      expect(document.activeElement).toBe(requests);
+      rerender(<ControlledSquad {...props} model={squad({ actors, requests: [other, pending] })} />);
+      expect(requests.getAttribute('aria-expanded')).toBe('false');
+      expect(document.activeElement).toBe(requests);
+      await user.keyboard('{Enter}');
+      const drawer = within(screen.getByRole('region', { name: 'Attention' }));
+      expect(document.activeElement).toBe(drawer.getByRole('heading', { name: 'Attention' }));
+      expect(selected().getByRole('heading', { name: 'agent-1' })).toBeTruthy();
+      for (const control of [
+        drawer.getByRole('button', { name: 'agent-50' }),
+        drawer.getByRole('button', { name: 'Open request', description: /other-thread.*approval-7/ }),
+        drawer.getByRole('button', { name: 'agent-200' }),
+        drawer.getByRole('button', { name: 'Open request', description: /origin-thread.*approval-7/ }),
+      ]) {
+        await user.tab();
+        expect(document.activeElement).toBe(control);
+      }
+      expect(open).not.toHaveBeenCalled();
+      await user.keyboard('{Enter}');
+      expect(open).toHaveBeenCalledExactlyOnceWith(owner);
+      rerender(<ControlledSquad {...props} model={squad({ actors, requests: [pending] })} />);
+      expect(document.activeElement).toBe(drawer.getByRole('button', { name: 'Open request' }));
+      await user.keyboard('{Escape}');
+      expect(document.activeElement).toBe(requests);
+      await user.tab();
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Agent details' }));
+      await user.tab({ shift: true });
+      await user.keyboard(' ');
+      expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Attention' }));
+      expect(selected().getByRole('heading', { name: 'agent-1' })).toBeTruthy();
+      expect(open).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('keeps focus on the selected resident when its last request resolves in Agent details', () => {
     const model = squad({ actors: [actor('agent-50')], requests: [approval] });
     const props = { initial: 'agent-50', onOpenRequest: vi.fn() };
@@ -339,8 +388,9 @@ describe('SquadView', () => {
     expect(document.activeElement).toBe(requests);
     first.rerender(<SquadView {...props} returnToRequest={{ ...owner }} model={squad({ requests: [other, approval] })} />);
     expect(screen.queryByRole('region', { name: 'Attention' })).toBeNull();
-    await user.keyboard('{Enter}');
     expect(document.activeElement).toBe(requests);
+    await user.keyboard('{Enter}');
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Attention' }));
     expect(props.onOpenRequest).not.toHaveBeenCalled();
     first.unmount();
     render(<SquadView {...props} model={squad({ requests: [other] })} />);
@@ -567,7 +617,6 @@ describe('SquadView', () => {
     expect(attention().getByText('Review the pending workspace change.')).toBeTruthy();
     expect(attention().getByText(/Ancestor match/)).toBeTruthy();
     expect(attention().getByText('Live response')).toBeTruthy();
-    await user.click(attention().getByText('Request destination'));
     for (const value of Object.values(owner)) expect(attention().getByText(value)).toBeTruthy();
     expect(open).not.toHaveBeenCalled();
 

@@ -1,4 +1,4 @@
-import { lazy, Suspense, type RefCallback, type ReactNode, useEffect, useId, useMemo, useLayoutEffect, useRef, useState } from 'react';
+import { lazy, Suspense, type RefCallback, type ReactNode, useCallback, useEffect, useId, useMemo, useLayoutEffect, useRef, useState } from 'react';
 import { actorLabel, actorStatus } from '../model.ts';
 import { operatorLabels } from './operatorVisit.ts';
 import { StreetGuide } from './StreetGuide.tsx';
@@ -47,6 +47,37 @@ interface VillageProps {
 }
 type Scene = ReturnType<typeof mountWorld>;
 type Recording = Replay & { readonly speed: number };
+
+function workPinScopes(places: ReadonlyMap<string, Destination>) {
+  const groups = new Map<string, Destination['item'][]>();
+  for (const { item } of places.values()) {
+    const name = workName(item);
+    const group = groups.get(name);
+    if (group) group.push(item);
+    else groups.set(name, [item]);
+  }
+  const labels = new Map<string, string>();
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    const scopes = [...new Set(group.map(workScope))].sort();
+    if (scopes.length < 2) continue;
+    // The map reserves 78px per pin. Prefer the repository, then an owner or
+    // host whose visible prefix distinguishes it from every other scope.
+    const parts = scopes.map(scope => scope.split('/').reverse());
+    const counts = new Map<string, number>();
+    for (const scope of parts) {
+      for (const part of new Set(scope.map(value => value.slice(0, 10)))) {
+        counts.set(part, (counts.get(part) ?? 0) + 1);
+      }
+    }
+    const hints = new Map(scopes.map((scope, index) => {
+      const hint = parts[index]!.find(part => part && counts.get(part.slice(0, 10)) === 1);
+      return [scope, hint ?? `${index + 1} · ${scope}`] as const;
+    }));
+    for (const item of group) labels.set(item.id, hints.get(workScope(item))!);
+  }
+  return labels;
+}
 
 function startReplay(replay: Replay, speed: number): Recording {
   const playing = playReplay(replay);
@@ -198,6 +229,7 @@ export function Village({
     () => (replay ? new Map<string, Destination>() : destinations(streets, orchard.value?.issues)),
     [replay, streets, orchard.value],
   );
+  const pinScopes = useMemo(() => workPinScopes(places), [places]);
   const areaCount = pages.filter((p) => p.area.first === p.index).length;
   const [visiting, setVisiting] = useState<string | null>(null);
   const spot = visiting === null ? undefined : places.get(visiting);
@@ -290,6 +322,7 @@ export function Village({
   const atWork = destinationId && places.get(destinationId);
   const hostActorId = hostActor?.id;
   const targetActorId = targetActor?.id;
+  const operatorScope = atWork && pinScopes.get(atWork.item.id);
   useLayoutEffect(() => {
     if (!loaded || !hostActorId || !action) return;
     loaded.presence({
@@ -337,6 +370,23 @@ export function Village({
   useEffect(() => rewind(null), [selectedId]);
   const travelStreet = useRef<(index: number, fit: boolean) => void>(() => {});
   const navigation = useRef(0);
+  useLayoutEffect(() => {
+    navigation.current++;
+  }, [selectedId, scope]);
+  const captionHeading = useRef<HTMLHeadingElement>(null);
+  const resetButton = useRef<HTMLButtonElement>(null);
+  const restoreCaptionFocus = useRef(false);
+  const captionLink = useCallback((button: HTMLButtonElement | null) => {
+    if (!button) return;
+    return () => {
+      if (button.ownerDocument.activeElement === button) restoreCaptionFocus.current = true;
+    };
+  }, []);
+  useLayoutEffect(() => {
+    if (!restoreCaptionFocus.current) return;
+    restoreCaptionFocus.current = false;
+    (captionHeading.current ?? resetButton.current)?.focus();
+  });
   const select = useRef(onSelect);
   function seek(index: number | null) {
     watch.stop();
@@ -484,9 +534,62 @@ export function Village({
           if (e.key !== 'Escape') return;
           if (walking) leaveStreet();
           else if (exploring) closeExplore();
-          else reset();
+          else {
+  if (captionHeading.current?.parentElement?.contains(e.target as Node)) resetButton.current?.focus();
+            reset();
+          }
         }}
       >
+        {!walking && (
+          <div className="td-town-dock" data-replay={Boolean(replay)}>
+            {!replay && (
+              <nav aria-label="Village controls">
+                {controls}
+                {(controls || projectWork || places.size > 0 || streets.length > 1) && (
+                  <button type="button" ref={exploreButton} aria-expanded={exploring && !drawerOpen}
+                    aria-controls={exploreId} onClick={() => {
+                      if (exploring) closeExplore();
+                      else {
+                        watch.stop();
+                        onDismissDrawer?.();
+                        setExploring(true);
+                      }
+                    }}>Explore</button>
+                )}
+              </nav>
+            )}
+            {(people.length > 0 || replayNotice) && (
+              <PlaybackBar
+                replay={replay}
+                speed={replay?.speed ?? 1}
+                changeSpeed={changeReplaySpeed}
+                notice={replayNotice}
+                live={live}
+                seek={seek}
+                focusActor={(actor) => {
+                  if (replay) setRecording({ ...stopReplay(replay), actor });
+                }}
+                toggleReplay={toggleReplay}
+                replayDisabled={stale || !ready}
+                watching={watch.watching}
+                shot={watch.shot}
+                toggle={() => {
+                  if (watch.watching) watch.stop();
+                  else {
+                    navigation.current++;
+                    setVisiting(null);
+                    onDismissDrawer?.();
+                    watch.start();
+                  }
+                }}
+                disabled={paused || stale || scrubbing || !ready || !people.length}
+                actors={actors}
+                discriminators={discriminators}
+                available={moments.length > 0}
+              />
+            )}
+          </div>
+        )}
         <div
           className="td-town-viewport"
           onPointerDown={() => navigation.current++}
@@ -511,7 +614,9 @@ export function Village({
             <strong>Bramblewick</strong>
             {hostActor && targetActor && action && (
               <span className="td-town-operator">
-                {operatorLabels[action]} · {atWork ? atWork.item.key : actorLabel(targetActor, discriminators)}
+                {atWork && operatorScope
+                  ? `${atWork.item.key} · ${operatorScope} · ${operatorLabels[action]}`
+                  : `${operatorLabels[action]} · ${atWork ? atWork.item.key : actorLabel(targetActor, discriminators)}`}
               </span>
             )}
             <span className="td-town-region">{habitat.title}</span>
@@ -572,6 +677,7 @@ export function Village({
                 <button
                   type="button"
                   key={actor.id}
+                  ref={captionLink}
                   className="td-town-label"
                   aria-pressed={actor.id === selectedId}
                   title={[label, ...active.map((o) => o.label)].join(' · ')}
@@ -627,6 +733,7 @@ export function Village({
               <button
                 key={item.id}
                 type="button"
+                ref={pins.has('work:' + item.id) ? captionLink : null}
                 hidden={!pins.has('work:' + item.id)}
                 className="td-town-work"
                 data-kind={item.kind}
@@ -637,13 +744,14 @@ export function Village({
                 onClick={() => visit(item.id)}
               >
                 {workName(item)}
+                {pinScopes.has(item.id) && <small> {pinScopes.get(item.id)}</small>}
               </button>
             ))}
           <div className="td-town-camera">
             <button type="button" aria-label="Zoom out" onClick={() => graphics.current?.zoom(0.8)}>
               <Icon name="zoomOut" />
             </button>
-            <button type="button" aria-label="Reset view" onClick={reset}>
+            <button ref={resetButton} type="button" aria-label="Reset view" onClick={reset}>
               <Icon name="home" />
             </button>
             <button type="button" aria-label="Zoom in" onClick={() => graphics.current?.zoom(1.25)}>
@@ -658,54 +766,6 @@ export function Village({
           </>}
         </div>
         {!walking && <>
-        <div className="td-town-dock" data-replay={Boolean(replay)}>
-          {!replay && (
-            <nav aria-label="Village controls">
-              {controls}
-              {(controls || projectWork || places.size > 0 || streets.length > 1) && (
-                <button type="button" ref={exploreButton} aria-expanded={exploring && !drawerOpen}
-                  aria-controls={exploreId} onClick={() => {
-                    if (exploring) closeExplore();
-                    else {
-                      watch.stop();
-                      onDismissDrawer?.();
-                      setExploring(true);
-                    }
-                  }}>Explore</button>
-              )}
-            </nav>
-          )}
-          {(people.length > 0 || replayNotice) && (
-            <PlaybackBar
-              replay={replay}
-              speed={replay?.speed ?? 1}
-              changeSpeed={changeReplaySpeed}
-              notice={replayNotice}
-              live={live}
-              seek={seek}
-              focusActor={(actor) => {
-                if (replay) setRecording({ ...stopReplay(replay), actor });
-              }}
-              toggleReplay={toggleReplay}
-              replayDisabled={stale || !ready}
-              watching={watch.watching}
-              shot={watch.shot}
-              toggle={() => {
-                if (watch.watching) watch.stop();
-                else {
-                  navigation.current++;
-                  setVisiting(null);
-                  onDismissDrawer?.();
-                  watch.start();
-                }
-              }}
-              disabled={paused || stale || scrubbing || !ready || !people.length}
-              actors={actors}
-              discriminators={discriminators}
-              available={moments.length > 0}
-            />
-          )}
-        </div>
         {!replay && exploring && !drawerOpen && (
           <section id={exploreId} className="td-town-explore" aria-label="Explore">
             <button type="button" onClick={closeExplore}>Close Explore</button>
@@ -744,9 +804,9 @@ export function Village({
         )}
         {replay || watch.watching || (exploring && !drawerOpen) ? null : spot ? (
           <div className="td-town-caption td-town-destination" aria-live="polite">
-            <strong title={spot.item.title ?? workScope(spot.item)}>
+            <h3 ref={captionHeading} tabIndex={-1} title={spot.item.title ?? workScope(spot.item)}>
               {workScope(spot.item)} · {workName(spot.item)}
-            </strong>
+            </h3>
             {spot.item.title && <span>{spot.item.title}</span>}
             <span>
               {spot.item.kind === 'pr' && spot.item.snapshot ? 'Saved snapshot · ' : ''}
@@ -778,6 +838,7 @@ export function Village({
               <span>
                 {spot.residents.length ? 'Linked in this squad' : partialRoster || stale
                             ? 'No link observed · incomplete roster' : 'No link in this squad'}
+                {orchard.value?.partial && ' · Partial list'}
                 {spot.item.stateName && orchard.value && (
                   <>
                     {' '}
@@ -804,7 +865,7 @@ export function Village({
             )}
             <div>
               {spot.residents.map((actor) => (
-                <button key={actor.id} type="button" onClick={() => follow(actor.id)}>
+                <button key={actor.id} ref={captionLink} type="button" onClick={() => follow(actor.id)}>
                   {actorLabel(actor, discriminators)}
                 </button>
               ))}
@@ -812,9 +873,9 @@ export function Village({
           </div>
         ) : chosen ? (
           <div className="td-town-caption" aria-live="polite">
-            <strong>
+            <h3 ref={captionHeading} tabIndex={-1}>
               {actorLabel(chosen.actor, discriminators)} · {chosen.actor.provider}
-            </strong>
+            </h3>
             {chosen.actor.checkout && <span>{checkoutLabel(chosen.actor)}</span>}
             {!scrubbing && !stale && chosen.tip && (
               <span title={wearGuide}>
@@ -824,8 +885,8 @@ export function Village({
             {!scrubbing && chosen.actor.work?.length ? (
               <div>
                 {chosen.actor.work.map((item) => (
-                  <button key={item.id} type="button" aria-label={workName(item) + ' · ' + workScope(item)} title={workScope(item)} onClick={() => visit(item.id)}>
-                    {workName(item)}
+                  <button key={item.id} ref={captionLink} type="button" aria-label={workName(item) + ' · ' + workScope(item)} title={workScope(item)} onClick={() => visit(item.id)}>
+                    {workName(item)}{pinScopes.has(item.id) && ' · ' + workScope(item)}
                   </button>
                 ))}
               </div>
@@ -864,7 +925,10 @@ export function Village({
                       },
                 )
               }
-              follow={follow}
+              follow={(id) => {
+                restoreCaptionFocus.current = true;
+                follow(id);
+              }}
               inspect={inspect && ((actor, path) => inspect(actor, path, graphics.current?.viewpoint()))}
               returnButton={projectWork?.sourceReturn && { path: projectWork.sourceReturn.path, ref: sourceButton }}
               visitFile={replay ? undefined : visitFile}

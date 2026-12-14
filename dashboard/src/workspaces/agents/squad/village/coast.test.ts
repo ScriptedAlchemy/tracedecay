@@ -185,13 +185,13 @@ it('keeps the sailing hull and its neighbours in place when PR rank and size cha
   const boats = ['a', 'b', 'c'].map(id => ({ id, state: 'open' as const, label: id, scale: 1 }));
   port.moor(boats);
   port.sail('a', 0);
-  port.advance(4200, false);
+  for (let t = 100; t <= 4200; t += 100) port.advance(t, false);
   const bounds = () => fleet.children.map(child => new Box3().setFromObject(child, true));
   const [sailing, docked] = bounds();
   port.moor([boats[2]!, { ...boats[0]!, scale: 0.7 }, boats[1]!]);
   expect(port.sailing).toBe(true);
   expect(bounds().slice(0, 2)).toEqual([sailing, docked]);
-  port.advance(14000, false);
+  for (let t = 4300; t <= 14000; t += 100) port.advance(t, false);
   expect(port.sailing).toBe(false);
   expect(bounds()[0]!.getSize(v()).y).toBeCloseTo(sailing!.getSize(v()).y * 0.7);
   expect(bounds()[1]).toEqual(docked);
@@ -217,4 +217,25 @@ it('plants both boots above the next riser even when paused just before the step
     }
   }
   dispose(scene);
+});
+
+it('resumes a paused crossing and holds the last pose when motion is disabled', () => {
+  const fleet = new Group(), port = coastalHarbor(fleet);
+  port.moor([{ id: 'one', state: 'open', label: 'one', scale: 1 }]);
+  const boat = fleet.children[0]!;
+  const dock = boat.position.clone();
+  port.sail('one', 0);
+  for (let t = 100; t <= 3500; t += 100) port.advance(t, false);
+  const before = boat.position.clone();
+  expect(before.distanceTo(dock)).toBeGreaterThan(2);
+  port.advance(35000, false);
+  expect(boat.position.distanceTo(before)).toBeLessThan(1);
+  const held = boat.position.clone();
+  port.advance(35016, true);
+  port.advance(35400, false);
+  expect(boat.position).toEqual(held);
+  port.advance(35816, false);
+  expect(boat.position).toEqual(dock);
+  expect(port.sailing).toBe(false);
+  dispose(fleet);
 });

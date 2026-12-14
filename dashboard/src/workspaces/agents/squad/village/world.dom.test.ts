@@ -112,8 +112,10 @@ function world(row: Resident, options: Options = {}) {
   canvas.getBoundingClientRect = () => new DOMRect(0, 0, 800, 600);
   const scene = mountWorld(canvas, () => {}, () => {}, () => {}, () => {}, 7);
   mounted.push(scene);
-  const update = (next: Resident, { id = null, paused = false }: Options = {}) =>
-    scene.update([[next]], id, false, paused, false, new Map(), null);
+  const update = (next: Resident, { id = null, paused = false }: Options = {}) => {
+    const replay = next.recorded ? { moment: { time: 0, records: [] }, reducedMotion: true } : undefined;
+    scene.update([[next]], id, false, paused, false, new Map(), null, replay);
+  };
   update(row, options);
   return {
     update,
@@ -124,10 +126,13 @@ function world(row: Resident, options: Options = {}) {
       });
       return names;
     },
-    get position() {
+    get resident() {
       let rig: T.Object3D | undefined;
       (rendered.get(canvas) as T.Scene).traverse((part) => { if (part.userData.actorId === 'lead' && part.userData.threadId) rig = part; });
-      return rig!.position.clone();
+      return rig!;
+    },
+    get position() {
+      return this.resident.position.clone();
     },
   };
 }
@@ -216,6 +221,40 @@ it('keeps a resident at a station while a concurrent operation starts, reorders 
   }
 });
 
+it('holds the search station through delegation and reordering until only the test bench remains', () => {
+  const row = lead('subagent', 'file_search', 'test');
+  const [delegate, search, test] = row.active;
+  const subject = world({ ...row, active: [delegate!, search!] });
+  const searching = world(lead('file_search'));
+  const testing = world(lead('test'));
+  alongside(subject, searching, 5);
+  subject.update(row);
+  alongside(subject, searching, 5);
+  subject.update({ ...row, active: [test!, delegate!, search!] });
+  alongside(subject, searching, 5);
+  subject.update({ ...row, active: [delegate!, test!] });
+  step(40);
+  expect(subject.position.distanceTo(searching.position)).toBeGreaterThan(1);
+  expect(subject.position.distanceTo(testing.position)).toBeLessThan(1e-9);
+});
+
+it('keeps live station choice and attention separate from the recorded scene', () => {
+  const live = { ...lead('subagent', 'file_search', 'test'), requests: 1 };
+  const subject = world(live);
+  const searching = world(lead('file_search'));
+  const testing = world(lead('test'));
+  alongside(subject, searching, 2);
+  expect(subject.resident.getObjectByName('signal')?.visible).toBe(true);
+
+  subject.update({ ...lead(), recorded: ['test', 'file_search'] }, { paused: true });
+  alongside(subject, testing, 2);
+  expect(subject.resident.getObjectByName('signal')?.visible).toBe(false);
+
+  subject.update(live);
+  alongside(subject, searching, 2);
+  expect(subject.resident.getObjectByName('signal')?.visible).toBe(true);
+});
+
 it('freezes mid-walk on Pause, snaps a task change while paused, and resumes without a jump', () => {
   const subject = world(lead('file_search'));
   const testing = world(lead('test'));
@@ -274,6 +313,14 @@ it('finishes a return home after the last operation has stopped and then sleeps'
   step(50);
   expect(subject.position.distanceTo(home.position)).toBeLessThan(1e-9);
   expect(frames).toHaveLength(0);
+});
+
+it('keeps a delegate travelling when work without a station moves ahead of it', () => {
+  const subject = world(lead('subagent', 'work'));
+  const travelling = world(lead('subagent'));
+  step();
+  subject.update(lead('work', 'subagent'));
+  alongside(subject, travelling, 10);
 });
 
 it('walks a travelling resident back to the yard when it is selected', () => {

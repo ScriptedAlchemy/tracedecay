@@ -12,6 +12,7 @@ import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 
 import { readThread } from '../src/evidence.ts';
+import { observedTravel } from '../../../dashboard/src/workspaces/agents/squad/village/travel.ts';
 import { squadForProject } from '../src/projection.ts';
 import { worker } from '../src/release.ts';
 import { ThreadSummary } from '../src/schema.ts';
@@ -103,7 +104,7 @@ function sourceFor(threadId, records = {}, archived = false, oversizedThread = f
     ? encodeTurnItem(row) : JSON.stringify(row);
   const turnItems = recordsOf('turn-item');
   const change = (eventType, entityId) => ({ subject: 'thread', eventType, entityId });
-  const changes = (options.checkoutChanges ?? [
+  const changes = (options.checkoutChanges ?? options.changes ?? [
     change('thread.created', threadId),
     ...[...new Set(turnItems.map(row => row.runId))].filter(Boolean).map(id => change('run.created', id)),
     ...turnItems.map(row => change('turn-item.updated', row.id)),
@@ -161,8 +162,12 @@ function sourceFor(threadId, records = {}, archived = false, oversizedThread = f
       return Effect.succeed(options.queryPage?.({ kind, turnItemFilter, cursor }, page) ?? page);
     },
     readChanges({ afterSequence, throughSequence, limit }) {
+      if (options.changesError) return Effect.fail(new FeatureEvidenceError({ reason: options.changesError }));
       assert.equal(throughSequence, watermark);
       const prunedThroughSequence = options.prunedThroughSequence ?? 0;
+      if (options.changes && afterSequence < prunedThroughSequence) return Effect.succeed({
+        items: [], nextSequence: afterSequence, throughSequence, prunedThroughSequence, completeness: 'resync-required',
+      });
       const pending = changes.filter(row => row.sequence > afterSequence);
       const page = {
         items: pending.slice(0, limit), throughSequence, prunedThroughSequence,
@@ -1363,7 +1368,7 @@ test('auditable search and native Read targets survive retained projection witho
   const store = workerStore();
   store.records.set('thread/lead', { type: 'thread', threadId: 'lead', revision: 'old',
     actors: [], operations: [], requests: [], gaps: [] });
-  store.records.set('checkpoint', { type: 'checkpoint', cache: 'workspace-12', cursor: 'old-cursor' });
+  store.records.set('checkpoint', { type: 'checkpoint', cache: 'workspace-13', cursor: 'old-cursor' });
   const later = '2026-12-11T00:00:01.000Z';
   const records = { thread: [appThread('lead')],
     node: ['root', 'search', 'read'].map(id => ({
@@ -1396,6 +1401,126 @@ test('auditable search and native Read targets survive retained projection witho
     assert.deepEqual(squadForProject('project', [...threads, ...threads], false).actors[0].tools, actor.tools);
     assert.doesNotMatch(JSON.stringify([...store.records]), /private-|secret-project-parent|file_path|offset|preview/);
   } });
+});
+
+test('moving a thread does not reassign relative edits or completed searches to its new checkout', async () => {
+  const store = workerStore();
+  const originalPath = '/fixtures/previous/trace';
+  const changes = [
+    { subject: 'thread', eventType: 'thread.created', entityId: 'lead' },
+    { subject: 'thread', eventType: 'run.created', entityId: 'run' },
+    { subject: 'thread', eventType: 'turn-item.updated', entityId: 'edit' },
+    { subject: 'thread', eventType: 'turn-item.updated', entityId: 'search-record' },
+  ];
+  const records = {
+    node: [executionNode('root', 'root_turn', null),
+      { ...executionNode('search', 'tool_call', 'root'), status: 'completed', completedAt: timestamp }],
+    'turn-item': [
+      fileItem('edit', 'root', { fileName: 'src/edit.ts' }),
+      fileItem('search-record', 'search', { type: 'file_search', results: [{ fileName: 'src/context.ts' }] }),
+    ],
+  };
+  const read = async (worktreePath, title) => {
+    await store.run(['lead'], undefined, {
+      records: { ...records, thread: [appThread('lead', { worktreePath, title })] },
+      source: { changes },
+      changes: [{ sequence: changes.length, subject: 'thread', eventType: 'thread.metadata-updated',
+        threadId: 'lead', membership: 'present' }],
+    });
+    return squadForProject('project', [store.records.get('thread/lead')], false);
+  };
+
+  const [original] = (await read(originalPath, 'Initial title')).actors;
+  const originalId = original.checkout.id;
+  assert.deepEqual(original.files.map(file => [file.path, file.checkoutId]), [['src/edit.ts', originalId]]);
+  assert.deepEqual(original.tools.map(tool => [tool.checkoutId, tool.fileAccess]), [
+    [originalId, { kind: 'search', paths: ['src/context.ts'] }],
+  ]);
+
+  changes.push({ subject: 'thread', eventType: 'thread.metadata-updated', entityId: 'lead' });
+  const renamed = await read(originalPath, 'Updated title');
+  assert.equal(renamed.actors[0].files[0].id, original.files[0].id);
+  assert.equal(renamed.actors[0].tools[0].id, original.tools[0].id);
+  assert.match(renamed.coverage.reasons.join(' '), /metadata changed.*checkout/i);
+
+  changes.push({ subject: 'thread', eventType: 'thread.metadata-updated', entityId: 'lead' },
+    { subject: 'thread', eventType: 'turn-item.updated', entityId: 'edit' });
+  const { actors: [moved], coverage } = await read('/fixtures/current/trace', 'Updated title');
+  assert.notEqual(moved.checkout.id, originalId);
+  assert.deepEqual(moved.files.map(file => [file.path, file.checkoutId]), [['src/edit.ts', null]]);
+  assert.deepEqual(moved.tools.map(tool => [tool.kind, tool.checkoutId, tool.fileAccess]), [
+    ['file_search', null, undefined],
+  ]);
+  assert.match(coverage.reasons.join(' '), /metadata changed.*checkout/i);
+});
+
+test('a project root update leaves a later journey intact across change pages and pruning', async () => {
+  const later = '2026-12-11T00:00:01.000Z';
+  const last = '2026-12-11T00:00:02.000Z';
+  const records = {
+    thread: [appThread('lead')],
+    node: [executionNode('root', 'root_turn', null),
+      { ...executionNode('current', 'root_turn', null), rootNodeId: 'current', runId: 'next' }],
+    'turn-item': [
+      fileItem('old', 'root', { fileName: 'old/a.ts' }),
+      fileItem('absolute', 'root', { fileName: '/fixtures/old/trace/src/private.ts' }),
+      fileItem('first', 'current', { runId: 'next', fileName: 'src/a.ts', completedAt: later, updatedAt: later }),
+      fileItem('second', 'current', { runId: 'next', fileName: 'test/a.ts', completedAt: last, updatedAt: last }),
+    ],
+  };
+  const changes = [
+    { subject: 'thread', eventType: 'run.created', entityId: 'run' },
+    ...Array.from({ length: 99 }, () => ({ subject: 'thread', eventType: 'node.updated', entityId: 'root' })),
+    { subject: 'project', eventType: 'project.meta-updated', entityId: 'project' },
+    { subject: 'thread', eventType: 'run.created', entityId: 'next' },
+    { subject: 'thread', eventType: 'turn-item.updated', entityId: 'first' },
+    { subject: 'thread', eventType: 'turn-item.updated', entityId: 'second' },
+  ];
+  const longHistory = [
+    ...changes.slice(0, -3),
+    ...Array.from({ length: 900 }, () => ({ subject: 'thread', eventType: 'node.updated', entityId: 'root' })),
+    ...changes.slice(-3),
+  ];
+  for (const source of [{ changes }, { changes, prunedThroughSequence: 101 }, { changes: longHistory }]) {
+    const { actors: [actor], gaps } = await Effect.runPromise(readThread(
+      sourceFor('lead', records, false, false, source), 'lead'));
+    assert.deepEqual(actor.files.map(file => [file.path, file.checkoutId]), [
+      ['old/a.ts', null], ['src/a.ts', actor.checkout.id], ['test/a.ts', actor.checkout.id],
+    ]);
+    assert.match(gaps.join(' '), /checkout/i);
+    const plots = ['old', 'src', 'test'].map(path => ({ path, folder: true }));
+    const journey = observedTravel([{ actor }], plots, { scope: 'project', checkoutId: actor.checkout.id });
+    assert.equal(journey.unqualified, 1);
+    assert.deepEqual(journey.routes.map(({ from, to }) => [from, to]), [['src', 'test']]);
+  }
+  const between = '2026-12-11T00:00:01.500Z';
+  records['turn-item'].push(fileItem('omitted', 'root', {
+    fileName: '/fixtures/old/trace/src/omitted.ts', completedAt: between, updatedAt: between,
+  }));
+  const { actors: [interrupted] } = await Effect.runPromise(readThread(
+    sourceFor('lead', records, false, false, { changes }), 'lead'));
+  assert.equal(interrupted.historyIncomplete, true);
+});
+
+test('unavailable checkout history leaves activity unplaced and stale reads invalidate the snapshot', async () => {
+  const read = changesError => Effect.runPromise(readThread(sourceFor('lead', {
+    thread: [appThread('lead')],
+    node: [executionNode('root', 'root_turn', null), executionNode('reader', 'tool_call', 'root')],
+    'turn-item': [
+      fileItem('checkpoint', 'root', { type: 'checkpoint', checkpointId: 'checkpoint',
+        scopeId: 'scope', files: [{ path: 'src/a.ts', kind: 'modified', additions: 1, deletions: 0 }] }),
+      fileItem('access', 'reader', { type: 'dynamic_tool', toolName: 'Read', input: { file_path: 'src/a.ts' },
+        nativeItemRef: { driver: 'claudeAgent', nativeId: 'native', strength: 'strong' } }),
+    ],
+  }, false, false, { changesError }), 'lead'));
+  for (const error of ['undeclared', 'unavailable']) {
+    const { actors: [actor], gaps } = await read(error);
+    assert.equal(actor.files[0].checkoutId, null);
+    assert.equal(actor.tools[0].checkoutId, null);
+    assert.equal(actor.tools[0].fileAccess, undefined);
+    assert.match(gaps.join(' '), /checkout history is incomplete/i);
+  }
+  await assert.rejects(read('stale'), { reason: 'stale' });
 });
 
 test('file targets fail closed for failed, unowned, ambiguous, escaping, and foreign tool records', async () => {

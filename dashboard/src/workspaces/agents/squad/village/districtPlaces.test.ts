@@ -70,6 +70,61 @@ it('moves an exact address on a sparse survey, preserves neighbors and forgets c
   expect(view(['e'], { observedAt: 4000 })().get('e')).not.toBe(original.get('e'));
 });
 
+it.each(['b', null])('updates a working move from the same HEAD on a sparse page (z → a, then z → %s)', async to => {
+  const original = view(['m', 'n', 'z'])();
+  const moved = view(['a'], { observedAt: 2000, changes: [{ from: 'z', to: 'a' }] })();
+  expect(moved.get('a')).toBe(original.get('z'));
+  await reopen();
+  view(['m'], { observedAt: 3000, changes: [{ from: 'z', to }] })();
+  await reopen();
+  // The first newcomer takes the slot only if the file was deleted.
+  const after = view(['aa', 'b', 'n'], { observedAt: 4000 })();
+  expect(after.get(to ?? 'aa')).toBe(original.get('z'));
+  expect(after.get('n')).toBe(original.get('n'));
+});
+
+it('tracks a working move first observed at its destination without persisting either path', async () => {
+  const changes = [{ from: 'private-source', to: 'private-destination' }];
+  const first = view(['m', 'n', 'private-destination'], { changes })();
+  expect(JSON.stringify([...storage])).not.toContain('private-');
+  await reopen();
+  const after = view(['a', 'b'], { observedAt: 3000, changes: [{ from: 'private-source', to: 'b' }] })();
+  expect(after.get('b')).toBe(first.get('private-destination'));
+});
+
+it('keeps the first destination reserved when the HEAD path was ambiguously reused', () => {
+  const original = view(['m', 'z'])();
+  view(['a'], { observedAt: 2000, changes: [{ from: 'z', to: 'a' }] })();
+  const reused = view(['b', 'z'], { observedAt: 3000, changes: [{ from: 'z', to: 'b', before: null }] })();
+  expect([...reused.values()]).not.toContain(original.get('z'));
+  expect(view(['a'], { observedAt: 4000 })().get('a')).toBe(original.get('z'));
+});
+
+it('does not infer a working move from competing destinations', () => {
+  const original = view(['m', 'z'])();
+  view(['a'], { observedAt: 2000, changes: [{ from: 'z', to: 'a' }] })();
+  const ambiguous = view(['b', 'c'], { observedAt: 3000, changes: [
+    { from: 'z', to: 'b' }, { from: 'z', to: 'c', before: 1000 },
+  ] })();
+  expect([...ambiguous.values()]).not.toContain(original.get('z'));
+});
+
+it('does not carry working move evidence across HEADs', () => {
+  const original = view(['m', 'z'])();
+  view(['a'], { observedAt: 2000, changes: [{ from: 'z', to: 'a' }] })();
+  const other = view(['b'], { head: 'other', observedAt: 3000, changes: [{ from: 'z', to: 'b' }] })();
+  expect(other.get('b')).not.toBe(original.get('z'));
+});
+
+it('forgets a working source after conflicting evidence on a sparse page', () => {
+  const original = view(['m', 'z'])();
+  view(['a'], { observedAt: 2000, changes: [{ from: 'z', to: 'a' }] })();
+  view([], { observedAt: 3000, changes: [{ from: 'z', to: 'b', before: null }] })();
+  const after = view(['c'], { observedAt: 4000, changes: [{ from: 'z', to: 'c' }] })();
+  expect(after.get('c')).not.toBe(original.get('z'));
+  expect(view(['a'], { observedAt: 5000 })().get('a')).toBe(original.get('z'));
+});
+
 it('uses the move that matches the old observation and never moves the replacement twice', async () => {
   const original = view(['b', 'c', 'z'])();
   const changes = [{ from: 'z', to: 'new', before: 8000 }, { from: 'z', to: 'old', before: 3000 }];
@@ -134,14 +189,16 @@ it('keeps the most recent pages and checkouts under storage pressure', async () 
   for (let checkout = 0; checkout < 10; checkout++) {
     for (let page = 0; page < 52; page++) {
       const paths = Array.from({ length: 6 }, (_, i) => page + '/item-' + i);
-      view(paths, { checkoutId: String(checkout), observedAt: page })();
+      const changes = paths.map(to => ({ from: 'former/' + to, to }));
+      view(paths, { checkoutId: String(checkout), observedAt: 1_700_000_000_000 + page, changes })();
     }
   }
   expect(JSON.stringify([...storage]).length).toBeLessThan(128 * 1024);
   await reopen();
-  expect(view(['51/item-5'], { checkoutId: '9' })().get('51/item-5')).toBe(5);
-  expect(view(['51/item-5'], { checkoutId: '0' })().get('51/item-5')).toBe(0);
-  expect(view(['0/item-5'], { checkoutId: '9' })().get('0/item-5')).toBe(0);
+  const observedAt = 1_700_000_000_100;
+  expect(view(['51/item-5'], { checkoutId: '9', observedAt })().get('51/item-5')).toBe(5);
+  expect(view(['51/item-5'], { checkoutId: '0', observedAt })().get('51/item-5')).toBe(0);
+  expect(view(['0/item-5'], { checkoutId: '9', observedAt })().get('0/item-5')).toBe(0);
 });
 
 it('keeps priority for a confirmed move when a different page borrowed its slot', () => {

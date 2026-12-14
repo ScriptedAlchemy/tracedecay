@@ -38,7 +38,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 180
     env:
-      T3_PIN_SHA: b95558e209d5b3f55cd5fb391abd7acac3029979
+      T3_PIN_SHA: dfb475199b60917fbe5a16fa0bddd928439acf43
       T3_ROOT: ${{ github.workspace }}/t3code
       TRACEDECAY_ENGINE_ADDON: ${{ github.workspace }}/bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node
     steps:
@@ -158,6 +158,7 @@ jobs:
       - name: Exercise the emitted web panels, selection and decision results in a browser
         run: |
           bash .github/tools/remote-canary/node-test.sh plugin/t3/test/panel*.test.mjs \
+            plugin/t3/test/checkoutAlias.test.mjs plugin/t3/test/survey.test.mjs \
             plugin/t3/test/adoptedConsumerPanel.test.mjs
 
       - name: Test replay, consent, domain reads and adoption against the T3 host

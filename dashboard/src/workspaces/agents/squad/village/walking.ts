@@ -1,4 +1,4 @@
-import { Box3, Mesh, Sphere, Vector3, type BufferGeometry, type Object3D } from 'three';
+import { Box3, Mesh, Triangle, Vector3, type BufferGeometry, type Object3D } from 'three';
 import { OBB } from 'three/examples/jsm/math/OBB.js';
 
 export type GroundPoint = { x: number; y: number; z: number };
@@ -25,7 +25,8 @@ export function markFloorDetail(root: Object3D) {
 
 export function walkStep(pose: WalkPose, controls: ReadonlySet<WalkControl>, seconds: number,
   surface: ReturnType<typeof walkSurface>): WalkPose {
-  const elapsed = Math.min(0.05, Math.max(0, seconds));
+  // Consume normal low-rate frames, but discard time spent suspended.
+  const elapsed = seconds > 0.2 ? 0.05 : Math.max(0, seconds);
   const bearing = pose.bearing + (Number(controls.has('turn-right')) - Number(controls.has('turn-left'))) * elapsed * 1.6;
   const forward = Number(controls.has('forward')) - Number(controls.has('back'));
   const side = Number(controls.has('right')) - Number(controls.has('left'));
@@ -41,7 +42,8 @@ export function walkStep(pose: WalkPose, controls: ReadonlySet<WalkControl>, sec
 export function walkSurface(faces: readonly GroundFace[], obstacles: readonly WalkObstacle[], unit: number) {
   const radius = unit * 0.16;
   const step = unit * 0.3;
-  const body = new Sphere(new Vector3(), radius);
+  const start = new Vector3(), delta = new Vector3(), point = new Vector3(), closest = new Vector3();
+  const normal = new Vector3(), triangle = new Triangle();
   const floors = faces.map(([a, b, c]) => ({
     a, b, c,
     minX: Math.min(a.x, b.x, c.x), maxX: Math.max(a.x, b.x, c.x),
@@ -87,7 +89,7 @@ export function walkSurface(faces: readonly GroundFace[], obstacles: readonly Wa
   }
   const floorIndex = indexXZ(floors, floor => floor);
   const obstacleIndex = indexXZ(obstacles, ({ bounds: { min, max } }) =>
-    ({ minX: min.x, maxX: max.x, minZ: min.z, maxZ: max.z }), radius);
+    ({ minX: min.x, maxX: max.x, minZ: min.z, maxZ: max.z }), radius * 1.25);
   function height(x: number, z: number) {
     let top: number | undefined;
     const nearby = floorIndex.at(x, z);
@@ -104,21 +106,75 @@ export function walkSurface(faces: readonly GroundFace[], obstacles: readonly Wa
     }
     return top;
   }
-  function grounded(x: number, z: number) {
+  // Find the outward normal at a missing rim sample. Projecting onto the
+  // nearest supported triangle also works on diagonal and curved decks.
+  function rimNormal(x: number, y: number, z: number) {
+    point.set(x, 0, z);
+    let best = radius * radius;
+    for (const bucket of [floorIndex.at(x, z), floorIndex.fallback]) {
+      for (const { a, b, c } of bucket) {
+        if (Math.min(a.y, b.y, c.y) > y + step || Math.max(a.y, b.y, c.y) < y - step) continue;
+        triangle.a.set(a.x, 0, a.z);
+        triangle.b.set(b.x, 0, b.z);
+        triangle.c.set(c.x, 0, c.z);
+        triangle.closestPointToPoint(point, closest);
+        const distance = point.distanceToSquared(closest);
+        if (distance < best) {
+          best = distance;
+          normal.subVectors(point, closest);
+        }
+      }
+    }
+  }
+  // Advance to the sphere's first possible contact with the separating
+  // plane. An unresolved grazing contact is blocked conservatively.
+  function blocked(shape: OBB) {
+    let t = 0;
+    for (let attempt = 0; attempt < 12; attempt++) {
+      point.copy(start).addScaledVector(delta, t);
+      shape.clampPoint(point, closest);
+      normal.subVectors(point, closest);
+      const distance = normal.length();
+      if (distance <= radius) return true;
+      const closing = -delta.dot(normal) / distance;
+      if (closing <= 0 || distance - radius > closing * (1 - t)) return false;
+      t += (distance - radius) / closing;
+    }
+    return true;
+  }
+  function grounded(x: number, z: number, from?: GroundPoint) {
+    normal.set(0, 0, 0);
     const y = height(x, z);
-    if (y === undefined) return;
+    if (y === undefined || (from && Math.abs(y - from.y) > step)) return;
     for (let i = 0; i < 8; i++) {
       const angle = i * Math.PI / 4;
-      const edge = height(x + Math.cos(angle) * radius, z + Math.sin(angle) * radius);
-      if (edge === undefined || Math.abs(edge - y) > step) return;
+      const ex = x + Math.cos(angle) * radius, ez = z + Math.sin(angle) * radius;
+      const edge = height(ex, ez);
+      if (edge === undefined || Math.abs(edge - y) > step) {
+        if (from) rimNormal(ex, y, ez);
+        return;
+      }
     }
-    const nearby = obstacleIndex.at(x, z);
+    const origin = from ?? { x, y, z };
+    // The longest substep is half a radius. Its midpoint bucket therefore
+    // covers the entire swept sphere with a quarter radius of extra padding.
+    const nearby = obstacleIndex.at((x + origin.x) / 2, (z + origin.z) / 2);
     for (let pass = 0; pass < 2; pass++) for (const { bounds: { min, max }, shape } of
       (pass ? obstacleIndex.fallback : nearby)) {
-      if (max.y <= y + step || min.y >= y + unit * WALK_EYE_HEIGHT + radius) continue;
-      if (x + radius < min.x || x - radius > max.x || z + radius < min.z || z - radius > max.z) continue;
-      body.center.set(x, Math.max(min.y, Math.min(max.y, y + unit * 0.72)), z);
-      if (shape.intersectsSphere(body)) return;
+      // A tread we can step off is also a valid step up. Test the landing
+      // separately when descending so the higher origin cannot mask a wall.
+      if (max.y <= Math.max(y, origin.y) + step || min.y >= Math.max(y, origin.y) + unit * WALK_EYE_HEIGHT + radius) continue;
+      if (Math.max(x, origin.x) + radius < min.x || Math.min(x, origin.x) - radius > max.x ||
+        Math.max(z, origin.z) + radius < min.z || Math.min(z, origin.z) - radius > max.z) continue;
+      start.set(origin.x, Math.max(min.y, Math.min(max.y, origin.y + unit * 0.72)), origin.z);
+      delta.set(x, Math.max(min.y, Math.min(max.y, y + unit * 0.72)), z).sub(start);
+      if (blocked(shape)) return;
+      // A sloping slab can be clear at the torso but touch the camera.
+      if (max.y > Math.min(y, origin.y) + unit * WALK_EYE_HEIGHT - radius) {
+        start.set(origin.x, origin.y + unit * WALK_EYE_HEIGHT, origin.z);
+        delta.set(x, y + unit * WALK_EYE_HEIGHT, z).sub(start);
+        if (blocked(shape)) return;
+      }
     }
     return y;
   }
@@ -128,8 +184,8 @@ export function walkSurface(faces: readonly GroundFace[], obstacles: readonly Wa
     const position = { ...from };
     const dx = x / count, dz = z / count;
     function advance(x: number, z: number) {
-      const y = grounded(position.x + x, position.z + z);
-      if (y === undefined || Math.abs(y - position.y) > step) return false;
+      const y = grounded(position.x + x, position.z + z, position);
+      if (y === undefined || (y < position.y && grounded(position.x + x, position.z + z) === undefined)) return false;
       position.x += x;
       position.y = y;
       position.z += z;
@@ -137,8 +193,10 @@ export function walkSurface(faces: readonly GroundFace[], obstacles: readonly Wa
     }
     for (let i = 0; i < count; i++) {
       if (advance(dx, dz)) continue;
-      if (dx) advance(dx, 0);
-      if (dz) advance(0, dz);
+      const lengthSq = normal.x ** 2 + normal.z ** 2;
+      if (!lengthSq) break;
+      const along = (dx * normal.z - dz * normal.x) / lengthSq;
+      if (!advance(along * normal.z, -along * normal.x)) break;
     }
     return position;
   }
@@ -150,6 +208,9 @@ export function walkSurface(faces: readonly GroundFace[], obstacles: readonly Wa
 export function walkingObstacles(root: Object3D, ground?: GroundFace[]) {
   root.updateWorldMatrix(true, true);
   const boxes: WalkObstacle[] = [];
+  const a = new Vector3(), b = new Vector3(), c = new Vector3();
+  const u = new Vector3(), v = new Vector3(), w = new Vector3();
+  const extent = (axis: Vector3) => Math.abs(axis.dot(a)) + Math.abs(axis.dot(b)) + Math.abs(axis.dot(c));
   const measured = new Set<BufferGeometry>();
   function visit(part: Object3D) {
     if (floorDetails.has(part)) return;
@@ -171,6 +232,26 @@ export function walkingObstacles(root: Object3D, ground?: GroundFace[]) {
         // OBB.applyMatrix4 only translates its centre. An offset geometry must
         // follow the full transform, just like the broad-phase bounds.
         bounds.getCenter(shape.center);
+        // Three stores a reflection in the sign of the first extent.
+        shape.halfSize.x = Math.abs(shape.halfSize.x);
+        shape.rotation.extractBasis(a, b, c);
+        if (Math.max(Math.abs(a.dot(b)), Math.abs(a.dot(c)), Math.abs(b.dot(c))) > 1e-7) {
+          // Nonuniform parent scales can shear a rotated child. Fit a
+          // conservative orthogonal box to the three transformed half-edges.
+          u.copy(a);
+          w.crossVectors(a, b).normalize();
+          v.crossVectors(w, u);
+          a.multiplyScalar(shape.halfSize.x);
+          b.multiplyScalar(shape.halfSize.y);
+          c.multiplyScalar(shape.halfSize.z);
+          shape.rotation.set(u.x, v.x, w.x, u.y, v.y, w.y, u.z, v.z, w.z);
+          shape.halfSize.set(extent(u), extent(v), extent(w));
+          bounds.setFromCenterAndSize(shape.center, a.set(
+            Math.abs(u.x) * shape.halfSize.x + Math.abs(v.x) * shape.halfSize.y + Math.abs(w.x) * shape.halfSize.z,
+            Math.abs(u.y) * shape.halfSize.x + Math.abs(v.y) * shape.halfSize.y + Math.abs(w.y) * shape.halfSize.z,
+            Math.abs(u.z) * shape.halfSize.x + Math.abs(v.z) * shape.halfSize.y + Math.abs(w.z) * shape.halfSize.z,
+          ).multiplyScalar(2));
+        }
         boxes.push({ bounds, shape });
       }
     }

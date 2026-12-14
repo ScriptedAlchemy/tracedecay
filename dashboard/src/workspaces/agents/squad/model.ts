@@ -48,6 +48,8 @@ export interface OpenIssues {
 export type BoatReport = { readonly state: 'unavailable' | 'unlinked' | 'stale' } | {
   readonly state: 'observed';
   readonly headSha: string | null;
+  readonly checksCommit: string | null;
+  readonly checksMatchHead: 'same' | 'different' | 'unknown';
   readonly detailObservedAt: number | null;
   readonly parts: readonly {
     readonly part: 'detail' | 'activity' | 'checks';

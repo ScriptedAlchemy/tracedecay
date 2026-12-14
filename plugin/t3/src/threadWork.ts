@@ -4,7 +4,7 @@ import {
   threadIssueKeyOf, type ThreadIssueKey, type OrchestrationV2AppThreadJson, type ThreadLinkedPullRequest,
   type ThreadPullRequestLink, type ThreadPullRequestStack,
 } from '@t3tools/contracts';
-import type { FeatureEvidence, FeatureEvidenceWorkspace } from '@t3tools/plugin-api/feature-evidence';
+import { FeatureEvidenceError, type FeatureEvidence, type FeatureEvidenceWorkspace } from '@t3tools/plugin-api/feature-evidence';
 import * as Effect from 'effect/Effect';
 import type { Checkout, LinkedWork, PullRequest } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 
@@ -35,10 +35,19 @@ export const checkoutHistory = Effect.fn('TraceDecay.checkoutHistory')(function*
   let threadCreatedAt = 0;
   const runs = new Map<string, number>();
   const items = new Map<string, number>();
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 8; i++) {
     const page = yield* source.readChanges({ afterSequence, throughSequence: watermark, limit: 100 });
-    if (page.completeness === 'resync-required' || page.throughSequence !== watermark ||
-        page.prunedThroughSequence > afterSequence || page.items.length > 100) return;
+    if (page.throughSequence !== watermark) return yield* new FeatureEvidenceError({ reason: 'stale' });
+    if (page.items.length > 100) return;
+    if (page.completeness === 'resync-required') {
+      if (page.prunedThroughSequence <= afterSequence || page.prunedThroughSequence >= watermark) return;
+      runs.clear();
+      items.clear();
+      threadCreatedAt = 0;
+      afterSequence = invalidatedAt = page.prunedThroughSequence;
+      continue;
+    }
+    if (page.prunedThroughSequence > afterSequence) return;
     let previousSequence = afterSequence;
     for (const { sequence, eventType, entityId, subject } of page.items) {
       if (sequence <= previousSequence || sequence > page.nextSequence) return;
@@ -52,16 +61,25 @@ export const checkoutHistory = Effect.fn('TraceDecay.checkoutHistory')(function*
     }
     if (page.completeness === 'complete') {
       if (page.nextSequence !== watermark) return;
-      return ({ id, runId }: { id: string; runId: string | null }) => {
+      const matches = ({ id, runId }: { id: string; runId: string | null }) => {
         const startedAt = runId === null ? threadCreatedAt : runs.get(runId);
         const firstUpdate = items.get(id);
         return startedAt !== undefined && firstUpdate !== undefined && startedAt > 0 &&
           startedAt >= invalidatedAt && firstUpdate > startedAt;
       };
+      return Object.assign(matches, { metadataChanged: invalidatedAt > threadCreatedAt && threadCreatedAt > 0 });
     }
     if (previousSequence === afterSequence || page.nextSequence !== previousSequence || page.nextSequence >= watermark)
       return;
-    afterSequence = page.nextSequence;
+    // Reserve half the read budget for recent events when a busy project
+    // exceeds the history window. No identity can cross the skipped range.
+    const suffix = watermark - (7 - i) * 100;
+    if (i === 3 && suffix > page.nextSequence) {
+      runs.clear();
+      items.clear();
+      threadCreatedAt = 0;
+      afterSequence = invalidatedAt = suffix;
+    } else afterSequence = page.nextSequence;
   }
 });
 

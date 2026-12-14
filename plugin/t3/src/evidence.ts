@@ -441,16 +441,24 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     quiet = page.items.length === 0 && page.completeness === 'complete' && page.nextCursor === null;
   }
   const checkout = threadCheckout(workspace);
-  const binding = yield* Effect.cached(checkout ? checkoutHistory(source, workspace) : Effect.succeed(undefined));
+  const binding = yield* Effect.cached(checkout ? checkoutHistory(source, workspace).pipe(
+    Effect.catch(error => ['undeclared', 'invalid-input', 'unavailable'].includes(error.reason)
+      ? Effect.succeed(undefined) : Effect.fail(error)),
+  ) : Effect.succeed(undefined));
   const observationCheckout = Effect.fn('TraceDecay.observationCheckout')(function* (
     actorId: string, item: FileItem | ToolItem, observationGaps: Set<string>,
   ) {
     if (actorId !== root) return null;
     const isBound = yield* binding;
     if (checkout && isBound?.(item)) return checkout.id;
-    observationGaps.add('The checkout for some observations could not be verified.');
+    observationGaps.add(isBound?.metadataChanged
+      ? 'Thread or project metadata changed. The checkout for earlier activity could not be verified.'
+      : 'Checkout history is incomplete. The checkout for some observations could not be verified.');
     return null;
   });
+  const activity = yield* toolActivity(source, threadId, revision, nodes, gaps);
+  const tools = yield* readHistory('finished-tools', 'tool', isToolItemType, decodeToolItem);
+  const omittedEdits: number[] = [];
   const filesByActor = new Map<string, FileObservation[]>();
   for (const item of files) {
     if (item.toolNonExecutionKind !== undefined || (item.type === 'checkpoint' && item.files.length === 0)) continue;
@@ -460,17 +468,20 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
       continue;
     }
     const fileGaps = new Set<string>();
-    const observations = fileObservations(item, workspace, yield* observationCheckout(actorId, item, fileGaps), fileGaps);
+    const checkoutId = yield* observationCheckout(actorId, item, fileGaps);
+    const observations = fileObservations(item, workspace, checkoutId, fileGaps);
     for (const gap of fileGaps) gaps.add(gap);
-    if (item.type === 'file_change' && fileGaps.size) incompleteActors.add(actorId);
+    if (item.type === 'file_change' && fileGaps.size) {
+      if (actorId === root && checkout && checkoutId === null) {
+        if (!observations.length) omittedEdits.push(DateTime.toEpochMillis(item.completedAt ?? item.updatedAt));
+      } else incompleteActors.add(actorId);
+    }
     if (observations.length === 0) continue;
     const previous = filesByActor.get(actorId);
     if (previous) previous.push(...observations);
     else filesByActor.set(actorId, observations);
   }
   for (const observations of filesByActor.values()) observations.sort(fileOrder);
-  const activity = yield* toolActivity(source, threadId, revision, nodes, gaps);
-  const tools = yield* readHistory('finished-tools', 'tool', isToolItemType, decodeToolItem);
   yield* readAncestors(historyNodes(tools));
   const toolsByActor = new Map<string, ToolObservation[]>();
   for (const item of tools) {
@@ -502,6 +513,13 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     )
     : Option.none();
   const rootTools = toolsByActor.get(root);
+  if (omittedEdits.length) {
+    // An old absolute path outside today's workspace cannot interrupt a later, intact journey.
+    const times = [...(rootFiles ?? []), ...(rootTools ?? [])]
+      .filter(item => item.checkoutId !== null && item.kind !== 'checkpoint').map(item => Date.parse(item.at));
+    const first = Math.min(...times), last = Math.max(...times);
+    if (omittedEdits.some(at => at >= first && at <= last)) incompleteActors.add(root);
+  }
   const work = thread && threadLinkedWork(thread);
   const actors: ThreadSummary['actors'][number][] = [{
     ...(checkout && { checkout: Option.isSome(identity) ? { ...checkout, digest: identity.value.digest } : checkout }),

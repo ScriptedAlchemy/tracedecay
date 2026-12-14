@@ -39,7 +39,7 @@ export function staticRaycastBounds(root: T.Object3D) {
 
 /** Preserve Three.js hit semantics while avoiding a scan of every garden/roof instance. */
 export function indexedRaycast(mesh: T.InstancedMesh<T.BufferGeometry, T.Material>) {
-  if (mesh.count < 24) return;
+  const local = new T.Raycaster(), world = new T.Matrix4();
   const native = mesh.raycast, setMatrix = mesh.setMatrixAt;
   const inverse = new T.Matrix4(), matrix = new T.Matrix4(), ray = new T.Ray();
   const proxy = new T.Mesh(mesh.geometry, mesh.material), hits: T.Intersection[] = [];
@@ -48,6 +48,7 @@ export function indexedRaycast(mesh: T.InstancedMesh<T.BufferGeometry, T.Materia
   let positions = geometry.getAttribute('position');
   mesh.setMatrixAt = function(index, value) {
     dirty = true;
+    this.boundingBox = this.boundingSphere = null;
     setMatrix.call(this, index, value);
   };
   mesh.raycast = function(caster, intersects) {
@@ -88,9 +89,15 @@ export function indexedRaycast(mesh: T.InstancedMesh<T.BufferGeometry, T.Materia
     // Keep native instance order for coincident surfaces with equal distance.
     for (const index of candidates.sort((a, b) => a - b)) {
       this.getMatrixAt(index, matrix);
-      proxy.matrixWorld.multiplyMatrices(this.matrixWorld, matrix);
-      proxy.raycast(caster, hits);
+      // Under shear the longest basis vector underestimates a transformed
+      // sphere. Test in geometry space and apply near/far in world units.
+      world.multiplyMatrices(this.matrixWorld, matrix);
+      local.ray.copy(caster.ray).applyMatrix4(inverse.copy(world).invert());
+      proxy.raycast(local, hits);
       for (const hit of hits) {
+        hit.point.applyMatrix4(world);
+        hit.distance = hit.point.distanceTo(caster.ray.origin);
+        if (hit.distance < caster.near || hit.distance > caster.far) continue;
         hit.instanceId = index;
         hit.object = this;
         intersects.push(hit);
