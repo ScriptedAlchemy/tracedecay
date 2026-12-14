@@ -27,7 +27,7 @@ const arch = new T.TorusGeometry(1, 0.03, 4, 20, Math.PI);
 const roundFitting = new T.SphereGeometry(1, 12, 8);
 for (const geometry of [boulder, menhir, prism, dome, arch, roundFitting]) geometry.userData.shared = true;
 // Distant fittings deliberately use one contour at every size. This keeps a
-// street of landmarks within its draw budget while the doors gain real arches.
+// street of landmarks within its draw budget.
 function ball(parent: T.Object3D, paint: Paint, x: number, y: number, z: number, w: number, h = w, d = w) {
   return shape(parent, roundFitting, paint, x, y, z, w, h, d);
 }

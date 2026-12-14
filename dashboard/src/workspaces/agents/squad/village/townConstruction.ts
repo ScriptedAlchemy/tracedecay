@@ -80,7 +80,7 @@ function districtWindow(parent: T.Object3D, x: number, z: number, turn = 0) {
   bevelBox(window, '#764c46', 0, -0.23, 0.047, 0.38, 0.045, 0.11);
 }
 
-/** One occupied level. Detail stays inside the original body and roof envelope. */
+/** One occupied level. Detail stays inside the body and roof envelope. */
 export function districtStorey(parent: T.Group, ground: boolean) {
   for (const side of [-1, 1]) {
     districtWindow(parent, side * 0.6, 0, side * Math.PI / 2);
@@ -100,7 +100,7 @@ export function districtStorey(parent: T.Group, ground: boolean) {
   finishSurface(parent, 'timber');
 }
 
-/** Curved tile courses sit above the old roof deck; its outer edge stays fixed. */
+/** Curved tile courses sit above the roof deck; its outer edge stays fixed. */
 export function districtRoof(parent: T.Group, height: number, color: string) {
   tiledGable(parent, 1.18, 1.16, height - 0.02, 0.53,
     [color, tone(color, 0.035), tone(color, -0.025)], 0.12, false);
