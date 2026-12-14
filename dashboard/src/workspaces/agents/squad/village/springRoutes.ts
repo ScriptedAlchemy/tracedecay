@@ -14,8 +14,10 @@ export const upper = { x: -6.35, first: 17.4, count: 16 };
 export const summit = terrace + stairs.height * upper.count;
 export const plaza = upper.first + upper.count * stairs.depth;
 
+export const quay = { slope: 0.108, capWidth: 0.42, capY: 0.058, capHeight: 0.127 };
+
 export function bank(z: number) {
-  return river.left - 0.108 * Math.max(0, z + 6.5) + 5.7 * MathUtils.smoothstep(-z, 9, 16);
+  return river.left - quay.slope * Math.max(0, z + 6.5) + 5.7 * MathUtils.smoothstep(-z, 9, 16);
 }
 
 // Sixteen risers from either bank, with a level landing over the navigation channel.

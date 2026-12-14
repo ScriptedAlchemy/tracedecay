@@ -1,15 +1,17 @@
 import * as T from 'three';
+import { quay } from './springRoutes.ts';
 import { ball, beam, box, disc, group, point, shape, v } from './models.ts';
 import { brush, paper } from './paint.ts';
 import { cagedLantern, clothFlag, stavedBarrel } from './craftedProps.ts';
 import { finishSurface } from './surfaces.ts';
 
 const length = 2.55, half = 0.63, water = -0.65, coping = 0.13, floor = -0.25;
-const landing = 0.21, tread = 0.15, overlap = 0.01, rise = (coping - floor) / 4, start = landing + 3 * tread;
-// The bank cap rises just before the landing. The plank tops descend to the deck.
-export function pierHeight(x: number) {
-  if (x < -0.21) return 0;
-  if (x < 0) return coping;
+const landing = 0.25, tread = 0.15, overlap = 0.01, rise = (coping - floor) / 4, start = landing + 3 * tread;
+// The timber steps run straight out from the sloping quay. Each foot can
+// meet the stone cap at a different distance along the approach.
+const capHalfWidth = quay.capWidth / 2 * Math.hypot(1, quay.slope);
+export function pierHeight(x: number, z: number) {
+  if (x < 0) return x + z * quay.slope < -capHalfWidth ? 0 : quay.capY + quay.capHeight / 2;
   if (x < landing) return coping + 0.04;
   if (x >= start + overlap) return floor;
   return coping - (1 + Math.max(0, Math.floor((x - landing - overlap) / tread))) * rise;
@@ -153,12 +155,14 @@ export function springPier(parent: T.Group, seed: number) {
   for (const x of bollards) swag.push(v(x, floor + 0.135, 0.52), v(x + 0.25, floor + 0.05, 0.55));
   swag.push(v(2.47, floor + 0.46, 0.56));
   shape(mooring, new T.TubeGeometry(new T.CatmullRomCurve3(swag), 64, 0.013, 5), rope, 0, 0, 0);
-  const cx = 2.1 + r() * 0.12, cz = 0.22 + r() * 0.06;
+  const cx = 2.34 + r() * 0.04, cz = 0.26 + r() * 0.04;
   for (let i = 0; i < 4; i++) {
     const s = 0.12 - i * 0.017;
     shape(mooring, coil, rope, cx, floor + 0.02 + i * 0.028, cz, s, s, 0.13).rotation.x = Math.PI / 2;
   }
-  beam(mooring, rope, v(cx + 0.05, floor + 0.11, cz), v(1.98, floor + 0.1, 0.46), 0.012);
+  const bend = v(cx - 0.06, floor + 0.02, 0.44);
+  beam(mooring, rope, v(cx + 0.05, floor + 0.11, cz), bend, 0.012);
+  beam(mooring, rope, bend, v(1.98, floor + 0.1, 0.46), 0.012);
 
   const cargo = group(pier);
   cargo.name = 'pier-cargo';

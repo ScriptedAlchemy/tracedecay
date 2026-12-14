@@ -967,6 +967,6 @@ it('returns to the retained gate after visiting a folder from the neighboring st
   await user.click(screen.getByRole('button', { name: '↑ Up' }));
   await at(container, 'Project root');
   expect(titles(container)).toEqual(['e', 'f', 'b']);
-  expect(api.paint.mock.lastCall?.[3]).toEqual(pose);
+  await waitFor(() => expect(api.paint.mock.lastCall?.[3]).toEqual(pose), wait);
   expect(document.activeElement).toBe(map(container));
 });

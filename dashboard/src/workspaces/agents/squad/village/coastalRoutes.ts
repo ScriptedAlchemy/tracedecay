@@ -99,7 +99,7 @@ export function coastalRoute(path: Address) {
   function floor(x: number, z: number) {
     if (crosses) return deck(x) + (x > river.left && x < river.right ? 0.005 : 0);
     if (path === 'hall' || path === 'forge' || path === 'mill') return stairHeight(z, path !== 'hall');
-    if (path === 'pier') return pierHeight(x - bank(-5.7));
+    if (path === 'pier') return pierHeight(x - bank(-5.7), z + 5.7);
     return 0;
   }
   function sample(distance: number, side = 0) {
@@ -112,7 +112,7 @@ export function coastalRoute(path: Address) {
     if (crosses) at.y = deck(at.x);
     if (path === 'hall') at.y = stairHeight(at.z);
     if (path === 'forge' || path === 'mill') at.y = stairHeight(at.z, true);
-    if (path === 'pier') at.y = pierHeight(at.x - bank(-5.7));
+    if (path === 'pier') at.y = floor(at.x, at.z);
     const ahead = curve.getPointAt(Math.min(1, t + 1.4 / span));
     const behind = curve.getPointAt(Math.max(0, t - 1.3 / span));
     const yaw = path === 'workshop' ? -0.23 * MathUtils.smoothstep(t, 0, 1)

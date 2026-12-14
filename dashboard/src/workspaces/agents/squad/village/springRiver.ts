@@ -4,7 +4,7 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 import { ball, box, disc, group, point, shape } from './models.ts';
 import { brush, paper } from './paint.ts';
 import { archBridge } from './springBridge.ts';
-import { bank, deck, river, stairs, terrace, upper, summit, plaza } from './springRoutes.ts';
+import { bank, deck, quay, river, stairs, terrace, upper, summit, plaza } from './springRoutes.ts';
 import { finishSurface } from './surfaces.ts';
 
 const dressed = new RoundedBoxGeometry(1, 1, 1, 1, 0.083);
@@ -203,7 +203,7 @@ export function promenade(parent: T.Group, seed: number) {
         brick(wall, tint(), 0, -0.13 - i * 0.25, i % 2 ? d / 2 : 0, 0.39, 0.253, d + 0.01);
       }
       if (Math.abs(z - river.crossing) < 1.34) continue;
-      stone(wall, coping, 0, 0.058, 0, 0.42, 0.127, d);
+      stone(wall, coping, 0, quay.capY, 0, quay.capWidth, quay.capHeight, d);
       if (z > -6.4 && !east) continue;
       stone(wall, tint(), 0, 0.233, 0, 0.32, 0.265, d);
       stone(wall, coping, 0, 0.393, 0, 0.392, 0.082, d);

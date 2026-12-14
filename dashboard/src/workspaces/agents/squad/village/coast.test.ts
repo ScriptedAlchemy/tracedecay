@@ -1,4 +1,4 @@
-import { Box3, Group, Mesh, MeshBasicMaterial, Raycaster, Triangle, type Vector3 } from 'three';
+import { Box3, Group, InstancedMesh, Matrix4, Mesh, MeshBasicMaterial, Raycaster, Triangle, type Vector3 } from 'three';
 import { coastalHarbor } from './coastalHarbor.ts';
 import { boatDesign, boatDesigns } from './crafts.ts';
 import { squadHash } from '../layout.ts';
@@ -6,7 +6,7 @@ import { expect, it } from 'vitest';
 import { doorstepFile, streetResidents } from './coast.ts';
 import { addresses, coastalRoute } from './coastalRoutes.ts';
 import { currentHomes } from './history.ts';
-import { dispose, group, v } from './models.ts';
+import { batch, dispose, group, v } from './models.ts';
 import type { Resident } from './residents.ts';
 import { springPier } from './springPier.ts';
 import { hallStairs, springBridge, upperSteps } from './springRiver.ts';
@@ -90,10 +90,10 @@ it('follows a moved file at the door and drops removed or out-of-scope evidence'
 it('sails every fully rigged PR design both ways without touching the bridge or its neighbors', () => {
   const stone = new Group();
   springBridge(stone, 17);
-  stone.updateMatrixWorld();
+  batch(stone);
   const pier = new Group();
   springPier(group(pier, bank(-5.7), 0, -5.7), 17);
-  pier.updateMatrixWorld();
+  batch(pier);
   const wharf = new Box3().setFromObject(pier, true);
   const fleet = new Group();
   const port = coastalHarbor(fleet);
@@ -152,21 +152,41 @@ it('sails every fully rigged PR design both ways without touching the bridge or 
 });
 
 function intersectsMasonry(stone: Group, box: Box3) {
-  const triangle = new Triangle();
+  const triangle = new Triangle(), world = new Matrix4();
   let hit = false;
-  stone.traverse(part => {
+  stone.updateWorldMatrix(true, true);
+  stone.traverseVisible(part => {
     if (!(part instanceof Mesh) || hit) return;
-    const { index, attributes: { position } } = part.geometry;
-    const point = (i: number, p: Vector3) => p.fromBufferAttribute(position, index ? index.getX(i) : i).applyMatrix4(part.matrixWorld);
-    for (let i = 0; i < (index?.count ?? position.count); i += 3) {
-      point(i, triangle.a);
-      point(i + 1, triangle.b);
-      point(i + 2, triangle.c);
-      if (box.intersectsTriangle(triangle)) { hit = true; return; }
+    const { index, attributes: { position }, drawRange } = part.geometry;
+    const end = Math.min(index?.count ?? position.count, drawRange.start + drawRange.count);
+    const point = (i: number, p: Vector3) => p.fromBufferAttribute(position, index ? index.getX(i) : i).applyMatrix4(world);
+    const copies = part instanceof InstancedMesh ? part.count : 1;
+    for (let copy = 0; copy < copies; copy++) {
+      if (part instanceof InstancedMesh) {
+        part.getMatrixAt(copy, world);
+        world.premultiply(part.matrixWorld);
+      } else world.copy(part.matrixWorld);
+      for (let i = drawRange.start; i + 2 < end; i += 3) {
+        point(i, triangle.a);
+        point(i + 1, triangle.b);
+        point(i + 2, triangle.c);
+        if (box.intersectsTriangle(triangle)) { hit = true; return; }
+      }
     }
   });
   return hit;
 }
+
+it('detects a stone placed across the channel after batching', () => {
+  const wall = new Group();
+  springBridge(wall, 17);
+  batch(wall);
+  const passage = new Box3(v(6, 0, -8), v(6.7, 1.4, -7.4));
+  expect(intersectsMasonry(wall, passage)).toBe(false);
+  wall.position.y = -1;
+  expect(intersectsMasonry(wall, passage)).toBe(true);
+  dispose(wall);
+});
 
 it('gives native and script work separate doors above the guild hall in the same checkout', () => {
   const lead = resident('lead', 'src/main.ts');
@@ -238,4 +258,28 @@ it('resumes a paused crossing and holds the last pose when motion is disabled', 
   expect(boat.position).toEqual(dock);
   expect(port.sailing).toBe(false);
   dispose(fleet);
+});
+
+it('follows the sloped quay cap and clears the coil after restarting a wharf walk', async () => {
+  const road = coastalRoute('pier');
+  for (const z of [-5.88, -5.52]) {
+    expect(road.floor(bank(z) - 0.20, z)).toBeCloseTo(0.1215, 4);
+    expect(road.floor(bank(z) - 0.22, z)).toBe(0);
+  }
+  const town = new Group();
+  springPier(group(town, bank(-5.7), 0, -5.7), squadHash('/audit/wharf-10002'));
+  const { springTraveller } = await import('./springCast.ts');
+  const walker = springTraveller(town);
+  town.updateMatrixWorld();
+  const ropes = town.getObjectByName('mooring-rope')!.children.map(part => new Box3().setFromObject(part, true));
+  for (const side of [0, 0.006]) {
+    const { at, facing } = road.position({ path: 'pier', distance: road.length, side, facing: 1 });
+    walker.actor.position.copy(at);
+    walker.actor.rotation.y = facing;
+    walker.step(1.5 * Math.PI, road.floor);
+    town.updateMatrixWorld();
+    const boot = new Box3().setFromObject(walker.actor.getObjectByName('left-boot')!, true);
+    for (const rope of ropes) expect(boot.intersectsBox(rope)).toBe(false);
+  }
+  dispose(town);
 });
