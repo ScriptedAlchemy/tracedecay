@@ -428,7 +428,6 @@ it('walks from the largest districts through later streets without losing the ke
   const read = reader(() => files);
   const api = {
     ...renderer(),
-    paint: vi.fn(), focus: vi.fn(), overview: vi.fn(), cast: vi.fn(), step: vi.fn(), close: vi.fn(),
     walk: (plots: { key: string }[]) => plots.map(({ key }) => ({ path: key, length: 1 })),
   };
   gl.estate.mockReturnValue(api);
@@ -455,11 +454,7 @@ it('walks from the largest districts through later streets without losing the ke
 
 it('keeps street characters in the surveyed checkout, branch and workshop as evidence changes', async () => {
   const cast = vi.fn();
-  gl.estate.mockReturnValue({
-    ...renderer(),
-    paint: vi.fn(), focus: vi.fn(), overview: vi.fn(), cast, step: vi.fn(), close: vi.fn(),
-    walk: (plots: { key: string }[]) => plots.map(({ key }) => ({ path: key, length: 1 })),
-  });
+  gl.estate.mockReturnValue({ ...renderer(), cast });
   const query = { directory: '', offset: 0, branches: false };
   const value = survey(['gate.ts', 'shop/a.ts'], query);
   const state = { query, go: vi.fn(), rootData: value, reset: vi.fn(), refresh: vi.fn(), busy: false, error: false, value };
@@ -492,7 +487,6 @@ it('keeps street characters in the surveyed checkout, branch and workshop as evi
 it('holds a walk offline without exposing the old road or resuming it in another checkout', async () => {
   const api = {
     ...renderer(),
-    paint: vi.fn(), focus: vi.fn(), overview: vi.fn(), cast: vi.fn(), step: vi.fn(), close: vi.fn(),
     walk: (plots: { key: string }[]) => plots.map(({ key }) => ({ path: key, length: 1 })),
   };
   gl.estate.mockReturnValue(api);
@@ -534,10 +528,18 @@ it('free roams into a folder, inspects its exact file and restores the parent po
   expect(map(container).getAttribute('data-roaming')).toBe('true');
   expect(api.roam).toHaveBeenLastCalledWith(true);
   expect(document.activeElement).toBe(map(container));
-  await user.keyboard('{w>}');
+  for (const key of 'wasdWASD') {
+    expect(fireEvent.keyDown(map(container), { key })).toBe(true);
+    expect(fireEvent.keyUp(map(container), { key })).toBe(true);
+  }
+  expect(fireEvent.keyDown(map(container), { key: 'ArrowLeft', metaKey: true })).toBe(true);
+  expect(api.control).not.toHaveBeenCalled();
+  await user.keyboard('{ArrowUp>}');
   expect(api.control).toHaveBeenLastCalledWith('forward', true);
-  await user.keyboard('{/w}');
+  await user.keyboard('{/ArrowUp}');
   expect(api.control).toHaveBeenLastCalledWith('forward', false);
+  await user.keyboard('{ArrowLeft}');
+  expect(api.control.mock.calls.slice(-2)).toEqual([['turn-left', true], ['turn-left', false]]);
   const before = read.mock.calls.length;
   fireEvent.wheel(map(container), { deltaY: -100, clientX: 20, clientY: 20 });
   expect(read).toHaveBeenCalledTimes(before);
@@ -554,10 +556,11 @@ it('free roams into a folder, inspects its exact file and restores the parent po
   await at(container, 'Project root');
   expect(api.paint.mock.lastCall?.[3]).toEqual(origin);
   expect(map(container).getAttribute('data-roaming')).toBe('true');
-  map(container).focus();
+  screen.getByRole('button', { name: 'Walk forward' }).focus();
   await user.keyboard('{Escape}');
   expect(map(container).getAttribute('data-roaming')).toBe('false');
   expect(api.roam).toHaveBeenLastCalledWith(false);
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Free roam' }));
 });
 
 it('releases hold controls on cancellation and pauses walking on blur, replay and offline data', async () => {
@@ -577,10 +580,13 @@ it('releases hold controls on cancellation and pauses walking on blur, replay an
   expect(api.nudge).toHaveBeenCalledExactlyOnceWith('forward');
   fireEvent.click(forward, { detail: 1 });
   expect(api.nudge).toHaveBeenCalledOnce();
+  await user.keyboard('{ArrowUp>}');
+  expect(api.control).toHaveBeenLastCalledWith('forward', true);
+  api.stop.mockClear();
   await user.click(screen.getByRole('searchbox'));
-  expect(api.stop).toHaveBeenCalled();
+  expect(api.stop).toHaveBeenCalledOnce();
   api.control.mockClear();
-  await user.keyboard('wasd');
+  await user.keyboard('{/ArrowUp}wasd{ArrowLeft}');
   expect(api.control).not.toHaveBeenCalled();
   view.rerender(<Harness read={read} snapshot="historical" />);
   expect(map(view.container).getAttribute('data-roaming')).toBe('false');

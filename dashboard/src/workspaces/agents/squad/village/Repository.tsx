@@ -20,13 +20,11 @@ export interface Plot {
   tip?: BranchTip;
 }
 function walkKey(key: string): WalkControl | undefined {
-  switch (key.toLowerCase()) {
-    case 'w': case 'arrowup': return 'forward';
-    case 's': case 'arrowdown': return 'back';
-    case 'a': return 'left';
-    case 'd': return 'right';
-    case 'arrowleft': return 'turn-left';
-    case 'arrowright': return 'turn-right';
+  switch (key) {
+    case 'ArrowUp': return 'forward';
+    case 'ArrowDown': return 'back';
+    case 'ArrowLeft': return 'turn-left';
+    case 'ArrowRight': return 'turn-right';
   }
 }
 // Keep the native picker small in generated or asset-heavy directories.
@@ -224,6 +222,7 @@ export function Repository({
     [value, query.branches, first, overview],
   );
   const map = useRef<HTMLDivElement>(null);
+  const roamToggle = useRef<HTMLButtonElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const graphics = useRef<ReturnType<typeof import('./estate.ts').estate> | null>(null);
   const seed = squadHash(scope);
@@ -544,19 +543,19 @@ export function Repository({
           walk({ checkout: value.checkoutId, bookmark: {} });
         }}>Walk</button>}
         <span>
-          {freeRoam ? 'WASD move · Arrows turn · Drag to look · Esc overview' : spot
+          {freeRoam ? 'Up/Down move · Left/Right turn · Drag to look · Esc overview' : spot
             ? spot.entry?.folder
               ? 'Zoom in again to enter'
               : 'Close view'
             : fallback ? 'Choose a place' : 'Tap a building to visit · Choose its sign to enter'}
         </span>
         {snapshot !== 'historical' && !fallback && (
-          <button type="button" className="td-estate-roam-toggle" disabled={!canRoam}
+          <button ref={roamToggle} type="button" className="td-estate-roam-toggle" disabled={!canRoam}
             aria-pressed={freeRoam}
             onClick={() => {
               walk(null);
               setRoaming(!freeRoam);
-              map.current?.focus({ preventScroll: true });
+              if (!freeRoam) map.current?.focus({ preventScroll: true });
             }}>
             {freeRoam ? 'Overview' : 'Free roam'}
           </button>
@@ -582,7 +581,7 @@ export function Repository({
         ref={map}
         className="td-estate-map"
         tabIndex={freeRoam ? 0 : -1}
-        aria-label={freeRoam ? 'Free roam through the repository. WASD to move, arrow keys to turn, Escape for overview.' : undefined}
+        aria-label={freeRoam ? 'Free roam through the repository. Up and Down move, Left and Right turn, Escape for overview.' : undefined}
         data-roaming={freeRoam}
         data-close={!!spot && !fallback && !onFoot && !freeRoam}
         onBlur={(event) => {
@@ -597,6 +596,7 @@ export function Repository({
           if (freeRoam && event.key === 'Escape') {
             event.preventDefault();
             setRoaming(false);
+            roamToggle.current?.focus({ preventScroll: true });
           } else if (freeRoam && movement) {
             event.preventDefault();
             graphics.current?.control(movement, true);
@@ -612,10 +612,7 @@ export function Repository({
         }}
         onKeyUp={(event) => {
           const movement = walkKey(event.key);
-          if (freeRoam && movement) {
-            event.preventDefault();
-            graphics.current?.control(movement, false);
-          }
+          if (freeRoam && movement) graphics.current?.control(movement, false);
         }}
         onPointerDown={(event) => {
           if (!freeRoam || event.button !== 0 || (event.target as HTMLElement).closest('button')) return;

@@ -26,23 +26,23 @@ vi.mock('three', async (importOriginal) => ({
 }));
 
 vi.mock('./paint.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof paint>();
+  const original = await importOriginal<typeof paint>();
+  const gradient = () => ({ addColorStop() {} });
   return {
-    ...actual,
+    ...original,
     paper: (_width: number, _height: number, seed: number) => {
       const texture = new T.Texture();
       return {
         c: {
           fillRect() {}, translate() {}, scale() {}, stroke() {},
           beginPath() {}, moveTo() {}, lineTo() {}, quadraticCurveTo() {}, closePath() {}, fill() {},
-          createLinearGradient() { return { addColorStop() {} }; },
-          createRadialGradient() { return { addColorStop() {} }; },
-          measureText() { return { width: 0 }; },
+          createLinearGradient: gradient, createRadialGradient: gradient,
+          measureText(label: string) { return { width: label.length * 16 }; },
           fillText(label: string) { texture.name = label; },
         },
-        random: actual.brush(seed),
         dab() {},
         wash() { return '#ffffff'; },
+        random: original.brush(seed),
         finish() { return texture; },
       };
     },
@@ -345,7 +345,7 @@ describe('repository village geometry', () => {
     graphics.close();
   });
 
-  it.each([false, true])('hands the renderer between guided Walk and Free roam without passive effects repainting another scene (islands %s)', (islands) => {
+  it.each([false, true])('hands the renderer between guided Walk and Free roam (islands %s)', (islands) => {
     canvasEnvironment();
     let resized = () => {};
     vi.stubGlobal('ResizeObserver', class {
@@ -358,7 +358,7 @@ describe('repository village geometry', () => {
     const canvas = document.createElement('canvas');
     Object.defineProperties(canvas, { clientWidth: { value: 920 }, clientHeight: { value: 600 } });
     const graphics = estate(canvas, 42);
-    const renderer = vi.mocked(T.WebGLRenderer).mock.results[0]!.value;
+    const renderer: T.WebGLRenderer = vi.mocked(T.WebGLRenderer).mock.results[0]!.value;
     const rendered = vi.mocked(renderer.render).mock;
     const plots: Plot[] = districts.slice(0, 4).map(entry => ({ key: entry.path, label: entry.path, entry, level: 0 }));
     graphics.paint(plots, true, 'project-a/root');
@@ -369,8 +369,11 @@ describe('repository village geometry', () => {
     const roads = graphics.walk(plots, estateSlots(plots.map(p => p.key), 6), islands);
     expect(cancel).toHaveBeenCalledWith(42);
     expect(graphics.save()).toBeNull();
-    graphics.step({ path: roads[0]!.path, distance: 0.1, side: 0, facing: 1 }, 0);
-    const guidedScene = rendered.lastCall![0];
+    const angle = graphics.step({ path: roads[0]!.path, distance: 0.1, side: 0, facing: 1 }, 0, { yaw: 0.3, pitch: 0.1 });
+    if (islands) expect(angle).toBeUndefined();
+    else expect(typeof angle).toBe('number');
+    const [guidedScene, guidedCamera] = rendered.lastCall!;
+    const rotation = guidedCamera.quaternion.clone();
     expect(guidedScene).not.toBe(estateScene);
     const count = rendered.calls.length;
     // Child layout starts Walk before these parent passive effects run.
@@ -380,8 +383,20 @@ describe('repository village geometry', () => {
     expect(rendered.calls.length).toBe(count);
     resized();
     expect(rendered.lastCall![0]).toBe(guidedScene);
-    graphics.cast([]);
+    expect(rendered.lastCall![1].quaternion.equals(rotation)).toBe(true);
+    graphics.cast([{ role: 'traveller', actorId: 'scout', threadId: 'thread-scout', name: 'Scout', active: true, requests: 0 }]);
     expect(rendered.lastCall![0]).toBe(guidedScene);
+    expect(rendered.lastCall![1].quaternion.equals(rotation)).toBe(true);
+    const threads = () => {
+      const ids: string[] = [];
+      guidedScene.traverse(({ userData }) => {
+        if (typeof userData.threadId === 'string') ids.push(userData.threadId);
+      });
+      return ids;
+    };
+    expect(threads()).toEqual(['thread-scout']);
+    graphics.cast([]);
+    expect(threads()).toEqual([]);
     graphics.overview();
     expect(rendered.lastCall![0]).toBe(estateScene);
     expect(graphics.roam(true)).toBe(true);
