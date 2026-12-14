@@ -14,6 +14,11 @@
 .worktrees
 .codex-worktrees
 .agents/
+!/.agents/
+/.agents/*
+!/.agents/skills/
+/.agents/skills/*
+!/.agents/skills/view-bramblewick-model
 .rtk/
 .sentrux/
 cache/
