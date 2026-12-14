@@ -3,10 +3,11 @@ import * as T from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RepositoryEntry } from '../model.ts';
 import { folderLandmark } from './estateLayout.ts';
-import { fileStreet, folderBuilding } from './fileStreet.ts';
+import { fileStreet, flag, folderBuilding } from './fileStreet.ts';
 import { FLOOR } from './folderComplex.ts';
 import { batch, dispose } from './models.ts';
 import type * as paint from './paint.ts';
+import { walkingObstacles } from './walking.ts';
 
 vi.mock('./paint.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof paint>()),
@@ -98,6 +99,46 @@ function fingerprint(root: T.Object3D) {
 }
 
 describe('folder architecture', () => {
+  it('keeps the rendered lot and its collision boxes inside the reserved footprint', () => {
+    for (const files of [1, 5, 25, 100, 400, 4146]) {
+      const entry = files < 100 ? folder('src', '.ts', files) : folder('generated', '.rs', files);
+      const { lot, landmark } = survey(entry);
+      const limit = landmark.plan.footprint * landmark.scale;
+      const corner = new T.Vector3();
+      let reach = 0;
+      for (const { shape } of walkingObstacles(lot)) {
+        for (const x of [-1, 1]) for (const y of [-1, 1]) for (const z of [-1, 1]) {
+          corner.set(x, y, z).multiply(shape.halfSize).applyMatrix3(shape.rotation).add(shape.center);
+          reach = Math.max(reach, Math.hypot(corner.x, corner.z));
+        }
+      }
+      expect(reach, landmark.plan.tier).toBeGreaterThan(0);
+      expect(reach, landmark.plan.tier).toBeLessThanOrEqual(limit);
+      batch(lot);
+      let rendered = 0;
+      points(lot, ({ x, z }) => { rendered = Math.max(rendered, Math.hypot(x, z)); });
+      expect(rendered, landmark.plan.tier).toBeGreaterThan(0);
+      expect(rendered, landmark.plan.tier).toBeLessThanOrEqual(limit);
+      dispose(lot);
+    }
+  });
+
+  it('exposes each half-terrace step from the garden path up to the podium door', () => {
+    const lot = new T.Group();
+    folderBuilding(lot, folderLandmark(folder('src', '.ts', 4146)), 42);
+    batch(lot);
+    lot.updateMatrixWorld();
+    const ray = new T.Raycaster(new T.Vector3(), new T.Vector3(0, -1, 0));
+    const heights = new Set<number>();
+    for (let i = 0; i <= 20; i++) {
+      ray.ray.origin.set(0, 0.56, 1.97 - i * 0.02);
+      const hit = ray.intersectObject(lot)[0]!;
+      heights.add(Math.round(hit.point.y * 100));
+    }
+    expect([...heights]).toEqual([10, 21, 32, 43, 54]);
+    dispose(lot);
+  });
+
   it.each(kinds)('keeps %s (%s) bounded while its footprint, skyline and structures grow with tracked files', (path, extension) => {
     let prior: ReturnType<typeof survey> | undefined;
     for (const files of populations) {
@@ -131,6 +172,14 @@ describe('folder architecture', () => {
     for (const { lot } of lots) dispose(lot);
   });
 
+  it('keeps a major forge taller than a neighbouring observatory complex', () => {
+    const forge = survey(folder('generated', '.rs', 4146));
+    const observatory = survey(folder('tests', '.rs', 190));
+    expect(forge.top - observatory.top).toBeGreaterThan(0.5);
+    dispose(forge.lot);
+    dispose(observatory.lot);
+  });
+
   it('keeps single-file and tiny folders as one workshop', () => {
     for (const [path, extension] of kinds) {
       for (const files of [0, 1, 4]) {
@@ -140,6 +189,16 @@ describe('folder architecture', () => {
         dispose(lot);
       }
     }
+  });
+
+  it('keeps the widest change flag inside the close view throughout an orbit', () => {
+    const lot = new T.Group();
+    flag(lot, 15);
+    let reach = 0;
+    points(lot, ({ x, z }) => { reach = Math.max(reach, Math.hypot(x, z)); });
+    expect(reach).toBeGreaterThan(0);
+    expect(reach).toBeLessThan(7.7 / 2);
+    dispose(lot);
   });
 
   it('builds identical architecture whatever the folder’s change status', () => {

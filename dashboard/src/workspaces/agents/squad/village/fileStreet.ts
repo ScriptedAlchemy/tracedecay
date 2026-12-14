@@ -39,10 +39,12 @@ export function treeAt(parent: T.Group, land: Land, x: number, z: number, seed: 
 }
 
 export function flag(parent: T.Group, changed = 1) {
+  const poleX = 2.61, poleZ = 2;
   const width = 0.97 + Math.min(0.45, 0.13 * Math.log2(Math.max(1, changed)));
-  box(parent, '#714331', 2.61, 1.74, 1.26, 0.09, 3.48, 0.09);
-  ball(parent, '#fbab35', 2.61, 3.57, 1.26, 0.13);
-  const banner = group(parent, 2.61, 3.06, 1.26);
+  box(parent, '#714331', poleX, 1.74, poleZ, 0.09, 3.48, 0.09);
+  ball(parent, '#fbab35', poleX, 3.57, poleZ, 0.13);
+  const banner = group(parent, poleX, 3.06, poleZ);
+  banner.rotation.y = Math.PI / 4;
   for (const side of [-1, 1]) {
     disc(banner, '#d49138', 0, side * 0.31, 0, 0.066, 0.07);
   }

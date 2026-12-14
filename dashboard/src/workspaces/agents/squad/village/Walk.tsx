@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { worldSlots, type WorldMap } from './worldmap.ts';
 import type { estate } from './estate.ts';
 import { working, type Resident } from './residents.ts';
@@ -20,6 +20,9 @@ export type WalkBookmark = {
 type Props = {
   plots: readonly Plot[];
   world: WorldMap;
+  places?: () => ReadonlyMap<string, number>;
+  checking?: boolean;
+  explore?: (path: string, bearing?: number) => void;
   graphics: Pick<ReturnType<typeof estate>, 'walk' | 'step' | 'cast' | 'overview'>;
   bookmark: WalkBookmark;
   initial?: string | undefined;
@@ -44,6 +47,9 @@ const arrows = [
 export function Walk({
   plots,
   world,
+  places,
+  checking = false,
+  explore,
   graphics,
   bookmark,
   initial,
@@ -61,20 +67,22 @@ export function Walk({
   const move = useRef<(key: string, down: boolean) => void>(() => {});
   const switchView = useRef<(view: Look['view']) => void>(() => {});
   const keys = useRef(new Set<string>());
+  const activeRoad = useRef<string | null>(null);
+  const suspendWalk = useRef<() => void>(() => {});
   const islands = !!bookmark.islands;
   const compass = useRef<HTMLDivElement>(null);
+  const heading = useRef<number | undefined>(undefined);
   const [paused, pause] = useState(false);
   const [view, update] = useState({ path: '', zone: '', camera: bookmark.look?.view });
   const [routeCount, countRoutes] = useState(0);
   const origin = world.order.find(key => (world.land.get(key)?.degree ?? 0) > 0);
   const selected = plots.find((p) => p.key === view.path);
-  const slots = useMemo(() => worldSlots(world, 6, bookmark.slots), [world, bookmark]);
   const shop = !islands && plots.find(p => p.key === origin);
   const linked = selected ? residents(selected).filter(row => row.actor.threadId) : [];
   const characters = walkPeople(traveller, shop ? residents(shop) : [], linked, operator);
   const present = linked.find((r) => r.requests) ?? linked.find(working) ?? linked[0];
   const canVisit =
-    !view.camera && view.zone === 'Gate' &&
+    !checking && !view.camera && view.zone === 'Gate' &&
     selected &&
     (selected.entry?.folder || (inspectable && selected.key.trim() === selected.key));
   const leave = () => exit(bookmark.pose?.path ?? plots[0]!.key);
@@ -90,6 +98,16 @@ export function Walk({
     const target = root.current!;
     const doc = target.ownerDocument;
     const win = doc.defaultView!;
+    suspendWalk.current = () => {
+      keys.current.clear();
+      pause(true);
+    };
+    if (checking) {
+      move.current = (key, down) => { if (!down) keys.current.delete(key); };
+      switchView.current = () => {};
+      return;
+    }
+    const slots = places?.() ?? worldSlots(world, 6, bookmark.slots);
     bookmark.slots = slots;
     const roads = graphics.walk(plots, slots, islands, world).sort((a, b) => slots.get(a.path)! - slots.get(b.path)!);
     countRoutes(roads.length);
@@ -107,7 +125,11 @@ export function Walk({
     let pose: WalkPose =
       bookmark.pose?.path === road.path ? { ...bookmark.pose, distance: Math.min(road.length, Math.max(0, bookmark.pose.distance)) } : { path: road.path, distance: 0, side: 0, facing: 1 };
     const pressed = keys.current;
-    if (bookmark.pose?.path !== road.path || !target.contains(doc.activeElement) || doc.hidden) pressed.clear();
+    const roadKey = (path: string) => JSON.stringify([world.generation, origin, path,
+      world.routes.find(route => route.from === origin && route.to === path ||
+        route.to === origin && route.from === path)?.edges]);
+    if (activeRoad.current !== roadKey(road.path) || !target.contains(doc.activeElement) || doc.hidden) pressed.clear();
+    activeRoad.current = roadKey(road.path);
     let last = 0,
       frame = 0,
       phase = 0,
@@ -115,6 +137,7 @@ export function Walk({
     function paint() {
       bookmark.pose = pose;
       const angle = graphics.step(pose, phase, bookmark.look);
+      heading.current = typeof angle === 'number' ? angle : undefined;
       if (compass.current && typeof angle === 'number')
         compass.current.style.transform = 'translateX(' + (-angle * 200 / Math.PI) + '%)';
       const zone =
@@ -214,6 +237,7 @@ export function Walk({
       if (!pose.distance && (key === 'ArrowRight' || key === 'ArrowLeft')) {
         const index = roads.indexOf(road) + (key === 'ArrowRight' ? 1 : -1);
         road = roads[(index + roads.length) % roads.length]!;
+        activeRoad.current = roadKey(road.path);
         delete bookmark.look;
         pose = { path: road.path, distance: 0, side: 0, facing: 1 };
         paint();
@@ -233,6 +257,19 @@ export function Walk({
     target.addEventListener('pointerdown', grab);
     target.addEventListener('pointermove', turn);
     target.addEventListener('lostpointercapture', release);
+    suspendWalk.current = suspend;
+    return () => {
+      win.cancelAnimationFrame(frame);
+      target.removeEventListener('pointerdown', grab);
+      target.removeEventListener('pointermove', turn);
+      target.removeEventListener('lostpointercapture', release);
+    };
+  }, [plots, graphics, bookmark, initial, islands, places, world, checking, origin]);
+  useLayoutEffect(() => {
+    const target = root.current!;
+    const doc = target.ownerDocument;
+    const win = doc.defaultView!;
+    const suspend = () => suspendWalk.current();
     win.addEventListener('blur', suspend);
     doc.addEventListener('visibilitychange', suspend);
     target.addEventListener('focusout', suspend);
@@ -244,27 +281,24 @@ export function Walk({
         : null;
     observer?.observe(target);
     return () => {
-      win.cancelAnimationFrame(frame);
-      target.removeEventListener('pointerdown', grab);
-      target.removeEventListener('pointermove', turn);
-      target.removeEventListener('lostpointercapture', release);
       win.removeEventListener('blur', suspend);
       doc.removeEventListener('visibilitychange', suspend);
       target.removeEventListener('focusout', suspend);
       observer?.disconnect();
     };
-  }, [plots, graphics, bookmark, initial, islands, slots, world]);
+  }, []);
   useLayoutEffect(() => () => graphics.overview(), [graphics]);
   const requests = present?.requests ?? 0;
   useLayoutEffect(() => {
-    graphics.cast(characters, boats);
-  }, [graphics, characters, boats]);
+    if (!checking) graphics.cast(characters, boats);
+  }, [graphics, characters, boats, checking]);
   return (
     <div
       ref={root}
       className="td-walk"
       role="group"
       aria-label="Walk the repository"
+      aria-busy={checking}
       tabIndex={0}
       data-zone={view.zone}
       data-islands={islands}
@@ -295,7 +329,7 @@ export function Walk({
       <div className="td-walk-sign" role="status">
         Bramblewick
         <strong title={selected?.key}>{selected?.label}</strong>
-        <small>{paused ? 'Walk paused' : view.zone} · {routeCount} {routeCount === 1 ? 'road' : 'roads'}</small>
+        <small>{checking ? 'Checking road…' : paused ? 'Walk paused' : view.zone} · {routeCount} {routeCount === 1 ? 'road' : 'roads'}</small>
         {origin && <small title={origin}>From {plots.find(plot => plot.key === origin)?.label ?? origin}</small>}
       </div>
       {!islands && <div className="td-walk-compass" aria-hidden="true">
@@ -318,6 +352,8 @@ export function Walk({
           </button>
         )}
         {back && <button type="button" onClick={back}>Return</button>}
+        {explore && !checking && !view.camera && view.zone === 'Gate' && selected &&
+          <button type="button" onClick={() => explore(selected.key, heading.current)}>Free roam</button>}
       </div>
       <div className="td-walk-dock">
         <div className="td-walk-controls">

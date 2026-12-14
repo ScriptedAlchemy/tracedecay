@@ -24,14 +24,24 @@ export function parcel(scene: T.Object3D) {
 export function parcels(scene: T.Scene) {
   const flights: { body: T.Group; path: T.QuadraticBezierCurve3; start: number }[] = [];
   let previous: Set<string> | undefined;
+  function finish(index: number) {
+    const { body } = flights[index]!;
+    for (const mesh of body.children) if (mesh instanceof T.InstancedMesh) mesh.dispose();
+    body.removeFromParent();
+    flights.splice(index, 1);
+  }
   function update(
     rows: readonly Resident[],
     positions: ReadonlyMap<string, T.Vector3>,
     time: number,
     frozen: boolean,
   ) {
-    const ids = new Set(rows.map((row) => row.actor.id));
-    if (previous && !frozen)
+    if (frozen || rows.some((row) => row.recorded !== undefined)) {
+      previous = undefined;
+      while (flights.length) finish(flights.length - 1);
+      return false;
+    }
+    if (previous)
       for (const { actor } of rows) {
         if (flights.length >= 8) break;
         if (
@@ -56,18 +66,15 @@ export function parcels(scene: T.Scene) {
         batch(body);
         flights.push({ body, path, start: time });
       }
-    previous = frozen ? undefined : ids;
+    previous = new Set(rows.map((row) => row.actor.id));
     return flights.length > 0;
   }
   function tick(time: number) {
     for (let i = flights.length - 1; i >= 0; i--) {
       const { body, path, start } = flights[i]!;
       const u = T.MathUtils.smootherstep(time - start, 0, 2.4);
-      if (u === 1) {
-        for (const mesh of body.children) if (mesh instanceof T.InstancedMesh) mesh.dispose();
-        body.removeFromParent();
-        flights.splice(i, 1);
-      } else {
+      if (u === 1) finish(i);
+      else {
         path.getPoint(u, body.position);
         body.rotation.z = 0.24 * Math.sin(u * 23);
       }

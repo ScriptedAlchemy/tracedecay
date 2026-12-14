@@ -69,6 +69,8 @@ function bloom(parent: T.Object3D, color: string, x: number, y: number, z: numbe
   shape(parent, pollen, '#efc15b', x, y + radius * 0.16, z, radius * 0.16, radius * 0.12, radius * 0.16);
 }
 
+export const canopyRadius = 0.44;
+
 /** Static, branch-supported canopy. Root is at the soil; height <=1 and radius <=.44.
  * The scene owns positioning, scale, route clearance, batching and disposal. */
 export function canopyTree(parent: T.Object3D, seed: number, tone: keyof typeof palettes = 'green'): T.Group {

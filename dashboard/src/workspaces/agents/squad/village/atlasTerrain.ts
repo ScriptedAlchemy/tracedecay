@@ -2,12 +2,16 @@ import * as T from 'three';
 import { ball, bevelBox, box, disc, group, point, shape, tau, v } from './models.ts';
 import { bridgeBay, bridgePost, rockShelves } from './waterfront.ts';
 import { bridgeArch, cobbledStrip, gardenPath, joinGardenPaths, pavingTop, type PavingFootprint } from './stonework.ts';
-import { canopyTree, ivyCascade, meadowClump } from './vegetation.ts';
+import { canopyRadius, canopyTree, ivyCascade, meadowClump } from './vegetation.ts';
 import { brush } from './paint.ts';
 import { finishSurface, paintedSurface, recessedSurface, surface } from './surfaces.ts';
 import type { region } from './region.ts';
 import { markFloorDetail, type GroundFace } from './walking.ts';
 import type { RoadGrade } from './worldmap.ts';
+
+export const perimeterInset = 0.76;
+export const landingInset = 0.9;
+const laneWidth = 0.06;
 
 type Land = ReturnType<typeof region>;
 type Island = ReturnType<typeof island>;
@@ -217,7 +221,11 @@ export function shoreline(root: T.Group, site: Island, random: () => number, lan
       if (site.landings.some((end) => Math.hypot(end.x - x, end.z - z) < 0.135)) continue;
       if (garden && site.landings.some((end) =>
         (x - center.x) * (end.x - center.x) + (z - center.z) * (end.z - center.z) > 0)) continue;
-      const h = 0.13 + 0.09 * random();
+      let h = 0.13 + 0.09 * random();
+      if (!garden && lane(site, p)) {
+        const verge = (inset - perimeterInset) * Math.hypot(p.x, p.z) - laneWidth / 2;
+        h = Math.min(h, verge / canopyRadius);
+      }
       ball(root, land.grass[1]!, x + h * 0.12, height + 0.001, z - h * 0.09, h * 0.39, 0.002, h * 0.28);
       const tone = random();
       const tree = canopyTree(root, Math.floor(random() * 0xffffffff), tone > 0.66 ? 'blossom' : tone > 0.56 ? 'amber' : 'green');
@@ -249,7 +257,7 @@ function landing(site: Island, toward: T.Vector3) {
     const q = site.outline[(i + 1) % site.outline.length]!;
     if (ray.distanceSqToSegment(p, q, hit) < 1e-12) break;
   }
-  return v(site.center.x + hit.x * 0.9, site.height, site.center.z + hit.z * 0.9);
+  return v(site.center.x + hit.x * landingInset, site.height, site.center.z + hit.z * landingInset);
 }
 
 // Keep only the stretch from each bridge to the front gate. The unused
@@ -390,11 +398,11 @@ export function streets(root: T.Group, site: Island) {
     }
     const angle = Math.atan2(p.z - q.z, q.x - p.x);
     const length = p.distanceTo(q);
-    const section = group(plaza, (p.x + q.x) * 0.38, 0, (p.z + q.z) * 0.38);
+    const section = group(plaza, at.x * perimeterInset, 0, at.z * perimeterInset);
     section.rotation.y = angle;
     // Shared courtyard lanes are ungraded. Only a particular graph edge's
     // landing and bridge can claim its observed infrastructure level.
-    roadStrip(section, length * 0.94, 0.06, i * 1777 + Math.round(center.x * 991), null);
+    roadStrip(section, length * 0.94, laneWidth, i * 1777 + Math.round(center.x * 991), null);
   }
   // The front path ends under the workshop's porch, clear of its central pad.
   const end = landing(site, center.clone().add(v(0, 0, 1))).z - center.z;
@@ -408,7 +416,7 @@ function approach(root: T.Group, site: Island, end: T.Vector3, grade: RoadGrade,
   site.landings.push(end);
   const path = group(root, end.x, site.height, end.z);
   path.rotation.y = Math.atan2(end.z - site.center.z, site.center.x - end.x);
-  const run = Math.hypot(site.center.x - end.x, site.center.z - end.z) * (1 - 0.76 / 0.9);
+  const run = Math.hypot(site.center.x - end.x, site.center.z - end.z) * (1 - perimeterInset / landingInset);
   const tread = roadStrip(path, run + 0.014, width, Math.round((end.x + end.z) * 997), grade);
   tread.position.x = run / 2;
   site.approaches.push({ root: tread, length: run + 0.014, width });

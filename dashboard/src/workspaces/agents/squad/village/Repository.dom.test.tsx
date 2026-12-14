@@ -560,6 +560,7 @@ it('free roams into a folder, inspects its exact file and restores the parent po
   await user.click(plot(container, VILLAGE));
   await at(container, VILLAGE);
   const file = VILLAGE + '/Doorstep.tsx';
+  expect(api.reset).toHaveBeenCalledWith(undefined, origin.bearing, origin.tilt);
   await user.click(plot(container, file));
   expect(plots(container).every(button => !button.hasAttribute('inert'))).toBe(true);
   const afterEntry = read.mock.calls.length;
@@ -718,4 +719,176 @@ it('clears old graph roads across project changes and ignores a late reply for t
   await reply(1, 'retired-project relation');
   expect(screen.getByText('current-project relation')).toBeTruthy();
   expect(screen.queryByText('retired-project relation')).toBeNull();
+});
+
+it('keeps the occupied district and heading while loading nearby streets without graph roads', async () => {
+  const files = Array.from({ length: 17 }, (_, i) => String(i).padStart(2, '0') + '.ts');
+  const api = renderer();
+  const pose = { x: 3, y: 1, z: 4, bearing: 1.1, tilt: 0.17 };
+  api.save.mockReturnValue(pose);
+  gl.estate.mockReturnValue({ ...api, location: () => ({ path: '02.ts', pose }) });
+  const read = reader(() => files);
+  const user = userEvent.setup();
+  const { container } = render(<Harness read={read} readGraph={async q => ({ ...await graphReader(q), edges: [] })} />);
+  await at(container, 'Project root');
+  await user.click(screen.getByRole('button', { name: 'Free roam' }));
+  const next = () => user.click(screen.getByRole('button', { name: /Next ›/ }));
+  api.paint.mockClear();
+  await next();
+  await waitFor(() => expect(street()).toBe('4'));
+  expect(titles(container)).toEqual(['04.ts', '05.ts', '06.ts', '07.ts', '02.ts']);
+  expect(api.paint.mock.calls[0]?.[3]).toEqual(pose);
+  expect(document.activeElement).toBe(map(container));
+  await next();
+  expect(read).toHaveBeenCalledTimes(1);
+  api.paint.mockClear();
+  await next();
+  await waitFor(() => expect(street()).toBe('12'), wait);
+  expect(titles(container)).toEqual(['12.ts', '13.ts', '14.ts', '15.ts', '02.ts']);
+  expect(api.paint.mock.calls[0]?.[3]).toEqual(pose);
+  expect(map(container).dataset.roaming).toBe('true');
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole('button', { name: 'Walk' })).toBeNull();
+  const picker = screen.getByRole('combobox', { name: 'Travel to gate' });
+  expect(fireEvent.keyDown(picker, { key: 'ArrowDown' })).toBe(true);
+  fireEvent.keyUp(picker, { key: 'ArrowDown' });
+  expect(api.control).not.toHaveBeenCalled();
+  await user.selectOptions(picker, '14.ts');
+  expect(api.reset).toHaveBeenCalledWith('14.ts');
+  expect(document.activeElement).toBe(map(container));
+  await user.keyboard('{Escape}');
+  expect(titles(container)).toEqual(['12.ts', '13.ts', '14.ts', '15.ts']);
+});
+
+it('keeps the existing street during a pending read, rejects a different checkout and cancels on exit', async () => {
+  const files = Array.from({ length: 16 }, (_, i) => String(i).padStart(2, '0') + '.ts');
+  const api = renderer();
+  const pose = { x: 1, y: 1, z: 3, bearing: 0.7, tilt: 0.1 };
+  api.save.mockReturnValue(pose);
+  gl.estate.mockReturnValue({ ...api, location: () => ({ path: '09.ts', pose }) });
+  const pending: { signal: AbortSignal; reply: (s: RepositorySurvey) => void; query: MapQuery }[] = [];
+  const user = userEvent.setup();
+  const { container } = render(<Harness read={(query, signal) => query.offset === 12
+    ? new Promise(reply => pending.push({ query, signal, reply }))
+    : Promise.resolve(survey(files, query))} />);
+  await at(container, 'Project root');
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Repository street' }), '8');
+  await user.click(screen.getByRole('button', { name: 'Free roam' }));
+  const next = () => user.click(screen.getByRole('button', { name: /Next ›/ }));
+  await next();
+  await waitFor(() => expect(pending).toHaveLength(1));
+  expect(street()).toBe('8');
+  const result = survey(files, pending[0]!.query);
+  await act(async () => pending[0]!.reply({ ...result, checkoutId: 'another' }));
+  expect(street()).toBe('8');
+  expect(screen.getByRole('status').textContent).toMatch(/street unavailable/i);
+  await next();
+  await waitFor(() => expect(pending).toHaveLength(2));
+  await user.click(screen.getByRole('button', { name: 'Overview' }));
+  expect(pending[1]!.signal.aborted).toBe(true);
+  await act(async () => pending[1]!.reply(result));
+  expect(street()).toBe('8');
+  expect(titles(container)).toEqual(files.slice(8, 12));
+});
+
+it('keeps Walk focused during graph verification and resumes a held arrow only for the same active road', async () => {
+  const api = renderer();
+  gl.estate.mockReturnValue(api);
+  const query = { directory: '', offset: 0, branches: false };
+  const census = survey(['a.ts', 'b.ts'], query);
+  const queue: { query: GraphQuery; reply: (graph: RepositoryGraph) => void }[] = [];
+  const readGraph: NonNullable<ProjectWork['readGraph']> = q => new Promise(reply => queue.push({ query: q, reply }));
+  const panel = (observedAt: number, head = census.head) => {
+    const value = { ...census, observedAt, head };
+    const state = { query, go: vi.fn(), rootData: value, reset: vi.fn(), refresh: vi.fn(), busy: false, error: false, value };
+    return <Repository survey={state} scope="refresh" people={[]} visit={vi.fn()} stale={false}
+      readGraph={readGraph} departure="main" />;
+  };
+  async function finish(generation = 'same') {
+    const request = queue.shift()!;
+    const graph = await graphReader(request.query);
+    await act(async () => request.reply({ ...graph, generation }));
+  }
+  const view = render(panel(1));
+  await finish();
+  const walk = await screen.findByRole('group', { name: 'Walk the repository' });
+  const frame = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(() => 41);
+  const cancel = vi.spyOn(window, 'cancelAnimationFrame');
+  try {
+    fireEvent.keyDown(walk, { key: 'ArrowUp' });
+    const pose = api.step.mock.lastCall![0];
+    expect(pose.distance).toBeGreaterThan(0);
+    view.rerender(panel(2));
+    expect(document.activeElement).toBe(walk);
+    expect(cancel).toHaveBeenCalledWith(41);
+    expect(api.overview).not.toHaveBeenCalled();
+    frame.mockClear();
+    await finish();
+    expect(document.activeElement).toBe(walk);
+    expect(api.step.mock.lastCall![0]).toEqual(pose);
+    expect(frame).toHaveBeenCalled();
+    view.rerender(panel(3));
+    fireEvent.blur(window);
+    frame.mockClear();
+    await finish();
+    expect(frame).not.toHaveBeenCalled();
+    fireEvent.keyDown(walk, { key: 'ArrowUp' });
+    view.rerender(panel(4));
+    frame.mockClear();
+    await finish('replacement');
+    expect(frame).not.toHaveBeenCalled();
+    fireEvent.keyDown(walk, { key: 'ArrowUp' });
+    view.rerender(panel(5, 'different'));
+    await finish();
+    expect(screen.queryByRole('group', { name: 'Walk the repository' })).toBeNull();
+  } finally {
+    frame.mockRestore();
+    cancel.mockRestore();
+  }
+});
+
+it('continues from a guided gate into a neighboring street without losing the viewing direction', async () => {
+  const api = renderer();
+  const pose = { x: 2, y: 1, z: 3, bearing: 0.83, tilt: 0 };
+  api.step.mockReturnValue(pose.bearing);
+  gl.estate.mockReturnValue({ ...api,
+    walk: () => [{ path: 'b.ts', length: 0.002, near: 0, far: 0.001 }],
+    location: () => ({ path: 'b.ts', pose }),
+  });
+  const files = ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts', 'f.ts'];
+  const graph = vi.fn(graphReader);
+  const { container } = render(<Harness read={reader(() => files)} readGraph={graph} />);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Walk' }));
+  await user.keyboard('{ArrowUp}');
+  await user.click(screen.getByRole('button', { name: 'Free roam' }));
+  expect(api.reset).toHaveBeenCalledWith('b.ts', pose.bearing, undefined);
+  expect(document.activeElement).toBe(map(container));
+  await user.click(screen.getByRole('button', { name: /Next ›/ }));
+  expect(graph.mock.lastCall?.[0].paths).toEqual(['e.ts', 'f.ts', 'b.ts']);
+  expect(titles(container)).toEqual(['e.ts', 'f.ts', 'b.ts']);
+  expect(api.paint.mock.calls.some(call => call[3] === pose)).toBe(true);
+});
+
+it('returns to the retained gate after visiting a folder from the neighboring street', async () => {
+  const api = renderer();
+  const pose = { x: 1, y: 1, z: 4, bearing: 0.43, tilt: 0.13 };
+  api.save.mockReturnValue(pose);
+  gl.estate.mockReturnValue({ ...api, location: () => ({ path: 'b', pose }) });
+  const files = ['a', 'b', 'c', 'd', 'e', 'f'].map(dir => dir + '/index.ts');
+  const user = userEvent.setup();
+  const { container } = render(<Harness read={reader(() => files)} />);
+  await at(container, 'Project root');
+  await user.click(screen.getByRole('button', { name: 'Free roam' }));
+  await user.click(screen.getByRole('button', { name: 'All streets' }));
+  await user.click(screen.getByRole('button', { name: /Next ›/ }));
+  expect(titles(container)).toEqual(['e', 'f', 'b']);
+  await user.click(plot(container, 'b'));
+  await at(container, 'b');
+  expect(titles(container)).toEqual(['b/index.ts']);
+  await user.click(screen.getByRole('button', { name: '↑ Up' }));
+  await at(container, 'Project root');
+  expect(titles(container)).toEqual(['e', 'f', 'b']);
+  expect(api.paint.mock.lastCall?.[3]).toEqual(pose);
+  expect(document.activeElement).toBe(map(container));
 });
