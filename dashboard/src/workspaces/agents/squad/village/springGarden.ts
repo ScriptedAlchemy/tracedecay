@@ -262,7 +262,7 @@ export function springGarden(parent: T.Group, seed: number, planting?: SpringPla
 
   if (planting) {
     // Decoration follows measured plot positions. The caller excludes every
-    // building and rendered road; this branch creates no land or connection.
+    // building and rendered road.
     for (const site of planting.sites.slice(0, 12)) {
       r = brush(seed ^ site.seed);
       let trees = 0;
