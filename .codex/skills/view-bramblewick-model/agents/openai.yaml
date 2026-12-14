@@ -1,0 +1,4 @@
+interface:
+  display_name: "View Bramblewick Model"
+  short_description: "Render a Bramblewick model or inspect a single part"
+  default_prompt: "Use $view-bramblewick-model to render the model I am editing, inspect it from several angles, and return the preview and interactive viewer."
