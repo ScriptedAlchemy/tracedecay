@@ -205,6 +205,7 @@ function RequestCard({ request, actor, blocked, onOpenRequest, onSelect, restore
 }) {
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState(false);
+  const ownerId = useId();
   const attempt = useRef<object | null>(null);
   const card = useRef<HTMLLIElement>(null);
   useLayoutEffect(() => {
@@ -252,7 +253,7 @@ function RequestCard({ request, actor, blocked, onOpenRequest, onSelect, restore
             </>
           : 'Actor attribution unavailable'}
       </p>
-      <dl className="td-squad-metadata">
+      <dl id={ownerId} className="td-squad-metadata">
         <dt>Environment</dt><dd>{owner.environmentId}</dd>
         <dt>Project</dt><dd>{owner.projectId}</dd>
         <dt>Thread</dt><dd>{owner.threadId}</dd>
@@ -261,7 +262,7 @@ function RequestCard({ request, actor, blocked, onOpenRequest, onSelect, restore
       {response.type === 'not_resumable' && <p className="td-squad-muted">{response.reason}</p>}
       {blocked ? <p className="td-squad-muted">Opening is paused until the request is refreshed.</p> :
         onOpenRequest ? (
-          <button ref={returnButton} type="button" className="td-squad-control" aria-disabled={opening} onClick={openRequest}>
+          <button ref={returnButton} type="button" className="td-squad-control" aria-describedby={ownerId} aria-disabled={opening} onClick={openRequest}>
             {opening ? 'Opening…' : 'Open request'}
           </button>
         ) : <p className="td-squad-muted">Opening is unavailable in this view.</p>}
@@ -475,6 +476,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   const deliveryFocus = useRef<string | null>(null);
   const drawerControl = useRef<HTMLButtonElement | null>(null);
   const focusAfterClose = useRef<HTMLButtonElement | null>(null);
+  const focusAttentionOnOpen = useRef(false);
   const [rosterOrigin, setRosterOrigin] = useState<HTMLButtonElement | null>(null);
   const requestsControl = useRef<HTMLButtonElement>(null);
   const requestTriggerRef = useCallback((button: HTMLButtonElement | null) => {
@@ -505,6 +507,8 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
       (rosterOrigin.isConnected ? rosterOrigin : drawerControl.current)?.focus();
     }
     if (drawer !== 'agent' && rosterOrigin) setRosterOrigin(null);
+    if (drawer === 'requests' && focusAttentionOnOpen.current) attentionHeading.current?.focus();
+    focusAttentionOnOpen.current = false;
     if (drawer === null) focusAfterClose.current?.focus();
     focusAfterClose.current = null;
   }, [drawer, rosterOrigin]);
@@ -642,7 +646,11 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
               ref={kind === 'requests' ? requestsControl : null}
               aria-expanded={drawer === kind} aria-controls={drawerId}
               data-attention={kind === 'requests' && model.requests.length > 0}
-              onClick={event => { drawerControl.current = event.currentTarget; setDrawer(drawer === kind ? null : kind); }}>
+              onClick={event => {
+                drawerControl.current = event.currentTarget;
+                focusAttentionOnOpen.current = kind === 'requests' && drawer !== kind && event.detail === 0;
+                setDrawer(drawer === kind ? null : kind);
+              }}>
               {kind === 'agents' ? 'Agents' : 'Requests'} <span aria-hidden="true">{kind === 'agents' ? agents.length : model.requests.length}</span>
             </button>
           ))}

@@ -211,13 +211,21 @@ async function exercise(page, cdp, result, native) {
   }, initial + 1);
   result.phase = 'open';
   await activate(page, cdp, requests, result);
+  const tabsToRequests = result.tabs;
   await open.waitFor();
+  if (!touch) {
+    assert.ok(tabsToRequests <= 5, 'Requests must be reachable within the display and HUD controls');
+    const attention = page.getByRole('heading', { name: 'Attention', exact: true });
+    assert.ok(await attention.evaluate(node => node.matches(':focus')), 'Requests did not focus Attention');
+    assert.deepEqual(await page.evaluate(() => window.log.opened), [], 'opening the drawer dispatched a request');
+  }
   assert.deepEqual(await card.locator('dd').allTextContents(), [environmentId, projectId, threadId, requestId]);
   await card.getByRole('button', { name: 'Resident ' + size, exact: true }).waitFor();
   await activate(page, cdp, open, result);
   await page.waitForFunction(() => window.log.opened.length);
   const { opened, eventAt, badgeAt, inputAt, clickAt, input, openAt, reads } = await page.evaluate(() => window.log);
   result.tabsToOpen = result.tabs;
+  if (!touch) assert.ok(result.tabsToOpen - tabsToRequests <= 2 * (initial + 1), 'Tab traversed controls outside the request list');
   assert.deepEqual(opened, [{ kind: 'runtime-request', environmentId, threadId, requestId }]);
   assert.equal(input, touch ? 'touch' : 'Enter');
   const readAt = reads.find(r => r.localId === 'squad' && r.revision === 2 && r.state === 'ready').at;

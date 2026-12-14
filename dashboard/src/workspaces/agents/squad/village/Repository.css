@@ -135,11 +135,18 @@
   text-overflow: ellipsis;
   overflow: hidden;
 }
+.td-estate-map[data-flat='false'] button[data-plot] small:last-child {
+  white-space: normal;
+  text-wrap: balance;
+}
 .td-estate-map[data-flat='true'] {
   height: 240px;
 }
 .td-estate-map[data-flat='true'] button {
   align-items: center;
+}
+.td-estate-map[data-flat='true'] button:focus-visible {
+  outline-offset: -3px;
 }
 @container estate (max-width:400px) {
   .td-estate form,

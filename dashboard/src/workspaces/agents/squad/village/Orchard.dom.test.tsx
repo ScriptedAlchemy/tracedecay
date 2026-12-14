@@ -1,7 +1,7 @@
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { Issue, LinkedWork, PullRequest } from '../model.ts';
+import type { Issue, LinkedWork, ProjectWork, PullRequest } from '../model.ts';
 import { Village } from './Village.tsx';
 
 vi.mock('./world.ts', () => ({
@@ -86,6 +86,51 @@ it('identifies same-number PRs by host and retains known refs across gaps withou
   expect(screen.getByText(/Saved snapshot · Stale/)).toBeTruthy();
   expect((screen.getByText('Explore open issues') as HTMLButtonElement).disabled).toBe(true);
   expect(readChecks).toHaveBeenCalledOnce();
+});
+
+it('keeps the checked commit distinct from the PR head across provider refreshes', async () => {
+  const user = userEvent.setup();
+  const headSha = 'a'.repeat(40);
+  const checked = 'a'.repeat(39) + 'b';
+  const report = {
+    state: 'observed', headSha, pullRequestState: 'open', detailObservedAt: 1000, observedAt: 2000,
+    parts: [{ part: 'detail', state: 'observed' }, { part: 'checks', state: 'observed' }],
+    activity: null, counts: [{ status: 'success', count: 1 }], attention: [], approvals: null, incomplete: false,
+  } as const;
+  const readChecks = vi.fn<NonNullable<ProjectWork['readChecks']>>()
+    .mockResolvedValueOnce({ ...report, checksCommit: headSha, checksMatchHead: 'same' })
+    .mockResolvedValueOnce({ ...report, checksCommit: checked, checksMatchHead: 'different', incomplete: true })
+    .mockResolvedValueOnce({ ...report, checksCommit: null, checksMatchHead: 'unknown' })
+    .mockResolvedValueOnce({
+      ...report, headSha: null, detailObservedAt: null, checksCommit: checked, checksMatchHead: 'unknown',
+      parts: [{ part: 'detail', state: 'unavailable' }, { part: 'checks', state: 'observed' }], incomplete: true,
+    });
+  render(view([lower, upper], false, readChecks));
+  await user.click(screen.getByText('Explore'));
+  await user.selectOptions(screen.getByLabelText('Visit issue or pull request'), lower.id);
+  expect(readChecks).not.toHaveBeenCalled();
+
+  await user.click(screen.getByRole('button', { name: 'Inspect checks' }));
+  expect(screen.getByText(`Checked commit ${headSha} · matches PR head`, { exact: false })).toBeTruthy();
+  expect(screen.queryByText(/Checked commit unknown/)).toBeNull();
+  expect(screen.queryByText(/not the current PR head/i)).toBeNull();
+
+  await user.click(screen.getByRole('button', { name: 'Refresh checks' }));
+  expect(screen.getByText(`PR head ${headSha}`, { exact: false })).toBeTruthy();
+  expect(screen.getByText(`Checked commit ${checked}`, { exact: false })).toBeTruthy();
+  expect(screen.getByText(/not the current PR head/i)).toBeTruthy();
+
+  await user.click(screen.getByRole('button', { name: 'Refresh checks' }));
+  expect(screen.getByText(`PR head ${headSha}`, { exact: false })).toBeTruthy();
+  expect(screen.getByText(/Checked commit unknown/)).toBeTruthy();
+  expect(screen.queryByText(/Checked commit [0-9a-f]{40}/i)).toBeNull();
+  expect(screen.queryByText(/not the current PR head|matches PR head/i)).toBeNull();
+
+  await user.click(screen.getByRole('button', { name: 'Refresh checks' }));
+  expect(screen.getByText(/PR head unknown/)).toBeTruthy();
+  expect(screen.getByText(`Checked commit ${checked}`, { exact: false })).toBeTruthy();
+  expect(screen.queryByText(/not the current PR head|matches PR head/i)).toBeNull();
+  expect(readChecks).toHaveBeenCalledTimes(4);
 });
 
 it('restores focus to the current layer when a refresh removes the original route', async () => {

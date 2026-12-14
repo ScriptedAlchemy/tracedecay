@@ -1,16 +1,22 @@
 import { scopedThreadKey, scopeThreadRef } from '@t3tools/client-runtime/environment';
+import { FeatureClientProvider } from '@t3tools/plugin-api/feature-client';
 import { createActivityController } from '@t3tools/plugin-api/ui';
 import { derivePluginActivity, resolveWorkspaceRuntimeRequest } from '@t3tools/client-runtime/state/plugin-activity';
 import { derivePendingThreadRequests } from '@t3tools/client-runtime/state/thread-requests';
-import { OrchestrationV2ThreadProjectionJson, sessionGrantsScope } from '@t3tools/contracts';
+import {
+  AuthFilesystemReadScope, AuthOrchestrationOperateScope, AuthOrchestrationReadScope,
+  OrchestrationV2ThreadProjectionJson, sessionGrantsScope,
+} from '@t3tools/contracts';
 import * as Effect from 'effect/Effect';
 import * as Option from 'effect/Option';
 import * as Schema from 'effect/Schema';
 import { AsyncResult, Atom } from 'effect/reactivity';
-import { createElement as h } from 'react';
+import { createElement as h, Fragment } from 'react';
 import { createRoot } from 'react-dom/client';
 import { TimelinePendingApprovalRow } from '~/components/chat/TimelinePendingApprovalRow';
 import { TimelineRowCtx } from '~/components/chat/timelineRowContext';
+import { useOperatorPresence } from '~/components/plugins/useOperatorPresence';
+import { loadHostRemote } from '~/federation/host';
 import { I18nProvider } from '~/i18n/I18nProvider';
 import { initializeI18n } from '~/i18n/initializeI18n';
 import { startWorkspaceFocusIn } from '~/lib/workspaceFocus';
@@ -36,7 +42,9 @@ export const environmentThreadDetails = {
 window.startVillage = async ({ scope, entry, workspaceRoot, permissions, projection }) => {
   const { createWorkspaceSourceAction } = await import('~/components/plugins/workspaceSource');
   const { WorkspaceSourceDialog } = await import('~/components/plugins/WorkspaceSourceDialog');
-  const { focusRuntimeRequest } = await import('~/components/plugins/workspaceRuntimeRequests');
+  const { focusRuntimeRequest, workspaceRuntimeRequestGeneration } = await import('~/components/plugins/workspaceRuntimeRequests');
+  const { uiPlugin } = await loadHostRemote({ entry: '/remote/mf-manifest.json', expose: './ui' });
+  const { Component } = uiPlugin.contributions.find(item => item.kind === 'workspace.panel');
   const decode = Schema.decodeUnknownSync(OrchestrationV2ThreadProjectionJson);
   const { environmentId, projectId, threadId } = scope;
   const threadRef = scopeThreadRef(environmentId, threadId);
@@ -57,7 +65,8 @@ window.startVillage = async ({ scope, entry, workspaceRoot, permissions, project
   initializeI18n();
   startWorkspaceFocusIn(document);
   const outlet = document.createElement('div');
-  document.body.append(outlet);
+  outlet.style.display = 'contents';
+  document.getElementById('root').append(outlet);
   const host = createRoot(outlet);
   const render = child => host.render(h(I18nProvider, null, h(AppAtomRegistryProvider, null, child)));
   const navigation = { current: null };
@@ -65,7 +74,9 @@ window.startVillage = async ({ scope, entry, workspaceRoot, permissions, project
     environmentId, projectId, entry, parent: threadRef, view: window,
     allowed: target => target.threadId === threadId,
     hostIsCurrent: () => true, originIsCurrent: () => true,
-    navigation: () => navigation, reveal() {},
+    navigation: () => navigation,
+    // The owner is already mounted. The pinned host calls reveal directly.
+    destination() {}, reveal() {},
   });
   const client = {
     commandAvailability: () => ({ available: false }),
@@ -88,32 +99,49 @@ window.startVillage = async ({ scope, entry, workspaceRoot, permissions, project
         });
         const request = resolve();
         if (!request) return { status: 'refused', reason: 'unavailable' };
-        const { approvals } = derivePendingThreadRequests(window.owner);
         window.destinations.push(resource);
         focusRuntimeRequest({
           target: threadRef, request, area: 'conversation', document,
           isAvailable: () => resolve() !== null,
           onUnavailable() { throw new Error('T3 could not focus the pending request'); },
           reveal() {
-            window.unmount();
-            render(h('section', { 'data-workspace-area': 'conversation' },
-              h('div', { 'data-chat-thread-key': scopedThreadKey(threadRef) },
-                h(TimelineRowCtx, { value: { respondingRequestIds: [], canOperateThread: false } },
-                  approvals.map(approval => h(TimelinePendingApprovalRow, { key: approval.requestId, approval }))))));
+            history.pushState(null, '', '#conversation');
+            renderRoute();
           },
         });
         return { status: 'completed' };
       },
     },
   };
+  function Panel() {
+    const enabled = readEnvironmentScope(environmentId, AuthOrchestrationReadScope) &&
+      readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) &&
+      readEnvironmentScope(environmentId, AuthFilesystemReadScope) && feed.controller.getSnapshot().actors.length > 0;
+    const signals = useOperatorPresence(window, threadRef, projectId,
+      enabled ? workspaceRuntimeRequestGeneration(config, scope, entry) : null);
+    return h(Fragment, null,
+      h(FeatureClientProvider, { client }, h(Component, { ...props, ...signals })),
+      h(WorkspaceSourceDialog, { threadRef, projectId, cwd: workspaceRoot }));
+  }
+  // This two-view fixture uses browser history and T3 request focus without mounting the app router.
+  function renderRoute() {
+    if (location.hash !== '#conversation') return render(h(Panel));
+    const { approvals } = derivePendingThreadRequests(window.owner);
+    render(h('section', { 'data-workspace-area': 'conversation' },
+      h('div', { 'data-chat-thread-key': scopedThreadKey(threadRef) },
+        h(TimelineRowCtx, { value: { respondingRequestIds: [], canOperateThread: false } },
+          approvals.map(approval => h(TimelinePendingApprovalRow, { key: approval.requestId, approval }))))));
+  }
+  window.setPermissions = scopes => {
+    window.permissions = scopes;
+    renderRoute();
+  };
   window.updateOwner = value => {
     window.owner = decode(value);
     feed.publish(activity(++sequence));
+    renderRoute();
     return feed.controller.getSnapshot().entries.map(entry => [entry.kind, entry.status]);
   };
-  window.returnToPanel = () => {
-    render(h(WorkspaceSourceDialog, { threadRef, projectId, cwd: workspaceRoot }));
-    return window.mount(client, props);
-  };
-  await window.returnToPanel();
+  window.addEventListener('popstate', renderRoute);
+  renderRoute();
 };

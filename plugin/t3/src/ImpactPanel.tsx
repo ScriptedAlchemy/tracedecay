@@ -22,7 +22,11 @@ const status = {
 };
 type SourceNotice = { analysis: Ready; changed: boolean; message: string };
 
-function Candidates({ analysis, open }: { analysis: Ready; open: (target: SourceTarget) => void }) {
+function Candidates({ analysis, canCheckSnapshot, open }: {
+  analysis: Ready;
+  canCheckSnapshot: boolean;
+  open: (target: SourceTarget) => void;
+}) {
   const { coverage } = analysis;
   const ambiguous = analysis.selection === 'symbol_ambiguous';
   const missing = analysis.selection === 'symbol_not_found';
@@ -42,7 +46,8 @@ function Candidates({ analysis, open }: { analysis: Ready; open: (target: Source
           : <ul>{entries.map(row => <li key={JSON.stringify(row)}>
             <button type="button" className="td-impact-entry" onClick={() => open(row)}>
               {row.name} <code>{row.path}:{row.line}</code>
-              {row.path !== analysis.path && <small> · Current file, line may have moved</small>}
+              {(!canCheckSnapshot || row.path !== analysis.path) &&
+                <small> · Opens the current file without highlighting the snapshot line</small>}
             </button>
           </li>)}</ul>}
       </section>;
@@ -225,7 +230,7 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
         {source.changed && actions.openSource &&
           <button type="button" onClick={() => void open('current')}>Open current file</button>}
       </>}
-      <Candidates analysis={analysis} open={open} />
+      <Candidates analysis={analysis} canCheckSnapshot={!!actions.openSource} open={open} />
     </> : <p>{status[analysis.state]}</p>)}
     {checks && <section>
       <strong>Linked pull request checks</strong>

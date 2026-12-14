@@ -85,6 +85,34 @@ it('reconstructs the recorded prefix, including edits to an earlier checkout', (
   expect(occupations(messaging)).toEqual(['message']);
 });
 
+it('keeps an idle resident on the same lot and place when a neighbor edits in a new area', () => {
+  const peer = resident('peer', { tools: [{ ...result, id: 'peer-check' }] });
+  const prefix = [[resident('editor', { tools: [result] }), peer]];
+  const change = { ...edit, at: later };
+  const live = [[resident('editor', { tools: [result], files: [change] }), peer]];
+  const moments = timeline(live.flat());
+  const seek = (index: number) => reconstruct(live, moments, index).flat();
+
+  const moved = seek(1);
+  const start = seek(0);
+  expect(start).toEqual(reconstruct(prefix, timeline(prefix.flat()), 0).flat());
+  const { lot, place, district } = start.find((row) => row.actor.id === 'peer')!;
+  expect(start.find((row) => row.actor.id === 'editor')).toMatchObject({
+    lot, district, place: 0, actor: { files: [] },
+  });
+  expect(place).toBe(1);
+  expect(moved.find((row) => row.actor.id === 'peer')).toMatchObject({
+    lot, place, district, recorded: [],
+  });
+  const editor = moved.find((row) => row.actor.id === 'editor')!;
+  expect(editor.home.area).toBe('ui');
+  expect(editor.lot).not.toBe(lot);
+  expect(editor.district).not.toBe(district);
+  const reordered = [[resident('unrecorded', {}), { ...peer, lot: 8, place: 3 }, live[0]![0]!]];
+  expect(reconstruct(reordered, moments, 1).flat()).toEqual(moved);
+  expect(seek(1)).toEqual(moved);
+});
+
 const original = { ...edit, checkoutId: 'main', path: 'packages/web/theme.ts' };
 const renamed = {
   ...original, id: 'move', at: later, action: 'rename',
@@ -93,6 +121,27 @@ const renamed = {
 const desktop = {
   ...edit, id: 'desktop', at: '2026-12-08T11:02:00Z', checkoutId: 'linked', path: 'packages/desktop/ui.ts',
 };
+
+it('keeps workshop reservations across later arrivals and checkout round trips', () => {
+  const leave = { ...result, id: 'leave', at: '2026-12-08T11:03:00Z', checkoutId: desktop.checkoutId };
+  const back = { ...result, id: 'back', at: '2026-12-08T11:04:00Z' };
+  const live = [[
+    resident('editor', { tools: [result, leave, back], files: [{ ...edit, at: later }] }),
+    resident('newcomer', { files: [desktop] }),
+  ]];
+  const moments = timeline(live.flat());
+  const address = (index: number, id: string) => {
+    const { lot, place } = reconstruct(live, moments, index).flat().find((row) => row.actor.id === id)!;
+    return { lot, place };
+  };
+  const workshop = address(1, 'editor');
+  const neighbor = address(2, 'newcomer');
+  expect(address(2, 'editor')).toEqual(workshop);
+  expect(address(3, 'editor')).not.toEqual(workshop);
+  expect(address(3, 'newcomer')).toEqual(neighbor);
+  expect(address(4, 'editor')).toEqual(workshop);
+  expect(address(4, 'newcomer')).toEqual(neighbor);
+});
 
 it.each([
   ['rename', renamed, renamed.path],

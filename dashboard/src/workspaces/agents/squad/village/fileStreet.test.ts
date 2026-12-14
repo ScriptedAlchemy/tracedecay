@@ -5,6 +5,7 @@ import type { RepositoryEntry } from '../model.ts';
 import type { Plot } from './Repository.tsx';
 import { estate } from './estate.ts';
 import { fileStreet } from './fileStreet.ts';
+import { FLOOR } from './folderComplex.ts';
 import { dispose } from './models.ts';
 import type * as paint from './paint.ts';
 import { worldMap, worldSlots } from './worldmap.ts';
@@ -478,34 +479,68 @@ describe('repository village geometry', () => {
     graphics.close();
   });
 
-  it('centers the transformed doorway at eye height on arrival and direct travel in portrait', () => {
+  it.each([[390, 900], [1100, 680]])('centers the street entrance on arrival and direct travel at %i × %i', (width, height) => {
     canvasEnvironment();
     const canvas = document.createElement('canvas');
-    Object.defineProperties(canvas, { clientWidth: { value: 390 }, clientHeight: { value: 900 } });
+    Object.defineProperties(canvas, { clientWidth: { value: width }, clientHeight: { value: height } });
     const graphics = estate(canvas, 42);
     const renderer: T.WebGLRenderer = vi.mocked(T.WebGLRenderer).mock.results[0]!.value;
-    const places = [districts[0]!, { path: 'src/rotated.ts', extension: '.ts', folder: false, files: 1, changed: 0 }];
+    const places = [districts[0]!, districts[1]!, { path: 'src/rotated.ts', extension: '.ts', folder: false, files: 1, changed: 0 }];
     const plots: Plot[] = places.map(entry => ({ key: entry.path, label: entry.path, entry, level: 0 }));
     try {
       paintWorld(graphics, plots, true);
-      vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 25, 390, 900));
+      vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 25, width, height));
       const [town, overview] = vi.mocked(renderer.render).mock.lastCall!;
       for (const plot of plots) {
         const door = town.getObjectByName(plot.key)!.getObjectByName('threshold')!;
         const point = door.localToWorld(new T.Vector3(0, 1, 0)).project(overview);
-        expect(graphics.pick(10 + (point.x + 1) * 195, 25 + (1 - point.y) * 450)).toBe(plot.key);
+        expect(graphics.pick(10 + (point.x + 1) * width / 2, 25 + (1 - point.y) * height / 2)).toBe(plot.key);
       }
       graphics.focus('crates');
       expect(graphics.roam(true)).toBe(true);
       for (const plot of plots) {
         if (plot.key !== 'crates') graphics.reset(plot.key);
         const [scene, camera] = vi.mocked(renderer.render).mock.lastCall!;
-        const door = scene.getObjectByName(plot.key)!.getObjectByName('threshold')!;
-        const eye = door.localToWorld(new T.Vector3(0, 1.3, 0)).project(camera);
-        expect(eye.x).toBeCloseTo(0);
-        expect(eye.y).toBeCloseTo(0);
+        const lot = scene.getObjectByName(plot.key)!;
+        if (plot.entry!.folder) {
+          const podium = lot.getObjectByName('podium')!;
+          const ray = new T.Raycaster();
+          ray.setFromCamera(new T.Vector2(), camera);
+          const hit = podium.worldToLocal(ray.intersectObject(scene, true)[0]!.point);
+          expect(hit.x).toBeCloseTo(0);
+          expect(hit.y).toBeCloseTo(FLOOR * 0.34);
+        } else {
+          const door = lot.getObjectByName('threshold')!;
+          const eye = door.localToWorld(new T.Vector3(0, 1.3, 0)).project(camera);
+          expect(eye.x).toBeCloseTo(0);
+          expect(eye.y).toBeCloseTo(0);
+        }
         expect(graphics.location()?.path).toBe(plot.key);
       }
+    } finally { graphics.close(); }
+  });
+
+  it.each(['threshold', 'plaque', 'street-entrance'])('keeps the actual door and plaque for a folder named %s', path => {
+    canvasEnvironment();
+    const map = document.createElement('div'), canvas = map.appendChild(document.createElement('canvas'));
+    Object.defineProperties(canvas, { clientWidth: { value: 920 }, clientHeight: { value: 680 } });
+    const sign = map.appendChild(document.createElement('button'));
+    sign.dataset.plot = '0';
+    const graphics = estate(canvas, 42);
+    const renderer: T.WebGLRenderer = vi.mocked(T.WebGLRenderer).mock.results[0]!.value;
+    try {
+      paintWorld(graphics, [{ key: path, label: path, entry: folder(path, '.ts', 10), level: 0 }], true);
+      expect(graphics.roam(true)).toBe(true);
+      const [scene, camera] = vi.mocked(renderer.render).mock.lastCall!;
+      const lot = scene.getObjectByName(path)!;
+      const door = lot.getObjectByName('centre')!.getObjectByName('threshold')!;
+      const eye = door.localToWorld(new T.Vector3(0, 1.3, 0)).project(camera);
+      expect(eye.x).toBeCloseTo(0);
+      expect(eye.y).toBeCloseTo(0);
+      const plaque = lot.children.find(child => child.name === 'plaque')!.getWorldPosition(new T.Vector3());
+      plaque.y += lot.scale.y * 0.45;
+      expect(sign.dataset.offscreen).toBe('false');
+      expect(parseFloat(sign.style.getPropertyValue('--plot-y'))).toBeCloseTo((1 - plaque.project(camera).y) * 50);
     } finally { graphics.close(); }
   });
 

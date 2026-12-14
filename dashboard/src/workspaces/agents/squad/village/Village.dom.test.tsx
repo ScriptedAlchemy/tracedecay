@@ -1,8 +1,10 @@
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { type ComponentProps, useState } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { ToolObservation } from '../model.ts';
+import type { OpenIssues, ToolObservation } from '../model.ts';
 import { Village } from './Village.tsx';
+import { mountWorld } from './world.ts';
 
 const scene = vi.hoisted(() => ({
   visit: vi.fn(),
@@ -12,7 +14,7 @@ const scene = vi.hoisted(() => ({
   zoom: vi.fn(),
   close: vi.fn(),
 }));
-vi.mock('./world.ts', () => ({ mountWorld: () => scene }));
+vi.mock('./world.ts', () => ({ mountWorld: vi.fn(() => scene) }));
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -109,8 +111,89 @@ it('follows a linked agent and clears the destination when the last link is remo
   fireEvent.click(container.querySelector('.td-town-caption button')!);
   expect(props.onSelect).toHaveBeenCalledWith('actor');
   fireEvent.click(container.querySelector('.td-town-work')!);
+  screen.getByRole('button', { name: 'Basil' }).focus();
   rerender(<Village {...props} streets={[[{ ...row, actor }]]} />);
   expect(screen.queryByText('Dry well')).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Reset view' }));
+});
+
+function ControlledVillage(props: ComponentProps<typeof Village>) {
+  const [selectedId, setSelectedId] = useState(props.selectedId);
+  const toggle = (id: string) => setSelectedId((current) => current === id ? null : id);
+  return (
+    <>
+      <button type="button" aria-pressed={selectedId === 'Basil'} onClick={() => toggle('Basil')}>
+        Select Basil in roster
+      </button>
+      <Village {...props} selectedId={selectedId} onSelect={toggle} />
+    </>
+  );
+}
+
+it('keeps a newer roster selection when Explore finishes reading issues', async () => {
+  const props = villageFixture();
+  const user = userEvent.setup();
+  let finish!: (page: OpenIssues) => void;
+  const pending = new Promise<OpenIssues>((resolve) => { finish = resolve; });
+  const readIssues = vi.fn(() => pending);
+  render(<ControlledVillage {...props} selectedId="Rowan" projectWork={{ readIssues }} />);
+  await user.click(screen.getByText('Explore'));
+  await user.click(screen.getByRole('button', { name: 'Explore open issues' }));
+  expect(readIssues).toHaveBeenCalledOnce();
+  const roster = screen.getByRole('button', { name: 'Select Basil in roster' });
+  await user.click(roster);
+  expect(screen.getByText('Basil · codex')).toBeTruthy();
+
+  await act(async () => {
+    finish({
+      issues: [{ kind: 'issue', id: 'garden', key: '#7', scope: 'town', title: 'Dry well' }],
+      partial: false,
+      observedAt: '2026-12-11T00:00:00Z',
+    });
+  });
+  expect(screen.getByRole('option', { name: /Dry well/ })).toBeTruthy();
+  expect(roster.getAttribute('aria-pressed')).toBe('true');
+  expect(document.activeElement).toBe(roster);
+  expect(screen.getByText('Basil · codex')).toBeTruthy();
+  expect(screen.queryByText('town · Issue #7')).toBeNull();
+});
+
+it('moves keyboard focus to each caption heading from a resident to work and back', async () => {
+  const props = villageFixture();
+  const user = userEvent.setup();
+  const row = props.streets[0]![0]!;
+  const work = [{ kind: 'pr' as const, id: 'dock', key: '#7', scope: 'town', title: 'Dock', snapshot: null }];
+  const streets = [[{ ...row, actor: { ...row.actor, work } }]];
+  render(<ControlledVillage {...props} streets={streets} selectedId="Rowan" />);
+  screen.getByRole('button', { name: 'PR #7 · town' }).focus();
+  await user.keyboard('{Enter}');
+  expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'town · PR #7' }));
+  screen.getByRole('button', { name: 'Rowan' }).focus();
+  await user.keyboard('{Enter}');
+  expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Rowan · codex' }));
+  await user.keyboard('{Escape}');
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Reset view' }));
+
+  const show = vi.mocked(mountWorld).mock.calls.at(-1)![1];
+  act(() => show({ level: 'home', detailed: 1, residents: 1, tags: [{ key: 'work:dock', x: 200, y: 90 }] }));
+  screen.getByRole('button', { name: 'PR #7 · town' }).focus();
+  await user.keyboard('{Enter}');
+  act(() => show({ level: 'home', detailed: 1, residents: 1, tags: [] }));
+  expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'town · PR #7' }));
+});
+
+it('hands focus to a resident followed through a shared file', async () => {
+  const props = villageFixture();
+  const checkout = { id: 'mill', name: 'Mill', branch: 'main' };
+  const streets = props.streets.map(rows => rows.map(row => {
+    const files = row.actor.files.map(file => ({ ...file, checkoutId: checkout.id, path: 'shared.ts' }));
+    return { ...row, actor: { ...row.actor, checkout, files } };
+  }));
+  const user = userEvent.setup();
+  render(<ControlledVillage {...props} streets={streets} selectedId="Rowan" />);
+  screen.getByRole('button', { name: 'Basil' }).focus();
+  await user.keyboard('{Enter}');
+  expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Basil · codex' }));
 });
 
 function villageFixture() {
@@ -558,6 +641,9 @@ it('updates an open issue when the missing resident arrives independently of lis
   fireEvent.click(screen.getByText('Explore open issues'));
   const caption = () => container.querySelector('.td-town-destination')?.textContent;
   await waitFor(() => expect(caption()).toContain('No link observed · incomplete roster'));
+  rerender(<Village {...props} projectWork={projectWork} />);
+  expect(caption()).toContain('No link in this squad');
+  expect(container.textContent).toContain('Partial list');
   const streets = props.streets.map(rows => rows.map(row => ({
     ...row, actor: { ...row.actor, work: row.actor.id === 'Basil' ? [issue] : [] },
   })));
@@ -567,4 +653,53 @@ it('updates an open issue when the missing resident arrives independently of lis
   expect(caption()).toContain('Basil');
   expect(container.textContent).toContain('Partial list');
   expect(readIssues).toHaveBeenCalledOnce();
+});
+
+it('shows scope on same-number work links until each kind has just one destination', async () => {
+  const props = villageFixture();
+  const row = props.streets[0]![0]!;
+  const pr = (host: string) => ({
+    id: host, kind: 'pr' as const, key: '#7', scope: 'crew/mill', title: null, snapshot: null,
+    linkKey: { host, repository: 'crew/mill', number: 7 },
+  });
+  const issue = (repo: string) => ({
+    id: repo, kind: 'issue' as const, key: '#7', scope: 'crew/' + repo, title: null,
+  });
+  const projectWork = {
+    readIssues: vi.fn(),
+    operator: { actorId: row.actor.id, state: 'pr' as const, destinationId: 'github.com' },
+  };
+  const panel = (both: boolean, selectedId: string | null = row.actor.id) => {
+    const work = [pr('github.com'), issue('yard')];
+    if (both) work.push(pr('gitlab.com'), issue('mill'));
+    const actor = { ...row.actor, work };
+    return <Village {...props} selectedId={selectedId} projectWork={projectWork} streets={[[{ ...row, actor }]]} />;
+  };
+  const { container, rerender } = render(panel(true));
+  await waitFor(() => expect(container.querySelector('.td-town')?.getAttribute('data-ready')).toBe('true'));
+  const link = (name: string) => screen.getByRole('button', { name }).textContent;
+  for (const name of [
+    'PR #7 · github.com/crew/mill', 'PR #7 · gitlab.com/crew/mill',
+    'Issue #7 · crew/yard', 'Issue #7 · crew/mill',
+  ]) {
+    expect(link(name)).toBe(name);
+  }
+  const operator = () => screen.getByRole('button', { name: /reviewing a pull request/ }).textContent;
+  expect(operator()).toContain('#7 · github.com');
+  rerender(panel(false));
+  expect(operator()).toBe('You’re reviewing a pull request · #7');
+  expect(link('PR #7 · github.com/crew/mill')).toBe('PR #7');
+  expect(link('Issue #7 · crew/yard')).toBe('Issue #7');
+
+  rerender(panel(true, null));
+  const show = vi.mocked(mountWorld).mock.calls.at(-1)![1];
+  const tags = ['github.com', 'yard', 'gitlab.com', 'mill'].map((id, i) => ({ key: 'work:' + id, x: 100 * i, y: 100 }));
+  act(() => show({ level: 'home', detailed: 1, residents: 1, tags }));
+  expect(link('PR #7 · github.com/crew/mill')).toBe('PR #7 github.com');
+  expect(link('PR #7 · gitlab.com/crew/mill')).toBe('PR #7 gitlab.com');
+  expect(link('Issue #7 · crew/yard')).toBe('Issue #7 yard');
+  expect(link('Issue #7 · crew/mill')).toBe('Issue #7 mill');
+  rerender(panel(false, null));
+  expect(link('PR #7 · github.com/crew/mill')).toBe('PR #7');
+  expect(link('Issue #7 · crew/yard')).toBe('Issue #7');
 });

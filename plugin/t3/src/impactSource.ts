@@ -19,17 +19,18 @@ export async function openImpactSource(
 ): Promise<Result> {
   try {
     const { environmentId, projectId, threadId } = scope;
-    const { path, line } = target === 'current' ? { path: analysis.path } : target;
-    const location = { path, ...(line !== undefined && { line }) };
     if (!actions.openSource) {
       if (target === 'current') return { status: 'failed' };
-      const result = actions.openResource({ kind: 'file', environmentId, threadId, ...location });
+      const result = actions.openResource({ kind: 'file', environmentId, threadId, path: target.path });
       return result.status === 'pending' ? await result.result : result;
     }
     return await actions.openSource({
       kind: 'workspace', environmentId, projectId, threadId, checkoutDigest: analysis.worktree,
-      ...location,
-      ...(target !== 'current' && target.path === analysis.path && { sha256: analysis.digest }),
+      path: target === 'current' ? analysis.path : target.path,
+      ...(target !== 'current' && target.path === analysis.path && {
+        sha256: analysis.digest,
+        ...(target.line !== undefined && { line: target.line }),
+      }),
     });
   } catch {
     return { status: 'failed' };

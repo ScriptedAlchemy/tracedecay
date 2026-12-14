@@ -121,13 +121,13 @@ export async function withVillageHost(t, visit) {
   const host = await fixtureHost(t, projectId, release);
   const { environmentId, workspaceRoot } = host;
   const otherRoot = join(workspaceRoot, '..', 'other');
-  await mkdir(join(otherRoot, 'src'), { recursive: true });
-  await writeFile(join(otherRoot, path), library);
   const scope = { environmentId, projectId, threadId };
   const request = { kind: 'runtime-request', environmentId, threadId, requestId: 'library-review' };
   const events = activity(threadId, request.requestId);
-  const git = (...args) => execFileSync('git', args, { cwd: workspaceRoot,
-    env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
+  const git = (...args) => execFileSync('git', args, {
+    cwd: workspaceRoot, encoding: 'utf8',
+    env: { PATH: process.env.PATH, HOME: root, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+  }).trimEnd();
   git('init', '-qb', 'main', '--template=');
   await writeFile(join(workspaceRoot, path), library);
   await writeFile(join(workspaceRoot, 'src/consumer.ts'),
@@ -136,6 +136,14 @@ export async function withVillageHost(t, visit) {
   await writeFile(join(workspaceRoot, 'app/index.ts'),
     'import { read } from "../src/consumer";\nexport function check() { return read(); }\n');
   git('add', 'src', 'app');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'Library fixture');
+  git('worktree', 'add', '-q', '--detach', otherRoot, 'HEAD');
+  const gitPath = (checkout, option) => git('-C', checkout, 'rev-parse', '--path-format=absolute', option);
+  assert.equal(gitPath(otherRoot, '--git-common-dir'), gitPath(workspaceRoot, '--git-common-dir'));
+  assert.notEqual(gitPath(otherRoot, '--show-toplevel'), gitPath(workspaceRoot, '--show-toplevel'));
+  for (const file of [path, 'src/consumer.ts', 'app/index.ts']) {
+    assert.deepEqual(await readFile(join(otherRoot, file)), await readFile(join(workspaceRoot, file)), file);
+  }
   const target = {
     path, line: 6, name: 'run', qualifiedName: path + '::Reader::run', sha256: sha256(library), checkoutDigest: sha256(workspaceRoot),
   };
@@ -209,7 +217,7 @@ export async function withVillageHost(t, visit) {
       assert.deepEqual(analysis.symbols, [{ path, line: target.line, name: target.name }]);
       return visit({
         scope, workspaceRoot, otherRoot, destination, release, generation: active.generation, read, advance, expire,
-        target, request, requestStatus, readProjection,
+        target, request, requestStatus, readProjection, permissions: host.principal.scopes,
       });
     });
   }));

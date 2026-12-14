@@ -7,7 +7,7 @@ import { fileStreet, flag, folderBuilding } from './fileStreet.ts';
 import { FLOOR } from './folderComplex.ts';
 import { batch, dispose } from './models.ts';
 import type * as paint from './paint.ts';
-import { walkingObstacles } from './walking.ts';
+import { WALK_EYE_HEIGHT, walkingObstacles } from './walking.ts';
 
 vi.mock('./paint.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof paint>()),
@@ -136,6 +136,28 @@ describe('folder architecture', () => {
       heights.add(Math.round(hit.point.y * 100));
     }
     expect([...heights]).toEqual([10, 21, 32, 43, 54]);
+    dispose(lot);
+  });
+
+  it.each([400, 2000])('shows the ground-floor podium door over the steps from the gate at %i files', (files) => {
+    const { lot, landmark: { scale } } = survey(folder('src', '.ts', files));
+    lot.updateMatrixWorld(true);
+    const door = lot.getObjectByName('podium')!.getObjectByName('street-entrance')!;
+    expect(door).toBeInstanceOf(T.Mesh);
+    const panel = new T.Box3().setFromObject(door);
+    const center = panel.getCenter(new T.Vector3());
+    expect(panel.min.y / scale).toBeCloseTo(0.54);
+    expect(center.x).toBeCloseTo(0);
+    expect(center.z).toBeGreaterThan(0);
+    // The lane arrival is in chart units. The path between the lantern piers scales with the lot.
+    for (const eye of [
+      new T.Vector3(0, WALK_EYE_HEIGHT, 3.9),
+      new T.Vector3(0, WALK_EYE_HEIGHT + 0.1 * scale, 2.62 * scale),
+    ]) {
+      const ray = new T.Raycaster(eye, center.clone().sub(eye).normalize());
+      const [hit] = ray.intersectObject(lot);
+      expect(hit?.object.id, `from z=${eye.z}, first hit at ${hit?.point.toArray()}`).toBe(door.id);
+    }
     dispose(lot);
   });
 

@@ -5,12 +5,14 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import * as Schema from 'effect/Schema';
+import { districtPlaces } from '../../../dashboard/src/workspaces/agents/squad/village/districtPlaces.ts';
 import { currentHomes, neighbors } from '../../../dashboard/src/workspaces/agents/squad/village/history.ts';
+import { worldMap } from '../../../dashboard/src/workspaces/agents/squad/village/worldmap.ts';
 import { createReader } from '../engine.mjs';
 import { Survey } from '../src/schema.ts';
 import { threadCheckout } from '../src/threadWork.ts';
 
-test('directory census follows Git renames and linked worktrees without reading foreign paths', async (t) => {
+async function surveyFixture(t) {
   const temp = await realpath(await mkdtemp(join(tmpdir(), 'td-survey-')));
   t.after(() => rm(temp, { recursive: true, force: true }));
   const root = join(temp, 'main');
@@ -39,6 +41,58 @@ test('directory census follows Git renames and linked worktrees without reading 
     assert.ok(!bytes.includes(temp));
     return Schema.decodeUnknownSync(Survey)(reply);
   }
+  return { temp, root, git, environmentId, query, read };
+}
+
+test('searching a replacement keeps the original address on the earlier rename', async (t) => {
+  const { root, git, read } = await surveyFixture(t);
+  const places = survey => districtPlaces('fixture', survey, worldMap(survey.entries, survey));
+  await writeFile(join(root, 'z'), 'original');
+  await writeFile(join(root, 'zz'), 'unrelated');
+  git('add', '.');
+  git('commit', '-qm', 'seed');
+  const initial = await read();
+  git('mv', 'z', 'old');
+  git('rm', '-q', 'zz');
+  git('commit', '-qm', 'move original');
+  const movedAt = Number(git('log', '-1', '--format=%ct').toString()) * 1000;
+  const address = places({ ...initial, observedAt: movedAt - 5000 }).get('z');
+  assert.ok(Number.isInteger(address));
+  await writeFile(join(root, 'z'), 'replacement');
+  git('add', 'z');
+  git('commit', '-qm', 'reuse source');
+  git('mv', 'z', 'new');
+  git('commit', '-qm', 'move replacement');
+
+  const filtered = await read({ search: 'new' });
+  assert.deepEqual(filtered.entries.map(entry => entry.path), ['new']);
+  assert.deepEqual(filtered.changes, [
+    { from: 'z', to: 'new' },
+    { from: 'z', to: 'old', before: movedAt },
+  ]);
+  const replacement = places(filtered).get('new');
+  assert.ok(Number.isInteger(replacement));
+  assert.notEqual(replacement, address);
+  const restored = places(await read());
+  assert.equal(restored.get('old'), address);
+  assert.equal(restored.get('new'), replacement);
+  assert.deepEqual((await read({ search: 'old' })).changes, filtered.changes);
+
+  // Leave room for only half of the reused name's history in the unfiltered survey.
+  await mkdir(join(root, 'batch'));
+  for (let i = 0; i < 47; i++) await writeFile(join(root, 'batch', String(i)), String(i));
+  git('add', 'batch');
+  git('commit', '-qm', 'seed batch');
+  git('rm', '-qr', 'batch');
+  const capped = await read();
+  assert.equal(capped.partial, true);
+  assert.equal(capped.changes.length, 48);
+  assert.ok(!capped.changes.some(change => change.from === 'z'));
+  assert.deepEqual((await read({ search: 'new' })).changes, filtered.changes);
+});
+
+test('directory census follows Git renames and linked worktrees without reading foreign paths', async (t) => {
+  const { temp, root, git, environmentId, query, read } = await surveyFixture(t);
   assert.equal((await read()).head, null);
   await mkdir(join(root, 'src'));
   await writeFile(join(root, '.gitignore'), 'hidden/\n');

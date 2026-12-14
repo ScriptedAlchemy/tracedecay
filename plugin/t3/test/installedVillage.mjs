@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { AuthFilesystemReadScope, AuthOrchestrationReadScope, ORCHESTRATION_V2_WS_METHODS, WS_METHODS } from '@t3tools/contracts';
+import { AuthOrchestrationReadScope, ORCHESTRATION_V2_WS_METHODS, WS_METHODS } from '@t3tools/contracts';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
 import { serverImports } from './fixtureHost.mjs';
@@ -52,12 +53,12 @@ async function workspaceReader(root) {
   }).pipe(Effect.provide(layer), Effect.scoped));
 }
 
-test('installed village walks to a verified definition and focuses the nested worker’s pending approval', async t => {
+test('installed village verifies a definition and restores request focus on browser Back in the fixture host', async t => {
   for (const name of ['T3CODE_FEATURE_PLUGINS', 'T3CODE_PLUGIN_ARTIFACT_STORE', 'T3CODE_PLUGIN_ARTIFACT_LOCK',
     'T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE'])
     assert.equal(process.env[name], undefined);
   await withVillageHost(t, async host => {
-    const { target, request, scope, release, generation, workspaceRoot } = host;
+    const { target, request, scope, release, generation, workspaceRoot, permissions } = host;
     const { pluginId, releaseId, hostApiVersion } = release;
     const identity = { pluginId, releaseId, hostApiVersion };
     const touch = process.env.TOUCH === '1';
@@ -73,6 +74,7 @@ test('installed village walks to a verified definition and focuses the nested wo
     ` });
     const readFileAt = await workspaceReader(workspaceRoot);
     let checkout = workspaceRoot;
+    let linkedSource;
     await page.exposeFunction('villageRpc', async (tag, input) => {
       if (tag === ORCHESTRATION_V2_WS_METHODS.getThreadProjection) {
         assert.equal(input.threadId, scope.threadId);
@@ -83,10 +85,7 @@ test('installed village walks to a verified definition and focuses the nested wo
       assert.equal(input.relativePath, target.path);
       assert.equal(input.includeSourceIdentity, true);
       const file = await readFileAt(input);
-      if (checkout === host.otherRoot) {
-        assert.equal(file.sourceIdentity.sha256, target.sha256);
-        assert.notEqual(file.sourceIdentity.checkoutDigest, target.checkoutDigest);
-      }
+      if (input.cwd === host.otherRoot) linkedSource = file.sourceIdentity;
       return file;
     });
     const rosters = [];
@@ -123,11 +122,11 @@ test('installed village walks to a verified definition and focuses the nested wo
         throw error;
       }
     });
-    const permissions = [AuthFilesystemReadScope, AuthOrchestrationReadScope];
     await page.evaluate(options => window.startVillage(options), {
       scope, workspaceRoot, permissions, projection: await host.readProjection(),
       entry: { ...identity, generation, available: true },
     });
+    const panelUrl = page.url();
     const { path, line, checkoutDigest, sha256 } = target;
     const expected = { kind: 'workspace', ...scope, path, line, checkoutDigest, sha256 };
     const advance = async () => {
@@ -166,6 +165,9 @@ test('installed village walks to a verified definition and focuses the nested wo
       assert.equal(await dialog.getAttribute('data-operator-owner-project-id'), scope.projectId);
       sourceOwner = await dialog.getAttribute('data-operator-owner-thread-key');
       assert.ok(sourceOwner);
+      const reading = page.locator('.td-walk [data-character="traveller"][title^="You’re reading a file · "]');
+      await reading.waitFor({ state: 'attached' });
+      assert.ok((await reading.getAttribute('title')).endsWith(' · ' + scope.threadId));
       const close = async () => {
         if (touch) await dialog.getByRole('button', { name: 'Close', exact: true }).tap();
         else {
@@ -175,18 +177,49 @@ test('installed village walks to a verified definition and focuses the nested wo
         await dialog.waitFor({ state: 'detached' });
       };
       await close();
+      await reading.waitFor({ state: 'detached' });
       console.log('Revealed', expected);
 
+      // Exercise the host presence hook with trusted input on a scoped fixture editor.
+      await page.evaluate(({ owner, project }) => {
+        const column = document.createElement('div');
+        Object.assign(column.dataset, { chatColumn: '', chatThreadKey: owner, chatProjectId: project, chatComposerForm: '' });
+        const editor = document.createElement('textarea');
+        editor.dataset.testid = 'composer-editor';
+        column.append(editor);
+        document.body.append(column);
+      }, { owner: sourceOwner, project: scope.projectId });
+      const editor = page.getByTestId('composer-editor');
+      const traveller = page.locator('.td-walk [data-character="traveller"]');
+      const here = traveller.and(page.locator('[title^="You’re here · "]'));
+      const typing = traveller.and(page.locator('[title^="✎ You’re composing · "]'));
+      await editor.focus();
+      await here.waitFor({ state: 'attached' });
+      await page.keyboard.type('x');
+      await typing.waitFor({ state: 'attached' });
+      await here.waitFor({ state: 'attached' });
+      await editor.evaluate(node => { node.parentElement.dataset.chatProjectId = 'other'; });
+      await here.waitFor({ state: 'detached' });
+      await page.keyboard.type('y');
+      assert.equal(await typing.count(), 0);
+      assert.equal(await here.count(), 0);
+      await editor.evaluate(node => node.parentElement.remove());
+      console.log('Verified file activity, trusted composing, idle focus and withdrawal in a different project');
+
       const choose = locator => touch ? locator.tap() : locator.click();
-      await page.evaluate(scope => { window.permissions = [scope]; }, AuthOrchestrationReadScope);
+      await page.evaluate(scope => window.setPermissions([scope]), AuthOrchestrationReadScope);
       await choose(definition);
       await page.getByText('T3 denied access to this file.').waitFor();
       assert.equal(await dialog.count(), 0);
-      await page.evaluate(scopes => { window.permissions = scopes; }, permissions);
+      await page.evaluate(scopes => window.setPermissions(scopes), permissions);
       checkout = host.otherRoot;
       await page.evaluate(root => { window.project = { workspaceRoot: root }; }, checkout);
       await choose(definition);
       await page.getByText('T3 could not verify the inspected checkout.').waitFor();
+      assert.ok(linkedSource, 'The host must read the matching file in the linked checkout');
+      assert.equal(linkedSource.sha256, target.sha256);
+      assert.equal(linkedSource.checkoutDigest, createHash('sha256').update(host.otherRoot).digest('hex'));
+      assert.notEqual(linkedSource.checkoutDigest, target.checkoutDigest);
       assert.equal(await dialog.count(), 0);
       checkout = workspaceRoot;
       await page.evaluate(root => { window.project = { workspaceRoot: root }; }, checkout);
@@ -214,6 +247,13 @@ test('installed village walks to a verified definition and focuses the nested wo
       ]);
       console.log('Subsequent source outcomes', actions.map(action => action.result));
     };
+    const backToPanel = async () => {
+      assert.equal(page.url(), panelUrl + '#conversation');
+      assert.equal(await page.locator('.td-project-world').count(), 0);
+      await page.goBack();
+      await page.waitForURL(panelUrl);
+      await page.locator('[data-chat-thread-key]').waitFor({ state: 'detached' });
+    };
     try {
       await walkVillage(page, { target, touch, advance, checkSource, requestId: request.requestId });
       const row = page.locator('[data-runtime-request-id]:focus');
@@ -221,11 +261,12 @@ test('installed village walks to a verified definition and focuses the nested wo
       assert.equal(await page.locator('[data-runtime-request-id]').count(), 2);
       assert.equal(await page.locator('[data-chat-thread-key]').getAttribute('data-chat-thread-key'), sourceOwner);
       await row.getByText('Check the library changes').waitFor();
+      assert.equal(await row.getByRole('button').count(), 0);
       assert.equal(await row.getAttribute('data-runtime-request-id'), request.requestId);
       assert.equal(await host.requestStatus(), 'pending');
       assert.deepEqual(await page.evaluate(() => window.destinations), [request]);
       console.log('Walk and pending request', JSON.stringify({ request }));
-      await page.evaluate(() => window.returnToPanel());
+      await backToPanel();
       const card = page.locator('li.td-squad-request').filter({ has: page.getByText(request.requestId, { exact: true }) });
       const reopen = card.getByRole('button', { name: 'Open request' });
       await reopen.and(page.locator(':focus')).waitFor();
@@ -237,7 +278,9 @@ test('installed village walks to a verified definition and focuses the nested wo
       assert.equal(await row.getAttribute('data-runtime-request-id'), request.requestId);
       await host.expire();
       await page.evaluate(owner => window.updateOwner(owner), await host.readProjection());
-      await page.evaluate(() => window.returnToPanel());
+      await page.getByText('Check the library changes').waitFor({ state: 'detached' });
+      await page.getByText('Check the build').waitFor();
+      await backToPanel();
       await page.getByRole('heading', { name: 'Attention' }).and(page.locator(':focus')).waitFor();
       await page.getByText('build-first', { exact: true }).waitFor();
       assert.equal(await card.count(), 0);
