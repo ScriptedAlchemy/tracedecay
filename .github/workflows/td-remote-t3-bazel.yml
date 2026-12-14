@@ -37,7 +37,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 180
     env:
-      T3_PIN_SHA: 103761c24c5a39616d7ab37fb059187f925fda2f
+      T3_PIN_SHA: 709bea3a8dc55390478bbddc6ca25047ba08b0bc
       T3_ROOT: ${{ github.workspace }}/t3code
       TRACEDECAY_ENGINE_ADDON: ${{ github.workspace }}/bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node
     steps:
@@ -140,11 +140,17 @@ jobs:
 
       - name: Exercise Bramblewick and emitted plugin interactions
         run: |
-          pnpm --filter @tracedecay/dashboard exec vitest run \
-            src/workspaces/agents/squad/SquadView.dom.test.tsx \
-            src/workspaces/agents/squad/village/Village.dom.test.tsx
+          pnpm --filter @tracedecay/dashboard exec vitest run src/workspaces/agents/squad --maxWorkers=3
           node --test --test-concurrency=1 plugin/t3/test/panel*.test.mjs \
-            plugin/t3/test/adoptedConsumerPanel.test.mjs plugin/t3/test/villageReplayCases.test.mjs
+            plugin/t3/test/adoptedConsumerPanel.test.mjs plugin/t3/test/villageReplayCases.test.mjs \
+            plugin/t3/test/impactSource.test.mjs plugin/t3/test/squad.test.mjs plugin/t3/test/worldGraph.test.mjs
+
+      - name: Walk the installed village and open the owning request
+        env:
+          TD_BUILD_DIST: ${{ github.workspace }}/plugin/t3/dist
+        run: |
+          node --test plugin/t3/test/installedVillage.mjs
+          TOUCH=1 node --test plugin/t3/test/installedVillage.mjs
 
       - name: Install the canary archive offline and query it through T3
         run: |
