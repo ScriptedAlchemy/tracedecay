@@ -54,6 +54,7 @@ pub(crate) async fn resolve_registered_project_route_for_tool(
         Path::new(&requested_path),
         database,
         resolver,
+        crate::mcp::server::mcp_repository_discovery_deadline(),
     )
     .await
     .map(Some)

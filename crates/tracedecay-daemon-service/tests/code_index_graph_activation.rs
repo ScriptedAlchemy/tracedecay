@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 use tracedecay_application::lsp_runtime::LspCodeIndexProjectionIdentityPort;
@@ -24,8 +24,9 @@ use tracedecay_code_index_runtime::code_index_executor::code_index_search_execut
 use tracedecay_code_index_runtime::code_index_scheduler::{
     CodeGraphActivationAuthorityV1, CodeGraphActivationPolicyV1, CodeIndexDemandAdmissionV1,
     CodeIndexIgnoredDependencyRequestV1, CodeIndexOwnerSignalsV1, CodeIndexReconcileOutcomeV1,
-    CodeIndexSchedulerRegistryV1, CodeIndexWorktreeSchedulerV1, RetainedGraphRecoveryPauseV1,
-    SharedCodeIndexBytePoolV1, install_injected_catalog_warm_gate, scoped_code_index_store_root,
+    CodeIndexSchedulerRegistryV1, CodeIndexWorkerPhaseV1, CodeIndexWorktreeSchedulerV1,
+    RetainedGraphRecoveryPauseV1, SharedCodeIndexBytePoolV1, install_injected_catalog_warm_gate,
+    scoped_code_index_store_root,
 };
 use tracedecay_code_index_runtime::mcp_admission::{
     CodeIndexMcpAdmissionUnavailableV1, CodeIndexMcpReadAdmissionV1, CodeIndexMcpReadGrantV1,
@@ -2295,6 +2296,7 @@ struct PersistentGraphMountV1 {
     graph_runtime: Arc<DaemonSessionRuntimeRegistryV1>,
     scope: ResolvedScope,
     generation_id: CodeGenerationId,
+    ready_after: Duration,
     _database_scope: tracedecay_runtime_core::db::DaemonDatabaseScope,
     _profile: TempDir,
 }
@@ -2336,6 +2338,7 @@ impl PersistentGraphMountV1 {
         )
         .await
         .expect("bound project graph runtime");
+        let publish_started = Instant::now();
         registry
             .mount_worktree_with_graph_runtime(
                 project_id.clone(),
@@ -2365,8 +2368,10 @@ impl PersistentGraphMountV1 {
                 reached,
                 tracedecay_contracts::code_index_freshness::CodeIndexReadinessWaitReadV1::Reached { .. }
             ),
-            "the first index must reach fresh with graph serving: {reached:?}"
+            "the first index must reach fresh with graph serving after {:?}: {reached:?}",
+            publish_started.elapsed()
         );
+        let ready_after = publish_started.elapsed();
         let text = registry
             .retained_text_owner_for_root(fixture.path())
             .await
@@ -2384,6 +2389,7 @@ impl PersistentGraphMountV1 {
             graph_runtime,
             scope,
             generation_id: text.metadata().manifest().generation_id.clone(),
+            ready_after,
             _database_scope: database_scope,
             _profile: profile,
         }
@@ -2419,6 +2425,45 @@ fn serving_graph_owners(
         .collect()
 }
 
+/// How long the initial publisher may take to park and release its graph.
+/// A hang guard for a one-file publish, not a performance budget.
+const PUBLISHER_GRAPH_RELEASE_BUDGET: Duration = Duration::from_secs(30);
+
+/// Where the initial publisher stands on its way to releasing its graph.
+#[derive(Debug, PartialEq, Eq)]
+enum PublisherGraphReleaseV1 {
+    /// The worker is not parked: a pass or its tail is still running.
+    Unparked(CodeIndexWorkerPhaseV1),
+    /// Parked, with another wake already queued.
+    WakePending,
+    /// Parked and idle, with these serving-graph owners still resident.
+    Retained(Vec<ResidentOwnerKindV1>),
+    Released,
+}
+
+impl PublisherGraphReleaseV1 {
+    /// Owners are sampled only once the worker is parked and idle: before
+    /// that, the publisher is expected to hold them.
+    fn observe(
+        phase: CodeIndexWorkerPhaseV1,
+        wake_pending: bool,
+        retained: impl FnOnce() -> Vec<ResidentOwnerKindV1>,
+    ) -> Self {
+        if phase != CodeIndexWorkerPhaseV1::Parked {
+            return Self::Unparked(phase);
+        }
+        if wake_pending {
+            return Self::WakePending;
+        }
+        let retained = retained();
+        if retained.is_empty() {
+            Self::Released
+        } else {
+            Self::Retained(retained)
+        }
+    }
+}
+
 /// The initial publisher releases its graph when it parks. A test that reads
 /// or releases the graph itself waits for that release first, so the two
 /// never take the same owners concurrently.
@@ -2433,27 +2478,91 @@ async fn initial_publisher_parks_and_releases_its_graph(
         .await
         .expect("mounted owner activity");
     let mut headroom = owners.subscribe_headroom();
-    tokio::time::timeout(Duration::from_secs(30), async {
+    let generation = mount.generation_id.as_str();
+    let retained = || serving_graph_owners(&owners.report(Instant::now()), generation);
+    let started = Instant::now();
+    let mut first_park_after = None;
+    let mut last_sample = None;
+    let mut activity_wakes = 0_u64;
+    let mut headroom_wakes = 0_u64;
+    let mut last_wake_after = None;
+    let released = tokio::time::timeout(PUBLISHER_GRAPH_RELEASE_BUDGET, async {
         loop {
-            if activity.worker_phase()
-                == tracedecay_code_index_runtime::code_index_scheduler::CodeIndexWorkerPhaseV1::Parked
-                && !activity.wake_pending()
-                && serving_graph_owners(
-                    &owners.report(std::time::Instant::now()),
-                    mount.generation_id.as_str(),
-                )
-                .is_empty()
-            {
-                break;
+            let state = PublisherGraphReleaseV1::observe(
+                activity.worker_phase(),
+                activity.wake_pending(),
+                retained,
+            );
+            if !matches!(state, PublisherGraphReleaseV1::Unparked(_)) {
+                first_park_after.get_or_insert_with(|| started.elapsed());
             }
+            if state == PublisherGraphReleaseV1::Released {
+                return;
+            }
+            last_sample = Some((started.elapsed(), state));
             tokio::select! {
-                changed = activity.changed() => changed.expect("live owner activity"),
-                changed = headroom.changed() => changed.expect("live resident owners"),
+                changed = activity.changed() => {
+                    changed.expect("live owner activity");
+                    activity_wakes += 1;
+                }
+                changed = headroom.changed() => {
+                    changed.expect("live resident owners");
+                    headroom_wakes += 1;
+                }
             }
+            last_wake_after = Some(started.elapsed());
         }
     })
-    .await
-    .expect("initial publisher parks and releases its graph");
+    .await;
+    if released.is_err() {
+        let waited = started.elapsed();
+        let at_timeout = PublisherGraphReleaseV1::observe(
+            activity.worker_phase(),
+            activity.wake_pending(),
+            retained,
+        );
+        // The sample and watch channels are distinct observations. A transition
+        // can race the timer, so a pending change alone cannot prove starvation.
+        panic!(
+            "initial publisher park and graph release timed out after {waited:?}, \
+             ready_after={:?}, first_park_after={first_park_after:?}, passes={:?}, \
+             last_sample={last_sample:?}, final_sample={at_timeout:?}, \
+             activity_wakes={activity_wakes}, headroom_wakes={headroom_wakes}, \
+             last_wake_after={last_wake_after:?}, activity_changed={}, headroom_changed={:?}",
+            mount.ready_after,
+            activity.passes(),
+            activity.has_changed(),
+            headroom.has_changed(),
+        );
+    }
+}
+
+#[test]
+fn a_queued_wake_or_a_resident_graph_prevents_publisher_release() {
+    use CodeIndexWorkerPhaseV1::{Parked, PublishingGraph};
+    use PublisherGraphReleaseV1::{Released, Retained, Unparked, WakePending};
+
+    assert_eq!(
+        PublisherGraphReleaseV1::observe(PublishingGraph, false, Vec::new),
+        Unparked(PublishingGraph)
+    );
+    assert_eq!(
+        PublisherGraphReleaseV1::observe(Parked, true, Vec::new),
+        WakePending
+    );
+    for owner in [
+        ResidentOwnerKindV1::GraphCatalog,
+        ResidentOwnerKindV1::GraphEngine,
+    ] {
+        assert_eq!(
+            PublisherGraphReleaseV1::observe(Parked, false, || vec![owner]),
+            Retained(vec![owner])
+        );
+    }
+    assert_eq!(
+        PublisherGraphReleaseV1::observe(Parked, false, Vec::new),
+        Released
+    );
 }
 
 /// Status reads the generation census and freshness on every poll. Neither
