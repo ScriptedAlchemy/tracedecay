@@ -98,35 +98,24 @@ function fingerprint(root: T.Object3D) {
 }
 
 describe('folder architecture', () => {
-  it('keeps every lot inside the buildable circle and within the reported vertical bounds', () => {
-    for (const [path, extension] of kinds) {
-      for (const files of populations) {
-        const { lot, reach, top, bottom } = survey(folder(path, extension, files));
-        expect(reach, path + ' ' + files).toBeLessThanOrEqual(3.45);
-        expect(top, path + ' ' + files).toBeLessThanOrEqual(6.2);
-        expect(bottom, path + ' ' + files).toBeGreaterThanOrEqual(-0.11);
-        dispose(lot);
+  it.each(kinds)('keeps %s (%s) bounded while its footprint, skyline and structures grow with tracked files', (path, extension) => {
+    let prior: ReturnType<typeof survey> | undefined;
+    for (const files of populations) {
+      const next = survey(folder(path, extension, files));
+      const label = path + ' ' + files;
+      expect(next.reach, label).toBeLessThanOrEqual(3.45);
+      expect(next.top, label).toBeLessThanOrEqual(6.2);
+      expect(next.bottom, label).toBeGreaterThanOrEqual(-0.11);
+      if (prior) {
+        expect(next.reach, label).toBeGreaterThanOrEqual(prior.reach - 1e-9);
+        expect(next.top, label).toBeGreaterThanOrEqual(prior.top - 1e-9);
+        for (const name of structures)
+          expect(next.counts[name], label + ' ' + name).toBeGreaterThanOrEqual(prior.counts[name]);
+        dispose(prior.lot);
       }
+      prior = next;
     }
-  });
-
-  it('grows the footprint, skyline and structures monotonically with the tracked file count', () => {
-    for (const [path, extension] of kinds) {
-      let prior: ReturnType<typeof survey> | undefined;
-      for (const files of populations) {
-        const next = survey(folder(path, extension, files));
-        if (prior) {
-          const label = path + ' ' + files;
-          expect(next.reach, label).toBeGreaterThanOrEqual(prior.reach - 1e-9);
-          expect(next.top, label).toBeGreaterThanOrEqual(prior.top - 1e-9);
-          for (const name of structures)
-            expect(next.counts[name], label + ' ' + name).toBeGreaterThanOrEqual(prior.counts[name]);
-          dispose(prior.lot);
-        }
-        prior = next;
-      }
-      dispose(prior!.lot);
-    }
+    dispose(prior!.lot);
   });
 
   it('separates a workshop, a terraced complex, a quarter and a metropolis', () => {

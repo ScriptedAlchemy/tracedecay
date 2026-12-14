@@ -11,6 +11,13 @@ export type WalkObstacle = { bounds: Box3; shape: OBB };
 // reserves head clearance instead of allowing a low overhang through the camera.
 export const WALK_EYE_HEIGHT = 1.3;
 
+const floorDetails = new WeakSet<Object3D>();
+
+/** Decorative tread takes its support from GroundFaces and adds no body barrier. */
+export function markFloorDetail(root: Object3D) {
+  floorDetails.add(root);
+}
+
 export function walkStep(pose: WalkPose, controls: ReadonlySet<WalkControl>, seconds: number,
   surface: ReturnType<typeof walkSurface>): WalkPose {
   const elapsed = Math.min(0.05, Math.max(0, seconds));
@@ -139,19 +146,27 @@ export function walkingObstacles(root: Object3D) {
   root.updateWorldMatrix(true, true);
   const boxes: WalkObstacle[] = [];
   const measured = new Set<BufferGeometry>();
-  root.traverse((part) => {
-    if (!(part instanceof Mesh)) return;
-    // Tiles and fittings share geometry. Refresh each shape once per survey,
-    // while still observing vertex edits made between surveys.
-    if (!measured.has(part.geometry)) {
-      part.geometry.computeBoundingBox();
-      measured.add(part.geometry);
+  function visit(part: Object3D) {
+    if (floorDetails.has(part)) return;
+    if (part instanceof Mesh) {
+      // Repeated trim and roof pieces share geometry; each placement still gets
+      // its own obstacle, and every new collection refreshes changed vertices.
+      if (!measured.has(part.geometry)) {
+        part.geometry.computeBoundingBox();
+        measured.add(part.geometry);
+      }
+      if (part.geometry.boundingBox) {
+        const bounds = part.geometry.boundingBox.clone().applyMatrix4(part.matrixWorld);
+        const shape = new OBB().fromBox3(part.geometry.boundingBox).applyMatrix4(part.matrixWorld);
+        // OBB.applyMatrix4 only translates its centre. An offset geometry must
+        // follow the full transform, just like the broad-phase bounds.
+        bounds.getCenter(shape.center);
+        boxes.push({ bounds, shape });
+      }
     }
-    if (part.geometry.boundingBox) boxes.push({
-      bounds: part.geometry.boundingBox.clone().applyMatrix4(part.matrixWorld),
-      shape: new OBB().fromBox3(part.geometry.boundingBox).applyMatrix4(part.matrixWorld),
-    });
-  });
+    for (const child of part.children) visit(child);
+  }
+  visit(root);
   return boxes;
 }
 
