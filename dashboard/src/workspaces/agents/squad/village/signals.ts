@@ -42,6 +42,7 @@ export function appleTree(parent: Object3D, x: number, z: number) {
   for (let i = 0; i < 9; i++) {
     const a = i * 2.4;
     const fruit = group(tree, 1.01 * Math.sin(a), 1.98 + 0.48 * Math.cos(a), 0.85 + 0.13 * Math.sin(i));
+    fruit.name = 'apple';
     ball(fruit, i % 3 ? '#dc4731' : '#fc9e37', 0, 0, 0, 0.16, 0.175, 0.15);
     ball(fruit, '#bfd551', 0.06, 0.19, 0, 0.095, 0.048, 0.06).rotation.z = 0.32;
   }
