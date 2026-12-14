@@ -28,6 +28,7 @@ export function standaloneSquad(
 
     return {
       id,
+      threadId: node.session_id,
       name: subagentLabel(node),
       provider: node.provider,
       parentId: parentId !== null && actorIds.has(parentId) ? parentId : null,

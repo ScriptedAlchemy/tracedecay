@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { MapQuery, RepositoryEntry, RepositorySurvey } from '../model.ts';
+import type { Actor, MapQuery, RepositoryEntry, RepositorySurvey } from '../model.ts';
+import { homeFor } from './history.ts';
 import { Repository, useSurvey } from './Repository.tsx';
 
 const gl = vi.hoisted(() => ({ estate: vi.fn() }));
@@ -419,7 +420,7 @@ it('walks from the largest districts through later streets without losing the ke
   const files = Array.from({ length: 18 }, (_, i) => 'dir-' + String(i).padStart(2, '0') + '/main.ts');
   const read = reader(() => files);
   const api = {
-    paint: vi.fn(), focus: vi.fn(), overview: vi.fn(), resident: vi.fn(), step: vi.fn(), close: vi.fn(),
+    paint: vi.fn(), focus: vi.fn(), overview: vi.fn(), cast: vi.fn(), step: vi.fn(), close: vi.fn(),
     walk: (plots: { key: string }[]) => plots.map(({ key }) => ({ path: key, length: 1 })),
   };
   gl.estate.mockReturnValue(api);
@@ -444,9 +445,44 @@ it('walks from the largest districts through later streets without losing the ke
   await waitFor(() => expect(titles(container)).toEqual(['dir-16', 'dir-17']), wait);
 });
 
+it('keeps street characters in the surveyed checkout, branch and workshop as evidence changes', async () => {
+  const cast = vi.fn();
+  gl.estate.mockReturnValue({
+    paint: vi.fn(), focus: vi.fn(), overview: vi.fn(), cast, step: vi.fn(), close: vi.fn(),
+    walk: (plots: { key: string }[]) => plots.map(({ key }) => ({ path: key, length: 1 })),
+  });
+  const query = { directory: '', offset: 0, branches: false };
+  const value = survey(['gate.ts', 'shop/a.ts'], query);
+  const state = { query, go: vi.fn(), rootData: value, reset: vi.fn(), refresh: vi.fn(), busy: false, error: false, value };
+  function resident(id: string, path: string, checkout = 'main', branch = 'main') {
+    const actor: Actor = {
+      id, threadId: 'thread-' + id, name: id, provider: 'test', link: 'root', parentId: null,
+      status: null, startedAt: null, endedAt: null, checkout: { id: checkout, branch, name: checkout },
+      files: [{ id, path, kind: 'file_change', status: 'completed', at: '2026-12-01T12:30:00Z', checkoutId: checkout }],
+    };
+    return { actor, place: 0, requests: 0, active: [], home: homeFor(actor) };
+  }
+  const other = [
+    resident('other', 'shop/a.ts', 'other'), resident('branch', 'shop/a.ts', 'main', 'other'),
+    resident('prefix', 'shopping/a.ts'),
+  ];
+  const panel = (people: typeof other, travellerId: string) =>
+    <Repository survey={state} scope="project" stale={false} people={people} travellerId={travellerId}
+      departure="main" visit={vi.fn()} />;
+  const { rerender, container } = render(panel([
+    ...other, resident('lead', 'gate.ts'), resident('keeper', 'shop/a.ts'),
+  ], 'lead'));
+  await screen.findByRole('button', { name: /fox · thread-keeper/ });
+  expect(cast.mock.lastCall?.[0].map((p: { threadId: string }) => p.threadId)).toEqual(['thread-lead', 'thread-keeper']);
+  rerender(panel(other, 'other'));
+  expect(cast).toHaveBeenLastCalledWith([]);
+  expect(container.querySelector('[data-character]')).toBeNull();
+  expect(screen.getByRole('group', { name: 'Walk the repository' })).toBeTruthy();
+});
+
 it('holds a walk offline without exposing the old road or resuming it in another checkout', async () => {
   const api = {
-    paint: vi.fn(), focus: vi.fn(), overview: vi.fn(), resident: vi.fn(), step: vi.fn(), close: vi.fn(),
+    paint: vi.fn(), focus: vi.fn(), overview: vi.fn(), cast: vi.fn(), step: vi.fn(), close: vi.fn(),
     walk: (plots: { key: string }[]) => plots.map(({ key }) => ({ path: key, length: 1 })),
   };
   gl.estate.mockReturnValue(api);

@@ -231,7 +231,7 @@ const flowers = [
   ['#a45079', '#e38cab', '#ffe3bb'],
 ] as const;
 
-export function gardenSpirit(parent: T.Object3D, seed: number): T.Group {
+export function gardenSpirit(parent: T.Object3D, seed: number, face = true): T.Group {
   const bed = group(parent);
   const random = brush(seed);
   const [petalShadow, petalLight, pollen] = flowers[Math.floor(random() * flowers.length)]!;
@@ -293,15 +293,18 @@ export function gardenSpirit(parent: T.Object3D, seed: number): T.Group {
   }
   ball(blossom, '#e6a64d', 0, 0, 0.052, 0.458, 0.431, 0.277);
   ball(blossom, pollen, 0, 0, 0.143, 0.395, 0.36, 0.256);
+  if (!face) return bed;
+  const spirit = group(blossom);
+  spirit.name = 'garden-spirit';
   for (const side of [-1, 1]) {
     const x = side * 0.154;
-    ball(blossom, '!#412b3a', x, 0.028, 0.371, 0.094, 0.123, 0.051).rotation.z = side * -0.094;
-    ball(blossom, '!#b26e52', x + 0.014, -0.011, 0.418, 0.047, 0.028, 0.011);
-    ball(blossom, '!#fffbe4', x - 0.024, 0.069, 0.417, 0.035);
-    ball(blossom, '!#fff1c2', x + 0.02, 0.022, 0.425, 0.014);
-    ball(blossom, '!#e78a69', side * 0.258, -0.079, 0.336, 0.064, 0.035, 0.026).rotation.y = side * 0.43;
+    ball(spirit, '!#412b3a', x, 0.028, 0.371, 0.094, 0.123, 0.051).rotation.z = side * -0.094;
+    ball(spirit, '!#b26e52', x + 0.014, -0.011, 0.418, 0.047, 0.028, 0.011);
+    ball(spirit, '!#fffbe4', x - 0.024, 0.069, 0.417, 0.035);
+    ball(spirit, '!#fff1c2', x + 0.02, 0.022, 0.425, 0.014);
+    ball(spirit, '!#e78a69', side * 0.258, -0.079, 0.336, 0.064, 0.035, 0.026).rotation.y = side * 0.43;
   }
-  ball(blossom, '!#603746', 0, -0.104, 0.388, 0.06, 0.043, 0.026);
-  ball(blossom, '!#e69883', 0, -0.123, 0.41, 0.025, 0.012, 0.007);
+  ball(spirit, '!#603746', 0, -0.104, 0.388, 0.06, 0.043, 0.026);
+  ball(spirit, '!#e69883', 0, -0.123, 0.41, 0.025, 0.012, 0.007);
   return bed;
 }

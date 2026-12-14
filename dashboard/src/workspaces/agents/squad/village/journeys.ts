@@ -132,15 +132,18 @@ export function journeys(scene: T.Object3D) {
         base.z -= 1.32;
       }
       const state = item.kind === 'pr' ? boatState(item) : 'garden';
+      const gardener = state === 'garden' && residents.length === 1 && residents[0]?.threadId ? residents[0] : undefined;
       const last = places.get(item.id);
       const failed = failedCI(item);
       const layer = item.kind === 'pr' ? item.stack?.layers.find((l) => l.id === item.id)?.position : undefined;
       const wear = item.kind === 'pr' ? boatWear(item).level : 0;
-      if (last?.state === state && last.wear === wear && last.failed === failed && last.layer === layer && last.base.equals(base))
+      if (last?.state === state && last.root.userData.actorId === gardener?.id &&
+        last.root.userData.threadId === gardener?.threadId && last.wear === wear && last.failed === failed && last.layer === layer && last.base.equals(base))
         continue;
       if (last) dispose(last.root);
       const seed = squadHash(item.id);
-      const root = state === 'garden' ? gardenSpirit(scene, seed) : riverboat(scene, state, seed);
+      const root = state === 'garden' ? gardenSpirit(scene, seed, !!gardener) : riverboat(scene, state, seed);
+      if (gardener) root.userData = { actorId: gardener.id, threadId: gardener.threadId };
       weather(root, wear, 'boat');
       // Indigo pennants belong only to verified native stacks. The inspector
       // gives the exact position when more than four layers share the mast.
@@ -205,8 +208,9 @@ export function journeys(scene: T.Object3D) {
           const a = (i * Math.PI) / 10;
           ball(mail, color, source.x + Math.cos(a) * 1.1, 0.08, source.z + Math.sin(a) * 0.95, 0.073);
         }
-        if (couriers.length >= 8) continue;
+        if (!sender.threadId || couriers.length >= 8) continue;
         const { body, wings } = courier(mail, color);
+        body.userData = { actorId: sender.id, threadId: sender.threadId };
         couriers.push({ body, route, wings });
       }
     }

@@ -633,7 +633,8 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
         <div className="td-squad-main">
           <section className="td-squad-board" aria-label="Squad map">
             {mode === 'repository' && projectWork?.readMap ? (
-              <Repository survey={survey} departure={departure} inspect={projectWork.inspectPath} scope={model.scope} people={agents} stale={coverage.stale} visit={id=>{
+              <Repository survey={survey} departure={departure}
+                travellerId={selectedId ?? projectWork.currentActorId} inspect={projectWork.inspectPath} scope={model.scope} people={agents} stale={coverage.stale} visit={id=>{
                 deliveryFocus.current = id;
                 depart(undefined);
                 survey.reset();

@@ -202,10 +202,13 @@ test('joining a delegate and child thread is independent of page order', async (
   const delegate = { ...child.actors[0], parentId, name: 'Relay', link: 'linked', status: 'running' };
   child.actors[0] = { ...child.actors[0], parentId, link: 'linked' };
   lead.actors.push(delegate);
+  const partial = squadForProject('project', [lead], true);
+  assert.equal(partial.actors.find(a => a.id === parentId).threadId, 'lead');
+  assert.equal(partial.actors.find(a => a.id === delegate.id).threadId, undefined);
   for (const pages of [[lead, child], [child, lead]]) {
     const squad = squadForProject('project', pages, false);
     assert.equal(squad.actors.length, 2);
-    assert.deepEqual(squad.actors.find((actor) => actor.id === delegate.id), delegate);
+    assert.deepEqual(squad.actors.find((actor) => actor.id === delegate.id), { ...delegate, threadId: 'child' });
   }
 });
 

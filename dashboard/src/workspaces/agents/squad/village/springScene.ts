@@ -1,8 +1,7 @@
 import * as T from 'three';
-import { squadHash } from '../layout.ts';
+import { walkCharacters } from './walkCharacters.ts';
 import { buildHome } from './architecture.ts';
 import { riverboat } from './crafts.ts';
-import { creature } from './creatures.ts';
 import { batch, dispose, group } from './models.ts';
 import { paper } from './paint.ts';
 import type { Plot } from './Repository.tsx';
@@ -51,13 +50,6 @@ function district(scene: T.Scene, plots: readonly Plot[], slots: ReadonlyMap<str
   const shop = group(town, -2.97, 0, -1.73);
   shop.rotation.y = 0.31;
   springWorkshop(shop, address(1)?.label ?? 'Workshop', seed);
-  const fox = springKeeper(shop, 'fox');
-  fox.position.set(-0.36, 0, 0.17);
-  fox.scale.setScalar(1.15);
-  const rabbit = springKeeper(shop, 'rabbit');
-  rabbit.position.set(1.26, 0.14, 0.42);
-  rabbit.scale.setScalar(0.93);
-  rabbit.rotation.y = 0.45;
   springHall(group(town, 0, terrace, -16.2), address(0)?.key ?? 'Bramblewick', seed);
   springObservatory(group(town, 12.15, 0, -13.6));
   springGlasshouse(group(town, 5.7, 0, -15.95));
@@ -86,6 +78,37 @@ function district(scene: T.Scene, plots: readonly Plot[], slots: ReadonlyMap<str
   boat.scale.setScalar(0.95);
   lamplight(town, shop);
   batch(town);
+  return shop;
+}
+
+function shopkeeper(shop: T.Group, kind: 'fox' | 'rabbit') {
+  const actor = springKeeper(shop, kind);
+  if (kind === 'fox') {
+    actor.position.set(-0.36, 0, 0.17);
+    actor.scale.setScalar(1.15);
+  } else {
+    actor.position.set(1.26, 0.14, 0.42);
+    actor.scale.setScalar(0.93);
+    actor.rotation.y = 0.45;
+  }
+  return { actor, height: 1.04 };
+}
+
+function traveller(town: T.Group) {
+  const player = springTraveller(town);
+  const { c, finish } = paper(64, 64, 3);
+  const fade = c.createRadialGradient(32, 32, 1, 32, 32, 32);
+  fade.addColorStop(0, '#25142798');
+  fade.addColorStop(1, '#32172800');
+  c.fillStyle = fade;
+  c.fillRect(0, 0, 64, 64);
+  const shadow = new T.Mesh(new T.PlaneGeometry(0.94, 0.84),
+    new T.MeshBasicMaterial({ map: finish(0), transparent: true, depthWrite: false }));
+  shadow.rotation.x = -Math.PI / 2;
+  shadow.scale.y = 0.7;
+  shadow.position.y = 0.009;
+  player.actor.add(shadow);
+  return { ...player, height: 1.04 };
 }
 
 export function springScene(renderer: T.WebGLRenderer, plots: readonly Plot[], seed: number,
@@ -105,50 +128,31 @@ export function springScene(renderer: T.WebGLRenderer, plots: readonly Plot[], s
   scene.fog = new T.Fog(0xafd4f6, 13, 50);
   const sky = springSky();
   scene.background = sky;
-  district(scene, plots, slots, seed);
+  const shop = district(scene, plots, slots, seed);
+  const town = group(scene);
   const water = canal();
   scene.add(water);
   const roads = plots.map(({ key }) => springRoute(key, slots.get(key)!));
-  const player = springTraveller(group(scene));
-  player.actor.traverse((o) => (o.castShadow = false));
-  const { c, finish } = paper(64, 64, 3);
-  const fade = c.createRadialGradient(32, 32, 1, 32, 32, 32);
-  fade.addColorStop(0, '#25142798');
-  fade.addColorStop(1, '#32172800');
-  c.fillStyle = fade;
-  c.fillRect(0, 0, 64, 64);
-  const shadow = new T.Mesh(new T.PlaneGeometry(0.94, 0.84),
-    new T.MeshBasicMaterial({ map: finish(0), transparent: true, depthWrite: false }));
-  shadow.rotation.x = -Math.PI / 2;
-  shadow.scale.y = 0.7;
-  shadow.position.y = 0.009;
-  player.actor.add(shadow);
-  let resident: ReturnType<typeof creature> | undefined;
+  const actors = walkCharacters(scene, () => traveller(town), 0.55, kind => shopkeeper(shop, kind));
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
   renderer.shadowMap.needsUpdate = true;
   return {
     roads,
-    resident(id: string | undefined, active: boolean, waiting: boolean) {
-      if (resident) dispose(resident.root);
-      resident = undefined;
-      if (id === undefined) return;
-      const stamp = squadHash(id);
-      resident = creature(stamp % 4, stamp);
-      resident.pose(0, active, false, waiting);
-      resident.root.scale.setScalar(0.55);
-      resident.root.traverse((o) => (o.castShadow = false));
-      scene.add(resident.root);
-    },
+    cast: actors.update,
     draw(pose: WalkPose, phase: number, look?: Look) {
       const road = roads.find((r) => r.path === pose.path)!;
       const { at, yaw, facing } = road.position(pose);
-      player.actor.position.copy(at);
-      player.actor.rotation.y = facing + (pose.facing < 0 ? Math.PI : 0);
-      player.step(reduced.matches ? 0 : phase);
+      const player = actors.traveller;
+      if (player) {
+        player.actor.position.copy(at);
+        player.actor.rotation.y = facing + (pose.facing < 0 ? Math.PI : 0);
+        player.step?.(reduced.matches ? 0 : phase);
+      }
+      const resident = actors.gate;
       if (resident) {
         const gate = road.position({ ...pose, distance: road.length, side: -0.046 });
-        resident.root.position.copy(gate.at);
-        resident.root.rotation.y = gate.facing + Math.PI + 0.45;
+        resident.position.copy(gate.at);
+        resident.rotation.y = gate.facing + Math.PI + 0.45;
       }
       const canvas = renderer.domElement;
       camera.aspect = canvas.clientWidth / Math.max(1, canvas.clientHeight);
@@ -158,6 +162,7 @@ export function springScene(renderer: T.WebGLRenderer, plots: readonly Plot[], s
       camera.fov = fov;
       camera.updateProjectionMatrix();
       renderer.render(scene, camera);
+      actors.labels(canvas, camera);
       return angle;
     },
     close() {

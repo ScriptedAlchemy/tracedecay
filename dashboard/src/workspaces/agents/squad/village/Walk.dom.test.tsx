@@ -43,7 +43,7 @@ function mount() {
     paint: vi.fn(),
     focus: vi.fn(),
     turn: vi.fn(),
-    resident: vi.fn(),
+    cast: vi.fn(),
     close: vi.fn(),
   };
   const bookmark: WalkBookmark = {};
@@ -173,4 +173,29 @@ it('orbits only with a captured drag and recentres at a new destination', () => 
   expect(bookmark.look).toEqual(look);
   fireEvent.keyDown(screen.getByRole('group'), { key: 'ArrowLeft' });
   expect(bookmark.look).toBeUndefined();
+});
+
+it('opens the character’s own agent details and retires the label when the thread leaves', () => {
+  const { rerender, props, graphics } = mount();
+  const visitResident = vi.fn();
+  const resident = (threadId: string) => ({
+    actor: {
+      id: JSON.stringify(['thread', threadId]), threadId, name: 'Scout', provider: 'test',
+      link: 'root' as const, parentId: null, status: null, startedAt: null, endedAt: null,
+    },
+    active: [], place: 0, requests: 0,
+  });
+  const current = resident('current');
+  const shop = resident('shop');
+  const gate = resident('gate');
+  const residents = (plot: Plot) => plot === plots[1] ? [shop] : [gate];
+  rerender(<Walk {...props} traveller={current} residents={residents} visitResident={visitResident} />);
+  for (const [role, person] of [['traveller', current], ['fox', shop], ['gate', gate]] as const) {
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(role + ' · ' + person.actor.threadId) }));
+    expect(visitResident).toHaveBeenLastCalledWith(person.actor.id);
+  }
+  expect(screen.queryByRole('button', { name: /rabbit/ })).toBeNull();
+  rerender(<Walk {...props} />);
+  expect(screen.queryByRole('button', { name: /Visit Scout/ })).toBeNull();
+  expect(graphics.cast).toHaveBeenLastCalledWith([]);
 });

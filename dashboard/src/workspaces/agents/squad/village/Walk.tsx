@@ -1,9 +1,10 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { estateSlots } from './estateLayout.ts';
 import type { estate } from './estate.ts';
 import { working, type Resident } from './residents.ts';
 import type { Plot } from './Repository.tsx';
 import type { Look } from './springRoutes.ts';
+import { walkPeople } from './walkPeople.ts';
 import { advance, type WalkPose } from './walkRoad.ts';
 
 export type WalkBookmark = {
@@ -20,6 +21,7 @@ type Props = {
   initial?: string | undefined;
   exit: (path: string) => void;
   visit: (plot: Plot) => void;
+  traveller?: Resident | undefined;
   residents: (plot: Plot) => readonly Resident[];
   visitResident: (id: string) => void;
   inspectable: boolean;
@@ -42,6 +44,7 @@ export function Walk({
   visit,
   inspectable,
   back,
+  traveller,
   residents,
   visitResident,
 }: Props) {
@@ -53,9 +56,15 @@ export function Walk({
   const [paused, pause] = useState(false);
   const [view, update] = useState({ path: '', zone: '' });
   const selected = plots.find((p) => p.key === view.path);
-  const linked = selected ? residents(selected) : [];
+  const slots = useMemo(() => estateSlots(
+    plots.map(p => p.key),
+    6,
+    bookmark.slots ?? new Map(plots.map((p, i) => [p.key, i])),
+  ), [plots, bookmark]);
+  const shop = !islands && plots.find(p => slots.get(p.key) === 1);
+  const linked = selected ? residents(selected).filter(row => row.actor.threadId) : [];
+  const characters = walkPeople(traveller, shop ? residents(shop) : [], linked);
   const present = linked.find((r) => r.requests) ?? linked.find(working) ?? linked[0];
-  const active = !!present && working(present);
   const canVisit =
     view.zone === 'Gate' &&
     selected &&
@@ -73,11 +82,6 @@ export function Walk({
     const target = root.current!;
     const doc = target.ownerDocument;
     const win = doc.defaultView!;
-    const slots = estateSlots(
-      plots.map((p) => p.key),
-      6,
-      bookmark.slots ?? new Map(plots.map((p, i) => [p.key, i])),
-    );
     bookmark.slots = slots;
     const roads = graphics.walk(plots, slots, islands).sort((a, b) => slots.get(a.path)! - slots.get(b.path)!);
     const start = bookmark.pose?.path ?? initial;
@@ -180,7 +184,7 @@ export function Walk({
       if (!pose.distance && (key === 'ArrowRight' || key === 'ArrowLeft')) {
         const index = roads.indexOf(road) + (key === 'ArrowRight' ? 1 : -1);
         road = roads[(index + roads.length) % roads.length]!;
-        bookmark.look = undefined;
+        delete bookmark.look;
         pose = { path: road.path, distance: 0, side: 0, facing: 1 };
         paint();
         return;
@@ -219,13 +223,12 @@ export function Walk({
       target.removeEventListener('focusout', suspend);
       observer?.disconnect();
     };
-  }, [plots, graphics, bookmark, initial, islands]);
+  }, [plots, graphics, bookmark, initial, islands, slots]);
   useLayoutEffect(() => () => graphics.overview(), [graphics]);
-  const actor = present?.actor.id;
   const requests = present?.requests ?? 0;
   useLayoutEffect(() => {
-    graphics.resident(actor, active, requests > 0);
-  }, [graphics, plots, view.path, actor, active, requests, islands]);
+    graphics.cast(characters);
+  }, [graphics, characters]);
   return (
     <div
       ref={root}
@@ -268,6 +271,14 @@ export function Walk({
         <div ref={compass}>{['S', 'W', 'N', 'E', 'S'].map((name, i) =>
           <b key={i} style={{ left: (i - 2) * 100 + '%' }}>{name}</b>)}</div>
       </div>}
+      {characters.map(({ role, actorId, name, threadId, requests }) => (
+        <button key={actorId} type="button" data-character={role}
+          title={name + ' · ' + threadId}
+          aria-label={'Visit ' + name + ' · ' + role + ' · ' + threadId}
+          onClick={() => visitResident(actorId)}>
+          {requests > 0 && '⚑ '}{name}
+        </button>
+      ))}
       <div className="td-walk-actions">
         {present && (
           <button type="button" title={'Visit ' + present.actor.name} onClick={() => visitResident(present.actor.id)}>
@@ -309,7 +320,7 @@ export function Walk({
         <button type="button" onClick={() => {
           root.current?.focus({ preventScroll: true });
           bookmark.islands = !islands;
-          bookmark.look = undefined;
+          delete bookmark.look;
           if (bookmark.pose) bookmark.pose = { ...bookmark.pose, distance: 0, side: 0, facing: 1 };
           keys.current.clear();
           update({ path: view.path, zone: 'Village square' });

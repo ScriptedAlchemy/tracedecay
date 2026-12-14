@@ -2,6 +2,7 @@ import * as T from 'three';
 import { squadHash } from '../layout.ts';
 import type { Look } from './springRoutes.ts';
 import { springScene } from './springScene.ts';
+import type { WalkCharacter } from './walkPeople.ts';
 import { walkScene } from './walkScene.ts';
 import type { Road, WalkPose } from './walkRoad.ts';
 import { atlas } from './atlas.ts';
@@ -50,6 +51,7 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
   let walking: ReturnType<typeof walkScene | typeof springScene> | undefined;
   let look: Look | undefined;
   let position: WalkPose | undefined;
+  let stride = 0;
   let closed = false;
   function leave() {
     walking?.close();
@@ -110,7 +112,7 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2, 1600 / Math.max(w, h)));
     renderer.setSize(w, h, false);
     if (walking && position) {
-      walking.draw(position, 0, look);
+      walking.draw(position, stride, look);
       return;
     }
     pitch = !overview && plots[0]?.entry ? 0.91 : 0.68;
@@ -224,12 +226,11 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
     step(pose: WalkPose, phase: number, view?: Look) {
       look = view;
       position = pose;
+      stride = phase;
       return walking?.draw(pose, phase, look);
     },
-    resident(id: string | undefined, active: boolean, waiting: boolean) {
-      if (!walking || !position) return;
-      walking.resident(id, active, waiting);
-      walking.draw(position, 0, look);
+    cast(people: readonly WalkCharacter[]) {
+      if (walking && position && walking.cast(people)) walking.draw(position, stride, look);
     },
     overview() {
       if (closed) return;

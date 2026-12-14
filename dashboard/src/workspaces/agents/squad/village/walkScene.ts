@@ -1,5 +1,5 @@
 import * as T from 'three';
-import { creature } from './creatures.ts';
+import { walkCharacters } from './walkCharacters.ts';
 import { squadHash } from '../layout.ts';
 import { buildHome } from './architecture.ts';
 import { sea } from './atlas.ts';
@@ -231,34 +231,28 @@ export function walkScene(
     }
   }
   batch(village);
-  const player = traveler(scene);
-  let resident: ReturnType<typeof creature> | undefined;
+  const actors = walkCharacters(scene, () => ({ ...traveler(scene), height: 0.065 }), 0.031);
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
   renderer.shadowMap.needsUpdate = true;
   return {
-    resident(id: string | undefined, active: boolean, waiting: boolean) {
-      if (resident) dispose(resident.root);
-      resident = undefined;
-      if (id === undefined) return;
-      const stamp = squadHash(id);
-      resident = creature(stamp % 4, stamp);
-      resident.pose(0, active, false, waiting);
-      resident.root.scale.setScalar(0.031);
-      scene.add(resident.root);
-    },
+    cast: actors.update,
     draw(pose: WalkPose, phase: number) {
       const road = roads.find((road) => road.path === pose.path)!;
       const { dx, dz } = road;
       const x = dx * pose.distance - dz * pose.side;
       const z = dz * pose.distance + dx * pose.side;
       const y = road.floor(pose.distance) + (pose.distance < 0.124 ? 0.0015 : 0);
-      player.actor.position.set(x, y, z);
-      player.actor.rotation.y = road.heading + (pose.facing < 0 ? Math.PI : 0);
-      player.step(reduced.matches ? 0 : phase);
+      const player = actors.traveller;
+      if (player) {
+        player.actor.position.set(x, y, z);
+        player.actor.rotation.y = road.heading + (pose.facing < 0 ? Math.PI : 0);
+        player.step?.(reduced.matches ? 0 : phase);
+      }
+      const resident = actors.gate;
       if (resident) {
         const at = road.length + 0.033;
-        resident.root.position.set(dx * at - dz * 0.079, road.floor(at) - 0.009, dz * at + dx * 0.079);
-        resident.root.rotation.y = road.heading + Math.PI - 0.52;
+        resident.position.set(dx * at - dz * 0.079, road.floor(at) - 0.009, dz * at + dx * 0.079);
+        resident.rotation.y = road.heading + Math.PI - 0.52;
       }
       camera.aspect = renderer.domElement.clientWidth / Math.max(1, renderer.domElement.clientHeight);
       const portrait = Math.max(0, 1 - camera.aspect);
@@ -270,6 +264,7 @@ export function walkScene(
       camera.fov = 65 + portrait * 14;
       camera.updateProjectionMatrix();
       renderer.render(scene, camera);
+      actors.labels(renderer.domElement, camera);
     },
     roads,
     close() {

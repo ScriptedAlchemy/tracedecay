@@ -407,6 +407,17 @@
   overflow: hidden;
   cursor: pointer;
 }
+.td-estate-map .td-walk button[data-character] {
+  position: absolute;
+  translate: -50% -100%;
+  max-width: min(26cqi, 180px);
+  min-height: 26px;
+  padding: 3px 9px;
+  border: 1px solid #ffe1a486;
+  border-radius: 8px;
+  font: 600 clamp(12px, 1.1cqi, 15px)/1.1 Georgia, serif;
+}
+.td-estate-map .td-walk button[data-character][hidden] { display: none; }
 .td-walk-actions b {
   display: inline-grid;
   place-items: center;

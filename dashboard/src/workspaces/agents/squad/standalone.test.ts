@@ -34,6 +34,7 @@ describe('standalone Squad', () => {
     const [codex, delegate, claude, cut, cycle] = squad.actors;
 
     expect(new Set(squad.actors.map(({ id }) => id)).size).toBe(5);
+    expect(delegate?.threadId).toBe(child.session_id);
     expect(delegate?.parentId).toBe(codex?.id);
     expect(delegate?.parentId).not.toBe(claude?.id);
     expect(cut).toMatchObject({ link: 'missing_parent', parentId: null });

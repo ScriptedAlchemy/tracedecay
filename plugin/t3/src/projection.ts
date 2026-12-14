@@ -74,8 +74,9 @@ export function squadForProject(scope: string, threads: readonly ThreadSummary[]
   const actors: Actor[] = [];
   for (const [id, { actor }] of profiles) {
     const current = statuses.get(id)?.actor ?? actor;
-    const { checkout: _checkout, work: _work, files: _files, tools: _tools, ...profile } = actor;
-    const { checkout, work, settled, quiet } = threadOwners.get(id)?.actor ?? {};
+    const { threadId: _threadId, checkout: _checkout, work: _work, files: _files, tools: _tools, ...profile } = actor;
+    const owner = threadOwners.get(id);
+    const { checkout, work, settled, quiet } = owner?.actor ?? {};
     const observations = filesByActor.get(id);
     const files = observations && Array.from(observations.values(), ({ file }) => file).sort(fileOrder);
     const outcomes = toolsByActor.get(id);
@@ -83,7 +84,9 @@ export function squadForProject(scope: string, threads: readonly ThreadSummary[]
     const missing = actor.parentId !== null && !profiles.has(actor.parentId);
     if (missing) reasons.add('A parent is outside the loaded project.');
     actors.push({
-      ...profile, ...(quiet && !current.status && { quiet }), ...(settled && { settled }), ...(checkout && { checkout }), ...(work && { work }), ...(files && { files }),
+      ...profile,
+      ...(owner && { threadId: owner.thread }),
+      ...(quiet && !current.status && { quiet }), ...(settled && { settled }), ...(checkout && { checkout }), ...(work && { work }), ...(files && { files }),
       ...(tools && { tools }),
       link: missing ? 'missing_parent' : actor.link,
       status: current.status, startedAt: current.startedAt, endedAt: current.endedAt,
