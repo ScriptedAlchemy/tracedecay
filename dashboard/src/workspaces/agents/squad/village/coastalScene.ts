@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { walkCharacters } from './walkCharacters.ts';
 import { buildHome } from './architecture.ts';
-import { harbor } from './harbor.ts';
+import { coastalHarbor } from './coastalHarbor.ts';
 import { batch, dispose, group } from './models.ts';
 import { footShadow, lamplight, shopkeeper } from './streetDetails.ts';
 import { addresses, coastalRoute, coastalCamera } from './coastalRoutes.ts';
@@ -81,19 +81,16 @@ export function coastalScene(renderer: T.WebGLRenderer, seed: number, front: Fro
   const water = canal();
   scene.add(water);
   const roads = addresses.map(coastalRoute);
-  const moor = harbor(town, [
-    { position: new T.Vector3(4.48, river.water, -3.38), yaw: -1.47, scale: 1 },
-    { position: new T.Vector3(8.26, river.water, -4.81), yaw: -1.65, scale: 1 },
-    { position: new T.Vector3(6.03, river.water, -10.87), yaw: -1.21, scale: 1 },
-  ]);
+  const port = coastalHarbor(town);
   const actors = walkCharacters(scene, () => ({ ...springTraveller(town), height: 1.04 }),
     0.55, kind => shopkeeper(shop, kind, true));
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
   renderer.shadowMap.needsUpdate = true;
   return {
     roads,
-    moor(boats: Parameters<typeof moor>[0]) {
-      const changed = moor(boats);
+    sail: port.sail,
+    moor(boats: Parameters<typeof port.moor>[0]) {
+      const changed = port.moor(boats);
       if (changed) renderer.shadowMap.needsUpdate = true;
       return changed;
     },
@@ -134,8 +131,10 @@ export function coastalScene(renderer: T.WebGLRenderer, seed: number, front: Fro
     },
     render() {
       const canvas = renderer.domElement;
+      if (port.advance(performance.now(), reduced.matches)) renderer.shadowMap.needsUpdate = true;
       renderer.render(scene, camera);
       actors.labels(canvas, camera);
+      return port.sailing;
     },
     close() {
       water.removeFromParent();

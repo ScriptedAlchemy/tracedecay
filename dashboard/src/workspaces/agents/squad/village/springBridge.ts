@@ -3,13 +3,13 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { shape } from './models.ts';
 import { brush } from './paint.ts';
-import { deck, river } from './springRoutes.ts';
+import { bridgeSteps, deck, parapet, river } from './springRoutes.ts';
 import { leafBlade } from './craftedProps.ts';
 
 const { left, right, width, water } = river;
 const middle = (left + right) / 2;
 const spring = water - 0.09;
-const radius = (right - left) * 0.32;
+const radius = (right - left) * 0.25;
 const rise = deck(middle) - spring - 0.48;
 const limestone = ['#e9c6a3', '#e6bb94', '#d5b2a3', '#d5b7a2', '#e8c9ab', '#c7ae9e'];
 const rubble = ['#b69b92', '#b9a99a', '#c9ab9b', '#a3918b', '#c69c7a', '#d4ad96'];
@@ -93,9 +93,11 @@ function core(parent: T.Group) {
   wall.absellipse(middle, spring, radius + 0.045, rise + 0.05, Math.PI, 0, true);
   wall.lineTo(right + seat, spring);
   wall.lineTo(right + seat, -0.009);
-  for (let i = 64; i >= 0; i--) {
-    const x = left + (right - left) * i / 64;
-    wall.lineTo(x, deck(x) - 0.009);
+  for (let i = bridgeSteps.count - 1; i >= 0; i--) {
+    const x = left + i * bridgeSteps.depth;
+    const y = deck(x + bridgeSteps.depth / 2) - 0.009;
+    wall.lineTo(x + bridgeSteps.depth, y);
+    wall.lineTo(x, y);
   }
   wall.lineTo(left - seat, -0.009);
   const depth = width - 0.085;
@@ -109,25 +111,19 @@ export function archBridge(bridge: T.Group, seed: number) {
   const { place, finish } = masonry(r);
   core(bridge);
 
-  // Follow the same parabola as the traveller, with staggered transverse joints.
-  for (let x = left; x < right;) {
-    const end = right - x < 0.48 ? right : x + 0.25 + 0.105 * r();
-    const count = r() < 0.48 ? 4 : 5;
-    let z = -width * 0.44, tilt = 0;
-    for (let j = 1; j <= count; j++) {
-      const next = width * 0.88 * ((j === count ? j : j + 0.42 * r() - 0.21) / count - 0.5);
-      const nextTilt = 0.092 * (r() - 0.5);
+  // Each flight uses the same tread edges and height as the pedestrian path.
+  for (let i = 0; i < bridgeSteps.count; i++) {
+    const x = left + bridgeSteps.depth * i;
+    const height = deck(x + bridgeSteps.depth / 2);
+    const count = i % 2 ? 4 : 5;
+    for (let j = 0; j < count; j++) {
       const top = 0.001 + r() * 0.004;
-      place(pick(limestone), (u, v, w) => {
-        const across = lerp(z, next, w) + (u - 0.5) * lerp(tilt, nextTilt, w);
-        const at = lerp(x + 0.002, end - 0.002, u);
-        const skew = 0.028 * Math.sin(across * 5 + at * 2) * Math.min(1, at - left, right - at);
-        return [at + skew, deck(at + skew) + top + (v - 1) * 0.078, across];
-      });
-      z = next;
-      tilt = nextTilt;
+      place(pick(limestone), (u, v, w) => [
+        x + u * bridgeSteps.depth,
+        height + top + (v - 1) * (bridgeSteps.rise + 0.02),
+        width * 0.88 * ((j + w) / count - 0.5),
+      ]);
     }
-    x = end;
   }
 
   // The outer ring projects past the spandrels. Each wedge extends into
@@ -153,20 +149,20 @@ export function archBridge(bridge: T.Group, seed: number) {
     Math.sqrt(Math.max(0, 1 - ((at - middle) / (radius + 0.15)) ** 2));
   for (const side of [-1, 1]) {
     // Fit successive courses to the haunches and leave a projecting coping.
-    for (let row = -6; row <= 2; row++) {
+    for (let row = -9; row <= 2; row++) {
       const cap = row === 2;
       const bottom = row * 0.18 - 0.12;
       const depth = cap ? 0.34 : 0.264 + r() * 0.02;
       for (let x = left; x < right;) {
         const end = right - x < 0.71 ? right : x + 0.35 + r() * 0.235;
         const top = bottom + (cap ? 0.143 + r() * 0.018 : 0.187);
-        if (foot(x) < deck(x) + top || foot(end) < deck(end) + top) {
+        if (foot(x) < parapet(x) + top || foot(end) < parapet(end) + top) {
           const lip = 0.017 * r();
           place(pick(cap ? limestone : rubble), (u, v, w) => {
             const joint = lerp(x, end, u);
             const at = joint + (v - 0.5) * 0.023 * Math.sin(18 * joint);
-            const high = deck(at) + top;
-            const low = Math.min(high - 0.005, Math.max(foot(at), deck(at) + bottom - 0.004));
+            const high = parapet(at) + top;
+            const low = Math.min(high - 0.005, Math.max(foot(at), parapet(at) + bottom - 0.004));
             return [at, lerp(low, high, v), side * (width / 2 - 0.09 + lip) + depth * (w - 0.5)];
           });
         }
@@ -210,7 +206,7 @@ function greenery(bridge: T.Group, r: () => number) {
         for (let i = 0; i < length; i++) {
           const dx = (i % 2 ? -1 : 1) * (0.016 + 0.023 * r());
           const size = 0.058 * (1 - i / length * 0.6) * (0.67 + r() * 0.53);
-          const y = deck(root) + 0.24 - i * 0.042;
+          const y = parapet(root) + 0.24 - i * 0.042;
           const z = side * (width / 2 + (i < 2 ? 0.092 : 0.062) + r() * 0.019);
           const m = leafBlade(bridge, green[Math.floor(r() * green.length)]!,
             root + dx + Math.sin(0.6 * i) * 0.035, y, z, size * 0.78, size * 1.32, size * 0.44);

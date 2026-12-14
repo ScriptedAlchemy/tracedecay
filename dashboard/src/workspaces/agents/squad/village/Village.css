@@ -661,7 +661,9 @@
 }
 .td-coast-card :is(strong, small) { display: block; }
 .td-coast-card small { margin-block: .4rem; color: #ffd690; }
-.td-coast-card > div { display: flex; flex-wrap: wrap; gap: .3rem; }
+.td-coast-fleet { width: auto; max-width: 94%; }
+.td-coast-card [aria-disabled="true"] { opacity: .66; cursor: default; }
+.td-coast-card > div { margin-top: .25rem; display: flex; flex-wrap: wrap; gap: .3rem; }
 .td-town-viewport .td-walk .td-coast-card button { font-size: .82rem; padding: .42rem .65rem; }
 @container estate (width < 546px) {
   .td-town-viewport .td-walk-sign { top: 3.8rem; max-width: 63%; }

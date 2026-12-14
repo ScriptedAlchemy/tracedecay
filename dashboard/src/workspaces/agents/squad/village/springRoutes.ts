@@ -15,9 +15,18 @@ export function bank(z: number) {
   return river.left - 0.108 * Math.max(0, z + 6.5) + 5.7 * MathUtils.smoothstep(-z, 9, 16);
 }
 
+// Sixteen risers from either bank, with a level landing over the navigation channel.
+export const bridgeSteps = { count: 36, rise: 0.17, flight: 16, depth: (river.right - river.left) / 36 };
+
 export function deck(x: number) {
-  const t = MathUtils.clamp((x - river.left) / (river.right - river.left), 0, 1);
-  return 3.52 * t * (1 - t);
+  const run = Math.min(x - river.left, river.right - x);
+  return MathUtils.clamp(Math.ceil(run / bridgeSteps.depth), 0, bridgeSteps.flight) * bridgeSteps.rise;
+}
+
+// The handrail and follow camera climb continuously between step centers.
+export function parapet(x: number) {
+  const run = Math.min(x - river.left, river.right - x);
+  return MathUtils.clamp(run / bridgeSteps.depth + 0.5, 0, bridgeSteps.flight) * bridgeSteps.rise;
 }
 
 export function stairHeight(z: number) {

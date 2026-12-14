@@ -1,4 +1,7 @@
-import { Group, Raycaster } from 'three';
+import { Box3, Group, Mesh, Raycaster, Triangle, type Vector3 } from 'three';
+import { coastalHarbor } from './coastalHarbor.ts';
+import { boatDesign, boatDesigns } from './crafts.ts';
+import { squadHash } from '../layout.ts';
 import { expect, it } from 'vitest';
 import { doorstepFile, streetResidents } from './coast.ts';
 import { addresses, coastalRoute } from './coastalRoutes.ts';
@@ -81,3 +84,84 @@ it('follows a moved file at the door and drops removed or out-of-scope evidence'
   expect(street.neighbors).toEqual([b]);
   expect(streetResidents([b, other], 'one').doors.size).toBe(0);
 });
+
+it('sails every fully rigged PR design both ways without touching the bridge or its neighbors', () => {
+  const stone = new Group();
+  springBridge(stone, 17);
+  stone.updateMatrixWorld();
+  const pier = new Group();
+  springPier(group(pier, bank(-5.7), 0, -5.7), 17);
+  pier.updateMatrixWorld();
+  const wharf = new Box3().setFromObject(pier, true);
+  const fleet = new Group();
+  const port = coastalHarbor(fleet);
+  expect(port.sail('missing', 0)).toBe(false);
+  const vessel = (id: string) => ({ id, label: 'PR #12345', state: 'open' as const, scale: 1.14 });
+  for (const design of boatDesigns) {
+    const boats = [];
+    for (let n = 0; boats.length < 3 && n < 1000; n++) {
+      if (boatDesign(squadHash(String(n))) === design) boats.push(vessel(String(n)));
+    }
+    expect(boats).toHaveLength(3);
+    port.moor(boats);
+    for (const [slot, boat] of boats.entries()) {
+      const hull = fleet.children[slot]!;
+      const fixed = fleet.children.filter(c => c !== hull).map(c => new Box3().setFromObject(c, true));
+      const bounds = () => new Box3().setFromObject(hull, true);
+      const start = bounds();
+      expect(start.min.z).toBeGreaterThan(river.crossing + river.width / 2);
+      expect(port.sail(boat.id, 0)).toBe(true);
+      expect(port.sail(boats[(slot + 1) % 3]!.id, 1)).toBe(false);
+      expect(port.moor(boats)).toBe(false);
+      const sweep = new Box3();
+      let through = false;
+      for (let t = 0; t <= 16000 && port.sailing; t += 125) {
+        port.advance(t, false);
+        const box = bounds();
+        if (box.max.z < river.crossing - river.width / 2) through = true;
+        if (box.max.z > river.crossing - 1.3 && box.min.z < river.crossing + 1.3) sweep.union(box);
+        if (box.intersectsBox(wharf) && intersectsMasonry(pier, box)) throw Error(design + ' pier at ' + t);
+        if (fixed.some(other => box.intersectsBox(other))) throw Error(design + ' neighbor at ' + t);
+        if (box.min.x < bank(box.min.z) + 0.21 || box.max.x > river.right - 0.21) throw Error(design + ' quay at ' + t);
+      }
+      expect(through).toBe(true);
+      expect(port.sailing).toBe(false);
+      expect(bounds().min.distanceTo(start.min)).toBeLessThan(0.001);
+      // Sweep even the empty corners around the mast and flag through every course of stone.
+      expect(sweep.isEmpty()).toBe(false);
+      sweep.min.z = river.crossing - 1.4;
+      sweep.max.z = river.crossing + 1.4;
+      sweep.max.y += 0.12;
+      expect(intersectsMasonry(stone, sweep), design).toBe(false);
+    }
+    expect(port.sail(boats[0]!.id, 0)).toBe(true);
+    port.advance(900, true);
+    expect(new Box3().setFromObject(fleet.children[0]!, true).max.z).toBeLessThan(river.crossing - river.width / 2);
+    port.advance(1600, true);
+    expect(port.sailing).toBe(false);
+    port.sail(boats[0]!.id, 0);
+    port.moor([]);
+    expect(port.sailing).toBe(false);
+    expect(new Box3().setFromObject(fleet).isEmpty()).toBe(true);
+  }
+  dispose(pier);
+  dispose(stone);
+  dispose(fleet);
+});
+
+function intersectsMasonry(stone: Group, box: Box3) {
+  const triangle = new Triangle();
+  let hit = false;
+  stone.traverse(part => {
+    if (!(part instanceof Mesh) || hit) return;
+    const { index, attributes: { position } } = part.geometry;
+    const point = (i: number, p: Vector3) => p.fromBufferAttribute(position, index ? index.getX(i) : i).applyMatrix4(part.matrixWorld);
+    for (let i = 0; i < (index?.count ?? position.count); i += 3) {
+      point(i, triangle.a);
+      point(i + 1, triangle.b);
+      point(i + 2, triangle.c);
+      if (box.intersectsTriangle(triangle)) { hit = true; return; }
+    }
+  });
+  return hit;
+}

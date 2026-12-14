@@ -1,4 +1,4 @@
-import { useMemo, type MouseEventHandler } from 'react';
+import { useMemo, useState, type MouseEventHandler } from 'react';
 import { actorLabel, type SquadViewProps } from '../model.ts';
 import { GuidedWalk, type WalkBookmark } from './Walk.tsx';
 import { coastalScene, type Frontage } from './coastalScene.ts';
@@ -23,6 +23,7 @@ type World = ReturnType<typeof mountWorld>;
 function streetGraphics(world: World, front: Frontage) {
   let scene: ReturnType<typeof coastalScene> | undefined;
   let surface: ReturnType<World['streets']> | undefined;
+  let dock: (() => void) | undefined;
   let last: [WalkPose, number, Look | undefined] | undefined;
   function position() {
     if (!last || !scene) return;
@@ -34,10 +35,20 @@ function streetGraphics(world: World, front: Frontage) {
       surface = world.streets(() => {
         if (!scene || !last) return;
         if (scene.resized()) scene.position(...last);
-        scene.render();
+        if (scene.render()) surface?.wake();
+        else if (dock) {
+          dock();
+          dock = undefined;
+        }
       });
       scene = coastalScene(surface.renderer, surface.seed, front);
       return scene.roads;
+    },
+    sail(id: string, onArrival: () => void) {
+      if (!scene?.sail(id, performance.now())) return false;
+      dock = onArrival;
+      surface?.wake();
+      return true;
     },
     step(pose: WalkPose, phase: number, look?: Look) {
       last = [pose, phase, look];
@@ -109,10 +120,20 @@ export default function CoastalWalk({ world, people, ownerId, travellerId, bookm
       </section>
     );
   }
+  const [sailing, setSailing] = useState<{ graphics: typeof graphics; id: string }>();
+  const underway = sailing?.graphics === graphics ? sailing.id : undefined;
   const harbor = boats.length > 0 && (
-    <section className="td-coast-card" aria-label="Moored pull requests">
+    <section className="td-coast-card td-coast-fleet" aria-label="Harbor pull requests">
       <strong>{checkout?.name} · Harbor</strong>
-      <div>{boats.map(boat => <button type="button" key={boat.id} onClick={() => visitBoat(boat.id)}>{boat.label}</button>)}</div>
+      {boats.map(boat => (
+        <div key={boat.id}>
+          <button type="button" onClick={() => visitBoat(boat.id)}>{boat.label}</button>
+          <button type="button" aria-label={'Sail ' + boat.label + ' under bridge'}
+            aria-disabled={!!underway} onClick={() => {
+              if (graphics.sail(boat.id, () => setSailing(undefined))) setSailing({ graphics, id: boat.id });
+            }}>{underway === boat.id ? 'Sailing…' : 'Sail under bridge'}</button>
+        </div>
+      ))}
     </section>
   );
   return <GuidedWalk plots={stops} graphics={graphics} start={graphics.start}

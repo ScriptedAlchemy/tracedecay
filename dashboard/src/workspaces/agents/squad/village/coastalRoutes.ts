@@ -1,20 +1,20 @@
 import { CatmullRomCurve3, MathUtils, Vector3 } from 'three';
 import type { WalkPose } from './walkRoad.ts';
 import { pierHeight } from './springPier.ts';
-import { bank, river, stairs, terrace, hallLanding, deck, stairHeight, type Look } from './springRoutes.ts';
+import { bank, river, stairs, terrace, hallLanding, deck, parapet, stairHeight, type Look } from './springRoutes.ts';
 
 export function coastalCamera(at: Vector3, yaw: number, aspect: number, look?: Look, arrival = 0) {
   const portrait = MathUtils.smoothstep(1.52 - aspect, 0, 1.1);
   if (look?.view) {
     const above = look.view === 'overlook';
-    const angle = (above ? -0.14 : 0.46) + look.yaw;
-    const pitch = Math.min(above ? -0.16 : -0.075, (above ? -0.435 : -0.19) + look.pitch);
-    const radius = above ? 24.5 + 7 * portrait : 7.25 + 1.6 * portrait;
+    const angle = (above ? -0.14 : 0.13) + look.yaw;
+    const pitch = Math.min(above ? -0.16 : -0.075, (above ? -0.435 : -0.285) + look.pitch);
+    const radius = above ? 24.5 + 7 * portrait : 12.5 + 1.6 * portrait;
     const reach = Math.cos(pitch) * radius;
     return {
-      x: (above ? 4.4 : 5.35) - Math.sin(angle) * reach,
-      y: (above ? 3.52 : 0.86) - Math.sin(pitch) * radius,
-      z: (above ? -9.7 : -3.75) + Math.cos(angle) * reach,
+      x: (above ? 4.4 : 6.25) - Math.sin(angle) * reach,
+      y: (above ? 3.52 : 0.74) - Math.sin(pitch) * radius,
+      z: (above ? -9.7 : -4.75) + Math.cos(angle) * reach,
       angle, pitch, fov: (above ? 45 : 49) + 22 * portrait,
     };
   }
@@ -32,6 +32,14 @@ export function coastalCamera(at: Vector3, yaw: number, aspect: number, look?: L
   const pitch = -0.067 - 0.09 * approach - portrait * (0.08 + arrival * 0.36) + tilt;
   const x = at.x - Math.sin(angle) * back + 0.15 * (1 - approach);
   const z = at.z + Math.cos(angle) * back;
+  // Looking downhill, lift the camera over the flight behind the walker.
+  if (Math.abs(at.z - river.crossing) < 1.9 && at.x >= river.left - 0.5 && at.x <= river.right + back) {
+    const floor = parapet(at.x);
+    const lift = Math.max(0, parapet(x) - floor);
+    const slope = (parapet(at.x + 0.8) - parapet(at.x - 0.8)) / 1.6;
+    return { x, y: floor + height + lift, z, angle,
+      pitch: pitch - Math.atan2(lift, back) + Math.max(0, slope) * 0.12, fov: 62 + 21 * portrait };
+  }
   const elevation = at.y > 0 && -at.z >= stairs.first
     ? Math.min(terrace, ((-at.z - stairs.first) / stairs.depth + 0.5) * stairs.height)
     : at.y;
