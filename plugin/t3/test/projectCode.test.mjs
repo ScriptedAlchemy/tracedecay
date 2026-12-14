@@ -280,12 +280,13 @@ test('a linked checkout never borrows the main generation or its source evidence
   const result = await run({ operation: 'callees', symbol: { name: 'linked' } }, alias);
   const direct = await run({ operation: 'status' }, linked);
   assert.equal(direct.index.generation, result.index.generation);
+  assert.notEqual(result.index.generation, main.index.generation);
   assert.deepEqual(names(result), ['linked']);
   assert.notEqual(result.sourceDigests[0].digest, main.sourceDigests[0].digest);
   assert.equal(result.unresolvedReferences[0].name, 'missing');
   assert.equal(result.unresolvedReferences[0].column, 'pub fn linked() { '.length);
   assert.equal(result.coverage.pendingReferences, 1);
-  assert.equal((await run({ operation: 'freshness' })).index.state, 'unindexed');
+  assert.deepEqual((await run({ operation: 'freshness' })).index, main.index);
   assert.deepEqual(names(await run({ operation: 'symbols', name: 'linked' })), []);
   assert.deepEqual(names(await run({ operation: 'symbols', filePath: 'lib.rs' }, linked)), ['linked']);
   assert.deepEqual(names(await run({ operation: 'symbols', filePath: 'lib.rs' })), names(main));
@@ -473,20 +474,22 @@ test('memory-only ranking works without a Git checkout', async t => {
   assert.equal(score.scoreMillionths, 1_000_000);
 });
 
-test('status revalidates the generation without copying its native graph on every read', async t => {
+test('status revalidates the generation with one native census and no graph copies', async t => {
   const { root, run } = await fixture(t);
   const { CodeEngine } = createRequire(import.meta.url)(addon);
-  const read = t.mock.method(CodeEngine.prototype, 'facts');
+  const census = t.mock.method(CodeEngine.prototype, 'selectProjectCodeV1');
+  const facts = t.mock.method(CodeEngine.prototype, 'facts');
   const first = await run({ operation: 'status' });
-  assert.equal(read.mock.callCount(), 1);
+  assert.equal(census.mock.callCount(), 1);
   assert.deepEqual(await run({ operation: 'status' }), first);
-  assert.equal(read.mock.callCount(), 1);
+  assert.equal(census.mock.callCount(), 1);
   await writeFile(join(root, symbol.filePath), 'export function edited() {}');
   const next = await run({ operation: 'status' });
   assert.equal(next.index.generation, first.index.generation + 1);
-  assert.equal(read.mock.callCount(), 2);
+  assert.equal(census.mock.callCount(), 2);
   assert.deepEqual(await run({ operation: 'status' }), next);
-  assert.equal(read.mock.callCount(), 2);
+  assert.equal(census.mock.callCount(), 2);
+  assert.equal(facts.mock.callCount(), 0);
 });
 
 test('name-only Rust receiver evidence stays heuristic, direct and separate from test reachability', async t => {
