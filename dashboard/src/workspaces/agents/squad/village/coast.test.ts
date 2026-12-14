@@ -9,7 +9,7 @@ import { currentHomes } from './history.ts';
 import { batch, dispose, group, v } from './models.ts';
 import type { Resident } from './residents.ts';
 import { springPier } from './springPier.ts';
-import { hallStairs, springBridge, upperSteps } from './springRiver.ts';
+import { hallStairs, quayWalls, springBridge, upperSteps } from './springRiver.ts';
 import { bank, river, stairs, terrace, summit } from './springRoutes.ts';
 import { advance, type WalkPose } from './walkRoad.ts';
 
@@ -280,6 +280,26 @@ it('follows the sloped quay cap and clears the coil after restarting a wharf wal
     town.updateMatrixWorld();
     const boot = new Box3().setFromObject(walker.actor.getObjectByName('left-boot')!, true);
     for (const rope of ropes) expect(boot.intersectsBox(rope)).toBe(false);
+  }
+  dispose(town);
+});
+
+it('keeps the bridge seats flush and connects both banks to the four corner posts', () => {
+  const town = new Group();
+  quayWalls(town, () => '#eadac4');
+  springBridge(town, 17);
+  batch(town);
+  town.updateMatrixWorld();
+  const ray = new Raycaster();
+  function top(x: number, z: number) {
+    ray.set(v(x, 1, z), v(0, -1, 0));
+    return ray.intersectObject(town)[0]!.point.y;
+  }
+  for (const x of [river.left - 0.02, river.right + 0.02]) {
+    expect(Math.abs(top(x, river.crossing))).toBeLessThan(0.01);
+    for (const side of [-1, 1]) for (let i = 0; i <= 25; i++) {
+      expect(top(x, river.crossing + side * (1.22 + 0.02 * i))).toBeGreaterThan(0.058);
+    }
   }
   dispose(town);
 });

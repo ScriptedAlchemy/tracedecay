@@ -192,23 +192,7 @@ export function promenade(parent: T.Group, seed: number) {
   box(parent, '#a09269', 19.45, -0.67, -10, 18, 1.32, 32);
   shape(parent, new T.PlaneGeometry(20, 32), paved, 20.45, 0, -10).rotation.x = -Math.PI / 2;
   const tint = () => stones[Math.floor(r() * stones.length)]!;
-  for (const east of [false, true]) {
-    for (let z = 6.16; z > -26; z -= 0.54) {
-      const x = east ? river.right : bank(z);
-      const wall = group(parent, x, 0, z);
-      wall.rotation.y = east ? 0 : Math.atan2(bank(z + 0.27) - bank(z - 0.27), 0.54);
-      const d = 0.54 / Math.cos(wall.rotation.y);
-      for (let i = 0; i < 4; i++) {
-        const brick = i > 1 ? box : stone;
-        brick(wall, tint(), 0, -0.13 - i * 0.25, i % 2 ? d / 2 : 0, 0.39, 0.253, d + 0.01);
-      }
-      if (Math.abs(z - river.crossing) < 1.34) continue;
-      stone(wall, coping, 0, quay.capY, 0, quay.capWidth, quay.capHeight, d);
-      if (z > -6.4 && !east) continue;
-      stone(wall, tint(), 0, 0.233, 0, 0.32, 0.265, d);
-      stone(wall, coping, 0, 0.393, 0, 0.392, 0.082, d);
-    }
-  }
+  quayWalls(parent, tint);
   for (let i = 0; i < 6; i++) {
     const z = 2.35 - i * 1.43, x = bank(z);
     const p = group(parent, x, 0, z);
@@ -222,6 +206,39 @@ export function promenade(parent: T.Group, seed: number) {
   }
   hallStairs(parent, tint);
   return paved;
+}
+
+export function quayWalls(parent: T.Group, tint: () => string) {
+  for (const east of [false, true]) {
+    for (let z = 6.16; z > -26; z -= 0.54) {
+      const x = east ? river.right : bank(z);
+      const wall = group(parent, x, 0, z);
+      wall.rotation.y = east ? 0 : Math.atan2(bank(z + 0.27) - bank(z - 0.27), 0.54);
+      const d = 0.54 / Math.cos(wall.rotation.y);
+      for (let i = 0; i < 4; i++) {
+        const brick = i > 1 ? box : stone;
+        brick(wall, tint(), 0, -0.13 - i * 0.25, i % 2 ? d / 2 : 0, 0.39, 0.253, d + 0.01);
+      }
+      if (Math.abs(z - river.crossing) < 1.34) {
+        // Fit the last partial course to the post without narrowing the
+        // walkway. The downstream course already meets its corner post.
+        const end = river.crossing - river.width / 2 - 0.17;
+        const start = z - 0.27;
+        if (start < end) {
+          const join = group(parent, x, 0, (start + end) / 2);
+          const length = end - start + 0.02;
+          stone(join, coping, 0, quay.capY, 0, quay.capWidth, quay.capHeight, length);
+          stone(join, stones[0]!, 0, 0.233, 0, 0.32, 0.265, length);
+          stone(join, coping, 0, 0.393, 0, 0.392, 0.082, length);
+        }
+        continue;
+      }
+      stone(wall, coping, 0, quay.capY, 0, quay.capWidth, quay.capHeight, d);
+      if (z > -6.4 && !east) continue;
+      stone(wall, tint(), 0, 0.233, 0, 0.32, 0.265, d);
+      stone(wall, coping, 0, 0.393, 0, 0.392, 0.082, d);
+    }
+  }
 }
 
 function stairFlight(parent: T.Group, tint: () => string, { first, count }: Pick<typeof stairs, 'first' | 'count'>) {
