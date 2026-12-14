@@ -1,0 +1,130 @@
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import { Walk, type WalkBookmark } from './Walk.tsx';
+import type { Plot } from './Repository.tsx';
+
+const plots: Plot[] = ['src/a.ts', 'tests/b.ts'].map((path) => ({
+  key: path,
+  label: path,
+  level: 0,
+  entry: { path, folder: false, extension: '.ts', files: 1, changed: 0 },
+}));
+function mount() {
+  const frames = new Map<number, FrameRequestCallback>();
+  let id = 0;
+  const view = document.defaultView!;
+  vi.spyOn(view, 'requestAnimationFrame').mockImplementation((callback) => {
+    frames.set(++id, callback);
+    return id;
+  });
+  vi.spyOn(view, 'cancelAnimationFrame').mockImplementation((key) => {
+    frames.delete(key);
+  });
+  const step = (time: number) =>
+    act(() => {
+      const callbacks = [...frames.values()];
+      frames.clear();
+      callbacks.forEach((fn) => fn(time));
+    });
+  const graphics = {
+    walk: () =>
+      plots.map((p) => ({
+        path: p.key,
+        near: 0.25,
+        far: 0.75,
+        length: 1,
+        heading: 0,
+        dx: 0,
+        dz: 1,
+        floor: () => 0,
+      })),
+    overview: vi.fn(),
+    step: vi.fn(),
+    paint: vi.fn(),
+    focus: vi.fn(),
+    turn: vi.fn(),
+    resident: vi.fn(),
+    close: vi.fn(),
+  };
+  const bookmark: WalkBookmark = {};
+  const visit = vi.fn();
+  const props = {
+    graphics,
+    plots,
+    bookmark,
+    visit,
+    exit: vi.fn(),
+    inspectable: true,
+    residents: () => [],
+    visitResident: vi.fn(),
+  };
+  const ui = render(
+    <>
+      <Walk {...props} />
+      <input />
+    </>,
+  );
+  const region = screen.getByRole('group', { name: 'Walk the repository' });
+  return { ...ui, graphics, region, frames, bookmark, step, visit, props };
+}
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+it('leaves letter keys and shortcuts alone and stops immediately when the walker loses focus', () => {
+  const { region, frames, bookmark, step } = mount();
+  for (const key of 'wasdWASD') expect(fireEvent.keyDown(region, { key })).toBe(true);
+  expect(fireEvent.keyDown(region, { key: 'ArrowLeft', metaKey: true })).toBe(true);
+  expect(frames.size).toBe(0);
+  expect(fireEvent.keyDown(region, { key: 'ArrowUp' })).toBe(false);
+  const first = bookmark.pose!.distance;
+  step(0);
+  step(performance.now() + 50);
+  expect(bookmark.pose!.distance).toBeGreaterThan(first);
+  act(() => screen.getByRole('textbox').focus());
+  expect(region.textContent).toContain('Walk paused');
+  const last = bookmark.pose;
+  expect(frames.size).toBe(0);
+  fireEvent.keyDown(screen.getByRole('textbox'), { key: 'ArrowUp' });
+  step(performance.now() + 500);
+  expect(bookmark.pose).toEqual(last);
+});
+
+it('uses arrow keys to choose a road, walks to its gate and preserves the step through refresh', () => {
+  const { region, bookmark, step, visit, props, rerender, unmount, frames } = mount();
+  const first = bookmark.pose!.path;
+  fireEvent.keyDown(region, { key: 'ArrowRight' });
+  const other = bookmark.pose!.path;
+  expect(first).not.toEqual(other);
+  fireEvent.keyDown(region, { key: 'ArrowUp' });
+  const start = performance.now();
+  for (let i = 1; i <= 80; i++) step(start + i * 80);
+  fireEvent.keyUp(region, { key: 'ArrowUp' });
+  expect(region.dataset.zone).toBe('Gate');
+  expect(frames.size).toBe(0);
+  fireEvent.keyDown(region, { key: 'Enter' });
+  expect(visit).toHaveBeenCalledWith(plots.find((p) => p.key === other));
+  const saved = bookmark.pose;
+  rerender(
+    <>
+      <Walk {...props} plots={[...plots].reverse()} />
+      <input />
+    </>,
+  );
+  expect(bookmark.pose).toEqual(saved);
+  fireEvent.keyDown(region, { key: 'ArrowDown' });
+  expect(frames.size).toBe(1);
+  unmount();
+  expect(frames.size).toBe(0);
+});
+
+it('keeps a held arrow moving on a refreshed road without switching to the overview', () => {
+  const { region, graphics, bookmark, step, props, rerender } = mount();
+  fireEvent.keyDown(region, { key: 'ArrowUp' });
+  const start = bookmark.pose!.distance;
+  rerender(<><Walk {...props} plots={[...plots].reverse()} /><input /></>);
+  step(performance.now() + 60);
+  expect(bookmark.pose!.distance).toBeGreaterThan(start);
+  expect(graphics.overview).not.toHaveBeenCalled();
+  fireEvent.keyUp(region, { key: 'ArrowUp' });
+});

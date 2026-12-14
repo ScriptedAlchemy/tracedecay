@@ -37,7 +37,7 @@ export function paper(width: number, height: number, seed: number) {
   return { c, dab, wash, random, finish };
 }
 
-export function skyline() {
+export function skyline(castle = true) {
   const { c, dab, wash, random: r, finish } = paper(1536, 640, 518);
   c.fillStyle = wash(['#65b6c5', '#ffebb4', '#f7cb90', '#8ba597']);
   c.fillRect(0, 0, 1536, 640);
@@ -64,7 +64,7 @@ export function skyline() {
     }
     c.lineTo(1540, 640);
     c.fill();
-    if (j === 1) {
+    if (castle && j === 1) {
       for (let i = 0; i < 23; i++) {
         const x = 686 + r() * 224,
           w = 9 + r() * 23,

@@ -8,6 +8,7 @@ import { currentHomes, fileWorkshop, houseNames } from './history.ts';
 import { region } from './region.ts';
 import { folderLandmark } from './estateLayout.ts';
 import { branchWear, tipLabel, wearGuide, wearNames, type Wear } from './wear.ts';
+import { Walk, type WalkBookmark } from './Walk.tsx';
 import './Repository.css';
 
 export interface Plot {
@@ -95,6 +96,7 @@ export function useSurvey(read: ProjectWork['readMap'], stale: boolean, files: s
 }
 export function Repository({
   survey,
+  departure,
   snapshot,
   inspect,
   scope,
@@ -103,6 +105,7 @@ export function Repository({
   stale,
 }: {
   survey: ReturnType<typeof useSurvey>;
+  departure?: string | undefined;
   snapshot?: 'saved' | 'historical';
   inspect?: ProjectWork['inspectPath'];
   scope: string;
@@ -114,6 +117,9 @@ export function Repository({
   const [first, start] = useState(0);
   const [selected, choose] = useState<string | null>(query.search ?? null);
   const [roads, setRoads] = useState<readonly (readonly [string, string])[]>([]);
+  const [ready, setReady] = useState(false);
+  const [walking, walk] = useState<{ checkout: string; bookmark: WalkBookmark } | null>(() =>
+    departure ? { checkout: departure, bookmark: {} } : null);
   const bridgeTarget = useRef<string | null>(null);
   const [fallback, flat] = useState(false);
   const [draft, setDraft] = useState(query.search ?? '');
@@ -122,9 +128,10 @@ export function Repository({
     !query.filesOnly && !query.branches && !query.search && !query.offset && (value?.largest.length ?? 0) > 4;
   const overview = hasAtlas && !streets;
   const offset = query.offset + first;
-  const trail = useRef<{ query: MapQuery; first: number; streets: boolean }[]>([]);
+  const trail = useRef<{ query: MapQuery; first: number; streets: boolean; walk: typeof walking }[]>([]);
   const pendingFocus = useRef<{ kind: 'first' } | { kind: 'path'; path: string } | null>(null);
   function travel(directory: string, branches = false, at = 0, search = '', filesOnly = false) {
+    walk(null);
     if (directory !== query.directory || branches !== query.branches || search !== (query.search ?? ''))
       trail.current = [];
     setDraft(search);
@@ -148,6 +155,10 @@ export function Repository({
       search !== (query.search ?? '')
     )
       go({ directory, branches, offset, ...(search && { search }), ...(filesOnly && { filesOnly }) });
+  }
+  function street(at: number) {
+    travel(query.directory, query.branches, at, query.search, query.filesOnly);
+    if (onFoot) walk({ checkout: walking.checkout, bookmark: {} });
   }
   const plots = useMemo<Plot[]>(
     () =>
@@ -174,6 +185,11 @@ export function Repository({
   const seed = squadHash(scope);
   const habitat = region(seed);
   const spot = plots.find((p) => p.key === selected);
+  const canWalk = !fallback && ready && !snapshot && !stale && !query.branches && !!value && plots.length > 0 && plots.length <= 6;
+  const onFoot = canWalk && walking?.checkout === value.checkoutId;
+  useEffect(() => {
+    if (walking && (fallback || error || snapshot || (!stale && ready && value && !onFoot))) walk(null);
+  }, [walking, stale, fallback, error, snapshot, value, onFoot, ready]);
   const landmark = spot?.entry?.folder ? folderLandmark(spot.entry) : undefined;
   const neighbors = spot && roads.flatMap(([a, b]) =>
     a === spot.key ? [b] : b === spot.key ? [a] : []);
@@ -199,12 +215,16 @@ export function Repository({
   useEffect(() => {
     const intent = pendingFocus.current;
     if (!intent || !value) return;
+    if (onFoot) {
+      pendingFocus.current = null;
+      return;
+    }
     pendingFocus.current = null;
     const active = document.activeElement;
     if (active && active !== document.body && !map.current?.contains(active)) return;
     const at = intent.kind === 'first' ? 0 : Math.max(0, plots.findIndex((plot) => plot.key === intent.path));
     map.current?.querySelector<HTMLElement>('button[data-plot="' + at + '"]')?.focus({ preventScroll: true });
-  }, [value, plots]);
+  }, [value, plots, onFoot]);
   useEffect(() => {
     const lost = () => {
       graphics.current?.close();
@@ -223,6 +243,7 @@ export function Repository({
         graphics.current = estate(canvas.current, seed, setRoads);
         graphics.current.paint(latest.current.plots, latest.current.overview);
         graphics.current.focus(latest.current.focus);
+        setReady(true);
       })
       .catch(() => {
         if (!closed) flat(true);
@@ -238,7 +259,8 @@ export function Repository({
       choose(plot.key);
       return;
     }
-    trail.current.push({ query, first, streets });
+    trail.current.push({ query, first, streets, walk: walking });
+    if (walking) walk({ checkout: walking.checkout, bookmark: {} });
     pendingFocus.current = { kind: 'first' };
     setDraft('');
     choose(null);
@@ -257,6 +279,7 @@ export function Repository({
     else {
       setDraft(last.query.search ?? '');
       choose(null);
+      walk(last.walk);
       list(last.streets);
       start(last.first);
       go(last.query);
@@ -291,7 +314,12 @@ export function Repository({
     else return false;
     return true;
   }
-  usePlotZoom(map, zoomIn, zoomOut);
+  function endWalk(path: string) {
+    walk(null);
+    choose(path);
+    pendingFocus.current = { kind: 'path', path };
+  }
+  usePlotZoom(map, onFoot ? () => false : zoomIn, onFoot ? () => false : zoomOut);
   // A filtered survey can recover moves beyond the initial change window.
   const searched = useMemo(
     () =>
@@ -303,8 +331,8 @@ export function Repository({
         : undefined,
     [value, query.search, query.branches, people],
   );
-  const visitors =
-    value && spot
+  function visitorsAt(spot: Plot | undefined) {
+    return value && spot
       ? people.filter(({ actor, home }) => {
           if (!actor.checkout) return false;
           if (spot.tip)
@@ -323,6 +351,8 @@ export function Repository({
           );
         })
       : [];
+  }
+  const visitors = visitorsAt(spot);
   const location = query.search
     ? 'Results for “' + query.search + '”'
     : query.branches
@@ -354,6 +384,7 @@ export function Repository({
           <button
             type="button"
             onClick={() => {
+              if (onFoot) walk({ checkout: walking.checkout, bookmark: {} });
               list(overview);
               start(0);
               choose(null);
@@ -438,7 +469,10 @@ export function Repository({
           </ol>
         </nav>
       )}
-      <div className="td-estate-zoom">
+      {!onFoot && <div className="td-estate-zoom">
+        {canWalk && <button className="td-walk-start" type="button" onClick={() => {
+          walk({ checkout: value.checkoutId, bookmark: {} });
+        }}>Walk</button>}
         <span>
           {spot
             ? spot.entry?.folder
@@ -462,13 +496,13 @@ export function Repository({
         >
           +
         </button>
-      </div>
+      </div>}
       <div
         ref={map}
         className="td-estate-map"
         data-close={!!spot && !fallback}
         onKeyDown={(event) => {
-          if (event.ctrlKey || event.metaKey || event.altKey) return;
+          if (onFoot || event.ctrlKey || event.metaKey || event.altKey) return;
           if (spot && !fallback && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
             event.preventDefault();
             graphics.current?.turn(event.key === 'ArrowLeft' ? -1 : 1);
@@ -492,7 +526,14 @@ export function Repository({
         }}
       >
         <canvas ref={canvas} aria-hidden="true" />
-        {plots.map((plot, index) => (
+        {onFoot && graphics.current && <Walk graphics={graphics.current} plots={plots}
+          bookmark={walking.bookmark} initial={spot?.key} exit={endWalk}
+          back={query.directory ? up : undefined} inspectable={!!inspect} residents={visitorsAt} visitResident={visit}
+          visit={(plot) => {
+            if (plot.entry?.folder) enter(plot);
+            else if (plot.key.trim() === plot.key) inspect?.(plot.key);
+          }} />}
+        {!onFoot && plots.map((plot, index) => (
           <button
             key={plot.key}
             data-plot={index}
@@ -544,13 +585,13 @@ export function Repository({
             </span>
           </button>
         ))}
-        {spot && !fallback && (
+        {!onFoot && spot && !fallback && (
           <div className="td-estate-orbit" role="group" aria-label="Look around the building">
             <button type="button" aria-label="Rotate left" onClick={() => graphics.current?.turn(-1)}>↶</button>
             <button type="button" aria-label="Rotate right" onClick={() => graphics.current?.turn(1)}>↷</button>
           </div>
         )}
-        {spot && !fallback && !!neighbors?.length && (
+        {!onFoot && spot && !fallback && !!neighbors?.length && (
           <div className="td-estate-roads" role="group" aria-label="Cross a bridge">
             {plots.filter((p) => neighbors.includes(p.key)).map((next) => (
               <button type="button" key={next.key} title={next.key}
@@ -560,6 +601,7 @@ export function Repository({
             ))}
           </div>
         )}
+        {walking && stale && <span>Walk paused until the project reconnects</span>}
         {value && !plots.length && <span>No entries at this address</span>}
       </div>
       {value && (
@@ -569,24 +611,14 @@ export function Repository({
               <button
                 type="button"
                 disabled={!offset}
-                onClick={() =>
-                  travel(query.directory, query.branches, offset - 4, query.search, query.filesOnly)
-                }
+                onClick={() => street(offset - 4)}
               >
                 ‹ Previous
               </button>
               <select
                 aria-label="Repository street"
                 value={offset}
-                onChange={(e) =>
-                  travel(
-                    query.directory,
-                    query.branches,
-                    Number(e.target.value),
-                    query.search,
-                    query.filesOnly,
-                  )
-                }
+                onChange={(e) => street(Number(e.target.value))}
               >
                 {streetOptions(offset, value.total).map((i) => (
                   <option key={i} value={i * 4}>
@@ -597,22 +629,20 @@ export function Repository({
               <button
                 type="button"
                 disabled={offset + 4 >= value.total}
-                onClick={() =>
-                  travel(query.directory, query.branches, offset + 4, query.search, query.filesOnly)
-                }
+                onClick={() => street(offset + 4)}
               >
                 Next ›
               </button>
             </nav>
           )}
-          {overview && (
+          {!onFoot && overview && (
             <div className="td-estate-note">
               {habitat.title} · {plots.length} largest folders by file count.{' '}
               {!fallback && 'More files raise the island and grow the workshop. Bridges show walking routes. '}
               Choose File street for individual buildings or All streets for the full directory.
             </div>
           )}
-          {spot && (
+          {!onFoot && spot && (
             <div className="td-estate-note">
               <strong>
                 {spot.entry?.path ??

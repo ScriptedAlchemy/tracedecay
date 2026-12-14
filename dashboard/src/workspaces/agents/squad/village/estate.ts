@@ -1,5 +1,7 @@
 import * as T from 'three';
 import { squadHash } from '../layout.ts';
+import { walkScene } from './walkScene.ts';
+import type { WalkPose } from './walkRoad.ts';
 import { atlas } from './atlas.ts';
 import { buildHome } from './architecture.ts';
 import { estateSlots, folderLandmark } from './estateLayout.ts';
@@ -43,6 +45,14 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
     center.y += top * 0.32;
     anchors.set(key, { center, size, top });
   }
+  let walking: ReturnType<typeof walkScene> | undefined;
+  let position: WalkPose | undefined;
+  let closed = false;
+  function leave() {
+    walking?.close();
+    walking = undefined;
+    position = undefined;
+  }
   let frame = 0;
   let focus: string | null = null;
   let bearing = 0;
@@ -50,6 +60,7 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
   let width = 0,
     height = 0;
   function settle(animate: boolean) {
+    if (walking) return;
     cancelAnimationFrame(frame);
     const anchor = focus && anchors.get(focus);
     // Frame the actual roofline. Lowering the camera reveals the facade while
@@ -95,6 +106,10 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
     if (!w || !h) return;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2, 1600 / Math.max(w, h)));
     renderer.setSize(w, h, false);
+    if (walking && position) {
+      walking.draw(position, 0);
+      return;
+    }
     pitch = !overview && plots[0]?.entry ? 0.91 : 0.68;
     width = Math.max(21.5, (24 * w) / h);
     height = (width * h) / w;
@@ -197,6 +212,26 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
   const resize = new ResizeObserver(draw);
   resize.observe(canvas);
   return {
+    walk(next: readonly Plot[], slots: ReadonlyMap<string, number>) {
+      cancelAnimationFrame(frame);
+      leave();
+      walking = walkScene(renderer, next, seed, slots);
+      return walking.roads;
+    },
+    step(pose: WalkPose, phase: number) {
+      position = pose;
+      walking?.draw(pose, phase);
+    },
+    resident(id: string | undefined, active: boolean, waiting: boolean) {
+      if (!walking || !position) return;
+      walking.resident(id, active, waiting);
+      walking.draw(position, 0);
+    },
+    overview() {
+      if (closed) return;
+      leave();
+      draw();
+    },
     paint(next: readonly Plot[], showOverview: boolean) {
       plots = next;
       overview = showOverview;
@@ -214,6 +249,8 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
       settle(true);
     },
     close() {
+      closed = true;
+      leave();
       cancelAnimationFrame(frame);
       resize.disconnect();
       dispose(scene);

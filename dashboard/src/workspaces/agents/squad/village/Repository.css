@@ -324,3 +324,60 @@
   outline-offset: 3px;
   box-shadow: 0 0 0 7px #251b28;
 }
+
+.td-walk {
+  position: absolute;
+  inset: 0;
+  isolation: isolate;
+  color: #fff4d9;
+  font-size: 14px;
+  touch-action: pan-y;
+}
+.td-walk:focus-visible { outline: 2px solid #ffe1a4; outline-offset: -2px; }
+.td-walk-sign, .td-walk-hint, .td-estate-map .td-walk button {
+  border: 1px solid #ffe3b958;
+  border-radius: 12px;
+  background: #112e33f5;
+  box-shadow: 0 3px 12px #10252630;
+  padding: 10px 14px;
+  color: #fff4d9;
+}
+.td-walk-sign, .td-walk-hint, .td-walk-actions, .td-walk-controls, .td-walk-enter { position: absolute; }
+.td-walk-sign { top: 12px; left: 12px; max-width: calc(100% - 220px); }
+.td-walk-sign small { color: #ffcf87; }
+.td-walk-sign strong { font: bold 21px/1.3 Georgia, serif; }
+.td-walk-actions { top: 12px; right: 12px; display: flex; gap: 5px; }
+.td-walk-controls { left: 14px; bottom: 14px; display: grid; gap: 4px; grid-template-columns: repeat(3, 46px); }
+.td-estate-map .td-walk button { display: block; min-height: 46px; touch-action: none; user-select: none; }
+.td-walk-controls button { grid-column: auto !important; font: bold 20px/1 system-ui; }
+.td-walk-controls button:nth-child(2) { grid-area: 1 / 2 !important; }
+.td-walk-controls button:not(:nth-child(2)) { grid-row: 2; }
+.td-walk-hint, .td-walk-enter { right: 14px; bottom: 14px; max-width: calc(100% - 200px); }
+.td-estate-map .td-walk .td-walk-enter { background: #ffe0a1; color: #18322f; font-weight: bold; }
+.td-estate-map .td-walk button:hover, .td-estate-map .td-walk button:active { color: #fff4d9; background: #216868; }
+@container estate (max-width: 490px) {
+  .td-walk-actions { flex-direction: column; }
+  .td-walk-sign { max-width: calc(100% - 150px); }
+  .td-walk-hint { font-size: 12px; }
+}
+.td-estate-zoom .td-walk-start {
+  width: auto;
+  height: 42px;
+  background: #ffdf99;
+  color: #173028;
+  font-size: 15px;
+  font-weight: 650;
+  padding-inline: 18px;
+}
+.td-estate-map .td-walk-sign button {
+  padding: 4px 0;
+  border: none;
+  box-shadow: none;
+  color: #ffde8b;
+  min-height: 32px;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.td-town .td-town-tools button[aria-label='Walk the repository'] { width: auto; padding: 0 12px; }

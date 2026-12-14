@@ -1,0 +1,279 @@
+import { useLayoutEffect, useRef, useState } from 'react';
+import { estateSlots } from './estateLayout.ts';
+import type { estate } from './estate.ts';
+import { working, type Resident } from './residents.ts';
+import type { Plot } from './Repository.tsx';
+import { advance, type WalkPose } from './walkRoad.ts';
+
+export type WalkBookmark = {
+  pose?: WalkPose;
+  slots?: ReadonlyMap<string, number>;
+};
+
+type Props = {
+  plots: readonly Plot[];
+  graphics: ReturnType<typeof estate>;
+  bookmark: WalkBookmark;
+  initial?: string | undefined;
+  exit: (path: string) => void;
+  visit: (plot: Plot) => void;
+  residents: (plot: Plot) => readonly Resident[];
+  visitResident: (id: string) => void;
+  inspectable: boolean;
+  back?: (() => void) | undefined;
+};
+
+const arrows = [
+  ['ArrowLeft', '←', 'Previous road or step left'],
+  ['ArrowUp', '↑', 'Walk forward'],
+  ['ArrowDown', '↓', 'Walk back'],
+  ['ArrowRight', '→', 'Next road or step right'],
+] as const;
+
+export function Walk({
+  plots,
+  graphics,
+  bookmark,
+  initial,
+  exit,
+  visit,
+  inspectable,
+  back,
+  residents,
+  visitResident,
+}: Props) {
+  const root = useRef<HTMLDivElement>(null);
+  const move = useRef<(key: string, down: boolean) => void>(() => {});
+  const keys = useRef(new Set<string>());
+  const [paused, pause] = useState(false);
+  const [view, update] = useState({ path: '', zone: '' });
+  const selected = plots.find((p) => p.key === view.path);
+  const linked = selected ? residents(selected) : [];
+  const present = linked.find((r) => r.requests) ?? linked.find(working) ?? linked[0];
+  const active = !!present && working(present);
+  const canVisit =
+    view.zone === 'Gate' &&
+    selected &&
+    (selected.entry?.folder || (inspectable && selected.key.trim() === selected.key));
+  const leave = () => exit(bookmark.pose?.path ?? plots[0]!.key);
+  useLayoutEffect(() => {
+    const target = root.current!;
+    if (
+      document.activeElement === document.body ||
+      target.closest('.td-estate')?.contains(document.activeElement)
+    )
+      target.focus({ preventScroll: true });
+  }, [bookmark]);
+  useLayoutEffect(() => {
+    const target = root.current!;
+    const doc = target.ownerDocument;
+    const win = doc.defaultView!;
+    const slots = estateSlots(
+      plots.map((p) => p.key),
+      6,
+      bookmark.slots,
+    );
+    bookmark.slots = slots;
+    const roads = graphics.walk(plots, slots).sort((a, b) => slots.get(a.path)! - slots.get(b.path)!);
+    const start = bookmark.pose?.path ?? initial;
+    let road = roads.find((r) => r.path === start) ?? roads[0]!;
+    let pose: WalkPose =
+      bookmark.pose?.path === road.path ? bookmark.pose : { path: road.path, distance: 0, side: 0, facing: 1 };
+    const pressed = keys.current;
+    if (bookmark.pose?.path !== road.path || !target.contains(doc.activeElement) || doc.hidden) pressed.clear();
+    let last = 0,
+      frame = 0,
+      phase = 0,
+      shown = '';
+    function paint() {
+      bookmark.pose = pose;
+      graphics.step(pose, phase);
+      const zone =
+        pose.distance === 0
+          ? 'Village square'
+          : pose.distance >= road.length - 0.014
+            ? 'Gate'
+            : pose.distance < road.near
+              ? 'Approach'
+              : pose.distance <= road.far
+                ? 'Bridge'
+                : 'Courtyard';
+      const key = zone + ':' + pose.path;
+      if (shown !== key) {
+        update({ path: pose.path, zone });
+        shown = key;
+      }
+    }
+    function stop() {
+      win.cancelAnimationFrame(frame);
+      frame = 0;
+      pressed.clear();
+      phase = 0;
+      if (target.isConnected) paint();
+    }
+    function suspend() {
+      stop();
+      pause(true);
+    }
+    function tick(now: number) {
+      frame = 0;
+      if (doc.hidden || !target.contains(doc.activeElement)) return suspend();
+      if (now <= last) {
+        frame = win.requestAnimationFrame(tick);
+        return;
+      }
+      const forward = Number(pressed.has('ArrowUp')) - Number(pressed.has('ArrowDown'));
+      const right = Number(pressed.has('ArrowRight')) - Number(pressed.has('ArrowLeft'));
+      const next = advance(road, pose, forward, right, (now - last) / 1000);
+      last = now;
+      if (next === pose) return;
+      phase += Math.hypot(next.distance - pose.distance, next.side - pose.side) * 135;
+      pose = next;
+      paint();
+      frame = win.requestAnimationFrame(tick);
+    }
+    move.current = (key, down) => {
+      if (!down) {
+        pressed.delete(key);
+        if (!pressed.size) stop();
+        else if (!frame) {
+          last = win.performance.now();
+          frame = win.requestAnimationFrame(tick);
+        }
+        return;
+      }
+      if (doc.hidden || pressed.has(key)) return;
+      pause(false);
+      if (!pose.distance && (key === 'ArrowRight' || key === 'ArrowLeft')) {
+        const index = roads.indexOf(road) + (key === 'ArrowRight' ? 1 : -1);
+        road = roads[(index + roads.length) % roads.length]!;
+        pose = { path: road.path, distance: 0, side: 0, facing: 1 };
+        paint();
+        return;
+      }
+      pressed.add(key);
+      if (!frame) {
+        last = win.performance.now() - 16;
+        tick(last + 16);
+      }
+    };
+    paint();
+    if (pressed.size) {
+      last = win.performance.now();
+      frame = win.requestAnimationFrame(tick);
+    }
+    win.addEventListener('blur', suspend);
+    doc.addEventListener('visibilitychange', suspend);
+    target.addEventListener('focusout', suspend);
+    const observer =
+      typeof IntersectionObserver === 'function'
+        ? new IntersectionObserver(([entry]) => {
+            if (!entry?.isIntersecting) suspend();
+          })
+        : null;
+    observer?.observe(target);
+    return () => {
+      win.cancelAnimationFrame(frame);
+      win.removeEventListener('blur', suspend);
+      doc.removeEventListener('visibilitychange', suspend);
+      target.removeEventListener('focusout', suspend);
+      observer?.disconnect();
+    };
+  }, [plots, graphics, bookmark, initial]);
+  useLayoutEffect(() => () => graphics.overview(), [graphics]);
+  const actor = present?.actor.id;
+  const requests = present?.requests ?? 0;
+  useLayoutEffect(() => {
+    graphics.resident(actor, active, requests > 0);
+  }, [graphics, plots, view.path, actor, active, requests]);
+  return (
+    <div
+      ref={root}
+      className="td-walk"
+      role="group"
+      aria-label="Walk the repository"
+      tabIndex={0}
+      data-zone={view.zone}
+      onFocus={() => pause(false)}
+      onKeyDown={(event) => {
+        if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return;
+        if (arrows.some(([key]) => key === event.key)) {
+          event.preventDefault();
+          if (!event.repeat) move.current(event.key, true);
+        } else if (event.key === 'Escape') {
+          event.preventDefault();
+          leave();
+        } else if (event.key === 'Enter' && event.target === event.currentTarget && canVisit) {
+          event.preventDefault();
+          visit(selected);
+        }
+      }}
+      onKeyUp={(event) => {
+        if (arrows.some(([key]) => key === event.key)) move.current(event.key, false);
+      }}
+      onPointerDown={(e) => {
+        if (e.target === e.currentTarget) {
+          e.currentTarget.focus();
+          pause(false);
+        }
+      }}
+    >
+      <div className="td-walk-sign" role="status">
+        <small>
+          {paused ? 'Walk paused' : view.zone} · {plots.length} {plots.length === 1 ? 'road' : 'roads'}
+        </small>
+        <strong title={selected?.key}>{selected?.label}</strong>
+        {present && (
+          <button type="button" onClick={() => visitResident(present.actor.id)}>
+            {requests ? '⚑ ' : ''}Visit {present.actor.name}
+            {linked.length > 1 ? ' · +' + (linked.length - 1) : ''}
+          </button>
+        )}
+      </div>
+      <div className="td-walk-actions">
+        {back && (
+          <button type="button" onClick={back}>
+            Return
+          </button>
+        )}
+        <button type="button" onClick={leave}>
+          Overview
+        </button>
+      </div>
+      <div className="td-walk-controls">
+        {arrows.map(([key, text, label]) => (
+          <button
+            key={key}
+            type="button"
+            aria-label={label}
+            onPointerDown={(event) => {
+              event.preventDefault();
+              root.current?.focus({ preventScroll: true });
+              event.currentTarget.setPointerCapture(event.pointerId);
+              move.current(key, true);
+            }}
+            onLostPointerCapture={() => move.current(key, false)}
+            onClick={(event) => {
+              if (event.detail !== 0) return;
+              move.current(key, true);
+              move.current(key, false);
+            }}
+          >
+            {text}
+          </button>
+        ))}
+      </div>
+      {canVisit ? (
+        <button className="td-walk-enter" type="button" onClick={() => visit(selected)}>
+          {selected.entry?.folder ? 'Enter folder' : 'Inspect file'}
+        </button>
+      ) : (
+        <div className="td-walk-hint">
+          {view.zone === 'Village square' && plots.length > 1
+            ? '← → Choose road · ↑ Walk'
+            : '↑ Forward · ↓ Back to square'}
+        </div>
+      )}
+    </div>
+  );
+}

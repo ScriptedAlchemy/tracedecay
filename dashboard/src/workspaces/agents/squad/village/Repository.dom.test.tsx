@@ -414,3 +414,63 @@ it('falls back to the flat view, with every plot reachable, when the WebGL conte
   await user.click(plot(container, SQUAD));
   await at(container, SQUAD);
 });
+
+it('walks from the largest districts through later streets without losing the keyboard', async () => {
+  const files = Array.from({ length: 18 }, (_, i) => 'dir-' + String(i).padStart(2, '0') + '/main.ts');
+  const read = reader(() => files);
+  const api = {
+    paint: vi.fn(), focus: vi.fn(), overview: vi.fn(), resident: vi.fn(), step: vi.fn(), close: vi.fn(),
+    walk: (plots: { key: string }[]) => plots.map(({ key }) => ({ path: key, length: 1 })),
+  };
+  gl.estate.mockReturnValue(api);
+  const user = userEvent.setup();
+  const { container } = render(<Harness read={async (q, signal) => {
+    const page = await read(q, signal);
+    return { ...page, largest: page.largest.slice(0, 6) };
+  }} />);
+  await user.click(await screen.findByRole('button', { name: 'Walk' }, wait));
+  await user.click(screen.getByRole('button', { name: 'All streets' }));
+  const onStreet = (keys: string[]) => waitFor(() => {
+    const walk = screen.getByRole('group', { name: 'Walk the repository' });
+    expect(document.activeElement).toBe(walk);
+    expect(keys).toContain(container.querySelector('.td-walk-sign strong')?.getAttribute('title'));
+  }, wait);
+  await onStreet(['dir-00', 'dir-01', 'dir-02', 'dir-03']);
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Repository street' }), '12');
+  await onStreet(['dir-12', 'dir-13', 'dir-14', 'dir-15']);
+  await user.click(screen.getByRole('button', { name: /Next ›/ }));
+  await onStreet(['dir-16', 'dir-17']);
+  await user.keyboard('{Escape}');
+  await waitFor(() => expect(titles(container)).toEqual(['dir-16', 'dir-17']), wait);
+});
+
+it('holds a walk offline without exposing the old road or resuming it in another checkout', async () => {
+  const api = {
+    paint: vi.fn(), focus: vi.fn(), overview: vi.fn(), resident: vi.fn(), step: vi.fn(), close: vi.fn(),
+    walk: (plots: { key: string }[]) => plots.map(({ key }) => ({ path: key, length: 1 })),
+  };
+  gl.estate.mockReturnValue(api);
+  const query = { directory: '', offset: 0, branches: false };
+  const data = survey(['one.ts', 'two.ts'], query);
+  const panel = (stale: boolean, checkoutId = 'main') => {
+    const value = !stale ? { ...data, checkoutId } : undefined;
+    const survey = { query, go: vi.fn(), rootData: value, reset: vi.fn(), refresh: vi.fn(), busy: false, error: false, value };
+    return <Repository survey={survey} scope="project" stale={stale} people={[]} visit={vi.fn()} />;
+  };
+  const { rerender, container } = render(panel(false));
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'Walk' }));
+  await user.keyboard('{ArrowRight}');
+  const sign = () => container.querySelector('.td-walk-sign strong')?.getAttribute('title');
+  const target = sign();
+  expect(target).toBeTruthy();
+  rerender(panel(true));
+  expect(sign()).toBeUndefined();
+  expect(screen.getByText(/Walk paused until/)).toBeTruthy();
+  rerender(panel(false));
+  expect(sign()).toBe(target);
+  rerender(panel(true));
+  rerender(panel(false, 'other'));
+  expect(sign()).toBeUndefined();
+  expect(screen.getByRole('button', { name: 'Walk' })).toBeTruthy();
+});

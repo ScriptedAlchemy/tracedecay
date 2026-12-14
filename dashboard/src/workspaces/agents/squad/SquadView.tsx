@@ -485,6 +485,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
     typeof WebGL2RenderingContext === 'function' && typeof IntersectionObserver === 'function'
       && typeof ResizeObserver === 'function',
   );
+  const [departure, depart] = useState<string>();
   const [mode, setMode] = useState<'village' | 'map' | 'repository'>(villageAvailable ? 'village' : 'map');
   useLayoutEffect(() => {
     if (deliveryFocus.current === null) return;
@@ -589,7 +590,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
                 aria-pressed={mode === next}
                 disabled={next === 'village' && !villageAvailable}
                 aria-describedby={next === 'village' && !villageAvailable ? unavailableId : undefined}
-                onClick={() => { if (next !== 'repository') survey.reset(); setMode(next); }}
+                onClick={() => { depart(undefined); if (next !== 'repository') survey.reset(); setMode(next); }}
               >
                 {next === 'village' ? 'Village' : next === 'repository' ? 'Repository' : 'Map'}
               </button>
@@ -632,8 +633,9 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
         <div className="td-squad-main">
           <section className="td-squad-board" aria-label="Squad map">
             {mode === 'repository' && projectWork?.readMap ? (
-              <Repository survey={survey} inspect={projectWork.inspectPath} scope={model.scope} people={agents} stale={coverage.stale} visit={id=>{
+              <Repository survey={survey} departure={departure} inspect={projectWork.inspectPath} scope={model.scope} people={agents} stale={coverage.stale} visit={id=>{
                 deliveryFocus.current = id;
+                depart(undefined);
                 survey.reset();
                 setMode(villageAvailable ? 'village' : 'map');
                 if(selectedId!==id) selectActor(id);
@@ -643,6 +645,10 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
               <Village
                 streets={neighborhoods}
                 scope={model.scope}
+                walkToRepository={survey.value && !coverage.stale && projectWork?.readMap ? () => {
+                  depart(survey.value!.checkoutId);
+                  setMode('repository');
+                } : undefined}
                 partialRoster={coverage.actors !== 'complete'}
                 projectWork={projectWork}
                 inspect={onInspectFile}

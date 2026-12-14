@@ -23,6 +23,7 @@ interface VillageProps {
   streets: readonly (readonly Resident[])[];
   selectedId: string | null;
   onSelect: (id: string) => void;
+  walkToRepository?: (() => void) | undefined;
   onShowRequests?: () => void;
   onUnavailable: () => void;
   stale: boolean;
@@ -87,6 +88,7 @@ export function Village({
   stale,
   subtitle,
   scope,
+  walkToRepository,
   inspect,
   visitFile,
   projectWork,
@@ -426,6 +428,8 @@ export function Village({
             )}
           </div>
           <div className="td-town-tools">
+            {!replay && live && walkToRepository && <button type="button" onClick={walkToRepository}
+              aria-label="Walk the repository">Walk</button>}
             {!replay && (
               <button
                 type="button"
