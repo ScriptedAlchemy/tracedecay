@@ -14,6 +14,7 @@ const styles = [
 
 function hat(p: T.Object3D) {
   const cap = group(p, 0, 0.446, 0);
+  cap.name = 'hat';
   cap.rotation.z = -0.14;
   ball(cap, '#3c3a59', 0, 0, 0, 1.04, 0.091, 0.831);
   lathe(cap, '#534c89', [
@@ -46,9 +47,16 @@ export function creature(index: number, variant: number) {
     eyes = group(head, 0, 0.013, 0);
   const ears = group(head, 0, 0.391, 0);
   const tail = group(root, 0, 0.515, -0.306);
+  body.name = 'body';
+  head.name = 'head';
+  paws.name = 'paws';
+  eyes.name = 'eyes';
+  ears.name = 'ears';
+  tail.name = 'tail';
   // A small personal detail follows the resident through a move to another checkout.
   if (index !== 3 && variant % 3 === 1) {
     const flower = group(head, -0.52, 0.51, 0.44);
+    flower.name = 'flower';
     for (let i = 0; i < 5; i++)
       ball(flower, scarf, 0.123 * Math.cos((i * tau) / 5), 0.123 * Math.sin((i * tau) / 5), 0, 0.092);
     ball(flower, '#ffda68', 0, 0, 0.044, 0.091);
@@ -70,6 +78,7 @@ export function creature(index: number, variant: number) {
   for (const side of [-1, 1]) {
     if (index === 0) {
       const ear = group(ears, side * 0.531, 0.218, 0);
+      ear.name = 'ear';
       ear.rotation.z = -side * 0.365;
       point(ear, trim, 0, 0.089, 0, 0.326, 0.84);
       point(ear, coat, 0, 0.002, 0.028, 0.352, 0.714);
@@ -84,6 +93,7 @@ export function creature(index: number, variant: number) {
       ball(head, coat, side * 0.715, -0.081, 0.037, 0.161, 0.234, 0.227);
     } else if (index === 2) {
       const ear = group(ears, side * 0.392, 0.371, 0);
+      ear.name = 'ear';
       ear.rotation.z = side === 1 ? -0.194 : 0.462;
       ball(ear, coat, 0, 0.089, 0, 0.212, 0.618, 0.177);
       ball(ear, trim, 0, 0.104, 0.087, 0.132, 0.464, 0.107);

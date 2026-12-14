@@ -127,18 +127,21 @@ export function riverboat(parent: T.Object3D, state: BoatState, seed: number): T
   const draft = state === 'draft';
   const random = brush(seed);
   const trim = closed ? '#bfac96' : '#f2c77e';
-  shape(boat, keelBottom, darkWood, 0, 0, 0);
-  shape(boat, keelBand, '#704340', 0, 0, 0);
-  shape(boat, paintedBand, hull, 0, 0, 0);
-  shape(boat, gunwale, hull, 0, 0, 0);
-  shape(boat, gunwaleTop, trim, 0, 0, 0);
-  shape(boat, deck, '#b8875b', 0, 0, 0);
+  const shell = group(boat);
+  shell.name = 'hull';
+  shape(shell, keelBottom, darkWood, 0, 0, 0);
+  shape(shell, keelBand, '#704340', 0, 0, 0);
+  shape(shell, paintedBand, hull, 0, 0, 0);
+  shape(shell, gunwale, hull, 0, 0, 0);
+  shape(shell, gunwaleTop, trim, 0, 0, 0);
+  shape(boat, deck, '#b8875b', 0, 0, 0).name = 'deck';
   for (let i = -2; i <= 2; i++)
     box(boat, '#9c6a49', i * 0.19, 0.346, 0.45 - Math.abs(i) * 0.045, 0.017, 0.027, 0.85);
   for (const side of [-1, 1])
     for (const z of [-0.9, -0.46, 0.36, 0.72]) ball(boat, trim, side * (0.75 - 0.19 * z * z), 0.295, z, 0.033);
 
   const cabin = group(boat, 0.04, 0, -0.73);
+  cabin.name = 'cabin';
   const wall = closed ? '#b7a78e' : '#f2ce96';
   box(cabin, wood, 0, 0.437, 0, 0.995, 0.13, 1.013);
   box(cabin, wall, 0, 0.727, 0, 0.918, 0.503, 0.936);
@@ -146,10 +149,12 @@ export function riverboat(parent: T.Object3D, state: BoatState, seed: number): T
   cabinWindow(group(cabin, 0, 0.75, 0.478), closed);
   for (const side of [-1, 1]) {
     const window = group(cabin, side * 0.463, 0.744, -0.055);
+    window.name = 'window';
     window.rotation.y = (side * Math.PI) / 2;
     cabinWindow(window, closed);
     for (const z of [-0.44, 0.44]) box(cabin, wood, side * 0.43, 0.72, z, 0.09, 0.51, 0.08);
     const eave = group(cabin, side * 0.278, 1.086, 0);
+    eave.name = 'eave';
     eave.rotation.z = -side * 0.4;
     box(eave, roof, 0, 0, 0, 0.65, 0.092, 1.141);
     for (const z of [-0.336, -0.112, 0.112, 0.336, 0.552]) box(eave, roof, 0, 0.035, z, 0.658, 0.055, 0.056);
@@ -157,17 +162,19 @@ export function riverboat(parent: T.Object3D, state: BoatState, seed: number): T
   }
   beam(cabin, roof, v(0, 1.22, -0.604), v(0, 1.22, 0.598), 0.062);
   const chimney = group(cabin, 0.313, 0, -0.278);
+  chimney.name = 'chimney';
   box(chimney, '#99574a', 0, 1.197, 0, 0.162, 0.33, 0.171);
   box(chimney, darkWood, 0, 1.355, 0, 0.215, 0.068, 0.23);
 
   const mastFoot = v(-0.443, 0.368, 0.576),
     masthead = v(-0.443, 3.29, 0.282);
-  beam(boat, wood, mastFoot, masthead, 0.046);
+  beam(boat, wood, mastFoot, masthead, 0.046).name = 'mast';
   ball(boat, trim, masthead.x, masthead.y, masthead.z, 0.066);
   beam(boat, closed ? '#aa9783' : '#c7a273', masthead, v(-0.26, 0.509, -1.43), 0.011);
 
   if (draft || closed) {
     const roll = group(boat, -0.316, 2.195, 0.417);
+    roll.name = 'furled-sail';
     roll.rotation.x = -0.105;
     ball(roll, cloth[0], 0, 0, 0, 0.121, 0.825, 0.145);
     ball(roll, cloth[1], 0.067, 0.005, 0.034, 0.067, 0.731, 0.084);
@@ -179,7 +186,9 @@ export function riverboat(parent: T.Object3D, state: BoatState, seed: number): T
       box(boat, '#e0b583', 0.21, 0.961, 0.48, 0.66, 0.075, 0.98);
     }
   } else {
-    for (const [i, gore] of sailGores.entries()) shape(boat, gore, cloth[i]!, 0, 0, 0);
+    const sail = group(boat);
+    sail.name = 'sail';
+    for (const [i, gore] of sailGores.entries()) shape(sail, gore, cloth[i]!, 0, 0, 0);
     beam(boat, trim, v(-0.437, 1.329, 0.552), v(-0.437, 3.177, 0.317), 0.024);
     for (const t of [0.12, 0.39, 0.66, 0.94]) {
       const cringle = sailPoint(0, t);
@@ -201,12 +210,14 @@ export function riverboat(parent: T.Object3D, state: BoatState, seed: number): T
   }
 
   const lamp = group(boat, 0.169, 0, 1.092);
+  lamp.name = 'bow-lamp';
   beam(lamp, wood, v(-0.104, 0.491, 0), v(-0.104, 1.123, 0), 0.034);
   beam(lamp, wood, v(-0.104, 1.123, 0), v(0.096, 1.123, 0.037), 0.031);
   disc(lamp, darkWood, 0.092, 0.85, 0.037, 0.103, 0.052);
   disc(lamp, closed ? '#bf9f7b' : glow, 0.092, 0.942, 0.037, 0.073, 0.167);
   point(lamp, closed ? '#836857' : brass, 0.092, 1.047, 0.037, 0.125, 0.132);
   const mooring = group(boat, -0.258, 0.505, 0.91);
+  mooring.name = 'mooring';
   mooring.rotation.y = random() * tau;
   disc(mooring, '#ccaa7b', 0, 0, 0, 0.142, 0.065);
   disc(mooring, '#eacd9b', 0, 0.042, 0, 0.118, 0.034);
@@ -242,6 +253,7 @@ export function gardenSpirit(parent: T.Object3D, seed: number): T.Group {
   for (let i = 0; i < 8; i++) {
     const a = ((i + random() * 0.44) * tau) / 8;
     const sprig = group(bed, Math.cos(a) * 0.827, 0.246, Math.sin(a) * 0.827);
+    sprig.name = 'sprig';
     const h = 0.194 + random() * 0.24;
     beam(sprig, '#597c44', v(), v(0.016, h, 0), 0.024);
     ball(sprig, '#8fac57', -0.062, h * 0.41, 0, 0.045, 0.105, 0.033).rotation.z = 0.79;
@@ -259,6 +271,7 @@ export function gardenSpirit(parent: T.Object3D, seed: number): T.Group {
   for (const side of [-1, 1]) {
     ball(bed, '#47804c', side * 0.191, 0.351, 0.152, 0.166, 0.091, 0.201).rotation.y = side * 0.28;
     const leaf = group(bed, side * 0.407, side === 1 ? 0.939 : 0.718, 0.047);
+    leaf.name = 'leaf';
     leaf.rotation.z = -side * (side === 1 ? 0.71 : 1.92);
     leaf.rotation.x = -0.26;
     ball(leaf, '#559455', 0, 0.085, 0, 0.136, 0.318, 0.08);
@@ -267,10 +280,12 @@ export function gardenSpirit(parent: T.Object3D, seed: number): T.Group {
   }
 
   const blossom = group(bed, -0.047, 1.733, 0.012);
+  blossom.name = 'blossom';
   blossom.rotation.set(-0.53, 0.04, (random() - 0.5) * 0.16);
   for (let i = 0; i < 8; i++) {
     const a = (i * tau) / 8;
     const petal = group(blossom, -Math.sin(a) * 0.474, Math.cos(a) * 0.474, -0.06);
+    petal.name = 'petal';
     petal.rotation.set(0.23 + random() * 0.23, 0, a, 'ZXY');
     const length = 0.307 + random() * 0.054;
     ball(petal, petalShadow, 0, 0, 0, 0.222, length, 0.133);
