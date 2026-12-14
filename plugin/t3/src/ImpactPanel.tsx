@@ -106,11 +106,15 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
     container.current.open = true;
     container.current.querySelector('summary')?.focus();
     container.current.scrollIntoView({ block: 'start' });
-    if (active.current || pending || feedbackLocked) return;
+    if (pending || feedbackLocked || (active.current && busy !== 'read')) return;
     if (note.trim()) {
       setMessage('Finish the current decision or clear the draft before switching files.');
       return;
     }
+    // A newly selected door supersedes an outstanding read. A save or
+    // an unresolved draft keeps ownership of the panel.
+    active.current?.abort();
+    active.current = null;
     setPath(file);
     setSymbol('');
     void inspect(file, '');
@@ -141,8 +145,10 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
     } catch {
       if (!controller.signal.aborted) setMessage('The connection was interrupted. Try again.');
     } finally {
-      active.current = null;
-      setBusy(undefined);
+      if (active.current === controller) {
+        active.current = null;
+        setBusy(undefined);
+      }
     }
   }
 

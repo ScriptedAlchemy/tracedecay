@@ -164,6 +164,11 @@ test('emitted workspace panel retries an uncertain decision with its original co
             }],
           } };
           if (operation.localId !== 'impact') throw new Error('Unexpected read: ' + operation.localId);
+          if (window.holdImpact) {
+            window.holdImpact = false;
+            window.firstRead = options.signal;
+            await new Promise(resolve => { window.finishRead = resolve; });
+          }
           const entry = { path: 'src/lib.rs', name: 'caller', line: 2 };
           const history = window.decisionHistory;
           const changedCheckout = history === 'other-worktree';
@@ -327,8 +332,20 @@ test('emitted workspace panel retries an uncertain decision with its original co
       await estate.getByRole('button',{name:/other.rs/}).waitFor();
       await estate.getByRole('button',{name:/lib.rs/}).locator(':scope > span').click();
       assert.equal(await estate.locator('button[data-plot][aria-pressed="true"]').getAttribute('title'), 'src/lib.rs');
+      // Return to a file door while an earlier inspection is still outstanding.
+      await openTools(page);
+      await page.getByLabel('Repository path').fill('src/other.rs');
+      await page.evaluate(() => { window.holdImpact = true; });
+      await button('Inspect').click();
+      await page.waitForFunction(() => !!window.finishRead);
+      await tools.locator(':scope > summary').click();
       const before = await page.evaluate(()=>window.reads.filter(r=>r.operation==='impact').length);
       await button('Inspect file').click();
+      await page.getByLabel('Repository path').waitFor();
+      assert.equal(await page.getByLabel('Repository path').inputValue(), 'src/lib.rs');
+      assert.equal(await page.evaluate(() => window.firstRead.aborted), true);
+      await page.evaluate(() => window.finishRead());
+      await button('Open inspected file').waitFor();
       await page.waitForFunction(n => window.reads.filter(r=>r.operation==='impact').length > n, before);
       const fileRead = await page.evaluate(()=>window.reads.filter(r=>r.operation==='impact').at(-1));
       assert.equal(fileRead.input.path,'src/lib.rs');
