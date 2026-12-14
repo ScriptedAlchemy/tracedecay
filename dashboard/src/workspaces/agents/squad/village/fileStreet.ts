@@ -41,7 +41,26 @@ export function flag(parent: T.Group, changed = 1) {
   const width = 0.97 + Math.min(0.45, 0.13 * Math.log2(Math.max(1, changed)));
   box(parent, '#714331', 2.61, 1.74, 1.26, 0.09, 3.48, 0.09);
   ball(parent, '#fbab35', 2.61, 3.57, 1.26, 0.13);
-  box(parent, '!#ffcd47', 2.605 + width / 2, 3.06, 1.26, width, 0.65, 0.08);
+  const banner = group(parent, 2.61, 3.06, 1.26);
+  for (const side of [-1, 1]) {
+    disc(banner, '#d49138', 0, side * 0.31, 0, 0.066, 0.07);
+  }
+  for (let i = 0; i < 8; i++) {
+    const fold = Math.sin(i * 0.98);
+    const x = (i + 0.5) * width / 8;
+    const y = 0.044 * fold;
+    const z = 0.075 * fold;
+    const stripe = group(banner, x, y, z);
+    stripe.rotation.y = -Math.cos(i * 0.98) * 0.32;
+    const notch = Math.max(0, i - 4) * 0.062;
+    for (const side of [-1, 1]) {
+      box(stripe, i < 4 ? '!#ffce4c' : '!#f9b734', 0, side * (0.155 + notch / 2), 0,
+        width / 8 + 0.014, 0.315 - notch, 0.067);
+      box(stripe, '#c87620', 0, side * 0.305, 0, width / 8 + 0.014, 0.046, 0.076);
+    }
+  }
+  box(banner, '#a64830', width * 0.31, 0.036, 0.14, 0.245, 0.245, 0.04).rotation.z = Math.PI / 4;
+  box(banner, '!#ffcd47', width * 0.31, 0.036, 0.165, 0.13, 0.13, 0.022).rotation.z = Math.PI / 4;
 }
 
 // A small painted tile faces the camera at the gate. It belongs to the
@@ -84,8 +103,7 @@ export function folderBuilding(lot: T.Group, landmark: ReturnType<typeof folderL
 export function fileBuilding(lot: T.Group, entry: RepositoryEntry, stamp: number) {
   const style = fileWorkshop(entry.path);
   box(lot, '#997252', 0, 0.02, -0.08, 3.54, 0.16, 3);
-  for (let i = 0; i < 4; i++)
-    box(lot, i % 2 ? '#dfb98b' : '#edcf9e', 0, 0.02, 1.55 + i * 0.3, 1.12, 0.13, 0.28);
+
   // Vary the silhouette without implying extra edits, ownership or test results.
   const house = buildHome(
     lot,
@@ -98,6 +116,13 @@ export function fileBuilding(lot: T.Group, entry: RepositoryEntry, stamp: number
   house.position.y = 0.1;
   house.rotation.y = (((stamp >>> 10) % 9) - 4) * 0.057;
   house.scale.y = 0.9 + ((stamp >>> 16) % 6) * 0.032;
+  const doorstep = house.getObjectByName('threshold')!;
+  const door = lot.worldToLocal(doorstep.getWorldPosition(new T.Vector3()));
+  for (let i = 0; i < 5; i++) {
+    const t = i / 4;
+    box(lot, i % 2 ? '#dfb98b' : '#edcf9e', door.x * (1 - t), 0.02,
+      door.z + (2.63 - door.z) * t, 1.12, 0.13, (2.63 - door.z) / 4 - 0.014);
+  }
   const extension = entry.extension.slice(1).toUpperCase();
   plaque(lot, style, extension.length > 0 && extension.length <= 5 ? extension : 'FILE', stamp);
   if (style === 'mill') {

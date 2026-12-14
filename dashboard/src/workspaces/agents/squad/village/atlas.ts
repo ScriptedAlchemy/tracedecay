@@ -6,7 +6,7 @@ import { region } from './region.ts';
 
 type Island = ReturnType<typeof island>;
 
-function sea(root: T.Group, seed: number, size: number, islands: Island[], land: ReturnType<typeof region>) {
+export function sea(root: T.Group, seed: number, size: number, islands: Island[], land: ReturnType<typeof region>) {
   const resolution = 768;
   const { c, dab, wash, finish } = paper(resolution, resolution, seed);
   const random = brush(seed);

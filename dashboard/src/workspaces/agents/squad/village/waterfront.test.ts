@@ -1,0 +1,74 @@
+import * as T from 'three';
+import { expect, it } from 'vitest';
+import { crossing, island, shoreline, terrain } from './atlasTerrain.ts';
+import { batch, dispose, v } from './models.ts';
+import { brush } from './paint.ts';
+import { region } from './region.ts';
+
+function span(distance: number, from: number, to: number) {
+  const random = brush(42);
+  const a = island(v(), from, random);
+  const b = island(v(distance * 0.6, 0, -distance * 0.8), to, random);
+  const root = new T.Group();
+  crossing(root, a, b);
+  batch(root);
+  root.updateMatrixWorld();
+  const start = a.landings[0]!, end = b.landings[0]!;
+  const axis = end.clone().sub(start).setY(0);
+  const length = axis.length();
+  axis.normalize();
+  const side = v(-axis.z, 0, axis.x);
+  const at = (s: number, offset: number) => start.clone().lerp(end, s / length).addScaledVector(side, offset);
+  return { root, at, length, side };
+}
+
+it.each([[0.92, 1, 1], [1, 0, 1], [1, 1, 0], [4, 0.5, 1]] as const)(
+  'leaves the walking lane and sightline clear across %s plot spacings (%s to %s)',
+  (distance, from, to) => {
+    const { root, at, length } = span(distance, from, to);
+    const boards = 4 * Math.min(9, Math.max(2, Math.ceil(length / 0.15)));
+    for (let i = 0; i < boards; i++) {
+      for (const offset of [-0.024, 0, 0.024]) {
+        const p = at((i + 0.5) * length / boards, offset);
+        const ray = new T.Raycaster(p.clone().add(v(0, 0.12, 0)), v(0, -1, 0));
+        const height = ray.intersectObject(root)[0]!.point.y - p.y;
+        expect(height).toBeGreaterThan(0.009);
+        expect(height).toBeLessThan(0.022);
+      }
+    }
+    dispose(root);
+  },
+);
+
+it('supports both banks and leaves daylight between braced piers', () => {
+  const { root, at, length, side } = span(1.18, 0.65, 0.65);
+  const run = length / Math.ceil(length / 0.15);
+  const across = (s: number, level: number, reach = 0.2) =>
+    new T.Raycaster(at(s, -0.1).setY(level), side, 0, reach).intersectObject(root)[0];
+  for (const s of [0.04, length - 0.04]) {
+    expect(across(s, 0.008, 0.05)).toBeDefined();
+    expect(across(s, 0.06, 0.05)).toBeDefined();
+  }
+  expect(across(run + 0.026, 0.08)).toBeDefined();
+  expect(across(run * 1.5, 0.03)).toBeUndefined();
+  dispose(root);
+});
+
+it('breaks the beach with a low ledge and leaves the tidal shelf exposed', () => {
+  const site = island(v(), 0.8, brush(42));
+  const land = region(42);
+  const root = new T.Group();
+  root.add(terrain([site], land));
+  shoreline(root, site, brush(42), land);
+  batch(root);
+  root.updateMatrixWorld();
+  const shore = site.outline[9]!.clone().lerp(site.outline[10]!, 0.5);
+  const height = (radius: number) => {
+    const origin = shore.clone().multiplyScalar(radius).setY(1);
+    return new T.Raycaster(origin, v(0, -1, 0)).intersectObject(root)[0]!.point.y;
+  };
+  expect(height(1.09)).toBeGreaterThan(0.025);
+  expect(height(1.09)).toBeLessThan(site.height);
+  expect(height(1.21)).toBeLessThan(0.006);
+  dispose(root);
+});

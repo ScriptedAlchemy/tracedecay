@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { ball, beam, box, disc, group, panel, point, shape, tau, v } from './models.ts';
 import { brush, leaves, shingles } from './paint.ts';
-import { foliage, house, roofs } from './town.ts';
+import { foliage, roofs } from './town.ts';
 
 export type HomeStyle = 'glasshouse' | 'mill' | 'observatory' | 'library' | 'forge' | 'cottage';
 
@@ -16,7 +16,7 @@ const wood = '#713b33',
   light = '!#fff3ad';
 const accents = ['#ff7768', '#ffd94e', '#ca8cc1', '#78d3b6'] as const;
 const glass = ['#44b5a1', '#87dec2', '#73c2c2', '#59a7a6'] as const;
-const hemisphere = new T.SphereGeometry(1, 32, 12, 0, tau, 0, Math.PI / 2);
+const pane = new T.SphereGeometry(1, 4, 9, tau / 4 - tau / 24, tau / 12, 0, tau / 4);
 const ring = new T.TorusGeometry(1, 0.055, 6, 28);
 const gableWall = new T.ExtrudeGeometry(
   new T.Shape([new T.Vector2(-0.5, 0), new T.Vector2(0.5, 0), new T.Vector2(0, 1)]),
@@ -25,29 +25,56 @@ const gableWall = new T.ExtrudeGeometry(
 
 const tiles: T.MeshLambertMaterial[] = [];
 let pearLeaves: T.MeshBasicMaterial | undefined;
-let cottageCore: T.Group | undefined;
 function roof(index: 0 | 1 | 2) {
   return (tiles[index] ??= new T.MeshLambertMaterial({ map: shingles(roofs[index]!), side: T.DoubleSide }));
 }
 
+const archProfile = new T.Shape();
+archProfile.absarc(0, 0, 1, 0, Math.PI, false);
+archProfile.absarc(0, 0, 0.78, Math.PI, 0, true);
+const arch = new T.ExtrudeGeometry(archProfile, { depth: 1, bevelEnabled: false, curveSegments: 6 });
+
 function roundWindow(p: T.Object3D, x: number, y: number, z: number, r: number) {
-  ball(p, wood, x, y, z, r, r, 0.13);
-  ball(p, light, x, y, z + 0.07, r * 0.8, r * 0.8, 0.09);
-  box(p, wood, x, y, z + 0.154, 0.052, r * 1.65, 0.037);
-  box(p, wood, x, y, z + 0.154, r * 1.65, 0.052, 0.037);
+  const frame = group(p, x, y, z);
+  frame.scale.set(r, r, Math.min(1, r * 3));
+  disc(frame, light, 0, 0, 0.035, 0.84, 0.068).rotation.x = Math.PI / 2;
+  for (const angle of [0, Math.PI]) shape(frame, arch, wood, 0, 0, -0.14, 1, 1, 0.3).rotation.z = angle;
+  box(frame, wood, 0, 0, 0.093, 0.12, 1.65, 0.05);
+  box(frame, wood, 0, 0.11, 0.1, 1.65, 0.12, 0.055);
 }
 
 function door(p: T.Group, x: number, z: number, color: string, accent: string) {
   const entry = group(p, x, 0, z);
-  ball(entry, wood, 0, 1.06, 0, 0.56, 0.64, 0.12);
-  box(entry, wood, 0, 0.6, 0, 1.12, 1, 0.19);
-  ball(entry, color, 0, 1.04, 0.085, 0.475, 0.55, 0.115);
-  box(entry, color, 0, 0.59, 0.119, 0.95, 1, 0.124);
-  roundWindow(entry, 0, 1.14, 0.174, 0.23);
-  ball(entry, gold, 0.29, 0.58, 0.206, 0.074);
-  box(entry, accent, 0, 1.73, 0.035, 0.17, 0.17, 0.097).rotation.z = Math.PI / 4;
-  for (let i = 0; i < 2; i++)
-    box(entry, '#b48460', 0, 0.16 - 0.075 * i, 0.33 + 0.19 * i, 1.18 + 0.25 * i, 0.17, 0.31);
+  entry.name = 'threshold';
+  disc(entry, color, 0, 1.11, 0.044, 0.48, 0.128).rotation.x = Math.PI / 2;
+  box(entry, color, 0, 0.66, 0.041, 0.96, 0.93, 0.16);
+  shape(entry, arch, wood, 0, 1.11, -0.16, 0.59, 0.59, 0.39);
+  for (const side of [-1, 1]) {
+    box(entry, wood, side * 0.525, 0.65, 0.03, 0.135, 0.93, 0.4);
+    box(entry, cedar, side * 0.525, 1.09, 0.05, 0.19, 0.11, 0.43);
+    box(entry, '#976749', side * 0.525, 0.32, 0.054, 0.18, 0.27, 0.42);
+    box(entry, wood, side * 0.16, 0.56, 0.123, 0.016, 0.68, 0.009);
+  }
+  for (const y of [0.42, 0.79]) box(entry, night, -0.32, y, 0.145, 0.36, 0.064, 0.043);
+  roundWindow(entry, 0, 1.19, 0.122, 0.245);
+  disc(entry, wood, 0.3, 0.65, 0.132, 0.1, 0.037).rotation.x = Math.PI / 2;
+  ball(entry, gold, 0.3, 0.65, 0.185, 0.072);
+  box(entry, accent, 0, 1.63, 0.17, 0.18, 0.18, 0.19).rotation.z = Math.PI / 4;
+  box(entry, '#bf906b', 0, 0.18, 0.19, 1.24, 0.13, 0.56);
+  box(entry, '#966449', 0, 0.067, 0.29, 1.43, 0.134, 0.77);
+}
+
+function casement(p: T.Group, x: number, y: number, z: number, turn: number, trim: string) {
+  const frame = group(p, x, y, z);
+  frame.rotation.y = turn;
+  box(frame, night, 0, 0, 0, 0.84, 0.96, 0.14);
+  box(frame, light, 0, 0, 0.074, 0.65, 0.77, 0.033);
+  for (const side of [-1, 1]) box(frame, trim, side * 0.38, 0, 0.09, 0.12, 1, 0.17);
+  box(frame, trim, 0, 0, 0.105, 0.053, 0.82, 0.056);
+  box(frame, trim, 0, 0.12, 0.12, 0.7, 0.052, 0.048);
+  box(frame, trim, 0, 0.48, 0.08, 1, 0.12, 0.25);
+  box(frame, cedar, 0, -0.47, 0.085, 1.04, 0.12, 0.35);
+  return frame;
 }
 
 function stone(p: T.Group, radius: number, height: number, color: string) {
@@ -86,7 +113,7 @@ function gable(
   tile: T.Material,
 ) {
   shape(p, gableWall, wall, 0, eave, 0, width, rise, depth);
-  const reach = width / 2 + 0.15;
+  const reach = width / 2 + Math.min(0.15, width * 0.075);
   const slope = Math.atan2(rise, width / 2);
   const drop = reach * Math.tan(slope);
   const center = eave + rise - drop / 2;
@@ -94,9 +121,15 @@ function gable(
   for (const side of [-1, 1]) {
     box(p, tile, (side * reach) / 2, center, 0, 0.16, plank, depth + 0.3).rotation.z =
       side * (Math.PI / 2 - slope);
-    box(p, cedar, (side * reach) / 2, center, depth / 2 + 0.16, plank, 0.09, 0.1).rotation.z = -side * slope;
+    box(p, wood, side * reach, eave + rise - drop, 0, 0.112, 0.19, depth + 0.29);
+    for (const end of [-1, 1]) {
+      const rake = group(p, (side * reach) / 2, center, end * (depth / 2 + 0.15));
+      rake.rotation.z = -side * slope;
+      box(rake, wood, 0, -0.058, 0, plank + 0.09, 0.185, 0.14);
+      box(rake, cedar, 0, 0.037, 0.044 * end, plank + 0.1, 0.089, 0.11);
+    }
   }
-  box(p, wood, 0, eave + rise + 0.05, 0, 0.18, 0.16, depth + 0.36);
+  box(p, wood, 0, eave + rise + 0.05, 0, 0.18, 0.16, depth + 0.46);
 }
 
 function annex(p: T.Group, x: number, z: number, height: number, wall: string, tile: T.Material) {
@@ -106,71 +139,71 @@ function annex(p: T.Group, x: number, z: number, height: number, wall: string, t
   for (const side of [-1, 1]) box(room, wood, side * 0.58, height / 2, 0.59, 0.12, height, 0.12);
   gable(room, 1.23, 1.21, height, 0.46, wall, tile);
   roundWindow(room, 0, height * 0.6, 0.63, 0.32);
+  const outer = group(room, Math.sign(x) * 0.615, height * 0.55, 0);
+  outer.rotation.y = (Math.sign(x) * Math.PI) / 2;
+  roundWindow(outer, 0, 0, 0, 0.285);
+  box(outer, wood, 0, -0.298, 0.042, 0.744, 0.083, 0.219);
+}
+
+function domeBay(p: T.Group, i: number, radius: number, height: number, color: string, trim: string) {
+  const bay = group(p);
+  bay.rotation.y = (i * tau) / 12;
+  shape(bay, pane, color, 0, 0, 0, radius, height, radius);
+  const rib = group(bay);
+  rib.rotation.y = tau / 24;
+  shape(rib, pane, trim, 0, 0, 0, 0.16, height + 0.03, radius + 0.03);
+  return bay;
 }
 
 function glasshouse(p: T.Group, accent: string, stage: Stage) {
   stone(p, 1.84, 1.62, '#ffe5a5');
   const tree = group(p, -1.12, 0, -0.62);
+  disc(tree, teal, 0, 2.816, 0, 0.383, 0.708);
+  disc(tree, '#eac777', 0, 3.159, 0, 0.427, 0.091);
   pearLeaves ??= new T.MeshBasicMaterial({ map: leaves(foliage[0]!), alphaTest: 0.44, side: T.DoubleSide });
   for (let i = 0; i < 4; i++) {
     const a = (i * tau) / 4;
-    beam(tree, wood, v(0, 0.035, 0), v(0.61 * Math.cos(a), 3.4, 0.61 * Math.sin(a)), 0.16);
-    const tuft = panel(tree, pearLeaves, 0.48 * Math.cos(a), 3.48 + 0.21 * i, 0.54 * Math.sin(a), 2.12, 1.91);
-    tuft.rotation.set(-0.55, i * 0.39, -0.08 + 0.06 * i);
+    const x = 0.402 * Math.cos(a);
+    const z = 0.402 * Math.sin(a);
+    beam(tree, wood, v(0, 3.09, 0), v(x, 3.82, z), 0.117);
+    ball(tree, foliage[0]![i + 1]!, x, 3.845, z, 0.603, 0.553, 0.603);
+    const tuft = panel(tree, pearLeaves, x, 3.756 + 0.1 * i, z, 1.926, 1.754);
+    tuft.rotation.set(-0.29, Math.PI / 2 - a, -0.08 + 0.06 * i);
   }
-  for (let i = 0; i < 18; i++) {
+  for (let i = 0; i < 14; i++) {
     const a = i * 2.4;
     const pear = ball(
       tree,
       i % 2 ? gold : accent,
-      1.12 * Math.cos(a),
-      3.29 + 0.54 * Math.sin(i * 1.16),
-      1.01 * Math.sin(a),
-      0.12,
-      0.15,
+      0.918 * Math.cos(a),
+      3.83 + 0.225 * Math.sin(i * 1.16),
+      0.918 * Math.sin(a),
+      0.116,
+      0.145,
       0.11,
     );
     pear.rotation.z = 0.4 * Math.cos(a);
   }
   const dome = group(p, 0, 1.58, 0);
-  shape(dome, hemisphere, teal, 0, 0, 0, 1.935, 1.725, 1.935);
-  for (let i = 0; i < 14; i++) {
-    const a = (i * tau) / 14;
-    const bay = group(dome);
-    bay.rotation.y = a;
-    for (let j = 0; j < 7; j++) {
-      const angle = 0.1 + (j * 1.52) / 7;
-      const r = 1.94 * Math.cos(angle);
-      box(
-        bay,
-        glass[(i + Math.floor(j / 4)) % 4]!,
-        0,
-        1.72 * Math.sin(angle),
-        r,
-        0.46 * r,
-        0.446,
-        0.1,
-      ).rotation.x = -angle;
-      beam(
-        bay,
-        '#17595c',
-        v(-0.224 * r, 1.72 * Math.sin(angle - 0.109), 1.96 * Math.cos(angle - 0.109)),
-        v(-0.224 * r, 1.72 * Math.sin(angle + 0.109), 1.96 * Math.cos(angle + 0.109)),
-        0.036,
-      );
-    }
-    if (i % 2 === 0) {
-      const frame = group(p);
-      frame.rotation.y = a;
-      box(frame, teal, 0.01, 0.96, 1.83, 0.12, 1.52, 0.15);
-      if (i > 0) roundWindow(frame, 0, 1.03, 1.83, 0.42);
-    }
+  for (let i = 0; i < 12; i++) {
+    const bay = domeBay(dome, i, 1.95, 1.72, glass[i % 4]!, '#17595c');
+    box(bay, teal, 0.489, -0.77, 1.79, 0.085, 1.35, 0.13);
+    if (i > 0 && i % 2 === 0) roundWindow(bay, 0, -0.725, 1.81, 0.412);
+    if (i % 2) casement(bay, 0, -0.729, 1.802, 0, teal).scale.set(0.73, 0.97, 0.72);
   }
   disc(p, teal, 0, 1.63, 0, 2.02, 0.13);
-  for (let i = 0; i < 3; i++)
-    disc(p, '#eac777', 0, 1.65 + 1.72 * Math.sin(i * 0.48), 0, 1.999 * Math.cos(i * 0.48), 0.058);
-  disc(p, teal, 0, 3.39, 0, 0.4, 0.24);
-  point(p, gold, 0, 3.66, 0, 0.42, 0.37);
+  for (const angle of [0.4, 0.79, 1.15]) {
+    const r = 1.945 * Math.cos(angle);
+    shape(dome, ring, '#eac777', 0, 1.72 * Math.sin(angle), 0, r, r, 0.48).rotation.x = Math.PI / 2;
+  }
+  disc(p, teal, 0, 3.22, 0, 0.69, 0.116);
+  disc(p, '#a2e5ca', 0, 3.42, 0, 0.48, 0.32);
+  for (let i = 0; i < 8; i++) {
+    const a = (i * tau) / 8;
+    box(p, teal, 0.48 * Math.sin(a), 3.42, 0.48 * Math.cos(a), 0.072, 0.34, 0.084).rotation.y = a;
+  }
+  disc(p, teal, 0, 3.575, 0, 0.58, 0.083);
+  point(p, gold, 0, 3.75, 0, 0.58, 0.32);
   for (const side of [-1, 1]) {
     ball(p, '#6d973a', side * 0.18, 4, 0, 0.14, 0.38, 0.157).rotation.z = -side * 0.81;
     pot(p, side * 1.04, 1.92, accent);
@@ -196,12 +229,23 @@ function glasshouse(p: T.Group, accent: string, stage: Stage) {
 }
 
 function mill(p: T.Group, accent: string, stage: Stage, tiles: 0 | 1 | 2 = 0) {
-  box(p, ivory, 0, 1.5, 0, 3, 3, 2.35);
+  box(p, ivory, 0, 1.48, 0, 3, 2.96, 2.35);
   for (let i = 0; i < 4; i++) box(p, wood, 0, 0.15 + 0.91 * i, 0, 3.2, 0.145, 2.49);
   gable(p, 3.2, 2.72, 2.96, 1.82, '#ef9a52', roof(tiles));
   for (const side of [-1, 1]) {
-    for (const z of [-1.11, 1.155]) box(p, wood, side * 1.49, 1.59, z, 0.215, 3.18, 0.221);
-    roundWindow(p, side * 0.957, 1.76, 1.255, 0.386);
+    for (const z of [-1.11, 1.155]) box(p, wood, side * 1.49, 1.46, z, 0.215, 2.92, 0.221);
+    const wall = group(p, side * 1.5);
+    wall.rotation.y = (side * Math.PI) / 2;
+    for (const y of [0.61, 1.52, 2.43]) {
+      casement(wall, -0.618, y, 0.012, 0, wood).scale.set(0.64, 0.76, 0.92);
+      box(wall, wood, 0, y, 0.031, 0.113, 0.852, 0.108);
+      box(wall, wood, 0.493, y, 0.03, 0.12, 1.23, 0.104).rotation.z = -0.846;
+    }
+    casement(p, side * 0.85, 1.5, -1.195, Math.PI, wood).scale.y = 1.52;
+    box(p, wood, side * 0.84, 2.42, -1.19, 0.13, 1.31, 0.13).rotation.z = -side * 0.88;
+    box(p, wood, side * 0.84, 2.42, 1.19, 0.13, 1.31, 0.13).rotation.z = side * 0.88;
+    roundWindow(p, side * 0.957, 1.73, 1.255, 0.386);
+    box(p, wood, side * 0.97, 1.28, 1.299, 0.92, 0.194, 0.33);
     for (let i = 0; i < 4; i++) box(p, wood, side * 0.97 + 0.21 * (i - 1.5), 1.27, 1.42, 0.152, 0.18, 0.25);
     for (let i = 0; i < 8; i++)
       ball(
@@ -216,6 +260,18 @@ function mill(p: T.Group, accent: string, stage: Stage, tiles: 0 | 1 | 2 = 0) {
   for (let i = 0; i < 12; i++)
     box(p, i % 3 ? '#efa457' : '#da884b', 0, 3.026 + i * 0.134, 1.365, 2.94 - i * 0.236, 0.087, 0.043);
   roundWindow(p, 0, 3.53, 1.41, 0.59);
+  const hatch = group(p, 0, 3.41, -1.36);
+  hatch.rotation.y = Math.PI;
+  box(hatch, wood, 0, 0, 0.03, 1.13, 1.03, 0.12);
+  for (const side of [-1, 1]) {
+    box(hatch, cedar, 0.25 * side, 0, 0.11, 0.47, 0.89, 0.092);
+    box(hatch, wood, 0.25 * side, 0, 0.17, 0.071, 0.88, 0.061).rotation.z = side * 0.458;
+  }
+  box(hatch, wood, 0, -0.47, 0.1, 1.29, 0.13, 0.33);
+  box(hatch, wood, 0, 0.739, 0.36, 0.14, 0.154, 1.04);
+  disc(hatch, night, 0, 0.627, 0.75, 0.14, 0.19).rotation.z = Math.PI / 2;
+  disc(hatch, '#d19959', 0, 0.155, 0.841, 0.027, 0.961);
+  shape(hatch, ring, night, 0, -0.408, 0.84, 0.113);
   door(p, 0, 1.24, '#b93629', accent);
   box(p, '#a24940', -0.91, 4.47, -0.52, 0.58, 1.78, 0.57);
   for (const y of [5.08, 5.36]) box(p, wood, -0.91, y, -0.52, 0.77, 0.17, 0.76);
@@ -229,7 +285,8 @@ function mill(p: T.Group, accent: string, stage: Stage, tiles: 0 | 1 | 2 = 0) {
     box(paddle, '#da8b41', 0, 1.1, 0.3, 0.52, 0.17, 0.078);
     ball(paddle, '#733e29', 0, 1.106, 0.38, 0.048);
   }
-  shape(wheel, ring, wood, 0, 0, 0.26, 1.07, 1.07, 1.07);
+  for (const z of [-0.205, 0.26]) shape(wheel, ring, wood, 0, 0, z, 1.07);
+  disc(wheel, night, 0, 0, 0.468, 0.411, 0.109).rotation.x = Math.PI / 2;
   disc(wheel, wood, 0, 0, 0, 0.36, 1.1).rotation.x = Math.PI / 2;
   ball(wheel, gold, 0, 0, 0.58, 0.16);
   if (stage >= 1) {
@@ -254,38 +311,57 @@ function mill(p: T.Group, accent: string, stage: Stage, tiles: 0 | 1 | 2 = 0) {
 
 function observatory(p: T.Group, accent: string, stage: Stage) {
   stone(p, 1.51, 2.53, '#dda381');
-  for (let i = 0; i < 13; i++) {
+  const dome = group(p, 0, 2.76, 0);
+  for (let i = 0; i < 12; i++) {
     const bay = group(p);
-    bay.rotation.y = (i * tau) / 13;
-    box(bay, night, 0, 2.21, 1.5, 0.092, 0.66, 0.116);
-    if (i % 2 && i > 1) roundWindow(bay, 0, 1.296, 1.49, 0.308);
+    bay.rotation.y = (i * tau) / 12;
+    box(bay, night, 0, 2.34, 1.56, 0.125, 0.41, 0.25).rotation.x = 0.45;
+    if (i % 2 === 0 && i >= 4) {
+      casement(bay, 0, 1.27, 1.467, 0, night).scale.set(0.75, 1.28, 0.89);
+      shape(bay, arch, night, 0, 1.86, 1.37, 0.369, 0.251, 0.27);
+    } else if (i % 2) {
+      box(bay, '#af7258', 0, 1.22, 1.494, 0.18, 2.1, 0.192);
+      box(bay, night, 0, 0.38, 1.505, 0.27, 0.32, 0.29);
+    }
+    domeBay(dome, i, 1.665, 1.38, i % 6 ? '#50508c' : '#282947', '#d49753');
+    box(bay, gold, 0, 2.643, 1.77, 0.135, 0.135, 0.088).rotation.z = Math.PI / 4;
+    if (i % 6) {
+      const star = group(bay, 0, 3.34, 1.512);
+      star.rotation.x = -0.5;
+      box(star, i % 2 ? accent : gold, 0, 0, 0, 0.154, 0.154, 0.058).rotation.z = Math.PI / 4;
+      box(star, light, 0, 0, 0.034, 0.04, 0.29, 0.034);
+    }
   }
   door(p, 0, 1.52, night, accent);
   disc(p, night, 0, 2.62, 0, 1.79, 0.233);
   disc(p, gold, 0, 2.75, 0, 1.72, 0.086);
-  shape(p, hemisphere, '#50508c', 0, 2.76, 0, 1.665, 1.38, 1.665);
-  for (let i = 0; i < 11; i++) {
-    const bay = group(p);
-    bay.rotation.y = (i * tau) / 11;
-    const rib = (angle: number) => v(0, 2.76 + 1.39 * Math.sin(angle), 1.675 * Math.cos(angle));
-    for (let j = 0; j < 8; j++)
-      beam(bay, '#b18055', rib((j * Math.PI) / 16), rib(((j + 1) * Math.PI) / 16), 0.029);
-    for (let j = 0; j < 2; j++) ball(bay, j ? accent : light, 0.31, 3.14 + 0.55 * j, 1.593 - 0.393 * j, 0.062);
-  }
   const deck = group(p, 0, 4.14, 0);
   disc(deck, night, 0, 0, 0, 0.62, 0.202);
   disc(deck, gold, 0, 0.157, 0, 0.49, 0.169);
+  for (const z of [-0.13, 0.43]) {
+    box(deck, '#95583b', 0, 0.29, z, 0.34, 0.39, 0.118);
+    disc(deck, gold, 0, 0.37, z, 0.142, 0.16).rotation.x = Math.PI / 2;
+  }
   const scope = group(deck, -0.11, 0.4, 0.15);
   scope.rotation.set(-0.23, 0, 1.09);
   disc(scope, night, 0, 0.16, 0, 0.27, 1.82);
   for (let i = 0; i < 4; i++)
     disc(scope, i % 2 ? gold : '#c18740', 0, -0.68 + i * 0.58, 0, 0.281 + i * 0.025, 0.16);
-  disc(scope, '!#84ded7', 0, 1.13, 0, 0.315, 0.089);
+  disc(scope, night, 0, 1.176, 0, 0.326, 0.086);
+  disc(scope, '!#84ded7', 0, 1.22, 0, 0.266, 0.023);
+  disc(scope, night, 0, -0.888, 0, 0.137, 0.32);
+  disc(scope, gold, 0, -1.042, 0, 0.173, 0.072);
   const wing = group(p, 1.49, 0, 0.18);
   stone(wing, 0.74, 1.53, ivory);
-  point(wing, '#774269', 0, 2.04, 0, 0.96, 1.2);
+  point(wing, '#774269', 0, 2.04, 0, 0.908, 1.2);
   ball(wing, gold, 0, 2.66, 0, 0.137);
-  roundWindow(wing, 0.08, 0.88, 0.74, 0.29);
+  disc(wing, night, 0, 1.441, 0, 0.96, 0.127);
+  disc(wing, gold, 0, 1.5, 0, 0.955, 0.058);
+  for (const angle of [0, Math.PI / 2, Math.PI]) {
+    const bay = group(wing);
+    bay.rotation.y = angle;
+    roundWindow(bay, 0, 0.88, 0.737, 0.29);
+  }
   if (stage >= 1) {
     const chart = group(p, 1.65, 0, 1.43);
     disc(chart, night, 0, 0.43, 0, 0.105, 0.86);
@@ -326,19 +402,41 @@ function book(p: T.Group, x: number, y: number, z: number, accent: string) {
 }
 
 function library(p: T.Group, accent: string, stage: Stage) {
-  box(p, '#e1b389', 0, 1.22, 0, 2.76, 2.44, 2.15);
+  box(p, '#e1b389', 0, 1.19, 0, 2.76, 2.38, 2.15);
   box(p, night, 0, 0.18, 0, 2.91, 0.36, 2.29);
   gable(p, 2.76, 2.15, 2.38, 1.27, '#d4a282', roof(1));
   for (const side of [-1, 1]) {
     const wing = group(p, side * 1.49, 0, 0.15);
-    box(wing, '#d6a680', 0, 0.91, 0, 1.18, 1.82, 2.0);
+    box(wing, '#d6a680', 0, 0.886, 0, 1.18, 1.772, 2);
     box(wing, night, 0, 0.17, 0, 1.26, 0.34, 2.1);
     box(wing, roof(2), 0, 1.87, 0, 1.42, 0.16, 2.25).rotation.z = -side * 0.18;
-    roundWindow(wing, 0.17 * side, 1.16, 1.02, 0.38);
-    box(wing, cedar, side * 0.57, 1.03, 1.0, 0.13, 1.81, 0.14);
+    box(wing, night, side * 0.65, 1.719, 0, 0.129, 0.172, 2.29);
+    for (const end of [-1, 1]) {
+      box(wing, cedar, 0, 1.864, end * 1.12, 1.45, 0.184, 0.1).rotation.z = -side * 0.18;
+      box(wing, night, side * 0.57, 0.976, end, 0.13, 1.57, 0.14);
+    }
+    casement(wing, 0, 1.064, 1.025, 0, night).scale.y = 1.15;
+    const stacks = casement(wing, side * 0.605, 1.043, 0.249, (side * Math.PI) / 2, night);
+    stacks.scale.set(1.23, 1.1, 1);
+    const bindings = [teal, accent, cedar, ivory];
+    for (const shelf of [-0.341, 0.004]) {
+      box(stacks, wood, 0, shelf, 0.176, 0.81, 0.066, 0.239);
+      for (let i = 0; i < 6; i++) {
+        const h = 0.201 + ((i * 7) % 5) * 0.024;
+        box(stacks, bindings[i % 4]!, (i - 2.5) * 0.114, shelf + 0.03 + h / 2, 0.2, 0.1, h, 0.141);
+      }
+    }
+    box(p, night, side * 0.797, 1.24, 1.106, 0.15, 2.19, 0.22);
+    box(p, cedar, side * 0.797, 2.236, 1.142, 0.267, 0.157, 0.35);
+    casement(p, side * 0.674, 1.287, -1.088, Math.PI, night).scale.set(1.16, 1.54, 1);
   }
+  for (const z of [-1.09, 1.09]) box(p, night, 0, 2.337, z, 2.81, 0.122, 0.169);
+  const reading = group(p, 0, 2.887, -1.09);
+  reading.rotation.y = Math.PI;
+  roundWindow(reading, 0, 0, 0, 0.43);
   door(p, 0, 1.09, '#546a83', accent);
-  ball(p, night, 0, 2.66, 1.12, 0.73, 0.59, 0.17);
+  disc(p, night, 0, 2.66, 1.133, 0.69, 0.24).rotation.x = Math.PI / 2;
+  shape(p, ring, gold, 0, 2.66, 1.249, 0.643);
   book(p, 0, 2.65, 1.28, accent);
   if (stage >= 1) {
     box(p, night, 1.54, 0.36, 1.62, 0.57, 0.72, 0.49);
@@ -361,23 +459,50 @@ function forge(p: T.Group, accent: string, stage: Stage, tiles: 0 | 1 | 2 = 0) {
   box(p, '#c38970', 0, 0.98, 0, 3.15, 1.96, 2.31);
   box(p, '#6e4c50', 0, 0.15, 0, 3.28, 0.3, 2.42);
   gable(p, 3.15, 2.31, 1.96, 0.72, '#e9ad85', roof(tiles));
-  for (const side of [-1, 1]) box(p, '#895846', side * 1.55, 0.98, 1.13, 0.18, 1.96, 0.17);
-  for (let i = 0; i < 5; i++) {
-    const y = 2.0 + 0.37 * i;
-    box(p, i % 2 ? '#ae6254' : '#99594e', -1.1, y, -0.39, 0.77 - i * 0.036, 0.37, 0.66 - i * 0.024);
-    box(p, '#663d42', -1.1, y + 0.17, -0.084 - i * 0.012, 0.77 - i * 0.036, 0.06, 0.065);
+  box(p, wood, 0, 1.89, 0, 3.28, 0.15, 2.5);
+  for (const side of [-1, 1]) {
+    casement(p, 1.57 * side, 1.03, side > 0 ? 0.57 : 0, (side * Math.PI) / 2, night).scale.x =
+      side > 0 ? 0.61 : 1;
+    casement(p, side * 0.61, 1.04, -1.16, Math.PI, night);
+    for (let i = 0; i < 5; i++) {
+      const w = i % 2 ? 0.24 : 0.33;
+      const brick = i % 2 ? '#965346' : '#a9634c';
+      for (const end of [-1, 1])
+        box(p, brick, side * (1.626 - w / 2), 0.455 + 0.3 * i, end * 1.06, w, 0.28, 0.31);
+    }
+    for (let i = 0; i < 3; i++) {
+      const vent = box(p, '#643b37', 0, 2.09 + i * 0.135, side * 1.174, 1.13 - i * 0.29, 0.077, 0.127);
+      vent.rotation.x = side * 0.37;
+    }
   }
-  box(p, '#754748', -1.1, 3.81, -0.39, 0.84, 0.29, 0.78);
-  box(p, '#472f37', -1.1, 3.96, -0.39, 0.59, 0.031, 0.52);
+  const stack = group(p, -1.1, 0, -0.39);
+  box(stack, '#ad5a44', 0, 2.75, 0, 0.66, 1.6, 0.59);
+  for (const y of [2.52, 3.22, 3.48]) box(stack, '#754748', 0, y, 0, 0.84, 0.155, 0.77);
+  for (const x of [-0.196, 0.196]) {
+    disc(stack, '#bd694e', x, 3.71, 0, 0.15, 0.39);
+    disc(stack, '#754748', x, 3.897, 0, 0.184, 0.12);
+    disc(stack, '#372436', x, 3.958, 0, 0.117, 0.01);
+  }
   door(p, -0.56, 1.21, '#8f493a', accent);
-  ball(p, '#754748', 0.83, 1.14, 1.24, 0.63, 0.57, 0.19);
-  ball(p, '#452d37', 0.83, 1.13, 1.38, 0.49, 0.43, 0.112);
-  box(p, '#8e5348', 0.83, 0.73, 1.38, 1.27, 0.18, 0.42);
-  for (let i = 0; i < 5; i++) {
-    const x = 0.5 + i * 0.16;
-    ball(p, i % 2 ? '!#ffac49' : '!#e86a37', x, 0.96 + 0.08 * (i % 2), 1.47, 0.119, 0.145, 0.065);
-    if (i < 4) box(p, night, x + 0.08, 1.08, 1.53, 0.035, 0.46, 0.04);
+  const hearth = group(p, 0.8, 1.079, 1.155);
+  box(hearth, '#673d40', 0, -0.65, 0.125, 1.21, 0.69, 0.37);
+  disc(hearth, '#372436', 0, 0, 0.048, 0.555, 0.156).rotation.x = Math.PI / 2;
+  box(hearth, '#372436', 0, -0.15, 0.055, 1.07, 0.32, 0.15);
+  shape(hearth, arch, '#72383b', 0, 0, -0.03, 0.66, 0.66, 0.34);
+  for (let i = -4; i <= 4; i++) {
+    const a = (i * Math.PI) / 9;
+    box(hearth, i % 2 ? '#ab5b46' : '#da8151', 0.59 * Math.sin(a), 0.59 * Math.cos(a), 0.287, 0.192, 0.18, 0.16)
+      .rotation.z = -a;
   }
+  for (const x of [-0.58, 0.58]) box(hearth, '#8e5348', x, -0.16, 0.15, 0.16, 0.39, 0.39);
+  box(hearth, '#714449', 0, -0.367, 0.19, 1.34, 0.14, 0.58);
+  for (let i = -2; i <= 2; i++) {
+    const h = i % 2 ? 0.56 : 0.37;
+    const flame = point(hearth, i % 2 ? '!#ff9434' : '!#ffda61', 0.166 * i, -0.29 + h / 2, 0.234, 0.119, h);
+    flame.rotation.z = i * 0.12;
+    box(hearth, night, i * 0.196, -0.116, 0.384, 0.044, 0.41, 0.05);
+  }
+  box(hearth, night, 0, -0.029, 0.38, 1.15, 0.051, 0.065);
   disc(p, wood, 1.2, 0.31, 1.84, 0.31, 0.62);
   box(p, '#665a67', 1.2, 0.69, 1.84, 0.45, 0.14, 0.33);
   box(p, '#8c8993', 1.18, 0.83, 1.84, 0.76, 0.16, 0.31);
@@ -398,13 +523,54 @@ function forge(p: T.Group, accent: string, stage: Stage, tiles: 0 | 1 | 2 = 0) {
   }
 }
 
+const cottageRoof = new T.LatheGeometry(
+  [
+    [1.74, 2.18], [1.55, 2.33], [1.284, 2.62], [0.938, 3.02], [0.624, 3.52],
+    [0.405, 3.92], [0.21, 4.37], [0.041, 4.93], [0, 4.95],
+  ].map(([r, y]) => new T.Vector2(r, y)),
+  32,
+);
+
 function cottage(p: T.Group, accent: string, stage: Stage) {
-  if (!cottageCore) {
-    cottageCore = house(new T.Group(), roof(2), 0, 0, 0.92, 0, '#ffdfa1');
-    cottageCore.position.y = 0.0276;
-    cottageCore.removeFromParent();
+  const house = group(p, 0, 0.0276);
+  house.scale.setScalar(0.92);
+  stone(house, 1.32, 2.19, ivory);
+  disc(house, '#816055', 0, 0.16, 0, 1.37, 0.38);
+  for (let i = 0; i < 12; i++) {
+    const bay = group(house);
+    bay.rotation.y = (i * tau) / 12;
+    box(bay, cedar, 0.349, 1.122, 1.274, 0.1, 1.982, 0.104);
+    if (i % 2 === 0 && i !== 0) {
+      roundWindow(bay, 0, 1.234, 1.316, 0.346);
+      box(bay, cedar, 0, 0.867, 1.332, 0.786, 0.095, 0.278);
+    } else if (i % 2) {
+      box(bay, cedar, 0, 1.551, 1.31, 0.089, 0.937, 0.09).rotation.z = i % 4 === 1 ? 0.697 : -0.697;
+    }
+    box(bay, wood, 0.34, 1.949, 1.397, 0.117, 0.449, 0.145).rotation.x = 0.652;
   }
-  p.add(cottageCore.clone());
+  const entry = group(house, 0, 0, 1.32);
+  entry.scale.set(0.77, 0.95, 0.83);
+  door(entry, 0, 0, '#276963', accent);
+  disc(house, wood, 0, 2.197, 0, 1.659, 0.148);
+  shape(house, cottageRoof, roof(2), 0, 0, 0);
+  for (const side of [-1, 1]) {
+    const sconce = group(house, side * 0.62, 1.418, 1.219);
+    box(sconce, wood, 0, 0, 0, 0.158, 0.317, 0.251);
+    box(sconce, light, 0, 0, 0.119, 0.11, 0.234, 0.062);
+    point(sconce, wood, 0, 0.211, 0.026, 0.196, 0.135);
+    const dormer = group(house, 0, 2.431, 0.966 * side);
+    if (side < 0) dormer.rotation.y = Math.PI;
+    box(dormer, ivory, 0, 0.303, 0, 0.752, 0.606, 0.882);
+    gable(dormer, 0.752, 0.882, 0.606, 0.337, ivory, roof(1));
+    roundWindow(dormer, 0, 0.364, 0.469, 0.286);
+    box(dormer, wood, 0, 0.047, 0.468, 0.882, 0.101, 0.234);
+  }
+  box(house, '#edc286', -0.998, 3.167, -0.152, 0.341, 1.345, 0.348);
+  for (const y of [3.57, 3.761]) box(house, cedar, -0.998, y, -0.152, 0.421, 0.106, 0.415);
+  disc(house, gold, 0, 4.28, 0, 0.274, 0.115);
+  ball(house, gold, 0, 4.92, 0, 0.115);
+  disc(house, wood, 0, 5.19, 0, 0.024, 0.56);
+  box(house, '#dd4630', 0.28, 5.32, 0, 0.553, 0.219, 0.04).rotation.z = 0.091;
   pot(p, 1.04, 1.29, accent);
   pot(p, -1.14, 1.36, gold);
   if (stage >= 1) {
@@ -446,7 +612,7 @@ export function buildHome(
 
   const proof = group(home, lamp.x, lamp.y, lamp.z);
   proof.name = 'proof-lamp';
-  box(proof, wood, 0, 0.17, 0, 0.11, 0.1, 0.37);
+  box(proof, wood, 0, 0.17, -0.094, 0.11, 0.1, 0.56);
   point(proof, gold, 0, 0.18, 0.18, 0.195, 0.13);
   point(proof, wood, 0, -0.16, 0.18, 0.166, 0.13).rotation.z = Math.PI;
   ball(proof, '#327d6f', 0, 0, 0.17, 0.163, 0.157, 0.132);

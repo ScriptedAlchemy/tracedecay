@@ -1,5 +1,6 @@
 import * as T from 'three';
 import { ball, box, group, point, tau, v } from './models.ts';
+import { bridgeBay, bridgePost, rockShelves } from './waterfront.ts';
 import type { region } from './region.ts';
 
 type Land = ReturnType<typeof region>;
@@ -85,8 +86,9 @@ export function terrain(islands: Island[], land: Land) {
   return mesh;
 }
 
-export function shoreline(root: T.Group, site: Island, random: () => number, land: Land) {
+export function shoreline(root: T.Group, site: Island, random: () => number, land: Land, garden = false) {
   const { center, outline, height } = site;
+  rockShelves(root, center, outline);
   // A few fallen blocks break the line where the cliff meets the shallows.
   for (const i of [0, 2, 3, 4, 7, 8, 12, 17, 18]) {
     const p = outline[i]!;
@@ -104,6 +106,8 @@ export function shoreline(root: T.Group, site: Island, random: () => number, lan
       const inset = 0.91 + 0.048 * random();
       const x = center.x + p.x * inset, z = center.z + p.z * inset;
       if (site.landings.some((end) => Math.hypot(end.x - x, end.z - z) < 0.078)) continue;
+      if (garden && site.landings.some((end) =>
+        (x - center.x) * (end.x - center.x) + (z - center.z) * (end.z - center.z) > 0)) continue;
       const h = 0.077 + 0.071 * random();
       ball(root, land.grass[1]!, x + h * 0.12, height + 0.001, z - h * 0.09, h * 0.39, 0.002, h * 0.28);
       box(root, '#704c36', x, height + h * 0.16, z, h * 0.105, h * 0.32, h * 0.105);
@@ -196,6 +200,7 @@ export function crossing(root: T.Group, a: Island, b: Island) {
       const top = y + 0.036;
       box(bridge, '#684738', x, top / 2 - 0.004, z, 0.012, top + 0.008, 0.012);
       box(bridge, '#edc38c', x, top, z, 0.014, 0.005, 0.014);
+      bridgePost(bridge, x, y, z, i === 0 || i === sections);
     }
     if (i === sections) break;
     const run = span / sections, rise = deck((i + 1) / sections) - y;
@@ -204,10 +209,12 @@ export function crossing(root: T.Group, a: Island, b: Island) {
       box(bridge, '#704933', x + run / 2, y + rise / 2 - 0.009, z, length, 0.017, 0.011).rotation.z = pitch;
       box(bridge, '#a3734c', x + run / 2, y + rise / 2 + 0.026, z, length, 0.006, 0.006).rotation.z = pitch;
     }
+    bridgeBay(bridge, { x, y, run, rise }, i, sections);
     for (let j = 0; j < 4; j++) {
       const u = (j + 0.5) / 4;
       box(bridge, ['#d8a569', '#c68c54', '#e3b879', '#d29d63'][j]!, x + run * u, y + rise * u, 0,
         length * 0.245, 0.009, 0.079).rotation.z = pitch;
     }
   }
+  return { start, end, span, sections, deck };
 }

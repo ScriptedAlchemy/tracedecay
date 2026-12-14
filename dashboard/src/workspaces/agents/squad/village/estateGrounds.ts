@@ -1,5 +1,5 @@
 import type { Group } from 'three';
-import { ball, box, disc, group, point } from './models.ts';
+import { ball, box, group, point } from './models.ts';
 import type { folderPlan } from './estateLayout.ts';
 
 type Plan = ReturnType<typeof folderPlan>;
@@ -49,9 +49,17 @@ export function estateGrounds(lot: Group, plan: Plan, roof: string, trim: string
     for (let j = -2; j <= 2; j++)
       box(wall, trim, j * 0.25, 0.56, 0, 0.081, 0.22, 0.085);
   }
-  if (plan.tier === 'metropolis') {
-    box(yard, trim, 0, 0.97, gateZ, 1.55, 0.2, 0.26);
-    box(yard, roof, 0, 1.1, gateZ, 1.56, 0.11, 0.45);
-    disc(yard, '#ffe29b', 0, 1.04, gateZ + 0.17, 0.17, 0.13).rotation.x = Math.PI / 2;
-  }
+  if (plan.tier === 'metropolis') metropolisGate(group(yard, 0, 0, gateZ), roof, trim, coping);
+}
+
+function metropolisGate(gate: Group, roof: string, trim: string, coping: string) {
+  box(gate, trim, 0, 0.99, 0, 1.36, 0.16, 0.28);
+  box(gate, coping, 0, 1.1, 0, 1.6, 0.06, 0.4);
+  box(gate, roof, 0, 1.17, 0, 1.42, 0.08, 0.32);
+  for (const z of [-1, 1]) box(gate, coping, 0, 1.0, z * 0.15, 0.12, 0.18, 0.03);
+  for (const side of [-1, 1]) box(gate, coping, side * 0.52, 0.89, 0, 0.1, 0.05, 0.24);
+  box(gate, trim, 0, 0.86, 0, 0.02, 0.06, 0.02);
+  point(gate, roof, 0, 0.83, 0, 0.08, 0.05);
+  box(gate, '!#ffdd82', 0, 0.76, 0, 0.08, 0.1, 0.08);
+  ball(gate, '#eaa936', 0, 1.27, 0, 0.07);
 }

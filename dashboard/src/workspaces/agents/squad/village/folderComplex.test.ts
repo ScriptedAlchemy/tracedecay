@@ -209,6 +209,59 @@ describe('folder architecture', () => {
     }
   });
 
+  it('keeps the walk from the gate to the front steps clear below the lintel', () => {
+    for (const [path, extension] of kinds) {
+      for (const files of [3, 60, 190, 730, 4146]) {
+        const landmark = folderLandmark(folder(path, extension, files));
+        const lot = new T.Group();
+        lot.scale.setScalar(landmark.scale);
+        folderBuilding(lot, landmark, 42);
+        const blocked: string[] = [];
+        points(lot, ({ x, y, z }) => {
+          const along = z / landmark.scale;
+          if (Math.abs(x) < 0.22 && y > 0.16 && y < 0.68 && along > 1.95 && along < 2.75)
+            blocked.push([x, y, along].map((n) => n.toFixed(2)).join());
+        });
+        expect(blocked, path + ' ' + files).toEqual([]);
+        dispose(lot);
+      }
+    }
+  });
+
+  it('fronts a podium roof with a balustrade and corner pedestals clear of the centre building', () => {
+    const boxes = (root: T.Object3D, keep: (box: T.Box3) => boolean) => {
+      const found: T.Box3[] = [];
+      root.traverse((part) => {
+        if (!(part instanceof T.Mesh)) return;
+        const bounds = new T.Box3().setFromObject(part).expandByScalar(-0.004);
+        if (keep(bounds)) found.push(bounds);
+      });
+      return found;
+    };
+    for (const [path, extension] of kinds) {
+      for (const files of [730, 4146]) {
+        const landmark = folderLandmark(folder(path, extension, files));
+        const lot = new T.Group();
+        folderBuilding(lot, landmark, 42);
+        lot.updateWorldMatrix(true, true);
+        const roof = 0.1 + 0.22 * landmark.plan.terraces + FLOOR * landmark.plan.podium;
+        const deck = new T.Box3();
+        const parapet: T.Box3[] = [];
+        for (const storey of lot.children.filter((part) => part.name === 'podium')) {
+          deck.union(new T.Box3().setFromObject(storey));
+          parapet.push(...boxes(storey, (b) => b.min.y > roof - 0.01));
+        }
+        const label = path + ' ' + files;
+        const front = parapet.filter((b) => b.max.y > roof + 0.14 && b.max.z > deck.max.z - 0.3);
+        expect(front.some((b) => b.max.x < -0.5), label).toBe(true);
+        expect(front.some((b) => b.min.x > 0.5), label).toBe(true);
+        const centre = boxes(lot.getObjectByName('centre')!, () => true);
+        for (const part of parapet) expect(centre.some((b) => b.intersectsBox(part)), label).toBe(false);
+        dispose(lot);
+      }
+    }
+  });
+
   it('clears street trees from a large complex but keeps every garden tree around a file', () => {
     vi.stubGlobal('Path2D', class { moveTo() {} bezierCurveTo() {} quadraticCurveTo() {} });
     const workshop: RepositoryEntry = {
