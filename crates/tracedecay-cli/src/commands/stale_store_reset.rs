@@ -5,6 +5,7 @@ use tracedecay_domain::errors::{ResettableStoreV1, Result, StoreResetRequiredV1,
 use tracedecay_global_db::profile_registry_maintenance::verify_store_path_absent;
 use tracedecay_hooks::{PROFILE_HOOK_ADMISSIONS_DIR, PROJECT_HOOK_ADMISSIONS_DIR};
 use tracedecay_runtime_core::config::{GLOBAL_DB_FILENAME, ProfileRoot};
+use tracedecay_runtime_core::shard_runtime::registry::reset_retired_orchestration;
 use tracedecay_runtime_core::storage::{
     SESSIONS_DB_FILENAME, STORE_MANIFEST_FILENAME, USER_SESSIONS_DB_FILENAME,
     profile_sharded_data_root, read_store_manifest, validate_project_id,
@@ -22,16 +23,14 @@ const OPERATION: &str = "wipe --stale";
 /// let the reset stop an unmanaged daemon itself.
 const UNMANAGED_DAEMON_STOP_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// Deletes exactly the stores the running daemon holds in their typed
-/// reset-required state, nothing else. The daemon is the authority that
-/// refused them, so the list is read from it before the profile is taken
-/// offline; each deleted store is recreated empty on its next open.
+/// The daemon identifies the refused stores before the profile is taken offline.
+/// Retired orchestration catalogs can be removed without losing the rest of a store.
 #[tracing::instrument(name = "cli.wipe.stale", level = "trace", skip_all)]
 pub(crate) async fn handle_wipe_stale(profile: &ProfileRoot, assume_yes: bool) -> Result<()> {
     if !assume_yes {
         return Err(TraceDecayError::Config {
-            message: "wipe --stale deletes every store the daemon reports as requiring reset; \
-                      pass --yes to confirm. Nothing was wiped."
+            message: "wipe --stale removes retired Work tables and deletes other stores requiring reset. \
+                      Pass --yes to confirm. Nothing was wiped."
                 .to_owned(),
         });
     }
@@ -56,9 +55,18 @@ pub(crate) async fn handle_wipe_stale(profile: &ProfileRoot, assume_yes: bool) -
     let targets = resettable_targets(&stores)?;
     let profile_root = profile.data_dir().to_path_buf();
     let profile_offline = take_stale_reset_offline(profile, &profile_root)?;
-    let outcome = reset_stores(&profile_root, &targets);
+    let unmanaged = matches!(&profile_offline, ProfileOfflineAuthority::Lease(_));
+    let outcome = profile_offline
+        .lease()
+        .and_then(|lease| reset_stores(&profile_root, &targets, &stores, lease));
     let restore = profile_offline.finish();
-    join_outcome_and_restore(RestoreWording::ManagedService, OPERATION, outcome, restore)
+    join_outcome_and_restore(RestoreWording::ManagedService, OPERATION, outcome, restore)?;
+    if unmanaged {
+        println!(
+            "If you stopped an unmanaged daemon, start it again with `tracedecay daemon run`."
+        );
+    }
+    Ok(())
 }
 
 /// The managed daemon is quiesced and restored afterwards. An unmanaged daemon
@@ -105,16 +113,40 @@ fn resettable_targets(stores: &[StoreResetRequiredV1]) -> Result<Vec<ResettableS
         .collect()
 }
 
-fn reset_stores(profile_root: &Path, targets: &[ResettableStoreV1]) -> Result<()> {
-    for target in targets {
+fn reset_stores(
+    profile_root: &Path,
+    targets: &[ResettableStoreV1],
+    census: &[StoreResetRequiredV1],
+    lease: &tracedecay_runtime_core::lifecycle_lease::LifecycleLease,
+) -> Result<()> {
+    let mut whole_profile_authority_reset = false;
+    for (target, refusal) in targets.iter().zip(census) {
+        let (directory, members) = store_location(profile_root, target)?;
+        if refusal.authority == tracedecay_domain::errors::RETIRED_ORCHESTRATION_AUTHORITY {
+            let StoreMembers::DatabaseFamily(database) = members else {
+                return Err(TraceDecayError::Config {
+                    message: format!(
+                        "retired Work orchestration census named a non-database target `{}`",
+                        target.label()
+                    ),
+                });
+            };
+            let database_path = directory.join(database);
+            let dropped = reset_retired_orchestration(profile_root, &database_path, lease)?;
+            println!(
+                "removed {dropped} retired Work/Workflow table(s) from {}. Preserved all other tables and rows.",
+                database_path.display()
+            );
+            continue;
+        }
         if *target == ResettableStoreV1::ProfileAuthority {
+            whole_profile_authority_reset = true;
             println!(
                 "resetting the profile authority loses the project registry, usage accounting \
                  and remote-deletion records it holds; every project store (code index, \
                  graph, sessions, memory) stays in place"
             );
         }
-        let (directory, members) = store_location(profile_root, target)?;
         let removed = match members {
             StoreMembers::DatabaseFamily(database) => remove_store_family(&directory, database)?,
             StoreMembers::Directories(names) => {
@@ -132,7 +164,7 @@ fn reset_stores(profile_root: &Path, targets: &[ResettableStoreV1]) -> Result<()
             directory.display()
         );
     }
-    if targets.contains(&ResettableStoreV1::ProfileAuthority) {
+    if whole_profile_authority_reset {
         print_project_registrations(profile_root)?;
     }
     Ok(())
@@ -232,6 +264,180 @@ fn store_location(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn retired_orchestration_store() -> StoreResetRequiredV1 {
+        StoreResetRequiredV1 {
+            store: ResettableStoreV1::ProfileAuthority.label(),
+            authority: tracedecay_domain::errors::RETIRED_ORCHESTRATION_AUTHORITY.to_owned(),
+            found_version: None,
+            required_version: None,
+            reason: "retired tables".to_owned(),
+            remedy: OPERATION.to_owned(),
+        }
+    }
+
+    #[test]
+    fn retired_orchestration_profile_authority_drops_only_exact_tables_and_preserves_rows() {
+        let temp = tempfile::TempDir::new().expect("temp profile");
+        let database = temp.path().join(GLOBAL_DB_FILENAME);
+        let connection = rusqlite::Connection::open(&database).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE code_projects (project_id TEXT PRIMARY KEY, canonical_root TEXT);
+                 INSERT INTO code_projects VALUES ('proj_keep', '/synthetic/project');
+                 CREATE TABLE savings_ledger (
+                     id INTEGER PRIMARY KEY, ts INTEGER, project_path TEXT,
+                     tool_name TEXT, before_tokens INTEGER, after_tokens INTEGER
+                 );
+                 INSERT INTO savings_ledger VALUES (1, 1, '/synthetic/project', 'tool', 100, 10);
+                 CREATE TABLE analytics_events (id INTEGER PRIMARY KEY, provider TEXT);
+                 INSERT INTO analytics_events VALUES (1, 'synthetic');
+                 CREATE TABLE remote_deletion_tombstones (
+                     profile_id TEXT, target_kind TEXT, project_id TEXT, tombstone_id TEXT,
+                     recorded_at_micros INTEGER, cleanup_status TEXT
+                 );
+                 INSERT INTO remote_deletion_tombstones VALUES ('p', 'project', 'proj_keep', 't', 1, 'deleted');
+                 CREATE TABLE handoff_open_grants_v1 (token_digest TEXT PRIMARY KEY);
+                 INSERT INTO handoff_open_grants_v1 VALUES ('retired');
+                 CREATE TABLE work_attempts_v1 (attempt_payload TEXT);
+                 INSERT INTO work_attempts_v1 VALUES ('retired');
+                 CREATE TABLE retained_work_like_table (value TEXT);
+                 INSERT INTO retained_work_like_table VALUES ('keep');",
+            )
+            .unwrap();
+        drop(connection);
+
+        let lease = tracedecay_runtime_core::lifecycle_lease::acquire_exclusive_for_profile(
+            temp.path(),
+            OPERATION,
+        )
+        .unwrap();
+        let stores = [retired_orchestration_store()];
+        let targets = resettable_targets(&stores).unwrap();
+        reset_stores(temp.path(), &targets, &stores, &lease).unwrap();
+
+        let connection = rusqlite::Connection::open(&database).unwrap();
+        let table_exists = |name: &str| -> bool {
+            connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+                    rusqlite::params![name],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+        assert!(!table_exists("handoff_open_grants_v1"));
+        assert!(!table_exists("work_attempts_v1"));
+        assert!(table_exists("code_projects"));
+        assert!(table_exists("savings_ledger"));
+        assert!(table_exists("analytics_events"));
+        assert!(table_exists("remote_deletion_tombstones"));
+        assert!(table_exists("retained_work_like_table"));
+        let count = |sql: &str| -> i64 { connection.query_row(sql, (), |row| row.get(0)).unwrap() };
+        assert_eq!(count("SELECT COUNT(*) FROM code_projects"), 1);
+        assert_eq!(count("SELECT COUNT(*) FROM savings_ledger"), 1);
+        assert_eq!(count("SELECT COUNT(*) FROM analytics_events"), 1);
+        assert_eq!(count("SELECT COUNT(*) FROM remote_deletion_tombstones"), 1);
+        assert_eq!(count("SELECT COUNT(*) FROM retained_work_like_table"), 1);
+    }
+
+    #[test]
+    fn retired_sessions_reset_keeps_both_session_histories_and_the_registry() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let profile = temp.path();
+        let project_id = "proj_a5b3d7e3ebe14ca7";
+        let shard = profile_sharded_data_root(profile, project_id);
+        std::fs::create_dir_all(&shard).unwrap();
+        let files = [
+            profile.join(USER_SESSIONS_DB_FILENAME),
+            shard.join(SESSIONS_DB_FILENAME),
+        ];
+        std::fs::write(profile.join(GLOBAL_DB_FILENAME), "untouched registry").unwrap();
+        for (index, path) in files.iter().enumerate() {
+            let db = rusqlite::Connection::open(path).unwrap();
+            db.execute_batch(
+                "CREATE TABLE workflow_schema (version INTEGER);
+                              CREATE TABLE sessions (name TEXT);",
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO sessions VALUES (?1)",
+                [format!("original-{index}")],
+            )
+            .unwrap();
+        }
+        let stores = [
+            StoreResetRequiredV1 {
+                store: "profile sessions".to_owned(),
+                ..retired_orchestration_store()
+            },
+            StoreResetRequiredV1 {
+                store: format!("project sessions {project_id}"),
+                ..retired_orchestration_store()
+            },
+        ];
+        let targets = resettable_targets(&stores).unwrap();
+        let lease = tracedecay_runtime_core::lifecycle_lease::acquire_exclusive_for_profile(
+            profile, OPERATION,
+        )
+        .unwrap();
+        reset_stores(profile, &targets, &stores, &lease).unwrap();
+        for (index, path) in files.iter().enumerate() {
+            let db = rusqlite::Connection::open(path).unwrap();
+            let name: String = db
+                .query_row("SELECT name FROM sessions", (), |row| row.get(0))
+                .unwrap();
+            assert_eq!(name, format!("original-{index}"));
+            let count: i64 = db
+                .query_row(
+                    "SELECT count(*) FROM sqlite_schema WHERE name='workflow_schema'",
+                    (),
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 0);
+        }
+        assert_eq!(
+            std::fs::read(profile.join(GLOBAL_DB_FILENAME)).unwrap(),
+            b"untouched registry"
+        );
+    }
+
+    #[test]
+    fn retired_reset_rolls_back_if_retained_rows_reference_a_retired_table() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let database = temp.path().join(GLOBAL_DB_FILENAME);
+        let connection = rusqlite::Connection::open(&database).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE work_attempts_v1 (id INTEGER PRIMARY KEY);
+             INSERT INTO work_attempts_v1 VALUES (1);
+             CREATE TABLE surviving_rows (attempt INTEGER REFERENCES work_attempts_v1(id));
+             INSERT INTO surviving_rows VALUES (1);",
+            )
+            .unwrap();
+        drop(connection);
+        let lease = tracedecay_runtime_core::lifecycle_lease::acquire_exclusive_for_profile(
+            temp.path(),
+            OPERATION,
+        )
+        .unwrap();
+        let stores = [retired_orchestration_store()];
+        let targets = resettable_targets(&stores).unwrap();
+        assert!(matches!(
+            reset_stores(temp.path(), &targets, &stores, &lease),
+            Err(TraceDecayError::Database { .. })
+        ));
+        let connection = rusqlite::Connection::open(&database).unwrap();
+        let id: i64 = connection
+            .query_row(
+                "SELECT id FROM work_attempts_v1 JOIN surviving_rows ON attempt = id",
+                (),
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(id, 1);
+    }
 
     #[test]
     fn store_family_removal_keeps_every_other_store_in_the_directory() {

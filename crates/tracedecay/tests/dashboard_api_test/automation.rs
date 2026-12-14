@@ -176,7 +176,7 @@ fn final_self_improvement_smoke_covers_autonomous_curation_and_skill_deployment(
             endpoint,
         );
         wait_for_dashboard(&agent, &base_url).await;
-        configure_codex_summarizer(&agent, &base_url, &project_id, &fake_codex.bin);
+        configure_codex_summarizer(&server, &agent, &base_url, &project_id, &fake_codex.bin);
 
         let config_url = format!("{base_url}/api/plugins/holographic/curation/config");
         let (status, current_config) = get_json(&agent, &config_url);
@@ -441,7 +441,7 @@ fn fact_store_curate_answers_with_its_receipt_while_a_slow_curator_runs() {
             endpoint,
         );
         wait_for_dashboard(&agent, &base_url).await;
-        configure_codex_summarizer(&agent, &base_url, &project_id, &slow_codex.bin);
+        configure_codex_summarizer(&server, &agent, &base_url, &project_id, &slow_codex.bin);
         let config_url = format!("{base_url}/api/plugins/holographic/curation/config");
         let (status, current_config) = get_json(&agent, &config_url);
         assert_eq!(status, 200, "config read should succeed: {current_config}");

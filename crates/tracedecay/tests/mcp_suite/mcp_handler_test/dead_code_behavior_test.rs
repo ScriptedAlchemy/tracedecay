@@ -23,7 +23,8 @@ use std::fs;
 use serde_json::{Value, json};
 
 use crate::support::{
-    extract_text, production_composition_fixture_with_sources, wait_for_current_graph,
+    extract_text, production_composition_fixture_with_sources, refusal_problem,
+    wait_for_current_graph,
 };
 
 const LIB_RS: &str = r#"fn main() {
@@ -366,7 +367,7 @@ const TYPES_TS: &str = r#"export interface ApplicationFabric {
 export function unusedExport(): void {}
 
 export function listAll(fabric: any): void {
-  fabric.list();
+  fabric.list(hostCeilings);
 }
 
 export const hostCeilings = Object.keys({ cpu: 1 });
@@ -393,10 +394,8 @@ fn names_kinds_lines(payload: &Value) -> Vec<(String, String, u64)> {
 }
 
 /// A node:test callback is a test the runner invokes, and a member an
-/// unresolved call names (`fabric.list()` on an untyped receiver) may be
-/// called, so neither is dead. A member nothing names is still reported. An
-/// unknown kind names the accepted spellings, and `const` reaches the
-/// exported constant.
+/// unresolved call names (`fabric.list(...)` on an untyped receiver) may be
+/// called, so neither is dead. The report includes the member with no callers.
 #[tokio::test]
 async fn dead_code_keeps_typescript_test_callbacks_and_unresolved_call_targets() {
     let fixture = production_composition_fixture_with_sources(|project| {
@@ -422,17 +421,6 @@ async fn dead_code_keeps_typescript_test_callbacks_and_unresolved_call_targets()
     .to_vec();
     assert_eq!(names_kinds_lines(&payload), expected, "{payload}");
 
-    let constants = call_dead_code(
-        &fixture,
-        json!({"include_public": true, "kinds": ["const"], "format": "json"}),
-    )
-    .await;
-    assert_eq!(
-        names_kinds_lines(&constants),
-        vec![("hostCeilings".to_owned(), "const".to_owned(), 12)],
-        "{constants}"
-    );
-
     let refused = fixture
         .harness
         .call_tool(
@@ -441,14 +429,147 @@ async fn dead_code_keeps_typescript_test_callbacks_and_unresolved_call_targets()
             json!({"kinds": ["constant"], "format": "json"}),
         )
         .await
-        .expect("production MCP tools/call");
-    let refusal = format!("{refused:?}");
-    assert!(
-        refusal.contains("unknown node kind `constant`")
-            && refusal.contains("accepted kinds:")
-            && refusal.contains("const, static"),
-        "an unknown kind must name the accepted spellings: {refusal}"
+        .expect("production MCP tools/call")
+        .result
+        .expect("MCP result for an unknown dead-code kind");
+    let problem = refusal_problem(&refused);
+    assert_eq!(
+        problem["code"], "application.surface.invalid_request",
+        "{problem}"
     );
+    let message = problem["message"]
+        .as_str()
+        .expect("argument refusal message");
+    let (detail, accepted) = message
+        .split_once("accepted kinds: ")
+        .expect("accepted kinds in the refusal message");
+    assert!(detail.contains("unknown node kind `constant`"), "{problem}");
+    let accepted = accepted.split(", ").collect::<HashSet<_>>();
+    assert!(
+        accepted.contains("function") && accepted.contains("module"),
+        "{problem}"
+    );
+    assert!(
+        !accepted.contains("const") && !accepted.contains("static"),
+        "{problem}"
+    );
+
+    fixture.harness.shutdown().await;
+}
+
+#[tokio::test]
+async fn dead_code_declines_constants_read_in_their_declaring_file() {
+    let fixture = production_composition_fixture_with_sources(|project| {
+        let source = project.join("packages/application/src");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(
+            source.join("contract.ts"),
+            r#"const schemas = new WeakSet<object>();
+export const APPLICATION_HOST_PATH = "/host";
+
+export function register(schema: object, path: string) {
+  if (path === APPLICATION_HOST_PATH) schemas.add(schema);
+  return schemas.has(schema);
+}
+"#,
+        )
+        .unwrap();
+    })
+    .await;
+    let server = fixture
+        .harness
+        .server(&fixture.project_root)
+        .expect("production dead-code server");
+    wait_for_current_graph(&server).await;
+
+    for (kinds, kind) in [
+        (json!(["const"]), "const"),
+        (json!(["static"]), "static"),
+        (json!(["function", "const"]), "const"),
+    ] {
+        let refused = fixture
+            .harness
+            .call_tool(
+                &fixture.project_root,
+                "tracedecay_dead_code",
+                json!({
+                    "include_public": true, "path": "packages", "kinds": kinds, "format": "json"
+                }),
+            )
+            .await
+            .expect("production MCP tools/call")
+            .result
+            .expect("MCP result for an unsupported dead-code kind");
+        let problem = refusal_problem(&refused);
+        assert_eq!(problem["code"], "code-graph-invalid-request", "{problem}");
+        let message = problem["message"].as_str().expect("graph refusal message");
+        assert!(message.contains(&format!("`{kind}`")), "{problem}");
+        assert!(
+            message.contains("reads within the declaring file"),
+            "{problem}"
+        );
+    }
+
+    let all = call_dead_code(
+        &fixture,
+        json!({"include_public": true, "path": "packages", "kinds": [], "format": "json"}),
+    )
+    .await;
+    let reported = names_kinds_lines(&all);
+    assert!(
+        reported.iter().any(|(name, _, _)| name == "register"),
+        "{all}"
+    );
+    assert!(
+        reported.iter().all(|(name, kind, _)| {
+            !matches!(kind.as_str(), "const" | "static")
+                && !matches!(name.as_str(), "schemas" | "APPLICATION_HOST_PATH")
+        }),
+        "{all}"
+    );
+
+    fixture.harness.shutdown().await;
+}
+
+const ORPHAN_MODULE_RS: &str = "mod orphan_module {}\n";
+
+const README_MD: &str = "# Guide\n\n## Usage\n\nRun it.\n";
+
+const SETTINGS_TOML: &str = "[server]\nport = 8080\n";
+
+const PACKAGE_JSON: &str = r#"{ "name": "fixture", "private": true, "engines": { "node": ">=22" } }
+"#;
+
+/// Markdown headings and TOML tables share the Rust module kind.
+#[tokio::test]
+async fn dead_code_skips_data_file_symbols() {
+    let fixture = production_composition_fixture_with_sources(|project| {
+        fs::create_dir_all(project.join("src")).unwrap();
+        fs::create_dir_all(project.join("config")).unwrap();
+        fs::write(project.join("src/lib.rs"), ORPHAN_MODULE_RS).unwrap();
+        fs::write(project.join("README.md"), README_MD).unwrap();
+        fs::write(project.join("config/settings.toml"), SETTINGS_TOML).unwrap();
+        fs::write(project.join("package.json"), PACKAGE_JSON).unwrap();
+    })
+    .await;
+    let server = fixture
+        .harness
+        .server(&fixture.project_root)
+        .expect("production dead-code server");
+    wait_for_current_graph(&server).await;
+
+    for kinds in [json!(["module"]), json!([])] {
+        let report = call_dead_code(
+            &fixture,
+            json!({"include_public": true, "kinds": kinds, "format": "json"}),
+        )
+        .await;
+        assert_eq!(
+            names_kinds_lines(&report),
+            vec![("orphan_module".to_owned(), "module".to_owned(), 1)],
+            "{report}"
+        );
+    }
 
     fixture.harness.shutdown().await;
 }
