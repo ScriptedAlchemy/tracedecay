@@ -11,6 +11,7 @@
 # Environment:
 #   TRACEDECAY_BIN        tracedecay binary to install/test (default: bazel-bin/crates/tracedecay-cli/tracedecay)
 #   HERMES_UPSTREAM_DIR  stock hermes-agent checkout (default: /tmp/hermes-upstream)
+#   HERMES_VENV          existing Hermes environment (also accepts a stock wheel install)
 #
 # The test uses a temporary HOME with a normal Hermes install and a temporary
 # initialized project. It makes no model calls and uses the network only if
@@ -37,6 +38,15 @@ run_integration() {
             PYTHONPATH="$HERMES_UPSTREAM_DIR" \
                 "$hermes_python" "$REPO_ROOT/scripts/hermes_stock_check.py"
     )
+
+    echo "== stock inactive memory provider registration and dispatch"
+    "$HERMES_VENV/bin/hermes" config set memory.provider none
+    (
+        cd "$project" &&
+            PYTHONPATH="$HERMES_UPSTREAM_DIR" \
+                "$hermes_python" "$REPO_ROOT/scripts/hermes_stock_check.py" --inactive
+    )
+    "$HERMES_VENV/bin/hermes" config set memory.provider tracedecay
 
     echo "== dashboard wrapper loads under the Hermes interpreter"
     "$hermes_python" -m unittest discover -s "$REPO_ROOT/dashboard/hermes-wrapper" -p 'test_*.py'
@@ -88,16 +98,17 @@ main() {
     tracedecay_bin="$(resolve_tracedecay_bin)"
     hermes_upstream_dir="${HERMES_UPSTREAM_DIR:-/tmp/hermes-upstream}"
 
-    if [[ ! -f "$hermes_upstream_dir/pyproject.toml" ]]; then
+    if [[ -n "${HERMES_VENV:-}" ]]; then
+        hermes_venv="$(cd "$HERMES_VENV" && pwd -P)"
+        test -x "$hermes_venv/bin/hermes"
+        test -x "$hermes_venv/bin/python"
+        if [[ ! -f "$hermes_upstream_dir/pyproject.toml" ]]; then
+            hermes_upstream_dir="$hermes_venv"
+        fi
+    elif [[ ! -f "$hermes_upstream_dir/pyproject.toml" ]]; then
         echo "error: stock hermes-agent checkout not found at $hermes_upstream_dir" >&2
         return 1
-    fi
-
-    echo "== stock hermes ref: $(git -C "$hermes_upstream_dir" rev-parse HEAD 2>/dev/null || echo unknown)"
-    echo "== tracedecay binary: $tracedecay_bin ($("$tracedecay_bin" --version))"
-
-    # Upstream source installs use either `.venv` (uv) or `venv` (Hermes installer).
-    if [[ -x "$hermes_upstream_dir/.venv/bin/python" ]]; then
+    elif [[ -x "$hermes_upstream_dir/.venv/bin/python" ]]; then
         hermes_venv="$hermes_upstream_dir/.venv"
     elif [[ -x "$hermes_upstream_dir/venv/bin/python" ]]; then
         hermes_venv="$hermes_upstream_dir/venv"
@@ -107,7 +118,11 @@ main() {
         hermes_venv="$hermes_upstream_dir/.venv"
     fi
 
-    STAGE="$(mktemp -d -t hermes-stock-XXXXXX)"
+    echo "== stock Hermes: $("$hermes_venv/bin/python" -c 'from importlib.metadata import version; print(version("hermes-agent"))')"
+    echo "== stock Hermes ref: $(git -C "$hermes_upstream_dir" rev-parse HEAD 2>/dev/null || echo unknown)"
+    echo "== tracedecay binary: $tracedecay_bin ($("$tracedecay_bin" --version))"
+
+    STAGE="$(mktemp -d "${TMPDIR:-/tmp}/hermes-stock.XXXXXX")"
     fake_home="$STAGE/home"
     hermes_home="$fake_home/.hermes"
     profile="$fake_home/.tracedecay"
@@ -136,6 +151,7 @@ main() {
         env -u CARGO_TARGET_DIR \
         "$tracedecay_bin" install --agent hermes
     test -f "$hermes_home/plugins/tracedecay/plugin.yaml"
+    printf '\nmodel:\n  context_length: 128000\n' >> "$hermes_home/config.yaml"
 
     set +e
     HOME="$fake_home" \

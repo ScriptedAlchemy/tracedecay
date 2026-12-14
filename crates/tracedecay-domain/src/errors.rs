@@ -261,10 +261,12 @@ pub const DAEMON_RESTART_COMMAND: &str = "tracedecay daemon restart";
 /// by the `store` label [`StoreResetRequiredV1`] carries.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResettableStoreV1 {
-    /// The profile database (`global.db`): project registry, usage
-    /// accounting, and remote-deletion records. Project stores keep their own
-    /// identity, so its reset leaves every project store intact but
-    /// unregistered.
+    /// The profile database (`global.db`). A generic shape reset removes the
+    /// database family, including project registry, usage accounting, and
+    /// remote-deletion records; project stores keep their own identity but
+    /// become unregistered. A retired Work orchestration refusal is narrower:
+    /// `wipe --stale` drops only the exact retired catalog tables and keeps
+    /// this database and its canonical rows.
     ProfileAuthority,
     ProfileSessions,
     ProjectSessions {

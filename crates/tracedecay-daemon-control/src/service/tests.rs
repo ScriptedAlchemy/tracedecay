@@ -1577,14 +1577,22 @@ fn running_service_snapshot_uses_one_authenticated_connection() {
     let (server, accepts) =
         serve_counted_authenticated_probe(listener, authority.auth_token().to_owned());
 
-    let snapshot = super::installed_service_status_snapshot(&profile, &runner, TEST_BUILD_VERSION)
-        .expect("running service snapshot");
+    let snapshot = super::installed_service_status_snapshot(
+        &profile,
+        &runner,
+        TEST_BUILD_VERSION,
+        std::time::Instant::now() + std::time::Duration::from_secs(10),
+    )
+    .expect("running service snapshot");
     server.join().expect("join readiness server");
 
-    assert_eq!(snapshot.0, DaemonServiceState::RunningEnabled);
-    assert_eq!(snapshot.2, super::probe::DaemonSocketState::Connectable);
+    assert_eq!(snapshot.service, DaemonServiceState::RunningEnabled);
     assert_eq!(
-        snapshot.3,
+        snapshot.socket,
+        super::probe::DaemonSocketState::Connectable
+    );
+    assert_eq!(
+        snapshot.protocol,
         super::probe::DaemonProtocolState::Ready {
             reset_required_stores: Vec::new(),
         }

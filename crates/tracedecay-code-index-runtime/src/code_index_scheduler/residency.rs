@@ -29,6 +29,7 @@ use crate::code_index_task_support::spawn_detached;
 
 use tracedecay_code_index::graph_projection::{
     CodeGraphCatalogReleaseV1, CodeGraphEngineReleaseV1, CodeGraphProjectionStore,
+    CodeGraphServingWarmthV1,
 };
 use tracedecay_code_index::production::{
     CodeIndexPublishedGenerationV1, DecodedGenerationContentV1,
@@ -146,16 +147,13 @@ impl WorktreeResidencyV1 {
     /// such an owner to the idle lease and pressure: only an activation seats
     /// a graph nobody asked for, and taking a read-seated one back on every
     /// park made each next graph read re-decode the whole catalog.
-    fn reseated_by_reads(&self, given_back: &Mutex<Weak<CodeGraphProjectionStore>>) -> bool {
-        let Some(store) = self
-            .serving_text()
-            .and_then(|text| text.interactive_graph_store().ok())
-        else {
-            return false;
-        };
+    fn reseated_by_reads(
+        store: &Arc<CodeGraphProjectionStore>,
+        given_back: &Mutex<Weak<CodeGraphProjectionStore>>,
+    ) -> bool {
         Weak::ptr_eq(
             &given_back.lock().unwrap_or_else(PoisonError::into_inner),
-            &Arc::downgrade(&store),
+            &Arc::downgrade(store),
         )
     }
 
@@ -293,12 +291,30 @@ impl WorktreeResidencyV1 {
             }
             return;
         }
-        // First-time warming still needs the engine the catalog task opens
-        // its reader on. Release only after a completed Ready activation;
-        // later parks see Warming and leave the already-released owners.
-        if !self.serving_text().is_some_and(|text| {
-            text.code_graph_serving_readiness() == CodeGraphServingReadinessV1::Ready
-        }) {
+        let text = self.serving_text();
+        let store = text
+            .as_ref()
+            .and_then(|text| text.interactive_graph_store().ok());
+        let graph_ready = match &store {
+            Some(store) => matches!(store.serving_warmth(), Ok(CodeGraphServingWarmthV1::Warm)),
+            None => text.is_some_and(|text| {
+                text.code_graph_serving_readiness() == CodeGraphServingReadinessV1::Ready
+            }),
+        };
+        let catalog_given_back = store
+            .as_ref()
+            .is_some_and(|store| Self::reseated_by_reads(store, &self.catalog_given_back));
+        let engine_given_back = store
+            .as_ref()
+            .is_some_and(|store| Self::reseated_by_reads(store, &self.engine_given_back));
+        // The first catalog warm needs the engine. After that warm, giving
+        // back either owner changes readiness to Warming while the other
+        // owner may still need its park release.
+        let partially_released = (catalog_given_back || engine_given_back)
+            && store
+                .as_ref()
+                .is_some_and(|store| store.interactive_catalog_has_completed_a_warm());
+        if !graph_ready && !partially_released {
             self.arm_park_release_after_first_catalog_warm(owners);
             if !decode_released.is_empty() {
                 self.park_headroom.note(owners);
@@ -308,22 +324,26 @@ impl WorktreeResidencyV1 {
         let mut graph_released = false;
         let mut graph_busy = false;
         let mut releases = Vec::with_capacity(3);
-        if !self.reseated_by_reads(&self.catalog_given_back) {
-            releases.push((
-                ResidentOwnerKindV1::GraphCatalog,
-                GraphCatalogOwnerV1(Arc::clone(self)).release(),
-            ));
+        if let Some(store) = store.as_ref() {
+            if !catalog_given_back {
+                releases.push((
+                    ResidentOwnerKindV1::GraphCatalog,
+                    GraphCatalogOwnerV1(Arc::clone(self)).release_store(store),
+                ));
+            }
+            if !engine_given_back {
+                releases.push((
+                    ResidentOwnerKindV1::GraphEngine,
+                    GraphEngineOwnerV1(Arc::clone(self)).release_store(store),
+                ));
+            }
         }
-        if !self.reseated_by_reads(&self.engine_given_back) {
+        if graph_ready {
             releases.push((
                 ResidentOwnerKindV1::GraphEngine,
-                GraphEngineOwnerV1(Arc::clone(self)).release(),
+                OutgoingGraphOwnerV1(Arc::clone(self)).release(),
             ));
         }
-        releases.push((
-            ResidentOwnerKindV1::GraphEngine,
-            OutgoingGraphOwnerV1(Arc::clone(self)).release(),
-        ));
         for (kind, release) in releases {
             match release {
                 ResidentOwnerReleaseV1::Released { bytes } => {
@@ -344,8 +364,8 @@ impl WorktreeResidencyV1 {
         if !decode_released.is_empty() {
             self.park_headroom.note(owners);
         }
-        if graph_busy {
-            self.arm_park_release_after_graph_reads_drain(owners);
+        if graph_busy && let Some(store) = &store {
+            self.arm_park_release_after_graph_reads_drain(owners, store);
         }
         if !graph_released {
             return;
@@ -367,13 +387,11 @@ impl WorktreeResidencyV1 {
     /// on the native runtime rather than run there. With no read live
     /// the Busy already drained and the release runs again now; the
     /// `retrying` flag stops a hold that is not a read from recursing.
-    fn arm_park_release_after_graph_reads_drain(self: &Arc<Self>, owners: &Arc<ResidentOwnersV1>) {
-        let Some(store) = self
-            .serving_text()
-            .and_then(|text| text.interactive_graph_store().ok())
-        else {
-            return;
-        };
+    fn arm_park_release_after_graph_reads_drain(
+        self: &Arc<Self>,
+        owners: &Arc<ResidentOwnersV1>,
+        store: &CodeGraphProjectionStore,
+    ) {
         if self
             .park_release_after_reads_drain_retrying
             .swap(true, Ordering::AcqRel)
@@ -749,9 +767,15 @@ impl ResidentOwnerV1 for GraphCatalogOwnerV1 {
         else {
             return ResidentOwnerReleaseV1::Empty;
         };
+        self.release_store(&store)
+    }
+}
+
+impl GraphCatalogOwnerV1 {
+    fn release_store(&self, store: &Arc<CodeGraphProjectionStore>) -> ResidentOwnerReleaseV1 {
         match store.release_interactive_catalog() {
             CodeGraphCatalogReleaseV1::Released { bytes } => {
-                note_given_back(&self.0.catalog_given_back, &store);
+                note_given_back(&self.0.catalog_given_back, store);
                 ResidentOwnerReleaseV1::Released {
                     bytes: ResidentOwnerBytesV1::Measured(bytes),
                 }
@@ -790,9 +814,15 @@ impl ResidentOwnerV1 for GraphEngineOwnerV1 {
         else {
             return ResidentOwnerReleaseV1::Empty;
         };
+        self.release_store(&store)
+    }
+}
+
+impl GraphEngineOwnerV1 {
+    fn release_store(&self, store: &Arc<CodeGraphProjectionStore>) -> ResidentOwnerReleaseV1 {
         match store.release_serving_engine() {
             Ok(CodeGraphEngineReleaseV1::Released { bytes }) => {
-                note_given_back(&self.0.engine_given_back, &store);
+                note_given_back(&self.0.engine_given_back, store);
                 ResidentOwnerReleaseV1::Released {
                     bytes: bytes.map_or(
                         ResidentOwnerBytesV1::Unmeasured,
