@@ -4,7 +4,8 @@ import { crossing, island, shoreline, terrain } from './atlasTerrain.ts';
 import { batch, dispose, v } from './models.ts';
 import { brush } from './paint.ts';
 import { region } from './region.ts';
-import { walkSurface } from './walking.ts';
+import { walkingObstacles, walkSurface } from './walking.ts';
+import { surface } from './surfaces.ts';
 
 function span(distance: number, from: number, to: number) {
   const random = brush(42);
@@ -94,5 +95,66 @@ it('breaks the beach with a low ledge and leaves the tidal shelf exposed', () =>
   expect(height(1.09)).toBeGreaterThan(0.025);
   expect(height(1.09)).toBeLessThan(site.height);
   expect(height(1.21)).toBeLessThan(0.006);
+  dispose(root);
+});
+
+it.each(['rural', 'track'] as const)('fits %s meadow shoulders to the rendered scallops and welds sloped section ends', grade => {
+  const root = new T.Group(), random = brush(42);
+  const a = island(v(), 0.35, random, 0.07), b = island(v(1.1, 0, -0.45), 0.9, random, 0.11);
+  const bridge = crossing(root, a, b, '#788a57', grade);
+  const ground = walkSurface(bridge.ground, [], 1);
+  const turfs: T.Mesh[] = [], skirts: T.Mesh[] = [], earth: T.Mesh[] = [];
+  root.traverse(part => {
+    if (!(part instanceof T.Mesh)) return;
+    if (part.name === 'meadow-bank-turf') turfs.push(part);
+    if (part.name === 'meadow-bank-skirt') skirts.push(part);
+    if (part.parent?.name === 'rural-path' || part.parent?.name === 'worn-track') {
+      if (part.material === surface('earth', true)) earth.push(part);
+    }
+  });
+  expect(turfs).toHaveLength(bridge.sections);
+  expect(new Set(turfs.map(turf => turf.geometry)).size).toBe(1);
+  expect(new Set(skirts.map(skirt => skirt.geometry)).size).toBe(1);
+  expect(earth.length).toBeGreaterThan(0);
+  expect(earth.every(part => part.geometry.hasAttribute('uv') && part.geometry.hasAttribute('color'))).toBe(true);
+  expect(walkingObstacles(root)).toEqual([]);
+  root.updateMatrixWorld(true);
+  const width = grade === 'rural' ? 0.079 : 0.09;
+  const ray = new T.Raycaster(v(), v(0, -1, 0));
+  for (const [index, turf] of turfs.entries()) {
+    const position = turf.geometry.getAttribute('position');
+    const rows = 7, last = position.count - rows;
+    expect(turf.scale.z / 2).toBeLessThanOrEqual(grade === 'rural' ? 0.06 : 0.065);
+    for (const edge of [0, rows - 1]) {
+      if (index) {
+        const previous = turfs[index - 1]!;
+        const end = v().fromBufferAttribute(previous.geometry.getAttribute('position'), last + edge)
+          .applyMatrix4(previous.matrixWorld);
+        const start = v().fromBufferAttribute(position, edge).applyMatrix4(turf.matrixWorld);
+        expect(start.distanceTo(end)).toBeLessThan(1e-7);
+      }
+      const side = edge ? 1 : -1, inner = side * (width / 2 + 0.003) / turf.scale.z;
+      for (let i = rows; i < position.count; i += rows) {
+        const before = v().fromBufferAttribute(position, i - rows + edge);
+        const after = v().fromBufferAttribute(position, i + edge);
+        const rim = before.clone().lerp(after, 0.5);
+        const at = rim.clone().setZ((inner + rim.z) / 2).applyMatrix4(turf.matrixWorld);
+        const expected = ground.height(at.x, at.z);
+        expect(expected).toBeDefined();
+        ray.ray.origin.copy(at).setY(1);
+        // The floor is the turf, independent of non-blocking grass above it.
+        expect(ray.intersectObjects(turfs, false)[0]!.point.y).toBeCloseTo(expected!, 6);
+        const outside = rim.clone().add(v(0, 0, side * 0.0001)).applyMatrix4(turf.matrixWorld);
+        expect(ground.height(outside.x, outside.z)).toBeUndefined();
+      }
+    }
+  }
+  const profiles = new Set([...turfs, ...skirts].map(mesh => mesh.geometry));
+  expect(profiles.size).toBe(2);
+  batch(root);
+  const bankDraws = root.children.filter((part): part is T.InstancedMesh =>
+    part instanceof T.InstancedMesh && profiles.has(part.geometry));
+  expect(bankDraws).toHaveLength(2);
+  expect(bankDraws.every(draw => draw.count === bridge.sections)).toBe(true);
   dispose(root);
 });

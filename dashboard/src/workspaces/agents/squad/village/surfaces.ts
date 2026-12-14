@@ -173,6 +173,8 @@ export function finishSurface(root: T.Object3D, kind: SurfaceKind,
     if (!(part instanceof T.Mesh) || Array.isArray(part.material) ||
       part.material instanceof T.MeshBasicMaterial || part.material.transparent ||
       !part.geometry.hasAttribute('uv') ||
+      // Only the default painted plaster needs a finish. Preserve authored terrain.
+      (part.material.vertexColors && part.material !== surface('plaster', true)) ||
       ('map' in part.material && part.material.map && !sharedSurface(part.material)) ||
       !(typeof part.userData.tint === 'string' || (part instanceof T.InstancedMesh && part.instanceColor)) ||
       !include(part)) return;

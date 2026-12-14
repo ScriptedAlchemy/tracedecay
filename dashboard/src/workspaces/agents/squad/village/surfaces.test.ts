@@ -147,3 +147,37 @@ it('shares a recessed grout finish without changing contact height or releasing 
   grout.removeEventListener('dispose', released);
   grout.bumpMap!.removeEventListener('dispose', textureReleased);
 });
+
+it('shares grain across vertex-painted earth while retaining instance tint and resource ownership', () => {
+  const root = new T.Group(), earth = surface('earth'), painted = surface('earth', true);
+  expect(surface('earth', true)).toBe(painted);
+  expect(painted.vertexColors).toBe(true);
+  expect(painted.bumpMap).toBe(earth.bumpMap);
+  expect(painted.onBeforeCompile).toBe(earth.onBeforeCompile);
+  expect(painted.customProgramCacheKey()).toBe(earth.customProgramCacheKey());
+  expect(earth.vertexColors).toBe(false);
+  const geometry = new T.PlaneGeometry();
+  const colors = new T.Float32BufferAttribute([1, 0.9, 0.7, 0.7, 1, 0.6, 0.8, 0.9, 0.7, 1, 1, 1], 3);
+  geometry.setAttribute('color', colors);
+  const uv = geometry.getAttribute('uv');
+  const part = shape(root, geometry, '#aa9270', 0, 0, 0);
+  part.material = painted;
+  finishSurface(root, 'timber');
+  expect(part.material).toBe(painted);
+  expect(part.geometry.getAttribute('color')).toBe(colors);
+  expect(part.geometry.getAttribute('uv')).toBe(uv);
+  batch(root);
+  const draw = root.children[0] as T.InstancedMesh;
+  const tint = new T.Color();
+  draw.getColorAt(0, tint);
+  expect(tint.getHexString()).toBe('aa9270');
+  expect(draw.material).toBe(painted);
+  const released = vi.fn(), textureReleased = vi.fn();
+  painted.addEventListener('dispose', released);
+  painted.bumpMap!.addEventListener('dispose', textureReleased);
+  dispose(root);
+  expect(released).not.toHaveBeenCalled();
+  expect(textureReleased).not.toHaveBeenCalled();
+  painted.removeEventListener('dispose', released);
+  painted.bumpMap!.removeEventListener('dispose', textureReleased);
+});

@@ -1,9 +1,11 @@
 import * as T from 'three';
 import { expect, it, vi } from 'vitest';
 import { batch, dispose, v } from './models.ts';
-import { cobbledStrip, gardenPath, pavingTop } from './stonework.ts';
+import { cobbledStrip, gardenPath, joinGardenPaths, pavingTop } from './stonework.ts';
 import { surface } from './surfaces.ts';
 import { walkingObstacles } from './walking.ts';
+import { crossing, island, streets } from './atlasTerrain.ts';
+import { brush } from './paint.ts';
 
 function meshes(root: T.Object3D) {
   const result: T.Mesh<T.BufferGeometry, T.Material>[] = [];
@@ -105,6 +107,94 @@ it('lays the same fitted courses for a seed without allocating per-stone resourc
   expect(parts.every(part => part.material instanceof T.MeshStandardMaterial && part.material.bumpMap)).toBe(true);
   [a, b, c].forEach(dispose);
 });
+
+function crownSamples(stones: T.Mesh[], center: T.Vector3, half: number, step: number, crown: number) {
+  const near = stones.filter(stone => new T.Box3().setFromObject(stone)
+    .intersectsBox(new T.Box3(center.clone().add(v(-half, -0.01, -half)), center.clone().add(v(half, 0.01, half)))));
+  let maximum = 0, covered = 0, samples = 0;
+  for (let x = -half; x <= half + 1e-9; x += step) for (let z = -half; z <= half + 1e-9; z += step) {
+    const ray = new T.Raycaster(v(center.x + x, crown + 0.03, center.z + z), v(0, -1, 0));
+    const hits = new Set(ray.intersectObjects(near, false)
+      .filter(hit => Math.abs(hit.point.y - crown) < 1e-7).map(hit => hit.object));
+    maximum = Math.max(maximum, hits.size);
+    covered += Number(hits.size > 0);
+    samples++;
+  }
+  return { maximum, covered, samples };
+}
+
+it('fits intersecting rotated courses once without changing their height or removing the paved junction', () => {
+  const parent = new T.Group(), root = new T.Group();
+  parent.add(root);
+  root.position.set(0.7, 0.2, -0.4);
+  root.rotation.y = 0.37;
+  root.scale.set(1.4, 1.2, 0.85);
+  gardenPath(root, 0.28, 0.06, 42).rotation.y = 0.18;
+  gardenPath(root, 0.22, 0.075, 73).rotation.y = Math.PI / 2 + 0.18;
+  root.updateWorldMatrix(true, true);
+  const initial = meshes(root).filter(part => part.name === 'path-sett');
+  const area = (parts: T.Mesh[]) => parts.reduce((sum, part) => sum + part.scale.x * part.scale.z, 0);
+  const before = area(initial), center = root.localToWorld(v(0, pavingTop, 0));
+  expect(crownSamples(initial, center, 0.025, 0.003, center.y).maximum).toBeGreaterThan(1);
+  joinGardenPaths(root);
+  root.updateWorldMatrix(true, true);
+  const fitted = meshes(root).filter(part => part.name === 'path-sett');
+  const result = crownSamples(fitted, center, 0.025, 0.003, center.y);
+  expect(result.maximum).toBe(1);
+  expect(result.covered).toBeGreaterThan(result.samples * 0.5);
+  expect(area(fitted)).toBeGreaterThan(before * 0.7);
+  for (const stone of fitted) {
+    expect(stone.position.y).toBe(0);
+    expect(stone.scale.y).toBe(pavingTop);
+  }
+  const placements = fitted.map(stone => [stone.position.toArray(), stone.scale.toArray()]);
+  joinGardenPaths(root);
+  expect(meshes(root).filter(part => part.name === 'path-sett')
+    .map(stone => [stone.position.toArray(), stone.scale.toArray()])).toEqual(placements);
+  dispose(root);
+});
+
+it.each([0.25, 0.9])('keeps canonical courtyard corners and the entrance paved without duplicate crowns (%s)', mass => {
+  const root = new T.Group();
+  const site = island(v(0.37, 0, -0.21), mass, brush(42), 0.112, [0]);
+  site.landings.push(site.center.clone().add(v(0.36, site.height, 0)));
+  streets(root, site);
+  root.updateWorldMatrix(true, true);
+  const stones = meshes(root).filter(part => part.name === 'path-sett');
+  expect(stones.length).toBeGreaterThan(150);
+  for (const index of [0, 1, 2, 3, 4, 5]) {
+    const center = site.outline[index]!.clone().multiplyScalar(0.76).add(site.center)
+      .setY(site.height + pavingTop);
+    const result = crownSamples(stones, center, 0.0225, 0.003, center.y);
+    expect(result.maximum, 'corner ' + index).toBe(1);
+    expect(result.covered, 'corner ' + index).toBeGreaterThan(result.samples * 0.4);
+  }
+  dispose(root);
+});
+
+it.each(['rural', 'track', 'cobbled', 'avenue'] as const)(
+  'joins the courtyard to its %s graph landing without overlapping or changing the admitted tread', grade => {
+    const root = new T.Group();
+    const a = island(v(0.37, 0, -0.21), 0.4, brush(42), 0.112, [0]);
+    const b = island(v(1.3, 0, 0.03), 0.6, brush(73), 0.112, [Math.PI]);
+    crossing(root, a, b, undefined, grade);
+    const approach = a.approaches[0]!.root;
+    const placements = () => meshes(approach).map(part =>
+      [part.position.toArray(), part.rotation.toArray(), part.scale.toArray(), part.material]);
+    const before = placements();
+    streets(root, a);
+    root.updateWorldMatrix(true, true);
+    expect(placements()).toEqual(before);
+    expect(approach.name).toBe(grade === 'rural' ? 'rural-path' : grade === 'track' ? 'worn-track' : 'cobbled-lane');
+    const center = a.center.clone().lerp(a.landings[0]!, 0.76 / 0.9).setY(a.height + pavingTop);
+    const result = crownSamples(meshes(root), center, 0.0225, 0.003, center.y);
+    expect(result.maximum).toBe(1);
+    expect(result.covered).toBeGreaterThan(result.samples * 0.4);
+    const garden = meshes(root).filter(part => part.name === 'path-sett' && part.parent?.name === 'garden-path');
+    expect(garden.length).toBeGreaterThan(150);
+    dispose(root);
+  },
+);
 
 it('batches many strips into two draws, preserving bounds and releasing owned GPU resources once', () => {
   const parent = new T.Group(), root = new T.Group();
