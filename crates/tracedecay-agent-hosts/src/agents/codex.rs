@@ -1167,8 +1167,8 @@ struct CodexHookTrustSyncOutcome {
     skipped: Vec<String>,
 }
 
-/// Record trust for the installed plugin's lifecycle hooks in
-/// `~/.codex/config.toml` so Codex runs them without a manual `/hooks` approval.
+/// Record command trust for the installed plugin's lifecycle hooks in
+/// `~/.codex/config.toml`. Codex owns the separate plugin-content approval.
 ///
 /// Uses the marketplace identity and hook payload installed on disk,
 /// pruning stale active-marketplace entries while preserving every other
@@ -1176,7 +1176,7 @@ struct CodexHookTrustSyncOutcome {
 /// match a generated `TraceDecay` command are skipped (see
 /// [`codex_hook_command_invokes_tracedecay`]). The rewrite runs as a config
 /// transaction under the host-file write lock: an unreadable/unparseable
-/// `config.toml` surfaces as `Err` with the file untouched.
+/// `config.toml` or non-table hook record surfaces as `Err` with the file untouched.
 fn sync_codex_hook_trust(home: &Path, tracedecay_bin: &str) -> Result<CodexHookTrustSyncOutcome> {
     let (marketplace_name, entries) = codex_installed_hook_trust_entries(home)?;
     let config_path = codex_config_path(home);
@@ -1196,16 +1196,25 @@ fn sync_codex_hook_trust(home: &Path, tracedecay_bin: &str) -> Result<CodexHookT
                 || trusted_entries.iter().any(|entry| entry.trust_key == key)
         });
         for entry in &trusted_entries {
-            let recorded = state
-                .get(&entry.trust_key)
-                .and_then(|record| record.get("trusted_hash"))
-                .and_then(toml_edit::Item::as_str);
+            let record = state
+                .entry(&entry.trust_key)
+                .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()))
+                .as_table_like_mut()
+                .ok_or_else(|| TraceDecayError::Config {
+                    message: format!(
+                        "hook state record {:?} in {} is not a table; refusing to overwrite",
+                        entry.trust_key,
+                        config_path.display()
+                    ),
+                })?;
+            let recorded = record.get("trusted_hash").and_then(toml_edit::Item::as_str);
             if recorded == Some(entry.hash.as_str()) {
                 continue;
             }
-            let mut record = toml_edit::Table::new();
+            // Codex owns enabled and trusted_content_hash. Replacing the record
+            // would re-enable disabled hooks and discard the approved bundle
+            // fingerprint when this command declaration changes.
             record.insert("trusted_hash", toml_edit::value(entry.hash.clone()));
-            state.insert(&entry.trust_key, toml_edit::Item::Table(record));
         }
         let outcome = CodexHookTrustSyncOutcome {
             trusted: trusted_entries.len(),

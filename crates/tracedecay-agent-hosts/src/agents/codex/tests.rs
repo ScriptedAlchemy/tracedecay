@@ -528,6 +528,96 @@ trusted_hash = "sha256:foreign"
 }
 
 #[test]
+fn sync_codex_hook_trust_preserves_operator_approval_when_command_changes() {
+    for inline in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let plugin_dir = install_codex_personal_bootstrap(home.path(), TEST_BIN).unwrap();
+        let entries = managed_entries(TEST_BIN);
+        let entry = entries
+            .iter()
+            .find(|entry| entry.event_label == "session_start")
+            .unwrap();
+        let config_path = codex_config_path(home.path());
+        std::fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+        let original = if inline {
+            format!(
+                "[hooks.state]\n# operator approval\n\"{}\" = {{ trusted_hash = \"{}\", enabled = false, trusted_content_hash = \"sha256:reviewed-bundle\", future_approval = {{ owner = \"operator\" }} }}\n",
+                entry.trust_key, entry.hash
+            )
+        } else {
+            format!(
+                "[hooks.state]\n[hooks.state.\"{}\"]\ntrusted_hash = \"{}\"\n# operator approval\nenabled = false\ntrusted_content_hash = \"sha256:reviewed-bundle\"\nfuture_approval = {{ owner = \"operator\" }}\n",
+                entry.trust_key, entry.hash
+            )
+        };
+        std::fs::write(&config_path, original).unwrap();
+
+        let hooks_path = plugin_dir.join("hooks/hooks.json");
+        let mut hooks = load_json_file_strict(&hooks_path).unwrap();
+        hooks["hooks"]["SessionStart"][0]["hooks"][0]["timeout"] = json!(9);
+        safe_write_json_file(&hooks_path, &hooks).unwrap();
+        let changed_entries = codex_hook_trust_entries(&hooks).unwrap();
+        let changed = changed_entries
+            .iter()
+            .find(|changed| changed.trust_key == entry.trust_key)
+            .unwrap();
+        assert_ne!(changed.hash, entry.hash);
+
+        sync_codex_hook_trust(home.path(), TEST_BIN).unwrap();
+
+        let config = load_toml_file(&config_path).unwrap();
+        let record = &config["hooks"]["state"][&entry.trust_key];
+        assert_eq!(record["trusted_hash"].as_str(), Some(changed.hash.as_str()));
+        assert_eq!(record["enabled"].as_bool(), Some(false));
+        assert_eq!(
+            record["trusted_content_hash"].as_str(),
+            Some("sha256:reviewed-bundle"),
+            "only Codex may replace the operator-approved bundle fingerprint"
+        );
+        assert_eq!(
+            record["future_approval"]["owner"].as_str(),
+            Some("operator")
+        );
+        let updated = std::fs::read_to_string(&config_path).unwrap();
+        assert!(updated.contains("# operator approval"));
+
+        sync_codex_hook_trust(home.path(), TEST_BIN).unwrap();
+        assert_eq!(std::fs::read_to_string(&config_path).unwrap(), updated);
+    }
+}
+
+#[test]
+fn sync_codex_hook_trust_rejects_non_table_records_without_rewriting_config() {
+    for malformed in ["\"invalid-record\"", "[]"] {
+        let home = tempfile::tempdir().unwrap();
+        install_codex_personal_bootstrap(home.path(), TEST_BIN).unwrap();
+        let entries = managed_entries(TEST_BIN);
+        let first = entries.first().unwrap();
+        let last = entries.last().unwrap();
+        assert_ne!(first.trust_key, last.trust_key);
+        let config_path = codex_config_path(home.path());
+        std::fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+        let original = format!(
+            "# retain exact bytes on failure\n[hooks.state]\n\"{}\" = {{ trusted_hash = \"sha256:old\", enabled = false }}\n\"{}\" = {malformed}\n\"tracedecay@personal:hooks/hooks.json:retired:0:0\" = {{ trusted_hash = \"sha256:retired\" }}\n",
+            first.trust_key, last.trust_key
+        );
+        std::fs::write(&config_path, &original).unwrap();
+
+        let error = sync_codex_hook_trust(home.path(), TEST_BIN)
+            .err()
+            .expect("a malformed hook record must reject the transaction");
+
+        assert!(error.to_string().contains(&last.trust_key));
+        assert!(error.to_string().contains("is not a table"));
+        assert_eq!(
+            std::fs::read_to_string(&config_path).unwrap(),
+            original,
+            "failed sync must retain earlier hashes and retired records too"
+        );
+    }
+}
+
+#[test]
 fn sync_codex_hook_trust_prunes_stale_and_preserves_foreign_entries() {
     let home = tempfile::tempdir().expect("tempdir");
     install_codex_personal_bootstrap(home.path(), TEST_BIN).unwrap();
