@@ -13,6 +13,19 @@ SDK offers. The client also supports cancellation and resuming streams.
 - A reachable TraceDecay daemon application endpoint
 - An application token issued for that daemon
 
+## Try a pull request
+
+Open the **SDK conformance** run for the PR and copy the `npm install` command
+from its summary. The URL pins the SDK to a commit. Keep optional dependencies
+enabled so npm can install the matching native binding from the same preview.
+
+Maintainers can enable previews by installing the
+[pkg.pr.new GitHub App](https://github.com/apps/pkg-pr-new) for this repository
+and setting the Actions variable `TD_PKG_PR_NEW` to `true`. Set it to `false`
+to stop uploads. Only non-draft PRs from this repository that trigger SDK
+conformance can publish previews. The job waits for every platform installation
+check and the publication policy checks. It leaves npm versions and tags alone.
+
 ## Architecture
 
 The generated TypeScript client uses a Node-API binding to the TraceDecay Rust
