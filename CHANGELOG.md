@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.139](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.138...v1.0.0-beta.139) (2026-12-13)
+
+
+### Bug Fixes
+
+* **capture:** retain RFC3339 session times from Cursor envelopes ([#5210](https://github.com/ScriptedAlchemy/tracedecay/issues/5210)) ([13e377b](https://github.com/ScriptedAlchemy/tracedecay/commit/13e377bdcef59be47a014b5028cdab9a54def575))
+* **cli:** bind automation changes to the revision read ([#5244](https://github.com/ScriptedAlchemy/tracedecay/issues/5244)) ([42f0429](https://github.com/ScriptedAlchemy/tracedecay/commit/42f0429dd7559a1f7ce83fd1a61d6738ba3cfca2))
+* **cli:** report the refreshed daemon endpoint and restore outcome ([#5243](https://github.com/ScriptedAlchemy/tracedecay/issues/5243)) ([2589b63](https://github.com/ScriptedAlchemy/tracedecay/commit/2589b63f82244fd23476e6cdfd6d161ea22e8b35))
+* **cursor:** route preCompact through daemon pressure handling ([#5249](https://github.com/ScriptedAlchemy/tracedecay/issues/5249)) ([687960d](https://github.com/ScriptedAlchemy/tracedecay/commit/687960d934f0130bf5530adaa1b02b20ab6c58cf))
+* **daemon:** restore through the lifecycle guard on every exit ([#5214](https://github.com/ScriptedAlchemy/tracedecay/issues/5214)) ([268513d](https://github.com/ScriptedAlchemy/tracedecay/commit/268513d829575e3ec7ff7ab11c04e37887f67cc0))
+* **dashboard:** refresh trace evidence and scope pinned symbols ([#5240](https://github.com/ScriptedAlchemy/tracedecay/issues/5240)) ([559b47e](https://github.com/ScriptedAlchemy/tracedecay/commit/559b47e2064fd07348571df62a5bf7bfa9baab44))
+* **dashboard:** share scoped freshness and Doctor queries ([#5204](https://github.com/ScriptedAlchemy/tracedecay/issues/5204)) ([abf3710](https://github.com/ScriptedAlchemy/tracedecay/commit/abf371096d2cc64c341d5f80f3753588a9e2bb75))
+* **dashboard:** share verified graph acquisition across routes ([#5251](https://github.com/ScriptedAlchemy/tracedecay/issues/5251)) ([7d5d885](https://github.com/ScriptedAlchemy/tracedecay/commit/7d5d885236f06b2401f00b7230fa8dc45cedb48f))
+* **dashboard:** use daemon operation streams and cancellation ([#5250](https://github.com/ScriptedAlchemy/tracedecay/issues/5250)) ([c50e39c](https://github.com/ScriptedAlchemy/tracedecay/commit/c50e39c21d7cd28ac4381a103f6dc70a05e229e1))
+* **doctor:** count protected generations and draining roots correctly ([#5247](https://github.com/ScriptedAlchemy/tracedecay/issues/5247)) ([58d3c84](https://github.com/ScriptedAlchemy/tracedecay/commit/58d3c84cfe84dfc781c4e6d7918f85c4f4168d70))
+* **feedback:** resolve finding files to repository path and line ([#5157](https://github.com/ScriptedAlchemy/tracedecay/issues/5157)) ([373f2e2](https://github.com/ScriptedAlchemy/tracedecay/commit/373f2e2488310d827fba326763fe5c952afc3941))
+* **feedback:** stop re-announcing read findings on branch switches ([#5159](https://github.com/ScriptedAlchemy/tracedecay/issues/5159)) ([c103e96](https://github.com/ScriptedAlchemy/tracedecay/commit/c103e9678a5ccef37fbc8bfe552380acadab79e2))
+* **hooks:** preserve bounded Codex discovery coverage ([#5248](https://github.com/ScriptedAlchemy/tracedecay/issues/5248)) ([f1f5a64](https://github.com/ScriptedAlchemy/tracedecay/commit/f1f5a64e5be0755516a019957c0ef04eaaa03ac5))
+* **lcm:** hydrate summary previews through canonical content reads ([#5246](https://github.com/ScriptedAlchemy/tracedecay/issues/5246)) ([4257cdc](https://github.com/ScriptedAlchemy/tracedecay/commit/4257cdca7dccb8e8e5f110d32c89fe20398bd646))
+* **lsp:** sync hierarchy follow-up documents and keep item data ([#5253](https://github.com/ScriptedAlchemy/tracedecay/issues/5253)) ([365852e](https://github.com/ScriptedAlchemy/tracedecay/commit/365852e5c76136e3ab1c2c30adc46c2d5a5b2467))
+* **mcp:** negotiate initialization on projectless connections ([#5226](https://github.com/ScriptedAlchemy/tracedecay/issues/5226)) ([8ce626f](https://github.com/ScriptedAlchemy/tracedecay/commit/8ce626fb7c7c68aaf17d80923653b212a29f9a73))
+* **sdk:** derive problem details from the canonical schema ([#5239](https://github.com/ScriptedAlchemy/tracedecay/issues/5239)) ([583efbd](https://github.com/ScriptedAlchemy/tracedecay/commit/583efbddb967d76955eddadbfe6125217f589c75))
+* **sessions:** honor Cursor ownership and registry scope ([#5207](https://github.com/ScriptedAlchemy/tracedecay/issues/5207)) ([607b174](https://github.com/ScriptedAlchemy/tracedecay/commit/607b174b3750143481e42606bf055d771d166cc4))
+* **storage:** preserve schema failures after a refused close ([#5202](https://github.com/ScriptedAlchemy/tracedecay/issues/5202)) ([4cd0924](https://github.com/ScriptedAlchemy/tracedecay/commit/4cd0924ce3883d971747afb97d9e07c53a7d2471))
+
 ## [1.0.0-beta.138](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.137...v1.0.0-beta.138) (2026-12-11)
 
 
