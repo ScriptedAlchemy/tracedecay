@@ -120,7 +120,7 @@ test('discover models by category and inspect unbatched, hidden and repeated par
   const dir = await scratch(t);
   const models = await render('--list', '--json');
   assert.equal(new Set(models.map(m => m.id)).size, models.length);
-  for (const id of ['mill', 'landmark-library', 'bridge', 'rabbit', 'boat-repair', 'stations', 'parcel']) {
+  for (const id of ['mill', 'landmark-library', 'bridge', 'rabbit', 'boat-repair', 'stations', 'parcel', 'spring-workshop', 'spring-traveller', 'spring-bridge']) {
     assert.ok(models.some(m => m.id === id && m.category && m.title), id);
   }
   const harbor = await render('--list', '--search', 'harbor', '--json');

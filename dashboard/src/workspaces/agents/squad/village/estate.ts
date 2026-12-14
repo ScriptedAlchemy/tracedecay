@@ -1,7 +1,10 @@
 import * as T from 'three';
 import { squadHash } from '../layout.ts';
+import type { Look } from './springRoutes.ts';
+import { springScene } from './springScene.ts';
+import type { WalkCharacter } from './walkPeople.ts';
 import { walkScene } from './walkScene.ts';
-import type { WalkPose as GuidedPose } from './walkRoad.ts';
+import type { Road, WalkPose as GuidedPose } from './walkRoad.ts';
 import { atlas } from './atlas.ts';
 import { buildHome } from './architecture.ts';
 import { estateSlots, folderLandmark } from './estateLayout.ts';
@@ -39,13 +42,17 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
   let street: ReadonlyMap<string, number> = new Map();
   const anchors = new Map<string, { origin: T.Vector3; sign: T.Vector3; center: T.Vector3; size: number; top: number; front: number }>();
   let surface = walkSurface([], [], 1);
-  let guided: ReturnType<typeof walkScene> | undefined;
+  let guided: ReturnType<typeof walkScene | typeof springScene> | undefined;
   let guidedPose: GuidedPose | undefined;
+  let look: Look | undefined;
+  let stride = 0;
   let closed = false;
   function leaveGuided() {
     guided?.close();
     guided = undefined;
     guidedPose = undefined;
+    look = undefined;
+    stride = 0;
   }
   let roaming = false;
   let visited = false;
@@ -180,7 +187,7 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2, 1600 / Math.max(w, h)));
     renderer.setSize(w, h, false);
     if (guided) {
-      if (guidedPose) guided.draw(guidedPose, 0);
+      if (guidedPose) guided.draw(guidedPose, stride, look);
       return;
     }
     width = Math.max(LAND_WIDTH, LAND_DEPTH * Math.sin(pitch) * w / h);
@@ -291,21 +298,21 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
   window.addEventListener('blur', stop);
   document.addEventListener('visibilitychange', visibility);
   return {
-    walk(next: readonly Plot[], slots: ReadonlyMap<string, number>) {
+    walk(next: readonly Plot[], slots: ReadonlyMap<string, number>, islands = false): Road[] {
       stop();
       roaming = false;
       leaveGuided();
-      guided = walkScene(renderer, next, seed, slots);
+      guided = (islands ? walkScene : springScene)(renderer, next, seed, slots);
       return guided.roads;
     },
-    step(next: GuidedPose, phase: number) {
+    step(next: GuidedPose, phase: number, view?: Look) {
       guidedPose = next;
-      guided?.draw(next, phase);
+      look = view;
+      stride = phase;
+      return guided?.draw(next, phase, look);
     },
-    resident(id: string | undefined, active: boolean, waiting: boolean) {
-      if (!guided || !guidedPose) return;
-      guided.resident(id, active, waiting);
-      guided.draw(guidedPose, 0);
+    cast(people: readonly WalkCharacter[]) {
+      if (guided && guidedPose && guided.cast(people)) guided.draw(guidedPose, stride, look);
     },
     overview() {
       if (closed || !guided) return;

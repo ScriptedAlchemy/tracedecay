@@ -17,7 +17,7 @@ const result: ToolObservation = {
   id: 'check', kind: 'test', at, checkoutId: 'before', status: 'completed', exitCode: 0,
 };
 
-function resident(id: string, evidence: Pick<Actor, 'files' | 'tools'>): Resident {
+function resident(id: string, evidence: Pick<Actor, 'files' | 'tools' | 'threadId'>): Resident {
   return {
     actor: {
       id, name: id, provider: 'codex', parentId: 'lead', link: 'linked',
@@ -35,7 +35,7 @@ function resident(id: string, evidence: Pick<Actor, 'files' | 'tools'>): Residen
 it('reconstructs the recorded prefix, including edits to an earlier checkout', () => {
   const rejected = { ...edit, id: 'rejected', at: later, path: 'api/rejected.ts', status: 'failed' };
   const nextTool = { ...result, id: 'future', at: later, kind: 'file_search' as const };
-  const lead = resident('lead', { files: [rejected, edit], tools: [result, nextTool] });
+  const lead = resident('lead', { threadId: 'owner', files: [rejected, edit], tools: [result, nextTool] });
   const worker = resident('worker', { tools: [{ ...nextTool, kind: 'message' }] });
   const streets = [[lead, worker]];
   const moments = timeline(streets.flat());
@@ -45,6 +45,7 @@ it('reconstructs the recorded prefix, including edits to an earlier checkout', (
   ]);
   const start = reconstruct(streets, moments, 0).flat();
   expect(start.map((row) => row.actor.id)).toEqual(['lead']);
+  expect(start[0]!.actor.threadId).toBe('owner');
   expect(start[0]!.actor).toMatchObject({
     files: [edit], tools: [result], status: null, parentId: null, checkout: { id: 'before', branch: null },
   });
@@ -56,6 +57,7 @@ it('reconstructs the recorded prefix, including edits to an earlier checkout', (
   const end = reconstruct(streets, moments, 1).flat();
   const editing = end.find((row) => row.actor.id === 'lead')!;
   const messaging = end.find((row) => row.actor.id === 'worker')!;
+  expect(messaging.actor.threadId).toBeUndefined();
   expect(editing.actor.files).toEqual([edit, rejected]);
   expect(editing.home.paths).toEqual(new Set([edit.path]));
   expect(occupations(editing)).toEqual(['file_change', 'file_search']);

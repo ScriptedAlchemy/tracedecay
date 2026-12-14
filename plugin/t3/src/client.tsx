@@ -254,6 +254,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
           return result.value;
         },
         ...(workspace && current && {
+          currentActorId: current.id,
           ...('operatorPresence' in workspace &&
             (workspace.operatorPresence === 'focused' || workspace.operatorPresence === 'composing') &&
             !notice && !model.coverage.stale && {

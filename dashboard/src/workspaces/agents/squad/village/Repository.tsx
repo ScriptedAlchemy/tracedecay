@@ -108,6 +108,7 @@ export function useSurvey(read: ProjectWork['readMap'], stale: boolean, files: s
 export function Repository({
   survey,
   departure,
+  travellerId,
   snapshot,
   inspect,
   scope,
@@ -117,6 +118,7 @@ export function Repository({
 }: {
   survey: ReturnType<typeof useSurvey>;
   departure?: string | undefined;
+  travellerId?: string | undefined;
   snapshot?: 'saved' | 'historical';
   inspect?: ProjectWork['inspectPath'];
   scope: string;
@@ -644,6 +646,8 @@ export function Repository({
       >
         <canvas ref={canvas} aria-hidden="true" />
         {onFoot && graphics.current && <Walk graphics={graphics.current} plots={plots}
+          traveller={people.find(({ actor }) => actor.id === travellerId &&
+            actor.checkout?.id === value.checkoutId && actor.checkout.branch === value.branch)}
           bookmark={walking.bookmark} initial={spot?.key} exit={endWalk}
           back={query.directory ? up : undefined} inspectable={!!inspect} residents={visitorsAt} visitResident={visit}
           visit={(plot) => {

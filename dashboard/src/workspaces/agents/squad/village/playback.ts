@@ -222,6 +222,7 @@ export function reconstruct(streets: Streets, moments: readonly Moment[], index:
     return [{
       actor: {
         id: actor.id,
+        ...(actor.threadId && { threadId: actor.threadId }),
         name: actor.name,
         provider: actor.provider,
         link: 'root' as const,

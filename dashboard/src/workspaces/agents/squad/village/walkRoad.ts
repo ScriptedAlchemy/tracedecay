@@ -1,7 +1,7 @@
 import type { crossing } from './atlasTerrain.ts';
 
 export type WalkPose = { path: string; distance: number; side: number; facing: 1 | -1 };
-export type Road = ReturnType<typeof walkRoad>;
+export type Road = Pick<ReturnType<typeof walkRoad>, 'path' | 'near' | 'far' | 'length'>;
 
 export function walkRoad(path: string, bridge: ReturnType<typeof crossing>, length: number) {
   const { start, end, sections, span, deck } = bridge;

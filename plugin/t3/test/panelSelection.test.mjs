@@ -28,11 +28,13 @@ async function mountSquad(t) {
     window.mode = 'ready';
     window.opened = [];
     window.readScopes = [];
+    window.readSignals = [];
     window.client = {
       commandAvailability: () => ({ available: false }),
       async invoke(_identity, operation, _input, options) {
         if (operation.localId !== 'squad') return { ok: false, code: 'forbidden', retryable: false };
         window.readScopes.push(options.scope);
+        window.readSignals.push(options.signal);
         if (window.mode === 'denied') return { ok: false, code: 'forbidden', retryable: false };
         return { ok: true, value: { revision: 1, state: 'ready', next: null, threads: [{
           type: 'thread', threadId: 'lead', revision: '1', watermark: 1, gaps: [],
@@ -76,6 +78,18 @@ async function remount(page, next) {
   await page.evaluate(() => window.unmount());
   await page.getByRole('region', { name: 'Attention' }).waitFor({ state: 'detached' });
   await page.evaluate(next => window.show(next), next ?? scope);
+  await openAttention(page);
+}
+
+async function changeScope(page, next) {
+  await page.evaluate(async next => {
+    window.previousScopeRead = window.readSignals.at(-1);
+    await window.show(next);
+  }, next);
+  // root.render schedules a commit. The old read's cancellation and a new
+  // live read establish that the new scope, rather than the old DOM, is ready.
+  await page.waitForFunction(() => window.previousScopeRead.aborted &&
+    window.readSignals.some(signal => signal !== window.previousScopeRead && !signal.aborted));
   await openAttention(page);
 }
 
@@ -169,13 +183,42 @@ test('a remembered selection never leaks into a foreign scope and returns with i
     { ...scope, projectId: 'other-project' },
     { ...scope, environmentId: 'other-env' },
   ]) {
-    await page.evaluate(() => window.unmount());
-    await page.evaluate(next => window.show(next), foreign);
-    await openAttention(page);
+    await remount(page, foreign);
     assert.equal(await selectedHeading(page).count(), 0, JSON.stringify(foreign));
+    await page.getByRole('button', { name: 'Agents', exact: true }).click();
+    await page.getByRole('region', { name: 'Agent roster' })
+      .getByRole('button', { name: 'Delegate, codex, running', exact: true }).click();
+    assert.equal(await selectedHeading(page).textContent(), 'Delegate');
   }
   await remount(page);
   assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
+  await remount(page, { ...scope, threadId: 'other-thread' });
+  assert.equal(await selectedHeading(page).textContent(), 'Delegate');
+  assert.deepEqual(await page.evaluate(() => window.opened), []);
+  assert.deepEqual(errors, []);
+});
+
+test('an in-place thread scope change clears selection and restores only that thread’s remembered choice', {
+  skip: !process.env.T3_ROOT, timeout: 90000,
+}, async t => {
+  const { page, errors } = await mountSquad(t);
+  await page.evaluate(() => window.show());
+  await openAttention(page);
+  await attention(page).getByRole('button', { name: 'Grandchild', exact: true }).click();
+  assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
+
+  const foreign = { ...scope, threadId: 'other-thread' };
+  await changeScope(page, foreign);
+  assert.equal(await selectedHeading(page).count(), 0);
+  await page.getByRole('button', { name: 'Agents', exact: true }).click();
+  await page.getByRole('region', { name: 'Agent roster' })
+    .getByRole('button', { name: 'Delegate, codex, running', exact: true }).click();
+  assert.equal(await selectedHeading(page).textContent(), 'Delegate');
+  await changeScope(page, scope);
+  assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
+  await changeScope(page, foreign);
+  assert.equal(await selectedHeading(page).textContent(), 'Delegate');
+  assert.deepEqual(await page.evaluate(() => window.opened), []);
   assert.deepEqual(errors, []);
 });
 

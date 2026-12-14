@@ -102,6 +102,7 @@ export interface MapQuery {
   branches: boolean;
 }
 export interface ProjectWork {
+  readonly currentActorId?: string;
   readonly operator?: { readonly actorId: string; readonly state: 'focused' | 'composing' };
   inspectPath?: (path: string) => void;
   readMap?: (query: MapQuery, signal: AbortSignal) => Promise<RepositorySurvey>;
@@ -135,6 +136,7 @@ export interface ToolObservation {
 }
 
 export interface Actor {
+  readonly threadId?: string;
   readonly settled?: boolean;
   readonly quiet?: boolean;
   readonly files?: readonly FileObservation[];

@@ -51,8 +51,6 @@ export function mountWorld(
   const gl = renderer.getContext() as WebGL2RenderingContext;
   const scene = new T.Scene();
   const visitor = traveller(scene);
-  batch(visitor.writing);
-  batch(visitor.root);
   let here: string | undefined;
   const port = group(scene);
   const harbor = journeys(port);
@@ -76,7 +74,7 @@ export function mountWorld(
   let level: WorldView['level'] = 'home';
   const detailed = new Map<
     string,
-    { rig: ReturnType<typeof creature>; building: T.Group; key: string; location: T.Vector3 }
+    { rig: ReturnType<typeof creature> | undefined; building: T.Group; key: string; location: T.Vector3 }
   >();
   let lastTags = '';
   let markerKey = '';
@@ -194,7 +192,7 @@ export function mountWorld(
     const ids = new Set(visible.map((c) => c.row.actor.id));
     for (const [id, d] of detailed)
       if (!ids.has(id)) {
-        dispose(d.rig.root);
+        if (d.rig) dispose(d.rig.root);
         dispose(d.building);
         detailed.delete(id);
       }
@@ -204,6 +202,7 @@ export function mountWorld(
       const current = detailed.get(id);
       const outcomes = replayOutcomes.get(id) ?? {};
       const key = JSON.stringify([
+        row.actor.threadId,
         house.x,
         house.z,
         row.place,
@@ -232,15 +231,19 @@ export function mountWorld(
       );
       if (affected.has(id)) distress(building, Math.sign(c.angle) * 1.86, 2.67, 1.71, 1.19);
       batch(building);
-      const rig = current?.rig ?? creature(home.seed % 4, home.seed);
-      crowd.add(rig.root);
+      const rig = row.actor.threadId ? current?.rig ?? creature(home.seed % 4, home.seed) : undefined;
+      if (rig) {
+        rig.root.userData = { actorId: id, threadId: row.actor.threadId };
+        crowd.add(rig.root);
+      } else if (current?.rig) dispose(current.rig.root);
       const location = replayMoment && current ? current.location : c.at.clone();
       detailed.set(id, { key, building, rig, location });
       renderer.shadowMap.needsUpdate = true;
     }
     const operator = here && !stale && !replayMoment && citizens.find((c) => c.row.actor.id === here);
     visitor.root.visible = false;
-    if (operator) {
+    if (operator && operator.row.actor.threadId) {
+      visitor.root.userData = { actorId: operator.row.actor.id, threadId: operator.row.actor.threadId };
       const index = level === 'district' ? pages[operator.street]!.area.first : operator.street;
       const at = level === 'home' ? operator.at : pins.get(index);
       if (at && (level !== 'home' || detailed.has(operator.row.actor.id))) {
@@ -248,6 +251,7 @@ export function mountWorld(
         visitor.root.position.copy(at);
         visitor.root.position.x += (level === 'home' ? Math.sign(operator.angle) * 1.63 : 1.49) * ratio;
         visitor.root.position.z += (level === 'home' ? 0.16 : 1.19) * ratio;
+        visitor.root.rotation.y = -0.24 * Math.sign(operator.angle);
         visitor.root.scale.setScalar(ratio);
         visitor.root.visible = true;
       }
@@ -319,7 +323,7 @@ export function mountWorld(
   function pose() {
     for (const c of citizens) {
       const d = detailed.get(c.row.actor.id);
-      if (!d) continue;
+      if (!d?.rig) continue;
       const { rig, location } = d;
       const focused = c.row.actor.id === chosen;
       const task = c.tasks[0]!;
@@ -410,8 +414,9 @@ export function mountWorld(
     aim.lerp(target, smooth);
     span += (width - span) * smooth;
     if (changed || moving) view();
-    const animate =
-      (replayWalking || work || time < animateUntil) && !paused && !stale;
+    const writing = visitor.root.visible && visitor.writing.visible && !paused;
+    if (writing) visitor.pose(true, now / 1000);
+    const animate = (replayWalking || work || time < animateUntil) && !paused && !stale;
     if (animate) time += dt;
     if (animate || changed || moving) {
       pose();
@@ -420,7 +425,7 @@ export function mountWorld(
     }
     renderer.render(scene, camera);
     changed = false;
-    if (animate || moving) {
+    if (animate || moving || writing) {
       fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
       schedule();
     }
@@ -721,7 +726,7 @@ export function mountWorld(
     update,
     presence(actorId?: string, composing = false) {
       here = actorId;
-      visitor.writing.visible = composing;
+      visitor.pose(composing);
       wake();
     },
     zoom,

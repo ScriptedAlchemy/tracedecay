@@ -25,24 +25,32 @@ vi.mock('three', async (importOriginal) => ({
   }),
 }));
 
-vi.mock('./paint.ts', async (importOriginal) => ({
-  ...(await importOriginal<typeof paint>()),
-  paper: () => {
-    const texture = new T.Texture();
-    return {
-      c: {
-        fillRect() {}, translate() {}, scale() {}, stroke() {},
-        fillText(label: string) { texture.name = label; },
-      },
-      dab() {},
-      wash() { return '#ffffff'; },
-      finish() { return texture; },
-    };
-  },
-  leaves: () => new T.Texture(),
-  shingles: () => new T.Texture(),
-  skyline: () => new T.Texture(),
-}));
+vi.mock('./paint.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof paint>();
+  return {
+    ...actual,
+    paper: (_width: number, _height: number, seed: number) => {
+      const texture = new T.Texture();
+      return {
+        c: {
+          fillRect() {}, translate() {}, scale() {}, stroke() {},
+          beginPath() {}, moveTo() {}, lineTo() {}, quadraticCurveTo() {}, closePath() {}, fill() {},
+          createLinearGradient() { return { addColorStop() {} }; },
+          createRadialGradient() { return { addColorStop() {} }; },
+          measureText() { return { width: 0 }; },
+          fillText(label: string) { texture.name = label; },
+        },
+        random: actual.brush(seed),
+        dab() {},
+        wash() { return '#ffffff'; },
+        finish() { return texture; },
+      };
+    },
+    leaves: () => new T.Texture(),
+    shingles: () => new T.Texture(),
+    skyline: () => new T.Texture(),
+  };
+});
 
 const folder = (path: string, extension: string, files: number, changed = 0): RepositoryEntry => ({
   path, extension, files, changed, folder: true,
@@ -337,7 +345,7 @@ describe('repository village geometry', () => {
     graphics.close();
   });
 
-  it('hands the renderer between guided Walk and Free roam without passive effects repainting another scene', () => {
+  it.each([false, true])('hands the renderer between guided Walk and Free roam without passive effects repainting another scene (islands %s)', (islands) => {
     canvasEnvironment();
     let resized = () => {};
     vi.stubGlobal('ResizeObserver', class {
@@ -358,7 +366,7 @@ describe('repository village geometry', () => {
     expect(graphics.roam(true)).toBe(true);
     graphics.control('forward', true);
     expect(schedule).toHaveBeenCalledOnce();
-    const roads = graphics.walk(plots, estateSlots(plots.map(p => p.key), 6));
+    const roads = graphics.walk(plots, estateSlots(plots.map(p => p.key), 6), islands);
     expect(cancel).toHaveBeenCalledWith(42);
     expect(graphics.save()).toBeNull();
     graphics.step({ path: roads[0]!.path, distance: 0.1, side: 0, facing: 1 }, 0);
@@ -372,7 +380,7 @@ describe('repository village geometry', () => {
     expect(rendered.calls.length).toBe(count);
     resized();
     expect(rendered.lastCall![0]).toBe(guidedScene);
-    graphics.resident(undefined, false, false);
+    graphics.cast([]);
     expect(rendered.lastCall![0]).toBe(guidedScene);
     graphics.overview();
     expect(rendered.lastCall![0]).toBe(estateScene);

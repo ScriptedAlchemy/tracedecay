@@ -15,6 +15,12 @@ import { shingles } from '../../src/workspaces/agents/squad/village/paint.ts';
 import { parcel } from '../../src/workspaces/agents/squad/village/parcels.ts';
 import { region } from '../../src/workspaces/agents/squad/village/region.ts';
 import * as signals from '../../src/workspaces/agents/squad/village/signals.ts';
+import { springKeeper, springTraveller } from '../../src/workspaces/agents/squad/village/springCast.ts';
+import { ridges, springGarden } from '../../src/workspaces/agents/squad/village/springGarden.ts';
+import { springHall } from '../../src/workspaces/agents/squad/village/springHall.ts';
+import { springGlasshouse, springObservatory } from '../../src/workspaces/agents/squad/village/springLandmarks.ts';
+import { glowPost, promenade, springBridge } from '../../src/workspaces/agents/squad/village/springRiver.ts';
+import { springWorkshop } from '../../src/workspaces/agents/squad/village/springWorkshop.ts';
 import { house, post, roofs } from '../../src/workspaces/agents/squad/village/town.ts';
 import { yard } from '../../src/workspaces/agents/squad/village/workshops.ts';
 
@@ -95,19 +101,14 @@ for (const pose of ['waiting', 'selected', 'asleep']) {
 }
 
 // Walking branches add these builders to the same signals module.
-const { traveller, requestLantern, districtHouses }: typeof signals & {
-  traveller?: (parent: Group) => { writing: Group };
+const { requestLantern, districtHouses }: typeof signals & {
   requestLantern?: (parent: Group) => void;
   districtHouses?: (parent: Group, population: number, seed: number) => void;
 } = { ...signals };
-if (traveller) {
-  for (const writing of [false, true]) {
-    add('Residents', writing ? 'traveller-writing' : 'traveller', writing ? 'Operator with slate' : 'Operator', root => {
-      const slate = traveller(root).writing;
-      slate.name = 'slate';
-      slate.visible = writing;
-    });
-  }
+for (const writing of [false, true]) {
+  add('Residents', writing ? 'traveller-writing' : 'traveller', writing ? 'Operator with slate' : 'Operator', root => {
+    signals.traveller(root).pose(writing);
+  });
 }
 
 const files = ['src/index.ts', 'lib.rs', 'styles.css', 'README.md'];
@@ -163,6 +164,20 @@ add('Landscape', 'atlas', 'Islands and landmarks', (root, { seed }) => {
     root.add(lot);
   });
 });
+
+const street = 'Spring street';
+add(street, 'spring-workshop', 'Open workshop and hanging sign', (root, { path, seed }) => springWorkshop(root, path, seed));
+add(street, 'spring-hall', 'Guild hall and banner', (root, { path, seed }) => springHall(root, path, seed));
+add(street, 'spring-observatory', 'Observatory with telescope', springObservatory);
+add(street, 'spring-glasshouse', 'Glasshouse and plant beds', springGlasshouse);
+add(street, 'spring-traveller', 'Traveller with satchel', root => springTraveller(root));
+add(street, 'spring-fox', 'Fox apprentice', root => springKeeper(root, 'fox'));
+add(street, 'spring-rabbit', 'Rabbit clerk', root => springKeeper(root, 'rabbit'));
+add(street, 'spring-bridge', 'Arched stone bridge', (root, { seed }) => springBridge(root, seed));
+add(street, 'spring-lantern', 'Quayside lantern post', root => glowPost(root, 0, 0, 0));
+add(street, 'spring-promenade', 'Cobbles, banks and stairs', (root, { seed }) => promenade(root, seed));
+add(street, 'spring-garden', 'Cherry trees, flowers and riverbank', (root, { seed }) => springGarden(root, seed));
+add(street, 'spring-ridges', 'Hills and lighthouses', (root, { seed }) => ridges(root, seed));
 
 export default function build(root: Group, options: Options) {
   const preset = catalog.find(item => item.id === options.model);
