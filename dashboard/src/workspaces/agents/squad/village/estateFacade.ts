@@ -12,7 +12,12 @@ opening.lineTo(0.5, 0);
 opening.lineTo(0.5, 0.65);
 opening.absellipse(0, 0.65, 0.5, 0.35, 0, Math.PI, false, 0);
 opening.closePath();
-const glassArch = new T.ExtrudeGeometry(opening, { depth: 1, bevelEnabled: false, curveSegments: 6 });
+// Repeated windows share the same triangle corners. Index matching complete
+// vertices once, retaining the flat normals and UV seams without resurveying
+// those duplicate corners in every storey and lot.
+const glassArch = mergeVertices(new T.ExtrudeGeometry(opening, {
+  depth: 1, bevelEnabled: false, curveSegments: 6,
+}), 1e-8);
 const frameShape = opening.clone();
 const aperture = new T.Path();
 aperture.moveTo(-0.38, 0.12);

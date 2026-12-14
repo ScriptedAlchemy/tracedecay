@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { ball, beam, bevelBox, box, disc, group, panel, point, shape, tau, v } from './models.ts';
 import { brush, leaves } from './paint.ts';
 import { foliage, roofs } from './town.ts';
@@ -21,10 +22,10 @@ const accents = ['#ff7768', '#ffd94e', '#ca8cc1', '#78d3b6'] as const;
 const glass = ['#82b3ad', '#b3d8d4', '#9bc6c5', '#a8ceca'] as const;
 const pane = new T.SphereGeometry(1, 4, 9, tau / 4 - tau / 24, tau / 12, 0, tau / 4);
 const ring = new T.TorusGeometry(1, 0.055, 6, 28);
-const gableWall = new T.ExtrudeGeometry(
+const gableWall = mergeVertices(new T.ExtrudeGeometry(
   new T.Shape([new T.Vector2(-0.5, 0), new T.Vector2(0.5, 0), new T.Vector2(0, 1)]),
   { depth: 1, bevelEnabled: false },
-).translate(0, 0, -0.5);
+), 1e-8).translate(0, 0, -0.5);
 
 let pearLeaves: T.MeshBasicMaterial | undefined;
 function roof(index: 0 | 1 | 2) {
@@ -34,7 +35,9 @@ function roof(index: 0 | 1 | 2) {
 const archProfile = new T.Shape();
 archProfile.absarc(0, 0, 1, 0, Math.PI, false);
 archProfile.absarc(0, 0, 0.78, Math.PI, 0, true);
-const arch = new T.ExtrudeGeometry(archProfile, { depth: 1, bevelEnabled: false, curveSegments: 6 });
+const arch = mergeVertices(new T.ExtrudeGeometry(archProfile, {
+  depth: 1, bevelEnabled: false, curveSegments: 6,
+}), 1e-8);
 
 const cottageFront = new T.Shape([
   new T.Vector2(-1.34, 0), new T.Vector2(1.34, 0), new T.Vector2(1.34, 2.2), new T.Vector2(-1.34, 2.2),
@@ -48,7 +51,9 @@ for (const [x, bottom, width, height] of [[-0.88, 0.94, 0.58, 0.75], [0.88, 0.94
   hole.closePath();
   cottageFront.holes.push(hole);
 }
-const cottageFacade = new T.ExtrudeGeometry(cottageFront, { depth: 0.28, bevelEnabled: false, curveSegments: 6 });
+const cottageFacade = mergeVertices(new T.ExtrudeGeometry(cottageFront, {
+  depth: 0.28, bevelEnabled: false, curveSegments: 6,
+}), 1e-8);
 
 function roundWindow(p: T.Object3D, x: number, y: number, z: number, r: number) {
   const frame = group(p, x, y, z);
