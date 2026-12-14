@@ -149,6 +149,13 @@ try {
     facade_package: identity(facadeTarball), observations,
   };
   writeFileSync(path.join(packageRoot, "native-installation.json"), JSON.stringify(result, null, 2) + "\n");
+  const preview = process.env.TD_SDK_PREVIEW_DIR;
+  if (preview) {
+    mkdirSync(preview, { recursive: true });
+    copyFileSync(addon, path.join(preview, "tracedecay_sdk_node.node"));
+    copyFileSync(facadeTarball, path.join(preview, "facade.tgz"));
+    writeFileSync(path.join(preview, "receipt.json"), JSON.stringify(result));
+  }
   console.log(JSON.stringify(result, null, 2));
 } finally {
   rmSync(scratch, { recursive: true, force: true });
