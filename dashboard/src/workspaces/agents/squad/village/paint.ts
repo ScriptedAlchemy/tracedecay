@@ -182,7 +182,7 @@ export function shingles(colors: readonly string[]) {
 }
 
 export function leaves(palette: readonly string[]) {
-  const { c, dab, random: r, finish } = paper(256, 224, 124);
+  const { dab, random: r, finish } = paper(256, 224, 124);
   for (let i = 0; i < 740; i++) {
     const theta = i * 2.4,
       radius = Math.sqrt(r());

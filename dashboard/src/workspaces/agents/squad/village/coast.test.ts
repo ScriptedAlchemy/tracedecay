@@ -284,11 +284,14 @@ it('keeps the sailing hull and its neighbours in place when PR rank and size cha
   const [sailing, docked] = bounds();
   port.moor([boats[2]!, { ...boats[0]!, scale: 0.7 }, boats[1]!]);
   expect(port.sailing).toBe(true);
+  for (const hull of bounds()) expect(hull.intersectsBox(cargo)).toBe(false);
   expect(bounds().slice(0, 2)).toEqual([sailing, docked]);
   for (let t = 4300; t <= 14000; t += 100) port.advance(t, false);
   expect(port.sailing).toBe(false);
   expect(bounds()[0]!.getSize(v()).y).toBeCloseTo(sailing!.getSize(v()).y * 0.7);
   expect(bounds()[1]).toEqual(docked);
+  for (const hull of bounds()) expect(hull.intersectsBox(cargo)).toBe(false);
+  dispose(dock);
   dispose(fleet);
 });
 

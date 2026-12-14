@@ -1,5 +1,5 @@
 import * as T from 'three';
-import { ball, beam, bevelBox, box, disc, group, panel, point, shape, v } from './models.ts';
+import { ball, beam, bevelBox, box, disc, group, panel, shape, v } from './models.ts';
 import { paper } from './paint.ts';
 import { finishSurface } from './surfaces.ts';
 import { archedFrame, archedPanel } from './architecturalProfiles.ts';

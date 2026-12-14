@@ -1,7 +1,7 @@
 import type { Object3D } from 'three';
 import { districtRoof, districtStorey } from './townConstruction.ts';
 import { orchardTree } from './streetTrees.ts';
-import { ball, box, disc, group } from './models.ts';
+import { ball, box, group } from './models.ts';
 import { cagedLantern, clothFlag, curledSheet, ironRing, turned } from './craftedProps.ts';
 import { finishSurface } from './surfaces.ts';
 
