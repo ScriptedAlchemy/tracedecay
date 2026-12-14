@@ -195,12 +195,12 @@ export function promenade(parent: T.Group, seed: number) {
       }
       if (Math.abs(z - river.crossing) < 1.34) continue;
       stone(wall, coping, 0, 0.058, 0, 0.42, 0.127, d);
-      if (z > -6 && !east) continue;
+      if (z > -6.4 && !east) continue;
       stone(wall, tint(), 0, 0.233, 0, 0.32, 0.265, d);
       stone(wall, coping, 0, 0.393, 0, 0.392, 0.082, d);
     }
   }
-  for (let i = 0; i < 7; i++) {
+  for (let i = 0; i < 6; i++) {
     const z = 2.35 - i * 1.43, x = bank(z);
     const p = group(parent, x, 0, z);
     box(p, '#80503a', 0, 0.39, 0, 0.17, 0.78, 0.17);
@@ -220,7 +220,7 @@ export function hallStairs(parent: T.Group, tint: () => string) {
     const y = (i + 1) * stairs.height;
     box(parent, '#907261', 0, y / 2 - 0.05, z, 2.36, y, stairs.depth);
     for (let j = -2; j <= 2; j++)
-      stone(parent, j % 2 ? '#cbad92' : '#d9c2a8', j * 0.474, y - 0.08, z, 0.47, 0.16, stairs.depth + 0.023);
+      stone(parent, j % 2 ? '#cbad92' : '#d9c2a8', j * 0.474, y - 0.08, z, 0.47, 0.16, stairs.depth + 2 * stairs.nosing);
     for (const side of [-1, 1]) {
       if (i % 4 === 0) glowPost(parent, 1.29 * side, y, z, 0.87);
       stone(parent, tint(), side * 1.29, y / 2 + 0.11, z, 0.24, y + 0.22, stairs.depth);
@@ -238,11 +238,12 @@ export function hallStairs(parent: T.Group, tint: () => string) {
     box(sign, '#f4c04c', 0, 2.48, 0.068, 0.21, 0.21, 0.025).rotation.z = Math.PI / 4;
     box(sign, '#343465', 0, 2.48, 0.091, 0.12, 0.12, 0.025).rotation.z = Math.PI / 4;
   }
+  stone(parent, '#d9c2a8', 0, terrace - 0.075, -14.9, 2.34, 0.16, 0.46);
   box(parent, '#9b8974', -2, terrace / 2 - 0.01, -19.68, 13.2, terrace, 10);
   for (let i = 0; i < 6; i++) for (let j = -10; j <= 5; j++) {
     const x = j * 0.774 + (i % 2 ? 0.39 : 0);
     stone(parent, tint(), x, 0.143 + i * 0.286, -14.83, 0.769, 0.284, 0.38);
-    if (i === 5) stone(parent, coping, x, terrace + 0.02, -14.82, 0.78, 0.1, 0.45);
+    if (i === 5 && Math.abs(x) > 1.2) stone(parent, coping, x, terrace + 0.02, -14.82, 0.78, 0.1, 0.45);
   }
 }
 

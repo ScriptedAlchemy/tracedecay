@@ -1,4 +1,4 @@
-import { type MouseEventHandler, type ReactNode, useEffect, useId, useMemo, useLayoutEffect, useRef, useState } from 'react';
+import { lazy, Suspense, type MouseEventHandler, type ReactNode, useEffect, useId, useMemo, useLayoutEffect, useRef, useState } from 'react';
 import { actorLabel, actorStatus } from '../model.ts';
 import { operatorLabels } from './operatorVisit.ts';
 import { StreetGuide } from './StreetGuide.tsx';
@@ -18,7 +18,10 @@ import { tipLabel, boatWear, wearNames, wearGuide } from './wear.ts';
 import { squadHash } from '../layout.ts';
 import type { ProjectWork, SquadViewProps } from '../model.ts';
 import type { WorldView } from './world.ts';
+import type { WalkBookmark } from './Walk.tsx';
 import './Village.css';
+
+const CoastalWalk = lazy(() => import('./CoastalWalk.tsx'));
 
 interface VillageProps {
   streets: readonly (readonly Resident[])[];
@@ -110,6 +113,9 @@ export function Village({
   const town = useRef<HTMLDivElement>(null);
   const exploreId = useId();
   const exploreButton = useRef<HTMLButtonElement>(null);
+  const walkButton = useRef<HTMLButtonElement>(null);
+  const returnToWalk = useRef(false);
+  const [outing, setOuting] = useState<{ scope: string | undefined; owner: string; bookmark: WalkBookmark } | null>(null);
   const [exploring, setExploring] = useState(false);
   function closeExplore() {
     setExploring(false);
@@ -203,6 +209,30 @@ export function Village({
   const [links, toggleLinks] = useState(false);
   const [loaded, setLoaded] = useState<Scene | null>(null);
   const ready = loaded !== null;
+  const walking = !!outing && ready && !stale && live && outing.scope === scope;
+  useEffect(() => {
+    if (stale) setOuting(null);
+  }, [stale]);
+  useLayoutEffect(() => {
+    if (!walking && returnToWalk.current) {
+      returnToWalk.current = false;
+      walkButton.current?.focus({ preventScroll: true });
+    }
+  }, [walking]);
+  function leaveStreet() {
+    returnToWalk.current = true;
+    setOuting(null);
+  }
+  function enterStreet() {
+    const rows = people.filter(r => r.actor.threadId);
+    const owner = rows.find(r => r.actor.id === selectedId) ?? rows.find(r => r.requests) ??
+      rows.find(r => r.actor.id === projectWork?.currentActorId) ?? rows.find(working) ?? rows[0];
+    watch.stop();
+    setExploring(false);
+    onDismissDrawer?.();
+    rewind(null);
+    setOuting({ scope, owner: owner?.actor.id ?? '', bookmark: {} });
+  }
   const focus = streets.findIndex((rows) => rows.some((r) => r.actor.id === selectedId));
   const page = streets.findIndex((rows) => rows.some((r) => r.actor.id === anchor));
   const index = focus < 0 ? Math.max(0, page) : focus;
@@ -451,7 +481,8 @@ export function Village({
         data-world="true"
         onKeyDown={(e) => {
           if (e.key !== 'Escape') return;
-          if (exploring) closeExplore();
+          if (walking) leaveStreet();
+          else if (exploring) closeExplore();
           else reset();
         }}
       >
@@ -461,6 +492,15 @@ export function Village({
           onWheel={() => navigation.current++}
         >
           <canvas ref={host} aria-hidden="true" />
+          {walking && <Suspense fallback={<button type="button" className="td-town-loading" onClick={leaveStreet}>Opening streets… Cancel</button>}>
+            <CoastalWalk world={loaded} people={people} ownerId={outing.owner} bookmark={outing.bookmark}
+              travellerId={hostActorId ?? projectWork?.currentActorId} exit={leaveStreet}
+              selectedId={selectedId} arrive={id => { if (selectedId !== id) follow(id); }}
+              visit={id => { leaveStreet(); if (selectedId !== id) follow(id); }}
+              visitBoat={id => { leaveStreet(); visit(id); }} inspect={inspect}
+              requests={onShowRequests} discriminators={discriminators} />
+          </Suspense>}
+          {!walking && <>
           {!ready && (
             <span className="td-town-loading" role="status">
               Opening the village…
@@ -493,8 +533,8 @@ export function Village({
             </span>}
           </div>
           <div className="td-town-tools">
-            {!replay && live && walkToRepository && <button type="button" onClick={walkToRepository}
-              aria-label="Walk the repository">Walk</button>}
+            {!replay && live && ready && !stale && <button type="button" ref={walkButton}
+              onClick={enterStreet} aria-label="Walk Bramblewick">Walk</button>}
             {!replay && (
               <button
                 type="button"
@@ -614,7 +654,9 @@ export function Village({
               {people.length ? 'Drag to explore · Scroll or pinch to zoom' : 'No agents in this view'}
             </span>
           )}
+          </>}
         </div>
+        {!walking && <>
         <div className="td-town-dock" data-replay={Boolean(replay)}>
           {!replay && (
             <nav aria-label="Village controls">
@@ -663,6 +705,7 @@ export function Village({
         {!replay && exploring && !drawerOpen && (
           <section id={exploreId} className="td-town-explore" aria-label="Explore">
             <button type="button" onClick={closeExplore}>Close Explore</button>
+            {walkToRepository && <button type="button" onClick={walkToRepository}>Walk the repository</button>}
             {view && <p className="td-town-map-counts">
               {view.detailed} visible · {view.residents - view.detailed}{' '}
               {view.level === 'home' ? 'outside view' : 'folded'} · {omissions}
@@ -843,6 +886,7 @@ export function Village({
             </button>
           </div>
         ) : null}
+        </>}
       </div>
     </>
   );

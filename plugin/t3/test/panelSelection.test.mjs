@@ -537,3 +537,54 @@ test('the emitted village follows the local operator without replaying an agent 
     assert.deepEqual(await page.evaluate(() => window.opened), []);
     assert.deepEqual(errors, []);
   });
+
+test('the village walk reaches a real doorstep without graph coverage and opens its file and owning request',
+  { skip: !process.env.T3_ROOT, timeout: 90000 }, async t => {
+    const { page, errors } = await mountSquad(t);
+    await page.evaluate(() => {
+      const child = window.roster[2];
+      child.checkout = { id: 'child', name: 'Child', digest: 'b'.repeat(64), branch: 'main' };
+      child.files = [{ id: 'edit', kind: 'file_change', checkoutId: 'child', status: 'completed',
+        at: '2026-12-12T00:00:00Z', path: 'src/shore.ts' }];
+      const invoke = window.client.invoke;
+      window.client.invoke = async (...args) => {
+        const result = await invoke(...args);
+        if (result.ok) result.value.threads.push({ ...result.value.threads[0],
+          threadId: 'grandchild', actors: [child], requests: [] });
+        return result;
+      };
+      const open = async destination => {
+        window.opened.push(destination);
+        return { status: 'completed' };
+      };
+      return window.mount(window.client, {
+        scope: { environmentId: 'env', projectId: 'project' },
+        openSource: open, actions: { openRuntimeRequest: open },
+      }, 'navigation.page');
+    });
+    const start = page.getByRole('button', { name: 'Walk Bramblewick' });
+    await start.click();
+    const street = page.getByRole('group', { name: 'Walk Bramblewick' });
+    await street.waitFor();
+    await street.getByRole('button', { name: 'Overlook' }).click();
+    await page.keyboard.press('ArrowRight');
+    assert.equal(await street.getByRole('combobox', { name: 'Village footpath' }).inputValue(), 'workshop');
+    await page.keyboard.down('ArrowUp');
+    const door = street.getByRole('region', { name: 'Doorstep' });
+    await door.getByText('src/shore.ts').waitFor();
+    await page.keyboard.up('ArrowUp');
+    assert.deepEqual(await page.evaluate(() => window.opened), []);
+    await door.getByRole('button', { name: 'Open source' }).click();
+    await door.getByRole('button', { name: 'Show requests' }).click();
+    await attention(page).getByRole('button', { name: 'Open request' }).click();
+    assert.deepEqual(await page.evaluate(() => window.opened), [
+      { kind: 'workspace', environmentId: 'env', projectId: 'project', threadId: 'grandchild',
+        checkoutDigest: 'b'.repeat(64), path: 'src/shore.ts' },
+      { kind: 'runtime-request', environmentId: 'env', threadId: 'lead', requestId: 'root-approval' },
+    ]);
+    await page.keyboard.press('Escape');
+    await street.getByRole('button', { name: 'Map overview' }).click();
+    await street.waitFor({ state: 'detached' });
+    assert.ok(await start.evaluate(button => button === document.activeElement));
+    assert.deepEqual(errors, []);
+  });

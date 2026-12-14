@@ -629,3 +629,41 @@
 }
 .td-town-routes > div { display: flex; flex-wrap: wrap; gap: 5px; }
 .td-town-routes button[aria-current='step'] { background: #ffdc91; color: #362933; }
+
+.td-town-viewport:has(.td-walk) { container: estate / inline-size; }
+.td-town-viewport .td-walk { z-index: 3; }
+.td-town-viewport .td-walk-sign :is(strong, small) { display: block; }
+.td-walk-sign select {
+  display: block;
+  pointer-events: auto;
+  max-width: 100%;
+  margin-block: .22rem;
+  border: 1px solid #f1cf966b;
+  border-radius: .5rem;
+  background: #241722db;
+  padding: .3rem;
+  font: italic 600 clamp(.9rem, 1.35cqi, 1.2rem) Georgia, serif;
+  color: #ffe5aa;
+  cursor: pointer;
+}
+.td-coast-card {
+  position: absolute;
+  right: 2%;
+  bottom: 5rem;
+  padding: .85rem;
+  width: min(24rem, 94%);
+  background: #251d1eee;
+  border: 1px solid #e7c2789c;
+  border-radius: .95rem;
+  box-shadow: 0 .4rem 1.5rem #1c0e123d;
+  overflow-wrap: anywhere;
+  cursor: auto;
+}
+.td-coast-card :is(strong, small) { display: block; }
+.td-coast-card small { margin-block: .4rem; color: #ffd690; }
+.td-coast-card > div { display: flex; flex-wrap: wrap; gap: .3rem; }
+.td-town-viewport .td-walk .td-coast-card button { font-size: .82rem; padding: .42rem .65rem; }
+@container estate (width < 546px) {
+  .td-town-viewport .td-walk-sign { top: 3.8rem; max-width: 63%; }
+  .td-coast-card { bottom: 7.7rem; max-height: 40%; overflow: auto; }
+}

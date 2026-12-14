@@ -4,10 +4,10 @@ import type { RepositoryRoute } from './repositoryScene.ts';
 import type { WalkPose } from './walkRoad.ts';
 import type { WalkObstacle, walkSurface } from './walking.ts';
 
-// These dimensions belong to the standalone river/stair model previews. The
+// The village footpaths share dimensions with the built river and stairs. The
 // repository scene gets all land and crossings from repositoryScene instead.
 export const river = { left: 2.25, right: 10.45, crossing: -7.7, width: 2.12, water: -0.65 };
-export const stairs = { first: 10.6, depth: 0.34, height: 0.143, count: 12 };
+export const stairs = { first: 10.6, depth: 0.34, nosing: 0.0115, height: 0.143, count: 12 };
 export const terrace = stairs.height * stairs.count;
 export const hallLanding = 0.94;
 
@@ -21,7 +21,7 @@ export function deck(x: number) {
 }
 
 export function stairHeight(z: number) {
-  return MathUtils.clamp(Math.ceil((-z - stairs.first) / stairs.depth), 0, stairs.count) * stairs.height;
+  return MathUtils.clamp(Math.ceil((-z - stairs.first + stairs.nosing) / stairs.depth), 0, stairs.count) * stairs.height;
 }
 
 export type Look = { yaw: number; pitch: number; view?: 'harbor' | 'overlook' };

@@ -291,10 +291,10 @@ export function springGarden(parent: T.Group, seed: number, planting?: SpringPla
     return;
   }
 
-  // The standalone garden preset keeps its authored riverbank composition.
+  // Leave a clear turning at the timber pier.
   for (let j = 0; j < 68; j++) {
     const z = 2.38 - j * 0.163;
-    if (z > -6.15) flowers(bank(z) - 0.21 - 0.14 * r(), 0, z, 0.42 + r() * 0.42, j);
+    if (z > -4.9) flowers(bank(z) - 0.21 - 0.14 * r(), 0, z, 0.42 + r() * 0.42, j);
     if (z > 0.14 || (z < -2.75 && z > -6.8)) flowers(-1.88 - r() * 0.54, 0, z, 0.7 + r() * 0.42, j + 2);
   }
   for (const side of [-1, 1]) for (let j = side < 0 ? 0 : 9; j < 21; j++)
@@ -304,14 +304,14 @@ export function springGarden(parent: T.Group, seed: number, planting?: SpringPla
   glowPost(parent, 1.12, 0, -10.45, 1.18);
   tub(-1.84, 1.7, 0.77, 0);
   tub(1.22, 2.37, 0.64, 1);
-  tub(1.65, -5.35, 1.12, 2);
+  tub(1.54, -4.58, 1.12, 2);
   tub(-1.64, -3.7, 0.83, 0);
   for (const [x, y, z, scale, pink] of [
-    [-3.29, 0, 1.48, 1.46, 1],
+    [-3.69, 0, 1.48, 1.25, 1],
     [-3.38, 0, -5.42, 1.29, 0], [-4.7, 0, -11.6, 1.76, 1], [-6.8, 0, -9.8, 1.47, 0],
     [-5.1, terrace, -17.4, 1.76, 0], [4.62, terrace, -19.4, 1.17, 0],
     [6.52, 0, -18.7, 0.94, 1], [15.09, 0, -12, 1.45, 1],
-    [13.6, 0, -19, 1.15, 0], [15, 0, -5.1, 1.85, 0], [12.58, 0, -3.34, 0.95, 0],
+    [13.6, 0, -19, 1.15, 0], [16.3, 0, -4.8, 1.23, 0], [12.58, 0, -3.34, 0.95, 0],
   ] as const) tree(x, y, z, scale, !!pink);
 
   for (const [x, z, width, depth] of [

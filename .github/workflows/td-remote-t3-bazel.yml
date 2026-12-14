@@ -147,7 +147,9 @@ jobs:
         run: |
           pnpm --filter @tracedecay/dashboard exec vitest run \
             src/workspaces/agents/squad/SquadView.dom.test.tsx \
-            src/workspaces/agents/squad/village/Village.dom.test.tsx
+            src/workspaces/agents/squad/village/Village.dom.test.tsx \
+            src/workspaces/agents/squad/village/Walk.dom.test.tsx \
+            src/workspaces/agents/squad/village/coast.test.ts
           bash .github/tools/remote-canary/node-test.sh plugin/t3/test/panel*.test.mjs \
             plugin/t3/test/adoptedConsumerPanel.test.mjs
 

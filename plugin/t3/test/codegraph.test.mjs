@@ -77,10 +77,10 @@ test('removing a call preserves dependency citations and invalidates routes thro
   async function checkGeneration(generation, live) {
     async function check(key, nodes, files, edges = [], unresolved = false) {
       const result = await query(queries[key]);
-      Schema.decodeUnknownSync(ProjectCodeQueryResult)(result);
       const context = `generation ${generation}, ${key}`;
+      assert.equal(result.operation, queries[key].operation, context + ' returned ' + (result.state ?? result.operation));
+      Schema.decodeUnknownSync(ProjectCodeQueryResult)(result);
       assert.ok(Buffer.byteLength(JSON.stringify({ id: 1, value: result })) <= 65_536, context);
-      assert.equal(result.operation, queries[key].operation, context);
       assert.equal(result.checkoutPath, root, context);
       assert.equal(result.index.generation, generation, context);
       assert.equal(result.index.state, 'partial', context);
@@ -159,6 +159,7 @@ test('removing a call preserves dependency citations and invalidates routes thro
   sources[use] = editedCallerSource;
   await writeFile(join(root, use), editedCallerSource);
   const stale = await query(queries.freshness);
+  assert.equal(stale.operation, 'freshness', 'freshness after same-size edit returned ' + (stale.state ?? stale.operation));
   Schema.decodeUnknownSync(ProjectCodeQueryResult)(stale);
   assert.equal(stale.index.generation, 1);
   assert.equal(stale.index.state, 'stale');

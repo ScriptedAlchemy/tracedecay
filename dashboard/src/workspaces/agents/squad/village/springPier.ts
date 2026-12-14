@@ -5,7 +5,16 @@ import { cagedLantern, clothFlag, stavedBarrel } from './craftedProps.ts';
 import { finishSurface } from './surfaces.ts';
 
 const length = 2.55, half = 0.63, water = -0.65, coping = 0.13, floor = -0.25;
-const landing = 0.21, tread = 0.15, rise = (coping - floor) / 4, start = landing + 3 * tread;
+const landing = 0.21, tread = 0.15, overlap = 0.01, rise = (coping - floor) / 4, start = landing + 3 * tread;
+// The bank cap rises just before the landing. The plank tops descend to the deck.
+export function pierHeight(x: number) {
+  if (x < -0.21) return 0;
+  if (x < 0) return coping;
+  if (x < landing) return coping + 0.04;
+  if (x >= start + overlap) return floor;
+  return coping - (1 + Math.max(0, Math.floor((x - landing - overlap) / tread))) * rise;
+}
+
 const timber = ['#8d5c3b', '#9a6842', '#86563a', '#a3714a'];
 const iron = '#3f3133', brass = '#e2a345', rope = '#d6b27a', pile = '#5e3f2d', indigo = '#343465';
 
@@ -91,7 +100,7 @@ export function springPier(parent: T.Group, seed: number) {
   box(steps, '#7a4e33', landing / 2, coping + 0.02, 0, landing, 0.04, 2 * half - 0.06);
   for (let i = 0; i < 3; i++) {
     const x = landing + (i + 0.5) * tread, top = coping - (i + 1) * rise;
-    box(steps, tone(), x, top - 0.025, 0, tread + 0.02, 0.05, 2 * half - 0.12);
+    box(steps, tone(), x, top - 0.025, 0, tread + 2 * overlap, 0.05, 2 * half - 0.12);
     box(steps, '#563828', x + 0.01, (top - 0.05 + floor - 0.12) / 2, 0, tread - 0.02, top - 0.05 - floor + 0.12, 2 * half - 0.16);
   }
   const slope = Math.atan2(floor - coping, start - landing), run = Math.hypot(floor - coping, start - landing);

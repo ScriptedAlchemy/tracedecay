@@ -653,3 +653,14 @@
 @container (width < 600px) {
   .td-squad[data-display='village'] .td-squad-drawer { inset-block-end: 7.2rem; }
 }
+
+@container td-squad (width < 600px) {
+  .td-squad[data-display='village']:has(.td-walk) .td-squad-status {
+    inset-inline: auto .75rem;
+    inset-block: 3.6rem auto;
+  }
+  .td-squad[data-display='village']:has(.td-walk) .td-squad-coverage > div {
+    inset-block: calc(100% + .4rem) auto;
+    inset-inline: auto 0;
+  }
+}

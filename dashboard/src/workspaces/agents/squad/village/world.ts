@@ -326,7 +326,7 @@ export function mountWorld(
       far: bound + 80,
     });
     sun.shadow.camera.updateProjectionMatrix();
-    renderer.shadowMap.enabled = level === 'home';
+    renderer.shadowMap.enabled = !!streetView || level === 'home';
     renderer.shadowMap.needsUpdate = true;
   }
   function pose() {
@@ -382,6 +382,7 @@ export function mountWorld(
     changed = true;
     schedule();
   }
+  let streetView: (() => void) | undefined;
   function schedule() {
     if (!closed && !frame && w && h && visible && !doc.hidden) frame = requestAnimationFrame(draw);
   }
@@ -411,6 +412,11 @@ export function mountWorld(
       }
       gl.deleteSync(fence);
       fence = null;
+    }
+    if (streetView) {
+      streetView();
+      fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      return;
     }
     const moving = aim.distanceTo(target) + Math.abs(span - width) > 0.003;
     const replayWalking =
@@ -760,6 +766,20 @@ export function mountWorld(
   doc.addEventListener('visibilitychange', wake);
   return {
     update,
+    // Keep one WebGL context and the map camera while the street owns the canvas.
+    streets(redraw: () => void) {
+      streetView = redraw;
+      renderer.shadowMap.enabled = true;
+      return {
+        renderer, seed, wake,
+        release() {
+          streetView = undefined;
+          renderer.shadowMap.enabled = level === 'home';
+          renderer.shadowMap.needsUpdate = true;
+          wake();
+        },
+      };
+    },
     presence(visit?: OperatorVisit) {
       if (here?.actorId === visit?.actorId && here?.state === visit?.state &&
           here?.targetActorId === visit?.targetActorId && here?.destinationId === visit?.destinationId) return;

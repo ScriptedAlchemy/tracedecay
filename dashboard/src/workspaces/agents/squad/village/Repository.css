@@ -392,7 +392,7 @@
   background: #fff1d0;
 }
 .td-walk-actions { display: flex; top: 2%; right: 1.5%; gap: 6px; max-width: 32%; }
-.td-estate-map .td-walk button {
+:is(.td-estate-map, .td-town-viewport) .td-walk button {
   display: block;
   min-height: 38px;
   padding: 5px 13px;
@@ -407,7 +407,7 @@
   overflow: hidden;
   cursor: pointer;
 }
-.td-estate-map .td-walk button[data-character] {
+:is(.td-estate-map, .td-town-viewport) .td-walk button[data-character] {
   position: absolute;
   translate: -50% -100%;
   max-width: min(26cqi, 180px);
@@ -417,7 +417,7 @@
   border-radius: 8px;
   font: 600 clamp(12px, 1.1cqi, 15px)/1.1 Georgia, serif;
 }
-.td-estate-map .td-walk button[data-character][hidden] { display: none; }
+:is(.td-estate-map, .td-town-viewport) .td-walk button[data-character][hidden] { display: none; }
 .td-walk-actions b {
   display: inline-grid;
   place-items: center;
@@ -451,8 +451,8 @@
   background: linear-gradient(currentColor,currentColor) 50% 0 / 1px 9px no-repeat,
     linear-gradient(currentColor,currentColor) 50% 8px / 100% 1px no-repeat;
 }
-.td-estate-map .td-walk-dock button { background: transparent; border-radius: 8px; }
-.td-estate-map .td-walk-controls button, .td-walk-dock kbd {
+:is(.td-estate-map, .td-town-viewport) .td-walk-dock button { background: transparent; border-radius: 8px; }
+:is(.td-estate-map, .td-town-viewport) .td-walk-controls button, .td-walk-dock kbd {
   background: #171427b8;
   border: 1px solid #ffdfabcc;
   border-radius: 7px;
@@ -461,7 +461,7 @@
   font: 600 17px/1.2 Georgia, serif;
 }
 .td-walk-dock kbd { margin-right: 4px; font-size: 0.95em; }
-.td-estate-map .td-walk .td-walk-enter {
+:is(.td-estate-map, .td-town-viewport) .td-walk .td-walk-enter {
   top: 3%;
   left: 50%;
   translate: -50% 0;
@@ -472,13 +472,13 @@
   box-shadow: 0 3px 15px #26192855;
 }
 .td-walk[data-zone='Gate'] .td-walk-compass { visibility: hidden; }
-.td-estate-map .td-walk button:is(:hover, :active, :focus-visible) {
+:is(.td-estate-map, .td-town-viewport) .td-walk button:is(:hover, :active, :focus-visible) {
   background: #ffe1a4;
   color: #281c25;
   text-shadow: none;
 }
 .td-walk-views { display: flex; gap: 2px; }
-.td-estate-map .td-walk-views button[aria-pressed='true'] {
+:is(.td-estate-map, .td-town-viewport) .td-walk-views button[aria-pressed='true'] {
   background: #ffdc93;
   color: #36211d;
   text-shadow: none;
@@ -497,7 +497,7 @@
 }
 .td-walk-dock button:hover kbd { background: transparent; }
 @media (pointer: coarse) {
-  .td-estate-map .td-walk-controls button { min-width: 44px; min-height: 44px; }
+  :is(.td-estate-map, .td-town-viewport) .td-walk-controls button { min-width: 44px; min-height: 44px; }
 }
 @container estate (max-width: 675px) {
   .td-walk-compass, .td-walk-look, .td-walk-hint, .td-walk-dock kbd { display: none; }
@@ -505,8 +505,8 @@
   .td-walk-actions button { max-width: 100%; }
   .td-walk-sign { max-width: 52%; left: 3%; }
   .td-walk-dock { bottom: 10px; background: #171329ad; padding: 3px; }
-  .td-estate-map .td-walk-dock button { min-width: 42px; min-height: 44px; padding-inline: 8px; }
-  .td-estate-map .td-walk .td-walk-enter { top: 22%; }
+  :is(.td-estate-map, .td-town-viewport) .td-walk-dock button { min-width: 42px; min-height: 44px; padding-inline: 8px; }
+  :is(.td-estate-map, .td-town-viewport) .td-walk .td-walk-enter { top: 22%; }
 }
 .td-estate-zoom .td-walk-start {
   width: auto;
@@ -517,7 +517,7 @@
   font-weight: 650;
   padding-inline: 18px;
 }
-.td-town .td-town-tools button[aria-label='Walk the repository'] { width: auto; padding: 0 12px; }
+.td-town .td-town-tools button[aria-label='Walk Bramblewick'] { width: auto; padding: 0 12px; }
 
 .td-squad[data-display='repository'] .td-squad-header,
 .td-squad[data-display='repository'] .td-squad-status {
