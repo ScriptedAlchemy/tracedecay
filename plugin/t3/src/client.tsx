@@ -283,7 +283,7 @@ function ProjectPanel({ environmentId, projectId, workspace, openRuntimeRequest,
       if (!result) throw new Error('T3 request navigation is unavailable.');
       if (result.status === 'refused') throw new Error(`T3 declined to open this request (${result.reason}).`);
       if (result.status !== 'completed') throw new Error('T3 could not open this request.');
-      if (requests.get(panel) !== request || ('returnFocus' in result && result.returnFocus === false)) return;
+      if (requests.get(panel) !== request || result.returnFocus === false) return;
       request.completed = true;
       request.onComplete?.();
     } finally {

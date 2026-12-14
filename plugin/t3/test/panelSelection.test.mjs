@@ -231,9 +231,11 @@ test('only the newest workspace request can restore focus once after an asynchro
     await card('older').getByRole('alert').waitFor();
     await returnToAgent();
 
+    await page.evaluate(() => { window.requestRead = window.readSignals.at(-1); });
     await open('newer').click();
     await page.evaluate(() => window.finish.newer({ status: 'completed', returnFocus: false }));
     await open('newer').waitFor();
+    assert.equal(await page.evaluate(() => window.requestRead.aborted), false);
     assert.equal(await card('newer').getByRole('alert').count(), 0);
     await returnToAgent();
     assert.deepEqual(errors, []);
