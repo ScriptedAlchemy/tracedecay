@@ -1,8 +1,9 @@
-import { Group, Mesh } from 'three';
+import { Group, Mesh, Scene, Vector3 } from 'three';
 import { expect, it } from 'vitest';
 import type { Actor, FileObservation, ToolObservation } from '../model.ts';
 import { occupations, stations, type RecordedActivity } from './activity.ts';
 import { addressOf, lots } from './geography.ts';
+import { parcels } from './parcels.ts';
 import { pauseReplay, playReplay, reconstruct, replayFrame, retained, timeline } from './playback.ts';
 import { replayMotion } from './replayMotion.ts';
 import type { Resident } from './residents.ts';
@@ -31,6 +32,26 @@ function resident(id: string, evidence: Pick<Actor, 'files' | 'tools' | 'threadI
     requests: 1,
   };
 }
+
+it('never dispatches an existing delegate again when a playing replay returns to live', () => {
+  const lead = resident('lead', { files: [edit] });
+  const worker = resident('worker', { tools: [{ ...result, at: later }] });
+  const live = [lead, worker];
+  const recorded = reconstruct([live], timeline(live), 0).flat();
+  const positions = new Map([['lead', new Vector3()], ['worker', new Vector3(8, 0, 0)]]);
+  const scene = new Scene();
+  const post = parcels(scene);
+  post.update(live, positions, 0, false);
+  post.update(recorded, positions, 1, true);
+  post.update(recorded, positions, 1, false);
+  expect(post.update(live, positions, 2, false)).toBe(false);
+  expect(scene.children).toHaveLength(0);
+  post.update([lead], positions, 3, false);
+  expect(post.update(live, positions, 4, false)).toBe(true);
+  expect(scene.children).toHaveLength(1);
+  post.update(recorded, positions, 4, true);
+  expect(scene.children).toHaveLength(0);
+});
 
 it('reconstructs the recorded prefix, including edits to an earlier checkout', () => {
   const rejected = { ...edit, id: 'rejected', at: later, path: 'api/rejected.ts', status: 'failed' };

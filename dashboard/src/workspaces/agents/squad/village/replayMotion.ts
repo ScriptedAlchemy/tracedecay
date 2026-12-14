@@ -107,7 +107,7 @@ function route(from: Point, to: Point, boxes: readonly Box[]) {
   return curve;
 }
 
-function turn(from: number, to: number, amount: number) {
+export function turnToward(from: number, to: number, amount: number) {
   return from + Math.atan2(Math.sin(to - from), Math.cos(to - from)) * amount;
 }
 
@@ -162,7 +162,7 @@ export function replayMotion() {
         state.drawn = {
           x: at.x,
           z: at.y,
-          turn: turn(turn(walk.from.turn, heading, MathUtils.smoothstep(u, 0, 0.22)),
+          turn: turnToward(turnToward(walk.from.turn, heading, MathUtils.smoothstep(u, 0, 0.22)),
             state.target.turn, MathUtils.smoothstep(u, 0.77, 1)),
           step: MathUtils.lerp(walk.from.step, stride, MathUtils.smoothstep(u, 0, 0.18)),
         };

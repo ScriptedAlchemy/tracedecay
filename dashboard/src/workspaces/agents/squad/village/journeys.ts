@@ -35,6 +35,30 @@ export function journeys(scene: T.Object3D) {
   let focus: string | undefined;
   let departed = -Infinity;
   const couriers: { body: T.Group; route: T.QuadraticBezierCurve3; wings: T.Mesh[] }[] = [];
+  function assignBerths(
+    all: ReadonlyMap<string, Destination>, entries: Destination[], priority: string | undefined, maxBoats: number,
+  ) {
+    const boats = entries.filter((d) => d.item.kind === 'pr');
+    for (const [id, berth] of berths)
+      if (berth >= maxBoats || all.get(id)?.item.kind !== 'pr') berths.delete(id);
+    const arrivals = boats.filter((d) => !berths.has(d.item.id))
+      .sort((a, b) => a.item.id < b.item.id ? -1 : a.item.id > b.item.id ? 1 : 0);
+    const occupied = new Set(berths.values());
+    let free = 0;
+    let overflowBerth = maxBoats - 1;
+    for (const { item } of arrivals) {
+      while (occupied.has(free)) free++;
+      if (free >= maxBoats) break;
+      overflowBerth = free;
+      berths.set(item.id, free++);
+    }
+    if (priority && all.get(priority)?.item.kind === 'pr' && !berths.has(priority)) {
+      for (const [id, berth] of berths)
+        if (berth === overflowBerth) berths.delete(id);
+      berths.set(priority, overflowBerth);
+    }
+  }
+
   function update(
     all: ReadonlyMap<string, Destination>,
     selected: string | null,
@@ -60,26 +84,7 @@ export function journeys(scene: T.Object3D) {
       if (chosen && candidates.includes(chosen) && !shown.includes(chosen)) shown[cap - 1] = chosen;
       wanted.push(...shown);
     }
-    // Preserve the berths that are still in range. A selected overflow PR
-    // replaces only the last boat. Sorting by canonical id also makes a fresh
-    // harbor independent of roster and provider ordering.
-    const boats = entries.filter((d) => d.item.kind === 'pr');
-    for (const [id, berth] of berths)
-      if (berth >= maxBoats || all.get(id)?.item.kind !== 'pr') berths.delete(id);
-    const arrivals = boats.filter((d) => !berths.has(d.item.id))
-      .sort((a, b) => a.item.id < b.item.id ? -1 : a.item.id > b.item.id ? 1 : 0);
-    const occupied = new Set(berths.values());
-    let free = 0;
-    for (const { item } of arrivals) {
-      while (occupied.has(free)) free++;
-      if (free >= maxBoats) break;
-      berths.set(item.id, free++);
-    }
-    if (priority && all.get(priority)?.item.kind === 'pr' && !berths.has(priority)) {
-      for (const [id, berth] of berths)
-        if (berth === maxBoats - 1) berths.delete(id);
-      berths.set(priority, maxBoats - 1);
-    }
+    assignBerths(all, entries, priority, maxBoats);
     for (const id of berths.keys()) wanted.push(all.get(id)!);
     add(
       entries.filter((d) => d.item.kind === 'issue' && d.residents.length),

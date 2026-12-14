@@ -216,7 +216,7 @@ test('emitted T3 workspace serves project evidence and the selected analysis cap
       const source = yield* projections.getThread(threadId);
       const sink = yield* Sink.EventSinkV2;
       const beforeArchive = yield* expectRoster({ [threadId]: 'Fixture', sibling: 'Fixture' },
-        [['pr', 'example/fixture', '#7'], ['issue', 'example/fixture', '#7']]);
+        [['pr', 'example/fixture', '#7'], ['issue', 'github.com/example/fixture', '#7']]);
       assert.ok(beforeArchive.value.next);
       assert.equal(issueReads(), 0);
       const orchard = yield* invokeRead('open-issues', { type: 'project', projectId, environmentId }, {});
