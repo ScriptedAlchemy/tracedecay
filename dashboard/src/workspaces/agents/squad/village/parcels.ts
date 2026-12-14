@@ -2,6 +2,16 @@ import * as T from 'three';
 import { ball, batch, box, group, v } from './models.ts';
 import type { Resident } from './residents.ts';
 
+export function parcel(scene: T.Object3D) {
+  const body = group(scene);
+  box(body, '#f49545', 0, 0, 0, 0.75, 0.54, 0.58);
+  box(body, '#ae4336', 0, 0, 0, 0.13, 0.58, 0.62);
+  box(body, '#ae4336', 0, 0, 0, 0.78, 0.57, 0.118);
+  for (const sign of [-1, 1])
+    ball(body, '!#fff5c6', sign * 0.5, 0.2, 0, 0.36, 0.115, 0.22).rotation.z = sign * 0.64;
+  return body;
+}
+
 // A parent and a newly observed, running child give us two real endpoints.
 // Snapshots on mount or after a gap cannot prove a new dispatch.
 export function parcels(scene: T.Scene) {
@@ -35,12 +45,7 @@ export function parcels(scene: T.Scene) {
           mid,
           end.clone().add(v(0, 1, 0)),
         );
-        const body = group(scene);
-        box(body, '#f49545', 0, 0, 0, 0.75, 0.54, 0.58);
-        box(body, '#ae4336', 0, 0, 0, 0.13, 0.58, 0.62);
-        box(body, '#ae4336', 0, 0, 0, 0.78, 0.57, 0.118);
-        for (const sign of [-1, 1])
-          ball(body, '!#fff5c6', sign * 0.5, 0.2, 0, 0.36, 0.115, 0.22).rotation.z = sign * 0.64;
+        const body = parcel(scene);
         batch(body);
         flights.push({ body, path, start: time });
       }

@@ -18,6 +18,13 @@ interface Pier {
   wear: Wear;
 }
 
+export function courier(mail: T.Object3D, color: string) {
+  const body = group(mail);
+  ball(body, '#743449', 0, 0, 0, 0.086, 0.09, 0.23);
+  const wings = [-1, 1].map((sign) => ball(body, color, sign * 0.18, 0.08, 0, 0.24, 0.053, 0.19));
+  return { body, wings };
+}
+
 export function journeys(scene: T.Object3D) {
   let orchard: T.Group | undefined;
   const places = new Map<string, Pier>();
@@ -171,9 +178,7 @@ export function journeys(scene: T.Object3D) {
           ball(mail, color, source.x + Math.cos(a) * 1.1, 0.08, source.z + Math.sin(a) * 0.95, 0.073);
         }
         if (couriers.length >= 8) continue;
-        const body = group(mail);
-        ball(body, '#743449', 0, 0, 0, 0.086, 0.09, 0.23);
-        const wings = [-1, 1].map((sign) => ball(body, color, sign * 0.18, 0.08, 0, 0.24, 0.053, 0.19));
+        const { body, wings } = courier(mail, color);
         couriers.push({ body, route, wings });
       }
     }
