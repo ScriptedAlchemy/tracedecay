@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { squadHash } from '../layout.ts';
 import type { BranchTip, MapQuery, ProjectWork, RepositoryEntry, RepositorySurvey } from '../model.ts';
 import type { Resident } from './residents.ts';
+import { workName } from './work.ts';
 import { usePlotZoom } from './usePlotZoom.ts';
 import { currentHomes, fileWorkshop, houseNames } from './history.ts';
 import { region } from './region.ts';
@@ -111,6 +112,8 @@ export function Repository({
   const { query, value, go, busy, error } = survey;
   const [first, start] = useState(0);
   const [selected, choose] = useState<string | null>(query.search ?? null);
+  const [roads, setRoads] = useState<readonly (readonly [string, string])[]>([]);
+  const bridgeTarget = useRef<string | null>(null);
   const [fallback, flat] = useState(false);
   const [draft, setDraft] = useState(query.search ?? '');
   const [streets, list] = useState(false);
@@ -170,6 +173,8 @@ export function Repository({
   const seed = squadHash(scope);
   const habitat = region(seed);
   const spot = plots.find((p) => p.key === selected);
+  const neighbors = spot && roads.flatMap(([a, b]) =>
+    a === spot.key ? [b] : b === spot.key ? [a] : []);
   const latest = useRef({ plots, overview, focus: spot?.key ?? null });
   useEffect(() => {
     latest.current.plots = plots;
@@ -179,6 +184,12 @@ export function Repository({
   useEffect(() => {
     latest.current.focus = spot?.key ?? null;
     graphics.current?.focus(latest.current.focus);
+    const target = bridgeTarget.current;
+    bridgeTarget.current = null;
+    if (!target || target !== spot?.key) return;
+    const active = document.activeElement;
+    if (active === document.body || map.current?.contains(active))
+      map.current?.querySelector<HTMLButtonElement>('button[data-plot][aria-pressed="true"]')?.focus({ preventScroll: true });
   }, [spot?.key]);
   useEffect(() => {
     if (value && selected && !spot) choose(null);
@@ -207,7 +218,7 @@ export function Repository({
     void import('./estate.ts')
       .then(({ estate }) => {
         if (closed || !canvas.current) return;
-        graphics.current = estate(canvas.current, seed);
+        graphics.current = estate(canvas.current, seed, setRoads);
         graphics.current.paint(latest.current.plots, latest.current.overview);
         graphics.current.focus(latest.current.focus);
       })
@@ -265,9 +276,16 @@ export function Repository({
     else return false;
     return true;
   }
+  function crossBridge(key: string) {
+    bridgeTarget.current = key;
+    choose(key);
+  }
   function zoomOut() {
-    if (spot) choose(null);
-    else if (query.directory || query.filesOnly) up();
+    if (spot) {
+      if (map.current?.contains(document.activeElement))
+        map.current.querySelector<HTMLButtonElement>('button[data-plot][aria-pressed="true"]')?.focus({ preventScroll: true });
+      choose(null);
+    } else if (query.directory || query.filesOnly) up();
     else return false;
     return true;
   }
@@ -290,7 +308,7 @@ export function Repository({
           if (spot.tip)
             return (
               actor.checkout.branch === spot.tip.name &&
-              (spot.tip.checkoutId === null || actor.checkout.id === spot.tip.checkoutId)
+              spot.tip.checkoutId !== null && actor.checkout.id === spot.tip.checkoutId
             );
           return (
             actor.checkout.id === value.checkoutId &&
@@ -424,7 +442,7 @@ export function Repository({
             ? spot.entry?.folder
               ? 'Zoom in again to enter'
               : 'Close view'
-            : 'Wheel or pinch over a place'}
+            : fallback ? 'Choose a place' : 'Tap a building to visit · Choose its sign to enter'}
         </span>
         <button
           type="button"
@@ -449,7 +467,10 @@ export function Repository({
         data-close={!!spot && !fallback}
         onKeyDown={(event) => {
           if (event.ctrlKey || event.metaKey || event.altKey) return;
-          if (event.key === 'Escape' || event.key === 'Backspace' || event.key === '-') {
+          if (spot && !fallback && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+            event.preventDefault();
+            graphics.current?.turn(event.key === 'ArrowLeft' ? -1 : 1);
+          } else if (event.key === 'Escape' || event.key === 'Backspace' || event.key === '-') {
             if (zoomOut()) event.preventDefault();
           } else if (event.key === '+' || event.key === '=') {
             const index = Number((event.target as HTMLElement).closest('button')?.dataset.plot);
@@ -457,7 +478,7 @@ export function Repository({
           }
         }}
         data-overview={overview}
-        data-street={!overview && !query.branches ? plots.length : undefined}
+        data-street={!overview ? plots.length : undefined}
         data-flat={fallback}
         style={{
           background:
@@ -479,7 +500,13 @@ export function Repository({
             type="button"
             aria-pressed={spot === plot}
             title={plot.entry?.path ?? plot.label}
-            onClick={() => enter(plot)}
+            onClick={(event) => {
+              // The label and Enter are shortcuts to the directory. The building
+              // itself brings the visitor down to the gate first.
+              if (!spot && !fallback && event.target === event.currentTarget &&
+                event.detail > 0 && event.currentTarget.clientHeight) choose(plot.key);
+              else enter(plot);
+            }}
           >
             <span>
               <strong>
@@ -515,6 +542,22 @@ export function Repository({
             </span>
           </button>
         ))}
+        {spot && !fallback && (
+          <div className="td-estate-orbit" role="group" aria-label="Look around the building">
+            <button type="button" aria-label="Rotate left" onClick={() => graphics.current?.turn(-1)}>↶</button>
+            <button type="button" aria-label="Rotate right" onClick={() => graphics.current?.turn(1)}>↷</button>
+          </div>
+        )}
+        {spot && !fallback && !!neighbors?.length && (
+          <div className="td-estate-roads" role="group" aria-label="Cross a bridge">
+            {plots.filter((p) => neighbors.includes(p.key)).map((next) => (
+              <button type="button" key={next.key} title={next.key}
+                aria-label={'Cross bridge to ' + next.label} onClick={() => crossBridge(next.key)}>
+                ↗ {next.label}
+              </button>
+            ))}
+          </div>
+        )}
         {value && !plots.length && <span>No entries at this address</span>}
       </div>
       {value && (
@@ -562,8 +605,9 @@ export function Repository({
           )}
           {overview && (
             <div className="td-estate-note">
-              {habitat.title} · {plots.length} largest folders by file count. Choose File street for
-              individual buildings or All streets for the full directory.
+              {habitat.title} · {plots.length} largest folders by file count.{' '}
+              {!fallback && 'More files raise the island and grow the workshop. Bridges show walking routes. '}
+              Choose File street for individual buildings or All streets for the full directory.
             </div>
           )}
           {spot && (
@@ -599,6 +643,10 @@ export function Repository({
                   Open folder
                 </button>
               )}
+              {spot.tip && visitors.length > 0 && (
+                <span>Linked by threads in this checkout · {[...new Set(visitors.flatMap(({ actor }) =>
+                  (actor.work ?? []).map((item) => workName(item) + ' · ' + item.scope)))].join(', ') || 'No work observed'}</span>
+              )}
               {visitors.map((r) => (
                 <button key={r.actor.id} type="button" onClick={() => visit(r.actor.id)}>
                   Visit {r.actor.name}
@@ -633,7 +681,7 @@ export function Repository({
             )}
             <span>
               {query.branches ? (
-                wearGuide
+                <>{!fallback && 'Observatory · current checkout. Mill · other worktree. Cottage · local branch. Bridges are walking routes. '}{wearGuide}</>
               ) : (
                 <>
                   {query.filesOnly

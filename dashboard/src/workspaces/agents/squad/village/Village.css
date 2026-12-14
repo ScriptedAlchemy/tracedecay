@@ -579,3 +579,32 @@
 @container town (width < 760px) {
   .td-town-hint { display: none; }
 }
+
+.td-town-title .td-town-operator {
+  display: block;
+  pointer-events: auto;
+  max-width: min(210px, 52cqi);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-top: 5px;
+  padding: 5px 10px;
+  border: 1px solid #8df5ff;
+  border-radius: 18px;
+  background: #183556ed;
+  color: #bcfaff;
+  font: 600 12px/1.4 system-ui, sans-serif;
+  text-transform: none;
+  letter-spacing: normal;
+}
+.td-town-title .td-town-operator:hover { background: #24588c; }
+.td-town-caption .td-town-routes {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.td-town-routes > div { display: flex; flex-wrap: wrap; gap: 5px; }
+.td-town-routes button[aria-current='step'] { background: #ffdc91; color: #362933; }
+
+.td-town:has(.td-town-operator) .td-town-world-menus { top: 10.6rem; }

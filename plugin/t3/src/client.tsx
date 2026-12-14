@@ -239,6 +239,11 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
           return result.value;
         },
         ...(workspace && current && {
+          ...('operatorPresence' in workspace &&
+            (workspace.operatorPresence === 'focused' || workspace.operatorPresence === 'composing') &&
+            !notice && !model.coverage.stale && {
+            operator: { actorId: current.id, state: workspace.operatorPresence },
+          }),
           linkedHere: (current.work ?? []).filter(w => w.kind === 'pr' && w.linkKey).map(w => w.id),
           async readChecks(item, signal) {
             const link = current.work?.find(w => w.id === item.id);

@@ -16,12 +16,19 @@ interface WorkIdentity {
 export interface PullRequest extends WorkIdentity {
   readonly kind: 'pr';
   readonly linkKey?: { readonly host: string; readonly repository: string; readonly number: number };
+  readonly stack?: {
+    readonly base: string;
+    readonly layers: readonly { readonly id: string; readonly position: number }[];
+    readonly partial: boolean;
+  };
   readonly snapshot: {
     readonly state: 'open' | 'closed' | 'merged';
     readonly draft: boolean;
     readonly checks: 'passing' | 'failing' | 'pending' | null;
     readonly review: 'approved' | 'changes-requested' | 'review-required' | null;
     readonly syncedAt: string;
+    readonly headBranch?: string;
+    readonly baseBranch?: string;
     readonly updatedAt?: string;
     readonly rebaseRequired?: boolean;
   } | null;
@@ -95,6 +102,7 @@ export interface MapQuery {
   branches: boolean;
 }
 export interface ProjectWork {
+  readonly operator?: { readonly actorId: string; readonly state: 'focused' | 'composing' };
   inspectPath?: (path: string) => void;
   readMap?: (query: MapQuery, signal: AbortSignal) => Promise<RepositorySurvey>;
   readIssues(signal: AbortSignal): Promise<OpenIssues>;

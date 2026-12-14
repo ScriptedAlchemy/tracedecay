@@ -3,6 +3,7 @@ import { squadHash } from '../layout.ts';
 import type { RepositoryEntry } from '../model.ts';
 import { buildHome, type HomeStyle } from './architecture.ts';
 import { estateSlots, folderLandmark } from './estateLayout.ts';
+import { enamel, folderComplex } from './folderComplex.ts';
 import { fileWorkshop } from './history.ts';
 import { ball, box, disc, group, panel, point } from './models.ts';
 import { brush, paper } from './paint.ts';
@@ -43,20 +44,18 @@ export function flag(parent: T.Group, changed = 1) {
   box(parent, '!#ffcd47', 2.605 + width / 2, 3.06, 1.26, width, 0.65, 0.08);
 }
 
-const enamel: Record<HomeStyle, string> = {
-  mill: '#195b83',
-  observatory: '#583970',
-  forge: '#9e3823',
-  cottage: '#734327',
-  glasshouse: '#12655f',
-  library: '#942e4c',
-};
-
 // A small painted tile faces the camera at the gate. It belongs to the
 // model, so it stays with the right building throughout a zoom.
-function plaque(lot: T.Group, style: HomeStyle, label: string, stamp: number) {
-  const side = style === 'mill' ? 1 : -1;
-  const sign = group(lot, side * 1.97, 1.07, 2.66);
+function plaque(
+  lot: T.Group,
+  style: HomeStyle,
+  label: string,
+  stamp: number,
+  at = { x: (style === 'mill' ? 1 : -1) * 1.97, z: 2.66, scale: 1 },
+) {
+  const sign = group(lot, at.x, 1.07 * at.scale, at.z);
+  sign.name = 'plaque';
+  sign.scale.setScalar(at.scale);
   for (const x of [-0.54, 0.54]) box(sign, '#653524', x, -0.6, 0, 0.12, 1.2, 0.12);
   const tile = group(sign);
   tile.rotation.x = -0.61;
@@ -74,19 +73,19 @@ function plaque(lot: T.Group, style: HomeStyle, label: string, stamp: number) {
   panel(tile, new T.MeshBasicMaterial({ map: finish() }), 0, 0, 0.081, 1.71, 0.99);
 }
 
+// A folder's lot grows from a single workshop into a terraced complex and then a skyline,
+// following only its tracked file count. Everything but a change flag stays within
+// plan.footprint * landmark.scale of the lot centre.
 export function folderBuilding(lot: T.Group, landmark: ReturnType<typeof folderLandmark>, stamp: number) {
-  const { style, label, stage, height } = landmark;
-  disc(lot, '#916b46', 0, 0.02, 0, 2.91, 0.1).scale.z *= 0.88;
-  disc(lot, '#f7db9a', 0, 0.075, 0, 2.8, 0.05).scale.z *= 0.88;
-  const home = buildHome(lot, style, stamp, stage, false);
-  home.position.y = 0.1;
-  home.scale.y = height;
-  home.rotation.y = (((stamp >>> 10) % 9) - 4) * 0.04;
-  plaque(lot, style, label, stamp);
+  const sign = folderComplex(lot, landmark, stamp);
+  plaque(lot, landmark.style, landmark.label, stamp, sign);
 }
 
 export function fileBuilding(lot: T.Group, entry: RepositoryEntry, stamp: number) {
   const style = fileWorkshop(entry.path);
+  box(lot, '#997252', 0, 0.02, -0.08, 3.54, 0.16, 3);
+  for (let i = 0; i < 4; i++)
+    box(lot, i % 2 ? '#dfb98b' : '#edcf9e', 0, 0.02, 1.55 + i * 0.3, 1.12, 0.13, 0.28);
   // Vary the silhouette without implying extra edits, ownership or test results.
   const house = buildHome(
     lot,
@@ -96,6 +95,7 @@ export function fileBuilding(lot: T.Group, entry: RepositoryEntry, stamp: number
     false,
     ((stamp >>> 0) % 3) as 0 | 1 | 2,
   );
+  house.position.y = 0.1;
   house.rotation.y = (((stamp >>> 10) % 9) - 4) * 0.057;
   house.scale.y = 0.9 + ((stamp >>> 16) % 6) * 0.032;
   const extension = entry.extension.slice(1).toUpperCase();
@@ -105,6 +105,42 @@ export function fileBuilding(lot: T.Group, entry: RepositoryEntry, stamp: number
     for (let i = 0; i < 5; i++)
       ball(house, '!#a7f5d7', -2.4 + i * 0.35, 0.09, 2.15 + (i % 2) * 0.16, 0.16, 0.02, 0.032);
   }
+}
+
+// Only plant on verges wide enough to clear both the arterial road and the garden.
+// Keep these outside the lot so camera framing follows the building itself.
+function verge(town: T.Group, land: Land, x: number, z: number, size: number, stamp: number) {
+  const width = Math.abs(x) / size;
+  if (width < 7.5) return;
+  const garden = group(town, x, 0, z);
+  garden.scale.setScalar(size);
+  const random = brush(stamp ^ 0x12c47);
+  const inside = -Math.sign(x);
+  for (const side of [-1, 1]) {
+    const span = width - (side === inside ? 2.6 : 0.8);
+    for (let i = 0; i < 3; i++) {
+      const cx = side * (5 + (span - 5) * (i + 0.35 + random() * 0.3) / 3);
+      const cz = -5 + random() * 5;
+      ball(garden, '#69893b', cx, 0.02, cz, 1.5, 0.08, 1.31);
+      treeAt(garden, land, cx, cz, Math.floor(random() * 65536), 0.65 + random() * 0.64);
+      for (let k = 0; k < 3; k++)
+        ball(garden, k ? '#92b14b' : '#66843a', cx + k * 0.54 - 0.53, 0.23, cz + 0.88 + random() * 0.4, 0.42);
+    }
+    const edge = group(garden, side * (span + 4.45) / 2, 0, 1.86);
+    box(edge, '#5b803b', 0, 0.21, 0, span - 4.45, 0.42, 0.56);
+    for (const end of [-1, 1]) {
+      const post = group(edge, end * (span - 4.45) / 2, 0, 0);
+      box(post, '#ae7854', 0, 0.34, 0, 0.48, 0.68, 0.48);
+      box(post, '#f6d299', 0, 0.68, 0, 0.58, 0.12, 0.58);
+    }
+  }
+  const lamp = group(garden, inside * (width - 1.72), 0, 1.77);
+  disc(lamp, '#735043', 0, 0.15, 0, 0.27, 0.3);
+  disc(lamp, '#433343', 0, 1.03, 0, 0.081, 1.92);
+  disc(lamp, '#403444', 0, 1.96, 0, 0.32, 0.1);
+  box(lamp, '!#ffdf93', 0, 2.25, 0, 0.44, 0.51, 0.44);
+  point(lamp, '#27615c', 0, 2.73, 0, 0.47, 0.49);
+  ball(lamp, '#ffc451', 0, 3, 0, 0.09);
 }
 
 export function fileStreet(
@@ -119,7 +155,9 @@ export function fileStreet(
   const random = brush(seed);
   const columns = 2;
   const rows = Math.max(2, Math.ceil(entries.length / columns));
-  const size = Math.min(width / columns / 9.4, depth / rows / 14.6);
+  // Reserve enough room for a 22-storey building and its street sign.
+  // A new neighbor must not rescale the rest of the street.
+  const size = Math.min(width / columns / 9.4, depth / rows / 21);
   const slots = estateSlots(entries.map((entry) => entry.path), rows * columns, previous);
   const sites = entries.map((entry) => {
     const slot = slots.get(entry.path)!;
@@ -185,6 +223,7 @@ export function fileStreet(
   for (const { entry, x, z, landmark } of sites) {
     const stamp = squadHash(entry.path) ^ seed;
     const r = brush(stamp);
+    verge(town, land, x, z, size, stamp);
     const lot = group(town, x, 0, z);
     lot.name = entry.path;
     lot.scale.setScalar(size);
@@ -194,12 +233,17 @@ export function fileStreet(
       folderBuilding(building, landmark, stamp);
     } else fileBuilding(lot, entry, stamp);
     if (entry.changed) flag(lot, entry.changed);
+    // Large complexes take over their garden; trees only grow clear of the footprint.
+    const clear = landmark ? landmark.plan.footprint * landmark.scale + 0.45 : 0;
     for (const side of [-1, 1]) {
       for (let i = 0; i < 3; i++) {
         const tx = side * (2.85 + r() * 0.85),
           tz = -4.85 + i * 1.77 + r() * 0.67;
+        const seed = Math.floor(r() * 65536),
+          size = 0.52 + r() * 0.48;
+        if (Math.hypot(tx, tz) < clear) continue;
         ball(lot, '#4a6537', tx, 0.02, tz, 0.94, 0.04, 0.71);
-        treeAt(lot, land, tx, tz, Math.floor(r() * 65536), 0.52 + r() * 0.48);
+        treeAt(lot, land, tx, tz, seed, size);
       }
       const fence = group(lot, side * 3.23, 0, 1.61);
       for (const y of [0.27, 0.61]) box(fence, '#b07042', 0, y, 0, 0.11, 0.12, 2.51);

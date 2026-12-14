@@ -6,6 +6,7 @@ import { Village } from './Village.tsx';
 
 const scene = vi.hoisted(() => ({
   visit: vi.fn(),
+  presence: vi.fn(),
   update: vi.fn(),
   reset: vi.fn(),
   zoom: vi.fn(),
@@ -376,4 +377,59 @@ it('stops advancing in a hidden document and leaves replay when data is stale', 
     hidden.mockRestore();
     vi.useRealTimers();
   }
+});
+
+it('locates the operator independently of agent selection and clears it on replay, stale or missing evidence', async () => {
+  const props = villageFixture();
+  const renderVisit = (actorId: string, state: 'focused' | 'composing', stale = false) =>
+    <Village {...props} stale={stale} projectWork={{ readIssues: vi.fn(), operator: { actorId, state } }} />;
+  const { rerender } = render(renderVisit('Rowan', 'focused'));
+  await waitFor(() => expect(scene.presence).toHaveBeenLastCalledWith('Rowan', false));
+  expect(screen.getByRole('button', { name: /You’re here · Rowan/ })).toBeTruthy();
+  rerender(renderVisit('Basil', 'composing'));
+  expect(scene.presence).toHaveBeenLastCalledWith('Basil', true);
+  expect(props.onSelect).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: /composing · Basil/ }));
+  expect(props.onSelect).toHaveBeenCalledWith('Basil');
+  rerender(renderVisit('Basil', 'focused', true));
+  expect(scene.presence).toHaveBeenLastCalledWith();
+  expect(screen.queryByTitle('Visit your T3 thread')).toBeNull();
+  rerender(renderVisit('absent', 'composing'));
+  expect(screen.queryByTitle('Visit your T3 thread')).toBeNull();
+  rerender(renderVisit('Rowan', 'focused'));
+  await openReplay();
+  expect(screen.queryByTitle('Visit your T3 thread')).toBeNull();
+  expect(scene.presence).toHaveBeenLastCalledWith();
+});
+
+it('travels between observed stack layers and separately lists issues linked to the thread', async () => {
+  const props = villageFixture();
+  const stack = { base: 'main', partial: true, layers: [{ id: 'left', position: 1 }, { id: 'right', position: 3 }] };
+  const snapshot = {
+    state: 'open' as const, draft: false, checks: 'passing' as const, review: null, syncedAt: '2026-12-11T00:00:00Z',
+  };
+  const work = [
+    { id: 'left', kind: 'pr' as const, scope: 'town', key: '#3', title: 'Bridge', stack,
+      snapshot: { ...snapshot, headBranch: 'foundation', baseBranch: 'main' } },
+    { id: 'right', kind: 'pr' as const, scope: 'town', key: '#5', title: 'Railings', stack, snapshot },
+    { id: 'garden', kind: 'issue' as const, scope: 'town', key: '#8', title: 'Paving' },
+  ];
+  const first = props.streets[0]![0]!;
+  const actor = { ...first.actor, work, checkout: { id: 'town', name: 'Town', branch: 'planning' } };
+  const { container } = render(<Village {...props} streets={[[{ ...first, actor }]]} />);
+  await waitFor(() => expect(container.querySelector('.td-town')?.getAttribute('data-ready')).toBe('true'));
+  fireEvent.click(container.querySelector('.td-town-work')!);
+  const caption = () => container.querySelector('.td-town-destination')!;
+  expect(caption().textContent).toContain('foundation → main');
+  expect(caption().textContent).toContain('Thread branch · planning');
+  expect(caption().textContent).toContain('bottom to top · partial');
+  const layers = within(screen.getByRole('group', { name: 'Stack layers' }));
+  expect(layers.getAllByRole('button').length).toBe(2);
+  fireEvent.click(layers.getByText('3 · PR #5'));
+  expect(caption().textContent).toContain('Railings');
+  expect(caption().textContent).not.toContain('foundation');
+  fireEvent.click(screen.getByText(/Also linked in these threads/));
+  fireEvent.click(within(caption() as HTMLElement).getByText('Issue #8 · town'));
+  expect(caption().textContent).toContain('Paving');
+  expect(screen.queryByRole('group', { name: 'Stack layers' })).toBeNull();
 });

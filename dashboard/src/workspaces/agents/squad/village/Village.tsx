@@ -11,7 +11,7 @@ import {
   pauseReplay, playReplay, reconstruct, replayFrame, retained, timeline, type Replay,
 } from './playback.ts';
 import { useWatch } from './useWatch.ts';
-import { CheckDetails, Excursions, useOrchard } from './Orchard.tsx';
+import { CheckDetails, Excursions, useOrchard, WorkRoutes } from './Orchard.tsx';
 import { region } from './region.ts';
 import { tipLabel, boatWear, wearNames, wearGuide } from './wear.ts';
 import { squadHash } from '../layout.ts';
@@ -33,6 +33,7 @@ interface VillageProps {
   inspect?: ((actor: Actor, path: string) => void) | undefined;
   discriminators: ReadonlyMap<string, string>;
   omissions: string;
+  partialRoster?: boolean;
 }
 type Scene = ReturnType<typeof mountWorld>;
 type Recording = Replay & { readonly speed: number };
@@ -91,6 +92,7 @@ export function Village({
   projectWork,
   discriminators,
   omissions,
+  partialRoster = false,
 }: VillageProps) {
   const habitat = region(squadHash(scope ?? 'Bramblewick'));
   const live = scope !== 'codex-replay';
@@ -201,6 +203,13 @@ export function Village({
       : history.length;
   const count = position === 0 && historyAt?.id ? history.length : position;
   const scrubbing = count < history.length;
+  const operator = live && !stale && !replay && !scrubbing ? projectWork?.operator : undefined;
+  const hostActor = operator && actors.get(operator.actorId);
+  useLayoutEffect(() => {
+    if (!loaded || !hostActor) return;
+    loaded.presence(hostActor.id, operator?.state === 'composing');
+    return () => loaded.presence();
+  }, [loaded, hostActor, operator?.state]);
   const watch = useWatch(people, !live || paused || stale || !!replay || scrubbing || !ready, selectedId, host);
   const frame =
     replayMoment?.records[0]?.actor ?? watch.shot?.actor ?? chosen?.actor.id ?? null;
@@ -385,6 +394,12 @@ export function Village({
           )}
           <div className="td-town-title">
             <strong>Bramblewick</strong>
+            {hostActor && (
+              <button type="button" className="td-town-operator" aria-pressed={hostActor.id === selectedId}
+                title="Visit your T3 thread" onClick={() => follow(hostActor.id)}>
+                {operator?.state === 'composing' ? '✎ You’re composing' : 'You’re here'} · {actorLabel(hostActor, discriminators)}
+              </button>
+            )}
             <span className="td-town-region">{habitat.title}</span>
             {(replay || watch.watching || subtitle || far || !people.length || spot || streets.length !== 1) && <span>
               {replay
@@ -484,9 +499,10 @@ export function Village({
                   style={pins.get(t.key)}
                   onClick={() => walk(page.index, far)}
                   aria-label={
-                    far
+                    (far
                       ? 'Neighborhood of ' + page.area.size + ' residents'
-                      : 'Visit street ' + (page.index + 1)
+                      : 'Visit street ' + (page.index + 1)) +
+                    (summary.requests ? `, ${summary.requests} pending request${summary.requests === 1 ? '' : 's'}` : '')
                   }
                 >
                   {far ? page.area.size : 'St. ' + (page.index + 1)}
@@ -565,6 +581,7 @@ export function Village({
             visit={visit}
             selected={spot?.item.id ?? null}
             source={projectWork}
+            partialRoster={partialRoster}
             orchard={orchard}
             stale={stale}
           /></div>
@@ -611,7 +628,8 @@ export function Village({
             )}
             {spot.item.kind === 'issue' && (
               <span>
-                {spot.residents.length ? 'Linked in this squad' : 'No link in this squad'}
+                {spot.residents.length ? 'Linked in this squad' : partialRoster || stale
+                            ? 'No link observed · incomplete roster' : 'No link in this squad'}
                 {spot.item.stateName && orchard.value && (
                   <>
                     {' '}
@@ -623,6 +641,7 @@ export function Village({
                 )}
               </span>
             )}
+            <WorkRoutes destination={spot} places={places} visit={visit} />
             {spot.item.kind === 'pr' && projectWork && (
               <CheckDetails
                 key={JSON.stringify([

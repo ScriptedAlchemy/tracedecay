@@ -160,7 +160,7 @@
   height: clamp(490px, 66cqi, 690px);
   grid-template-rows: repeat(3, 1fr);
 }
-.td-estate-map[data-overview='true'][data-flat='false'] button {
+.td-estate-map[data-overview='true'][data-flat='false'] > button {
   position: absolute;
   top: var(--plot-y);
   left: var(--plot-x);
@@ -173,7 +173,7 @@
   padding: 4px 8px;
 }
 @container estate (max-width: 545px) {
-  .td-estate-map[data-overview='true'][data-flat='false'] button {
+  .td-estate-map[data-overview='true'][data-flat='false'] > button {
     width: 40%;
     height: 19%;
     font-size: 12px;
@@ -204,9 +204,9 @@
   position: absolute;
   top: var(--plot-y);
   left: var(--plot-x);
-  transform: translate(-50%, -50%);
+  transform: translate(-50%, -58%);
   width: 48%;
-  height: 48%;
+  height: 45%;
   padding: 0;
 }
 .td-estate-map[data-close='true'] button[aria-hidden='true'] {
@@ -262,4 +262,65 @@
 .td-estate-path button {
   padding: 3px 8px;
   font-size: 12px;
+}
+
+.td-estate-orbit {
+  position: absolute;
+  inset: 10px 10px auto auto;
+  display: flex;
+  gap: 6px;
+}
+.td-estate-map .td-estate-orbit button {
+  width: 40px;
+  height: 40px;
+  place-items: center;
+  padding: 0;
+  font: bold 24px/1 system-ui, sans-serif;
+  border: 1px solid #ffdc9799;
+  border-radius: 50%;
+  background: #342129ee;
+  color: #ffe0a2;
+}
+.td-estate-map .td-estate-orbit button:hover {
+  background: #664039;
+}
+
+.td-estate-roads {
+  position: absolute;
+  inset: 10px auto auto 10px;
+  display: grid;
+  gap: 4px;
+  max-width: min(32%, 180px);
+  max-height: 44%;
+  overflow-y: auto;
+}
+.td-estate-map .td-estate-roads button {
+  display: block;
+  text-align: left;
+  background: #473126ef;
+  color: #ffedbc;
+  border: 1px solid #dda55f;
+  padding: 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.td-estate-map .td-estate-roads button:hover { background: #825030; }
+@container estate (max-width: 545px) {
+  .td-estate-map[data-overview='true'][data-flat='false'] { height: clamp(540px, 155cqi, 680px); }
+  .td-estate-map[data-overview='true'][data-flat='false'][data-close='false'] > button {
+    height: 16%;
+    transform: translate(-50%, -42%);
+    font-size: 11px;
+  }
+  .td-estate-map[data-overview='true'] button span { padding: 3px 6px; }
+}
+
+.td-estate-map[data-flat='false'] button[data-plot]:focus-visible {
+  outline: none;
+}
+.td-estate-map[data-flat='false'] button[data-plot]:focus-visible span {
+  outline: 3px solid #ffde8b;
+  outline-offset: 3px;
+  box-shadow: 0 0 0 7px #251b28;
 }

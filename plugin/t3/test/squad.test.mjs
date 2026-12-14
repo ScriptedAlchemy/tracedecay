@@ -575,12 +575,14 @@ test('saved thread links and checkout identity reach the owning actor through st
         assert.equal(actor('title-only').work, undefined);
         assert.deepEqual(lead.work.map(({ id, ...work }) => work), [
           { kind: 'pr', scope: 'Team/Repo', key: '#123', linkKey: { host: 'github.com', repository: 'Team/Repo', number: 123 }, title: 'Project search update',
-            snapshot: { state: 'open', draft: true, review: 'changes-requested', checks: 'pending', syncedAt: timestamp, updatedAt: timestamp } },
+            snapshot: { state: 'open', draft: true, review: 'changes-requested', checks: 'pending', syncedAt: timestamp, updatedAt: timestamp,
+              headBranch: 'search', baseBranch: 'main' } },
           { kind: 'issue', scope: 'ENG', key: 'ENG-123', title: 'Improve discovery' },
         ]);
         assert.deepEqual(child.work.map(({ id, ...work }) => work), [
           { kind: 'pr', scope: 'Team/Repo', key: '#124', linkKey: { host: 'github.com', repository: 'Team/Repo', number: 124 }, title: 'Delegate work',
-            snapshot: { state: 'open', draft: false, review: null, checks: null, syncedAt: timestamp, updatedAt: timestamp } },
+            snapshot: { state: 'open', draft: false, review: null, checks: null, syncedAt: timestamp, updatedAt: timestamp,
+              headBranch: 'search', baseBranch: 'main' } },
         ]);
         const native = actors.find(row => row.id === JSON.stringify(['node', 'lead', 'child-1']));
         assert.equal(native.work, undefined);
@@ -588,6 +590,98 @@ test('saved thread links and checkout identity reach the owning actor through st
       }
       assert.doesNotMatch(JSON.stringify(threads), /secret-project-parent|secret-worktree-parent/);
     },
+  });
+});
+
+function nativeStack(...numbers) {
+  return {
+    kind: 'native', id: 'private-stack-id', number: 19, url: 'https://github.com/Team/Repo/stacks/19', base: 'main',
+    layers: numbers.map(number => ({ number, headBranch: 'layer-' + number, state: 'open' })),
+  };
+}
+
+function prSnapshot(headBranch, baseBranch) {
+  return { title: 'Saved change', state: 'open', isDraft: false, headBranch, baseBranch, updatedAt: null, syncedAt: timestamp };
+}
+
+test('native stack layers reach the squad by visible repository work id, in bottom-up order', async () => {
+  const store = workerStore();
+  const stack = nativeStack(91, 7, 35);
+  const thread = [appThread('lead', { pullRequests: [
+    prLink(7, { stack, snapshot: prSnapshot('layer-7', 'layer-91') }),
+    prLink(91, { repository: 'other/repo', url: 'https://github.com/other/repo/pull/91' }),
+    prLink(35, { host: 'forge.test', url: 'https://forge.test/Team/Repo/pull/35' }),
+    prLink(35, { source: 'stack' }),
+    prLink(91, { host: 'GITHUB.COM', repository: 'team/repo', snapshot: prSnapshot('layer-91', 'main') }),
+    prLink(11, { snapshot: prSnapshot('topic', 'layer-7') }),
+    prLink(12, { stack }),
+    prLink(13, { stack: nativeStack(13, 13) }),
+  ] })];
+  await store.run(['lead'], undefined, { records: { thread }, onReady: async () => {
+    const { threads } = await readSquadPage(store);
+    const { work } = squadForProject('project', threads, false).actors[0];
+    assert.deepEqual(work[0].stack, { base: 'main', partial: false, layers: [
+      { id: work[4].id, position: 1 }, { id: work[0].id, position: 2 }, { id: work[3].id, position: 3 },
+    ] });
+    assert.equal(work[0].snapshot.baseBranch, 'layer-91');
+    assert.equal(work[0].snapshot.headBranch, 'layer-7');
+    assert.ok(work.slice(1).every(item => !('stack' in item)));
+    assert.doesNotMatch(JSON.stringify(threads), /private-stack-id|stacks\/19|layer-35/);
+  } });
+});
+
+test('dismissed, missing, ambiguous and other-thread layers leave gaps without disclosing names or ids', async () => {
+  const store = workerStore();
+  const stack = nativeStack(1, 2, 3, 4, 4, 5, 8);
+  const thread = [
+    appThread('lead', { pullRequests: [
+      prLink(1), prLink(2, { source: 'stack-dismissed' }), prLink(2, { snapshot: prSnapshot('hidden-head', 'main') }),
+      prLink(3, { repository: 'other/repo', url: 'https://github.com/other/repo/pull/3' }),
+      prLink(4), prLink(5, { stack, snapshot: prSnapshot('layer-5', 'layer-2') }),
+      prLink(6, { snapshot: prSnapshot('topic', 'hidden-head') }),
+      prLink(8, { stack: { ...nativeStack(8), id: 'different-stack' } }),
+      prLink(9, { source: 'stack-dismissed', stack: nativeStack(9) }),
+      prLink(10, { snapshot: prSnapshot('another-topic', 'layer-9') }),
+    ] }),
+    appThread('other', { pullRequests: [prLink(2), prLink(3)] }),
+  ];
+  await store.run(['lead', 'other'], undefined, { records: { thread }, onReady: async () => {
+    const { threads } = await readSquadPage(store);
+    const [lead, other] = threads.map(row => row.actors[0].work);
+    assert.deepEqual(lead.map(item => item.key), ['#1', '#3', '#4', '#5', '#6', '#8', '#10']);
+    assert.deepEqual(lead[3].stack, { base: 'main', partial: true, layers: [
+      { id: lead[0].id, position: 1 }, { id: lead[3].id, position: 6 },
+    ] });
+    assert.equal(lead[3].snapshot.headBranch, 'layer-5');
+    assert.doesNotMatch(JSON.stringify(lead), /hidden-head|layer-[23489]|private-stack-id|different-stack|baseBranch/);
+    for (const { id } of other) assert.ok(!JSON.stringify(lead).includes(id));
+  } });
+});
+
+test('large repeated stacks stay bounded, retain the owner and drop references trimmed by storage', async () => {
+  const numbers = Array.from({ length: 32 }, (_, index) => index + 1);
+  const stack = nativeStack(...numbers);
+  const pullRequests = numbers.map(number => prLink(number, { stack }));
+  const store = workerStore();
+  await store.run(['lead'], undefined, { records: { thread: [appThread('lead', { pullRequests })] } });
+  const summary = store.records.get('thread/lead');
+  const work = summary.actors[0].work;
+  assert.equal(work.length, numbers.length);
+  assert.ok(Buffer.byteLength(JSON.stringify(summary)) < 48000);
+  for (const item of work) {
+    assert.ok(item.stack.partial);
+    assert.ok(item.stack.layers.length > 1);
+    assert.equal(item.stack.layers.find(layer => layer.id === item.id).position, item.linkKey.number);
+  }
+
+  const crowded = workerStore();
+  const many = [prLink(1, { stack: nativeStack(1, 260) }),
+    ...Array.from({ length: 259 }, (_, i) => prLink(i + 2))];
+  await crowded.run(['lead'], undefined, { records: { thread: [appThread('lead', { pullRequests: many })] } });
+  const retained = crowded.records.get('thread/lead').actors[0].work;
+  assert.ok(retained.length < many.length);
+  assert.deepEqual(retained[0].stack, {
+    base: 'main', partial: true, layers: [{ id: retained[0].id, position: 1 }],
   });
 });
 

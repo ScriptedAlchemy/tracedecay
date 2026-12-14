@@ -642,6 +642,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
               <Village
                 streets={neighborhoods}
                 scope={model.scope}
+                partialRoster={coverage.actors !== 'complete'}
                 projectWork={projectWork}
                 inspect={onInspectFile}
                 visitFile={snapshot && selected?.actor.checkout?.id === snapshot.checkoutId &&

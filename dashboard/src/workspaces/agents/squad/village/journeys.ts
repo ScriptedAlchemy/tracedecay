@@ -5,7 +5,7 @@ import { squadHash } from '../layout.ts';
 import { riverboat, gardenSpirit } from './crafts.ts';
 import { appleTree, distress } from './signals.ts';
 import { orchardCenter, stream } from './geography.ts';
-import { ball, batch, dispose, group, v } from './models.ts';
+import { ball, batch, box, dispose, group, v } from './models.ts';
 import { boatState, failedCI, type Destination } from './work.ts';
 
 interface Pier {
@@ -15,6 +15,7 @@ interface Pier {
   seed: number;
   launch: number;
   failed: boolean;
+  layer: number | undefined;
   wear: Wear;
 }
 
@@ -109,13 +110,22 @@ export function journeys(scene: T.Object3D) {
       const state = item.kind === 'pr' ? boatState(item) : 'garden';
       const last = places.get(item.id);
       const failed = failedCI(item);
+      const layer = item.kind === 'pr' ? item.stack?.layers.find((l) => l.id === item.id)?.position : undefined;
       const wear = item.kind === 'pr' ? boatWear(item).level : 0;
-      if (last?.state === state && last.wear === wear && last.failed === failed && last.base.equals(base))
+      if (last?.state === state && last.wear === wear && last.failed === failed && last.layer === layer && last.base.equals(base))
         continue;
       if (last) dispose(last.root);
       const seed = squadHash(item.id);
       const root = state === 'garden' ? gardenSpirit(scene, seed) : riverboat(scene, state, seed);
       weather(root, wear, 'boat');
+      // Indigo pennants belong only to verified native stacks. The inspector
+      // gives the exact position when more than four layers share the mast.
+      if (layer) {
+        const pennant = group(root, -0.44, 3.27, 0.28);
+        box(pennant, '#503040', 0, 0.32, 0, 0.045, 0.72, 0.045);
+        for (let n = 0; n < Math.min(4, layer); n++)
+          box(pennant, '!#9582ff', -0.27, 0.58 - n * 0.154, 0, 0.53, 0.11, 0.06);
+      }
       if (failed) distress(root, 0.28, 3.37, 0.28, 1.07);
       root.position.copy(base);
       batch(root);
@@ -125,6 +135,7 @@ export function journeys(scene: T.Object3D) {
         state,
         seed: seed % 31,
         failed,
+        layer,
         wear,
         launch: state === 'merged' && last && last.state !== 'merged' && !still ? time : -Infinity,
       });
