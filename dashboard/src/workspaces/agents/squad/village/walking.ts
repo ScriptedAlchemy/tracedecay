@@ -42,9 +42,52 @@ export function walkSurface(faces: readonly GroundFace[], obstacles: readonly Wa
     minX: Math.min(a.x, b.x, c.x), maxX: Math.max(a.x, b.x, c.x),
     minZ: Math.min(a.z, b.z, c.z), maxZ: Math.max(a.z, b.z, c.z),
   }));
+  type Bounds = { minX: number; maxX: number; minZ: number; maxZ: number };
+  function indexXZ<Entry>(entries: readonly Entry[], bounds: (entry: Entry) => Bounds, padding = 0) {
+    const cell = unit * 2, empty: readonly Entry[] = [];
+    const fallback: Entry[] = [];
+    const columns = new Map<number, Map<number, Entry[]>>();
+    if (!(cell > 0) || !Number.isFinite(cell)) return { fallback: entries,
+      at: (_x: number, _z: number) => empty };
+    for (const entry of entries) {
+      const { minX, maxX, minZ, maxZ } = bounds(entry);
+      // The narrow phase compares x + radius with min rather than subtracting
+      // radius from min. Cover rounding differences at bucket boundaries.
+      const guard = padding ? Number.EPSILON * 16 * Math.max(1, cell, Math.abs(padding),
+        Math.abs(minX), Math.abs(maxX), Math.abs(minZ), Math.abs(maxZ)) : 0;
+      const left = Math.floor((minX - padding - guard) / cell);
+      const right = Math.floor((maxX + padding + guard) / cell);
+      const near = Math.floor((minZ - padding - guard) / cell);
+      const far = Math.floor((maxZ + padding + guard) / cell);
+      // Large floors and walls remain in a linear fallback. Each ordinary
+      // entry contributes at most 64 references, regardless of scene extent.
+      if (![left, right, near, far].every(Number.isSafeInteger) || right < left || far < near ||
+        (right - left + 1) * (far - near + 1) > 64) {
+        fallback.push(entry);
+        continue;
+      }
+      for (let x = left; x <= right; x++) {
+        let column = columns.get(x);
+        if (!column) columns.set(x, column = new Map());
+        for (let z = near; z <= far; z++) {
+          let bucket = column.get(z);
+          if (!bucket) column.set(z, bucket = []);
+          bucket.push(entry);
+        }
+      }
+    }
+    return { fallback, at: (x: number, z: number): readonly Entry[] =>
+      Number.isFinite(x) && Number.isFinite(z)
+        ? columns.get(Math.floor(x / cell))?.get(Math.floor(z / cell)) ?? empty : entries };
+  }
+  const floorIndex = indexXZ(floors, floor => floor);
+  const obstacleIndex = indexXZ(obstacles, ({ bounds: { min, max } }) =>
+    ({ minX: min.x, maxX: max.x, minZ: min.z, maxZ: max.z }), radius);
   function height(x: number, z: number) {
     let top: number | undefined;
-    for (const { a, b, c, minX, maxX, minZ, maxZ } of floors) {
+    const nearby = floorIndex.at(x, z);
+    for (let pass = 0; pass < 2; pass++) for (const { a, b, c, minX, maxX, minZ, maxZ } of
+      (pass ? floorIndex.fallback : nearby)) {
       if (x < minX || x > maxX || z < minZ || z > maxZ) continue;
       const denominator = (b.z - c.z) * (a.x - c.x) + (c.x - b.x) * (a.z - c.z);
       if (Math.abs(denominator) < 1e-12) continue;
@@ -64,7 +107,9 @@ export function walkSurface(faces: readonly GroundFace[], obstacles: readonly Wa
       const edge = height(x + Math.cos(angle) * radius, z + Math.sin(angle) * radius);
       if (edge === undefined || Math.abs(edge - y) > step) return;
     }
-    for (const { bounds: { min, max }, shape } of obstacles) {
+    const nearby = obstacleIndex.at(x, z);
+    for (let pass = 0; pass < 2; pass++) for (const { bounds: { min, max }, shape } of
+      (pass ? obstacleIndex.fallback : nearby)) {
       if (max.y <= y + step || min.y >= y + unit * WALK_EYE_HEIGHT + radius) continue;
       if (x + radius < min.x || x - radius > max.x || z + radius < min.z || z - radius > max.z) continue;
       body.center.set(x, Math.max(min.y, Math.min(max.y, y + unit * 0.72)), z);
