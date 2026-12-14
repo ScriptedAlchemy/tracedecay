@@ -1,12 +1,12 @@
 import * as T from 'three';
-import { ball, bevelBox, box, disc, group, point, tau, v } from './models.ts';
+import { ball, bevelBox, box, disc, group, point, shape, tau, v } from './models.ts';
 import { bridgeBay, bridgePost, rockShelves } from './waterfront.ts';
-import { bridgeArch, cobbledStrip, gardenPath } from './stonework.ts';
+import { bridgeArch, cobbledStrip, gardenPath, pavingTop } from './stonework.ts';
 import { canopyTree, ivyCascade, meadowClump } from './vegetation.ts';
 import { brush } from './paint.ts';
-import { finishSurface, surface } from './surfaces.ts';
+import { finishSurface, recessedSurface, surface } from './surfaces.ts';
 import type { region } from './region.ts';
-import type { GroundFace } from './walking.ts';
+import { markFloorDetail, type GroundFace } from './walking.ts';
 import type { RoadGrade } from './worldmap.ts';
 
 type Land = ReturnType<typeof region>;
@@ -262,17 +262,54 @@ function lane(site: Island, p: T.Vector3) {
   });
 }
 
+// The centre remains level with the walk surface. Only the shoulders taper into
+// the bank, and their irregular outline never leaves the admitted road width.
+const earthRibbon = (() => {
+  const geometry = new T.BufferGeometry(), positions: number[] = [], colors: number[] = [], indices: number[] = [];
+  const rows = [-0.5, -0.465, -0.31, -0.2, 0, 0.2, 0.31, 0.465, 0.5];
+  const sections = 20;
+  for (let i = 0; i <= sections; i++) for (let j = 0; j < rows.length; j++) {
+    const x = i / sections - 0.5, z = rows[j]!;
+    const edge = j === 0 || j === rows.length - 1;
+    const feather = 0.975 + 0.025 * Math.sin(i * 1.7 + j * 2.1);
+    positions.push(x, edge ? 0 : 1, edge ? z * feather : z);
+    const tone = (edge ? 0.78 : j === 2 || j === 6 ? 0.92 : 1) *
+      (0.975 + 0.025 * Math.sin(i * 2.3 + j * 1.7));
+    colors.push(tone, tone, tone);
+    if (i === sections || j === rows.length - 1) continue;
+    const a = i * rows.length + j, b = a + rows.length;
+    indices.push(a, a + 1, b, b, a + 1, b + 1);
+  }
+  geometry.setAttribute('position', new T.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new T.Float32BufferAttribute(colors, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
+})();
+
 // A paved lane follows the headlands. Every approach meets it on the same
 // radial line as its bridge, so the lane also connects sparse diagonal crossings.
-function roadStrip(root: T.Group, length: number, width: number, seed: number, grade: RoadGrade | null) {
+function roadStrip(root: T.Group, length: number, width: number, seed: number, grade: RoadGrade | null, edge = 0) {
   if (grade === null) return gardenPath(root, length, width, seed);
   if (grade === 'cobbled' || grade === 'avenue') return cobbledStrip(root, length, width, seed);
   const path = group(root);
+  markFloorDetail(path);
   path.name = grade === 'rural' ? 'rural-path' : 'worn-track';
-  box(path, grade === 'rural' ? '#ad9870' : '#b49669', 0, 0.003, 0, length, 0.006, width);
-  if (grade === 'track') for (const side of [-1, 1])
-    box(path, '#867752', 0, 0.0063, side * width * 0.29, length, 0.001, width * 0.13);
-  finishSurface(path, 'earth');
+  const random = brush(seed);
+  const earth = shape(path, earthRibbon, grade === 'rural' ? '#a18e6c' : '#a89470',
+    0, edge, 0, length, pavingTop - edge, width);
+  if (random() > 0.5) earth.rotation.y = Math.PI;
+  const stones = Math.min(10, Math.max(2, Math.ceil(length / 0.038)));
+  for (let i = 0; i < stones; i++) {
+    const side = i % 2 ? 1 : -1;
+    const chip = ball(path, random() > 0.5 ? '#9b987c' : '#b1a385',
+      (i + 0.25 + random() * 0.5) * length / stones - length / 2,
+      edge + (pavingTop - edge) * 0.68,
+      side * width * (0.435 + random() * 0.018), 0.0012 + random() * 0.0008,
+      0.00045, 0.0009 + random() * 0.0006);
+    chip.rotation.y = random() * tau;
+    chip.material = surface('stone');
+  }
   return path;
 }
 
@@ -312,8 +349,11 @@ function approach(root: T.Group, site: Island, end: T.Vector3, grade: RoadGrade,
   path.rotation.y = Math.atan2(end.z - site.center.z, site.center.x - end.x);
   const run = Math.hypot(site.center.x - end.x, site.center.z - end.z) * (1 - 0.76 / 0.9);
   roadStrip(path, run + 0.014, width, Math.round((end.x + end.z) * 997), grade).position.x = run / 2;
-  if (grade === 'cobbled' || grade === 'avenue')
-    box(path, '#d4c7a7', 0, 0.006, 0, 0.015, 0.007, width + 0.012);
+  if (grade === 'cobbled' || grade === 'avenue') for (const side of [-1, 1]) {
+    const threshold = bevelBox(path, '#b7ae94', 0, 0.002, side * (width / 2 - 0.004),
+      0.016, 0.004, 0.007);
+    threshold.material = surface('stone');
+  }
 }
 
 export function crossing(root: T.Group, a: Island, b: Island, meadow?: string, grade: RoadGrade = 'rural') {
@@ -430,9 +470,9 @@ function crossingSpan(root: T.Group, start: T.Vector3, end: T.Vector3, meadow: s
           const shade = ['#8b8e80', '#a8a48d', '#989981', '#b4ae98'][(col + row * 3 + i) % 4]!;
           const rock = ball(bridge, shade, x + run * u,
             top - (row + 0.6) * course,
-            side * (bank + 0.012 + Math.sin(row * 1.7 + col + i) * 0.003),
-            run / columns * 0.59, Math.max(0.004, course * 0.57), 0.014 + 0.004 * Math.sin(col + i));
-          rock.rotation.set(side * 0.08, side * 0.14, pitch + Math.sin(col + row) * 0.08);
+            side * (bank + 0.009 + Math.sin(row * 1.7 + col + i) * 0.002),
+            run / columns * 0.64, Math.max(0.003, course * 0.41), 0.008 + 0.002 * Math.sin(col + i));
+          rock.rotation.set(side * 0.05, side * 0.09, pitch + Math.sin(col + row) * 0.05);
           rock.material = surface('stone');
         }
       }
@@ -453,35 +493,70 @@ function crossingSpan(root: T.Group, start: T.Vector3, end: T.Vector3, meadow: s
           edgeY + edgeRise / 2 - 0.009, z, Math.hypot(edgeRun, edgeRise), 0.017, 0.011);
         lower.rotation.z = pitch;
         lower.material = surface(paved ? 'stone' : 'timber');
-        const railCap = bevelBox(bridge, paved ? '#d8cdb2' : '#a3734c', edgeStart + edgeRun / 2,
-          edgeY + edgeRise / 2 + 0.026, z, Math.hypot(edgeRun, edgeRise), 0.006, 0.006);
-        railCap.rotation.z = pitch;
-        railCap.material = surface(paved ? 'stone' : 'timber');
         if (paved) {
-          const stones = Math.max(1, Math.min(7, Math.ceil(edgeRun / 0.032)));
-          for (let k = 0; k < stones; k++) {
-            const u = (k + 0.5) / stones;
-            const block = bevelBox(bridge, (k + i) % 3 ? '#bdb69e' : '#cfc6ab',
-              edgeStart + edgeRun * u, edgeY + edgeRise * u + 0.011, z,
-              Math.hypot(edgeRun, edgeRise) / stones - 0.001, 0.024, 0.008);
+          const stones = Math.max(2, Math.min(9, Math.ceil(edgeRun / 0.024)));
+          for (let row = 0; row < 2; row++) for (let k = 0; k <= stones; k++) {
+            const from = Math.max(0, (k - (row ? 0.5 : 0)) / stones);
+            const to = Math.min(1, (k + 1 - (row ? 0.5 : 0)) / stones);
+            if (to <= from) continue;
+            const length = Math.hypot(edgeRun, edgeRise) * (to - from) - 0.0006;
+            if (length <= 0) continue;
+            const u = (from + to) / 2;
+            const block = bevelBox(bridge, (k + row + i) % 3 ? '#aaa58f' : '#beb79f',
+              edgeStart + edgeRun * u, edgeY + edgeRise * u + 0.004 + row * 0.0115, z,
+              length, 0.01, 0.008);
             block.rotation.z = pitch;
             block.material = surface('stone');
           }
+          for (let k = 0; k < stones; k++) {
+            const length = Math.hypot(edgeRun, edgeRise) / stones - 0.0005;
+            if (length <= 0) continue;
+            const u = (k + 0.5) / stones;
+            const cap = bevelBox(bridge, (k + i) % 2 ? '#c9bfa5' : '#bfb79f',
+              edgeStart + edgeRun * u, edgeY + edgeRise * u + 0.026, z,
+              length, 0.005, 0.009);
+            cap.rotation.z = pitch;
+            cap.material = surface('stone');
+          }
+        } else {
+          const railCap = bevelBox(bridge, '#a3734c', edgeStart + edgeRun / 2,
+            edgeY + edgeRise / 2 + 0.026, z, Math.hypot(edgeRun, edgeRise), 0.006, 0.006);
+          railCap.rotation.z = pitch;
+          railCap.material = surface('timber');
         }
       }
       if (!paved) bridgeBay(bridge, { x: edgeStart, y: edgeY, run: edgeRun, rise: edgeRise },
-        i + Number(openStart), sections + Number(openStart) + Number(openEnd));
+        i + Number(openStart), sections + Number(openStart) + Number(openEnd), rail);
     }
-    for (let j = 0; j < 4; j++) {
-      const u = (j + 0.5) / 4;
-      const color = paved ? ['#d3c4a9', '#c8b99e', '#e3d6bc', '#c6b89b'][j]! :
-        meadow ? (grade === 'rural' ? '#ad9870' : '#b49669') : ['#b88b58', '#c29b65', '#b08a56', '#c8a16e'][j]!;
-      const board = box(bridge, color, x + run * u, y + rise * u, 0, length * 0.25, 0.009, width);
-      board.rotation.z = pitch;
-      board.material = surface(paved ? 'stone' : 'timber');
-      if (paved) for (const z of [-width * 0.3, 0, width * 0.3])
-        box(bridge, '#a49880', x + run * u, y + rise * u + 0.0046, z,
-          length * 0.006, 0.0004, width * 0.3).rotation.z = pitch;
+    const paving = group(bridge, x + run / 2, y + rise / 2, 0);
+    markFloorDetail(paving);
+    paving.rotation.z = pitch;
+    const seed = Math.round(start.x * 977 + start.z * 991) + i * 1777;
+    if (paved) {
+      // Bridge joints are flush with the walking plane. A depth bias leaves
+      // the stone faces visible without making grout gaps into a second floor.
+      const jointDepth = 0.0000001;
+      const bed = box(paving, '#8f8773', 0, -jointDepth / 2, 0, length, 0.009 - jointDepth, width);
+      bed.material = recessedSurface('stone');
+      cobbledStrip(paving, length, width, seed).position.y = 0.0045 - pavingTop;
+    } else if (meadow) {
+      roadStrip(paving, length, width, seed, grade, -0.011).position.y = 0.0045 - pavingTop;
+    } else {
+      const boards = Math.max(8, Math.min(32, Math.ceil(length / 0.011)));
+      const colors = ['#a48358', '#b09164', '#a98a5e', '#b49970', '#9e7d55'];
+      for (let j = 0; j < boards; j++) {
+        const u = (j + 0.5) / boards;
+        // Flush joints keep the continuous walk surface while finer divisions
+        // and grain give the deck a believable timber scale.
+        const board = box(paving, colors[(j + i * 3) % colors.length]!,
+          length * (u - 0.5), 0, 0, length / boards, 0.009, width);
+        board.material = surface('timber');
+        if (j % 4 === 1) for (const side of [-1, 1]) {
+          const peg = bevelBox(paving, '#625c4b', length * (u - 0.5), 0.00455,
+            side * width * 0.4, 0.001, 0.0003, 0.001);
+          peg.material = surface('metal');
+        }
+      }
     }
   }
   finishSurface(bridge, paved ? 'stone' : 'timber', part =>

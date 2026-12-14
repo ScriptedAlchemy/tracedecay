@@ -4,6 +4,7 @@ import { crossing, island, shoreline, terrain } from './atlasTerrain.ts';
 import { batch, dispose, v } from './models.ts';
 import { brush } from './paint.ts';
 import { region } from './region.ts';
+import { walkSurface } from './walking.ts';
 
 function span(distance: number, from: number, to: number) {
   const random = brush(42);
@@ -51,6 +52,29 @@ it('supports both banks and leaves daylight between braced piers', () => {
   }
   expect(across(run + 0.026, 0.08)).toBeDefined();
   expect(across(run * 1.5, 0.03)).toBeUndefined();
+  dispose(root);
+});
+
+it.each(['rural', 'track'] as const)('keeps the full admitted %s meadow tread level before its shoulders taper', grade => {
+  const random = brush(42), root = new T.Group();
+  const a = island(v(), 0.35, random), b = island(v(1.1, 0, -0.45), 0.9, random);
+  const bridge = crossing(root, a, b, '#788a57', grade);
+  const surface = walkSurface(bridge.ground, [], 1);
+  const axis = bridge.end.clone().sub(bridge.start).setY(0).normalize();
+  const side = v(-axis.z, 0, axis.x);
+  const face = bridge.ground[0]!;
+  const half = face[1].distanceTo(face[2]) / 2;
+  batch(root);
+  root.updateMatrixWorld();
+  for (const along of [0.05, 0.2, 0.4, 0.6, 0.8, 0.95]) {
+    for (const across of [-0.99, -0.95, -0.5, 0, 0.5, 0.95, 0.99]) {
+      const p = bridge.start.clone().lerp(bridge.end, along).addScaledVector(side, half * across);
+      const expected = surface.height(p.x, p.z);
+      expect(expected).toBeDefined();
+      const ray = new T.Raycaster(p.clone().setY(1), v(0, -1, 0));
+      expect(ray.intersectObject(root)[0]!.point.y).toBeCloseTo(expected!, 5);
+    }
+  }
   dispose(root);
 });
 

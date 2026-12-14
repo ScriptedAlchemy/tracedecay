@@ -1,6 +1,6 @@
 import { BoxGeometry, Group, Mesh, MeshBasicMaterial, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
-import { rectangularGround, walkingObstacles, walkStep, walkSurface, type WalkPose } from './walking.ts';
+import { markFloorDetail, rectangularGround, walkingObstacles, walkStep, walkSurface, type WalkPose } from './walking.ts';
 
 const pose = (x = 0, z = 0): WalkPose => ({ x, y: 0, z, bearing: 0, tilt: 0 });
 
@@ -28,6 +28,30 @@ describe('grounded repository traversal', () => {
     expect(at.z).toBeCloseTo(-3);
     wall.geometry.dispose();
     wall.material.dispose();
+  });
+
+  it('omits decorative tread from body obstacles while retaining rails and requiring authoritative ground', () => {
+    const root = new Group(), tread = new Group(), nested = new Group();
+    const material = new MeshBasicMaterial(), geometry = new BoxGeometry(0.2, 0.02, 0.3);
+    root.add(tread);
+    tread.add(nested);
+    for (let i = 0; i < 20; i++) {
+      const stone = new Mesh(geometry, material);
+      stone.position.set((i % 5 - 2) * 0.2, 0.01, Math.floor(i / 5) * 0.3);
+      nested.add(stone);
+    }
+    markFloorDetail(tread);
+    const rail = new Mesh(new BoxGeometry(0.1, 3, 8), material);
+    rail.position.set(1, 1.5, 0);
+    root.add(rail);
+
+    const obstacles = walkingObstacles(root);
+    expect(obstacles).toHaveLength(1);
+    const surface = walkSurface(rectangularGround(0, 0, 8, 8), obstacles, 1);
+    expect(surface.grounded(0, 0)).toBe(0);
+    expect(surface.grounded(1, 0)).toBeUndefined();
+    expect(walkSurface([], obstacles, 1).grounded(0, 0)).toBeUndefined();
+    geometry.dispose(); rail.geometry.dispose(); material.dispose();
   });
 
   it('retains narrow rotated passages through transformed geometry and ignores overhead roofs', () => {

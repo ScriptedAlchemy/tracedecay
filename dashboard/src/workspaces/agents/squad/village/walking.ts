@@ -11,6 +11,13 @@ export type WalkObstacle = { bounds: Box3; shape: OBB };
 // reserves head clearance instead of allowing a low overhang through the camera.
 export const WALK_EYE_HEIGHT = 1.3;
 
+const floorDetails = new WeakSet<Object3D>();
+
+/** Decorative tread takes its support from GroundFaces and adds no body barrier. */
+export function markFloorDetail(root: Object3D) {
+  floorDetails.add(root);
+}
+
 export function walkStep(pose: WalkPose, controls: ReadonlySet<WalkControl>, seconds: number,
   surface: ReturnType<typeof walkSurface>): WalkPose {
   const elapsed = Math.min(0.05, Math.max(0, seconds));
@@ -93,14 +100,18 @@ export function walkSurface(faces: readonly GroundFace[], obstacles: readonly Wa
 export function walkingObstacles(root: Object3D) {
   root.updateWorldMatrix(true, true);
   const boxes: WalkObstacle[] = [];
-  root.traverse((part) => {
-    if (!(part instanceof Mesh)) return;
-    part.geometry.computeBoundingBox();
-    if (part.geometry.boundingBox) boxes.push({
-      bounds: part.geometry.boundingBox.clone().applyMatrix4(part.matrixWorld),
-      shape: new OBB().fromBox3(part.geometry.boundingBox).applyMatrix4(part.matrixWorld),
-    });
-  });
+  function visit(part: Object3D) {
+    if (floorDetails.has(part)) return;
+    if (part instanceof Mesh) {
+      part.geometry.computeBoundingBox();
+      if (part.geometry.boundingBox) boxes.push({
+        bounds: part.geometry.boundingBox.clone().applyMatrix4(part.matrixWorld),
+        shape: new OBB().fromBox3(part.geometry.boundingBox).applyMatrix4(part.matrixWorld),
+      });
+    }
+    for (const child of part.children) visit(child);
+  }
+  visit(root);
   return boxes;
 }
 
