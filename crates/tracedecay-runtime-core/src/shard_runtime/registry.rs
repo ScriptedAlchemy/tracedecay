@@ -15,7 +15,9 @@ mod close;
 mod destructive;
 mod graph;
 mod initialization;
-pub use initialization::lock_offline_sqlite_family_for_reset;
+pub use initialization::{
+    RETIRED_ORCHESTRATION_TABLES, lock_offline_sqlite_family_for_reset, reset_retired_orchestration,
+};
 mod leases;
 mod open;
 mod ports;

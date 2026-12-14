@@ -164,9 +164,13 @@ struct RepositoryDiscovery {
     cancellation: CancellationToken,
 }
 
+pub(crate) fn mcp_repository_discovery_deadline() -> MonotonicDeadline {
+    MonotonicDeadline::at(Instant::now() + MCP_REPOSITORY_DISCOVERY_DEADLINE)
+}
+
 fn repository_discovery() -> RepositoryDiscovery {
     RepositoryDiscovery {
-        deadline: MonotonicDeadline::at(Instant::now() + MCP_REPOSITORY_DISCOVERY_DEADLINE),
+        deadline: mcp_repository_discovery_deadline(),
         cancellation: CancellationToken::new(),
     }
 }
@@ -320,6 +324,7 @@ async fn resolve_private_project_route_within(
         &selected_path,
         registry_db,
         resolver,
+        discovery.deadline,
     )
     .await
     {

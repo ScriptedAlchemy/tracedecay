@@ -10,7 +10,8 @@ use std::future::Future;
 use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+use tracedecay_runtime_core::tracedecay::saturating_utc_now;
 
 use super::analysis::DaemonNativeIntegrationAnalysisV1;
 use super::registry::{DaemonNativeIntegrationServiceRegistry, NativeIntegrationTargetV1};
@@ -1123,15 +1124,7 @@ async fn checked_out_stack_conflict_journey() {
         .expect("registered project database");
     let (registry, owner, _analysis, code_index) =
         mount(database.clone(), repository_root.clone()).await;
-    let now = UtcMicros(
-        i64::try_from(
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("wall clock")
-                .as_micros(),
-        )
-        .expect("wall clock micros"),
-    );
+    let now = saturating_utc_now();
     let expires_at = UtcMicros(now.0.saturating_add(60_000_000));
     let (preflight_capability, preflight_use_case) =
         operation_authority(tracedecay_contracts::NATIVE_INTEGRATION_PREFLIGHT_OPERATION);
@@ -1300,6 +1293,7 @@ async fn checked_out_stack_conflict_journey() {
         expanded_preview.disposition,
         NativeIntegrationPreviewDispositionV1::NativeConflict { .. }
     ));
+    // The debounce window starts at observation, after the earlier Git and database work.
     let debounced = StackSignalV1::seal(
         &destination_scope,
         StackSignalDraftV1 {
@@ -1308,7 +1302,7 @@ async fn checked_out_stack_conflict_journey() {
             kind: StackSignalKindV1::StackTipDrift,
             state_digest: digest('7'),
             github_stack_digest: None,
-            observed_at: now,
+            observed_at: saturating_utc_now(),
         },
     )
     .expect("debounced signal");
@@ -1669,15 +1663,7 @@ async fn independent_pair_restart_journey(
             )
             .expect("terminal stack signal")
             .expect("committed stack signal");
-            let now = UtcMicros(
-                i64::try_from(
-                    SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .expect("wall clock")
-                        .as_micros(),
-                )
-                .expect("wall clock micros"),
-            );
+            let now = saturating_utc_now();
             let expires_at = UtcMicros(now.0.saturating_add(60_000_000));
             let expand_operation = tracedecay_contracts::git::git_surface_operation(
                 GITHUB_STACK_SIGNAL_EXPAND_OPERATION,
