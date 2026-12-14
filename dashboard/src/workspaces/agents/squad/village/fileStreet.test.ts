@@ -580,7 +580,7 @@ describe('repository village geometry', () => {
     graphics.close();
   });
 
-  it.each([false, true])('hands the renderer between guided Walk and Free roam (islands %s)', (islands) => {
+  it('hands the renderer between guided Walk and Free roam', () => {
     canvasEnvironment();
     let resized = () => {};
     vi.stubGlobal('ResizeObserver', class {
@@ -602,12 +602,11 @@ describe('repository village geometry', () => {
     graphics.control('forward', true);
     expect(schedule).toHaveBeenCalledOnce();
     const connected = connectedWorld(plots);
-    const roads = graphics.walk(plots, worldSlots(connected, 6), islands, connected);
+    const roads = graphics.walk(plots, worldSlots(connected, 6), connected);
     expect(cancel).toHaveBeenCalledWith(42);
     expect(graphics.save()).toBeNull();
     const angle = graphics.step({ path: roads[0]!.path, distance: 0.1, side: 0, facing: 1 }, 0, { yaw: 0.3, pitch: 0.1 });
-    if (islands) expect(angle).toBeUndefined();
-    else expect(typeof angle).toBe('number');
+    expect(Number.isFinite(angle)).toBe(true);
     const [guidedScene, guidedCamera] = rendered.lastCall!;
     const rotation = guidedCamera.quaternion.clone();
     expect(guidedScene).not.toBe(estateScene);

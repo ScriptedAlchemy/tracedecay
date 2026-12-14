@@ -18,7 +18,7 @@ import { tipLabel, boatWear, wearNames, wearGuide } from './wear.ts';
 import { squadHash } from '../layout.ts';
 import type { ProjectWork, SquadViewProps } from '../model.ts';
 import type { WorldView } from './world.ts';
-import type { WalkBookmark } from './Walk.tsx';
+import type { CoastalSurvey } from './CoastalWalk.tsx';
 import './Village.css';
 
 const CoastalWalk = lazy(() => import('./CoastalWalk.tsx'));
@@ -36,6 +36,8 @@ interface VillageProps {
   renderEvidence?: SquadViewProps['renderEvidence'];
   onUnavailable: () => void;
   stale: boolean;
+  survey?: CoastalSurvey | undefined;
+  projectTravel?: SquadViewProps['projectTravel'];
   subtitle?: string;
   scope?: string;
   projectWork?: ProjectWork | undefined;
@@ -134,6 +136,8 @@ export function Village({
   subtitle,
   scope,
   walkToRepository,
+  projectTravel,
+  survey,
   inspect,
   visitFile,
   projectWork,
@@ -148,7 +152,7 @@ export function Village({
   const exploreButton = useRef<HTMLButtonElement>(null);
   const walkButton = useRef<HTMLButtonElement>(null);
   const returnToWalk = useRef(false);
-  const [outing, setOuting] = useState<{ scope: string | undefined; owner: string; bookmark: WalkBookmark } | null>(null);
+  const [outing, setOuting] = useState<{ scope: string | undefined; owner: string | undefined } | null>(null);
   const [exploring, setExploring] = useState(false);
   function closeExplore() {
     setExploring(false);
@@ -256,16 +260,21 @@ export function Village({
   function leaveStreet() {
     returnToWalk.current = true;
     setOuting(null);
+    survey?.reset();
   }
   function enterStreet() {
     const rows = people.filter(r => r.actor.threadId);
-    const owner = rows.find(r => r.actor.id === selectedId) ?? rows.find(r => r.requests) ??
-      rows.find(r => r.actor.id === projectWork?.currentActorId) ?? rows.find(working) ?? rows[0];
+    const checkout = survey?.projectCheckout;
+    const local = checkout ? rows.filter(({ actor }) =>
+      actor.checkout?.id === checkout.id && actor.checkout.branch === checkout.branch) : rows;
+    const owner = rows.find(r => r.actor.id === selectedId) ?? local.find(r => r.requests) ??
+      local.find(r => r.actor.id === projectWork?.currentActorId) ?? local.find(working) ?? local[0];
     watch.stop();
     setExploring(false);
     onDismissDrawer?.();
     rewind(null);
-    setOuting({ scope, owner: owner?.actor.id ?? '', bookmark: {} });
+    survey?.reset();
+    setOuting({ scope, owner: owner?.actor.id });
   }
   const focus = streets.findIndex((rows) => rows.some((r) => r.actor.id === selectedId));
   const page = streets.findIndex((rows) => rows.some((r) => r.actor.id === anchor));
@@ -597,7 +606,8 @@ export function Village({
         >
           <canvas ref={host} aria-hidden="true" />
           {walking && <Suspense fallback={<button type="button" className="td-town-loading" onClick={leaveStreet}>Opening streets… Cancel</button>}>
-            <CoastalWalk world={loaded} people={people} ownerId={outing.owner} bookmark={outing.bookmark}
+            <CoastalWalk world={loaded} people={people} ownerId={outing.owner}
+              survey={survey} projectTravel={projectTravel} scope={scope ?? ''} projectWork={projectWork}
               travellerId={hostActorId ?? projectWork?.currentActorId} exit={leaveStreet}
               selectedId={selectedId} arrive={id => { if (selectedId !== id) follow(id); }}
               visit={id => { leaveStreet(); if (selectedId !== id) follow(id); }}
@@ -619,7 +629,7 @@ export function Village({
                   : `${operatorLabels[action]} · ${atWork ? atWork.item.key : actorLabel(targetActor, discriminators)}`}
               </span>
             )}
-            <span className="td-town-region">{habitat.title}</span>
+            <span className="td-town-region">{projectTravel?.title ?? habitat.title}</span>
             {(replay || watch.watching || subtitle || far || !people.length || spot || streets.length !== 1) && <span>
               {replay
                 ? 'Replay'

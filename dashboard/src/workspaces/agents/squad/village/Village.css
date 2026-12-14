@@ -663,7 +663,17 @@
   color: #ffe5aa;
   cursor: pointer;
 }
+.td-coast-pages {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .25rem;
+  pointer-events: auto;
+}
+.td-town-viewport .td-walk .td-coast-pages button { font-size: .82rem; padding: .3rem .5rem; }
 .td-coast-card {
+  max-height: 50%;
+  overflow: auto;
   position: absolute;
   right: 2%;
   bottom: 5rem;

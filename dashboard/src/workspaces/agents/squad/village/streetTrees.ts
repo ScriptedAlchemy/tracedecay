@@ -67,8 +67,8 @@ function trunk(parent: T.Group, height: number, radius: number, base: number, co
   const wood = group(parent);
   wood.name = 'trunk-and-branches';
   shape(wood, stem, color, 0, base, 0, radius, height, radius);
-  // Root ridges taper into the original trunk disc, so path clearance at the
-  // ground does not grow when the visible bark becomes more articulated.
+  // Root ridges taper into the trunk disc, so they never widen the path
+  // clearance at the ground.
   for (let i = 0; i < 5; i++) {
     const a = i * tau / 5;
     branch(wood, i % 2 ? '#80563c' : color, v(0, base + 0.25, 0),
@@ -79,7 +79,7 @@ function trunk(parent: T.Group, height: number, radius: number, base: number, co
 
 type Crown = readonly [number, number, number, number, number, number];
 
-// Each new crown fits inside the former ellipsoid. Seeded leaf angles change
+// Each crown fits inside its ellipsoid. Seeded leaf angles change
 // surface detail without moving the tree, its silhouette centers, or its lanes.
 function broadCrown(parent: T.Group, crown: Crown, colors: readonly string[], random: () => number, shade: number) {
   const [x, y, z, rx, ry, rz] = crown;
@@ -120,15 +120,14 @@ function willowCrown(parent: T.Group, wood: T.Group, crown: Crown, colors: reado
   }
 }
 
-/** Fits the original street-tree footprint; the caller owns placement and scale. */
+/** Fits the street-tree footprint; the caller owns placement and scale. */
 export function streetTree(parent: T.Object3D, kind: number, seed: number, colors: readonly string[]) {
   const tree = group(parent), leaves = group(tree);
   tree.name = ['oak', 'fir', 'willow'][kind] ?? 'oak';
   leaves.name = 'foliage';
   const random = brush(seed), wood = trunk(tree, 1.42, 0.14, 0.01, '#664130');
   if (kind === 1) {
-    // The three original tiers keep their heights and radii, with scalloped
-    // bough edges and individual needle sprays replacing smooth cone skirts.
+    // Three tiers with scalloped bough edges and individual needle sprays.
     for (let j = 0; j < 3; j++) {
       const crown = group(leaves, 0, 1.4 + j * 0.53, 0), radius = 1 - j * 0.18;
       crown.scale.set(radius, 1.68, radius);

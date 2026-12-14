@@ -1,5 +1,5 @@
 import * as T from 'three';
-import { quay } from './springRoutes.ts';
+import { landing as apron, quay, river } from './springRoutes.ts';
 import { ball, beam, box, disc, group, point, shape, v } from './models.ts';
 import { brush, paper } from './paint.ts';
 import { cagedLantern, clothFlag, stavedBarrel } from './craftedProps.ts';
@@ -187,4 +187,60 @@ export function springPier(parent: T.Group, seed: number) {
   finishSurface(piles, 'timber');
   finishSurface(rail, 'timber', mesh => [pile, '#4b3226', '#a26b42', '#80523a'].includes(mesh.userData.tint));
   finishSurface(mooring, 'fabric', mesh => mesh.userData.tint === rope);
+}
+
+// The loading dock turns the south quay back toward the boats. Its public
+// aisle meets the cobbles at grade, with the sling and cargo on the far side.
+export function loadingDock(parent: T.Group, seed: number) {
+  const r = brush(seed ^ 0x91af);
+  const { edge, center, half } = apron;
+  const width = river.right - edge;
+  const dock = group(parent, edge, 0, center);
+  dock.name = 'loading-dock';
+  const wood = group(dock);
+  const pitch = 2 * half / 24;
+  // The backing reaches the walking plane between the planks.
+  box(wood, '#543420', width / 2, -0.064, 0, width, 0.12, 2 * half);
+  for (let i = 0; i < 24; i++) {
+    const z = -half + (i + 0.5) * pitch;
+    box(wood, timber[Math.floor(r() * timber.length)]!, width / 2, -0.035, z, width, 0.07, pitch - 0.004);
+    for (const x of [0.29, width - 0.29]) disc(dock, iron, x, 0.001, z, 0.012, 0.002);
+  }
+  for (const x of [0.11, width - 0.11]) {
+    box(wood, pile, x, -0.16, 0, 0.15, 0.17, 2 * half);
+    for (let i = 0; i <= 4; i++) {
+      const z = (half - 0.14) * (i / 2 - 1);
+      if (x > 1 && i === 2) continue;
+      disc(wood, pile, x, -0.38, z, 0.093, 1.72);
+      disc(dock, brass, x, 0.46, z, 0.107, 0.044);
+      for (const y of [0.32, 0.36, 0.4]) disc(dock, rope, x, y, z, 0.104, 0.041);
+      if (i === 0 || i === 4) lantern(dock, x, 0.482, z);
+      if (x < 1 && i) {
+        const prev = z - (half - 0.14) / 2;
+        const knot = v(x, 0.21, (prev + z) / 2);
+        beam(dock, rope, v(x, 0.36, prev), knot, 0.018);
+        beam(dock, rope, knot, v(x, 0.36, z), 0.018);
+      }
+    }
+  }
+  const derrick = group(wood, 1.56, 0, 1.64);
+  const tip = v(-1.98, 2.12, 0);
+  box(derrick, pile, 0, 1.25, 0, 0.18, 2.5, 0.18);
+  for (const z of [-0.065, 0.065]) {
+    beam(derrick, '#875032', v(0, 0.86, z), v(tip.x, tip.y, z), 0.074);
+    beam(derrick, '#aa7047', v(0, 0.24, z), v(-0.96, 1.47, z), 0.056);
+  }
+  for (const y of [0.16, 0.85, 2.4]) box(dock, iron, 1.56, y, 1.64, 0.21, 0.08, 0.21);
+  const tackle = group(dock, 1.56, 0, 1.64);
+  beam(tackle, rope, v(0, 2.41, 0), tip, 0.025);
+  beam(tackle, rope, tip, v(tip.x, 1.06, 0), 0.021);
+  for (const y of [1.06, tip.y])
+    disc(tackle, brass, tip.x, y, 0, 0.105, 0.09).rotation.x = Math.PI / 2;
+  shape(tackle, coil, iron, tip.x, 0.91, 0, 0.09);
+  point(tackle, brass, 0, 2.61, 0, 0.09, 0.22);
+  box(wood, pile, 1.9, 2.31, 1.64, 0.74, 0.042, 0.043);
+  clothFlag(tackle, banner(), 0.38, 1.8, 0, 0.54, 0.99);
+  for (const [x, z] of [[0.53, 1.62], [0.95, 1.77], [1.77, -1.75]] as const)
+    stavedBarrel(group(dock, x, 0, z), '#a05b36', 0.39, 0.51);
+  finishSurface(wood, 'timber');
 }

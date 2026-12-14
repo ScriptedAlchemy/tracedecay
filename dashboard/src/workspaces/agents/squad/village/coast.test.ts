@@ -1,17 +1,17 @@
-import { Box3, Group, InstancedMesh, Matrix4, Mesh, MeshBasicMaterial, Raycaster, Triangle, type Vector3 } from 'three';
+import { Box3, PerspectiveCamera, Group, InstancedMesh, Matrix4, Mesh, MeshBasicMaterial, Raycaster, Triangle, type Vector3 } from 'three';
 import { coastalHarbor } from './coastalHarbor.ts';
 import { boatDesign, boatDesigns } from './crafts.ts';
 import { squadHash } from '../layout.ts';
 import { expect, it } from 'vitest';
 import { doorstepFile, streetResidents } from './coast.ts';
-import { addresses, coastalRoute } from './coastalRoutes.ts';
+import { addresses, coastalCamera, coastalRoute } from './coastalRoutes.ts';
 import { currentHomes } from './history.ts';
 import { batch, dispose, group, v } from './models.ts';
 import type { Resident } from './residents.ts';
 import { springFalls } from './springFalls.ts';
-import { springPier } from './springPier.ts';
+import { loadingDock, springPier } from './springPier.ts';
 import { canal, hallStairs, quayWalls, springBridge, upperSteps } from './springRiver.ts';
-import { bank, plunge, river, stairs, terrace, summit } from './springRoutes.ts';
+import { bank, bridgeSteps, deck, landing, plunge, river, stairs, terrace, summit } from './springRoutes.ts';
 import { advance, type WalkPose } from './walkRoad.ts';
 
 it('walks from the shared square to every doorstep and back without crossing open water', () => {
@@ -25,7 +25,10 @@ it('walks from the shared square to every doorstep and back without crossing ope
         const { at } = road.position(next);
         expect(at.distanceTo(road.position(pose).at)).toBeLessThan(0.2);
         if (at.x > bank(at.z) && at.x < river.right) {
-          if (key === 'pier') expect(Math.abs(at.z + 5.7)).toBeLessThan(0.25);
+          if (key === 'dock' && at.z > 0) {
+            expect(at.x).toBeGreaterThan(landing.edge);
+            expect(Math.abs(at.z - landing.center)).toBeLessThan(landing.half);
+          } else if (key === 'pier') expect(Math.abs(at.z + 5.7)).toBeLessThan(0.25);
           else expect(Math.abs(at.z - river.crossing)).toBeLessThan(river.width / 2);
         }
         pose = next;
@@ -61,6 +64,24 @@ it('keeps feet on the actual masonry arch, hall steps and timber wharf', () => {
     if (key === 'forge' || key === 'mill') expect(Math.max(...surfaces)).toBeCloseTo(summit);
     if (key === 'hall') expect(Math.max(...surfaces)).toBeCloseTo(terrace);
     expect(surfaces.size).toBeGreaterThan(3);
+  }
+  dispose(town);
+});
+
+it('supports both sides of every bridge riser at the walking height after batching', () => {
+  const town = new Group();
+  springBridge(town, 17);
+  batch(town);
+  town.updateMatrixWorld();
+  const ray = new Raycaster();
+  for (let i = 1; i < bridgeSteps.count; i++) {
+    for (const offset of [-0.001, 0.001]) {
+      const x = river.left + i * bridgeSteps.depth + offset;
+      ray.set(v(x, deck(x) + 0.3, river.crossing), v(0, -1, 0));
+      const hit = ray.intersectObject(town)[0];
+      expect(hit).toBeDefined();
+      expect(Math.abs(hit!.point.y - deck(x)), 'riser at ' + x).toBeLessThan(0.035);
+    }
   }
   dispose(town);
 });
@@ -138,6 +159,10 @@ it('sails every fully rigged PR design both ways without touching the bridge or 
   springPier(group(pier, bank(-5.7), 0, -5.7), 17);
   batch(pier);
   const wharf = new Box3().setFromObject(pier, true);
+  const dock = new Group();
+  loadingDock(dock, 17);
+  batch(dock);
+  const cargo = new Box3().setFromObject(dock, true);
   const fleet = new Group();
   const port = coastalHarbor(fleet);
   expect(port.sail('missing', 0)).toBe(false);
@@ -165,6 +190,7 @@ it('sails every fully rigged PR design both ways without touching the bridge or 
         const box = bounds();
         if (box.max.z < river.crossing - river.width / 2) through = true;
         if (box.max.z > river.crossing - 1.3 && box.min.z < river.crossing + 1.3) sweep.union(box);
+        if (box.intersectsBox(cargo)) throw Error(design + ' dock at ' + t);
         if (box.intersectsBox(wharf) && intersectsMasonry(pier, box)) throw Error(design + ' pier at ' + t);
         if (fixed.some(other => box.intersectsBox(other))) throw Error(design + ' neighbor at ' + t);
         if (box.min.x < bank(box.min.z) + 0.21 || box.max.x > river.right - 0.21) throw Error(design + ' quay at ' + t);
@@ -190,6 +216,7 @@ it('sails every fully rigged PR design both ways without touching the bridge or 
     expect(new Box3().setFromObject(fleet).isEmpty()).toBe(true);
   }
   dispose(pier);
+  dispose(dock);
   dispose(stone);
   dispose(fleet);
 });
@@ -243,6 +270,10 @@ it('gives native and script work separate doors above the guild hall in the same
 });
 
 it('keeps the sailing hull and its neighbours in place when PR rank and size change', () => {
+  const dock = new Group();
+  loadingDock(dock, 17);
+  batch(dock);
+  const cargo = new Box3().setFromObject(dock, true);
   const fleet = new Group();
   const port = coastalHarbor(fleet);
   const boats = ['a', 'b', 'c'].map(id => ({ id, state: 'open' as const, label: id, scale: 1 }));
@@ -345,4 +376,49 @@ it('keeps the bridge seats flush and connects both banks to the four corner post
     }
   }
   dispose(town);
+});
+
+it('walks from the east promenade through the parapet onto an unbroken loading dock', () => {
+  const town = new Group();
+  loadingDock(town, 17);
+  quayWalls(town, () => '#eadac4');
+  batch(town);
+  town.updateMatrixWorld();
+  const road = coastalRoute('dock');
+  const ray = new Raycaster();
+  for (const side of [-0.02, 0, 0.02]) {
+    for (let i = 0; i <= 80; i++) {
+      const distance = road.length - i * 0.003;
+      const { at } = road.position({ path: 'dock', distance, side, facing: 1 });
+      if (at.x > river.right) continue;
+      ray.set(v(at.x, 1.2, at.z), v(0, -1, 0));
+      const hit = ray.intersectObject(town)[0]!;
+      expect(at.y).toBe(0);
+      expect(Math.abs(hit.point.y - at.y)).toBeLessThan(0.015);
+    }
+  }
+  dispose(town);
+});
+
+it('keeps all moored vessels in the default overlook on wide and narrow panels', () => {
+  const fleet = new Group();
+  const port = coastalHarbor(fleet);
+  port.moor(['west', 'center', 'east'].map(id => ({ id, label: 'PR #12345', state: 'open', scale: 1.14 })));
+  fleet.updateMatrixWorld();
+  for (const aspect of [0.4, 0.6, 1, 1.6, 2.4]) {
+    const { x, y, z, angle, pitch, fov } = coastalCamera(v(), 0, aspect, { view: 'overlook', yaw: 0, pitch: 0 });
+    const camera = new PerspectiveCamera(fov, aspect, 0.055, 145);
+    camera.position.set(x, y, z);
+    camera.rotation.set(pitch, -angle, 0, 'YXZ');
+    camera.updateMatrixWorld();
+    for (const boat of fleet.children) {
+      const box = new Box3().setFromObject(boat, true);
+      for (const a of [box.min, box.max]) for (const b of [box.min, box.max]) for (const c of [box.min, box.max]) {
+        const p = v(a.x, b.y, c.z).project(camera);
+        expect(Math.abs(p.x)).toBeLessThan(1);
+        expect(Math.abs(p.y)).toBeLessThan(0.83);
+      }
+    }
+  }
+  dispose(fleet);
 });

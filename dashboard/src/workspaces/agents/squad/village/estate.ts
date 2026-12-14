@@ -4,7 +4,6 @@ import type { Vessel } from './harbor.ts';
 import type { Look } from './springRoutes.ts';
 import { springScene } from './springScene.ts';
 import type { WalkCharacter } from './walkPeople.ts';
-import { walkScene } from './walkScene.ts';
 import type { Road, WalkPose as GuidedPose } from './walkRoad.ts';
 import { atlas } from './atlas.ts';
 import { horizon } from './atmosphere.ts';
@@ -62,7 +61,7 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
   let graphPlaced = false;
   const anchors = new Map<string, { origin: T.Vector3; sign: T.Vector3; door: T.Vector3; center: T.Vector3; size: number; top: number; front: number; gate?: T.Vector3 }>();
   let surface = walkSurface([], [], 1);
-  let guided: ReturnType<typeof walkScene | typeof springScene> | undefined;
+  let guided: ReturnType<typeof springScene> | undefined;
   let guidedPose: GuidedPose | undefined;
   let look: Look | undefined;
   let stride = 0;
@@ -375,11 +374,11 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
       const hit = ray.intersectObject(buildings)[0];
       return hit ? nearestDistrict(hit.point) : null;
     },
-    walk(next: readonly Plot[], slots: ReadonlyMap<string, number>, islands: boolean, evidence: WorldMap): Road[] {
+    walk(next: readonly Plot[], slots: ReadonlyMap<string, number>, evidence: WorldMap): Road[] {
       stop();
       roaming = false;
       leaveGuided();
-      guided = (islands ? walkScene : springScene)(renderer, next, seed, slots, evidence);
+      guided = springScene(renderer, next, seed, slots, evidence);
       return guided.roads;
     },
     step(next: GuidedPose, phase: number, view?: Look) {
@@ -390,7 +389,7 @@ export function estate(canvas: HTMLCanvasElement, seed: number,
     },
     cast(people: readonly WalkCharacter[], boats: readonly Vessel[] = []) {
       if (!guided || !guidedPose) return;
-      const changed = 'moor' in guided && guided.moor(boats);
+      const changed = guided.moor(boats);
       if (guided.cast(people) || changed) guided.draw(guidedPose, stride, look);
     },
     overview() {

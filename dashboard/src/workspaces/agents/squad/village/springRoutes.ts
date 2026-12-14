@@ -14,6 +14,8 @@ export const upper = { x: -6.35, first: 17.4, count: 16 };
 export const summit = terrace + stairs.height * upper.count;
 export const plaza = upper.first + upper.count * stairs.depth;
 
+// Three courses of the east parapet open onto a flush timber apron.
+export const landing = { edge: 8.15, center: 3.46, half: 2.16, opening: 0.81 };
 export const quay = { slope: 0.108, capWidth: 0.42, capY: 0.058, capHeight: 0.127 };
 
 export function bank(z: number) {
@@ -98,7 +100,7 @@ export function springRoute(path: string, route: GroundedRoute, surface: Surface
   return { path, length, near, far, position: (pose: WalkPose) => sample(pose.distance, pose.side) };
 }
 
-/** Select direct, physically admitted neighbours without inventing a road. */
+/** Select direct, physically admitted neighbours. */
 export function springRoads(origin: string | undefined, routes: readonly RepositoryRoute[], surface: Surface) {
   return routes.flatMap(route => {
     if (route.from !== origin && route.to !== origin) return [];
