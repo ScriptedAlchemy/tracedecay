@@ -7,6 +7,7 @@ import argparse
 import json
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 
 
 class FixtureServer(HTTPServer):
@@ -102,6 +103,7 @@ def main() -> int:
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--warmup-requests", type=int, default=2)
     parser.add_argument("--delay", type=float, default=5.0)
+    parser.add_argument("--ready-file", type=Path)
     arguments = parser.parse_args()
 
     server = FixtureServer(
@@ -110,6 +112,8 @@ def main() -> int:
         arguments.warmup_requests,
         arguments.delay,
     )
+    if arguments.ready_file is not None:
+        arguments.ready_file.touch()
     server.serve_forever(poll_interval=0.01)
     return 0
 

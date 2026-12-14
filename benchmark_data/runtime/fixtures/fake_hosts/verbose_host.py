@@ -43,6 +43,7 @@ def main() -> int:
     parser.add_argument("--child-lines", type=int, default=0)
     parser.add_argument("--child-hang-seconds", type=float, default=0.0)
     parser.add_argument("--child-ignore-term", action="store_true")
+    parser.add_argument("--child-ready-file", type=Path)
     arguments = parser.parse_args()
 
     sys.stdin.buffer.read()
@@ -71,6 +72,8 @@ def main() -> int:
         ]
         if arguments.child_ignore_term:
             command.append("--ignore-term")
+        if arguments.child_ready_file is not None:
+            command.extend(["--ready-file", str(arguments.child_ready_file)])
         child = subprocess.Popen(command)
         return child.wait()
     return arguments.exit_code
