@@ -5,6 +5,7 @@ import { MemoryRouter, useLocation } from 'react-router';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { resolveFixture } from '../../../stories/fixtures/data.ts';
 import { faultHandler, fixtureServer } from '../../../stories/fixtures/handlers.ts';
+import { useScope } from '../../data/scope/store.ts';
 import { AgentsPage } from './AgentsPage.tsx';
 
 const server = fixtureServer();
@@ -17,6 +18,7 @@ beforeAll(() => {
   });
 });
 afterEach(() => {
+  useScope.getState().selectAllProjects();
   analyticsReads.length = 0;
   server.resetHandlers();
 });
@@ -52,6 +54,15 @@ async function renderClassic(entry = '/agents?view=topology') {
 }
 
 describe('agents views', () => {
+  it('travels to a registered worktree by project ID and drops the previous session', async () => {
+    renderAgents('/agents?sessionId=session.cursor.solo&sessionProvider=cursor');
+    const option = await screen.findByRole('option', { name: /tracedecay-wt$/ });
+    const picker = screen.getByRole('combobox', { name: 'Travel to project' });
+    fireEvent.change(picker, { target: { value: option.getAttribute('value') } });
+    expect(useScope.getState().scope).toMatchObject({ kind: 'project', projectId: 'tracedecay-wt' });
+    await waitFor(() => expect(address.search).not.toContain('session.cursor.solo'));
+  });
+
   it('opens bare Agents in Squad and reads analytics only when a classic view is chosen', async () => {
     renderAgents('/agents');
     const views = screen.getByRole('navigation', { name: 'Agents view' });

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { squadHash } from '../layout.ts';
-import type { BranchTip, MapQuery, ProjectWork, RepositoryEntry, RepositorySurvey, RepositoryGraph } from '../model.ts';
+import type { BranchTip, MapQuery, ProjectWork, RepositoryEntry, RepositorySurvey } from '../model.ts';
 import type { Resident } from './residents.ts';
 import { harborFleet } from './harbor.ts';
 import { workName, workScope } from './work.ts';
@@ -11,8 +11,8 @@ import { folderLandmark } from './estateLayout.ts';
 import { branchWear, tipLabel, wearGuide, wearNames, type Wear } from './wear.ts';
 import { Walk, type WalkBookmark } from './Walk.tsx';
 import type { WalkControl, WalkPose as FreeRoamPose } from './walking.ts';
-import { observedTravel } from './travel.ts';
-import { worldMap, roadNames } from './worldmap.ts';
+import { useWorldMap } from './useWorldMap.ts';
+import { roadNames } from './worldmap.ts';
 import { districtPlaces } from './districtPlaces.ts';
 import './Repository.css';
 
@@ -52,25 +52,34 @@ export function streetOptions(offset: number, total: number) {
 }
 
 const root: MapQuery = { directory: '', offset: 0, branches: false };
+type MapRead = NonNullable<ProjectWork['readMap']>;
+type SurveyResult = { read: MapRead; value: RepositorySurvey };
 export function useSurvey(read: ProjectWork['readMap'], stale: boolean, files: string) {
   const [query, go] = useState(root);
   const adopted = useRef<MapQuery | null>(null);
   const [revision, refresh] = useState(0);
-  const [data, save] = useState<{ query: MapQuery; value: RepositorySurvey }>();
-  const [rootData, saveRoot] = useState<RepositorySurvey>();
+  const [data, save] = useState<SurveyResult & { query: MapQuery }>();
+  const [rootData, saveRoot] = useState<SurveyResult>();
+  const [project, saveProject] = useState<{ read: MapRead; id: string; branch: string | null }>();
   const [error, fail] = useState(false);
   const [busy, setBusy] = useState(false);
-  function accept(next: MapQuery, value: RepositorySurvey) {
-    save({ query: next, value });
-    if (!next.branches && !next.search) saveRoot(value);
+  function accept(reader: MapRead, next: MapQuery, value: RepositorySurvey) {
+    save({ read: reader, query: next, value });
+    if (!next.branches && !next.search) {
+      saveRoot({ read: reader, value });
+      if (!next.directory && !next.offset && !next.filesOnly)
+        saveProject({ read: reader, id: value.checkoutId, branch: value.branch });
+    }
   }
   useEffect(() => {
     if (!read || stale) {
       save(undefined);
       saveRoot(undefined);
+      saveProject(undefined);
       setBusy(false);
       return;
     }
+    const reader = read;
     let active: AbortController | undefined;
     let timer: ReturnType<typeof setTimeout>;
     function schedule(delay: number) {
@@ -82,8 +91,8 @@ export function useSurvey(read: ProjectWork['readMap'], stale: boolean, files: s
         setBusy(true);
         fail(false);
         try {
-          const value = await read!(query, controller.signal);
-          if (!controller.signal.aborted) accept(query, value);
+          const value = await reader(query, controller.signal);
+          if (!controller.signal.aborted) accept(reader, query, value);
         } catch {
           if (!controller.signal.aborted) {
             save(undefined);
@@ -115,18 +124,19 @@ export function useSurvey(read: ProjectWork['readMap'], stale: boolean, files: s
       read,
       adopt(next: MapQuery, value: RepositorySurvey) {
         adopted.current = next;
-        accept(next, value);
+        accept(read, next, value);
         fail(false);
         setBusy(false);
         go(next);
       },
     } : undefined,
-    rootData: stale ? undefined : rootData,
+    rootData: !stale && rootData?.read === read ? rootData?.value : undefined,
+    projectCheckout: !stale && project?.read === read ? project : undefined,
     reset: () => go(root),
     refresh: () => refresh((r) => r + 1),
     busy,
     error,
-    value: !stale && data?.query === query ? data.value : undefined,
+    value: !stale && data?.read === read && data?.query === query ? data.value : undefined,
   };
 }
 export function Repository({
@@ -142,7 +152,7 @@ export function Repository({
   visit,
   stale,
 }: {
-  survey: Omit<ReturnType<typeof useSurvey>, 'nearby'> & { nearby?: ReturnType<typeof useSurvey>['nearby'] };
+  survey: Omit<ReturnType<typeof useSurvey>, 'nearby' | 'projectCheckout'> & { nearby?: ReturnType<typeof useSurvey>['nearby'] };
   departure?: string | undefined;
   travellerId?: string | undefined;
   operator?: ProjectWork['operator'];
@@ -273,39 +283,9 @@ export function Repository({
   const entries = useMemo(() => plots.flatMap(plot => plot.entry ? [plot.entry] : []), [plots]);
   const address = JSON.stringify([scope, value?.checkoutId, value?.branch, value?.head, query.directory,
     query.branches, query.filesOnly, query.search, offset, overview]);
-  const graphQuery = useMemo(() => value && entries.length && !query.branches ? {
-    paths: entries.map(entry => entry.path), checkoutId: value.checkoutId, head: value.head,
-  } : undefined, [value, entries, query.branches]);
-  const graphRequest = useMemo(() => readGraph && graphQuery && !stale && !snapshot
-    ? { query: graphQuery, read: readGraph, identity: JSON.stringify([address, graphQuery.paths]) } : undefined,
-  [readGraph, graphQuery, address, stale, snapshot]);
-  const [graphReading, setGraphReading] = useState<{ request: NonNullable<typeof graphRequest>; graph: RepositoryGraph }>();
-  const [readingGraph, setReadingGraph] = useState(false);
-  const [finishedGraph, setFinishedGraph] = useState<typeof graphRequest>();
-  useEffect(() => {
-    setReadingGraph(false);
-    setFinishedGraph(undefined);
-    if (!graphRequest) {
-      setGraphReading(undefined);
-      return;
-    }
-    const controller = new AbortController();
-    setReadingGraph(true);
-    void graphRequest.read(graphRequest.query, controller.signal).then(graph => {
-      if (!controller.signal.aborted) setGraphReading({ request: graphRequest, graph });
-    }, () => {
-      if (!controller.signal.aborted) setGraphReading(undefined);
-    }).finally(() => {
-      if (!controller.signal.aborted) { setReadingGraph(false); setFinishedGraph(graphRequest); }
-    });
-    return () => controller.abort();
-  }, [graphRequest]);
-  const graph = graphRequest && graphReading?.request === graphRequest ? graphReading.graph : undefined;
-  const traffic = useMemo(() => observedTravel(people, entries, {
-    scope, checkoutId: value?.checkoutId ?? null,
-  }), [people, entries, scope, value?.checkoutId]);
-  const world = useMemo(() => worldMap(entries, value, graph, traffic, scope), [entries, value, graph, traffic, scope]);
-  const graphPending = !!graphRequest && finishedGraph !== graphRequest;
+  const { graph, world, traffic, readingGraph, graphPending, rechecking, sameReader } = useWorldMap(
+    scope, address, value, entries, people, query.branches || stale || snapshot ? undefined : readGraph,
+  );
   const provisional = graphPending && !roaming;
   const places = useMemo(() => {
     let cached: ReadonlyMap<string, number> | undefined;
@@ -325,7 +305,6 @@ export function Repository({
   const habitat = region(seed);
   const spot = plots.find((p) => p.key === selected);
   const canWalk = !fallback && ready && !snapshot && !stale && !query.branches && !!value && plots.length > 0 && plots.length <= 6 && world.routes.length > 0;
-  const rechecking = graphPending && graphReading?.request.identity === graphRequest.identity;
   const checking = !fallback && rechecking && !!walking?.bookmark.pose;
   const changingFolder = !!walking && walking.directory !== query.directory;
   const onFoot = !!value && !changingFolder && (canWalk || checking) && walking?.checkout === value.checkoutId;
@@ -343,7 +322,7 @@ export function Repository({
   const freeRoam = roaming && canRoam && !onFoot;
   // The child graph cannot validate a returning parent's saved bridge.
   const checkingRoam = freeRoam && graphPending && !graph && (pendingPose.current !== null ||
-    (rechecking && !!roadLayout?.hasBridges && graphReading.request.read === graphRequest.read));
+    (rechecking && !!roadLayout?.hasBridges && sameReader));
   useLayoutEffect(() => {
     if (!checkingRoam) return;
     graphics.current?.stop();
@@ -536,9 +515,8 @@ export function Repository({
       arrival.current = { revision: revisionOf(scope, value), bearing: pose.bearing, tilt: pose.tilt };
     keepAnchor(undefined);
     if (walking) {
-      const { islands, bearing, look } = walking.bookmark;
+      const { bearing, look } = walking.bookmark;
       const bookmark: WalkBookmark = {};
-      if (islands) bookmark.islands = true;
       if (bearing !== undefined) bookmark.bearing = bearing;
       if (look) bookmark.look = look;
       walk({ checkout: walking.checkout, directory: plot.key, bookmark });

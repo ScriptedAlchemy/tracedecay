@@ -43,10 +43,7 @@ function mount(walkable = true) {
         near: 0.25,
         far: 0.75,
         length: 1,
-        heading: 0,
-        dx: 0,
-        dz: 1,
-        floor: () => 0,
+        position: () => ({ yaw: Math.PI }),
       })),
     overview: vi.fn(),
     step: vi.fn(),
@@ -126,8 +123,6 @@ it('switches between the harbor and overlook without moving and returns to the s
   fireEvent.keyUp(region, { key: 'ArrowUp' });
   expect(harbor.getAttribute('aria-pressed')).toBe('false');
   expect(bookmark.pose!.distance).toBeGreaterThan(0);
-  fireEvent.click(screen.getByRole('button', { name: 'Islands' }));
-  expect(screen.queryByRole('group', { name: 'Viewpoints' })).toBeNull();
   fireEvent.keyDown(region, { key: 'Escape' });
   expect(props.exit).toHaveBeenCalledWith(start!.path);
 });
@@ -255,22 +250,14 @@ it('keeps a held arrow moving on a refreshed road without switching to the overv
   fireEvent.keyUp(region, { key: 'ArrowUp' });
 });
 
-it('keeps street and island distances separate and returns to the selected map address', () => {
+it('returns to the selected map address from the guided street', () => {
   const { bookmark, region, props } = mount();
-  expect(region.dataset.islands).toBe('false');
+  expect(screen.queryByRole('button', { name: /^(Islands|Street)$/ })).toBeNull();
   fireEvent.keyDown(region, { key: 'ArrowRight' });
   fireEvent.keyDown(region, { key: 'ArrowUp' });
   fireEvent.keyUp(region, { key: 'ArrowUp' });
   expect(bookmark.pose!.distance).toBeGreaterThan(0);
   const path = bookmark.pose!.path;
-  const islands = screen.getByRole('button', { name: 'Islands' });
-  act(() => islands.focus());
-  fireEvent.click(islands);
-  expect(region.dataset.islands).toBe('true');
-  expect(bookmark.pose).toEqual({ path, distance: 0, side: 0, facing: 1 });
-  expect(document.activeElement).toBe(region);
-  fireEvent.click(screen.getByRole('button', { name: 'Street' }));
-  expect(region.dataset.islands).toBe('false');
   fireEvent.keyDown(region, { key: 'm', metaKey: true });
   expect(props.exit).not.toHaveBeenCalled();
   fireEvent.keyDown(region, { key: 'm' });

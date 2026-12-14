@@ -2,7 +2,7 @@ import * as T from 'three';
 import { walkCharacters } from './walkCharacters.ts';
 import { buildHome } from './architecture.ts';
 import { coastalHarbor } from './coastalHarbor.ts';
-import { batch, dispose, group } from './models.ts';
+import { batch, box, dispose, group, panel } from './models.ts';
 import { footShadow, lamplight, shopkeeper } from './streetDetails.ts';
 import { addresses, coastalRoute, coastalCamera, type Address } from './coastalRoutes.ts';
 import { springTraveller } from './springCast.ts';
@@ -15,6 +15,9 @@ import { springFalls } from './springFalls.ts';
 import { bank, river, plunge, terrace, summit, type Look } from './springRoutes.ts';
 import { springWorkshop } from './springWorkshop.ts';
 import type { WalkPose } from './walkRoad.ts';
+import { districtAddresses, type CoastalDistrict, type DistrictAddress } from './coastalDistrict.ts';
+import { folderLandmark } from './estateLayout.ts';
+import { fileWorkshop } from './history.ts';
 
 // Standing room beside each doorway, independent of the traveller's sidestep.
 const visitors: Partial<Record<Address, [number, number, number, number]>> = {
@@ -31,6 +34,46 @@ export interface Frontage {
   workshop: string;
   hall: string;
   growth: 0 | 1 | 2 | 3;
+}
+
+const districtSites = {
+  forge: { home: [-12, -7.2, 'forge'], sign: [-6.32, summit + 1.93, -24.94, 0] },
+  mill: { home: [-12, -15.4, 'cottage'], sign: [-10.9, summit + 1.96, -24.98, 0] },
+  library: { home: [-9.25, 1.2, 'mill'], sign: [-3.89, 1.88, -8.05, Math.PI / 2] },
+  cottage: { home: [20, -2, 'cottage'], sign: [13.36, 1.91, -7.7, -Math.PI / 2] },
+  observatory: { home: [18.35, -18.3, 'library'], sign: [13.84, 1.91, -11.57, 0] },
+  glasshouse: { home: [21.7, -10.45, 'mill'], sign: [5.7, 1.75, -14.71, 0] },
+} as const;
+
+function parcelSign(parent: T.Group, site: DistrictAddress, label: string) {
+  const [x, y, z, yaw] = districtSites[site].sign;
+  const plaque = group(parent, x, y, z);
+  plaque.rotation.y = yaw;
+  const canvas = document.createElement('canvas');
+  canvas.width = 640;
+  canvas.height = 144;
+  const ink = canvas.getContext('2d');
+  if (!ink) return;
+  ink.fillStyle = '#402923';
+  ink.fillRect(0, 0, canvas.width, canvas.height);
+  ink.strokeStyle = '#d6aa6e';
+  ink.lineWidth = 6;
+  ink.strokeRect(12, 12, 616, 120);
+  ink.fillStyle = '#ffedc8';
+  ink.textAlign = 'center';
+  ink.textBaseline = 'middle';
+  const letters = Array.from(label);
+  const name = letters.length > 30 ? letters.slice(0, 29).join('') + '…' : label;
+  ink.font = 'bold 76px Georgia, serif';
+  ink.fillText(name, 320, 75, 580);
+  const paint = new T.CanvasTexture(canvas);
+  paint.colorSpace = T.SRGBColorSpace;
+  plaque.name = 'directory-sign-' + site;
+  // The board projects beyond the lintel and proof lamp. Anchor it
+  // back into the facade on either side of the doorway.
+  for (const side of [-1, 1]) box(plaque, '#70412b', side * 0.73, 0.1, -0.32, 0.075, 0.08, 0.68);
+  box(plaque, '#6f4935', 0, 0, 0, 1.72, 0.40, 0.055);
+  panel(plaque, new T.MeshBasicMaterial({ map: paint }), 0, 0, 0.03, 1.68, 0.378);
 }
 
 function district(scene: T.Scene, front: Frontage, seed: number) {
@@ -50,15 +93,6 @@ function district(scene: T.Scene, front: Frontage, seed: number) {
   springHall(group(town, 0, terrace, -18.9), front.hall, seed);
   springObservatory(group(town, 13.84, 0, -13.6));
   springGlasshouse(group(town, 5.7, 0, -15.95));
-  for (const [x, z, kind] of [
-    [21.7, -10.45, 'mill'], [20, -2, 'cottage'], [-12, -7.2, 'forge'], [-9.25, 1.2, 'mill'],
-    [18.35, -18.3, 'library'], [-12, -15.4, 'cottage'],
-  ] as const) {
-    const home = group(town, x, 0, z);
-    home.rotation.y = x < 0 ? 1.07 : -0.83;
-    home.scale.setScalar(1.44);
-    buildHome(home, kind, seed, front.growth, false);
-  }
   const lodge = group(town, 14.8, 5.67, -28);
   lodge.rotation.y = -0.53;
   lodge.scale.setScalar(1.02);
@@ -71,7 +105,33 @@ function district(scene: T.Scene, front: Frontage, seed: number) {
   buildHome(cottage, 'cottage', seed, 0, false);
   lamplight(town, shop, 1);
   batch(town);
-  return { shop, flow };
+  const plots = new Map<DistrictAddress, { key: string; model: T.Group }>();
+  function updateDistrict(entries: CoastalDistrict) {
+    let changed = false;
+    for (const site of districtAddresses) {
+      const entry = entries[site];
+      const [x, z, original] = districtSites[site].home;
+      const folder = entry?.folder ? folderLandmark(entry) : undefined;
+      const style = folder?.style ?? (entry ? fileWorkshop(entry.path) : original);
+      const growth = folder?.stage ?? (entry ? 0 : front.growth);
+      const label = entry?.path.split('/').at(-1);
+      const key = JSON.stringify([style, growth, label]);
+      const previous = plots.get(site);
+      if (previous?.key === key) continue;
+      if (previous) dispose(previous.model);
+      const model = group(scene);
+      const home = group(model, x, 0, z);
+      home.rotation.y = x < 0 ? 1.07 : -0.83;
+      home.scale.setScalar(1.44);
+      buildHome(home, style, seed, growth, false);
+      if (label) parcelSign(model, site, label);
+      batch(model);
+      plots.set(site, { key, model });
+      changed = true;
+    }
+    return changed;
+  }
+  return { shop, flow, updateDistrict };
 }
 
 export function coastalScene(renderer: T.WebGLRenderer, seed: number, front: Frontage) {
@@ -90,7 +150,7 @@ export function coastalScene(renderer: T.WebGLRenderer, seed: number, front: Fro
   scene.fog = new T.Fog(0xd1dfef, 19, 67);
   const sky = springSky();
   scene.background = sky;
-  const { shop, flow } = district(scene, front, seed);
+  const { shop, flow, updateDistrict } = district(scene, front, seed);
   let nearSpring = false;
   const town = group(scene);
   const water = canal();
@@ -99,10 +159,18 @@ export function coastalScene(renderer: T.WebGLRenderer, seed: number, front: Fro
   const port = coastalHarbor(town);
   const actors = walkCharacters(scene, () => ({ ...springTraveller(town), height: 1.04 }),
     0.55, kind => shopkeeper(shop, kind, true));
+  // An unstaffed checkout still has a player, without assigning an actor
+  // identity, activity, request count or clickable name to the visitor.
+  let visitor: ReturnType<typeof springTraveller> | undefined;
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
   renderer.shadowMap.needsUpdate = true;
   return {
     roads,
+    updateDistrict(entries: CoastalDistrict) {
+      if (!updateDistrict(entries)) return false;
+      renderer.shadowMap.needsUpdate = true;
+      return true;
+    },
     sail: port.sail,
     moor(boats: Parameters<typeof port.moor>[0]) {
       const changed = port.moor(boats);
@@ -110,16 +178,25 @@ export function coastalScene(renderer: T.WebGLRenderer, seed: number, front: Fro
       return changed;
     },
     cast(people: Parameters<typeof actors.update>[0]) {
-      const previous = actors.traveller;
+      const previous = actors.traveller ?? visitor;
       const changed = actors.update(people);
+      if (!actors.traveller && !visitor) {
+        visitor = springTraveller(town);
+        visitor.actor.traverse(part => (part.castShadow = false));
+        footShadow(visitor.actor, 1);
+      }
+      if (actors.traveller && visitor) {
+        dispose(visitor.actor);
+        visitor = undefined;
+      }
       if (actors.traveller && actors.traveller !== previous) footShadow(actors.traveller.actor, 1);
-      return changed;
+      return changed || previous !== (actors.traveller ?? visitor);
     },
     position(pose: WalkPose, phase: number, look?: Look) {
       const road = roads.find((r) => r.path === pose.path)!;
       const { at, yaw, facing } = road.position(pose);
       nearSpring = !look?.view && pose.path === 'falls' && at.z < -14;
-      const player = actors.traveller;
+      const player = actors.traveller ?? visitor;
       if (player) {
         player.actor.position.copy(at);
         player.actor.rotation.y = facing + (pose.facing < 0 ? Math.PI : 0);

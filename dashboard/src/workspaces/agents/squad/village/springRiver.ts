@@ -3,8 +3,9 @@ import { Reflector } from 'three/addons/objects/Reflector.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { ball, box, disc, group, point, shape } from './models.ts';
 import { brush, paper } from './paint.ts';
+import { loadingDock } from './springPier.ts';
 import { archBridge } from './springBridge.ts';
-import { bank, deck, quay, river, plunge, stairs, terrace, upper, summit, plaza } from './springRoutes.ts';
+import { bank, deck, landing, quay, river, plunge, stairs, terrace, upper, summit, plaza } from './springRoutes.ts';
 import { finishSurface } from './surfaces.ts';
 
 const dressed = new RoundedBoxGeometry(1, 1, 1, 1, 0.083);
@@ -193,6 +194,7 @@ export function promenade(parent: T.Group, seed: number) {
   shape(parent, new T.PlaneGeometry(20, 32), paved, 20.45, 0, -10).rotation.x = -Math.PI / 2;
   const tint = () => stones[Math.floor(r() * stones.length)]!;
   quayWalls(parent, tint);
+  loadingDock(parent, seed);
   for (let i = 0; i < 6; i++) {
     const z = 2.35 - i * 1.43, x = bank(z);
     const p = group(parent, x, 0, z);
@@ -218,6 +220,11 @@ export function quayWalls(parent: T.Group, tint: () => string) {
       for (let i = 0; i < 4; i++) {
         const brick = i > 1 ? box : stone;
         brick(wall, tint(), 0, -0.13 - i * 0.25, i % 2 ? d / 2 : 0, 0.39, 0.253, d + 0.01);
+      }
+      if (east && Math.abs(z - landing.center) < landing.opening) {
+        // Consume the normal parapet tint so the rest of the stonework stays stable.
+        tint();
+        continue;
       }
       if (Math.abs(z - river.crossing) < 1.34) {
         // Fit the last partial course to the post without narrowing the
@@ -248,6 +255,8 @@ function stairFlight(parent: T.Group, tint: () => string, { first, count }: Pick
     box(parent, '#907261', 0, y / 2 - 0.05, z, 2.36, y, stairs.depth);
     for (let j = -2; j <= 2; j++)
       stone(parent, j % 2 ? '#cbad92' : '#d9c2a8', j * 0.474, y - 0.08, z, 0.47, 0.16, stairs.depth + 2 * stairs.nosing);
+    // A dark joint under the lip keeps the risers legible from the street.
+    box(parent, '#896353', 0, y - 0.123, z + stairs.depth / 2 + stairs.nosing, 2.34, 0.036, 0.004);
     for (const side of [-1, 1]) {
       if (i % 4 === 0) glowPost(parent, 1.29 * side, y, z, 0.87);
       stone(parent, tint(), side * 1.29, y / 2 + 0.11, z, 0.24, y + 0.22, stairs.depth);
@@ -343,7 +352,8 @@ export function canal() {
         void main() {
           float blur=length(fwidth(plane));
           vec2 q=plane+vec2(.55*sin(plane.y*.37+1.7),.4*sin(plane.x*.29+.4));
-          vec3 w=wave(q,vec2(.08,1.),4.3,.1,0.,blur)
+          q+=vec2(.16*sin(plane.y*2.3+plane.x),.13*sin(plane.x*1.9+plane.y*.71));
+          vec3 w=wave(q,vec2(.08,1.),4.3,.076,0.,blur)
             +wave(q,vec2(-.35,.94),7.9,.09,1.3,blur)
             +wave(q,vec2(.46,.89),12.7,.08,4.1,blur)
             +wave(q,vec2(-.16,.99),19.3,.07,2.2,blur)
@@ -355,8 +365,8 @@ export function canal() {
           vec2 uv=projection.xy/projection.w+vec2(n.x*.035,n.z*.09);
           vec3 reflection=texture2D(tDiffuse,uv).rgb*vec3(.58,.82,1.);
           float swell=.5+.5*sin(plane.x*.21+sin(plane.y*.13)*2.)*sin(plane.y*.17+1.1);
-          vec3 deep=mix(vec3(.004,.05,.13),vec3(.012,.11,.27),swell);
-          vec3 body=mix(deep,vec3(.035,.25,.5),smoothstep(.1,.75,1.-facing));
+          vec3 deep=mix(vec3(.004,.05,.13),vec3(.017,.18,.27),swell);
+          vec3 body=mix(deep,vec3(.035,.29,.45),smoothstep(.1,.75,1.-facing));
           float crest=w.z/.04;
           body=mix(body*.72,body+vec3(.04,.17,.25),smoothstep(-.6,.85,crest+dot(n.xz,v.xz)*2.5));
           float distanceFade=smoothstep(24.,43.,length(cameraPosition-world));

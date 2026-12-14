@@ -1,5 +1,7 @@
-import { useMemo, useState, type MouseEventHandler } from 'react';
-import { actorLabel, type SquadViewProps } from '../model.ts';
+import { useLayoutEffect, useMemo, useRef, useState, type MouseEventHandler } from 'react';
+import { actorLabel, type ProjectWork, type RepositoryEntry, type SquadViewProps } from '../model.ts';
+import { useWorldMap } from './useWorldMap.ts';
+import { roadNames } from './worldmap.ts';
 import { GuidedWalk, type WalkBookmark } from './Walk.tsx';
 import { coastalScene, type Frontage } from './coastalScene.ts';
 import { addresses, type Address } from './coastalRoutes.ts';
@@ -10,14 +12,20 @@ import type { WalkCharacter } from './walkPeople.ts';
 import type { Look } from './springRoutes.ts';
 import type { WalkPose } from './walkRoad.ts';
 import type { mountWorld } from './world.ts';
+import type { Plot, useSurvey } from './Repository.tsx';
+import { coastalDistrict, coastalPage, districtAddresses, matchesCheckout, type CoastalDistrict } from './coastalDistrict.ts';
+
+export type CoastalSurvey = Pick<ReturnType<typeof useSurvey>,
+  'query' | 'value' | 'projectCheckout' | 'go' | 'reset' | 'busy' | 'error'>;
+
+type DistrictLocation = { directory: string; page: number; overview: boolean };
 
 const signs: Record<Address, string> = {
   hall: 'Guild hall · High steps', workshop: 'Workshop · Market square',
   observatory: 'Observatory · Stone bridge', glasshouse: 'Glasshouse · Canal bank',
-  falls: 'Waterfall · East quay', forge: 'Forge · Upper steps', mill: 'Mill · Upper steps',
+  dock: 'Loading dock · South quay', falls: 'Waterfall · East quay', forge: 'Forge · Upper steps', mill: 'Mill · Upper steps',
   pier: 'Wharf · Harbor steps', library: 'Library · West lane', cottage: 'Cottage · Stone bridge',
 };
-const stops = addresses.map(key => ({ key, label: signs[key], level: 0 as const }));
 
 type World = ReturnType<typeof mountWorld>;
 
@@ -34,6 +42,7 @@ function streetGraphics(world: World, front: Frontage) {
   }
   return {
     start() {
+      if (scene) return scene.roads;
       surface = world.streets(() => {
         if (!scene || !last) return;
         if (scene.resized()) scene.position(...last);
@@ -48,6 +57,9 @@ function streetGraphics(world: World, front: Frontage) {
       });
       scene = coastalScene(surface.renderer, surface.seed, front);
       return scene.roads;
+    },
+    district(district: CoastalDistrict) {
+      if (scene?.updateDistrict(district)) position();
     },
     sail(id: string, onArrival: () => void) {
       if (!scene?.sail(id, performance.now())) return false;
@@ -73,15 +85,18 @@ function streetGraphics(world: World, front: Frontage) {
   };
 }
 
-export default function CoastalWalk({ world, people, ownerId, travellerId, bookmark, exit, visit, inspect, selectedId, arrive,
-  requests, visitBoat, discriminators }: {
+export default function CoastalWalk({ world, people, ownerId, travellerId, exit, visit, inspect, selectedId, arrive,
+  requests, visitBoat, discriminators, survey, projectWork, projectTravel, scope }: {
   world: World;
   people: readonly Resident[];
-  ownerId: string;
+  ownerId: string | undefined;
+  survey?: CoastalSurvey | undefined;
+  projectTravel?: SquadViewProps['projectTravel'];
+  projectWork: ProjectWork | undefined;
+  scope: string;
   selectedId: string | null;
   arrive: (id: string) => void;
   travellerId?: string | undefined;
-  bookmark: WalkBookmark;
   exit: () => void;
   visit: (id: string) => void;
   inspect?: SquadViewProps['onInspectFile'];
@@ -90,12 +105,62 @@ export default function CoastalWalk({ world, people, ownerId, travellerId, bookm
   discriminators: ReadonlyMap<string, string>;
 }) {
   const { owner, checkout, doors, neighbors } = useMemo(() => streetResidents(people, ownerId), [people, ownerId]);
+  const [location, setLocation] = useState<DistrictLocation & { bookmark: WalkBookmark }>(
+    { directory: '', page: 0, overview: true, bookmark: {} },
+  );
+  const trail = useRef<DistrictLocation[]>([]);
+  const { directory, page, overview } = location;
+  const { offset, first } = coastalPage(page);
+  const expected = ownerId === undefined ? survey?.projectCheckout : checkout;
+  const query = survey?.query;
+  const value = query?.directory === directory && query?.offset === offset && !query.branches &&
+    !query.search && !query.filesOnly && matchesCheckout(survey?.value, expected) ? survey.value : undefined;
+  const showingOverview = overview && !!value?.largest.some(entry => entry.folder);
+  const district = useMemo(() => coastalDistrict(value, showingOverview, first), [value, showingOverview, first]);
+  const parcels: Readonly<Partial<Record<Address, RepositoryEntry>>> = district;
+  const entries = useMemo(() => showingOverview ? Object.values(district) : value?.entries ?? [],
+    [showingOverview, district, value]);
+  const { world: map, graph } = useWorldMap(scope, directory, value, entries, people, projectWork?.readGraph);
+  const nodePaths = useMemo(() => new Map(graph?.nodes.map(node => [node.id, node.path])), [graph]);
+  const inspectPath = projectWork?.inspectPath;
+  const stops: Plot[] = addresses.map(key => ({
+    key,
+    label: key === 'hall' && projectTravel && !directory ? 'Guild hall · Projects' :
+      parcels[key]?.path ?? (value && key === 'hall' ? 'Guild hall · ' + (directory || 'Project root') : signs[key]),
+    level: 0,
+    ...(parcels[key] && { entry: parcels[key] }),
+  }));
+
+  function travel(next: DistrictLocation) {
+    setLocation({ ...next, bookmark: {} });
+    const { offset } = coastalPage(next.page);
+    if (query?.directory !== next.directory || query.offset !== offset)
+      survey?.go({ directory: next.directory, offset, branches: false });
+  }
+  function approach(path: string) {
+    const visible = stops.find(stop => stop.entry?.path === path);
+    if (visible) return visible.key;
+    if (!value || showingOverview) return;
+    const other = first ? 0 : districtAddresses.length;
+    const next = coastalDistrict(value, false, other);
+    const key = districtAddresses.find(site => next[site]?.path === path);
+    if (key) setLocation({ ...location, page: page + (first ? -1 : 1) });
+    return key;
+  }
+  function visitPlot(plot: Plot) {
+    const entry = plot.entry;
+    if (!entry) return;
+    if (entry.folder) {
+      trail.current.push({ directory, page, overview });
+      travel({ directory: entry.path, page: 0, overview: false });
+    } else inspectPath?.(entry.path);
+  }
   const traveller = [owner, ...neighbors].find(r => r && r.actor.id === travellerId) ?? neighbors[0] ?? owner;
 
   const file = owner && doorstepFile(owner);
   const team = file ? neighbors.filter(row => doorstepFile(row) === file) : [];
   const workshop = file?.split('/').at(-1) || 'Workshop';
-  const hall = checkout?.name || 'Bramblewick';
+  const hall = projectTravel?.title || checkout?.name || 'Bramblewick';
   // A district grows with distinct work in this checkout. Repeated observations
   // of one file do not build out the skyline or move the street addresses.
   const growth = useMemo(() => {
@@ -112,22 +177,72 @@ export default function CoastalWalk({ world, people, ownerId, travellerId, bookm
   const underway = sailing?.world === world ? sailing.id : undefined;
   // Delay rebuilding the scenery for a frontage refresh until the boat docks.
   const graphics = sailing?.world === world ? sailing.graphics : nextGraphics;
+  useLayoutEffect(() => { graphics.district(district); }, [graphics, district]);
   const boats = checkout ? harborFleet(people, checkout, underway) : [];
-  const residents = (key: string) => doors.get(key as Address) ?? [];
-  function gate(key: string, row?: Resident) {
-    if (key === 'pier') return harbor;
-    if (!row) return;
-    const path = doorstepFile(row);
-    const name = actorLabel(row.actor, discriminators);
+  function residents(key: Address) {
+    if (key === 'hall' && (value || directory || projectTravel)) return [];
+    if (!value || key === 'workshop') return doors.get(key) ?? [];
+    const entry = parcels[key];
+    if (!entry) return [];
+    return neighbors.filter(row => {
+      const path = doorstepFile(row);
+      return entry.folder ? path?.startsWith(entry.path + '/') : path === entry.path;
+    });
+  }
+  function gate(key: string, row: Resident | undefined, guide: (path: string) => void) {
+    if (key === 'pier' || key === 'dock') return harbor;
+    if (key === 'hall' && projectTravel && !directory) return (
+      <section className="td-coast-card" aria-label="Project travel">
+        <strong>{projectTravel.title}</strong>
+        {projectTravel.picker}
+      </section>
+    );
+    if (key === 'hall' && (value || directory)) return (
+      <section className="td-coast-card" aria-label="Current directory">
+        <strong>{value ? directory || 'Project root' : 'Guild hall'}</strong>
+        {directory && <div><button type="button" onClick={() => {
+          const parent = trail.current.pop();
+          if (parent) travel(parent);
+        }}>Parent folder</button></div>}
+      </section>
+    );
+    const plot = stops.find(stop => stop.key === key)?.entry;
+    const connections = plot && graph && map.routes.filter(r => r.from === plot.path || r.to === plot.path);
+    if (!row && !connections?.length) return;
+    const path = row && doorstepFile(row);
+    const name = row && actorLabel(row.actor, discriminators);
     return (
       <section className="td-coast-card" aria-label="Doorstep">
-        <strong>{path ?? name}</strong>
-        <small>{[name, checkout?.branch, row.requests ? row.requests + ' pending' : ''].filter(Boolean).join(' · ')}</small>
-        <div>
-          {path && selectedId === row.actor.id && inspect && <button type="button" onClick={() => inspect(row.actor, path, world.viewpoint())}>Open source</button>}
-          {!!row.requests && requests && <button type="button" onClick={requests}>Show requests</button>}
-          <button type="button" onClick={() => visit(row.actor.id)}>Visit resident</button>
-        </div>
+        {row && <>
+          <strong>{path ?? name}</strong>
+          <small>{[name, checkout?.branch, row.requests ? row.requests + ' pending' : ''].filter(Boolean).join(' · ')}</small>
+          <div>
+            {path && selectedId === row.actor.id && inspect && <button type="button" onClick={() => inspect(row.actor, path, world.viewpoint())}>Open source</button>}
+            {!!row.requests && requests && <button type="button" onClick={requests}>Show requests</button>}
+            <button type="button" onClick={() => visit(row.actor.id)}>Visit resident</button>
+          </div>
+        </>}
+        {connections?.map(route => {
+          const other = route.from === plot?.path ? route.to : route.from;
+          return <details key={route.id}>
+            <summary>{other} · Code link</summary>
+            <small>{roadNames[route.grade]} · Partial graph</small>
+            <small>{route.direct} observed journeys · {route.inferred} inferred crossings</small>
+            <button type="button" onClick={() => guide(other)}>Guide me to {other}</button>
+            {route.edges.map(edge => {
+              const source = nodePaths.get(edge.source);
+              const target = nodePaths.get(edge.target);
+              if (!source || !target) return null;
+              return <div key={edge.id}>
+                <small>{source} → {target} · {edge.kind} · {edge.authority}</small>
+                {inspectPath && <>
+                  <button type="button" onClick={() => inspectPath(source)}>Inspect source {source}</button>
+                  <button type="button" onClick={() => inspectPath(target)}>Inspect target {target}</button>
+                </>}
+              </div>;
+            })}
+          </details>;
+        })}
       </section>
     );
   }
@@ -145,8 +260,23 @@ export default function CoastalWalk({ world, people, ownerId, travellerId, bookm
       ))}
     </section>
   );
+  const pages = Math.ceil((value?.total ?? 0) / districtAddresses.length);
+  const navigation = value ? (
+    <nav className="td-coast-pages" aria-label="Repository pages">
+      {showingOverview
+        ? pages > 0 && <button type="button" onClick={() => travel({ directory, page: 0, overview: false })}>All entries</button>
+        : <>
+          {!directory && value.largest.some(entry => entry.folder) &&
+            <button type="button" onClick={() => travel({ directory, page: 0, overview: true })}>Overview</button>}
+          {page > 0 && <button type="button" onClick={() => travel({ directory, page: page - 1, overview: false })}>Previous page</button>}
+          {page + 1 < pages && <button type="button" onClick={() => travel({ directory, page: page + 1, overview: false })}>Next page</button>}
+          {pages > 1 && <small>Page {page + 1} of {pages}</small>}
+        </>}
+    </nav>
+  ) : expected && survey?.busy ? <small>Reading directory…</small>
+    : expected && survey?.error ? <small>Directory unavailable</small> : undefined;
   return <GuidedWalk plots={stops} graphics={graphics} start={graphics.start}
-    bookmark={bookmark} exit={exit} traveller={traveller} boats={boats}
-    village={{ shop: owner ? [owner, ...team] : [], harbor, gate, arrive }}
-    residents={plot => residents(plot.key)} visitResident={visit} inspectable={false} visit={exit} />;
+    bookmark={location.bookmark} exit={exit} traveller={traveller} boats={boats}
+    village={{ graph: map, shop: owner ? [owner, ...team] : [], harbor, gate, arrive, approach, navigation }}
+    residents={plot => residents(plot.key as Address)} visitResident={visit} inspectable={!!inspectPath} visit={visitPlot} />;
 }

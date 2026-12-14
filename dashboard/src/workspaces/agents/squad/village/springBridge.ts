@@ -95,15 +95,14 @@ function core(parent: T.Group) {
   // Keep the buried seats flat all the way to each first riser. Joining
   // the seat corner directly to the tread would leave a ramp above ground.
   wall.lineTo(right + seat, -0.009);
-  wall.lineTo(right - 0.002, -0.009);
+  wall.lineTo(right, -0.009);
   for (let i = bridgeSteps.count - 1; i >= 0; i--) {
     const x = left + i * bridgeSteps.depth;
     const y = deck(x + bridgeSteps.depth / 2) - 0.009;
-    const inset = x < middle ? 0.002 : -0.002;
-    wall.lineTo(x + bridgeSteps.depth + inset, y);
-    wall.lineTo(x + inset, y);
+    wall.lineTo(x + bridgeSteps.depth, y);
+    wall.lineTo(x, y);
   }
-  wall.lineTo(left + 0.002, -0.009);
+  wall.lineTo(left, -0.009);
   wall.lineTo(left - seat, -0.009);
   const depth = width - 0.085;
   const fill = new T.ExtrudeGeometry(wall, { depth, curveSegments: 20, bevelEnabled: false });

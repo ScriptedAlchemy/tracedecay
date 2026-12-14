@@ -1,9 +1,5 @@
-import { Group } from 'three';
 import { expect, it } from 'vitest';
-import { crossing, island } from './atlasTerrain.ts';
-import { dispose, v } from './models.ts';
-import { brush } from './paint.ts';
-import { advance, restorePose, walkRoad, walkZone, type WalkPose } from './walkRoad.ts';
+import { advance, restorePose, walkZone, type WalkPose } from './walkRoad.ts';
 
 it('keeps progress on each side of a resized bridge and at the gate, within the new rails', () => {
   const before = { path: 'src', near: 0.4, far: 0.8, length: 1.214 };
@@ -27,32 +23,16 @@ it('keeps progress on each side of a resized bridge and at the gate, within the 
   expect(walkZone(tiny, gate.distance)).toBe('Gate');
 });
 
-it('follows each plank incline, keeps inside both rails and stops before the gate', () => {
-  for (let i = 0; i < 6; i++) {
-    const angle = (i * Math.PI) / 3;
-    const root = new Group();
-    const hub = island(v(), 1, brush(42));
-    const goal = island(v(Math.sin(angle) * 1.14, 0, Math.cos(angle) * 1.14), i / 6, brush(100 + i));
-    const bridge = crossing(root, hub, goal);
-    const road = walkRoad('test', bridge, 0.922);
-    for (let j = 0; j < bridge.sections; j++) {
-      const a = j / bridge.sections,
-        b = (j + 1) / bridge.sections;
-      expect(road.floor(road.near + (a + b) * 0.5 * bridge.span)).toBeCloseTo(
-        (bridge.deck(a) + bridge.deck(b)) * 0.5 + 0.0045,
-        8,
-      );
-    }
-    let pose: WalkPose = { path: road.path, distance: 0, side: 0, facing: 1 };
-    for (let j = 0; j < 100; j++) {
-      pose = advance(road, pose, 1, 1, 1);
-      if (pose.distance >= road.near && pose.distance <= road.far)
-        expect(Math.abs(pose.side)).toBeLessThanOrEqual(0.012);
-    }
-    expect(pose.distance).toBe(road.length);
-    for (let j = 0; j < 100; j++) pose = advance(road, pose, -1, -1, 1);
-    expect(pose).toMatchObject({ distance: 0, facing: -1 });
-    expect(Math.abs(pose.side)).toBe(0);
-    dispose(root);
+it.each([-1, 1])('keeps diagonal steps inside the bridge and stops at both ends (side %s)', side => {
+  const road = { path: 'src', near: 0.25, far: 0.75, length: 1 };
+  let pose: WalkPose = { path: road.path, distance: 0, side: 0, facing: 1 };
+  for (let i = 0; i < 100; i++) {
+    pose = advance(road, pose, 1, side, 0.08);
+    if (walkZone(road, pose.distance) === 'Bridge')
+      expect(Math.abs(pose.side)).toBeLessThanOrEqual(0.012);
   }
+  expect(pose.distance).toBe(road.length);
+  for (let i = 0; i < 100; i++) pose = advance(road, pose, -1, side, 0.08);
+  expect(pose).toMatchObject({ distance: 0, facing: -1 });
+  expect(Math.abs(pose.side)).toBe(0);
 });

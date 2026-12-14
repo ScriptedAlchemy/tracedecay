@@ -11,7 +11,7 @@ export function doorstepFile(row: Resident) {
 
 // A street belongs to one checkout. The workshop follows the resident chosen
 // on entry. A refresh may change the file at that door, never its owner.
-export function streetResidents(people: readonly Resident[], id: string) {
+export function streetResidents(people: readonly Resident[], id: string | undefined) {
   const owner = people.find(r => r.actor.id === id && r.actor.threadId);
   const checkout = owner?.actor.checkout;
   const neighbors = people.filter(r => r.actor.threadId && r !== owner && checkout &&

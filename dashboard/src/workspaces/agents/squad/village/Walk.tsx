@@ -15,7 +15,6 @@ export type WalkBookmark = {
   route?: RoadBounds & { key: string; generation: string | null };
   bearing?: number;
   look?: Look;
-  islands?: boolean;
   slots?: ReadonlyMap<string, number>;
 };
 
@@ -49,11 +48,11 @@ const arrows = [
 export function Walk(props: Props) {
   const { world, bookmark, graphics, plots, places } = props;
   const origin = world.order.find(key => (world.land.get(key)?.degree ?? 0) > 0);
-  const start = useCallback((islands: boolean) => {
+  const start = useCallback(() => {
     const slots = places?.() ?? worldSlots(world, 6, bookmark.slots);
     bookmark.slots = slots;
     if (!walkOrigin(world, plots, slots)) { graphics.overview(); return []; }
-    return graphics.walk(plots, slots, islands, world).filter(road => slots.has(road.path)).sort((a, b) => slots.get(a.path)! - slots.get(b.path)!);
+    return graphics.walk(plots, slots, world).filter(road => slots.has(road.path)).sort((a, b) => slots.get(a.path)! - slots.get(b.path)!);
   }, [bookmark, graphics, plots, places, world]);
   return <GuidedWalk {...props} origin={origin} start={start} />;
 }
@@ -61,12 +60,15 @@ export function Walk(props: Props) {
 type GuidedProps = Omit<Props, 'world' | 'places' | 'graphics'> & {
   world?: WorldMap;
   graphics: Omit<Props['graphics'], 'walk'>;
-  start: (islands: boolean) => Road[];
+  start: () => Road[];
   origin?: string | undefined;
   village?: {
-    gate: (key: string, resident?: Resident) => ReactNode;
+    graph: WorldMap;
+    approach: (path: string) => string | undefined;
+    gate: (key: string, resident: Resident | undefined, guide: (path: string) => void) => ReactNode;
     arrive: (id: string) => void;
     harbor: ReactNode;
+    navigation?: ReactNode;
     shop: readonly Resident[];
   };
 };
@@ -98,7 +100,6 @@ export function GuidedWalk({
   const visible = useRef(true);
 
   const suspendWalk = useRef<() => void>(() => {});
-  const islands = !!bookmark.islands;
   const compass = useRef<HTMLDivElement>(null);
 
   const [paused, pause] = useState(false);
@@ -106,7 +107,7 @@ export function GuidedWalk({
   const [routeCount, countRoutes] = useState(0);
   const junction = village ? 'Market square' : 'Graph junction';
   const selected = plots.find((p) => p.key === view.path);
-  const shop = !islands && plots.find(p => p.key === origin);
+  const shop = plots.find(p => p.key === origin);
   const linked = selected ? residents(selected).filter(row => row.actor.threadId) : [];
   const characters = walkPeople(traveller, village?.shop ?? (shop ? residents(shop) : []), linked, operator);
   const guest = characters.find(person => person.role === 'gate');
@@ -119,7 +120,7 @@ export function GuidedWalk({
   }, [arrival]);
   const canVisit =
     !checking && !view.camera && view.zone === 'Gate' &&
-    selected &&
+    selected && (!village || selected.entry) &&
     (selected.entry?.folder || (inspectable && selected.key.trim() === selected.key));
   const leave = () => exit(bookmark.pose?.path ?? plots[0]!.key);
   useLayoutEffect(() => {
@@ -149,7 +150,7 @@ export function GuidedWalk({
       switchView.current = () => {};
       return;
     }
-    const roads = start(islands);
+    const roads = start();
     countRoutes(roads.length);
     if (!roads.length) {
       keys.current.clear();
@@ -173,7 +174,7 @@ export function GuidedWalk({
         if (Math.abs(yaw) >= closest) continue;
         closest = Math.abs(yaw);
         road = candidate;
-        if (!islands) bookmark.look = { yaw: Math.max(-0.63, Math.min(0.63, yaw)), pitch: bookmark.look?.pitch ?? 0 };
+        bookmark.look = { yaw: Math.max(-0.63, Math.min(0.63, yaw)), pitch: bookmark.look?.pitch ?? 0 };
       }
     }
     function remember({ path, id, near, far, length }: Road) {
@@ -181,7 +182,7 @@ export function GuidedWalk({
         route.to === origin && route.from === path);
       const edges = route?.edges.map(({ source, target, kind, authority }) =>
         JSON.stringify([source, target, kind, authority])).sort();
-      const key = JSON.stringify([islands, origin, path, id, route?.id, edges]);
+      const key = JSON.stringify([origin, path, id, route?.id, edges]);
       return { key, generation: world?.generation ?? null, path, near, far, length };
     }
     const previous = bookmark.route;
@@ -215,7 +216,7 @@ export function GuidedWalk({
     let pointer: number | undefined;
     let x = 0, y = 0;
     function grab(event: PointerEvent) {
-      if (islands || event.target !== target || event.button !== 0 || pointer !== undefined) return;
+      if (event.target !== target || event.button !== 0 || pointer !== undefined) return;
       target.setPointerCapture(event.pointerId);
       pointer = event.pointerId;
       x = event.clientX;
@@ -337,7 +338,7 @@ export function GuidedWalk({
       target.removeEventListener('pointermove', turn);
       target.removeEventListener('lostpointercapture', release);
     };
-  }, [start, graphics, bookmark, initial, islands, world, checking, origin, junction]);
+  }, [start, graphics, bookmark, initial, world, checking, origin, junction]);
   useLayoutEffect(() => {
     const target = root.current!;
     const doc = target.ownerDocument;
@@ -365,6 +366,17 @@ export function GuidedWalk({
     };
   }, []);
   useLayoutEffect(() => () => graphics.overview(), [graphics]);
+  const [guide, setGuide] = useState<{ from: string; to: string; generation: string | null }>();
+  const destination = guide && village && guide.generation === village.graph.generation &&
+    village.graph.routes.some(r => (r.from === guide.from && r.to === guide.to) || (r.to === guide.from && r.from === guide.to))
+    ? guide.to : undefined;
+  useLayoutEffect(() => {
+    if (!guide) return;
+    if (destination && view.zone !== junction) return;
+    const road = destination && village?.approach(destination);
+    if (road) chooseRoad.current(road);
+    setGuide(undefined);
+  }, [guide, destination, view.zone, junction, village]);
   const requests = present?.requests ?? 0;
   useLayoutEffect(() => {
     if (!checking) graphics.cast(characters, boats);
@@ -378,14 +390,18 @@ export function GuidedWalk({
       aria-busy={checking}
       tabIndex={0}
       data-zone={view.zone}
-      data-islands={islands}
       onFocus={() => pause(false)}
       onKeyDown={(event) => {
         if (event.target instanceof HTMLSelectElement) return;
         if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return;
         if (arrows.some(([key]) => key === event.key)) {
           event.preventDefault();
-          if (!event.repeat) move.current(event.key, true, event.code || event.key);
+          // Doorstep controls unmount on the first step away. Keep held
+          // movement and its keyup on the walk after a source return.
+          if (!event.repeat) {
+            event.currentTarget.focus({ preventScroll: true });
+            move.current(event.key, true, event.code || event.key);
+          }
         } else if (event.key === 'Escape' || event.key === 'm' || event.key === 'M') {
           event.preventDefault();
           event.stopPropagation();
@@ -413,15 +429,16 @@ export function GuidedWalk({
           </select>
         ) : <strong title={selected?.key}>{selected?.label}</strong>}
         <small>{checking ? 'Checking road…' : paused ? 'Walk paused' : view.zone} · {routeCount} {village ? 'footpaths' : routeCount === 1 ? 'road' : 'roads'}</small>
+        {village && view.zone === junction && village.navigation}
         {origin && <small title={origin}>From {plots.find(plot => plot.key === origin)?.label ?? origin}</small>}
         {!inspectable && !checking && !view.camera && view.zone === 'Gate' && selected?.entry && !selected.entry.folder && (
           <small>Inspect files in a thread workspace</small>
         )}
       </div>
-      {!islands && <div className="td-walk-compass" aria-hidden="true">
+      <div className="td-walk-compass" aria-hidden="true">
         <div ref={compass}>{['S', 'W', 'N', 'E', 'S'].map((name, i) =>
           <b key={i} style={{ left: (i - 2) * 100 + '%' }}>{name}</b>)}</div>
-      </div>}
+      </div>
       {characters.map(({ role, actorId, name, threadId, requests, action }) => (
         <button key={actorId} type="button" data-character={role}
           title={(action ? operatorLabels[action] + ' · ' : '') + name + ' · ' + threadId}
@@ -442,7 +459,11 @@ export function GuidedWalk({
           <button type="button" onClick={() => explore(selected.key, bookmark.bearing)}>Free roam</button>}
       </div>
       {village && view.camera === 'harbor' && village.harbor}
-      {village && !view.camera && view.zone === 'Gate' && village.gate(view.path, present)}
+      {village && !view.camera && view.zone === 'Gate' && village.gate(view.path, present, to => {
+        if (!to || !selected?.entry) return;
+        setGuide({ from: selected.entry.path, to, generation: village.graph.generation });
+        root.current?.focus({ preventScroll: true });
+      })}
       <div className="td-walk-dock">
         <div className="td-walk-controls">
           {arrows.map(([key, text, label]) => (
@@ -482,26 +503,18 @@ export function GuidedWalk({
           ))}
         </div>
         <div className="td-walk-hint">
-          {view.zone === junction && routeCount > 1 ? '← → Choose road · ↑ Walk' : '↑ Forward · ↓ Back to junction'}
+          {destination ? '↓ Back to Market square for ' + destination : view.zone === junction && routeCount > 1 ? '← → Choose road · ↑ Walk' : '↑ Forward · ↓ Back to junction'}
         </div>
-        {!islands && <div className="td-walk-views" role="group" aria-label="Viewpoints">
+        <div className="td-walk-views" role="group" aria-label="Viewpoints">
           {(['harbor', 'overlook'] as const).map((camera) => (
             <button type="button" key={camera} aria-pressed={view.camera === camera}
               onClick={() => switchView.current(camera)}>
               {camera === 'harbor' ? 'Harbor' : 'Overlook'}
             </button>
           ))}
-        </div>}
-        {!islands && <div className="td-walk-look"><i /> Drag to look</div>}
+        </div>
+        <div className="td-walk-look"><i /> Drag to look</div>
         <button type="button" onClick={leave} aria-label="Map overview" title="Map (M or Escape)"><kbd>M</kbd> Map</button>
-        {!village && <button type="button" onClick={() => {
-          root.current?.focus({ preventScroll: true });
-          bookmark.islands = !islands;
-          delete bookmark.look;
-          if (bookmark.pose) bookmark.pose = { ...bookmark.pose, distance: 0, side: 0, facing: 1 };
-          keys.current.clear();
-          update({ path: view.path, zone: 'Graph junction', camera: undefined });
-        }}>{islands ? 'Street' : 'Islands'}</button>}
       </div>
       {canVisit && (
         <button className="td-walk-enter" type="button" onClick={() => visit(selected)}>

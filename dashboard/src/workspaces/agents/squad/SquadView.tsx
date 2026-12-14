@@ -469,7 +469,7 @@ function supportsVillage() {
     && typeof ResizeObserver === 'function';
 }
 
-function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, onInspectFile, renderEvidence, slots, returnToRequest, utilityControls }: SquadViewProps & {
+function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, onInspectFile, renderEvidence, slots, returnToRequest, utilityControls, projectTravel }: SquadViewProps & {
   slots: ReadonlyMap<string, number>;
 }) {
   const headingId = useId();
@@ -556,7 +556,8 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   const [districts, setDistricts] = useState<Districts>(() => new Map());
   const fileKey = useMemo(() => JSON.stringify(model.actors.map(({ id, checkout, files }) =>
     [id, checkout?.id, checkout?.branch, files?.length, files?.at(-1)?.id, files?.at(-1)?.at])), [model.actors]);
-  const survey = useSurvey(projectWork?.readMap, coverage.stale, fileKey);
+  const readMap = model.scope === 'codex-replay' ? undefined : projectWork?.readMap;
+  const survey = useSurvey(readMap, coverage.stale, fileKey);
   const snapshot = survey.rootData;
   const homes = useMemo(() => currentHomes(model.actors, snapshot), [model.actors, snapshot]);
   const planned = useMemo(() => assignDistricts(model.actors, districts, homes), [model.actors, districts, homes]);
@@ -590,7 +591,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
     };
   }, [model, slots, planned, homes, snapshot]);
 
-  const showVillage = mode === 'village' && (neighborhoods.length > 0 || !!projectWork);
+  const showVillage = mode === 'village' && (neighborhoods.length > 0 || !!projectWork || !!projectTravel);
   const folded = agents.some(({ position }) => position.page > 0);
   const sectors = SECTORS.map((sector, index) => ({
     ...sector,
@@ -664,9 +665,9 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
       }}>
       <header className="td-squad-header">
         <h2 id={headingId} className="td-squad-sr-only">Bramblewick</h2>
-        {(agents.length > 0 || projectWork?.readMap) && (
+        {(agents.length > 0 || readMap || projectTravel) && (
           <div role="group" aria-label="Squad display" className="td-squad-display">
-            {(['village', 'repository', 'map'] as const).filter(next => next !== 'repository' || projectWork?.readMap).map((next) => (
+            {(['village', 'repository', 'map'] as const).filter(next => next !== 'repository' || readMap).map((next) => (
               <button
                 type="button" key={next}
                 className="td-squad-control"
@@ -693,6 +694,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
         )}
         <div className="td-squad-hud-actions">
           {!showVillage && drawerActions}
+          {!showVillage && projectTravel?.picker}
           {utilityControls}
         </div>
       </header>
@@ -707,7 +709,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
       <div className="td-squad-panels">
         <div className="td-squad-main">
           <section className="td-squad-board" aria-label="Squad map">
-            {mode === 'repository' && projectWork?.readMap ? (
+            {mode === 'repository' && readMap && projectWork ? (
               <Repository survey={survey} departure={departure}
                 operator={projectWork.operator} travellerId={selectedId ?? projectWork.currentActorId}
                 inspect={projectWork.inspectPath} readGraph={projectWork.readGraph} scope={model.scope} people={agents} stale={coverage.stale} visit={id=>{
@@ -721,12 +723,14 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
             ) : showVillage ? (
               <Village
                 streets={neighborhoods}
+                projectTravel={projectTravel}
                 controls={drawerActions}
                 drawerOpen={drawer !== null}
                 onDismissDrawer={() => setDrawer(null)}
                 renderEvidence={drawer ? undefined : renderEvidence}
                 scope={model.scope}
-                walkToRepository={survey.value && !coverage.stale && projectWork?.readMap ? () => {
+                survey={readMap ? survey : undefined}
+                walkToRepository={survey.value && readMap ? () => {
                   depart(survey.value!.checkoutId);
                   setMode('repository');
                 } : undefined}

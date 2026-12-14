@@ -1,20 +1,20 @@
 import { CatmullRomCurve3, MathUtils, Vector3 } from 'three';
 import type { WalkPose } from './walkRoad.ts';
 import { pierHeight } from './springPier.ts';
-import { bank, river, plunge, stairs, upper, plaza, hallLanding, deck, parapet, stairHeight, type Look } from './springRoutes.ts';
+import { bank, river, plunge, landing as dock, stairs, upper, plaza, hallLanding, deck, parapet, stairHeight, type Look } from './springRoutes.ts';
 
 export function coastalCamera(at: Vector3, yaw: number, aspect: number, look?: Look, arrival = 0) {
   const portrait = MathUtils.smoothstep(1.52 - aspect, 0, 1.1);
   if (look?.view) {
     const above = look.view === 'overlook';
-    const angle = (above ? -0.14 : 0.13) + look.yaw;
-    const pitch = Math.min(above ? -0.16 : -0.075, (above ? -0.435 : -0.285) + look.pitch);
-    const radius = above ? 29 + 6 * portrait : 12.5 + 4.5 * portrait;
+    const angle = (above ? 0.32 : 0.08) + look.yaw;
+    const pitch = Math.min(above ? -0.16 : -0.075, (above ? -0.55 : -0.285) + look.pitch);
+    const radius = above ? 32 + 4 * portrait : 12.5 + 8 * portrait;
     const reach = Math.cos(pitch) * radius;
     return {
-      x: (above ? 4.4 : 6.25) - Math.sin(angle) * reach,
-      y: (above ? 3.52 : 0.74) - Math.sin(pitch) * radius,
-      z: (above ? -9.7 : -4.75) + Math.cos(angle) * reach,
+      x: (above ? 3 : 6.25) - Math.sin(angle) * reach,
+      y: (above ? 2.45 : 0.74) - Math.sin(pitch) * radius,
+      z: (above ? -7.4 : -4.75) + Math.cos(angle) * reach,
       angle, pitch, fov: (above ? 45 : 49) + 22 * portrait,
     };
   }
@@ -25,7 +25,8 @@ export function coastalCamera(at: Vector3, yaw: number, aspect: number, look?: L
   const crossing = MathUtils.smoothstep(at.x, river.left - 1.2, river.left + 0.75)
     * (1 - MathUtils.smoothstep(at.x, river.right + 0.3, river.right + 2.25))
     * (1 - MathUtils.smoothstep(Math.abs(at.z - river.crossing), 0.7, 1.9));
-  const back = 4.25 - 1.12 * approach - 1.25 * crossing;
+  const waterfront = MathUtils.smoothstep(at.x, 7.8, 9) * MathUtils.smoothstep(at.z, -6.6, -4.8);
+  const back = MathUtils.lerp(4.25 - 1.12 * approach - 1.25 * crossing, 2.32, waterfront);
   const bearing = yaw + 0.038 * (1 - approach) + (look?.yaw ?? 0);
   const clearance = 0.58 + 0.64 * MathUtils.smoothstep(-at.z, 4.3, 7.7);
   const limit = Math.asin(MathUtils.clamp((at.x + clearance) / back, -1, 1));
@@ -36,7 +37,7 @@ export function coastalCamera(at: Vector3, yaw: number, aspect: number, look?: L
   const tilt = (look?.pitch ?? 0) * (1 - 0.67 * crossing);
   const height = 1.68 + 0.33 * portrait - tilt * 3.8;
   // Leave space below the traveller for a doorstep card on a narrow panel.
-  const pitch = -0.067 - 0.09 * approach - portrait * (0.08 + arrival * 0.36) + tilt;
+  const pitch = -0.17 * waterfront - 0.067 - 0.09 * approach - portrait * (0.08 + arrival * 0.36) + tilt;
   const x = at.x - Math.sin(angle) * back + 0.15 * (1 - approach);
   const z = at.z + Math.cos(angle) * back;
   const climb = (first: number, count: number) =>
@@ -57,7 +58,7 @@ export function coastalCamera(at: Vector3, yaw: number, aspect: number, look?: L
     z: z + pool * (1.18 + portrait),
     angle: MathUtils.lerp(angle, 0.036 + pan * 0.6, pool),
     pitch: MathUtils.lerp(MathUtils.lerp(pitch, bridgePitch, crossing), -0.2 + tilt, pool),
-    fov: 51 + 23 * portrait + 7 * approach + 12 * crossing + 4 * pool,
+    fov: 51 + waterfront * 14 + 23 * portrait + 7 * approach + 12 * crossing + 4 * pool,
   };
 }
 
@@ -78,6 +79,8 @@ const paths = {
   cottage: [...crossing, [12.1, -7.7], [12.84, -7.7]],
   forge: [...upperLane, [upper.x, -24.5]],
   mill: [...upperLane, [-6.93, -23.86], [-9.75, -24], [-10.9, -24.5]],
+  dock: [...crossing, [11.59, -7.41], [12.12, -6.21], [12.37, -3.2], [12.64, 1.1],
+    [12.36, 2.86], [11.39, dock.center], [river.right, dock.center], [9.38, 3.25], [9.23, 2.34]],
   falls: [...crossing, [11.32, -8.11], [11.42, -9.6], [11.42, -13.6], [11.48, -17.3],
     [11.45, -19.1], [11.08, -20.18]],
 };
@@ -89,7 +92,7 @@ export function coastalRoute(path: Address) {
   const curve = new CatmullRomCurve3(paths[path].map(([x, z]) => new Vector3(x, 0, z)));
   const span = curve.getLength();
   const length = span / 16;
-  const crosses = path === 'observatory' || path === 'cottage' || path === 'falls';
+  const crosses = path === 'observatory' || path === 'cottage' || path === 'falls' || path === 'dock';
   function crossingAt(x: number) {
     let low = 0, high = 1;
     for (let i = 0; i < 16; i++) {
@@ -110,6 +113,7 @@ export function coastalRoute(path: Address) {
     return MathUtils.clamp(side, -limit * (1 - MathUtils.smoothstep(distance, 0.88, 0.93)), limit);
   }
   function floor(x: number, z: number) {
+    if (path === 'dock' && z > river.crossing + river.width) return 0;
     if (crosses) return deck(x) + (x > river.left && x < river.right ? 0.005 : 0);
     if (path === 'hall' || path === 'forge' || path === 'mill') return stairHeight(z, path !== 'hall');
     if (path === 'pier') return pierHeight(x - bank(-5.7), z + 5.7);
@@ -122,7 +126,7 @@ export function coastalRoute(path: Address) {
     side = constrainSide(distance, side);
     at.x -= dir.z * side * 16;
     at.z += dir.x * side * 16;
-    if (crosses) at.y = deck(at.x);
+    if (crosses && (path !== 'dock' || distance < far)) at.y = deck(at.x);
     if (path === 'hall') at.y = stairHeight(at.z);
     if (path === 'forge' || path === 'mill') at.y = stairHeight(at.z, true);
     if (path === 'pier') at.y = floor(at.x, at.z);
@@ -133,7 +137,10 @@ export function coastalRoute(path: Address) {
     // Turn toward the pool as the lane ends, keeping the way back on the same street.
     const turn = path === 'falls' ? MathUtils.smoothstep(t, 0.84, 1) : 0;
     const bearing = MathUtils.lerp(yaw, Math.atan2(plunge.x - at.x, at.z - plunge.z), turn);
-    return { at, yaw: bearing, facing: turn ? Math.atan2(Math.sin(bearing), -Math.cos(bearing)) : Math.atan2(dir.x, dir.z) };
+    // Look back along the water from the timber apron.
+    const view = path === 'dock' && at.z > 1
+      ? MathUtils.lerp(yaw, -0.46, MathUtils.smoothstep(t, 0.95, 1)) : bearing;
+    return { at, yaw: view, facing: turn ? Math.atan2(Math.sin(bearing), -Math.cos(bearing)) : Math.atan2(dir.x, dir.z) };
   }
   return {
     path, length, near, far, constrainSide, floor,

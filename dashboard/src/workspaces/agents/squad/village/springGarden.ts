@@ -1,9 +1,9 @@
 import * as T from 'three';
 import { beam, disc, group, shape, tau, v } from './models.ts';
 import { brush, paper } from './paint.ts';
-import { bank, river, terrace } from './springRoutes.ts';
+import { bank, river, stairs, terrace, upper } from './springRoutes.ts';
 import { springHills } from './springLandscape.ts';
-import { glowPost } from './springRiver.ts';
+import { glowPost, stone } from './springRiver.ts';
 import { springLighthouse } from './springLighthouse.ts';
 import { leafBlade, leafSpray, stavedBarrel } from './craftedProps.ts';
 import { finishSurface } from './surfaces.ts';
@@ -291,15 +291,21 @@ export function springGarden(parent: T.Group, seed: number, planting?: SpringPla
     return;
   }
 
+  // The retaining beds climb four steps at a time. Plant roots use the
+  // same elevation as the turf, including the last course at the landing.
+  function bedHeight(z: number) {
+    const tier = Math.floor((-z - stairs.first) / (stairs.depth * 4));
+    return Math.max(0, Math.min(3, tier + 1)) * 4 * stairs.height;
+  }
+
   // Leave a clear turning at the timber pier.
   for (let j = 0; j < 68; j++) {
     const z = 2.38 - j * 0.163;
     if (z > -4.9) flowers(bank(z) - 0.21 - 0.14 * r(), 0, z, 0.42 + r() * 0.42, j);
     if (z > 0.14 || (z < -2.75 && z > -6.8)) flowers(-1.88 - r() * 0.54, 0, z, 0.7 + r() * 0.42, j + 2);
   }
-  for (const side of [-1, 1]) for (let j = side < 0 ? 0 : 9; j < 21; j++)
-    flowers(side * (1.56 + r() * 0.32), Math.max(0, j * 0.093 - 0.36), -9.45 - j * 0.25,
-      0.9 + r(), j);
+  for (const side of [-1, 1]) for (let j = side < 0 ? 0 : 11; j < 21; j++)
+    flowers(side * (1.56 + r() * 0.32), bedHeight(-9.45 - j * 0.25), -9.45 - j * 0.25, 0.9 + r(), j);
   glowPost(parent, -1.4, 0, -9.7, 1.35);
   glowPost(parent, 1.12, 0, -10.45, 1.18);
   tub(-1.84, 1.7, 0.77, 0);
@@ -385,6 +391,78 @@ export function springGarden(parent: T.Group, seed: number, planting?: SpringPla
     }
   }
 
+  r = brush(seed ^ 0x51ee);
+  const coast = group(parent);
+  coast.name = 'foreshore';
+  // Turn the seawalls along the south face, with broken shelves of
+  // wave-worn stone below the cap. Keep the river mouth open.
+  for (const side of [-1, 1]) {
+    const edge = side < 0 ? bank(6) : river.right;
+    for (let j = 0; j < 24; j++) {
+      const x = edge + side * (0.28 + j * 0.79);
+      stone(coast, '#bca084', x, -0.28, 6, 0.8, 0.61, 0.46);
+      stone(coast, '#ead2a9', x, 0.055, 6, 0.8, 0.11, 0.53);
+      if (j < 2) continue;
+      const spread = 0.7 + 0.45 * Math.sin(j * 0.71);
+      for (let k = 0; k < 3; k++) {
+        const z = 6.1 + spread * k * 0.54;
+        const size = (1.05 + r() * 0.61) * (1 - 0.28 * k);
+        const high = size * (0.63 + spread * 0.52);
+        const rock = shape(coast, crown, ['#988574', '#756974', '#827974'][k]!, x,
+          river.water - 0.14, z, size * 0.81, high, size * 0.89);
+        rock.rotation.y = r() * tau;
+        if (!k && high > 1.02) {
+          shape(coast, crown, greens[2]!, x, river.water + high * 0.71, z, size * 0.78, high * 0.23, size * 0.74);
+          for (let n = 0; n < 6; n++) {
+            const a = n * tau / 6;
+            shape(coast, cluster, greens[1 + n % 3]!, x + 0.42 * Math.sin(a), river.water + high * 0.82,
+              z + 0.46 * Math.cos(a), 0.34, 0.33 * r() + 0.1, 0.37);
+          }
+        }
+      }
+    }
+  }
+
+  // Garden walls frame the stair flights, stepped back on the east
+  // side to leave the diagonal glasshouse lane clear.
+  for (const high of [false, true]) {
+    const flight = high ? upper : stairs;
+    const center = high ? upper.x : 0;
+    const floor = high ? terrace : 0;
+    for (const side of [-1, 1]) {
+      for (let j = !high && side > 0 ? 1 : 0; j < flight.count / 4; j++) {
+        const depth = stairs.depth * 4;
+        const z = -flight.first - depth * (j + 0.5);
+        const y = (j + 1) * stairs.height * 4;
+        const width = high ? 0.77 : side < 0 ? 1.35 : 0.68;
+        const x = center + side * (1.4 + width / 2);
+        const retaining = group(parent, x, floor, z);
+        retaining.name = 'stair-garden';
+        for (let row = 0; row < 2 * (j + 1); row++) {
+          const h = stairs.height * 2;
+          for (const offset of [-1, 1]) {
+            stone(retaining, (j + row + offset) % 3 ? '#9f8979' : '#baa387', 0, h * (row + 0.5),
+              offset * depth / 4, width, h, depth / 2);
+          }
+        }
+        stone(retaining, '#759042', 0, y - 0.022, 0, width + 0.018, 0.06, depth);
+        for (let k = 0; k < 8; k++) {
+          const xx = side * (width * 0.5 - 0.12 - r() * 0.16);
+          const zz = depth * ((k + 0.5) / 8 - 0.5);
+          shape(retaining, cluster, greens[k % 4]!, xx, y, zz, 0.28, 0.16 + r() * 0.21, 0.28);
+          if (high && k % 2 === 0) flowers(x, floor + y, z + zz, 0.75 + 0.4 * r(), k);
+        }
+      }
+    }
+  }
+  // A crown over the exposed quay branch, rooted behind the curb.
+  for (let i = 0; i < 24; i++) {
+    const a = i * 2.4;
+    const x = 10.92 + Math.cos(a) * 0.77, z = -1.18 + Math.sin(a) * 1.05;
+    const y = 2.8 + 0.6 * Math.sin(i * 0.68);
+    beam(coast, '#65432b', v(10.5, 2.1, -1.98), v(x, y, z), 0.056);
+    shape(coast, crown, greens[1 + i % 3]!, x, y, z, 0.7, 0.64, 0.71);
+  }
   for (let i = 0; i < 250; i++) {
     const x = r() * 3.24 - 1.8;
     const z = 2.9 - 12 * r();

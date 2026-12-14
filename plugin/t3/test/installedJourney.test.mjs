@@ -114,6 +114,45 @@ test('the installed panel inspects a changed file, saves a citation and reopens 
       }, scope);
 
       const button = name => page.getByRole('button', { name, exact: true });
+      const street = page.getByRole('group', { name: 'Walk Bramblewick' });
+      await button('Walk Bramblewick').click();
+      async function reach(name) {
+        const choices = street.getByRole('combobox', { name: 'Village footpath' });
+        const option = choices.getByRole('option', { name, exact: true });
+        await option.waitFor({ state: 'attached', timeout: 10000 });
+        await choices.selectOption(await option.getAttribute('value'));
+        await street.focus();
+        try {
+          await page.keyboard.down('ArrowUp');
+          await page.locator('.td-walk[data-zone="Gate"]').waitFor({ timeout: 17000 });
+        } finally {
+          await page.keyboard.up('ArrowUp');
+        }
+      }
+      await reach('src');
+      await street.getByRole('button', { name: 'Enter folder' }).click();
+      await reach(path);
+      const fileDoor = street.getByRole('button', { name: 'Inspect file' });
+      await fileDoor.click();
+      const field = page.getByLabel('Repository path');
+      await field.waitFor();
+      assert.equal(await field.inputValue(), path);
+      await page.getByLabel('Decision for this file').waitFor();
+      assert.equal(opened.length, 0);
+      await page.getByText('Code impact and decisions', { exact: true }).click();
+      await page.locator('.td-world-tools > summary').click();
+      await page.waitForFunction(() => document.activeElement?.classList.contains('td-walk-enter'));
+      assert.equal(await fileDoor.evaluate(b => b === document.activeElement), true);
+      try {
+        await page.keyboard.down('ArrowDown');
+        await page.locator('.td-walk[data-zone="Market square"]').waitFor({ timeout: 17000 });
+      } finally {
+        await page.keyboard.up('ArrowDown');
+      }
+      assert.equal(await street.evaluate(element => element === document.activeElement), true);
+      await street.getByRole('button', { name: 'Map overview' }).click();
+      await street.waitFor({ state: 'detached' });
+
       const inspect = async () => {
         await openTools(page);
         await page.getByText('Code impact and decisions', { exact: true }).click();

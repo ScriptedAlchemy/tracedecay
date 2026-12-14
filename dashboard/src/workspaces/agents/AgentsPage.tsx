@@ -13,6 +13,7 @@ import {
   type AnalyticsSubagentNodeV1,
   type AnalyticsSubagentTreePayloadV1,
 } from '../../contracts/generated.ts';
+import { useProjectRegistry } from '../../data/query/projectRegistry.ts';
 import { useSubagentTree } from '../../data/query/sessionReads.ts';
 import { scopeKey, useScope, type DashboardScope } from '../../data/scope/store.ts';
 import type { SessionSelection } from '../sessions/model.ts';
@@ -124,6 +125,44 @@ const TREE_READ_DETAILS = {
   transport: 'subagent tree could not be read',
 };
 
+function ProjectTravel({ scope, leaveSession }: { scope: DashboardScope; leaveSession: () => void }) {
+  const registry = useProjectRegistry();
+  const envelope = registry.data?.outcome === 'envelope' ? registry.data.envelope : undefined;
+  const data = envelope?.payload;
+  const groups = !registry.isError && envelope?.domain_state !== 'stale' && envelope?.freshness.state !== 'stale'
+    && data?.status === 'ok' ? data.project_tree : null;
+  const current = scope.kind === 'project' ? scope.projectId : '';
+  const projects = groups?.flatMap(group => group.projects) ?? [];
+  return (
+    <label>Travel to
+      <select aria-label="Travel to project" className="td-squad-control" style={{ maxWidth: '100%' }}
+        value={current} onChange={event => {
+          const id = event.target.value;
+          const destination = projects.find(project => project.project_id === id);
+          if (id && !destination) return;
+          leaveSession();
+          if (destination) useScope.getState().selectProject(destination.project_id, destination.label);
+          else useScope.getState().selectAllProjects();
+        }}>
+        <option value="">All projects</option>
+        {scope.kind === 'project' && !projects.some(p => p.project_id === current) &&
+          <option value={current}>{scope.label}</option>}
+        {groups?.map(group => group.projects.length > 0 && (
+          <optgroup key={group.projects[0]!.project_id} label={group.label}>
+            {group.projects.map(p => (
+              <option key={p.project_id} value={p.project_id}>
+                {[p.label, p.head_branch, p.project_id].filter(Boolean).join(' · ')}
+              </option>
+            ))}
+          </optgroup>
+        ))}
+      </select>
+      {registry.isPending ? <small>Reading projects…</small> : !groups ? <small>Project list unavailable</small>
+        : (data?.truncated || data?.summary?.truncated) && <small>Showing part of the project registry</small>}
+    </label>
+  );
+}
+
 function StandaloneSquad({ scope, tree, selectedNode, selectNode }: AgentsTreeProps & {
   scope: DashboardScope;
 }) {
@@ -150,6 +189,10 @@ function StandaloneSquad({ scope, tree, selectedNode, selectNode }: AgentsTreePr
           ) : null}
           <SquadView
             model={model}
+            projectTravel={{
+              title: scope.kind === 'project' ? scope.label : 'All projects',
+              picker: <ProjectTravel scope={scope} leaveSession={() => selectNode(null)} />,
+            }}
             selectedId={selectedId}
             onSelect={(id) => {
               const node = payload.nodes.find((candidate) => standaloneActorId(scope, candidate) === id);

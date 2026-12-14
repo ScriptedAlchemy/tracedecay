@@ -1,12 +1,10 @@
-import type { crossing } from './atlasTerrain.ts';
 import type { Plot } from './Repository.tsx';
 import type { WorldMap } from './worldmap.ts';
 
 export type WalkPose = { path: string; distance: number; side: number; facing: 1 | -1 };
-export type RoadBounds = Pick<ReturnType<typeof walkRoad>, 'path' | 'near' | 'far' | 'length'>;
+export type RoadBounds = { path: string; near: number; far: number; length: number };
 export type Road = RoadBounds & {
   id?: string;
-  heading?: number;
   constrainSide?: (distance: number, side: number) => number;
   position?: (pose: WalkPose) => { yaw: number } | undefined;
 };
@@ -19,7 +17,6 @@ export function walkOrigin(world: WorldMap, plots: readonly Plot[], slots: Reado
 }
 
 export function roadBearing(road: Road) {
-  if (road.heading !== undefined) return Math.atan2(Math.sin(road.heading), -Math.cos(road.heading));
   return road.position?.({ path: road.path, distance: 0, side: 0, facing: 1 })?.yaw;
 }
 
@@ -49,25 +46,6 @@ export function restorePose(pose: WalkPose, before: RoadBounds, road: Road): Wal
     distance = road.far + Math.max(0, road.length - gateDepth - road.far) * fraction;
   }
   return advance(road, { ...pose, distance }, 0, 0, 0);
-}
-
-export function walkRoad(path: string, bridge: ReturnType<typeof crossing>, length: number) {
-  const { start, end, sections, span, deck } = bridge;
-  const heading = Math.atan2(end.x - start.x, end.z - start.z);
-  const dx = Math.sin(heading),
-    dz = Math.cos(heading);
-  const near = Math.hypot(start.x, start.z);
-  const far = near + span;
-  function floor(distance: number) {
-    if (distance < near) return start.y + 0.0095;
-    if (distance > far) return end.y + 0.0095;
-    const section = ((distance - near) / span) * sections;
-    const a = Math.min(sections - 1, Math.floor(section));
-    const low = deck(a / sections),
-      high = deck((a + 1) / sections);
-    return low + (high - low) * (section - a) + 0.0045;
-  }
-  return { path, heading, dx, dz, near, far, length, floor };
 }
 
 export function advance(road: Road, pose: WalkPose, forward: number, right: number, dt: number) {

@@ -277,6 +277,7 @@ export interface SquadViewProps {
   readonly onInspectFile?: (actor: Actor, path: string, camera?: VillageViewpoint) => void;
   readonly onOpenRequest?: (owner: RequestOwner) => Promise<void>;
   readonly utilityControls?: ReactNode;
+  readonly projectTravel?: { readonly title: string; readonly picker: ReactNode } | undefined;
 }
 
 export function actorStatus(actor: Actor): string {
