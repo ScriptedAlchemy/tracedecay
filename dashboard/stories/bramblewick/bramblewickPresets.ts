@@ -101,19 +101,14 @@ for (const pose of ['waiting', 'selected', 'asleep']) {
 }
 
 // Walking branches add these builders to the same signals module.
-const { traveller, requestLantern, districtHouses }: typeof signals & {
-  traveller?: (parent: Group) => { writing: Group };
+const { requestLantern, districtHouses }: typeof signals & {
   requestLantern?: (parent: Group) => void;
   districtHouses?: (parent: Group, population: number, seed: number) => void;
 } = { ...signals };
-if (traveller) {
-  for (const writing of [false, true]) {
-    add('Residents', writing ? 'traveller-writing' : 'traveller', writing ? 'Operator with slate' : 'Operator', root => {
-      const slate = traveller(root).writing;
-      slate.name = 'slate';
-      slate.visible = writing;
-    });
-  }
+for (const writing of [false, true]) {
+  add('Residents', writing ? 'traveller-writing' : 'traveller', writing ? 'Operator with slate' : 'Operator', root => {
+    signals.traveller(root).pose(writing);
+  });
 }
 
 const files = ['src/index.ts', 'lib.rs', 'styles.css', 'README.md'];

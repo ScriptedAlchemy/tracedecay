@@ -51,8 +51,6 @@ export function mountWorld(
   const gl = renderer.getContext() as WebGL2RenderingContext;
   const scene = new T.Scene();
   const visitor = traveller(scene);
-  batch(visitor.writing);
-  batch(visitor.root);
   let here: string | undefined;
   const port = group(scene);
   const harbor = journeys(port);
@@ -253,6 +251,7 @@ export function mountWorld(
         visitor.root.position.copy(at);
         visitor.root.position.x += (level === 'home' ? Math.sign(operator.angle) * 1.63 : 1.49) * ratio;
         visitor.root.position.z += (level === 'home' ? 0.16 : 1.19) * ratio;
+        visitor.root.rotation.y = -0.24 * Math.sign(operator.angle);
         visitor.root.scale.setScalar(ratio);
         visitor.root.visible = true;
       }
@@ -415,8 +414,9 @@ export function mountWorld(
     aim.lerp(target, smooth);
     span += (width - span) * smooth;
     if (changed || moving) view();
-    const animate =
-      (replayWalking || work || time < animateUntil) && !paused && !stale;
+    const writing = visitor.root.visible && visitor.writing.visible && !paused;
+    if (writing) visitor.pose(true, now / 1000);
+    const animate = (replayWalking || work || time < animateUntil) && !paused && !stale;
     if (animate) time += dt;
     if (animate || changed || moving) {
       pose();
@@ -425,7 +425,7 @@ export function mountWorld(
     }
     renderer.render(scene, camera);
     changed = false;
-    if (animate || moving) {
+    if (animate || moving || writing) {
       fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
       schedule();
     }
@@ -726,7 +726,7 @@ export function mountWorld(
     update,
     presence(actorId?: string, composing = false) {
       here = actorId;
-      visitor.writing.visible = composing;
+      visitor.pose(composing);
       wake();
     },
     zoom,
