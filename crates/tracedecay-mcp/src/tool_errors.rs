@@ -315,6 +315,16 @@ pub fn reset_required_remedy(authority: &str, project_root: Option<&std::path::P
              Restart the daemon afterwards."
         );
     }
+    if authority == RETIRED_ORCHESTRATION_AUTHORITY {
+        return format!(
+            "refused authority: {authority}\n\
+             Run `tracedecay doctor` to review every store requiring reset, then run:\n  \
+             {command}\n\
+             This removes retired Work and Workflow tables and preserves other data in this \
+             store, including the project registry and usage history. Other reset reasons \
+             can cause entire stores to be deleted."
+        );
+    }
     if is_project_store_authority(authority) {
         return format!(
             "refused authority: {authority}\n\
@@ -525,6 +535,8 @@ mod tests {
         let remedy = wire["error"]["data"]["remedy"].as_str().unwrap();
         assert!(remedy.contains("tracedecay wipe --stale --yes"), "{remedy}");
         assert!(!remedy.contains("wipe --all"), "{remedy}");
+        assert!(remedy.contains("preserves other data"), "{remedy}");
+        assert!(remedy.contains("entire stores"), "{remedy}");
         assert_eq!(
             super::reset_required_command(RETIRED_ORCHESTRATION_AUTHORITY, None),
             "tracedecay wipe --stale --yes",

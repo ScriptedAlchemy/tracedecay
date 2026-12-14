@@ -105,11 +105,17 @@ impl McpServer {
                 ));
             }
         };
-        let (root, current_scope) =
-            match tracedecay_mcp::scope::resolve_query_scope(&owner, &effect_root) {
-                Ok(resolved) => resolved,
-                Err(_) => return Err(HostAdmissionOutcome::degraded("project_route_stale")),
-            };
+        let deadline = super::mcp_repository_discovery_deadline();
+        let (root, current_scope) = match tracedecay_mcp::scope::resolve_query_scope_bounded(
+            &owner,
+            &effect_root,
+            deadline,
+        )
+        .await
+        {
+            Ok(resolved) => resolved,
+            Err(_) => return Err(HostAdmissionOutcome::degraded("project_route_stale")),
+        };
         // Ref is mutable checkout state. Fixed route identity must still match
         // exactly; indexing reconciles the canonical current branch below.
         if root != effect_root || !current_scope.identifies_same_checkout(scope) {
@@ -120,6 +126,7 @@ impl McpServer {
             &root,
             registry,
             self.retained_project_server_resolver.clone(),
+            deadline,
         )
         .await
         {
