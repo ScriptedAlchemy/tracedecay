@@ -1,7 +1,8 @@
 import { useFeatureClient } from '@t3tools/plugin-api/feature-client';
-import type { PluginPageProps, UiPlugin, WorkspacePanelProps } from '@t3tools/plugin-api/ui';
+import type { PluginPageProps, UiPlugin, WorkspaceActionResult, WorkspacePanelProps, WorkspaceResource } from '@t3tools/plugin-api/ui';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RequestOwner, Squad, MapQuery } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
+import { operatorVisit } from '../../../dashboard/src/workspaces/agents/squad/village/operatorVisit.ts';
 import { SquadView } from '../../../dashboard/src/workspaces/agents/squad/SquadView.tsx';
 import { AdoptedPanel } from './AdoptedPanel.tsx';
 import { FileRelationships } from './FileRelationships.tsx';
@@ -56,11 +57,17 @@ function savePanelState(panel: string, state: PanelState) {
   }
 }
 
+type ProjectPageProps = PluginPageProps & {
+  actions?: {
+    openRuntimeRequest(resource: Extract<WorkspaceResource, { kind: 'runtime-request' }>): Promise<WorkspaceActionResult>;
+  };
+};
+
 function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
   environmentId: string;
   projectId: string;
   workspace?: WorkspacePanelProps;
-  pageActions?: PluginPageProps['actions'];
+  pageActions?: ProjectPageProps['actions'];
 }) {
   const client = useFeatureClient();
   const activity = workspace?.activity;
@@ -71,6 +78,9 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
   const [model, setModel] = useState<Squad | null>(null);
   const [notice, setNotice] = useState<string | null>('Reading project evidence…');
   const current = workspace && model?.actors.find(actor => actor.id === threadKey(workspace.scope.threadId));
+  const operator = workspace && current && model && !notice && !model.coverage.stale
+    ? operatorVisit(current, model.actors, workspace)
+    : undefined;
   const threadId = workspace?.scope.threadId;
   const readMap = useCallback(async (query: MapQuery, signal: AbortSignal) => {
     const result = threadId
@@ -255,11 +265,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions }: {
         },
         ...(workspace && current && {
           currentActorId: current.id,
-          ...('operatorPresence' in workspace &&
-            (workspace.operatorPresence === 'focused' || workspace.operatorPresence === 'composing') &&
-            !notice && !model.coverage.stale && {
-            operator: { actorId: current.id, state: workspace.operatorPresence },
-          }),
+          ...(operator && { operator }),
           linkedHere: (current.work ?? []).filter(w => w.kind === 'pr' && w.linkKey).map(w => w.id),
           async readChecks(item, signal) {
             const link = current.work?.find(w => w.id === item.id);
@@ -291,7 +297,7 @@ function Panel(props: WorkspacePanelProps) {
     environmentId={environmentId} projectId={projectId} workspace={props} />;
 }
 
-function ProjectPage({ scope: { environmentId, projectId, threadId }, resultKey, actions }: PluginPageProps) {
+function ProjectPage({ scope: { environmentId, projectId, threadId }, resultKey, actions }: ProjectPageProps) {
   if (!environmentId || !projectId) return <p role="status">Select a project to see its agents.</p>;
   if (resultKey?.startsWith('decision:')) {
     if (!threadId) return <p role="status">Open this decision from a thread.</p>;

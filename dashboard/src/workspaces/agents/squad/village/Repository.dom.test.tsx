@@ -474,6 +474,11 @@ it('keeps street characters in the surveyed checkout, branch and workshop as evi
   ], 'lead'));
   await screen.findByRole('button', { name: /fox · thread-keeper/ });
   expect(cast.mock.lastCall?.[0].map((p: { threadId: string }) => p.threadId)).toEqual(['thread-lead', 'thread-keeper']);
+  rerender(<Repository survey={state} scope="project" stale={false}
+    people={[resident('lead', 'gate.ts'), resident('keeper', 'shop/a.ts')]} travellerId="keeper"
+    operator={{ actorId: 'lead', state: 'repository' }} departure="main" visit={vi.fn()} />);
+  expect(container.querySelector('[data-character="traveller"]')?.textContent).toBe('You · lead');
+  expect(cast.mock.lastCall?.[0][0]).toMatchObject({ threadId: 'thread-lead', action: 'repository' });
   rerender(panel(other, 'other'));
   expect(cast).toHaveBeenLastCalledWith([]);
   expect(container.querySelector('[data-character]')).toBeNull();

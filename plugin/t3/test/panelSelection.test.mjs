@@ -231,3 +231,27 @@ test('a remembered selection is released when project access is revoked and neve
     assert.equal(await selectedHeading(page).filter({ hasText: /^(Lead|Delegate)$/ }).count(), 0);
     assert.deepEqual(errors, []);
   });
+
+test('the emitted village follows the local operator without replaying an agent action',
+  { skip: !process.env.T3_ROOT, timeout: 90000 }, async t => {
+    const { page, errors } = await mountSquad(t);
+    const signal = kind => page.evaluate(({ scope, kind }) => window.mount(window.client, {
+      ...window.props(scope), ...(kind && { operatorActivity: { kind } }),
+    }), { scope, kind });
+    await signal('composing');
+    const operator = page.locator('.td-town-operator');
+    await operator.waitFor();
+    assert.match(await operator.textContent(), /composing · Lead/);
+    for (const [kind, label] of [
+      ['sent', /sent a message/], ['pr', /reviewing a pull request/],
+      ['terminal', /at the terminal/], ['approved', /approved a request/], ['focused', /here/],
+    ]) {
+      await signal(kind);
+      await operator.filter({ hasText: label }).waitFor();
+      assert.match(await operator.textContent(), /· Lead/);
+    }
+    await signal(null);
+    await operator.waitFor({ state: 'detached' });
+    assert.deepEqual(await page.evaluate(() => window.opened), []);
+    assert.deepEqual(errors, []);
+  });

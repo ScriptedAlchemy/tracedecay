@@ -42,7 +42,9 @@ export function journeys(scene: T.Object3D) {
     centers: T.Vector3[],
     time: number,
     still: boolean,
+    operatorDestination?: string,
   ) {
+    const priority = selected ?? operatorDestination;
     const nextFocus = JSON.stringify([selected, resident]);
     if (focus !== nextFocus) departed = still ? -Infinity : time;
     focus = nextFocus;
@@ -52,7 +54,7 @@ export function journeys(scene: T.Object3D) {
     const wanted: Destination[] = [];
     function add(candidates: Destination[], cap: number) {
       const shown = candidates.slice(0, cap);
-      const chosen = selected && all.get(selected);
+      const chosen = priority && all.get(priority);
       if (chosen && candidates.includes(chosen) && !shown.includes(chosen)) shown[cap - 1] = chosen;
       wanted.push(...shown);
     }
@@ -71,10 +73,10 @@ export function journeys(scene: T.Object3D) {
       if (free >= maxBoats) break;
       berths.set(item.id, free++);
     }
-    if (selected && all.get(selected)?.item.kind === 'pr' && !berths.has(selected)) {
+    if (priority && all.get(priority)?.item.kind === 'pr' && !berths.has(priority)) {
       for (const [id, berth] of berths)
         if (berth === maxBoats - 1) berths.delete(id);
-      berths.set(selected, maxBoats - 1);
+      berths.set(priority, maxBoats - 1);
     }
     for (const id of berths.keys()) wanted.push(all.get(id)!);
     add(

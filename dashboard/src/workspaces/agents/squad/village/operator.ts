@@ -1,11 +1,16 @@
-import type { Group, Object3D } from 'three';
+import type { Group, Object3D, Vector3 } from 'three';
 import { ball, batch, beam, box, disc, group, lathe, tau, v } from './models.ts';
+import { operatorProps } from './operatorProps.ts';
+
+export type OperatorAction = 'focused' | 'composing' | 'sent' | 'subagent' | 'pr' | 'issue' | 'file' | 'diff'
+  | 'terminal' | 'preview' | 'history' | 'request' | 'approved' | 'repository' | 'plan' | 'device';
 
 const blue = '#2756ab', midnight = '#202e62', sky = '#407ccc', teal = '#178a9b';
 const gold = '#f8bd55', brass = '#ae602d', ivory = '#fff0c4', leather = '#9e4d29';
 const skin = '#eaa16e', hair = '#502831', ink = '#321d31';
 const sides = [-1, 1];
-const grip = v(0.313, 1.057, 0.473);
+const leftWritingGrip = v(-0.357, 0.749, 0.558);
+const rightWritingGrip = v(0.313, 1.057, 0.473);
 
 function spark(parent: Group, x: number, y: number, z: number, size: number) {
   ball(parent, gold, x, y, z, size * 0.29, size, 0.006);
@@ -96,18 +101,35 @@ function portrait(root: Group) {
   return head;
 }
 
+const legLength = 0.25;
+const hipHeight = 0.6;
+const ankleHeight = 0.1;
+
+function legs(root: Group) {
+  return sides.map(side => {
+    const hip = group(root, side * 0.137, hipHeight, -side * 0.035);
+    hip.rotation.y = side * 0.16;
+    const thigh = group(hip);
+    thigh.name = side < 0 ? 'left-leg' : 'right-leg';
+    ball(thigh, midnight, 0, 0.416 - hipHeight, 0, 0.125, 0.251, 0.137);
+    batch(thigh);
+    const shin = group(thigh, 0, -legLength);
+    const kneeHeight = hipHeight - legLength;
+    disc(shin, '#73322a', 0, 0.21 - kneeHeight, 0, 0.115, 0.229);
+    for (const y of [0.192, 0.318]) disc(shin, leather, 0, y - kneeHeight, 0, 0.128, 0.053);
+    box(shin, gold, 0, 0.193 - kneeHeight, 0.126, 0.067, 0.05, 0.013);
+    box(shin, leather, 0, 0.193 - kneeHeight, 0.134, 0.043, 0.032, 0.009);
+    batch(shin);
+    const foot = group(shin, 0, -legLength);
+    foot.name = side < 0 ? 'left-boot' : 'right-boot';
+    disc(foot, '#532735', 0, 0.034 - ankleHeight, 0.042, 0.119, 0.068).scale.z = 0.191;
+    ball(foot, '#73322a', 0, 0.098 - ankleHeight, 0.077, 0.118, 0.092, 0.161);
+    batch(foot);
+    return { side, hip, thigh, shin, foot };
+  });
+}
+
 function outfit(body: Group) {
-  for (const s of sides) {
-    const leg = group(body, s * 0.137, 0, -s * 0.035);
-    leg.rotation.y = s * 0.16;
-    ball(leg, midnight, 0, 0.416, 0, 0.125, 0.251, 0.137);
-    disc(leg, '#532735', 0, 0.034, 0.042, 0.119, 0.068).scale.z = 0.191;
-    ball(leg, '#73322a', 0, 0.098, 0.077, 0.118, 0.092, 0.161);
-    disc(leg, '#73322a', 0, 0.21, 0, 0.115, 0.229);
-    for (const y of [0.192, 0.318]) disc(leg, leather, 0, y, 0, 0.128, 0.053);
-    box(leg, gold, 0, 0.193, 0.126, 0.067, 0.05, 0.013);
-    box(leg, leather, 0, 0.193, 0.134, 0.043, 0.032, 0.009);
-  }
   const coat = group(body);
   coat.name = 'coat';
   coat.scale.z = 0.81;
@@ -149,25 +171,61 @@ function outfit(body: Group) {
   spark(collar, -0.092, -0.032, 0.339, 0.039);
 }
 
-function sleeve(parent: Group, side: number, writing: boolean) {
-  if (writing) {
-    const shoulder = v(side * 0.274, 1.031, 0.012);
-    const elbow = v(side * 0.435, 0.814, 0.204);
-    const hand = side < 0 ? v(-0.357, 0.749, 0.558) : grip;
-    const sleeve = group(parent);
-    sleeve.position.lerpVectors(shoulder, elbow, 0.5);
-    sleeve.quaternion.setFromUnitVectors(v(0, 1), elbow.clone().sub(shoulder).normalize());
-    ball(sleeve, sky, 0, 0, 0, 0.118, 0.232, 0.121);
-    const arm = group(parent);
-    arm.position.lerpVectors(elbow, hand, 0.4);
-    arm.quaternion.setFromUnitVectors(v(0, 1), hand.clone().sub(elbow).normalize());
-    ball(arm, ivory, 0, 0, 0, 0.097, 0.192, 0.097);
-    disc(arm, midnight, 0, 0.12, 0, 0.088, 0.079);
-    disc(arm, gold, 0, 0.143, 0, 0.09, 0.017);
-    ball(parent, leather, hand.x, hand.y, hand.z, 0.081, 0.087, 0.095);
-    ball(parent, '#c4703b', hand.x - side * 0.054, hand.y + 0.028, hand.z + 0.049, 0.039, 0.051, 0.052);
-    return;
+const up = v(0, 1);
+
+function joint(parent: Group, from: Vector3, to: Vector3, center: number, direction: Vector3) {
+  parent.position.lerpVectors(from, to, center);
+  parent.quaternion.setFromUnitVectors(up, direction.subVectors(to, from).normalize());
+}
+
+function grippingArm(parent: Group, side: number) {
+  const root = group(parent);
+  const shoulder = v(side * 0.274, 1.031, 0.012);
+  const elbow = v();
+  const direction = v();
+  const sleeve = group(root);
+  ball(sleeve, sky, 0, 0, 0, 0.118, 0.232, 0.121);
+  batch(sleeve);
+  const arm = group(root);
+  ball(arm, ivory, 0, 0, 0, 0.097, 0.192, 0.097);
+  disc(arm, midnight, 0, 0.12, 0, 0.088, 0.079);
+  disc(arm, gold, 0, 0.143, 0, 0.09, 0.017);
+  batch(arm);
+  const hand = group(root);
+  hand.name = side < 0 ? 'left-grip' : 'right-grip';
+  ball(hand, leather, 0, 0, 0, 0.081, 0.087, 0.095);
+  ball(hand, '#c4703b', -side * 0.054, 0.028, 0.049, 0.039, 0.051, 0.052);
+  batch(hand);
+  function grip(target: Vector3) {
+    elbow.set(side * 0.432, target.y - 0.22, target.z * 0.46);
+    elbow.y = Math.min(elbow.y, 0.88);
+    joint(sleeve, shoulder, elbow, 0.5, direction);
+    joint(arm, elbow, target, 0.57, direction);
+    arm.scale.y = elbow.distanceTo(target) / 0.34;
+    hand.position.copy(target);
   }
+  grip(side < 0 ? leftWritingGrip : rightWritingGrip);
+  return { root, grip };
+}
+
+function writingSleeve(parent: Group, side: number) {
+  const shoulder = v(side * 0.274, 1.031, 0.012);
+  const elbow = v(side * 0.435, 0.814, 0.204);
+  const hand = side < 0 ? leftWritingGrip : rightWritingGrip;
+  const sleeve = group(parent);
+  const direction = v();
+  joint(sleeve, shoulder, elbow, 0.5, direction);
+  ball(sleeve, sky, 0, 0, 0, 0.118, 0.232, 0.121);
+  const arm = group(parent);
+  joint(arm, elbow, hand, 0.4, direction);
+  ball(arm, ivory, 0, 0, 0, 0.097, 0.192, 0.097);
+  disc(arm, midnight, 0, 0.12, 0, 0.088, 0.079);
+  disc(arm, gold, 0, 0.143, 0, 0.09, 0.017);
+  ball(parent, leather, hand.x, hand.y, hand.z, 0.081, 0.087, 0.095);
+  ball(parent, '#c4703b', hand.x - side * 0.054, hand.y + 0.028, hand.z + 0.049, 0.039, 0.051, 0.052);
+}
+
+function restingSleeve(parent: Group, side: number) {
   const arm = group(parent, side * 0.287, 1.028, 0.005);
   arm.rotation.set(-0.08, 0, side * 0.29);
   ball(arm, sky, 0, -0.136, 0, 0.117, 0.218, 0.122);
@@ -178,6 +236,8 @@ function sleeve(parent: Group, side: number, writing: boolean) {
   disc(cuff, gold, 0, -0.207, 0, 0.093, 0.019);
   ball(cuff, leather, 0, -0.261, 0, 0.08, 0.096, 0.086);
   ball(cuff, '#c4703b', -side * 0.059, -0.248, 0.049, 0.042, 0.064, 0.04);
+  batch(arm);
+  return arm;
 }
 
 function journal(parent: Group) {
@@ -209,7 +269,7 @@ function journal(parent: Group) {
   batch(pen);
   book.updateMatrix();
   page.updateMatrix();
-  const hand = grip.clone().applyMatrix4(book.matrix.clone().multiply(page.matrix).invert());
+  const hand = rightWritingGrip.clone().applyMatrix4(book.matrix.clone().multiply(page.matrix).invert());
   const direction = v();
   shaft.normalize();
   return (time: number) => {
@@ -221,24 +281,66 @@ function journal(parent: Group) {
 export function traveller(parent: Object3D) {
   const root = group(parent);
   root.name = 'operator';
-  const body = group(root);
+  const limbs = legs(root);
+  const torso = group(root);
+  const body = group(torso);
   outfit(body);
   batch(body);
-  const head = portrait(root);
-  const resting = group(root);
-  const writing = group(root);
-  for (const side of sides) {
-    sleeve(resting, side, false);
-    sleeve(writing, side, true);
-  }
-  batch(resting);
+  const head = portrait(torso);
+  const writing = group(torso);
+  for (const side of sides) writingSleeve(writing, side);
   const write = journal(writing);
-  function pose(composing: boolean, time = 0) {
-    resting.visible = !composing;
-    writing.visible = composing;
-    head.rotation.x = composing ? 0.023 + 0.035 * Math.sin(time * 5) : -0.17;
-    if (composing) write(time);
+  const arms = sides.map(side => ({ side, rest: restingSleeve(torso, side), carry: grippingArm(torso, side) }));
+  const props = operatorProps(torso);
+  let active: OperatorAction | undefined;
+  let held: Group | undefined;
+
+  function action(kind: OperatorAction, time = 0) {
+    if (kind !== active) {
+      active = kind;
+      if (held) held.visible = false;
+      writing.visible = kind === 'composing';
+      const next = kind === 'focused' || kind === 'composing' ? undefined : props[kind];
+      held = next?.prop;
+      if (next) next.prop.visible = true;
+      const [pitch, yaw] = next?.gaze ?? [-0.17, 0];
+      head.rotation.set(pitch, yaw, 0);
+      for (const { side, rest, carry } of arms) {
+        const target = side < 0 ? next?.left : next?.right;
+        rest.visible = !writing.visible && !target;
+        carry.root.visible = !!target;
+        if (target) carry.grip(target);
+      }
+    }
+    if (kind === 'composing') {
+      head.rotation.x = 0.023 + 0.035 * Math.sin(time * 5);
+      write(time);
+    }
   }
+
+  function pose(composing: boolean, time = 0) {
+    action(composing ? 'composing' : 'focused', time);
+  }
+
+  function step(phase: number) {
+    const stride = Math.sin(phase);
+    const swing = phase === 0 ? 0 : Math.cos(phase);
+    torso.position.y = -0.046 * stride * stride;
+    torso.rotation.y = -0.095 * stride;
+    torso.rotation.z = 0.025 * swing;
+    for (const { side, hip, thigh, shin, foot } of limbs) {
+      const lift = Math.max(0, side * swing) ** 2;
+      const reach = side * stride * 0.206;
+      hip.position.y = hipHeight + torso.position.y;
+      const drop = hip.position.y - ankleHeight - 0.108 * lift;
+      const bend = Math.acos(Math.min(1, Math.hypot(drop, reach) / (2 * legLength)));
+      thigh.rotation.x = -Math.atan2(reach, drop) - bend;
+      shin.rotation.x = 2 * bend;
+      foot.rotation.x = 0.25 * lift * (1 - side * stride) - thigh.rotation.x - shin.rotation.x;
+    }
+    for (const { side, rest } of arms) rest.rotation.x = -0.08 + side * stride * 0.48;
+  }
+
   pose(false);
-  return { root, writing, pose };
+  return { root, writing, pose, action, step };
 }

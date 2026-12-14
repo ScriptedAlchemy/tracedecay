@@ -4,6 +4,8 @@ import type { estate } from './estate.ts';
 import { working, type Resident } from './residents.ts';
 import type { Plot } from './Repository.tsx';
 import type { Look } from './springRoutes.ts';
+import type { OperatorAction } from './operator.ts';
+import { operatorLabels } from './operatorVisit.ts';
 import { walkPeople } from './walkPeople.ts';
 import { advance, type WalkPose } from './walkRoad.ts';
 
@@ -22,6 +24,7 @@ type Props = {
   exit: (path: string) => void;
   visit: (plot: Plot) => void;
   traveller?: Resident | undefined;
+  operator?: OperatorAction | undefined;
   residents: (plot: Plot) => readonly Resident[];
   visitResident: (id: string) => void;
   inspectable: boolean;
@@ -45,6 +48,7 @@ export function Walk({
   inspectable,
   back,
   traveller,
+  operator,
   residents,
   visitResident,
 }: Props) {
@@ -63,7 +67,7 @@ export function Walk({
   ), [plots, bookmark]);
   const shop = !islands && plots.find(p => slots.get(p.key) === 1);
   const linked = selected ? residents(selected).filter(row => row.actor.threadId) : [];
-  const characters = walkPeople(traveller, shop ? residents(shop) : [], linked);
+  const characters = walkPeople(traveller, shop ? residents(shop) : [], linked, operator);
   const present = linked.find((r) => r.requests) ?? linked.find(working) ?? linked[0];
   const canVisit =
     view.zone === 'Gate' &&
@@ -271,12 +275,12 @@ export function Walk({
         <div ref={compass}>{['S', 'W', 'N', 'E', 'S'].map((name, i) =>
           <b key={i} style={{ left: (i - 2) * 100 + '%' }}>{name}</b>)}</div>
       </div>}
-      {characters.map(({ role, actorId, name, threadId, requests }) => (
+      {characters.map(({ role, actorId, name, threadId, requests, action }) => (
         <button key={actorId} type="button" data-character={role}
-          title={name + ' · ' + threadId}
+          title={(action ? operatorLabels[action] + ' · ' : '') + name + ' · ' + threadId}
           aria-label={'Visit ' + name + ' · ' + role + ' · ' + threadId}
           onClick={() => visitResident(actorId)}>
-          {requests > 0 && '⚑ '}{name}
+          {action ? 'You · ' : requests > 0 && '⚑ '}{name}
         </button>
       ))}
       <div className="td-walk-actions">
