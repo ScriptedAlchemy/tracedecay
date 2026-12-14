@@ -554,7 +554,7 @@ impl DaemonFeedbackRuntimeRegistrar {
                         response_handles,
                         scope.clone(),
                         access,
-                        Some(code_index_identity),
+                        code_index_identity,
                     )
                     .await?,
                 );

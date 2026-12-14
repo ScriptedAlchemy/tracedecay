@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
+use std::sync::Arc;
 
 use axum::Json;
 use axum::body::{Body, to_bytes};
@@ -3406,7 +3407,7 @@ async fn feedback_handle_bootstrap_reads() {
         ),
         scope,
         access,
-        None,
+        Arc::new(tracedecay_application::diagnostics_publication::NoCurrentCodeIndexV1),
     )
     .await
     .expect("feedback runtime");

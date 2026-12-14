@@ -62,6 +62,32 @@ pub fn open_writable_regular_nofollow(directory: &Dir, name: &OsStr) -> io::Resu
     open_regular(directory, name, true)
 }
 
+/// Opens a regular file beneath an ambient root while refusing absolute,
+/// parent-traversing, symlink, directory, and non-regular substitutions.
+pub fn open_regular_relative_nofollow(root: &Path, relative: &Path) -> io::Result<std::fs::File> {
+    let mut names = Vec::new();
+    for component in relative.components() {
+        match component {
+            std::path::Component::Normal(name) => names.push(name.to_owned()),
+            std::path::Component::CurDir => {}
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "relative file path escapes its root",
+                ));
+            }
+        }
+    }
+    let file_name = names
+        .pop()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "empty relative file path"))?;
+    let mut directory = Dir::open_ambient_dir(root, cap_std::ambient_authority())?;
+    for name in names {
+        directory = directory.open_dir_nofollow(&name)?;
+    }
+    open_regular_nofollow(&directory, &file_name)
+}
+
 fn open_regular(directory: &Dir, name: &OsStr, writable: bool) -> io::Result<std::fs::File> {
     let mut options = OpenOptions::new();
     options
