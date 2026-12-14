@@ -169,9 +169,7 @@ test('a remembered selection never leaks into a foreign scope and returns with i
     { ...scope, projectId: 'other-project' },
     { ...scope, environmentId: 'other-env' },
   ]) {
-    await page.evaluate(() => window.unmount());
-    await page.evaluate(next => window.show(next), foreign);
-    await openAttention(page);
+    await remount(page, foreign);
     assert.equal(await selectedHeading(page).count(), 0, JSON.stringify(foreign));
   }
   await remount(page);
