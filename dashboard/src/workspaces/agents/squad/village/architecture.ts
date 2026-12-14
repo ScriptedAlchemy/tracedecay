@@ -101,6 +101,7 @@ function gable(
 
 function annex(p: T.Group, x: number, z: number, height: number, wall: string, tile: T.Material) {
   const room = group(p, x, 0, z);
+  room.name = 'annex';
   box(room, wall, 0, height / 2, 0, 1.23, height, 1.21);
   box(room, cedar, 0, 0.13, 0, 1.29, 0.26, 1.26);
   for (const side of [-1, 1]) box(room, wood, side * 0.58, height / 2, 0.59, 0.12, height, 0.12);
@@ -220,9 +221,11 @@ function mill(p: T.Group, accent: string, stage: Stage, tiles: 0 | 1 | 2 = 0) {
   box(p, '#a24940', -0.91, 4.47, -0.52, 0.58, 1.78, 0.57);
   for (const y of [5.08, 5.36]) box(p, wood, -0.91, y, -0.52, 0.77, 0.17, 0.76);
   const wheel = group(p, -1.48, 1.11, 1.58);
+  wheel.name = 'wheel';
   wheel.scale.setScalar(0.88);
   for (let i = 0; i < 14; i++) {
     const paddle = group(wheel);
+    paddle.name = 'paddle';
     paddle.rotation.z = (i * tau) / 14;
     box(paddle, cedar, 0, 0.64, 0, 0.094, 1.2, 0.18);
     box(paddle, wood, 0, 1.13, 0, 0.535, 0.13, 0.64);
@@ -245,6 +248,7 @@ function mill(p: T.Group, accent: string, stage: Stage, tiles: 0 | 1 | 2 = 0) {
   if (stage >= 2) annex(p, 1.87, -0.38, 1.93, '#ffcf8e', roof(tiles));
   if (stage >= 3) {
     const loft = group(p, 1.09, 3.22, 1.38);
+    loft.name = 'loft';
     box(loft, ivory, 0, 0.39, 0, 0.83, 0.78, 0.62);
     gable(loft, 0.83, 0.62, 0.78, 0.41, '#ef9a52', roof(1));
     roundWindow(loft, 0, 0.49, 0.32, 0.26);
@@ -276,6 +280,7 @@ function observatory(p: T.Group, accent: string, stage: Stage) {
   disc(deck, night, 0, 0, 0, 0.62, 0.202);
   disc(deck, gold, 0, 0.157, 0, 0.49, 0.169);
   const scope = group(deck, -0.11, 0.4, 0.15);
+  scope.name = 'telescope';
   scope.rotation.set(-0.23, 0, 1.09);
   disc(scope, night, 0, 0.16, 0, 0.27, 1.82);
   for (let i = 0; i < 4; i++)
@@ -288,6 +293,7 @@ function observatory(p: T.Group, accent: string, stage: Stage) {
   roundWindow(wing, 0.08, 0.88, 0.74, 0.29);
   if (stage >= 1) {
     const chart = group(p, 1.65, 0, 1.43);
+    chart.name = 'chart';
     disc(chart, night, 0, 0.43, 0, 0.105, 0.86);
     disc(chart, cedar, 0, 0.07, 0, 0.33, 0.14);
     const tablet = group(chart, 0, 0.92, 0);
@@ -299,12 +305,14 @@ function observatory(p: T.Group, accent: string, stage: Stage) {
   }
   if (stage >= 2) {
     const study = group(p, -1.77, 0, 0.04);
+    study.name = 'study';
     stone(study, 0.63, 2.15, '#d5b1b1');
     point(study, '#635080', 0, 2.51, 0, 0.82, 0.92);
     roundWindow(study, 0, 1.45, 0.63, 0.28);
   }
   if (stage >= 3) {
     const armillary = group(p, -1.77, 3.36, 0.04);
+    armillary.name = 'armillary';
     disc(armillary, gold, 0, -0.33, 0, 0.071, 0.66);
     shape(armillary, ring, gold, 0, 0, 0, 0.51).rotation.set(-0.22, 0.28, 0.38);
     shape(armillary, ring, cedar, 0, 0, 0, 0.46).rotation.set(0.65, -0.93, 0.38);
@@ -314,6 +322,7 @@ function observatory(p: T.Group, accent: string, stage: Stage) {
 
 function book(p: T.Group, x: number, y: number, z: number, accent: string) {
   const crest = group(p, x, y, z);
+  crest.name = 'book';
   for (const side of [-1, 1]) {
     const cover = group(crest, 0.27 * side);
     cover.rotation.z = 0.18 * side;
@@ -350,6 +359,7 @@ function library(p: T.Group, accent: string, stage: Stage) {
   if (stage >= 2) annex(p, -1.86, -0.82, 2.28, '#dbb1a3', roof(2));
   if (stage >= 3) {
     const readingRoom = group(p, 0, 3.62, -0.15);
+    readingRoom.name = 'reading-room';
     box(readingRoom, ivory, 0, 0.43, 0, 0.91, 0.86, 0.8);
     roundWindow(readingRoom, 0, 0.49, 0.43, 0.31);
     gable(readingRoom, 0.91, 0.8, 0.86, 0.47, '#c88c9a', roof(2));
@@ -391,6 +401,7 @@ function forge(p: T.Group, accent: string, stage: Stage, tiles: 0 | 1 | 2 = 0) {
   if (stage >= 2) annex(p, 1.88, -0.38, 1.57, '#c69970', roof(2));
   if (stage >= 3) {
     const flue = group(p, 1.31, 0, -0.34);
+    flue.name = 'flue';
     disc(flue, '#866462', 0, 2.72, 0, 0.24, 1.47);
     for (const y of [2.42, 2.82, 3.22]) disc(flue, '#61424b', 0, y, 0, 0.26, 0.081);
     point(flue, '#b76b49', 0, 3.58, 0, 0.39, 0.23);
