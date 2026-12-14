@@ -3,6 +3,7 @@
 use tracedecay_contracts::retrieval::{
     DeadCodeResultV1, DeadCodeSurfaceRequestV1, DeadCodeSymbolV1,
 };
+use tracedecay_graph_query::queries::dead_code_supports_kind;
 
 use super::*;
 
@@ -17,7 +18,11 @@ pub(super) async fn compute_dead_code(
     let kinds: Vec<NodeKind> = match &request.kinds {
         Some(kinds) => kinds
             .iter()
-            .map(|kind| requested_node_kind("tracedecay_dead_code", kind))
+            .map(|kind| {
+                NodeKind::from_str(kind).ok_or_else(|| {
+                    unknown_node_kind("tracedecay_dead_code", kind, dead_code_supports_kind)
+                })
+            })
             .collect::<Result<_>>()?,
         None => vec![NodeKind::Function, NodeKind::Method],
     };
